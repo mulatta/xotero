@@ -50,6 +50,7 @@ def test_shipped_personal_and_private_group_contracts():
         "missing_fixture",
         "wrong_pin",
         "false_proof",
+        "false_receipt",
         "wrong_scope",
         "wrong_status",
         "wrong_precondition",
@@ -84,6 +85,15 @@ def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
                 "task": 1,
                 "file": "nix/checks/nixos-sync/test.py",
                 "subtest": "imaginary passing test",
+                "reason": "not real",
+            }
+        case "false_receipt":
+            # partial, so only the missing nixos-admin receipt can reject it
+            inventory["contracts"][0]["proof"] = {
+                "state": "partial",
+                "task": 1,
+                "file": "nix/checks/nixos-admin/test.py",
+                "subtest": "imaginary_receipt",
                 "reason": "not real",
             }
         case "wrong_scope":

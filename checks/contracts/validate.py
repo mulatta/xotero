@@ -6,6 +6,7 @@
 """Validate complete selected API targets and fixtures without executing a server."""
 
 import json
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +17,14 @@ from pydantic import TypeAdapter, ValidationError
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
+# Each VM test names its proving unit differently. The driver scripts wrap a
+# scenario in a subtest; nixos-admin runs guest scripts that record one receipt
+# per scenario, so a proof there names the receipt key.
+PROOF_UNITS = {
+    "nix/checks/nixos-sync/test.py": r'with subtest\("{}"\):',
+    "nix/checks/nixos-key-auth/test.py": r'with subtest\("{}"\):',
+    "nix/checks/nixos-admin/test.py": r'receipts\["{}"\] *=(?!=)',
+}
 app = typer.Typer()
 
 
@@ -85,14 +94,12 @@ def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
             )
         proof = contract.proof
         if proof.state in {"covered", "partial"}:
-            if (
-                proof.file not in {"nix/checks/nixos-sync/test.py", "nix/checks/nixos-key-auth/test.py"}
-                or proof.file is None
-            ):
+            if proof.file not in PROOF_UNITS:
                 raise ContractError(f"{identity}: unsupported proof file")
             source = (ROOT.parent.parent / proof.file).read_text()
+            unit = PROOF_UNITS[proof.file].format(re.escape(proof.subtest))
             require(
-                f'with subtest("{proof.subtest}"):' in source,
+                re.search(unit, source) is not None,
                 f"{identity}: nonexistent proving subtest",
             )
         require(
