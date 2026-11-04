@@ -272,7 +272,8 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs. Also
     accept the `itemKeyList`, `collectionKeyList` and `searchKeyList` sorts
     that 22a rejects with 400, and prove with fixtures that `format=versions`
-    omits trashed items unless `includeTrashed` is set.
+    omits trashed items unless `includeTrashed` is set. Prove group tag
+    deletion, which Task 19 proved for the personal library only.
   - [ ] 22c. Full-text index, versions, bulk and per-item reads and writes, and
     the global `/groups` listing.
 - [ ] 23. Implement single-object conditional CRUD
@@ -372,7 +373,7 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
 
 - [ ] Centralize Zotero error, version-header, pagination, and conditional-write
   responses so handlers cannot silently omit contract details.
-- [ ] Separate current verified behavior in `docs/API.md` from target support.
+- [x] Separate current verified behavior in `docs/API.md` from target support.
 - [ ] Inventory API-version, schema-version, content-negotiation, conditional
   request, pagination, and output-format edge cases. Plan Task 22.
 - [ ] Match dataserver sort keys. Title sort uses `data->>'title'` instead of
