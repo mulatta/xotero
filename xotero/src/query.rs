@@ -401,6 +401,13 @@ const FILTER_DEFAULTS: [(&str, &str); 10] = [
     ("tagType", ""),
 ];
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum TrashFilter {
+    Exclude,
+    Include,
+    Only,
+}
+
 /// A parsed item listing request: a search term, filters and the shared
 /// listing window. Built from the query string; consumed by `store::query_items`.
 #[derive(Debug)]
@@ -412,13 +419,8 @@ pub struct ItemQuery {
     /// alternatives. An item must carry a tag from every group.
     pub tags: Vec<Vec<String>>,
     pub listing: Listing,
-    pub include_trashed: bool,
-    /// Convenience-route filters, set by the handler rather than parsed from the
-    /// query string: `top` keeps only top-level items (no `parentItem`),
-    /// `only_trashed` inverts the trash filter to return just trashed items, and
-    /// `collection` keeps items whose `data.collections` contains that key.
+    pub trash: TrashFilter,
     pub top: bool,
-    pub only_trashed: bool,
     pub collection: Option<String>,
 }
 
@@ -444,7 +446,10 @@ impl ItemQuery {
             .filter(|group: &Vec<String>| !group.is_empty())
             .collect();
 
-        let include_trashed = matches!(params.get("includeTrashed"), Some("1") | Some("true"));
+        let trash = match params.get("includeTrashed") {
+            Some("1" | "true") => TrashFilter::Include,
+            _ => TrashFilter::Exclude,
+        };
 
         Ok(ItemQuery {
             q,
@@ -452,9 +457,8 @@ impl ItemQuery {
             item_type: TypeFilter::parse(params.get("itemType")),
             tags,
             listing: Listing::parse(params, ListKind::Items)?,
-            include_trashed,
+            trash,
             top: false,
-            only_trashed: false,
             collection: None,
         })
     }
@@ -477,12 +481,11 @@ mod tests {
         assert_eq!(q.listing.direction, Direction::Desc);
         assert_eq!(q.listing.limit, 25);
         assert_eq!(q.listing.start, 0);
-        assert!(!q.include_trashed);
+        assert_eq!(q.trash, TrashFilter::Exclude);
         assert!(q.tags.is_empty());
         assert_eq!(q.item_type, TypeFilter::default());
         // Convenience-route filters are off until a handler sets them.
         assert!(!q.top);
-        assert!(!q.only_trashed);
         assert!(q.collection.is_none());
     }
 
@@ -537,10 +540,18 @@ mod tests {
 
     #[test]
     fn include_trashed_opt_in() {
-        assert!(query("includeTrashed=1").include_trashed);
-        assert!(query("includeTrashed=true").include_trashed);
-        assert!(!query("includeTrashed=0").include_trashed);
-        assert!(!query("").include_trashed);
+        for value in ["1", "true"] {
+            assert_eq!(
+                query(&format!("includeTrashed={value}")).trash,
+                TrashFilter::Include
+            );
+        }
+        for value in ["0", "false", "TRUE", "other", ""] {
+            assert_eq!(
+                query(&format!("includeTrashed={value}")).trash,
+                TrashFilter::Exclude
+            );
+        }
     }
 
     #[test]

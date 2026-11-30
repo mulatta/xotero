@@ -273,7 +273,7 @@ pub(crate) async fn items_trash(
         Ok(q) => q,
         Err(query::Unsupported) => return reject(&state).await,
     };
-    q.only_trashed = true;
+    q.trash = query::TrashFilter::Only;
     item_listing(&state, uri.path(), &params, &q).await
 }
 

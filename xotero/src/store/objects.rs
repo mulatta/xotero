@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use crate::domain::LibraryId;
 use crate::envelope::{Children, Library, LibraryKind};
-use crate::query::{Format, ItemQuery, Listing, QMode};
+use crate::query::{Format, ItemQuery, Listing, QMode, TrashFilter};
 
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
@@ -130,12 +130,14 @@ fn push_item_filters(
         sql.push(" and item_type is distinct from 'note'");
     }
 
-    // Trash handling: /items/trash returns only trashed items; otherwise trashed
-    // items are excluded unless includeTrashed is set.
-    if q.only_trashed {
-        sql.push(" and deleted");
-    } else if !q.include_trashed {
-        sql.push(" and not deleted");
+    match q.trash {
+        TrashFilter::Exclude => {
+            sql.push(" and not deleted");
+        }
+        TrashFilter::Only => {
+            sql.push(" and deleted");
+        }
+        TrashFilter::Include => {}
     }
 
     if let Some(term) = &q.q {
