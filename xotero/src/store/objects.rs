@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use crate::domain::LibraryId;
 use crate::envelope::{Children, Library, LibraryKind};
@@ -69,13 +69,19 @@ pub enum ObjectMutation<T> {
     Denied,
 }
 
+pub async fn listing_snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
+    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+}
+
 pub async fn objects(
     pool: &PgPool,
     library_id: LibraryId,
     kind: &str,
     keys: &[String],
     include_notes: bool,
-) -> sqlx::Result<Value> {
+) -> sqlx::Result<(Value, i64)> {
+    let mut tx = listing_snapshot(pool).await?;
     let rows = sqlx::query(
         "select key, version, data from object \
          where library_id = $1 and kind = $2 and key = any($3) \
@@ -85,9 +91,14 @@ pub async fn objects(
     .bind(kind)
     .bind(keys)
     .bind(include_notes)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(Value::Array(rows.into_iter().map(object_json).collect()))
+    let version = super::current_version(&mut *tx, library_id).await?;
+    tx.commit().await?;
+    Ok((
+        Value::Array(rows.into_iter().map(object_json).collect()),
+        version,
+    ))
 }
 
 /// Escape LIKE/ILIKE wildcards so a search term matches literally; the `escape
@@ -191,14 +202,14 @@ pub struct ListedObject {
 /// `total` is counted separately from the page so it stays correct even when
 /// `start` runs past the end (a window count would vanish with the rows).
 async fn fetch_page(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     listing: &Listing,
     order_expr: Option<&str>,
     filters: impl Fn(&mut QueryBuilder<Postgres>),
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     let mut count: QueryBuilder<Postgres> = QueryBuilder::new("select count(*) from object where ");
     filters(&mut count);
-    let total: i64 = count.build().fetch_one(pool).await?.get(0);
+    let total: i64 = count.build().fetch_one(&mut *conn).await?.get(0);
 
     let with_data = listing.format == Format::Json;
     let mut sql: QueryBuilder<Postgres> = QueryBuilder::new(if with_data {
@@ -217,7 +228,7 @@ async fn fetch_page(
 
     let objects = sql
         .build()
-        .fetch_all(pool)
+        .fetch_all(conn)
         .await?
         .into_iter()
         .map(|row| ListedObject {
@@ -231,12 +242,12 @@ async fn fetch_page(
 
 /// Run an item listing: filter, search, sort and page over the stored items.
 pub async fn query_items(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     library_id: LibraryId,
     q: &ItemQuery,
     include_notes: bool,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
-    fetch_page(pool, &q.listing, Some(q.listing.sort.order_expr()), |sql| {
+    fetch_page(conn, &q.listing, Some(q.listing.sort.order_expr()), |sql| {
         push_item_filters(sql, library_id, q, include_notes)
     })
     .await
@@ -245,13 +256,13 @@ pub async fn query_items(
 /// Run a collection or search listing. `name_q` matches the name, as upstream
 /// `q` does for collections.
 pub async fn query_named(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     library_id: LibraryId,
     kind: &str,
     listing: &Listing,
     name_q: Option<&str>,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
-    fetch_page(pool, listing, listing.sort.named_order_expr(), |sql| {
+    fetch_page(conn, listing, listing.sort.named_order_expr(), |sql| {
         sql.push("library_id = ")
             .push_bind(library_id.get())
             .push(" and kind = ")
@@ -271,7 +282,7 @@ pub async fn query_named(
 /// `(numCollections, numItems)` for `keys`: direct subcollections, and
 /// non-trashed items filed directly in the collection.
 pub async fn collection_counts(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     library_id: LibraryId,
     keys: &[String],
 ) -> sqlx::Result<HashMap<String, (i64, i64)>> {
@@ -286,7 +297,7 @@ pub async fn collection_counts(
     )
     .bind(library_id.get())
     .bind(keys)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     let mut counts: HashMap<String, (i64, i64)> = HashMap::new();
     for row in rows {
@@ -303,7 +314,10 @@ pub async fn collection_counts(
 
 /// The library an envelope names, looked up once per request: the owning
 /// user (by display name) or the group.
-pub async fn library_envelope(pool: &PgPool, library_id: LibraryId) -> sqlx::Result<Library> {
+pub async fn library_envelope(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+) -> sqlx::Result<Library> {
     let row = sqlx::query(
         "select 'group' as kind, id, name from groups where library_id = $1 \
          union all \
@@ -311,7 +325,7 @@ pub async fn library_envelope(pool: &PgPool, library_id: LibraryId) -> sqlx::Res
          join users u on u.id = p.user_id where p.library_id = $1",
     )
     .bind(library_id.get())
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await?;
     Ok(Library {
         kind: if row.get::<String, _>("kind") == "group" {
@@ -327,7 +341,7 @@ pub async fn library_envelope(pool: &PgPool, library_id: LibraryId) -> sqlx::Res
 /// Non-trashed child counts for `parents`, by child kind. Note access is
 /// applied by the envelope, which knows each parent's type.
 pub async fn child_counts(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     library_id: LibraryId,
     parents: &[String],
 ) -> sqlx::Result<HashMap<String, Children>> {
@@ -339,7 +353,7 @@ pub async fn child_counts(
     )
     .bind(library_id.get())
     .bind(parents)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     let mut counts: HashMap<String, Children> = HashMap::new();
     for row in rows {

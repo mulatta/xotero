@@ -8,6 +8,7 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
+use sqlx::PgConnection;
 
 use crate::error::{server_error, unsupported};
 use crate::http::access::{request_access, request_library, request_permissions};
@@ -38,20 +39,22 @@ pub(crate) async fn read(
     };
     let keys = csv_of(&params, &format!("{kind}Key"));
     if !keys.is_empty() && listing.format == query::Format::Json {
-        return match store::objects(&state.pool, request_library(), kind, &keys, true).await {
-            Ok(value) => match current_headers(state).await {
-                Ok(headers) => (headers, Json(value)).into_response(),
-                Err(error) => server_error("read version", error),
-            },
-            Err(error) => server_error("read", error),
-        };
+        return batch_read(state, kind, &keys, true).await;
     }
     let name_q = query_params
         .get("q")
         .map(str::trim)
         .filter(|q| !q.is_empty() && list_kind == query::ListKind::Collections);
-    let page = store::query_named(&state.pool, request_library(), kind, &listing, name_q).await;
-    listing_response(state, path, &query_params, &listing, list_kind, page).await
+    listing_response(
+        state,
+        path,
+        &query_params,
+        &listing,
+        list_kind,
+        async |conn| store::query_named(conn, request_library(), kind, &listing, name_q).await,
+    )
+    .await
+    .unwrap_or_else(|error| server_error("listing", error))
 }
 
 /// 400 for a listing request that `query` rejected.
@@ -74,23 +77,14 @@ async fn item_batch_read(
         return None;
     }
     let keys: Vec<String> = csv.split(',').map(String::from).collect();
-    Some(
-        match store::objects(
-            &state.pool,
-            request_library(),
-            "item",
-            &keys,
-            request_permissions().notes,
-        )
-        .await
-        {
-            Ok(value) => match current_headers(state).await {
-                Ok(headers) => (headers, Json(value)).into_response(),
-                Err(error) => server_error("items batch version", error),
-            },
-            Err(error) => server_error("items batch", error),
-        },
-    )
+    Some(batch_read(state, "item", &keys, request_permissions().notes).await)
+}
+
+async fn batch_read(state: &AppState, kind: &str, keys: &[String], notes: bool) -> Response {
+    match store::objects(&state.pool, request_library(), kind, keys, notes).await {
+        Ok((value, version)) => (version_headers(version), Json(value)).into_response(),
+        Err(error) => server_error("batch read", error),
+    }
 }
 
 /// Answer a listing page in its format, always with `Total-Results` and, when
@@ -103,27 +97,23 @@ async fn listing_response(
     params: &query::Params,
     listing: &query::Listing,
     kind: query::ListKind,
-    page: sqlx::Result<(Vec<store::ListedObject>, i64)>,
-) -> Response {
-    let (objects, total) = match page {
-        Ok(page) => page,
-        Err(error) => return server_error("listing query", error),
-    };
-    let mut headers = match current_headers(state).await {
-        Ok(headers) => headers,
-        Err(error) => return server_error("listing version", error),
-    };
+    fetch: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<(Vec<store::ListedObject>, i64)>,
+) -> sqlx::Result<Response> {
+    let mut tx = store::listing_snapshot(&state.pool).await?;
+    let (objects, total) = fetch(&mut tx).await?;
+    let version = store::current_version(&mut *tx, request_library()).await?;
+    let mut headers = version_headers(version);
     headers.insert("total-results", header_value(&total.to_string()));
     let base = format!("{}{}", state.config.public_url, path);
     let link_params = listing.link_params(params);
     if let Some(link) = link_header(&base, &link_params, listing.start, listing.limit, total) {
         headers.insert("link", header_value(&link));
     }
-    match listing.format {
-        query::Format::Json => match envelopes(state, kind, objects).await {
-            Ok(values) => (headers, Json(values)).into_response(),
-            Err(error) => server_error("listing envelopes", error),
-        },
+    let response = match listing.format {
+        query::Format::Json => {
+            let values = envelopes(&mut tx, &state.config.public_url, kind, objects).await?;
+            (headers, Json(values)).into_response()
+        }
         // Zotero's `getKeys()` splits the body on '\n'; upstream ends it with one.
         query::Format::Keys => {
             headers.insert(
@@ -145,22 +135,24 @@ async fn listing_response(
                 .collect();
             (headers, Json(Value::Object(map))).into_response()
         }
-    }
+    };
+    tx.commit().await?;
+    Ok(response)
 }
 
 /// Wrap a json page in the envelope for its kind, with one library lookup and
 /// one count query per page.
 async fn envelopes(
-    state: &AppState,
+    conn: &mut PgConnection,
+    base: &str,
     kind: query::ListKind,
     objects: Vec<store::ListedObject>,
 ) -> sqlx::Result<Vec<Value>> {
-    let library = store::library_envelope(&state.pool, request_library()).await?;
-    let base = &state.config.public_url;
+    let library = store::library_envelope(conn, request_library()).await?;
     let keys: Vec<String> = objects.iter().map(|object| object.key.clone()).collect();
     Ok(match kind {
         query::ListKind::Items => {
-            let children = store::child_counts(&state.pool, request_library(), &keys).await?;
+            let children = store::child_counts(conn, request_library(), &keys).await?;
             let notes = request_permissions().notes;
             objects
                 .into_iter()
@@ -183,7 +175,7 @@ async fn envelopes(
                 .collect()
         }
         query::ListKind::Collections => {
-            let counts = store::collection_counts(&state.pool, request_library(), &keys).await?;
+            let counts = store::collection_counts(conn, request_library(), &keys).await?;
             objects
                 .into_iter()
                 .map(|object| {
@@ -220,22 +212,18 @@ async fn item_listing(
     params: &query::Params,
     q: &query::ItemQuery,
 ) -> Response {
-    let page = store::query_items(
-        &state.pool,
-        request_library(),
-        q,
-        request_permissions().notes,
-    )
-    .await;
     listing_response(
         state,
         path,
         params,
         &q.listing,
         query::ListKind::Items,
-        page,
+        async |conn| {
+            store::query_items(conn, request_library(), q, request_permissions().notes).await
+        },
     )
     .await
+    .unwrap_or_else(|error| server_error("listing", error))
 }
 
 /// `GET /users/<id>/items`: the `itemKey` batch read, or the listing.

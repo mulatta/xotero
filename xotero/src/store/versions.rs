@@ -1,5 +1,5 @@
 use serde_json::{Map, Value};
-use sqlx::postgres::PgRow;
+use sqlx::postgres::{PgExecutor, PgRow};
 use sqlx::{PgPool, Row};
 
 use crate::domain::LibraryId;
@@ -14,10 +14,13 @@ pub(crate) fn version_map(rows: Vec<PgRow>, key_col: &str) -> Value {
     Value::Object(map)
 }
 
-pub async fn current_version(pool: &PgPool, library_id: LibraryId) -> sqlx::Result<i64> {
+pub async fn current_version<'e>(
+    executor: impl PgExecutor<'e>,
+    library_id: LibraryId,
+) -> sqlx::Result<i64> {
     let row = sqlx::query("select version from library where id = $1")
         .bind(library_id.get())
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await?;
     Ok(row.get("version"))
 }
