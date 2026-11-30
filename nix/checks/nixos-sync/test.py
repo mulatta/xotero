@@ -1694,6 +1694,87 @@ with subtest("personal listings match the 22a fixtures"):
 with subtest("private-group listings match the 22a fixtures"):
     check_listing_fixtures("private-group", "/groups/303", 303)
 
+with subtest("a concurrent item write leaves the in-flight listing and its version consistent"):
+    snapshot_probe = '''
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.request import Request, urlopen
+
+import psycopg
+
+base, key = sys.argv[1:]
+
+
+def listing(since):
+    request = Request(
+        f"{base}/users/101/items?since={since}",
+        headers={"Zotero-API-Key": key, "Zotero-API-Version": "3"},
+    )
+    with urlopen(request, timeout=30) as response:
+        assert response.status == 200, response.status
+        return (
+            int(response.headers["Total-Results"]),
+            int(response.headers["Last-Modified-Version"]),
+            json.load(response),
+        )
+
+
+old = listing(17)
+total, version, [parent] = old
+assert (total, version, parent["key"], parent["meta"]["numChildren"]) == (1, 18, "BQQK2222", 1), old
+
+with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as db:
+    with db.transaction():
+        db.execute("create schema xotero")
+        db.execute("create table xotero.library as select * from public.library")
+        db.execute("create table xotero.snapshot_items (like public.object including generated)")
+        db.execute("""
+            insert into xotero.snapshot_items (library_id, kind, key, version, data)
+            select library_id, kind, key, version, data from public.object where library_id = 101
+        """)
+        db.execute("""
+            create view xotero.object as select i.* from xotero.snapshot_items i
+            cross join pg_advisory_xact_lock_shared(22022)
+        """)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as client:
+            with db.transaction():
+                db.execute("select pg_advisory_xact_lock(22022)")
+                pending = client.submit(listing, 17)
+                deadline = time.monotonic() + 20
+                while not db.execute("""
+                    select exists (select from pg_locks where locktype = 'advisory' and not granted
+                                   and pg_backend_pid() = any(pg_blocking_pids(pid)))
+                """).fetchone()[0]:
+                    if pending.done():
+                        raise AssertionError(("listing bypassed gate", pending.result()))
+                    assert time.monotonic() < deadline, "listing did not wait for writer"
+                    time.sleep(0.02)
+                db.execute("update xotero.library set version = 19 where id = 101")
+                db.execute("""
+                    insert into xotero.snapshot_items (library_id, kind, key, version, data)
+                    values (101, 'item', 'SNAP2222', 19,
+                            '{"key":"SNAP2222","version":19,"itemType":"note","parentItem":"BQQK2222"}')
+                """)
+            first = pending.result()
+        assert first == old, (first, old)
+        total, version, body = listing(17)
+        by_key = {item["key"]: item for item in body}
+        assert (total, version, set(by_key)) == (2, 19, {"BQQK2222", "SNAP2222"}), (total, version, body)
+        assert by_key["BQQK2222"]["meta"]["numChildren"] == 2, body
+        assert by_key["SNAP2222"]["version"] == 19, body
+        refresh = listing(first[1])
+        assert refresh == (1, 19, [by_key["SNAP2222"]]), refresh
+    finally:
+        db.execute("drop schema xotero cascade")
+'''
+    machine.succeed(
+        "sudo -u xotero python3 -c " + shlex.join([snapshot_probe, base, listing_key]),
+        timeout=60,
+    )
+
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
     machine.succeed("dd if=/dev/zero of=/tmp/sdk-large bs=1M count=9 status=none")
