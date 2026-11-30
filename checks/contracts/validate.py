@@ -102,8 +102,9 @@ def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
                 re.search(unit, source) is not None,
                 f"{identity}: nonexistent proving subtest",
             )
+        covered_subtest = proof.subtest if proof.state == "covered" else None
         require(
-            proof.state != "covered" or expected["covered_subtest"] == proof.subtest,
+            expected["covered_subtest"] == covered_subtest,
             f"{identity}: unsubstantiated implementation claim",
         )
         require(
