@@ -1276,6 +1276,7 @@ try:
         "--max-time","20","--aws-sigv4","aws:amz:us-east-1:s3",
         "--user","rustfsadmin:rustfsadmin","-X","PUT","http://127.0.0.1:9000/zotero"],
         check=True)
+    group_receipts={}
     group_owner,group_owner_csrf=login(user="provisioned",user_id=target)
     status,body,_=request("POST","/xotero/groups",group_owner,group_owner_csrf,
         body={"name":"Membership transitions"})
@@ -1620,6 +1621,7 @@ try:
     transition_races.append({"race":"cancel exact blocked backend then resume","backend":blocked[0][0],
         "cancelled":500,"retry":204,"partial_mutation":False})
 
+    group_receipts["owner_admin_member_transitions_and_races"]=True
     print("CHECKPOINT18_ROLES "+json.dumps(transition_roles,sort_keys=True),flush=True)
     print("CHECKPOINT18_RACES "+json.dumps(transition_races,sort_keys=True),flush=True)
     version=sql("select version from groups where id=%s",(transition_gid,))[0][0]
@@ -1635,7 +1637,6 @@ try:
     glib=managed_group["libraryID"]
     group_path="/xotero/groups/"+str(gid)
     group_admin_path="/xotero/admin/groups/"+str(gid)
-    group_receipts={}
 
     def group_api(method,path=group_path,payload=None,cookies=group_owner,
                   token=group_owner_csrf,version=1):

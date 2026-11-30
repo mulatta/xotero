@@ -50,6 +50,9 @@ def test_shipped_personal_and_private_group_contracts():
         "missing_fixture",
         "wrong_pin",
         "false_proof",
+        "false_receipt",
+        "stale_partial",
+        "stale_pending",
         "wrong_scope",
         "wrong_status",
         "wrong_precondition",
@@ -86,6 +89,27 @@ def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
                 "subtest": "imaginary passing test",
                 "reason": "not real",
             }
+        case "false_receipt":
+            proof = next(
+                c["proof"]
+                for c in inventory["contracts"]
+                if c["proof"]["state"] == "partial"
+            )
+            proof.update(
+                file="nix/checks/nixos-admin/test.py", subtest="imaginary_receipt"
+            )
+        case "stale_partial" | "stale_pending":
+            proof = next(
+                c["proof"]
+                for c in inventory["contracts"]
+                if c["id"] == "personal.items.json"
+            )
+            if mutation == "stale_partial":
+                proof["state"] = "partial"
+            else:
+                proof.update(
+                    state="pending", file=None, subtest="planned: personal.items.json"
+                )
         case "wrong_scope":
             personal["request"]["path"] = "/groups/303/items"
         case "wrong_status":

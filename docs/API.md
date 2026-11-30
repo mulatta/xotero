@@ -8,9 +8,10 @@
 
 Each behavior below is one of two levels:
 
-- **Verified.** A NixOS subtest exercises it against real PostgreSQL and
-  RustFS, and its inventory entry in `checks/contracts/data/web-api.json` has
-  proof state `covered` naming that subtest.
+- **Verified.** A NixOS test exercises it against real PostgreSQL and RustFS,
+  and its inventory entry in `checks/contracts/data/web-api.json` has proof
+  state `covered` naming the proving unit: a driver subtest in `nixos-sync` or
+  `nixos-key-auth`, or a scenario receipt in `nixos-admin`.
 - **Target.** The inventory records the upstream wire shape in a fixture, but
   the proof state is still `pending` or `partial`. The server may differ.
 
