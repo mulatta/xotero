@@ -1694,6 +1694,27 @@ with subtest("personal listings match the 22a fixtures"):
 with subtest("private-group listings match the 22a fixtures"):
     check_listing_fixtures("private-group", "/groups/303", 303)
 
+with subtest("personal and private-group item listings respect trash filters"):
+    all_keys = {
+        item["key"]
+        for write in listing_seed["writes"]
+        if write["path_suffix"] == "/items"
+        for item in write["body"]
+    }
+    trash_keys = {"TRSH2222"}
+    active_keys = all_keys - trash_keys
+    for prefix in ("/users/101", "/groups/303"):
+        for suffix, expected_keys in (
+            ("/items?format=keys", active_keys),
+            ("/items?format=keys&includeTrashed=0", active_keys),
+            ("/items?format=keys&includeTrashed=1", all_keys),
+            ("/items/trash?format=keys&includeTrashed=1", trash_keys),
+        ):
+            status, headers, body = listing_get(f"{base}{prefix}{suffix}")
+            assert status == 200, (prefix, suffix, status)
+            assert sorted(listing_keys("keys", body)) == sorted(expected_keys), (prefix, suffix, body)
+            assert headers["total-results"] == str(len(expected_keys)), (prefix, suffix, headers)
+
 with subtest("a concurrent item write leaves the in-flight listing and its version consistent"):
     snapshot_probe = '''
 import json
