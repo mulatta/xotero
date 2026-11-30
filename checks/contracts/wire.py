@@ -81,13 +81,11 @@ def check_write_report(fixture: Fixture) -> None:
         ),
         f"{identity}: overlapping write outcomes",
     )
-    for index in successful.keys() | unchanged.keys() | failed.keys():
-        require(
-            index.isdecimal()
-            and index == str(int(index))
-            and int(index) < len(submitted),
-            f"{identity}: submitted index",
-        )
+    outcomes = successful.keys() | unchanged.keys() | failed.keys()
+    require(
+        outcomes == {str(index) for index in range(len(submitted))},
+        f"{identity}: submitted indices must each have an outcome",
+    )
     header = fixture.response.headers.get("Last-Modified-Version", "")
     require(header.isdecimal(), f"{identity}: write version header")
     versions = []
