@@ -17,9 +17,6 @@ from pydantic import TypeAdapter, ValidationError
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
-# Each VM test names its proving unit differently. The driver scripts wrap a
-# scenario in a subtest; nixos-admin runs guest scripts that record one receipt
-# per scenario, so a proof there names the receipt key.
 PROOF_UNITS = {
     "nix/checks/nixos-sync/test.py": r'with subtest\("{}"\):',
     "nix/checks/nixos-key-auth/test.py": r'with subtest\("{}"\):',
