@@ -6,6 +6,7 @@ import pytest
 from fixtures import ContractError, validate_fixture
 from models import Contract, Fixture
 from test_validator import DATA
+from wire import validate_wire
 
 
 def write_case(scope="personal"):
@@ -169,14 +170,47 @@ def test_successful_write_must_match_submitted_object(scope, change):
         validate_fixture(contract, altered)
 
 
-def test_failed_object_does_not_become_successful():
-    # Given separate submitted objects with a success and a per-object failure.
+@pytest.mark.parametrize(
+    ("keys", "unchanged"),
+    [
+        (["ABCD2222"], {}),
+        (["ABCD2222", "EFGH2222", "JKLM2222"], {"0": "ABCD2222", "2": "JKLM2222"}),
+    ],
+    ids=["only-index-missing", "middle-index-missing"],
+)
+def test_bulk_write_rejects_missing_outcome(keys, unchanged):
     contract, original = write_case()
     raw = original.model_dump()
-    raw["request"]["body"].append({"key": "EFGH2222", "version": 0})
-    raw["response"]["body"]["failed"]["1"] = {"key": "EFGH2222", "code": 400}
-    # When the actual boundary checks this report, HTTP success is not all-object success.
+    raw["request"]["body"] = [{"key": key} for key in keys]
+    raw["response"]["body"].update(success={}, successful={}, unchanged=unchanged)
+    with pytest.raises(ContractError):
+        validate_fixture(contract, Fixture.model_validate(raw))
+
+
+def test_bulk_write_accepts_multiple_successes_and_mixed_outcomes():
+    contract, original = write_case()
+    raw = original.model_dump()
+    raw["request"]["body"].extend(
+        [{"key": "EFGH2222"}, {"key": "JKLM2222"}, {"key": "PQRS2222"}]
+    )
+    report = raw["response"]["body"]
+    report["success"]["1"] = "EFGH2222"
+    report["successful"]["1"] = {
+        "key": "EFGH2222",
+        "version": 18,
+        "data": {"key": "EFGH2222", "version": 18},
+    }
+    report["unchanged"]["2"] = "JKLM2222"
+    report["failed"]["3"] = {"key": "PQRS2222", "code": 400}
     assert validate_fixture(contract, Fixture.model_validate(raw)) is None
+
+
+def test_empty_bulk_write_has_no_wire_outcomes():
+    contract, original = write_case()
+    raw = original.model_dump()
+    raw["request"]["body"] = []
+    raw["response"]["body"].update(success={}, successful={})
+    assert validate_wire(contract, Fixture.model_validate(raw)) is None
 
 
 @pytest.mark.parametrize("scope", ["personal", "private-group"])
