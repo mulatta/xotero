@@ -321,10 +321,9 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 - [ ] 30. Connect external Web Library through a session-bound gateway
   - The session gateway supports library reads and personal item creation and
     editing. Verify other write operations as their browser flows land.
-  - Add an optional trusted HTTPS UI origin to the API server and its NixOS
-    module. In split mode, allow credentials for that exact origin, set
-    `Vary: Origin` and use `SameSite=None; Secure` session cookies. Keep
-    `SameSite=Lax` for a shared origin.
+  - The optional trusted HTTPS UI origin applies to web session and gateway
+    requests. The Chromium checks exercise cookie use, preflights and editing
+    in both deployment modes.
   - Define which proxy can supply verified OIDC identity headers.
     Exercise origin and CSRF checks, exact OIDC identity mapping, and
     revocation. Verify the configuration and the gateway against

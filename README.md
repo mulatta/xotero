@@ -101,18 +101,15 @@ services.xotero = {
 Attachment upload limits are set with `uploadConcurrency`, `uploadParts`,
 `uploadMaxBytes`, and `uploadTimeout`.
 
-### Web Library deployment target
+### Web Library deployment
 
-Today the session endpoints accept the origin of `services.xotero.publicUrl`.
-The trusted proxy verifies OIDC claims. Users sign in without an API key.
-The host can then fetch the user's configuration and read their library. A
-signed-in user can create and edit personal items through the session gateway.
-
-The release target lets operators deploy the UI and API independently, behind
-one HTTPS origin or at separate HTTPS origins. In the split deployment the UI
-host supplies the API address, and the operator configures the trusted UI
-origin on the API server. Split hosting and the remaining browser flows are tracked in
-[Tasks 29 to 32](docs/ROADMAP.md#wave-e-exports-and-external-web-library).
+Deploy the UI host and API together or at separate HTTPS origins. Set
+`services.xotero.publicUrl` to the public API address. If the UI has its own
+origin, set `services.xotero.webLibraryOrigin` to that exact HTTPS origin and
+configure the UI host to send credentialed API requests there. The trusted
+proxy verifies OIDC claims. With a live session, users can read their library
+and create and edit personal items. See the
+[session origin contract](docs/API.md#web-library-session-origins).
 
 ## Security
 

@@ -65,9 +65,12 @@ The four server VMs use real PostgreSQL and RustFS.
 The `nixos-web-library` check signs in, finds a private title, creates a book
 and edits its title in the upstream UI under a shared HTTPS origin. It checks
 the saved title after reload and the version in PostgreSQL, then checks that
-logout and session revocation prevent further edits. Separate UI and API
-origins are planned.
-In split mode, capture the browser's unauthenticated OPTIONS at the proxy.
+logout and session revocation prevent further edits. The `nixos-web-library-cross-origin` check runs
+the same flow on two HTTPS hosts under one registrable domain. The first
+private listing makes four application requests. Creating a book and saving
+its title makes three. A cold split session allows up to five browser
+preflights for sign-in and listing, and two for creation and editing.
+The API proxy records OPTIONS separately.
 Check that xotero allows the exact UI origin, returns
 `Access-Control-Allow-Credentials: true` and `Vary: Origin`, and issues a
 `SameSite=None; Secure` cookie. Check `SameSite=Lax` for a shared origin.

@@ -82,8 +82,8 @@ curl --fail-with-body -H "Zotero-API-Key: ${XOTERO_READ_KEY}" \
 | `/xotero/groups` and `/xotero/groups/<id>/…` | Group management under the caller's session and group authority, including membership and ownership. |
 | `/xotero/admin/…` | Instance administration of users, identities, keys, and groups. Requires a live instance-admin session. |
 
-Session-authenticated mutations require the origin of `XOTERO_PUBLIC_URL`
-(`services.xotero.publicUrl`) and the session's CSRF header. Regular API keys
+Session-authenticated mutations require the configured UI origin and the
+session CSRF header. The UI origin defaults to the origin of `XOTERO_PUBLIC_URL`. Regular API keys
 authenticate data requests.
 `GET /xotero/web/config` returns the browser's API configuration after login.
 The session gateway at `/xotero/web/api/…` supports GET and HEAD subject to
@@ -94,6 +94,28 @@ cookie, exact Origin and session CSRF token. PATCH uses the current item
 version. The server checks the live session again inside the write transaction.
 See `global.web.config` and
 `global.web.gateway` in the contract inventory.
+
+### Web Library session origins
+
+The Web Library host supplies the public API origin when it boots the client.
+Set `services.xotero.publicUrl` to the public HTTPS API address. When the UI
+uses another origin, set `services.xotero.webLibraryOrigin` to the UI's HTTPS
+origin, including its port if it uses a nondefault port. The corresponding
+environment variable is `XOTERO_WEB_LIBRARY_ORIGIN`.
+
+The host requests a challenge and signs in through the trusted identity proxy
+at the API origin. It fetches `/xotero/web/config` there and gives the returned
+`apiConfig` to the client. The client and host must use `credentials: "include"`
+for requests to the separate API, including templates. Session writes send the
+CSRF token to the API. The API uses its own origin for pagination and resource
+links. Credentialed CORS applies to the session, config and Web Library API
+paths for the configured UI origin.
+
+The session and browser cookies are host-only, Secure and HttpOnly. The default
+deployment uses SameSite=Lax. The separate-origin configuration uses
+SameSite=None. Browsers that block third-party cookies may still block a
+deployment across different sites. Two HTTPS hosts under the same registrable
+domain support separate origins while keeping cookies in a same-site context.
 
 ## Public metadata and group discovery
 
