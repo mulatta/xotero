@@ -7,6 +7,19 @@ use crate::domain::LibraryId;
 
 use super::{guarded_version, no_change, Outcome};
 
+pub(super) async fn remove_personal_last_page(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    item_key: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("delete from setting where library_id = $1 and key = 'lastPageIndex_u_' || $2")
+        .bind(library_id.get())
+        .bind(item_key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 pub async fn settings(pool: &PgPool, library_id: LibraryId) -> sqlx::Result<Value> {
     let rows = sqlx::query("select key, version, value from setting where library_id = $1")
         .bind(library_id.get())

@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
-use crate::domain::LibraryId;
+use crate::domain::{LibraryAccess, LibraryId};
 use crate::envelope::{Children, Library, LibraryKind};
 use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilter};
 
@@ -583,7 +583,6 @@ pub async fn delete(
     else {
         return Ok(ObjectMutation::Denied);
     };
-    let allow_stored_file_write = access.group_id.is_none() || access.file_write;
     if keys.is_empty() {
         return Ok(match no_change(&mut tx, library_id, expected).await? {
             Outcome::Done(version) => ObjectMutation::Done(version),
@@ -596,25 +595,11 @@ pub async fn delete(
         Outcome::Conflict(current) => return Ok(ObjectMutation::Conflict(current)),
         Outcome::Denied => return Ok(ObjectMutation::Denied),
     };
-    if kind == "item" {
-        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-        super::files::lock_file_references(&mut tx, library_id, &keys).await?;
-    }
-    for key in keys {
-        if kind == "item" && !allow_stored_file_write {
-            let data: Option<Value> = sqlx::query_scalar(
-                "select data from object where library_id = $1 and kind = $2 and key = $3",
-            )
-            .bind(library_id.get())
-            .bind(kind)
-            .bind(key)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if data.as_ref().is_some_and(is_stored_file_attachment) {
-                return Ok(ObjectMutation::FileWriteDenied);
-            }
-        }
-        delete_object(&mut tx, library_id, kind, key, version).await?;
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    match delete_objects(&mut tx, access, kind, &keys, version).await? {
+        Some(DeleteDenied::Notes) => return Ok(ObjectMutation::Denied),
+        Some(DeleteDenied::Files) => return Ok(ObjectMutation::FileWriteDenied),
+        None => {}
     }
     tx.commit().await?;
     Ok(ObjectMutation::Done(version))
@@ -729,10 +714,11 @@ pub async fn write_one(
         }
         None => {
             if current_version.is_some() {
-                if is_item {
-                    super::files::lock_file_references(&mut tx, library_id, &[key]).await?;
+                match delete_objects(&mut tx, access, kind, &[key], version).await? {
+                    Some(DeleteDenied::Notes) => return Ok(Denied),
+                    Some(DeleteDenied::Files) => return Ok(FileWriteDenied),
+                    None => {}
                 }
-                delete_object(&mut tx, library_id, kind, key, version).await?;
             }
             version
         }
@@ -773,6 +759,99 @@ async fn save_object(
         .execute(conn)
         .await?;
     Ok(())
+}
+
+enum DeleteDenied {
+    Notes,
+    Files,
+}
+
+#[derive(sqlx::FromRow)]
+struct DeleteTarget {
+    key: String,
+    descendant_note: bool,
+    stored_file: bool,
+    file_attachment: bool,
+}
+
+async fn delete_objects(
+    conn: &mut PgConnection,
+    access: LibraryAccess,
+    kind: &str,
+    roots: &[&str],
+    version: i64,
+) -> sqlx::Result<Option<DeleteDenied>> {
+    let library_id = access.library_id;
+    let targets: Vec<DeleteTarget> = sqlx::query_as(
+        "with recursive tree(key, item_type, link_mode, descendant) as (
+             select key, item_type, data->>'linkMode', false
+             from object where library_id = $1 and kind = $2 and key = any($3)
+             union
+             select child.key, child.item_type, child.data->>'linkMode', true
+             from tree parent
+             join object child on child.library_id = $1 and child.kind = $2
+             where ($2 = 'collection' and child.data->>'parentCollection' = parent.key)
+                or ($2 = 'item' and child.data->>'parentItem' = parent.key and case parent.item_type
+                      when 'note' then child.item_type = 'attachment'
+                      when 'attachment' then parent.link_mode is distinct from 'linked_url'
+                                             and child.item_type = 'annotation'
+                      when 'annotation' then false
+                      else child.item_type in ('note', 'attachment')
+                   end)
+         )
+         select key,
+                coalesce(item_type = 'note' and bool_or(descendant), false) as descendant_note,
+                coalesce(item_type = 'attachment'
+                         and link_mode in ('imported_file', 'imported_url', 'embedded_image'), false)
+                    or ($2 = 'item' and exists (
+                        select from file where library_id = $1 and item_key = tree.key
+                    )) as stored_file,
+                coalesce(item_type = 'attachment' and link_mode is distinct from 'linked_url',
+                         false) as file_attachment
+         from tree group by key, item_type, link_mode order by key",
+    )
+    .bind(library_id.get())
+    .bind(kind)
+    .bind(roots)
+    .fetch_all(&mut *conn)
+    .await?;
+    if targets.is_empty() {
+        return Ok(None);
+    }
+    let keys: Vec<&str> = targets.iter().map(|target| target.key.as_str()).collect();
+    if kind == "item" {
+        if !access.permissions.notes && targets.iter().any(|target| target.descendant_note) {
+            return Ok(Some(DeleteDenied::Notes));
+        }
+        if access.group_id.is_some()
+            && !access.file_write
+            && targets.iter().any(|target| target.stored_file)
+        {
+            return Ok(Some(DeleteDenied::Files));
+        }
+        super::files::lock_file_references(conn, library_id, &keys).await?;
+    }
+    if kind == "collection" {
+        sqlx::query(
+            "update object set version = $3, data = jsonb_set(
+                 jsonb_set(data, '{collections}', (data->'collections') - $2::text[]),
+                 '{version}', to_jsonb($3::bigint))
+             where library_id = $1 and kind = 'item'
+               and collection_keys && $2 and (data->'collections') ?| $2",
+        )
+        .bind(library_id.get())
+        .bind(&keys)
+        .bind(version)
+        .execute(&mut *conn)
+        .await?;
+    }
+    for target in targets {
+        delete_object(conn, library_id, kind, &target.key, version).await?;
+        if kind == "item" && target.file_attachment && access.group_id.is_none() {
+            super::settings::remove_personal_last_page(conn, library_id, &target.key).await?;
+        }
+    }
+    Ok(None)
 }
 
 async fn delete_object(

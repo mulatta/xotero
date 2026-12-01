@@ -2946,6 +2946,262 @@ assert persisted(303, "item", "UFIL2222") == (before, None, None)
             "drop function reject_single_object_delete()"
         )
 
+
+with subtest("hierarchy DELETE enforces grants and cleans descendants in one version"):
+    psql(
+        "create function reject_hierarchy_delete() returns trigger language plpgsql as "
+        "$$ begin raise exception 'test descendant rollback'; end $$; "
+        "create trigger reject_hierarchy_delete before insert on deletion for each row "
+        "when (new.library_id = 303 and new.key = 'HZNT2222') "
+        "execute function reject_hierarchy_delete()"
+    )
+    hierarchy_probe = r'''
+import hashlib
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+
+import psycopg
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+base, key, no_notes = sys.argv[1:]
+opener = build_opener(NoRedirect())
+personal = "/users/1"
+group = "/groups/303"
+fixture_personal = "/users/101"
+objects = {
+    "HRT22222": {"itemType": "book", "title": "Parent"},
+    "HZNT2222": {"itemType": "note", "note": "Child", "parentItem": "HRT22222"},
+    "HATT2222": {"itemType": "attachment", "linkMode": "imported_file",
+                 "parentItem": "HZNT2222"},
+    "HANN2222": {"itemType": "annotation", "parentItem": "HATT2222"},
+    "HDIR2222": {"itemType": "attachment", "linkMode": "linked_url",
+                 "parentItem": "HRT22222"},
+}
+other = {"itemType": "book", "title": "Keep", "collections": ["HSUB2222", "HKEEP222", "HCLL2222"]}
+collections = {
+    "HCLL2222": {"name": "Parent"},
+    "HSUB2222": {"name": "Child", "parentCollection": "HCLL2222"},
+    "HLEAF222": {"name": "Grandchild", "parentCollection": "HSUB2222"},
+    "HKEEP222": {"name": "Keep"},
+}
+
+
+def request(path, method="GET", data=None, version=None, token=key, expected=200):
+    headers = {"Zotero-API-Key": token, "Zotero-API-Version": "3"}
+    if version is not None:
+        headers["If-Unmodified-Since-Version"] = str(version)
+    if isinstance(data, (dict, list)):
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(data).encode()
+    if isinstance(data, str):
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        data = data.encode()
+    try:
+        response = opener.open(Request(base + path, data, headers, method=method), timeout=20)
+    except HTTPError as error:
+        response = error
+    with response:
+        body = response.read()
+        assert response.status == expected, (method, path, expected, response.status, body)
+        return response.headers, body
+
+
+def version(prefix, token=key):
+    headers, _ = request(prefix + "/items?format=versions", token=token)
+    return int(headers["Last-Modified-Version"])
+
+
+def write(prefix, plural, rows, token=key):
+    url = prefix + "/" + plural
+    _, body = request(url, "POST", [fields | {"key": k} for k, fields in rows.items()],
+                      version(prefix, token), token)
+    result = json.loads(body)
+    assert not result["failed"] and len(result["successful"]) == len(rows), result
+
+
+def feed(prefix, since, token=key):
+    return json.loads(request(f"{prefix}/deleted?since={since}", token=token)[1])
+
+
+def upload(path, payload, md5=None):
+    headers = {"Zotero-API-Key": key, "If-None-Match": "*"}
+    if md5 is not None:
+        headers = {"Zotero-API-Key": key, "If-Match": md5}
+    auth = Request(base + path, urlencode({
+        "md5": hashlib.md5(payload).hexdigest(), "filename": "hierarchy.txt",
+        "filesize": len(payload), "mtime": 10,
+    }).encode(), headers)
+    with urlopen(auth, timeout=20) as response:
+        token = json.load(response)["uploadKey"]
+    request("/uploads/" + token, "POST", payload, expected=201)
+    return urlencode({"upload": token})
+
+
+def wait_for_blocker(db, future, blocker):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if future.done():
+            raise AssertionError(("request bypassed PostgreSQL lock", future.result()))
+        db.execute("select pg_stat_clear_snapshot()")
+        rows = db.execute(
+            "select pid from pg_stat_activity where %s = any(pg_blocking_pids(pid))", (blocker,),
+        ).fetchall()
+        if rows:
+            assert len(rows) == 1, rows
+            return rows[0][0]
+        time.sleep(0.02)
+    raise AssertionError(("request never waited for PostgreSQL lock", blocker))
+
+
+write(personal, "items", objects, "testtoken")
+request(personal + "/settings", "POST", {
+    "lastPageIndex_u_HATT2222": {"value": 2},
+    "lastPageIndex_u_HDIR2222": {"value": 3},
+    "lastPageIndex_g303_HATT2222": {"value": 4},
+}, version(personal, "testtoken"), "testtoken", expected=204)
+personal_before = version(personal, "testtoken")
+personal_root = personal + "/items/HRT22222"
+request(personal_root, "DELETE", version=personal_before, token=no_notes, expected=403)
+request(personal + "/items?itemKey=HRT22222,HZNT2222", "DELETE",
+        version=personal_before, token=no_notes, expected=403)
+assert version(personal, "testtoken") == personal_before
+assert feed(personal, personal_before, "testtoken")["items"] == []
+for k in objects:
+    request(personal + "/items/" + k, token="testtoken")
+
+write(group, "items", objects)
+write(fixture_personal, "items", {"HRT22222": objects["HRT22222"]})
+root = group + "/items/HRT22222"
+attachment = group + "/items/HATT2222"
+file_url = attachment + "/file"
+fulltext = attachment + "/fulltext"
+object_version = int(request(root)[0]["Last-Modified-Version"])
+body = b"hierarchy bytes"
+registered = upload(file_url, body)
+request(file_url, "POST", registered, expected=204)
+location = request(file_url, expected=302)[0]["Location"]
+with urlopen(location, timeout=20) as download:
+    assert download.read() == body
+request(fulltext, "PUT", {"content": "hierarchy text"}, expected=204)
+before = version(group)
+request(root, "DELETE", version=object_version, expected=500)
+assert version(group) == before
+assert feed(group, before)["items"] == []
+assert request(file_url, expected=302)[0]["Location"]
+assert json.loads(request(fulltext)[1])["content"] == "hierarchy text"
+for k in objects:
+    request(group + "/items/" + k)
+
+with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as db:
+    blob = db.execute(
+        "select blob_key from file where library_id=303 and item_key='HATT2222'"
+    ).fetchone()[0]
+    assert not db.execute("select 1 from blob_retirements where blob_key=%s", (blob,)).fetchone()
+    db.execute("drop trigger reject_hierarchy_delete on deletion")
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        with db.transaction():
+            db.execute("select id from library where id=303 for update")
+            denied = clients.submit(request, root, "DELETE", version=object_version, expected=403)
+            wait_for_blocker(db, denied, db.info.backend_pid)
+            db.execute("update groups set file_editing='none' where id=303")
+        denied.result()
+        request(group + "/items?itemKey=HRT22222,HZNT2222", "DELETE",
+                version=before, expected=403)
+        assert version(group) == before and feed(group, before)["items"] == []
+        assert request(file_url, expected=302)[0]["Location"]
+        db.execute("update groups set file_editing='members' where id=303")
+        replacement = upload(file_url, b"concurrent replacement", hashlib.md5(body).hexdigest())
+        with db.transaction():
+            db.execute("""
+                select key from object where library_id=303 and kind='item'
+                and key='HATT2222' for update
+            """)
+            deleted = clients.submit(request, root, "DELETE", version=object_version, expected=204)
+            delete_pid = wait_for_blocker(db, deleted, db.info.backend_pid)
+            registration = clients.submit(request, file_url, "POST", replacement, expected=409)
+            wait_for_blocker(db, registration, delete_pid)
+        assert int(deleted.result()[0]["Last-Modified-Version"]) == before + 1
+        registration.result()
+    assert not db.execute(
+        "select 1 from fulltext where library_id=303 and item_key='HATT2222'"
+    ).fetchone()
+    assert db.execute(
+        "select state from blob_retirements where blob_key=%s", (blob,)
+    ).fetchone() == ("queued",)
+    assert db.execute(
+        "select distinct version from deletion where library_id=303 and kind='item' "
+        "and key=any(%s)", (list(objects),),
+    ).fetchall() == [(before + 1,)]
+
+for k in objects:
+    request(group + "/items/" + k, expected=404)
+assert sorted(feed(group, before)["items"]) == sorted(objects)
+assert feed(group, before + 1)["items"] == []
+assert json.loads(request(group + f"/fulltext?since={before - 1}")[1]) == {}
+request(file_url, expected=404)
+with urlopen(location, timeout=20) as download:
+    assert download.read() == body
+request(fixture_personal + "/items/HRT22222")
+
+person_before = version(personal, "testtoken")
+for k in objects:
+    request(personal + "/items/" + k, token="testtoken")
+headers, _ = request(personal + "/items?itemKey=HRT22222,HZNT2222,HABSENT2", "DELETE",
+                     version=person_before, token="testtoken", expected=204)
+assert int(headers["Last-Modified-Version"]) == person_before + 1
+person_deleted = feed(personal, person_before, "testtoken")
+assert sorted(person_deleted["items"]) == sorted(objects)
+assert person_deleted["settings"] == []
+settings = json.loads(request(personal + "/settings", token="testtoken")[1])
+assert "lastPageIndex_u_HATT2222" not in settings
+assert settings["lastPageIndex_u_HDIR2222"]["value"] == 3
+assert settings["lastPageIndex_g303_HATT2222"]["value"] == 4
+
+for prefix in (group, fixture_personal):
+    write(prefix, "collections", collections)
+    write(prefix, "items", {"HMEM2222": other})
+unrelated_item = request(fixture_personal + "/items/HMEM2222")[1]
+for single, prefix in ((True, group), (False, fixture_personal)):
+    before = version(prefix)
+    url = prefix + "/collections"
+    path = url + "/HCLL2222" if single else url + "?collectionKey=HCLL2222,HSUB2222"
+    headers, _ = request(path, "DELETE", version=before, expected=204)
+    assert int(headers["Last-Modified-Version"]) == before + 1
+    for k in ("HCLL2222", "HSUB2222", "HLEAF222"):
+        request(url + "/" + k, expected=404)
+    request(url + "/HKEEP222")
+    item = json.loads(request(prefix + "/items/HMEM2222")[1])["data"]
+    assert item["collections"] == ["HKEEP222"] and item["version"] == before + 1, item
+    assert sorted(feed(prefix, before)["collections"]) == ["HCLL2222", "HLEAF222", "HSUB2222"]
+    assert feed(prefix, before)["items"] == []
+    if single:
+        assert request(fixture_personal + "/items/HMEM2222")[1] == unrelated_item
+        request(fixture_personal + "/collections/HLEAF222")
+'''
+    try:
+        machine.succeed(
+            "sudo -u xotero python3 -c "
+            + shlex.join([hierarchy_probe, base, listing_key, notes_writer_token]),
+            timeout=120,
+        )
+    finally:
+        psql(
+            "update groups set file_editing = 'members' where id = 303; "
+            "drop trigger if exists reject_hierarchy_delete on deletion; "
+            "drop function reject_hierarchy_delete()"
+        )
+
+
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
     machine.succeed("dd if=/dev/zero of=/tmp/sdk-large bs=1M count=9 status=none")
