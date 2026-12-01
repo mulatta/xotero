@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zotero Web Library</title>
+  <link rel="stylesheet" href="/static/web-library/zotero-web-library.css">
+</head>
+<body>
+  <button id="sign-in" type="button" hidden>Sign in</button>
+  <button id="sign-out" type="button" hidden>Sign out</button>
+  <div id="zotero-web-library"></div>
+  <script id="zotero-web-library-config" type="application/json"></script>
+  <script id="zotero-web-library-menu-config" type="application/json">
+    {"desktop": [], "mobile": []}
+  </script>
+  <script type="module">
+    const sessionPath = "/xotero/web/session";
+    const signIn = document.getElementById("sign-in");
+    const signOut = document.getElementById("sign-out");
+
+    async function checkedFetch(path, options) {
+      const response = await fetch(path, options);
+      if (!response.ok) {
+        throw new Error(`${response.status} for ${path}`);
+      }
+      return response;
+    }
+
+    signIn.addEventListener("click", async () => {
+      const { csrfToken } = await (await checkedFetch(sessionPath)).json();
+      const session = await checkedFetch(sessionPath, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer fixture-reader-auth",
+          "X-Xotero-CSRF": csrfToken,
+        },
+      });
+      sessionStorage.setItem("csrfToken", (await session.json()).csrfToken);
+      location.assign("/");
+    });
+
+    signOut.addEventListener("click", async () => {
+      await checkedFetch(sessionPath + "/logout", {
+        method: "POST",
+        headers: { "X-Xotero-CSRF": sessionStorage.getItem("csrfToken") },
+      });
+      sessionStorage.removeItem("csrfToken");
+      location.assign("/");
+    });
+
+    const response = await fetch("/xotero/web/config");
+    if (response.status === 401) {
+      signIn.hidden = false;
+    } else if (response.ok) {
+      const { userID, ...config } = await response.json();
+      document.getElementById("zotero-web-library-config").textContent =
+        JSON.stringify({
+          ...config,
+          userId: String(userID),
+          userSlug: "reader",
+          libraries: { includeUserGroups: false },
+          streamingApiUrl: "",
+        });
+      signOut.hidden = false;
+      const bundle = document.createElement("script");
+      bundle.src = "/static/web-library/zotero-web-library.js";
+      document.body.append(bundle);
+    } else {
+      throw new Error(`${response.status} for Web Library config`);
+    }
+  </script>
+</body>
+</html>

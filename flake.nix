@@ -86,6 +86,7 @@
           nixos-key-auth = import ./nix/checks/nixos-key-auth { inherit pkgs self; };
           nixos-operations = import ./nix/checks/nixos-operations { inherit pkgs self; };
           nixos-sync = import ./nix/checks/nixos-sync { inherit pkgs self; };
+          nixos-web-library = import ./nix/checks/nixos-web-library { inherit pkgs self; };
         }
       );
 
