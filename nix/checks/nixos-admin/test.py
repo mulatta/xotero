@@ -2002,7 +2002,7 @@ try:
 
     requested_group=f"/groups/{gid}/items"
     compare_web_list(requested_group+"?limit=1&sort=title&direction=asc",
-        web_member,member_key["token"],"GRUPPF22")
+        web_member,member_key["token"],"PENDNG22")
     assert web_read(f"/groups/{gid}",web_owner)[0]==404
     assert web_read(f"/groups/{gid}",web_member)[0]==200
     assert web_read(requested_group,web_owner)[0]==403
@@ -2017,16 +2017,18 @@ try:
     status,body,_=web_read("/users/202/items")
     assert status==200 and note_key not in {item["key"] for item in json.loads(body)}
     assert web_read("/users/202/items/WEBREAD2/file")[0]==403
-    sql("update api_key_user_permissions set library=false where api_key_id=%s",(web_key_id,))
+    sql("update api_key_user_permissions set library=false, write=false where api_key_id=%s",(web_key_id,))
     assert web_read("/users/202/items")[0]==403
     sql("update api_key_all_groups_permissions set library=false, write=false where api_key_id=%s",
         (web_key_id,))
     assert web_read(requested_group)[0]==403
     sql("update api_key_all_groups_permissions set library=true where api_key_id=%s",(web_key_id,))
-    sql("delete from group_memberships where group_id=%s and user_id=202",(gid,))
-    assert web_read(requested_group)[0]==403
-    assert web_read(file_path)[0]==403
-    sql("insert into group_memberships(group_id,user_id,role) values(%s,202,'member')",(gid,))
+    sql("insert into group_memberships(group_id,user_id,role) values(%s,101,'member')",(gid,))
+    assert web_read(requested_group,web_owner)[0]==200
+    assert web_read(file_path,web_owner)[0]==302
+    sql("delete from group_memberships where group_id=%s and user_id=101",(gid,))
+    assert web_read(requested_group,web_owner)[0]==403
+    assert web_read(file_path,web_owner)[0]==403
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         with connect() as blocker:
