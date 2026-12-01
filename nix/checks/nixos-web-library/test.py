@@ -1,3 +1,4 @@
+import json
 import shlex
 import uuid
 
@@ -9,12 +10,37 @@ machine.wait_for_open_port(8189)
 machine.wait_for_unit("web-library-static.service")
 machine.wait_for_open_port(8090)
 
+cors = {
+    "CORSRules": [
+        {
+            "AllowedOrigins": ["https://library.example.test"],
+            "AllowedMethods": ["GET"],
+            "AllowedHeaders": ["Range"],
+            "ExposeHeaders": ["Content-Range"],
+        }
+    ]
+}
+machine.succeed("aws s3 mb s3://zotero")
+machine.succeed(
+    "aws s3api put-bucket-cors --bucket zotero --cors-configuration "
+    + shlex.quote(json.dumps(cors))
+)
+machine.succeed("printf notes | aws s3 cp - s3://zotero/notes.txt")
+
 sql = f"""
     insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBBOOK2', 0,
            jsonb_build_object('key', 'WEBBOOK2', 'version', 0, 'itemType', 'book',
                               'title', '{title}', 'creators', jsonb_build_array())
-    from personal_libraries where user_id = 101
+    from personal_libraries where user_id = 101;
+    insert into object (library_id, kind, key, version, data)
+    select library_id, 'item', 'WEBATT22', 0,
+           jsonb_build_object('key', 'WEBATT22', 'itemType', 'attachment', 'linkMode', 'imported_file',
+                              'contentType', 'text/plain', 'title', 'Browser attachment')
+    from personal_libraries where user_id = 101;
+    insert into file (library_id, item_key, md5, blob_md5, filename, filesize, mtime, version, blob_key)
+    select library_id, 'WEBATT22', md5('notes'), md5('notes'), 'notes.txt', 5, 0, 0, 'notes.txt'
+    from personal_libraries where user_id = 101;
 """
 machine.succeed(
     f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sql)}"

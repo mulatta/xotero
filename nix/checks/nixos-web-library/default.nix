@@ -24,7 +24,10 @@ testPkgs.testers.runNixOSTest {
   name = "xotero-web-library";
 
   nodes.machine = {
-    imports = [ self.nixosModules.xotero ];
+    imports = [
+      self.nixosModules.xotero
+      (import ../aws-client.nix { pkgs = testPkgs; })
+    ];
     virtualisation.memorySize = 3072;
     networking.hosts."127.0.0.1" = [ host ];
 
@@ -39,6 +42,8 @@ testPkgs.testers.runNixOSTest {
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
       s3 = {
         endpoint = "http://127.0.0.1:9000";
+        region = "us-east-1";
+        presignTtl = 4;
         accessKeyFile = testPkgs.writeText "web-test-s3-access" "rustfsadmin";
         secretKeyFile = testPkgs.writeText "web-test-s3-secret" "rustfsadmin";
       };

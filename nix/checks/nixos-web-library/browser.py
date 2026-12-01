@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 from typing import TypedDict
@@ -71,15 +72,20 @@ try:
             env=os.environ | {"XDG_DATA_HOME": browser_data},
         )
         context = browser.new_context(service_workers="block")
+        signed_url = ""
         context.on(
             "response", lambda response: record(response.request, response.status)
         )
 
         def filter_request(route: Route) -> None:
-            if local(route.request.url):
+            if route.request.url == signed_url:
+                headers = route.request.all_headers()
+                assert {"authorization", "cookie", "zotero-api-key"}.isdisjoint(headers)
+                route.continue_()
+            elif local(route.request.url):
                 route.continue_()
             else:
-                external.append(route.request.url)
+                external.append(route.request.url.partition("?")[0])
                 route.abort()
 
         def reject_websocket(route: WebSocketRoute) -> None:
@@ -166,6 +172,40 @@ try:
         ):
             assert boot_responses[(pathname, 200)], boot_responses
         page.screenshot(path="/tmp/web-library.png")
+
+        view_path = library_path + "/items/WEBATT22/file/view/url"
+        signed_url = page.evaluate(
+            """async path => {
+                const res = await fetch(path);
+                if (res.status !== 200) throw new Error('View URL status ' + res.status);
+                return res.text();
+            }""",
+            view_path,
+        )
+        parts = urlsplit(signed_url)
+        assert (parts.scheme, parts.netloc, parts.path) == (
+            "http",
+            "127.0.0.1:9000",
+            "/zotero/notes.txt",
+        )
+        ranged = page.evaluate(
+            """async url => {
+                const res = await fetch(url, {
+                    credentials: 'omit', headers: { Range: 'bytes=1-3' }
+                });
+                return [res.status, res.headers.get('Content-Range'), await res.text()];
+            }""",
+            signed_url,
+        )
+        assert ranged == [206, "bytes 1-3/5", "ote"], ranged
+        ttl = int(parse_qs(parts.query)["X-Amz-Expires"][0])
+        assert ttl == 4
+        time.sleep(ttl + 1)
+        storage_page = context.new_page()
+        expired = storage_page.goto(signed_url)
+        assert expired is not None and expired.status == 403
+        assert b"AccessDenied" in expired.body()
+        storage_page.close()
 
         with page.expect_response(
             lambda response: response.url == origin + session_path + "/logout"
