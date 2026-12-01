@@ -5,14 +5,15 @@ use std::sync::{Arc, LazyLock};
 use axum::{
     body::{Body, Bytes, HttpBody},
     extract::{Request, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use sha2::{Digest, Sha256};
 
-use crate::domain::{LibraryAccess, RequestContext};
+use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
 use crate::error::server_error;
+use crate::handlers::web_session;
 use crate::http::access::request_access_scope;
 use crate::http::validation::{
     is_attachment_permission_path, is_group_discovery_path, is_public_metadata_path,
@@ -122,7 +123,7 @@ async fn authenticate_request(
             store::bootstrap_principal(&state.pool, state.config.user_id)
                 .await?
                 .map(|principal| RequestContext {
-                    presented_key: token.to_owned(),
+                    credential: RequestCredential::ApiKey(token.to_owned()),
                     principal,
                     permissions,
                     api_key_id: None,
@@ -133,11 +134,124 @@ async fn authenticate_request(
     Ok(store::authenticate_api_key(&state.pool, digest.as_slice())
         .await?
         .map(|(api_key_id, principal, permissions)| RequestContext {
-            presented_key: token.to_owned(),
+            credential: RequestCredential::ApiKey(token.to_owned()),
             principal,
             permissions,
             api_key_id: Some(api_key_id),
         }))
+}
+
+enum LibraryAccessError {
+    Missing,
+    Denied(&'static str),
+    Database(sqlx::Error),
+}
+
+impl IntoResponse for LibraryAccessError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Missing => StatusCode::NOT_FOUND.into_response(),
+            Self::Denied(message) => (StatusCode::FORBIDDEN, message).into_response(),
+            Self::Database(error) => server_error("resolve group library", error),
+        }
+    }
+}
+
+async fn library_access(
+    state: &AppState,
+    path: &str,
+    context: &RequestContext,
+) -> Result<Option<LibraryAccess>, LibraryAccessError> {
+    let is_group_discovery = is_group_discovery_path(path);
+    match path_user_id(path) {
+        Ok(Some(path_user_id)) if path_user_id == context.principal.user_id.get() => {}
+        Ok(Some(_)) if is_group_discovery => {}
+        Ok(Some(_)) => return Err(LibraryAccessError::Denied("user access denied")),
+        Err(()) => return Err(LibraryAccessError::Missing),
+        Ok(None) => {}
+    }
+    let group_id = match path_group_data_id(path) {
+        Ok(group_id) => group_id,
+        Err(()) => return Err(LibraryAccessError::Missing),
+    };
+    let access = if let Some(group_id) = group_id {
+        match store::resolve_group_library(
+            &state.pool,
+            group_id,
+            context.principal.user_id,
+            context.api_key_id,
+            context.api_key_id.is_none().then_some(context.permissions),
+        )
+        .await
+        {
+            Ok(store::GroupLibraryResolution::Allowed(access)) => Some(access),
+            Ok(store::GroupLibraryResolution::Denied) => {
+                return Err(LibraryAccessError::Denied("group access denied"));
+            }
+            Ok(store::GroupLibraryResolution::Missing) => {
+                return Err(LibraryAccessError::Missing);
+            }
+            Err(error) => return Err(LibraryAccessError::Database(error)),
+        }
+    } else if path != "/keys/current" && !is_group_discovery {
+        if !context.permissions.library {
+            return Err(LibraryAccessError::Denied("library access denied"));
+        }
+        Some(LibraryAccess {
+            library_id: context.principal.library_id,
+            group_id: None,
+            permissions: context.permissions,
+            is_admin: true,
+            file_write: context.permissions.write && context.permissions.files,
+        })
+    } else {
+        None
+    };
+    let is_attachment_path = is_attachment_permission_path(path);
+    if is_attachment_path && access.is_some_and(|access| !access.permissions.files) {
+        return Err(LibraryAccessError::Denied("file access denied"));
+    }
+    Ok(access)
+}
+
+pub(crate) async fn web_read(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method();
+    let path = request.uri().path();
+    tracing::info!(%method, path, "web read");
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return next.run(request).await;
+    }
+    let proof = match web_session::session_proof(request.headers(), &state.config.web_origin, false)
+    {
+        Ok(proof) => Arc::new(proof),
+        Err(status) => return status.into_response(),
+    };
+    let context = match store::authenticate_web_read(&state.pool, proof).await {
+        Ok(Some(context)) => context,
+        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(_) => return web_session::failure(),
+    };
+    let access = if is_public_metadata_path(path) || path == web_session::WEB_CONFIG_PATH {
+        None
+    } else {
+        match library_access(&state, path, &context).await {
+            Ok(access) => access.map(|mut access| {
+                access.permissions.write = false;
+                access.file_write = false;
+                access
+            }),
+            Err(error) => return error.into_response(),
+        }
+    };
+    request.extensions_mut().insert(context);
+    match access {
+        Some(access) => request_access_scope(access, next.run(request)).await,
+        None => next.run(request).await,
+    }
 }
 
 /// Decode gzip write bodies, log safe routing metadata, and reject anything
@@ -228,55 +342,11 @@ pub(crate) async fn log_and_auth(
             Ok(None) => return (StatusCode::FORBIDDEN, "invalid API key").into_response(),
             Err(error) => return server_error("API key authentication", error),
         };
-        let is_group_discovery = is_group_discovery_path(&path);
-        match path_user_id(&path) {
-            Ok(Some(path_user_id)) if path_user_id == context.principal.user_id.get() => {}
-            Ok(Some(_)) if is_group_discovery => {}
-            Ok(Some(_)) => return (StatusCode::FORBIDDEN, "user access denied").into_response(),
-            Err(()) => return StatusCode::NOT_FOUND.into_response(),
-            Ok(None) => {}
-        }
-        let group_id = match path_group_data_id(&path) {
-            Ok(group_id) => group_id,
-            Err(()) => return StatusCode::NOT_FOUND.into_response(),
-        };
-        let access = if let Some(group_id) = group_id {
-            match store::resolve_group_library(
-                &state.pool,
-                group_id,
-                context.principal.user_id,
-                context.api_key_id,
-                context.api_key_id.is_none().then_some(context.permissions),
-            )
-            .await
-            {
-                Ok(store::GroupLibraryResolution::Allowed(access)) => Some(access),
-                Ok(store::GroupLibraryResolution::Denied) => {
-                    return (StatusCode::FORBIDDEN, "group access denied").into_response();
-                }
-                Ok(store::GroupLibraryResolution::Missing) => {
-                    return StatusCode::NOT_FOUND.into_response();
-                }
-                Err(error) => return server_error("resolve group library", error),
-            }
-        } else if path != "/keys/current" && !is_group_discovery {
-            if !context.permissions.library {
-                return (StatusCode::FORBIDDEN, "library access denied").into_response();
-            }
-            Some(LibraryAccess {
-                library_id: context.principal.library_id,
-                group_id: None,
-                permissions: context.permissions,
-                is_admin: true,
-                file_write: context.permissions.write && context.permissions.files,
-            })
-        } else {
-            None
+        let access = match library_access(&state, &path, &context).await {
+            Ok(access) => access,
+            Err(error) => return error.into_response(),
         };
         let is_attachment_path = is_attachment_permission_path(&path);
-        if is_attachment_path && access.is_some_and(|access| !access.permissions.files) {
-            return (StatusCode::FORBIDDEN, "file access denied").into_response();
-        }
         let mutating = matches!(
             parts.method,
             axum::http::Method::POST

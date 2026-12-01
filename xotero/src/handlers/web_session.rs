@@ -2,11 +2,15 @@ use axum::{
     extract::State,
     http::{header::SET_COOKIE, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use sha2::{Digest, Sha256};
 
+use crate::domain::RequestContext;
 use crate::{store, AppState};
+
+pub(crate) const WEB_API_PREFIX: &str = "/xotero/web/api";
+pub(crate) const WEB_CONFIG_PATH: &str = "/xotero/web/config";
 
 const BROWSER: &str = "__Host-xotero-browser";
 const SESSION: &str = "__Host-xotero-session";
@@ -42,7 +46,7 @@ pub(super) fn digest(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
 }
 
-pub(super) fn session_proof(
+pub(crate) fn session_proof(
     headers: &HeaderMap,
     origin: &str,
     mutation: bool,
@@ -88,14 +92,18 @@ fn set_cookie(response: &mut Response, name: &str, token: &str, lifetime: u32) {
     }
 }
 
-fn private(mut response: Response) -> Response {
+pub(crate) fn private(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static("no-store"));
     response
 }
 
-fn failure() -> Response {
+pub(crate) async fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, "Not found").into_response()
+}
+
+pub(crate) fn failure() -> Response {
     // SQLx errors may contain failing rows or identity claims. Never log them.
     tracing::error!("Web session operation failed");
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -110,6 +118,27 @@ async fn forbidden(state: &AppState, action: store::WebSessionAction) -> Respons
         Ok(()) => StatusCode::FORBIDDEN.into_response(),
         Err(_) => failure(),
     }
+}
+
+pub(crate) async fn config(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+) -> Json<serde_json::Value> {
+    let (scheme, authority) = state
+        .config
+        .web_origin
+        .split_once("://")
+        .expect("configured web origin includes a scheme");
+    Json(serde_json::json!({
+        "userID": context.principal.user_id.get(),
+        "apiKey": "",
+        "apiConfig": {
+            "apiAuthorityPart": authority,
+            "apiScheme": scheme,
+            "apiPath": format!("{}/", WEB_API_PREFIX.trim_start_matches('/')),
+            "credentials": "same-origin"
+        },
+    }))
 }
 
 pub(crate) async fn challenge(State(state): State<AppState>, headers: HeaderMap) -> Response {

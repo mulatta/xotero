@@ -548,6 +548,8 @@ def wait_edge(blocker,count=1):
 class Proxy(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.forward()
+    def do_HEAD(self):
+        self.forward()
     def do_POST(self):
         self.forward()
     def do_PATCH(self):
@@ -1938,6 +1940,117 @@ try:
     assert status==302
     signed_url=headers["location"]
     assert download(signed_url)==(200,b"registered group bytes")
+    web_prefix="/xotero/web/api"
+    config_path="/xotero/web/config"
+    web_owner,web_owner_csrf=login()
+    web_member,web_member_csrf=login(user="second",user_id=202)
+
+    def web_read(path,cookies=web_member,method="GET",extra=()):
+        status,body,headers=request(method,web_prefix+path,cookies,user=None,
+            request_origin=None,extra=extra)
+        assert headers["Cache-Control"]=="no-store"
+        assert not headers.get_all("Set-Cookie")
+        return status,body,headers
+
+    for cookies,user_id in ((web_owner,101),(web_member,202)):
+        status,body,headers=request("GET",config_path,cookies,user=None,request_origin=None)
+        assert status==200 and headers["Content-Type"]=="application/json"
+        assert headers["Cache-Control"]=="no-store" and not headers.get_all("Set-Cookie")
+        assert json.loads(body)=={"userID":user_id,"apiKey":"","apiConfig":{
+            "apiAuthorityPart":"library.example.test","apiScheme":"https",
+            "apiPath":"xotero/web/api/","credentials":"same-origin"}}
+
+    personal_scope={"user":{"library":True,"notes":True,"write":False,"files":True},
+        "groups":{"all":{"library":False,"write":False},"individual":[]}}
+    web_member_key=mint(personal_scope,cookies=web_member,token=web_member_csrf)
+    personal_reads=[
+        (101,1,web_owner,preserved_key),
+        (202,22,web_member,web_member_key["token"]),
+    ]
+    note_key="WEBNTE22"
+    for user_id,library,cookies,credential in personal_reads:
+        for key,data in [
+            ("WEBREAD2",{"itemType":"book","title":f"Reader {user_id}"}),
+            (note_key,{"itemType":"note","note":"Private note"}),
+        ]:
+            sql("""insert into object(library_id,kind,key,version,data)
+                values(%s,'item',%s,0,%s::jsonb)""",(library,key,json.dumps({"key":key,"version":0}|data)))
+
+    def compare_web_list(path,cookies,credential,expected_key):
+        status,body,headers=web_read(path,cookies)
+        direct_status,direct_body,direct_headers=data_call("GET",path,credential=credential)
+        assert status==direct_status==200,(status,direct_status,body)
+        for header in ("content-type","last-modified-version","total-results","zotero-schema-version"):
+            assert headers[header]==direct_headers[header],header
+        assert json.loads(body.replace((origin+web_prefix).encode(),origin.encode()))==json.loads(direct_body)
+        assert json.loads(body)[0]["key"]==expected_key
+        assert headers["Link"].replace(origin+web_prefix,origin)==direct_headers["link"]
+        assert ("<"+origin+web_prefix+path.split("?")[0]+"?") in headers["Link"]
+        assert json.loads(body)[0]["links"]["self"]["href"].startswith(origin+web_prefix+"/")
+
+    for user_id,_,cookies,credential in personal_reads:
+        path=f"/users/{user_id}/items?limit=1&sort=title&direction=asc"
+        compare_web_list(path,cookies,credential,note_key)
+        assert web_read(path,{},extra=[("Zotero-API-Key",credential)])[0]==401
+    assert web_read("/users/101/items",web_member)[0]==403
+    assert web_read("/users/202/items",web_owner)[0]==403
+    assert web_read("/itemTypes",web_member)[0]==200
+    assert web_read("/items/new?itemType=book",web_member)[0]==200
+    assert web_read("/users/202/items",web_member,"HEAD")[1]==b""
+    assert web_read("/users/202/items",web_member,"POST",[
+        ("Zotero-API-Key",member_key["token"]),("X-Xotero-CSRF",web_member_csrf)])[0]==405
+
+    requested_group=f"/groups/{gid}/items"
+    compare_web_list(requested_group+"?limit=1&sort=title&direction=asc",
+        web_member,member_key["token"],"GRUPPF22")
+    assert web_read(f"/groups/{gid}",web_owner)[0]==404
+    assert web_read(f"/groups/{gid}",web_member)[0]==200
+    assert web_read(requested_group,web_owner)[0]==403
+    file_path=requested_group+"/GRUPPF22/file"
+    status,_,headers=web_read(file_path)
+    assert status==302 and download(headers["Location"])==(200,b"registered group bytes")
+
+    web_key_id=sql("select api_key_id from web_sessions where token_hash=%s",
+        (token_hash(web_member),))[0][0]
+    sql("update api_key_user_permissions set notes=false, files=false where api_key_id=%s",
+        (web_key_id,))
+    status,body,_=web_read("/users/202/items")
+    assert status==200 and note_key not in {item["key"] for item in json.loads(body)}
+    assert web_read("/users/202/items/WEBREAD2/file")[0]==403
+    sql("update api_key_user_permissions set library=false where api_key_id=%s",(web_key_id,))
+    assert web_read("/users/202/items")[0]==403
+    sql("update api_key_all_groups_permissions set library=false, write=false where api_key_id=%s",
+        (web_key_id,))
+    assert web_read(requested_group)[0]==403
+    sql("update api_key_all_groups_permissions set library=true where api_key_id=%s",(web_key_id,))
+    sql("delete from group_memberships where group_id=%s and user_id=202",(gid,))
+    assert web_read(requested_group)[0]==403
+    assert web_read(file_path)[0]==403
+    sql("insert into group_memberships(group_id,user_id,role) values(%s,202,'member')",(gid,))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        with connect() as blocker:
+            blocker.execute("update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
+                (token_hash(web_member),))
+            future=executor.submit(web_read,file_path)
+            wait_edge(blocker.info.backend_pid)
+            blocker.commit()
+            status,_,headers=future.result(timeout=25)
+            assert status==403 and headers["Location"] is None
+    assert web_read(requested_group)[0]==401
+
+    assert logout(web_owner,web_owner_csrf)==204
+    assert web_read("/users/101/items",web_owner)[0]==401
+    assert request("GET",config_path,web_owner,user=None)[0]==401
+    expired,_=login(user="second",user_id=202)
+    sql("""update web_sessions set created_at=clock_timestamp()-interval '9 hours',
+        expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
+        (token_hash(expired),))
+    assert web_read(requested_group,expired)[0]==401
+    assert request("GET",config_path,expired,user=None)[0]==401
+    print("WEB_SESSION_READ_GATEWAY "+json.dumps({"config":True,"personal_group":True,
+        "scope_and_lifecycle":True,"signed_file":True},sort_keys=True),flush=True)
+
     pending,pending_blob=candidate("PENDNG22",b"pending member bytes",individual_key["token"])
     uncertain,uncertain_blob=candidate("UNCERT22",b"uncertain candidate bytes")
     sql("update pending_uploads set state='discarded',expires_at='infinity' where token_hash=%s",

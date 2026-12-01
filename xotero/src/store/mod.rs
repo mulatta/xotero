@@ -56,8 +56,8 @@ pub use tags::{delete_tags, tags};
 pub(super) use versions::version_map;
 pub use versions::{current_version, deleted};
 pub use web_sessions::{
-    admin_guard, complete_web_login, create_web_challenge, deny_web_session, logout_web_session,
-    AdminDenial, WebLogin, WebSessionAction,
+    admin_guard, authenticate_web_read, complete_web_login, create_web_challenge, deny_web_session,
+    logout_web_session, AdminDenial, WebLogin, WebSessionAction,
 };
 
 pub enum Outcome<T> {

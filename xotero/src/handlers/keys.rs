@@ -49,6 +49,9 @@ pub(crate) async fn key_current(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
 ) -> Response {
+    let crate::domain::RequestCredential::ApiKey(token) = context.credential else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     let group_grants = match context.api_key_id {
         Some(api_key_id) => match store::api_key_group_grants(&state.pool, api_key_id).await {
             Ok(grants) => grants,
@@ -62,7 +65,7 @@ pub(crate) async fn key_current(
         None => Vec::new(),
     };
     Json(json!({
-        "key": context.presented_key,
+        "key": token,
         "userID": context.principal.user_id.get(),
         "username": context.principal.username,
         "displayName": context.principal.display_name,

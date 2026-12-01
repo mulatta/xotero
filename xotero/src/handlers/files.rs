@@ -34,6 +34,9 @@ pub(crate) async fn file_post(
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    let crate::domain::RequestCredential::ApiKey(token) = &context.credential else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     if !valid_key(&key) {
         return (StatusCode::BAD_REQUEST, "invalid item key").into_response();
     }
@@ -164,6 +167,7 @@ pub(crate) async fn file_post(
 
     // Authorize: persist only the capability digest. Candidate bytes use a
     // separate random object ID so the database never stores the raw token.
+    let authorizer_key_hash = key_hash(token);
     let Some(token) = upload_token() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -173,7 +177,7 @@ pub(crate) async fn file_post(
     let upload = store::PendingUpload {
         library_id: request_library(),
         group_id: request_access().group_id,
-        authorizer_key_hash: key_hash(&context.presented_key),
+        authorizer_key_hash,
         bootstrap_user_id: context
             .api_key_id
             .is_none()

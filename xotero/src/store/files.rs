@@ -5,7 +5,8 @@ use sqlx::{PgPool, Row};
 
 use crate::config::Config;
 use crate::domain::{
-    ApiKeyId, GroupId, LibraryAccess, LibraryId, Permissions, Principal, RequestContext, UserId,
+    ApiKeyId, GroupId, LibraryAccess, LibraryId, Permissions, Principal, RequestContext,
+    RequestCredential, UserId,
 };
 
 use super::is_stored_file_attachment;
@@ -401,7 +402,24 @@ async fn lock_file_authorities(
         group_id: access.group_id,
         write: upload.is_some(),
     };
-    let caller_hash = Sha256::digest(context.presented_key.as_bytes());
+    let (caller_hash, session) = match &context.credential {
+        RequestCredential::ApiKey(token) => (Sha256::digest(token.as_bytes()).into(), None),
+        RequestCredential::WebSession { proof, key_digest } if !scope.write => {
+            let Some(candidate) =
+                super::web_sessions::SessionCandidate::discover(conn, proof).await?
+            else {
+                return Ok(None);
+            };
+            if Some(candidate.key) != context.api_key_id.map(ApiKeyId::get)
+                || candidate.user() != context.principal.user_id.get()
+                || candidate.library() != context.principal.library_id.get()
+            {
+                return Ok(None);
+            }
+            (*key_digest, Some((proof, candidate)))
+        }
+        RequestCredential::WebSession { .. } => return Ok(None),
+    };
     let mut credentials = vec![(
         caller_hash.as_slice(),
         context
@@ -497,6 +515,11 @@ async fn lock_file_authorities(
     if mappings.len() != owners.len() {
         return Ok(None);
     }
+    if let Some((_, candidate)) = &session {
+        if !candidate.lock_identity(conn).await? {
+            return Ok(None);
+        }
+    }
     keys.sort_unstable();
     keys.dedup();
     for query in [
@@ -562,6 +585,11 @@ async fn lock_file_authorities(
                 .is_some_and(|id| explicit_grants.contains(&id.get())),
         );
         if !current.allows(&mut *conn, scope, grant_rows).await? {
+            return Ok(None);
+        }
+    }
+    if let Some((proof, candidate)) = session {
+        if !candidate.valid_read(conn, proof).await? {
             return Ok(None);
         }
     }

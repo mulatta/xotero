@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, OriginalUri, Query, RawQuery, State},
-    http::HeaderMap,
+    extract::{DefaultBodyLimit, Query, RawQuery, State},
+    http::{HeaderMap, Uri},
     middleware,
     routing::{delete as route_delete, get, patch, post, put},
     Extension, Router,
@@ -28,7 +28,8 @@ use crate::handlers::objects::{
 };
 use crate::handlers::settings::{deleted, settings_delete, settings_read, settings_write};
 use crate::handlers::tags::{tags_delete, tags_get};
-use crate::http::middleware::{log_and_auth, not_found, MAX_BODY};
+use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
+use crate::http::middleware::{log_and_auth, not_found, web_read, MAX_BODY};
 use crate::s3;
 
 #[derive(Clone)]
@@ -39,22 +40,59 @@ pub(crate) struct AppState {
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
 }
 
-/// An unguessable upload token (128 bits of OS randomness, hex-encoded). `None`
-/// if the OS RNG can't be read, so the caller can fail the request rather than
-/// panic.
-pub(crate) fn router(state: AppState) -> Router {
-    // Each object kind shares the read/write/delete logic; the closures bind the
-    // kind so the handlers stay generic.
+fn read_routes() -> Router<AppState> {
     let objects = |kind: &'static str| {
         get(
             move |State(state): State<AppState>,
-                  OriginalUri(uri): OriginalUri,
+                  uri: Uri,
                   Query(p): Query<HashMap<String, String>>,
                   RawQuery(raw): RawQuery| async move {
                 read(&state, kind, p, raw.as_deref(), uri.path()).await
             },
         )
-        .post(
+    };
+    let mut routes = Router::new()
+        .route("/schema", get(schema))
+        .route("/itemTypes", get(item_types))
+        .route("/itemFields", get(item_fields))
+        .route("/creatorFields", get(creator_field_names))
+        .route("/itemTypeFields", get(item_type_fields))
+        .route("/itemTypeCreatorTypes", get(item_type_creator_types))
+        .route("/items/new", get(new_item))
+        .route("/users/{id}/groups", get(groups))
+        .route("/groups/{id}", get(group_get).head(group_get));
+    for scope in ["users", "groups"] {
+        let library = format!("/{scope}/{{id}}");
+        routes = routes
+            .route(&format!("{library}/settings"), get(settings_read))
+            .route(&format!("{library}/collections"), objects("collection"))
+            .route(
+                &format!("{library}/collections/{{key}}/items"),
+                get(collection_items),
+            )
+            .route(
+                &format!("{library}/collections/{{key}}/items/top"),
+                get(collection_items_top),
+            )
+            .route(&format!("{library}/searches"), objects("search"))
+            .route(&format!("{library}/items"), get(items_get))
+            .route(&format!("{library}/items/top"), get(items_top))
+            .route(&format!("{library}/items/trash"), get(items_trash))
+            .route(&format!("{library}/tags"), get(tags_get))
+            .route(&format!("{library}/fulltext"), get(fulltext_versions))
+            .route(
+                &format!("{library}/items/{{key}}/fulltext"),
+                get(fulltext_item),
+            )
+            .route(&format!("{library}/items/{{key}}/file"), get(file_get))
+            .route(&format!("{library}/deleted"), get(deleted));
+    }
+    routes
+}
+
+fn write_routes() -> Router<AppState> {
+    let objects = |kind: &'static str| {
+        post(
             move |State(state): State<AppState>,
                   Extension(context): Extension<crate::domain::RequestContext>,
                   headers: HeaderMap,
@@ -79,6 +117,43 @@ pub(crate) fn router(state: AppState) -> Router {
             },
         )
     };
+    let mut routes = Router::new().route("/uploads/{key}", post(upload_put));
+    for scope in ["users", "groups"] {
+        let library = format!("/{scope}/{{id}}");
+        routes = routes
+            .route(
+                &format!("{library}/settings"),
+                post(settings_write).delete(settings_delete),
+            )
+            .route(&format!("{library}/collections"), objects("collection"))
+            .route(&format!("{library}/searches"), objects("search"))
+            .route(&format!("{library}/items"), objects("item"))
+            .route(&format!("{library}/tags"), route_delete(tags_delete))
+            .route(&format!("{library}/fulltext"), post(fulltext_write))
+            .route(&format!("{library}/items/{{key}}/file"), post(file_post));
+    }
+    routes
+}
+
+pub(crate) fn router(state: AppState) -> Router {
+    let mut web_state = state.clone();
+    Arc::make_mut(&mut web_state.config).public_url =
+        format!("{}{WEB_API_PREFIX}", state.config.web_origin);
+    let web_auth = middleware::from_fn_with_state(web_state.clone(), web_read);
+    let web_routes = Router::new()
+        .route(WEB_CONFIG_PATH, get(web_session::config))
+        .route_layer(web_auth.clone())
+        .nest(
+            WEB_API_PREFIX,
+            read_routes()
+                .route_layer(web_auth)
+                .fallback(web_session::not_found),
+        )
+        .layer(middleware::map_response(|response| async {
+            web_session::private(response)
+        }))
+        .with_state(web_state);
+
     Router::new()
         .route(
             "/xotero/groups",
@@ -154,136 +229,14 @@ pub(crate) fn router(state: AppState) -> Router {
             get(check_session).delete(cancel_session),
         )
         .route("/login", get(login_page).post(login_authorize))
-        .route("/schema", get(schema))
-        .route("/itemTypes", get(item_types))
-        .route("/itemFields", get(item_fields))
-        .route("/creatorFields", get(creator_field_names))
-        .route("/itemTypeFields", get(item_type_fields))
-        .route("/itemTypeCreatorTypes", get(item_type_creator_types))
-        .route("/items/new", get(new_item))
-        .route("/users/{id}/groups", get(groups))
-        .route("/groups/{id}", get(group_get).head(group_get))
-        .route(
-            "/groups/{id}/settings",
-            get(settings_read)
-                .post(settings_write)
-                .delete(settings_delete),
-        )
-        .route("/groups/{id}/collections", objects("collection"))
-        .route(
-            "/groups/{id}/collections/{key}/items",
-            get(collection_items),
-        )
-        .route(
-            "/groups/{id}/collections/{key}/items/top",
-            get(collection_items_top),
-        )
-        .route("/groups/{id}/searches", objects("search"))
-        .route(
-            "/groups/{id}/items",
-            get(items_get)
-                .post(
-                    move |State(state): State<AppState>,
-                          Extension(context): Extension<crate::domain::RequestContext>,
-                          headers: HeaderMap,
-                          body: Bytes| async move {
-                        write(&state, &context, "item", headers, body).await
-                    },
-                )
-                .patch(
-                    move |State(state): State<AppState>,
-                          Extension(context): Extension<crate::domain::RequestContext>,
-                          headers: HeaderMap,
-                          body: Bytes| async move {
-                        write(&state, &context, "item", headers, body).await
-                    },
-                )
-                .delete(
-                    move |State(state): State<AppState>,
-                          Extension(context): Extension<crate::domain::RequestContext>,
-                          headers: HeaderMap,
-                          Query(params): Query<HashMap<String, String>>| async move {
-                        delete(&state, &context, "item", headers, params).await
-                    },
-                ),
-        )
-        .route("/groups/{id}/items/top", get(items_top))
-        .route("/groups/{id}/items/trash", get(items_trash))
-        .route("/groups/{id}/tags", get(tags_get).delete(tags_delete))
-        .route(
-            "/groups/{id}/fulltext",
-            get(fulltext_versions).post(fulltext_write),
-        )
-        .route("/groups/{id}/items/{key}/fulltext", get(fulltext_item))
-        .route(
-            "/groups/{id}/items/{key}/file",
-            get(file_get).post(file_post),
-        )
-        .route("/groups/{id}/deleted", get(deleted))
-        .route(
-            "/users/{id}/settings",
-            get(settings_read)
-                .post(settings_write)
-                .delete(settings_delete),
-        )
-        .route("/users/{id}/collections", objects("collection"))
-        // CLI listing of a collection's items, plus the top-level variant the
-        // sync client fetches with format=keys when restoring a collection.
-        .route("/users/{id}/collections/{key}/items", get(collection_items))
-        .route(
-            "/users/{id}/collections/{key}/items/top",
-            get(collection_items_top),
-        )
-        .route("/users/{id}/searches", objects("search"))
-        // Items share the write/delete logic but take a dedicated GET that adds
-        // the CLI query API alongside the two sync reads.
-        .route(
-            "/users/{id}/items",
-            get(items_get)
-                .post(
-                    move |State(state): State<AppState>,
-                          Extension(context): Extension<crate::domain::RequestContext>,
-                          headers: HeaderMap,
-                          body: Bytes| async move {
-                        write(&state, &context, "item", headers, body).await
-                    },
-                )
-                .patch(
-                    move |State(state): State<AppState>,
-                          Extension(context): Extension<crate::domain::RequestContext>,
-                          headers: HeaderMap,
-                          body: Bytes| async move {
-                        write(&state, &context, "item", headers, body).await
-                    },
-                )
-                .delete(
-                    move |State(state): State<AppState>,
-                          Extension(context): Extension<crate::domain::RequestContext>,
-                          headers: HeaderMap,
-                          Query(p): Query<HashMap<String, String>>| async move {
-                        delete(&state, &context, "item", headers, p).await
-                    },
-                ),
-        )
-        .route("/users/{id}/items/top", get(items_top))
-        .route("/users/{id}/items/trash", get(items_trash))
-        .route("/users/{id}/tags", get(tags_get).delete(tags_delete))
-        .route(
-            "/users/{id}/fulltext",
-            get(fulltext_versions).post(fulltext_write),
-        )
-        .route("/users/{id}/items/{key}/fulltext", get(fulltext_item))
-        .route(
-            "/users/{id}/items/{key}/file",
-            get(file_get).post(file_post),
-        )
-        .route("/uploads/{key}", post(upload_put))
-        .route("/users/{id}/deleted", get(deleted))
+        .merge(read_routes())
+        .merge(write_routes())
         // Attachment uploads exceed the default 2 MiB extractor limit; raise it
         // to MAX_BODY; middleware and the capability handler enforce body bounds.
         // Route before authenticating, as dataserver does: an unknown path is
         // 404 whatever the key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .merge(web_routes)
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(stamp_schema_version))
@@ -387,6 +340,71 @@ mod body_tests {
             // No route matches, so the fallback answers without reading the body.
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
             assert_eq!(polls.load(Ordering::SeqCst), 0, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn web_config_and_library_reads_require_a_browser_session() {
+        for path in [
+            "/xotero/web/config",
+            "/xotero/web/api/users/1/items",
+            "/xotero/web/api/itemTypes",
+        ] {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            let response = test_router().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_gateway_exposes_only_read_methods_on_data_routes() {
+        let router = test_router();
+        for (method, path, status) in [
+            (
+                "POST",
+                "/xotero/web/api/users/1/items",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/groups/1/items",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/users/1/tags",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            ("GET", "/xotero/web/api/keys/current", StatusCode::NOT_FOUND),
+            (
+                "POST",
+                "/xotero/web/api/uploads/fake",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "GET",
+                "/xotero/web/api/xotero/admin/users",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "GET",
+                "/xotero/web/api/../keys/current",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "GET",
+                "/xotero/web/apilookalike/users/1/items",
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{method} {path}");
         }
     }
 

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use axum::{
     body::Bytes,
-    extract::{OriginalUri, Path, RawQuery, State},
-    http::{header, HeaderMap, StatusCode},
+    extract::{Path, RawQuery, State},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json,
 };
@@ -229,7 +229,7 @@ async fn item_listing(
 /// `GET /users/<id>/items`: the `itemKey` batch read, or the listing.
 pub(crate) async fn items_get(
     State(state): State<AppState>,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let params = query::Params::parse(raw.as_deref());
@@ -247,7 +247,7 @@ pub(crate) async fn items_get(
 /// the sync `itemKey` batch read sent here.
 pub(crate) async fn items_top(
     State(state): State<AppState>,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let params = query::Params::parse(raw.as_deref());
@@ -265,7 +265,7 @@ pub(crate) async fn items_top(
 /// `GET /users/<id>/items/trash`: only trashed items (`data.deleted`).
 pub(crate) async fn items_trash(
     State(state): State<AppState>,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let params = query::Params::parse(raw.as_deref());
@@ -280,7 +280,7 @@ pub(crate) async fn items_trash(
 /// `GET /users/<id>/collections/<key>/items`: items in the given collection.
 pub(crate) async fn collection_items(
     State(state): State<AppState>,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     Path((_id, key)): Path<(String, String)>,
     RawQuery(raw): RawQuery,
 ) -> Response {
@@ -298,7 +298,7 @@ pub(crate) async fn collection_items(
 /// previously-deleted collection (syncEngine.js `_restoreRestoredCollectionItems`).
 pub(crate) async fn collection_items_top(
     State(state): State<AppState>,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     Path((_id, key)): Path<(String, String)>,
     RawQuery(raw): RawQuery,
 ) -> Response {

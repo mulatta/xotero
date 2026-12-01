@@ -1,7 +1,54 @@
+use std::sync::Arc;
+
 use sqlx::{PgConnection, PgPool, Row};
 
 use super::audit::append_web;
+use crate::domain::{ApiKeyId, Permissions, RequestContext, RequestCredential, WebSessionProof};
+
 pub use super::audit::WebSessionAction;
+
+pub async fn authenticate_web_read<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    proof: Arc<WebSessionProof>,
+) -> sqlx::Result<Option<RequestContext>> {
+    let row = sqlx::query(
+        "select s.user_id, s.library_id, u.username, u.display_name, k.id as api_key_id, \
+                k.token_hash, p.library, p.notes, p.files \
+         from web_sessions s \
+         join api_keys k on k.id=s.api_key_id and k.user_id=s.user_id \
+         join api_key_user_permissions p on p.api_key_id=k.id \
+         join users u on u.id=s.user_id and u.disabled_at is null \
+         join personal_libraries pl on pl.user_id=s.user_id and pl.library_id=s.library_id \
+         join library l on l.id=pl.library_id and l.kind=pl.library_kind and l.kind='personal' \
+         join external_identities e on e.user_id=s.user_id and e.issuer=s.issuer and e.subject=s.subject \
+         where s.token_hash=$1 and s.browser_hash=$2 and s.origin=$3 \
+           and s.revoked_at is null and k.revoked_at is null and s.expires_at>clock_timestamp()",
+    )
+    .bind(proof.token.as_slice())
+    .bind(proof.browser.as_slice())
+    .bind(&proof.origin)
+    .fetch_optional(executor)
+    .await?;
+    row.map(|row| {
+        let principal = super::identity::principal_from_row(&row)?;
+        let api_key_id = ApiKeyId::new(row.get("api_key_id"))
+            .ok_or_else(|| sqlx::Error::Protocol("invalid web session key ID".into()))?;
+        let key_digest = <Vec<u8>>::try_into(row.get("token_hash"))
+            .map_err(|_| sqlx::Error::Protocol("invalid web session key digest".into()))?;
+        Ok(RequestContext {
+            credential: RequestCredential::WebSession { proof, key_digest },
+            principal,
+            permissions: Permissions {
+                library: row.get("library"),
+                notes: row.get("notes"),
+                files: row.get("files"),
+                write: false,
+            },
+            api_key_id: Some(api_key_id),
+        })
+    })
+    .transpose()
+}
 
 pub async fn deny_web_session(pool: &PgPool, action: WebSessionAction) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
@@ -412,29 +459,24 @@ impl SessionCandidate {
         .is_some())
     }
 
-    pub(super) async fn validate(
-        &self,
-        conn: &mut PgConnection,
-        proof: &crate::domain::WebSessionProof,
-        audit: &mut crate::domain::AdminAudit,
-    ) -> sqlx::Result<Result<(), AdminDenial>> {
+    async fn lock_session(conn: &mut PgConnection, proof: &WebSessionProof) -> sqlx::Result<()> {
         sqlx::query("select token_hash from web_sessions where token_hash=$1 for share")
             .bind(proof.token.as_slice())
-            .fetch_optional(&mut *conn)
+            .fetch_optional(conn)
             .await?;
-        self.validate_locked(conn, proof, audit).await
+        Ok(())
     }
 
-    /// Recheck clock-sensitive proof after later object/blob waits without
-    /// requesting a session lock out of order. Caller already holds its SHARE.
-    pub(super) async fn validate_locked(
+    pub(super) async fn valid_read(
         &self,
         conn: &mut PgConnection,
-        proof: &crate::domain::WebSessionProof,
-        audit: &mut crate::domain::AdminAudit,
-    ) -> sqlx::Result<Result<(), AdminDenial>> {
-        // Fresh READ COMMITTED statement after the last possible authority wait.
-        // No discovery rebinding or additional earlier lock is allowed here.
+        proof: &WebSessionProof,
+    ) -> sqlx::Result<bool> {
+        Self::lock_session(conn, proof).await?;
+        self.live(conn, proof).await
+    }
+
+    async fn live(&self, conn: &mut PgConnection, proof: &WebSessionProof) -> sqlx::Result<bool> {
         let live: bool = sqlx::query_scalar(
             "select exists(select 1 from web_sessions s join api_keys k \
              on k.id=s.api_key_id and k.user_id=s.user_id \
@@ -453,7 +495,30 @@ impl SessionCandidate {
         .bind(self.key)
         .fetch_one(&mut *conn)
         .await?;
-        if !live || !valid_binding(conn, &self.binding).await? {
+        Ok(live && valid_binding(conn, &self.binding).await?)
+    }
+
+    pub(super) async fn validate(
+        &self,
+        conn: &mut PgConnection,
+        proof: &crate::domain::WebSessionProof,
+        audit: &mut crate::domain::AdminAudit,
+    ) -> sqlx::Result<Result<(), AdminDenial>> {
+        Self::lock_session(conn, proof).await?;
+        self.validate_locked(conn, proof, audit).await
+    }
+
+    /// Recheck clock-sensitive proof after later object/blob waits without
+    /// requesting a session lock out of order. Caller already holds its SHARE.
+    pub(super) async fn validate_locked(
+        &self,
+        conn: &mut PgConnection,
+        proof: &crate::domain::WebSessionProof,
+        audit: &mut crate::domain::AdminAudit,
+    ) -> sqlx::Result<Result<(), AdminDenial>> {
+        // Fresh READ COMMITTED statement after the last possible authority wait.
+        // No discovery rebinding or additional earlier lock is allowed here.
+        if !self.live(conn, proof).await? {
             return Ok(Err(AdminDenial::Unauthenticated));
         }
         audit.actor = crate::domain::UserId::new(self.binding.user);

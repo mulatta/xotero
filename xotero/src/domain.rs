@@ -99,16 +99,25 @@ pub struct LibraryAccess {
 
 /// Authentication result inserted into Axum request extensions.
 ///
-/// Deliberately lacks `Debug`: `presented_key` is the raw secret that Zotero
+/// Deliberately lacks `Debug`: an API key credential carries the raw secret Zotero
 /// expects `/keys/current` to echo, and must never enter diagnostic output.
 #[derive(Clone)]
 pub struct RequestContext {
-    pub presented_key: String,
+    pub credential: RequestCredential,
     pub principal: Principal,
     pub permissions: Permissions,
     /// Static recovery keys have no database row and therefore no explicit
     /// per-group grants; their legacy permissions apply to all current groups.
     pub api_key_id: Option<ApiKeyId>,
+}
+
+#[derive(Clone)]
+pub enum RequestCredential {
+    ApiKey(String),
+    WebSession {
+        proof: std::sync::Arc<WebSessionProof>,
+        key_digest: [u8; 32],
+    },
 }
 
 /// Presented browser proof, not an authorization cache. Each transaction must

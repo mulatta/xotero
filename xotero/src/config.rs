@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::{LibraryId, Permissions, UserId};
 use crate::s3;
 
+#[derive(Clone)]
 pub(crate) struct Config {
     /// Static recovery token digests only, loaded from secret files at boot.
     pub(crate) keys: HashMap<[u8; 32], Permissions>,

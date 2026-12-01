@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
 use crate::config::Config;
-use crate::domain::{LibraryAccess, RequestContext};
+use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
 
 /// Original server-authenticated coordinates, never authority cached across
 /// body collection. Store callers pass this explicitly; no HTTP task-local is
@@ -18,6 +18,9 @@ pub(super) async fn lock_mutation_authority(
     proof: &MutationProof<'_>,
 ) -> sqlx::Result<Option<LibraryAccess>> {
     let original = proof.context;
+    let RequestCredential::ApiKey(token) = &original.credential else {
+        return Ok(None);
+    };
     let access = proof.access;
     let owner: Option<i64> = match access.group_id {
         Some(group) => {
@@ -133,7 +136,7 @@ pub(super) async fn lock_mutation_authority(
     }
     // Recompute after the last wait, preserving every original association.
     // Optional grants contribute only if their positive row was locked.
-    let hash = Sha256::digest(original.presented_key.as_bytes());
+    let hash = Sha256::digest(token.as_bytes());
     let (principal, permissions) = match original.api_key_id {
         Some(key) => {
             let Some((current, principal, permissions)) =
