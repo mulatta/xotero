@@ -231,7 +231,7 @@ async fn post_items(
 pub(crate) fn router(state: AppState) -> Router {
     let mut web_state = state.clone();
     Arc::make_mut(&mut web_state.config).public_url =
-        format!("{}{WEB_API_PREFIX}", state.config.web_origin);
+        format!("{}{WEB_API_PREFIX}", state.config.api_origin);
     let web_auth = middleware::from_fn_with_state(web_state.clone(), web_read);
     let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_item_write);
     let web_routes = Router::new()
@@ -271,8 +271,25 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .layer(middleware::map_response(|response| async {
             web_session::private(response)
-        }))
-        .with_state(web_state);
+        }));
+    let web_routes = web_session::browser_routes(
+        web_routes,
+        &state,
+        &[Method::GET, Method::HEAD, Method::POST, Method::PATCH],
+        false,
+    )
+    .with_state(web_state);
+
+    let session_auth = middleware::from_fn_with_state(state.clone(), log_and_auth);
+    let login = Router::new()
+        .route(
+            "/xotero/web/session",
+            get(web_session::challenge).post(web_session::login),
+        )
+        .route_layer(session_auth.clone());
+    let logout = Router::new()
+        .route("/xotero/web/session/logout", post(web_session::logout))
+        .route_layer(session_auth);
 
     Router::new()
         .route(
@@ -334,14 +351,6 @@ pub(crate) fn router(state: AppState) -> Router {
             "/xotero/admin/users/{id}/identities",
             post(crate::handlers::admin::users).delete(crate::handlers::admin::users),
         )
-        .route(
-            "/xotero/web/session",
-            get(crate::handlers::web_session::challenge).post(crate::handlers::web_session::login),
-        )
-        .route(
-            "/xotero/web/session/logout",
-            post(crate::handlers::web_session::logout),
-        )
         .route("/keys/current", get(key_current).delete(manage))
         .route("/keys/sessions", post(create_session))
         .route(
@@ -357,6 +366,18 @@ pub(crate) fn router(state: AppState) -> Router {
         // 404 whatever the key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .merge(web_routes)
+        .merge(web_session::browser_routes(
+            login,
+            &state,
+            &[Method::GET, Method::POST],
+            true,
+        ))
+        .merge(web_session::browser_routes(
+            logout,
+            &state,
+            &[Method::POST],
+            false,
+        ))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(stamp_schema_version))
@@ -378,6 +399,10 @@ mod body_tests {
     use tower::ServiceExt;
 
     fn test_router() -> Router {
+        test_router_for("https://library.example.test")
+    }
+
+    fn test_router_for(api_origin: &str) -> Router {
         let storage_config = s3::Config {
             endpoint: "http://127.0.0.1:9000".into(),
             region: "us-east-1".into(),
@@ -388,6 +413,7 @@ mod body_tests {
             presign_ttl: 300,
         };
         let config = Config {
+            api_origin: api_origin.into(),
             web_origin: "https://library.example.test".into(),
             keys: HashMap::new(),
             login_kdf_key: vec![0; 32],
@@ -475,6 +501,88 @@ mod body_tests {
             let response = test_router().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
             assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn separate_ui_can_read_errors_and_preflight_session_writes() {
+        let router = test_router_for("https://api.example.test");
+        let origin = "https://library.example.test";
+        for (path, method, login) in [
+            ("/xotero/web/session", "POST", true),
+            ("/xotero/web/session/logout", "POST", false),
+            ("/xotero/web/api/users/1/items/WEBBOOK2", "PATCH", false),
+        ] {
+            let request = Request::builder()
+                .method("OPTIONS")
+                .uri(path)
+                .header("origin", origin)
+                .header("access-control-request-method", method)
+                .header("access-control-request-headers", "x-xotero-csrf")
+                .body(Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert!(response.status().is_success(), "{path}");
+            let headers = response.headers();
+            assert_eq!(headers["access-control-allow-origin"], origin);
+            assert_eq!(headers["access-control-allow-credentials"], "true");
+            let methods = headers["access-control-allow-methods"].to_str().unwrap();
+            assert!(methods.split(',').any(|m| m.trim() == method));
+            assert!(!methods.contains("DELETE"));
+            let allowed = headers["access-control-allow-headers"].to_str().unwrap();
+            assert!(allowed.contains("x-xotero-csrf"));
+            assert_eq!(allowed.contains("authorization"), login);
+            assert!(!allowed.contains("x-xotero-oidc"));
+            let vary = headers["vary"].to_str().unwrap();
+            for header in [
+                "origin",
+                "access-control-request-method",
+                "access-control-request-headers",
+            ] {
+                assert!(vary.to_ascii_lowercase().contains(header));
+            }
+        }
+        let request = Request::builder()
+            .uri("/xotero/web/config")
+            .header("origin", origin)
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["access-control-allow-origin"], origin);
+        assert!(response.headers()["access-control-expose-headers"]
+            .to_str()
+            .unwrap()
+            .contains("last-modified-version"));
+    }
+
+    #[tokio::test]
+    async fn separate_ui_requires_one_trusted_origin_before_issuing_a_cookie() {
+        let router = test_router_for("https://api.example.test");
+        for origins in [
+            vec![],
+            vec!["null"],
+            vec!["https://third.example.test"],
+            vec![
+                "https://library.example.test",
+                "https://library.example.test",
+            ],
+        ] {
+            for method in ["GET", "OPTIONS"] {
+                let mut request = Request::builder().method(method).uri("/xotero/web/session");
+                for origin in &origins {
+                    request = request.header("origin", *origin);
+                }
+                let response = router
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                for header in ["set-cookie", "access-control-allow-origin"] {
+                    assert!(!response.headers().contains_key(header));
+                }
+            }
         }
     }
 

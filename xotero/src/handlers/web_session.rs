@@ -1,10 +1,15 @@
 use axum::{
-    extract::State,
-    http::{header::SET_COOKIE, HeaderMap, HeaderValue, StatusCode},
+    extract::{Request, State},
+    http::{
+        header::{SET_COOKIE, VARY},
+        HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
+    },
+    middleware::{self, Next},
     response::{IntoResponse, Response},
-    Extension, Json,
+    Extension, Json, Router,
 };
 use sha2::{Digest, Sha256};
+use tower_http::cors::CorsLayer;
 
 use crate::domain::RequestContext;
 use crate::{store, AppState};
@@ -83,9 +88,15 @@ async fn random_token() -> std::io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn set_cookie(response: &mut Response, name: &str, token: &str, lifetime: u32) {
-    let value =
-        format!("{name}={token}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age={lifetime}");
+fn set_cookie(response: &mut Response, state: &AppState, name: &str, token: &str, lifetime: u32) {
+    let same_site = if state.config.api_origin == state.config.web_origin {
+        "Lax"
+    } else {
+        "None"
+    };
+    let value = format!(
+        "{name}={token}; Secure; HttpOnly; SameSite={same_site}; Path=/; Max-Age={lifetime}"
+    );
     // Names and attributes are constants; tokens are locally generated hex.
     if let Ok(value) = HeaderValue::from_str(&value) {
         response.headers_mut().append(SET_COOKIE, value);
@@ -109,6 +120,67 @@ pub(crate) fn failure() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
+pub(crate) fn browser_routes(
+    routes: Router<AppState>,
+    state: &AppState,
+    methods: &[Method],
+    login: bool,
+) -> Router<AppState> {
+    if state.config.web_origin == state.config.api_origin {
+        return routes;
+    }
+    let origin = HeaderValue::from_str(&state.config.web_origin).expect("validated UI origin");
+    let mut headers = vec![
+        "content-type",
+        "x-xotero-csrf",
+        "zotero-api-version",
+        "zotero-schema-version",
+        "if-modified-since-version",
+        "if-unmodified-since-version",
+        "if-none-match",
+        "if-match",
+    ];
+    if login {
+        headers.push("authorization");
+    }
+    let cors = CorsLayer::new()
+        .allow_origin([origin.clone()])
+        .allow_methods(methods.to_vec())
+        .allow_headers(
+            headers
+                .into_iter()
+                .map(HeaderName::from_static)
+                .collect::<Vec<_>>(),
+        )
+        .expose_headers(
+            [
+                "link",
+                "total-results",
+                "last-modified-version",
+                "etag",
+                "zotero-schema-version",
+            ]
+            .map(HeaderName::from_static),
+        )
+        .allow_credentials(true)
+        .max_age(std::time::Duration::from_secs(600));
+    routes
+        .layer(cors)
+        .layer(middleware::from_fn_with_state(origin, require_ui_origin))
+}
+
+async fn require_ui_origin(
+    State(origin): State<HeaderValue>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let mut origins = req.headers().get_all("origin").iter();
+    if origins.next() != Some(&origin) || origins.next().is_some() {
+        return private((StatusCode::FORBIDDEN, [(VARY, "Origin")]).into_response());
+    }
+    next.run(req).await
+}
+
 fn same_origin(state: &AppState, headers: &HeaderMap) -> bool {
     singleton(headers, "origin") == Some(state.config.web_origin.as_str())
 }
@@ -126,7 +198,7 @@ pub(crate) async fn config(
 ) -> Json<serde_json::Value> {
     let (scheme, authority) = state
         .config
-        .web_origin
+        .api_origin
         .split_once("://")
         .expect("configured web origin includes a scheme");
     Json(serde_json::json!({
@@ -136,7 +208,7 @@ pub(crate) async fn config(
             "apiAuthorityPart": authority,
             "apiScheme": scheme,
             "apiPath": format!("{}/", WEB_API_PREFIX.trim_start_matches('/')),
-            "credentials": "same-origin"
+            "credentials": if state.config.api_origin == state.config.web_origin { "same-origin" } else { "include" }
         },
     }))
 }
@@ -166,7 +238,7 @@ pub(crate) async fn challenge(State(state): State<AppState>, headers: HeaderMap)
         return failure();
     }
     let mut response = Json(serde_json::json!({"csrfToken":csrf})).into_response();
-    set_cookie(&mut response, BROWSER, &browser, 28800);
+    set_cookie(&mut response, &state, BROWSER, &browser, 28800);
     private(response)
 }
 
@@ -211,8 +283,8 @@ pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(Some(user)) => {
             let mut response =
                 Json(serde_json::json!({"csrfToken":csrf,"userID":user})).into_response();
-            set_cookie(&mut response, SESSION, &token, 28800);
-            set_cookie(&mut response, BROWSER, &browser, 28800);
+            set_cookie(&mut response, &state, SESSION, &token, 28800);
+            set_cookie(&mut response, &state, BROWSER, &browser, 28800);
             private(response)
         }
         Ok(None) => StatusCode::FORBIDDEN.into_response(),
@@ -242,7 +314,7 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) ->
     {
         Ok(true) => {
             let mut response = StatusCode::NO_CONTENT.into_response();
-            set_cookie(&mut response, SESSION, "", 0);
+            set_cookie(&mut response, &state, SESSION, "", 0);
             private(response)
         }
         Ok(false) => StatusCode::FORBIDDEN.into_response(),

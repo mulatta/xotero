@@ -24,6 +24,7 @@ pub(crate) struct Config {
     /// login and upload URLs handed to the client, which must be reachable by it
     /// — not the internal bind address. (Downloads use a pre-signed bucket URL.)
     pub(crate) public_url: String,
+    pub(crate) api_origin: String,
     pub(crate) web_origin: String,
     pub(crate) database_url: String,
     pub(crate) s3: s3::Config,
@@ -57,8 +58,15 @@ impl Config {
         let library_id = LibraryId::new(1).expect("legacy library ID is positive");
         let public_url =
             std::env::var("XOTERO_PUBLIC_URL").unwrap_or_else(|_| format!("http://{bind}"));
-        let web_origin =
+        let api_origin =
             configured_web_origin(&public_url).unwrap_or_else(|error| panic!("{error}"));
+        let web_origin = match std::env::var("XOTERO_WEB_LIBRARY_ORIGIN") {
+            Ok(value) => {
+                web_library_origin(&value, &api_origin).unwrap_or_else(|error| panic!("{error}"))
+            }
+            Err(std::env::VarError::NotPresent) => api_origin.clone(),
+            Err(_) => panic!("invalid XOTERO_WEB_LIBRARY_ORIGIN"),
+        };
         Self {
             keys,
             login_kdf_key: load_login_kdf_key(),
@@ -74,6 +82,7 @@ impl Config {
             },
             library_id,
             public_url,
+            api_origin,
             web_origin,
             bind,
             database_url: std::env::var("XOTERO_DATABASE_URL")
@@ -89,6 +98,23 @@ impl Config {
             )),
         }
     }
+}
+
+fn web_library_origin(value: &str, api_origin: &str) -> Result<String, &'static str> {
+    let error = "XOTERO_WEB_LIBRARY_ORIGIN must be an HTTPS origin and public URL must use HTTPS";
+    let (_, authority) = value
+        .strip_suffix('/')
+        .unwrap_or(value)
+        .split_once("://")
+        .ok_or(error)?;
+    if authority.contains(['/', '?', '#']) {
+        return Err(error);
+    }
+    let origin = configured_web_origin(value).map_err(|_| error)?;
+    if !origin.starts_with("https://") || !api_origin.starts_with("https://") {
+        return Err(error);
+    }
+    Ok(origin)
 }
 
 fn configured_web_origin(value: &str) -> Result<String, &'static str> {
@@ -313,6 +339,27 @@ fn load_s3() -> s3::Config {
 mod tests {
     use super::*;
     use std::process::{Command, Output};
+
+    #[test]
+    fn separate_ui_requires_an_https_origin() {
+        let api = "https://api.example.test";
+        assert_eq!(
+            web_library_origin("https://UI.example.test:443/", api).unwrap(),
+            "https://ui.example.test"
+        );
+        for url in [
+            "*",
+            "null",
+            "http://ui.example.test",
+            "https://user@ui.example.test",
+            "https://ui.example.test/path",
+            "https://ui.example.test/?q=1",
+            "https://ui.example.test#fragment",
+        ] {
+            assert!(web_library_origin(url, api).is_err(), "{url}");
+        }
+        assert!(web_library_origin("https://ui.example.test", "http://api.example.test").is_err());
+    }
 
     #[test]
     fn web_origin_matches_browser_serialization() {

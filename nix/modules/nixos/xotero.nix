@@ -74,6 +74,13 @@ in
       '';
     };
 
+    webLibraryOrigin = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "https://library.example.org";
+      description = "HTTPS origin of the Web Library UI. Defaults to the origin of publicUrl.";
+    };
+
     database = lib.mkOption {
       type = lib.types.str;
       default = "postgres:///xotero?host=/run/postgresql";
@@ -276,6 +283,9 @@ in
         XOTERO_S3_SECRET_KEY_FILE = "%d/s3-secret-key";
         XOTERO_LOGIN_KDF_KEY_FILE = "%d/login-kdf-key";
         RUST_LOG = "info";
+      }
+      // lib.optionalAttrs (cfg.webLibraryOrigin != null) {
+        XOTERO_WEB_LIBRARY_ORIGIN = cfg.webLibraryOrigin;
       }
       // lib.optionalAttrs (cfg.keys != { }) {
         XOTERO_KEYS = keyManifest;
