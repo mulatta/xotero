@@ -27,7 +27,10 @@ use crate::handlers::objects::{
     collection_items, collection_items_top, delete, items_get, items_top, items_trash, read,
     read_one, write,
 };
-use crate::handlers::settings::{deleted, settings_delete, settings_read, settings_write};
+use crate::handlers::settings::{
+    deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
+    settings_write,
+};
 use crate::handlers::tags::{tags_delete, tags_get};
 use crate::http::middleware::{log_and_auth, not_found, MAX_BODY};
 use crate::query::ListKind;
@@ -181,6 +184,10 @@ pub(crate) fn router(state: AppState) -> Router {
                 .post(settings_write)
                 .delete(settings_delete),
         )
+        .route(
+            "/groups/{id}/settings/{key}",
+            get(setting_read).put(setting_write).delete(setting_delete),
+        )
         .route("/groups/{id}/collections", objects("collection"))
         .route(
             "/groups/{id}/collections/{key}",
@@ -243,6 +250,10 @@ pub(crate) fn router(state: AppState) -> Router {
             get(settings_read)
                 .post(settings_write)
                 .delete(settings_delete),
+        )
+        .route(
+            "/users/{id}/settings/{key}",
+            get(setting_read).put(setting_write).delete(setting_delete),
         )
         .route("/users/{id}/collections", objects("collection"))
         .route(

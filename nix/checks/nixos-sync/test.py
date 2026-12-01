@@ -1824,6 +1824,148 @@ with subtest("personal listings match the 22a fixtures"):
 with subtest("private-group listings match the 22a fixtures"):
     check_listing_fixtures("private-group", "/groups/303", 303)
 
+with subtest(
+    "single settings use object versions and isolate personal and group writes"
+):
+
+    def setting_request(
+        path, method="GET", data=None, version=None, credentials=listing_auth
+    ):
+        condition = (
+            f"-H 'If-Unmodified-Since-Version: {version}'"
+            if version is not None
+            else ""
+        )
+        payload = (
+            f"--data-binary {shlex.quote(json.dumps(data))}" if data is not None else ""
+        )
+        status = machine.succeed(
+            f"curl -sS -D /tmp/single-setting.headers -o /tmp/single-setting.body "
+            f"-w '%{{http_code}}' -X {method} {credentials} {condition} {payload} {base}{path}"
+        ).strip()
+        headers = machine.succeed("cat /tmp/single-setting.headers")
+        modified = next(
+            (
+                int(line.split(":", 1)[1])
+                for line in headers.splitlines()
+                if line.lower().startswith("last-modified-version:")
+            ),
+            None,
+        )
+        body = machine.succeed("cat /tmp/single-setting.body")
+        return int(status), modified, body
+
+    personal = "/users/101/settings"
+    group = "/groups/303/settings"
+    key = "tagColors"
+    personal_setting = f"{personal}/{key}"
+    group_setting = f"{group}/{key}"
+    personal_colors = [{"name": "personal", "color": "#ff6666"}]
+    group_colors = [{"name": "group", "color": "#6666ff"}]
+
+    def seed_setting(path, name, value):
+        status, version, _ = setting_request(path)
+        assert status == 200, (path, status)
+        status, written, _ = setting_request(
+            path, "POST", {name: {"value": value}}, version
+        )
+        assert (status, written) == (204, version + 1), (path, status, written)
+        return written
+
+    personal_version = seed_setting(personal, key, personal_colors)
+    group_version = seed_setting(group, key, group_colors)
+    library = seed_setting(group, "unrelated", True)
+
+    for path, version, value in (
+        (personal_setting, personal_version, personal_colors),
+        (group_setting, group_version, group_colors),
+    ):
+        status, modified, body = setting_request(path)
+        assert (status, modified) == (200, version), (path, status, modified, body)
+        assert json.loads(body) == {"value": value, "version": version}
+
+    status, modified, body = setting_request(f"{group}/missing")
+    assert (status, modified) == (404, None)
+    assert "error" in json.loads(body)
+    assert setting_request(group_setting, "PUT", {"value": []})[:2] == (428, None)
+    assert setting_request(
+        group_setting, "PUT", {"value": [], "version": group_version}, "invalid"
+    )[:2] == (400, None)
+    assert setting_request(group_setting, "PUT", {"value": []}, group_version - 1)[
+        :2
+    ] == (412, group_version)
+    assert setting_request(
+        group_setting, "PUT", {"value": [], "version": group_version}, group_version + 1
+    )[:2] == (400, None)
+    assert setting_request(group)[:2] == (200, library)
+
+    assert setting_request(
+        group_setting, "PUT", {"value": group_colors}, group_version
+    )[:2] == (204, library)
+
+    psql(
+        "insert into group_memberships (group_id, user_id, role) values (303, 1, 'member')"
+    )
+    assert setting_request(group_setting, credentials=readonly)[:2] == (
+        200,
+        group_version,
+    )
+    status, modified, body = setting_request(
+        f"{group}/attachmentRenameTemplate", "PUT", {"value": "{{ title }}"}, 0, auth
+    )
+    assert (status, modified) == (403, None)
+    assert "error" in json.loads(body)
+    assert setting_request(
+        group_setting, "PUT", {"value": [], "version": group_version}, credentials=auth
+    ) == (204, library + 1, "")
+    status, modified, body = setting_request(
+        group_setting, "PUT", {"value": group_colors}, group_version
+    )
+    assert (status, modified) == (412, library + 1), (status, modified, body)
+    assert "error" in json.loads(body)
+    assert setting_request(group)[:2] == (200, library + 1)
+    status, modified, body = setting_request(group_setting)
+    assert (status, modified, json.loads(body)) == (
+        200,
+        library + 1,
+        {"value": [], "version": library + 1},
+    )
+
+    assert setting_request(group_setting, "DELETE", credentials=readonly)[0] == 403
+    assert setting_request(group_setting, "DELETE") == (204, library + 2, "")
+    assert setting_request(group_setting, "DELETE")[:2] == (404, None)
+    assert setting_request(group_setting)[:2] == (404, None)
+    status, modified, body = setting_request(group)
+    assert (status, modified) == (200, library + 2)
+    assert key not in json.loads(body)
+    status, _, body = setting_request(f"/groups/303/deleted?since={library + 1}")
+    assert status == 200 and json.loads(body)["settings"] == [key], (status, body)
+    status, modified, body = setting_request(personal_setting)
+    assert (status, modified, json.loads(body)) == (
+        200,
+        personal_version,
+        {"value": personal_colors, "version": personal_version},
+    )
+
+    assert setting_request(group_setting, "PUT", {"value": group_colors}, 0) == (
+        204,
+        library + 3,
+        "",
+    )
+    status, _, body = setting_request(f"/groups/303/deleted?since={library + 1}")
+    assert status == 200 and json.loads(body)["settings"] == [], (status, body)
+
+    assert setting_request(
+        personal_setting, "PUT", {"value": []}, personal_version
+    ) == (204, personal_version + 1, "")
+    assert setting_request(personal_setting, "DELETE") == (
+        204,
+        personal_version + 2,
+        "",
+    )
+    assert setting_request(group_setting)[:2] == (200, library + 3)
+    psql("delete from group_memberships where group_id = 303 and user_id = 1")
+
 with subtest("personal and private-group item listings respect trash filters"):
     all_keys = {
         item["key"]
