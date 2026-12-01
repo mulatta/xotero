@@ -1,5 +1,4 @@
 import json
-import json
 import re
 import shlex
 import uuid
@@ -88,7 +87,7 @@ stored = f"""
           and data->>'title' = '{title} edited'
     )
     from object join personal_libraries using (library_id)
-    where user_id = 101 and kind = 'item'
+    where user_id = 101 and kind = 'item' and item_type = 'book'
 """
 assert (
     machine.succeed(

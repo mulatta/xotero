@@ -234,40 +234,6 @@ try:
         key_path = f"{items_path}/{key}"
         assert int(create.value.headers["last-modified-version"]) == book["version"]
 
-        view_path = library_path + "/items/WEBATT22/file/view/url"
-        signed_url = page.evaluate(
-            """async path => {
-                const res = await fetch(path);
-                if (res.status !== 200) throw new Error('View URL status ' + res.status);
-                return res.text();
-            }""",
-            view_path,
-        )
-        parts = urlsplit(signed_url)
-        assert (parts.scheme, parts.netloc, parts.path) == (
-            "http",
-            "127.0.0.1:9000",
-            "/zotero/notes.txt",
-        )
-        ranged = page.evaluate(
-            """async url => {
-                const res = await fetch(url, {
-                    credentials: 'omit', headers: { Range: 'bytes=1-3' }
-                });
-                return [res.status, res.headers.get('Content-Range'), await res.text()];
-            }""",
-            signed_url,
-        )
-        assert ranged == [206, "bytes 1-3/5", "ote"], ranged
-        ttl = int(parse_qs(parts.query)["X-Amz-Expires"][0])
-        assert ttl == 4
-        time.sleep(ttl + 1)
-        storage_page = context.new_page()
-        expired = storage_page.goto(signed_url)
-        assert expired is not None and expired.status == 403
-        assert b"AccessDenied" in expired.body()
-        storage_page.close()
-
         title_field = page.locator('[data-key="title"]')
         title_field.locator(".editable").click()
         editor = title_field.get_by_role("textbox")
@@ -321,6 +287,40 @@ try:
         assert (
             sum(entry["path"] == template_path for entry in network[writes_from:]) == 1
         )
+
+        view_path = library_path + "/items/WEBATT22/file/view/url"
+        signed_url = page.evaluate(
+            """async path => {
+                const res = await fetch(path);
+                if (res.status !== 200) throw new Error('View URL status ' + res.status);
+                return res.text();
+            }""",
+            view_path,
+        )
+        parts = urlsplit(signed_url)
+        assert (parts.scheme, parts.netloc, parts.path) == (
+            "http",
+            "127.0.0.1:9000",
+            "/zotero/notes.txt",
+        )
+        ranged = page.evaluate(
+            """async url => {
+                const res = await fetch(url, {
+                    credentials: 'omit', headers: { Range: 'bytes=1-3' }
+                });
+                return [res.status, res.headers.get('Content-Range'), await res.text()];
+            }""",
+            signed_url,
+        )
+        assert ranged == [206, "bytes 1-3/5", "ote"], ranged
+        ttl = int(parse_qs(parts.query)["X-Amz-Expires"][0])
+        assert ttl == 4
+        time.sleep(ttl + 1)
+        storage_page = context.new_page()
+        expired = storage_page.goto(signed_url)
+        assert expired is not None and expired.status == 403
+        assert b"AccessDenied" in expired.body()
+        storage_page.close()
 
         wrong_library = key_path.replace("/users/101/", "/users/202/")
         proof = {
