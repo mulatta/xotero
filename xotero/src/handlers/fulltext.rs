@@ -84,13 +84,17 @@ pub(crate) async fn fulltext_item_put(
     }
 }
 
-fn fulltext_put_payload(headers: &HeaderMap, body: &[u8]) -> Option<Value> {
-    if !matches!(
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    matches!(
         headers
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok()),
         Some("application/json" | "application/json; charset=UTF-8")
-    ) {
+    )
+}
+
+fn fulltext_put_payload(headers: &HeaderMap, body: &[u8]) -> Option<Value> {
+    if !has_json_content_type(headers) {
         return None;
     }
     let mut item: Value = serde_json::from_slice(body).ok()?;
@@ -112,6 +116,17 @@ pub(crate) async fn fulltext_write(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if !has_json_content_type(&headers) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Content-Type must be application/json",
+        )
+            .into_response();
+    }
+    let expected = match precondition(&headers) {
+        Ok(v) => v,
+        Err(rejection) => return rejection.into_response(),
+    };
     let batch: Vec<Value> = match serde_json::from_slice(&body) {
         Ok(batch) => batch,
         Err(error) => {
@@ -119,10 +134,13 @@ pub(crate) async fn fulltext_write(
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
-    let expected = match precondition(&headers) {
-        Ok(v) => v,
-        Err(rejection) => return rejection.into_response(),
-    };
+    if batch.len() > 10 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Cannot add full text for more than 10 items at a time",
+        )
+            .into_response();
+    }
     match store::write_fulltext(
         &state.pool,
         store::MutationProof {
@@ -131,20 +149,13 @@ pub(crate) async fn fulltext_write(
             config: &state.config,
         },
         batch,
-        Some(expected),
+        expected,
     )
     .await
     {
-        Ok(store::Outcome::Done((version, report))) => (
-            version_headers(version),
-            Json(json!({
-                "successful": report.successful,
-                "success": {},
-                "unchanged": {},
-                "failed": report.failed,
-            })),
-        )
-            .into_response(),
+        Ok(store::Outcome::Done((version, report))) => {
+            (version_headers(version), Json(report)).into_response()
+        }
         Ok(store::Outcome::Conflict(current)) => conflict(current),
         Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => server_error("fulltext write", error),

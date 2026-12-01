@@ -948,6 +948,7 @@ with subtest("full-text content uploads, lists versions, and downloads"):
     version = library_version()
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/fulltext {auth} "
+        f"-H 'Content-Type: application/json' "
         f"-H 'If-Unmodified-Since-Version: {version}' "
         f'-d \'[{{"key":"ATTACH22","content":"hello world",'
         f'"indexedChars":11,"totalChars":11,"indexedPages":1,"totalPages":1}}]\' '
@@ -988,11 +989,18 @@ with subtest("stored attachment full-text PUT honors read-only access"):
     )
 
 with subtest("a stale full-text write is rejected with 412"):
+    batch = """-H 'Content-Type: application/json' -d '[{"key":"ATTACH22","content":"x"}]'"""
+    assert (
+        http_code(
+            f"-X POST {base}/users/1/fulltext {readonly} "
+            f"-H 'If-Unmodified-Since-Version: {library_version()}' {batch}"
+        )
+        == "403"
+    )
     assert (
         http_code(
             f"-X POST {base}/users/1/fulltext {auth} "
-            f"-H 'If-Unmodified-Since-Version: 0' "
-            f'-d \'[{{"key":"ATTACH22","content":"x"}}]\''
+            f"-H 'If-Unmodified-Since-Version: 0' {batch}"
         )
         == "412"
     )
@@ -2364,6 +2372,7 @@ with subtest(
         assert status == 200 and json.loads(body) == {"status": "indexed"}
         machine.succeed(
             f"curl -sf -X POST {base}{prefix}/fulltext {listing_auth} "
+            f"-H 'Content-Type: application/json' "
             f"-H 'If-Unmodified-Since-Version: {version}' "
             """-d '[{"key":"FULTXT22","content":"previous document","indexedPages":1}]' """
             """| jq -e '.successful."0" == {"key":"FULTXT22"} and .failed == {}'"""
@@ -2512,51 +2521,146 @@ with subtest("deleting and recreating attachments does not restore full text"):
 with subtest("legacy orphan full text is hidden and cannot attach to new items"):
     psql(
         """insert into fulltext (library_id, item_key, content, version)
-           values (303, 'ORPHAN22', 'orphaned text', 1)"""
+           values (303, 'QRPHAN22', 'orphaned text', 1)"""
     )
     status, _, body = listing_get(f"{base}/groups/303/fulltext/index")
     assert status == 200
     assert json.loads(body) == {"status": "indexed"}, body
     items_url = f"{base}/groups/303/items"
-    item_url = f"{items_url}/ORPHAN22/fulltext"
+    item_url = f"{items_url}/QRPHAN22/fulltext"
     query_url = f"{items_url}?q=orphaned&qmode=everything&format=keys"
     versions_url = f"{base}/groups/303/fulltext?format=versions&since=0"
     assert listing_get(item_url)[0] == 404
-    assert "ORPHAN22" not in json.loads(listing_get(versions_url)[2])
+    assert "QRPHAN22" not in json.loads(listing_get(versions_url)[2])
     assert listing_get(query_url)[2].strip() == ""
     version = int(psql("select version from library where id = 303"))
+    batch = (
+        f"-X POST {base}/groups/303/fulltext {listing_auth} "
+        "-H 'Content-Type: application/json' "
+        """-d '[{"key":"QRPHAN22","content":"orphaned write"}]'"""
+    )
+    machine.succeed(
+        f"curl -sf {batch} -H 'If-Unmodified-Since-Version: {version}' "
+        """| jq -e '.successful == {} and .success == {}
+                     and .failed."0".key == "QRPHAN22" and .failed."0".code == 400'"""
+    )
     assert (
         http_code(
             f"-X POST {items_url} {listing_auth} "
             f"-H 'If-Unmodified-Since-Version: {version}' "
-            """-d '[{"key":"ORPHAN22","itemType":"attachment","linkMode":"linked_file"}]'"""
+            """-d '[{"key":"QRPHAN22","itemType":"attachment","linkMode":"linked_file"}]'"""
         )
         == "200"
     )
+    assert http_code(f"{batch} -H 'If-Unmodified-Since-Version: {version}'") == "412"
     assert listing_get(item_url)[0] == 404
     assert listing_get(query_url)[2].strip() == ""
 
-with subtest(
-    "legacy bulk full-text writes preserve existing items and reject missing keys"
-):
+with subtest("bulk full-text writes report each submission and version each success"):
     for prefix, library_id in (("/users/101", 101), ("/groups/303", 303)):
         version = int(psql(f"select version from library where id = {library_id}"))
         fulltext_url = f"{base}{prefix}/fulltext"
         machine.succeed(
-            f"curl -sf -X POST {fulltext_url} {listing_auth} "
+            f"curl -sf -X POST {base}{prefix}/items {listing_auth} "
             f"-H 'If-Unmodified-Since-Version: {version}' "
-            """-d '[{"key":"BQQK2222","content":"legacy book"},
-                    {"key":"MISS2222","content":"no item"},{"content":"no key"}]' """
-            """| jq -e '.successful == {"0":{"key":"BQQK2222"}}
-                         and .success == {"0":"BQQK2222"} and .unchanged == {}
-                         and .failed."1".code == 400 and .failed."2".code == 400'"""
+            """-d '[{"key":"FTBATCH2","itemType":"attachment","linkMode":"linked_file"}]' """
+            """| jq -e '.successful."0".key == "FTBATCH2"'"""
+        )
+        version += 1
+        payload = [
+            {"key": "FULTXT22", "content": "updated text", "indexedPages": 1},
+            {"key": "MISS2222", "content": "no item"},
+            {"content": "no key"},
+            False,
+            {"key": "BQQK2222", "content": "unindexed marmot"},
+            {"key": "FTBATCH2", "content": 42, "indexedChars": "2"},
+        ]
+        data = f"-d {shlex.quote(json.dumps(payload))}"
+        write = (
+            f"-X POST {fulltext_url} {listing_auth} "
+            f"-H 'Content-Type: application/json' "
+        )
+        baseline = f"{write} -H 'If-Unmodified-Since-Version: {version}'"
+        expected_report = {
+            "successful": {"0": {"key": "FULTXT22"}, "5": {"key": "FTBATCH2"}},
+            "success": {"0": "FULTXT22", "5": "FTBATCH2"},
+            "unchanged": {},
+            "failed": {
+                "1": {
+                    "key": "MISS2222",
+                    "code": 400,
+                    "message": f"Item {library_id}/MISS2222 not found in library",
+                },
+                "2": {"code": 400, "message": "Item key not provided"},
+                "3": {
+                    "code": 400,
+                    "message": "Invalid value for index 3 in uploaded data; expected JSON full-text object",
+                },
+                "4": {
+                    "key": "BQQK2222",
+                    "code": 400,
+                    "message": "Full-text content can only be added for attachments",
+                },
+            },
+        }
+        machine.succeed(
+            f"curl -sf -D /tmp/fulltext-write.headers {baseline} {data} "
+            f"| jq -e --argjson expected {shlex.quote(json.dumps(expected_report))} '. == $expected'"
+        )
+        machine.succeed(
+            f"tr -d '\\r' </tmp/fulltext-write.headers | grep -iq '^last-modified-version: {version + 2}$'"
+        )
+        assert http_code(f"{baseline} {data}") == "412"
+        assert http_code(f"{baseline} -d '[]'") == "412"
+        assert http_code(f"{write} {data}") == "428"
+        current_write = f"{write} -H 'If-Unmodified-Since-Version: {version + 2}'"
+        assert http_code(f"{current_write} -d '{{}}'") == "400"
+        oversized = shlex.quote(json.dumps([{}] * 11))
+        assert http_code(f"{current_write} -d {oversized}") == "413"
+        assert (
+            http_code(
+                f"{current_write.replace('application/json', 'text/plain')} {data}"
+            )
+            == "400"
+        )
+        machine.succeed(
+            f"curl -sf {current_write} -d '[]' "
+            """| jq -e '. == {"successful":{},"success":{},"unchanged":{},"failed":{}}'"""
         )
         status, headers, body = listing_get(f"{fulltext_url}?since={version}")
-        assert status == 200 and json.loads(body) == {"BQQK2222": version + 1}, body
-        assert headers["last-modified-version"] == str(version + 1)
-        status, headers, body = listing_get(f"{base}{prefix}/items/BQQK2222/fulltext")
-        assert status == 200 and json.loads(body) == {"content": "legacy book"}, body
-        assert headers["last-modified-version"] == str(version + 1)
+        assert status == 200 and json.loads(body) == {
+            "FULTXT22": version + 1,
+            "FTBATCH2": version + 2,
+        }, body
+        assert headers["last-modified-version"] == str(version + 2)
+        for offset, (key, expected) in enumerate(
+            (
+                ("FULTXT22", {"content": "updated text", "indexedPages": 1}),
+                ("FTBATCH2", {"content": "42", "indexedChars": 2}),
+            ),
+            start=1,
+        ):
+            status, headers, body = listing_get(f"{base}{prefix}/items/{key}/fulltext")
+            assert status == 200 and json.loads(body) == expected, body
+            assert headers["last-modified-version"] == str(version + offset)
+        assert listing_get(f"{base}{prefix}/items/BQQK2222/fulltext")[0] == 404
+        assert (
+            listing_get(f"{base}{prefix}/items?q=marmot&qmode=everything&format=keys")[
+                2
+            ].strip()
+            == ""
+        )
+        machine.succeed(
+            f"curl -sf {current_write} -d "
+            """'[{"key":"LINK2222","content":"linked URL text"}]' """
+            """| jq -e '.successful == {"0":{"key":"LINK2222"}}
+                         and .success == {"0":"LINK2222"}
+                         and .unchanged == {} and .failed == {}'"""
+        )
+        status, headers, body = listing_get(f"{fulltext_url}?since={version + 2}")
+        assert status == 200 and json.loads(body) == {"LINK2222": version + 3}, body
+        assert headers["last-modified-version"] == str(version + 3)
+        assert listing_get(f"{base}{prefix}/items/LINK2222/fulltext")[0] == 404
 
 with subtest("full-text PUT waiting behind item deletion cannot restore deleted text"):
     fulltext_delete_probe = '''
