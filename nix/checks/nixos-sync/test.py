@@ -2950,6 +2950,7 @@ for prefix in ("/users/101", "/groups/303"):
     assert {i: v["code"] for i, v in result["failed"].items()} == {
         "0": 428, "1": 428, "2": 400,
     }
+    assert result["failed"]["2"]["key"] == "HASOABC2", result
     assert not result["successful"]
     assert read(path, "FRESH222") == (fresh, data)
     updated_title = "Personal summer" if prefix == "/users/101" else "Group summer"
@@ -2975,6 +2976,15 @@ for prefix in ("/users/101", "/groups/303"):
     replay, rejected = report(path, [{"key": "FRESH222", "version": fresh, "title": updated_title}])
     assert replay == replacement and rejected["failed"]["0"]["code"] == 412
     assert read(path, "FRESH222") == (changed, changed_data)
+
+    library, _ = request(path + "?format=versions")
+    tagged, _ = report(path, [{"key": "TAGGED22", "itemType": "book", "tags": [{"tag": "frost"}]}], library)
+    deleted, _ = request(prefix + "/tags?tags=frost", "DELETE", version=tagged, status=204)
+    item_version, current = read(path, "TAGGED22")
+    assert item_version == deleted and current["tags"] == [], current
+    latest, resent = report(path, [current])
+    assert resent == {**empty, "unchanged": {"0": "TAGGED22"}}, resent
+    assert latest == deleted + 1 and read(path, "TAGGED22") == (item_version, current)
 
 assert read("/users/101/items", "FRESH222")[1]["title"] == "Personal summer"
 assert read("/groups/303/items", "FRESH222")[1]["title"] == "Group summer"
