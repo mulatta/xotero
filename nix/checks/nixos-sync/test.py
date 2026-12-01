@@ -2662,6 +2662,26 @@ with subtest("bulk full-text writes report each submission and version each succ
         assert headers["last-modified-version"] == str(version + 3)
         assert listing_get(f"{base}{prefix}/items/LINK2222/fulltext")[0] == 404
 
+with subtest("full-text writes preserve tabs and newlines in extracted text"):
+    text_value = "page" + chr(0) + chr(13) + " α" + chr(9) + "1" + chr(10) + "end" + chr(127)
+    clean_value = "page α" + chr(9) + "1" + chr(10) + "end"
+    ft_root = f"{base}/users/101"
+    ft_item = f"{ft_root}/items/FTBATCH2/fulltext"
+    ft_version = int(psql("select version from library where id = 101"))
+    for ft_method in ("PUT", "POST"):
+        ft_entry = {"key": "FTBATCH2", "content": text_value, "totalPages": 2}
+        ft_data = json.dumps(ft_entry if ft_method == "PUT" else [ft_entry])
+        ft_target = ft_item if ft_method == "PUT" else f"{ft_root}/fulltext"
+        code = http_code(
+            f"-X {ft_method} {ft_target} {listing_auth} -H 'Content-Type: application/json' "
+            f"-H 'If-Unmodified-Since-Version: {ft_version}' -d {shlex.quote(ft_data)}"
+        )
+        assert code == ("204" if ft_method == "PUT" else "200"), (ft_method, code)
+        ft_version += 1
+        ft_status, ft_headers, ft_body = listing_get(ft_item)
+        assert ft_status == 200 and ft_headers["last-modified-version"] == str(ft_version)
+        assert json.loads(ft_body) == {"content": clean_value, "totalPages": 2}
+
 with subtest("full-text PUT waiting behind item deletion cannot restore deleted text"):
     fulltext_delete_probe = '''
 import sys
