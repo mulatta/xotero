@@ -251,18 +251,29 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   fields sort descending and other fields ascending. Ties order by object
   version, then key, in the same direction.
 - `limit` defaults to 25 (max 100) for `json`. `keys` and `versions` are
-  unlimited unless `limit` is given. `start` offsets the page. `since` keeps
+  unlimited unless `limit` is given. With an `itemKey` selection the page size
+  is fixed at 100 for all three formats. `start` offsets the page. `since` keeps
   objects whose version is greater.
 - Every response carries `Last-Modified-Version` and `Total-Results`, the
   full match count.
-- `Link` lists `first`, `prev`, `next` and `last` as dataserver builds them:
-  only non-default parameters, sorted by name, and `first`/`last` only when
-  they differ from the requested page. xotero has no website, so it never
+- `Link` lists non-default parameters in name order. Repeated `tag` parameters
+  remain separate so following a page link preserves the intersection.
+  `first` and `last` appear only when they differ from the requested page. xotero has no website, so it never
   emits `rel="alternate"`. A single-page listing has no `Link`.
 - `keys` is `text/plain`, one key per line with a trailing newline.
   `versions` is a `{key: version}` object.
 - `/items` excludes trashed items in every format unless `includeTrashed` is
   set. `/items/trash` lists only trashed items.
+- On `/items`, `itemKey` limits the listing to the given keys in `json`,
+  `keys`, and `versions`. Selected JSON items use the normal item envelope.
+  `Total-Results` counts all matches, and `Link` carries pagination links
+  when another page exists. The page size is 100 even if the request supplies
+  a different `limit`. Use `includeTrashed=1` to include selected items
+  in the trash.
+- `itemKey=` or a list containing only invalid keys returns `Total-Results: 0`
+  on `/items`. Upstream Zotero drops the key filter when no valid keys remain
+  and lists items subject to the other filters and a page size of 100.
+  For `sort=itemKeyList`, xotero returns `400` if no valid keys remain.
 - `json` entries are dataserver envelopes:
   - item: `{key, version, library, links, meta, data}`. `links.self`, and
     `links.up` for a child. `meta` holds `creatorSummary` and `parsedDate` for
@@ -278,9 +289,12 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
 
 - Group item `meta.createdByUser` and `meta.lastModifiedByUser`, and the
   `links.attachment` and `links.enclosure` file links, are not emitted.
-- `itemKey`, `collectionKey` and `searchKey` batch reads still return bare
-  `{key, version, data}` objects (Task 22b).
 - Query filters and tag listings below are inventory targets for Task 22b.
+
+### Legacy batch reads
+
+A key-only JSON request on `/items/top` returns `{key, version, data}` entries.
+Collection and search batch reads use the same response shape.
 
 ## Read/query API (CLI-facing extension)
 
@@ -297,7 +311,7 @@ Item listings (`GET /users/<id>/items?format=json`) accept:
 |---|---|
 | `q` + `qmode` | Search term. `titleCreatorYear` (default) matches title/creators/date; `everything` also matches stored full-text content. |
 | `itemType` | Filter by type (`book`; OR via `a \|\| b`; negate via `-note`). |
-| `tag` | Filter by tag (repeat for AND, `\|\|` for OR). |
+| `tag` | Repeat for AND, use `\|\|` for OR, prefix a group with `-` to exclude every tag in that group and omit annotations, and use `\-` for a literal leading hyphen. |
 | `sort`, `direction`, `limit`, `start`, `since` | See Listings. |
 | `includeTrashed` | Include trashed items (excluded by default). |
 

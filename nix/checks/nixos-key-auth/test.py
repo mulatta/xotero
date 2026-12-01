@@ -1155,6 +1155,22 @@ with subtest("non-default legacy attachment path survives the blob-key migration
     assert machine.succeed(f"curl -sf '{old_location}'").strip() == "old22"
     psql("delete from object where library_id = 22 and key = 'OLDLIB22'")
 
+with subtest("bearer credentials use the same managed key and library grants"):
+    items_url = f"{base}/users/101/items?format=versions"
+    direct = machine.succeed(f"curl -fsS -H 'Zotero-API-Key: {alice}' '{items_url}'")
+    bearer = machine.succeed(f"curl -fsS -H 'Authorization: Bearer {alice}' '{items_url}'")
+    assert json.loads(bearer) == json.loads(direct)
+    for credentials, expected in (
+        (f"-H 'Authorization: Bearer {bob}'", "403"),
+        (f"-H 'Authorization: Bearer {revoked}'", "403"),
+        ("-H 'Authorization: Bearer key=unknown'", "400"),
+        (f"-H 'Zotero-API-Key: {bob}' -H 'Authorization: Bearer {alice}'", "403"),
+    ):
+        status = machine.succeed(
+            f"curl -sS -o /dev/null -w '%{{http_code}}' {credentials} '{items_url}'"
+        ).strip()
+        assert status == expected, (status, expected)
+
 with subtest("current-key introspection returns the authenticated DB owner"):
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {alice}' {base}/keys/current |
@@ -1491,8 +1507,9 @@ with subtest("group listings intersect user membership with key grants"):
         headers = machine.succeed(
             f"curl -sf -D - -o /tmp/groups-{user_id}.json "
             f"{api_headers} -H 'Zotero-API-Key: {token}' "
-            f"'{base}/users/{user_id}/groups'"
+            f"'{base}/users/{user_id}/groups?format=json&start=0&limit=100&sort=dateModified&direction=desc'"
         )
+        assert response_header(headers, "Content-Type") == "application/json"
         assert response_header(headers, "Total-Results") == "1"
         listing = json.loads(machine.succeed(f"cat /tmp/groups-{user_id}.json"))
         assert len(listing) == 1
@@ -1523,8 +1540,9 @@ with subtest("group listings intersect user membership with key grants"):
     versions_headers = machine.succeed(
         f"curl -sf -D - -o /tmp/group-versions.json "
         f"{api_headers} -H 'Zotero-API-Key: {alice}' "
-        f"'{base}/users/101/groups?format=versions'"
+        f"'{base}/users/101/groups?format=versions&start=0&limit=100&sort=dateModified&direction=desc'"
     )
+    assert response_header(versions_headers, "Content-Type") == "application/json"
     assert response_header(versions_headers, "Total-Results") == "1"
     assert 'rel="alternate"' in response_header(versions_headers, "Link")
     assert not any(
@@ -1532,6 +1550,127 @@ with subtest("group listings intersect user membership with key grants"):
         for line in versions_headers.splitlines()
     )
     assert json.loads(machine.succeed("cat /tmp/group-versions.json")) == {"303": 4}
+
+with subtest("user group listings match both wire fixtures"):
+    from urllib.parse import urlencode
+
+    with open(group_fixtures) as fixture_file:
+        group_cases = json.load(fixture_file)
+    for case in group_cases:
+        if case["contract"] not in {
+            "global.groups.list.json",
+            "global.groups.list.versions",
+        }:
+            continue
+        request = case["request"]
+        expected = json.loads(
+            json.dumps(case["response"]).replace("https://library.example.test", base)
+        )
+        url = base + request["path"] + "?" + urlencode(request["query"])
+        headers = machine.succeed(
+            f"curl -sS -D - -o /tmp/group-fixture.json {api_headers} "
+            f"-H 'Zotero-API-Key: {alice}' {shlex.quote(url)}"
+        )
+        assert int(headers.splitlines()[0].split()[1]) == expected["status"], headers
+        for name, value in expected["headers"].items():
+            assert response_header(headers, name) == value, (name, headers)
+        assert (
+            json.loads(machine.succeed("cat /tmp/group-fixture.json"))
+            == expected["body"]
+        )
+
+with subtest("group listings sort and page the live visible groups"):
+    psql(
+        """begin;
+           insert into library (id, version, kind) values (44, 12, 'group');
+           insert into groups (id, library_id, owner_user_id, name, version, updated_at)
+           values (304, 44, 101, 'Zulu Research Group', 2, '2024-03-01 00:00:00+00');
+           insert into group_memberships (group_id, user_id, role)
+           values (304, 101, 'owner'), (304, 202, 'admin');
+           commit"""
+    )
+    path = "/users/101/groups"
+    listing_url = f"{base}{path}"
+    assert [
+        group["id"]
+        for group in get_json(
+            f"{path}?format=json&start=0&limit=100&sort=dateModified&direction=desc",
+            alice,
+        )
+    ] == [304, 303]
+    assert [
+        group["id"]
+        for group in get_json(f"{path}?sort=dateModified&direction=asc", alice)
+    ] == [303, 304]
+
+    first = f"{listing_url}?limit=1&sort=title"
+    second = f"{first}&start=1"
+    alternate = f'<{listing_url}>; rel="alternate"'
+    for url, group_id, link in (
+        (first, 303, f'<{second}>; rel="next", <{second}>; rel="last", {alternate}'),
+        (second, 304, f'<{first}>; rel="first", <{first}>; rel="prev", {alternate}'),
+    ):
+        headers = machine.succeed(
+            f"curl -sf -D - -o /tmp/group-page.json {api_headers} "
+            f"-H 'Zotero-API-Key: {alice}' '{url}'"
+        )
+        assert response_header(headers, "Total-Results") == "2"
+        assert response_header(headers, "Link") == link
+        body = json.loads(machine.succeed("cat /tmp/group-page.json"))
+        assert [group["id"] for group in body] == [group_id]
+
+    page_head = machine.succeed(
+        f"curl -sfI {api_headers} -H 'Zotero-API-Key: {alice}' '{second}'"
+    )
+    assert response_header(page_head, "Total-Results") == "2"
+    assert response_header(page_head, "Link") == (
+        f'<{first}>; rel="first", <{first}>; rel="prev", {alternate}'
+    )
+    headers = machine.succeed(
+        f"curl -sf -D - -o /tmp/group-page.json {api_headers} "
+        f"-H 'Zotero-API-Key: {alice}' '{listing_url}?limit=1&start=2'"
+    )
+    assert response_header(headers, "Total-Results") == "2"
+    assert json.loads(machine.succeed("cat /tmp/group-page.json")) == []
+    headers = machine.succeed(
+        f"curl -sf -D - -o /tmp/group-page.json {api_headers} "
+        f"-H 'Zotero-API-Key: {alice}' '{listing_url}?format=versions&limit=1'"
+    )
+    assert response_header(headers, "Total-Results") == "2"
+    next_versions = f"{listing_url}?format=versions&limit=1&start=1"
+    assert response_header(headers, "Link") == (
+        f'<{next_versions}>; rel="next", <{next_versions}>; rel="last", {alternate}'
+    )
+    assert json.loads(machine.succeed("cat /tmp/group-page.json")) == {"304": 2}
+    assert get_json(f"{path}?format=versions&limit=1&start=1", alice) == {"303": 4}
+    assert get_json(f"{path}?format=versions", alice) == {"303": 4, "304": 2}
+    assert http_code(f"{path}?format=keys", alice) == "400"
+    assert http_code(f"{path}?sort=creator", alice) == "400"
+    assert http_code(f"{path}?direction=sideways", alice) == "400"
+
+    bob_path = "/users/202/groups"
+    assert get_json(f"{bob_path}?format=versions&limit=1", bob) == {"303": 4}
+    psql(
+        """insert into api_key_group_permissions
+           (api_key_id, user_id, group_id, library, write)
+           values (1002, 202, 304, true, false)"""
+    )
+    assert get_json(f"{bob_path}?format=versions&limit=1", bob) == {"304": 2}
+    assert get_json(f"{bob_path}?limit=1", bob)[0]["meta"]["isAdmin"] is True
+    psql(
+        "update group_memberships set role = 'member' where group_id = 304 and user_id = 202"
+    )
+    assert get_json(f"{bob_path}?limit=1", bob)[0]["meta"]["isAdmin"] is False
+    psql("delete from group_memberships where group_id = 304 and user_id = 202")
+    assert get_json(f"{bob_path}?format=versions&limit=1", bob) == {"303": 4}
+    assert get_json(f"{bob_path}?format=versions&limit=1", alice) == {"303": 4}
+    assert http_code("/groups/304", bob) == "404"
+    assert http_code("/groups/304/items?format=versions", bob) == "403"
+    assert http_code("/groups/304", alice) == "200"
+
+    psql(
+        "begin; delete from groups where id = 304; delete from library where id = 44; commit"
+    )
 
 with subtest("group metadata and HEAD use upstream wrapper and version"):
     for label, token, is_admin in (
@@ -1624,9 +1763,10 @@ with subtest("group data routes resolve the authorized group library"):
         get_json("/groups/303/items?format=versions&since=0&includeTrashed=1", recovery)
         == expected_group_versions
     )
-    group_items = get_json(
-        "/groups/303/items?itemKey=GRPBKK22,GRPTRS22&format=json", bob
-    )
+    selected = "/groups/303/items?itemKey=GRPBKK22,GRPTRS22&format=json"
+    active_items = get_json(selected, bob)
+    assert [entry["key"] for entry in active_items] == ["GRPBKK22"], active_items
+    group_items = get_json(selected + "&includeTrashed=1", bob)
     assert {entry["key"] for entry in group_items} == {"GRPBKK22", "GRPTRS22"}
     assert (
         next(entry for entry in group_items if entry["key"] == "GRPBKK22")["data"][

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Query, RawQuery, State},
-    http::{HeaderMap, Uri},
+    extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
+    http::{HeaderMap, Method, Uri},
     middleware,
     routing::{delete as route_delete, get, patch, post, put},
     Extension, Router,
@@ -24,12 +24,17 @@ use crate::handlers::metadata::{
     new_item, schema, stamp_schema_version,
 };
 use crate::handlers::objects::{
-    collection_items, collection_items_top, delete, items_get, items_top, items_trash, read, write,
+    collection_items, collection_items_top, delete, items_get, items_top, items_trash, read,
+    read_one, write,
 };
-use crate::handlers::settings::{deleted, settings_delete, settings_read, settings_write};
+use crate::handlers::settings::{
+    deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
+    settings_write,
+};
 use crate::handlers::tags::{tags_delete, tags_get};
 use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
 use crate::http::middleware::{log_and_auth, not_found, web_read, MAX_BODY};
+use crate::query::ListKind;
 use crate::s3;
 
 #[derive(Clone)]
@@ -51,6 +56,16 @@ fn read_routes() -> Router<AppState> {
             },
         )
     };
+    let object = |kind| {
+        get(
+            move |State(state): State<AppState>,
+                  Path((_id, key)): Path<(String, String)>,
+                  method: Method,
+                  RawQuery(raw): RawQuery| async move {
+                read_one(&state, kind, &key, method, raw.as_deref()).await
+            },
+        )
+    };
     let mut routes = Router::new()
         .route("/schema", get(schema))
         .route("/itemTypes", get(item_types))
@@ -65,6 +80,16 @@ fn read_routes() -> Router<AppState> {
         let library = format!("/{scope}/{{id}}");
         routes = routes
             .route(&format!("{library}/settings"), get(settings_read))
+            .route(&format!("{library}/settings/{{key}}"), get(setting_read))
+            .route(
+                &format!("{library}/collections/{{key}}"),
+                object(ListKind::Collections),
+            )
+            .route(
+                &format!("{library}/searches/{{key}}"),
+                object(ListKind::Searches),
+            )
+            .route(&format!("{library}/items/{{key}}"), object(ListKind::Items))
             .route(&format!("{library}/collections"), objects("collection"))
             .route(
                 &format!("{library}/collections/{{key}}/items"),
@@ -124,6 +149,10 @@ fn write_routes() -> Router<AppState> {
             .route(
                 &format!("{library}/settings"),
                 post(settings_write).delete(settings_delete),
+            )
+            .route(
+                &format!("{library}/settings/{{key}}"),
+                put(setting_write).delete(setting_delete),
             )
             .route(&format!("{library}/collections"), objects("collection"))
             .route(&format!("{library}/searches"), objects("search"))
@@ -405,6 +434,28 @@ mod body_tests {
                 .unwrap();
             let response = router.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), status, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn data_api_distinguishes_malformed_bearer_from_other_schemes() {
+        for (path, authorization, expected) in [
+            ("/itemTypes", "Bearer", StatusCode::BAD_REQUEST),
+            ("/itemTypes", "Bearer\tkey", StatusCode::BAD_REQUEST),
+            ("/itemTypes", "Basic fixture", StatusCode::OK),
+            (
+                "/users/1/items",
+                "bEaReR  key=unknown",
+                StatusCode::BAD_REQUEST,
+            ),
+            ("/users/1/items", "Basic fixture", StatusCode::FORBIDDEN),
+        ] {
+            let request = Request::get(path)
+                .header("authorization", authorization)
+                .body(Body::empty())
+                .unwrap();
+            let response = test_router().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected, "{path} {authorization}");
         }
     }
 

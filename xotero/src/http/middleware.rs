@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 use axum::{
     body::{Body, Bytes, HttpBody},
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{header::AUTHORIZATION, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -24,6 +24,7 @@ use crate::{store, AppState};
 /// Encoded and decoded attachment/API body bound.
 pub(crate) const MAX_BODY: usize = 256 * 1024 * 1024;
 const MAX_PUBLIC_BODY: usize = 1024 * 1024;
+const INVALID_API_KEY: (StatusCode, &str) = (StatusCode::FORBIDDEN, "invalid API key");
 
 // Admission precedes collection and spawning. The blocking job owns the permit:
 // dropping its requesting future cannot admit another decoder while it runs.
@@ -102,23 +103,65 @@ fn decode_gzip(raw: impl Read, limit: usize) -> Result<Bytes, StatusCode> {
     Ok(Bytes::from(out))
 }
 
-/// Resolve static recovery keys and database-owned keys against live identity
-/// state. Database errors remain errors so an outage cannot masquerade as a bad
-/// credential.
+struct PresentedApiKey<'a> {
+    token: &'a str,
+    allow_recovery: bool,
+}
+
+fn request_api_key(
+    headers: &HeaderMap,
+) -> Result<Option<PresentedApiKey<'_>>, (StatusCode, &'static str)> {
+    const BEARER: &[u8] = b"bearer";
+
+    let zotero_key = headers.get("zotero-api-key");
+    if let Some(value) = zotero_key.filter(|value| !value.is_empty()) {
+        let token = value.to_str().map_err(|_| INVALID_API_KEY)?;
+        return Ok(Some(PresentedApiKey {
+            token,
+            allow_recovery: true,
+        }));
+    }
+
+    let bearer = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.as_bytes().split_at_checked(BEARER.len()))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(BEARER));
+    let Some((_, value)) = bearer else {
+        return if zotero_key.is_some() {
+            Err(INVALID_API_KEY)
+        } else {
+            Ok(None)
+        };
+    };
+    let token = std::str::from_utf8(value)
+        .ok()
+        .and_then(|value| value.strip_prefix(' '))
+        .map(|token| token.trim_start_matches(' '))
+        .filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "Invalid Authorization header format",
+        ))?;
+    Ok(Some(PresentedApiKey {
+        token,
+        allow_recovery: false,
+    }))
+}
+
 async fn authenticate_request(
     state: &AppState,
-    headers: &HeaderMap,
+    PresentedApiKey {
+        token,
+        allow_recovery,
+    }: PresentedApiKey<'_>,
 ) -> sqlx::Result<Option<RequestContext>> {
-    let Some(token) = headers
-        .get("zotero-api-key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|token| !token.is_empty())
-    else {
-        return Ok(None);
-    };
-
     let digest = Sha256::digest(token.as_bytes());
-    if let Some(permissions) = state.config.recovery_permissions(&digest) {
+    let recovery_permissions = if allow_recovery {
+        state.config.recovery_permissions(&digest)
+    } else {
+        None
+    };
+    if let Some(permissions) = recovery_permissions {
         return Ok(
             store::bootstrap_principal(&state.pool, state.config.user_id)
                 .await?
@@ -314,15 +357,6 @@ pub(crate) async fn log_and_auth(
         && matches!(segments.as_slice(), ["", "uploads", token] if !token.is_empty());
     let is_public_metadata = is_public_metadata_path(&path)
         && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
-    // Public routes need no key, but a presented key must still be valid, as
-    // dataserver authenticates any key before dispatching to a controller.
-    if is_public_metadata && parts.headers.contains_key("zotero-api-key") {
-        match authenticate_request(&state, &parts.headers).await {
-            Ok(Some(_)) => {}
-            Ok(None) => return (StatusCode::FORBIDDEN, "invalid API key").into_response(),
-            Err(error) => return server_error("API key authentication", error),
-        }
-    }
     let is_bootstrap = is_upload
         || is_public_metadata
         || (path == "/login"
@@ -336,12 +370,21 @@ pub(crate) async fn log_and_auth(
                 method,
                 axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::DELETE
             ));
-    if !is_bootstrap {
-        let context = match authenticate_request(&state, &parts.headers).await {
-            Ok(Some(context)) => context,
-            Ok(None) => return (StatusCode::FORBIDDEN, "invalid API key").into_response(),
-            Err(error) => return server_error("API key authentication", error),
-        };
+    let context = if !is_bootstrap || is_public_metadata {
+        match request_api_key(&parts.headers) {
+            Ok(Some(key)) => match authenticate_request(&state, key).await {
+                Ok(Some(context)) => Some(context),
+                Ok(None) => return INVALID_API_KEY.into_response(),
+                Err(error) => return server_error("API key authentication", error),
+            },
+            Ok(None) if is_public_metadata => None,
+            Ok(None) => return INVALID_API_KEY.into_response(),
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        None
+    };
+    if let Some(context) = context.filter(|_| !is_public_metadata) {
         let access = match library_access(&state, &path, &context).await {
             Ok(access) => access,
             Err(error) => return error.into_response(),

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use axum::{
     body::Bytes,
     extract::{Path, RawQuery, State},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json,
 };
@@ -18,6 +18,57 @@ use crate::http::headers::{
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
 use crate::{envelope, query, store, AppState};
+
+pub(crate) async fn read_one(
+    state: &AppState,
+    kind: query::ListKind,
+    key: &str,
+    method: Method,
+    raw: Option<&str>,
+) -> Response {
+    let params = query::Params::parse(raw);
+    if !matches!(params.get("format"), None | Some("json")) {
+        return unsupported(HeaderMap::new());
+    }
+    let not_found = || (StatusCode::NOT_FOUND, "Not found").into_response();
+    if !valid_object_key(key) {
+        return not_found();
+    }
+    let head = method == Method::HEAD;
+    let result = async {
+        let mut tx = store::listing_snapshot(&state.pool).await?;
+        let object = store::ListedObject::by_key(
+            &mut tx,
+            request_library(),
+            kind,
+            key,
+            request_permissions().notes,
+            !head,
+        )
+        .await?;
+        let response = if let Some(object) = object {
+            let mut headers = version_headers(object.version);
+            if head {
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    header::HeaderValue::from_static("application/json"),
+                );
+                (headers, ()).into_response()
+            } else {
+                let mut values =
+                    envelopes(&mut tx, &state.config.public_url, kind, vec![object]).await?;
+                let value = values.pop().expect("one envelope for one object");
+                (headers, Json(value)).into_response()
+            }
+        } else {
+            not_found()
+        };
+        tx.commit().await?;
+        Ok(response)
+    }
+    .await;
+    result.unwrap_or_else(|error| server_error("object read", error))
+}
 
 /// `GET /collections` and `/searches`: the `?<kind>Key=a,b` batch read the sync
 /// client sends with format json, or the listing.
@@ -63,21 +114,6 @@ async fn reject(state: &AppState) -> Response {
         Ok(headers) => unsupported(headers),
         Err(error) => server_error("unsupported version", error),
     }
-}
-
-/// The `?itemKey=…` batch read the sync client sends to `/items` and
-/// `/items/top`. Returns `None` for any other request.
-async fn item_batch_read(
-    state: &AppState,
-    params: &query::Params,
-    q: &query::ItemQuery,
-) -> Option<Response> {
-    let csv = params.get("itemKey")?;
-    if q.listing.format != query::Format::Json {
-        return None;
-    }
-    let keys: Vec<String> = csv.split(',').map(String::from).collect();
-    Some(batch_read(state, "item", &keys, request_permissions().notes).await)
 }
 
 async fn batch_read(state: &AppState, kind: &str, keys: &[String], notes: bool) -> Response {
@@ -148,6 +184,9 @@ async fn envelopes(
     kind: query::ListKind,
     objects: Vec<store::ListedObject>,
 ) -> sqlx::Result<Vec<Value>> {
+    if objects.is_empty() {
+        return Ok(Vec::new());
+    }
     let library = store::library_envelope(conn, request_library()).await?;
     let keys: Vec<String> = objects.iter().map(|object| object.key.clone()).collect();
     Ok(match kind {
@@ -226,7 +265,7 @@ async fn item_listing(
     .unwrap_or_else(|error| server_error("listing", error))
 }
 
-/// `GET /users/<id>/items`: the `itemKey` batch read, or the listing.
+/// `GET /users/<id>/items`: item listings and selected-key queries.
 pub(crate) async fn items_get(
     State(state): State<AppState>,
     uri: Uri,
@@ -237,14 +276,10 @@ pub(crate) async fn items_get(
         Ok(q) => q,
         Err(query::Unsupported) => return reject(&state).await,
     };
-    if let Some(resp) = item_batch_read(&state, &params, &q).await {
-        return resp;
-    }
     item_listing(&state, uri.path(), &params, &q).await
 }
 
-/// `GET /users/<id>/items/top`: top-level items (no `parentItem`). Also answers
-/// the sync `itemKey` batch read sent here.
+/// `GET /users/<id>/items/top`: top-level items (no `parentItem`).
 pub(crate) async fn items_top(
     State(state): State<AppState>,
     uri: Uri,
@@ -255,8 +290,26 @@ pub(crate) async fn items_top(
         Ok(q) => q,
         Err(query::Unsupported) => return reject(&state).await,
     };
-    if let Some(resp) = item_batch_read(&state, &params, &q).await {
-        return resp;
+    let batch_keys = q.item_keys.as_ref().filter(|_| {
+        q.listing.format == query::Format::Json
+            && [
+                "q",
+                "qmode",
+                "itemType",
+                "tag",
+                "includeTrashed",
+                "since",
+                "sort",
+                "order",
+                "direction",
+                "limit",
+                "start",
+            ]
+            .iter()
+            .all(|name| params.get(name).is_none())
+    });
+    if let Some(keys) = batch_keys {
+        return batch_read(&state, "item", keys, request_permissions().notes).await;
     }
     q.top = true;
     item_listing(&state, uri.path(), &params, &q).await

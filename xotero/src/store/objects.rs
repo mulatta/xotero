@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use crate::domain::LibraryId;
 use crate::envelope::{Children, Library, LibraryKind};
-use crate::query::{Format, ItemQuery, Listing, QMode, TrashFilter};
+use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilter};
 
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
@@ -124,6 +124,12 @@ fn push_item_filters(
         .push_bind(library_id.get())
         .push(" and kind = 'item'");
 
+    if let Some(keys) = &q.item_keys {
+        sql.push(" and key = any(")
+            .push_bind(keys.clone())
+            .push(")");
+    }
+
     // Zotero's notes capability hides note items from every item search shape.
     // Annotations remain visible: upstream treats only itemType=note as scoped.
     if !include_notes {
@@ -171,10 +177,18 @@ fn push_item_filters(
             .push(")");
     }
 
-    // AND across groups, OR within a group: the item must carry a tag from each
-    // group, i.e. tag_names overlaps every group's alternatives.
+    if q.tags.iter().any(|group| group.negated) {
+        sql.push(" and item_type is distinct from 'annotation'");
+    }
     for group in &q.tags {
-        sql.push(" and tag_names && ").push_bind(group.clone());
+        if group.negated {
+            sql.push(" and not (tag_names && ")
+                .push_bind(group.names.clone())
+                .push(")");
+        } else {
+            sql.push(" and tag_names && ")
+                .push_bind(group.names.clone());
+        }
     }
 
     if let Some(since) = q.listing.since {
@@ -200,13 +214,47 @@ pub struct ListedObject {
     pub data: Option<Value>,
 }
 
+impl ListedObject {
+    pub async fn by_key(
+        conn: &mut PgConnection,
+        library_id: LibraryId,
+        kind: ListKind,
+        key: &str,
+        include_notes: bool,
+        with_data: bool,
+    ) -> sqlx::Result<Option<Self>> {
+        let kind = match kind {
+            ListKind::Items => "item",
+            ListKind::Collections => "collection",
+            ListKind::Searches => "search",
+        };
+        let row = sqlx::query(
+            "select key, version, case when $5 then data end as data from object \
+             where library_id = $1 and kind = $2 and key = $3 \
+             and ($4 or kind <> 'item' or item_type is distinct from 'note')",
+        )
+        .bind(library_id.get())
+        .bind(kind)
+        .bind(key)
+        .bind(include_notes)
+        .bind(with_data)
+        .fetch_optional(conn)
+        .await?;
+        Ok(row.map(|row| ListedObject {
+            key: row.get("key"),
+            version: row.get("version"),
+            data: row.get::<Option<Value>, _>("data").map(order_fields),
+        }))
+    }
+}
+
 /// Count, then fetch one ordered page of the objects `filters` selects.
 /// `total` is counted separately from the page so it stays correct even when
 /// `start` runs past the end (a window count would vanish with the rows).
 async fn fetch_page(
     conn: &mut PgConnection,
     listing: &Listing,
-    order_expr: Option<&str>,
+    order: impl FnOnce(&mut QueryBuilder<Postgres>),
     filters: impl Fn(&mut QueryBuilder<Postgres>),
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     let mut count: QueryBuilder<Postgres> = QueryBuilder::new("select count(*) from object where ");
@@ -220,9 +268,8 @@ async fn fetch_page(
         "select key, version from object where "
     });
     filters(&mut sql);
-    // The order list is built from fixed strings (no user input), so pushing it
-    // raw is safe.
-    sql.push(" order by ").push(listing.order_by(order_expr));
+    sql.push(" order by ");
+    order(&mut sql);
     if listing.limit > 0 {
         sql.push(" limit ").push_bind(listing.limit);
     }
@@ -249,9 +296,21 @@ pub async fn query_items(
     q: &ItemQuery,
     include_notes: bool,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
-    fetch_page(conn, &q.listing, Some(q.listing.sort.order_expr()), |sql| {
-        push_item_filters(sql, library_id, q, include_notes)
-    })
+    fetch_page(
+        conn,
+        &q.listing,
+        |sql| {
+            if let (Sort::ItemKeyList, Some(keys)) = (q.listing.sort, &q.item_keys) {
+                sql.push("array_position(")
+                    .push_bind(keys.clone())
+                    .push(", key) ")
+                    .push(q.listing.direction.sql());
+            } else {
+                sql.push(q.listing.order_by(q.listing.sort.order_expr()));
+            }
+        },
+        |sql| push_item_filters(sql, library_id, q, include_notes),
+    )
     .await
 }
 
@@ -264,20 +323,27 @@ pub async fn query_named(
     listing: &Listing,
     name_q: Option<&str>,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
-    fetch_page(conn, listing, listing.sort.named_order_expr(), |sql| {
-        sql.push("library_id = ")
-            .push_bind(library_id.get())
-            .push(" and kind = ")
-            .push_bind(kind.to_string());
-        if let Some(since) = listing.since {
-            sql.push(" and version > ").push_bind(since);
-        }
-        if let Some(term) = name_q {
-            sql.push(" and data->>'name' ilike ")
-                .push_bind(format!("%{}%", escape_like(term)))
-                .push(" escape '\\'");
-        }
-    })
+    fetch_page(
+        conn,
+        listing,
+        |sql| {
+            sql.push(listing.order_by(listing.sort.named_order_expr()));
+        },
+        |sql| {
+            sql.push("library_id = ")
+                .push_bind(library_id.get())
+                .push(" and kind = ")
+                .push_bind(kind.to_string());
+            if let Some(since) = listing.since {
+                sql.push(" and version > ").push_bind(since);
+            }
+            if let Some(term) = name_q {
+                sql.push(" and data->>'name' ilike ")
+                    .push_bind(format!("%{}%", escape_like(term)))
+                    .push(" escape '\\'");
+            }
+        },
+    )
     .await
 }
 
@@ -350,6 +416,7 @@ pub async fn child_counts(
     let rows = sqlx::query(
         "select data->>'parentItem' as parent, item_type, count(*) as n from object \
          where library_id = $1 and kind = 'item' and not deleted \
+         and item_type in ('note', 'attachment', 'annotation') \
          and data->>'parentItem' = any($2) \
          group by 1, 2",
     )
