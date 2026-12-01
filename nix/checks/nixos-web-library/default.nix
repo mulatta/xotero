@@ -140,9 +140,7 @@ testPkgs.testers.runNixOSTest {
               proxyPass = "http://127.0.0.1:8090";
               extraConfig = "proxy_set_header Cookie \"\";";
             };
-            locations."~ \"^/reader/items/[2-9A-NP-Z]{8}/library$\"".extraConfig = "rewrite ^ / last;";
-            locations."~ \"^/reader/search/[^/]+/titleCreatorYear/items/[2-9A-NP-Z]{8}(/item-list|/item-details|/library)?$\"".extraConfig =
-              "rewrite ^ / last;";
+            locations."/reader/".extraConfig = "rewrite ^ / last;";
             locations."/" = {
               proxyPass = "http://127.0.0.1:8090/index.html";
               extraConfig = "proxy_set_header Cookie \"\";";

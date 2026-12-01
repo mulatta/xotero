@@ -495,6 +495,39 @@ try:
             == 1
         )
 
+        document = page.goto(ui_origin + "/")
+        assert document is not None and document.ok
+        library_url = ui_origin + "/reader/library"
+        tag_url = ui_origin + "/reader/tags/Manuscripts/library"
+        expect(page).to_have_url(library_url)
+        rows = library.locator('[role="row"][data-key]:visible')
+        expect(rows).to_have_count(4)
+        row_keys = "rows => rows.map(row => row.dataset.key)"
+        initial_keys = rows.evaluate_all(row_keys)
+        assert set(initial_keys) == {key, "WEBATT22", "WEBBOOK2", "WEBFULL2"}
+
+        with page.expect_response(
+            lambda r: (
+                urlsplit(r.url).path == items_path + "/top"
+                and parse_qs(urlsplit(r.url).query).get("tag") == ["Manuscripts"]
+            )
+        ) as filtered:
+            library.locator('[data-tag="Manuscripts"]').click()
+        assert filtered.value.ok
+        assert [item["key"] for item in filtered.value.json()] == ["WEBBOOK2"]
+        expect(page).to_have_url(tag_url)
+        expect(rows).to_have_count(1)
+        expect(rows).to_have_attribute("data-key", "WEBBOOK2")
+        document = page.reload()
+        assert document is not None and document.ok, page.url
+        expect(page).to_have_url(tag_url)
+        expect(rows).to_have_count(1)
+        expect(rows).to_have_attribute("data-key", "WEBBOOK2")
+        page.go_back()
+        expect(page).to_have_url(library_url)
+        expect(rows).to_have_count(4)
+        assert rows.evaluate_all(row_keys) == initial_keys
+
         view_path = library_path + "/items/WEBATT22/file/view/url"
         signed_url = page.evaluate(
             """async path => {
