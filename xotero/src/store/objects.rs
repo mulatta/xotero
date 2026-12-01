@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use crate::domain::LibraryId;
 use crate::envelope::{Children, Library, LibraryKind};
-use crate::query::{Format, ItemQuery, Listing, QMode, TrashFilter};
+use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, TrashFilter};
 
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
@@ -198,6 +198,40 @@ pub struct ListedObject {
     pub key: String,
     pub version: i64,
     pub data: Option<Value>,
+}
+
+impl ListedObject {
+    pub async fn by_key(
+        conn: &mut PgConnection,
+        library_id: LibraryId,
+        kind: ListKind,
+        key: &str,
+        include_notes: bool,
+        with_data: bool,
+    ) -> sqlx::Result<Option<Self>> {
+        let kind = match kind {
+            ListKind::Items => "item",
+            ListKind::Collections => "collection",
+            ListKind::Searches => "search",
+        };
+        let row = sqlx::query(
+            "select key, version, case when $5 then data end as data from object \
+             where library_id = $1 and kind = $2 and key = $3 \
+             and ($4 or kind <> 'item' or item_type is distinct from 'note')",
+        )
+        .bind(library_id.get())
+        .bind(kind)
+        .bind(key)
+        .bind(include_notes)
+        .bind(with_data)
+        .fetch_optional(conn)
+        .await?;
+        Ok(row.map(|row| ListedObject {
+            key: row.get("key"),
+            version: row.get("version"),
+            data: row.get::<Option<Value>, _>("data").map(order_fields),
+        }))
+    }
 }
 
 /// Count, then fetch one ordered page of the objects `filters` selects.

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use axum::{
     body::Bytes,
     extract::{OriginalUri, Path, RawQuery, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -13,11 +13,67 @@ use sqlx::PgConnection;
 use crate::error::{server_error, unsupported};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
-    conflict, csv_of, current_headers, header_value, link_header, precondition, version_headers,
+    conflict, csv_of, current_headers, header_value, if_modified_since, link_header, precondition,
+    version_headers,
 };
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
 use crate::{envelope, query, store, AppState};
+
+pub(crate) async fn read_one(
+    state: &AppState,
+    kind: query::ListKind,
+    key: &str,
+    method: Method,
+    raw: Option<&str>,
+    headers: &HeaderMap,
+) -> Response {
+    let params = query::Params::parse(raw);
+    if !matches!(params.get("format"), None | Some("json")) {
+        return unsupported(HeaderMap::new());
+    }
+    let not_found = || (StatusCode::NOT_FOUND, "Not found").into_response();
+    if !valid_object_key(key) {
+        return not_found();
+    }
+    let head = method == Method::HEAD;
+    let since = if_modified_since(headers);
+    let result = async {
+        let mut tx = store::listing_snapshot(&state.pool).await?;
+        let object = store::ListedObject::by_key(
+            &mut tx,
+            request_library(),
+            kind,
+            key,
+            request_permissions().notes,
+            !head,
+        )
+        .await?;
+        let response = if let Some(object) = object {
+            let mut headers = version_headers(object.version);
+            if head {
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    header::HeaderValue::from_static("application/json"),
+                );
+                (headers, ()).into_response()
+            } else if since > 0 && since >= object.version {
+                (StatusCode::NOT_MODIFIED, headers).into_response()
+            } else {
+                let mut values =
+                    envelopes(&mut tx, &state.config.public_url, kind, vec![object]).await?;
+                let value = values.pop().expect("one envelope for one object");
+                (headers, Json(value)).into_response()
+            }
+        } else {
+            not_found()
+        };
+        tx.commit().await?;
+        Ok(response)
+    }
+    .await;
+    result.unwrap_or_else(|error| server_error("object read", error))
+}
 
 /// `GET /collections` and `/searches`: the `?<kind>Key=a,b` batch read the sync
 /// client sends with format json, or the listing.

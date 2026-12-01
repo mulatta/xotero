@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, OriginalUri, Query, RawQuery, State},
-    http::HeaderMap,
+    extract::{DefaultBodyLimit, OriginalUri, Path, Query, RawQuery, State},
+    http::{HeaderMap, Method},
     middleware,
     routing::{delete as route_delete, get, patch, post, put},
     Extension, Router,
@@ -24,11 +24,13 @@ use crate::handlers::metadata::{
     new_item, schema, stamp_schema_version,
 };
 use crate::handlers::objects::{
-    collection_items, collection_items_top, delete, items_get, items_top, items_trash, read, write,
+    collection_items, collection_items_top, delete, items_get, items_top, items_trash, read,
+    read_one, write,
 };
 use crate::handlers::settings::{deleted, settings_delete, settings_read, settings_write};
 use crate::handlers::tags::{tags_delete, tags_get};
 use crate::http::middleware::{log_and_auth, not_found, MAX_BODY};
+use crate::query::ListKind;
 use crate::s3;
 
 #[derive(Clone)]
@@ -76,6 +78,17 @@ pub(crate) fn router(state: AppState) -> Router {
                   headers: HeaderMap,
                   Query(p): Query<HashMap<String, String>>| async move {
                 delete(&state, &context, kind, headers, p).await
+            },
+        )
+    };
+    let object = |kind| {
+        get(
+            move |State(state): State<AppState>,
+                  Path((_id, key)): Path<(String, String)>,
+                  method: Method,
+                  RawQuery(raw): RawQuery,
+                  headers: HeaderMap| async move {
+                read_one(&state, kind, &key, method, raw.as_deref(), &headers).await
             },
         )
     };
@@ -171,6 +184,10 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/groups/{id}/collections", objects("collection"))
         .route(
+            "/groups/{id}/collections/{key}",
+            object(ListKind::Collections),
+        )
+        .route(
             "/groups/{id}/collections/{key}/items",
             get(collection_items),
         )
@@ -179,6 +196,8 @@ pub(crate) fn router(state: AppState) -> Router {
             get(collection_items_top),
         )
         .route("/groups/{id}/searches", objects("search"))
+        .route("/groups/{id}/searches/{key}", object(ListKind::Searches))
+        .route("/groups/{id}/items/{key}", object(ListKind::Items))
         .route(
             "/groups/{id}/items",
             get(items_get)
@@ -227,6 +246,10 @@ pub(crate) fn router(state: AppState) -> Router {
                 .delete(settings_delete),
         )
         .route("/users/{id}/collections", objects("collection"))
+        .route(
+            "/users/{id}/collections/{key}",
+            object(ListKind::Collections),
+        )
         // CLI listing of a collection's items, plus the top-level variant the
         // sync client fetches with format=keys when restoring a collection.
         .route("/users/{id}/collections/{key}/items", get(collection_items))
@@ -235,6 +258,8 @@ pub(crate) fn router(state: AppState) -> Router {
             get(collection_items_top),
         )
         .route("/users/{id}/searches", objects("search"))
+        .route("/users/{id}/searches/{key}", object(ListKind::Searches))
+        .route("/users/{id}/items/{key}", object(ListKind::Items))
         // Items share the write/delete logic but take a dedicated GET that adds
         // the CLI query API alongside the two sync reads.
         .route(

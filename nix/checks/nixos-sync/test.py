@@ -1753,6 +1753,10 @@ listing_sets = (
     + [
         "items.stable-page",
         "items.since-refresh",
+        "item.get",
+        "collection.get",
+        "search.get",
+        "failure.absent-object",
         "unsupported.unknown-format",
         "unsupported.atom",
         "unsupported.invalid-sort",
@@ -1931,6 +1935,192 @@ with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as d
         "sudo -u xotero python3 -c " + shlex.join([snapshot_probe, base, listing_key]),
         timeout=60,
     )
+
+with subtest("single object GET and HEAD use the authorized library and object version"):
+    object_probe = r'''
+import http.client
+import json
+import socket
+import sys
+from urllib.parse import urlsplit
+
+address, key = sys.argv[1:]
+server = urlsplit(address)
+host, port = server.hostname or "", server.port or 0
+assert host and port, address
+personal = "/users/101"
+group = "/groups/303"
+
+
+def request(path, method="GET", token=key, extra=None, body=None):
+    headers = {"Zotero-API-Key": token, "Zotero-API-Version": "3"}
+    headers.update(extra or {})
+    if method == "HEAD":
+        headers.update({"Host": server.netloc, "Connection": "close"})
+        fields = "".join(f"{name}: {value}\r\n" for name, value in headers.items())
+        with socket.create_connection((host, port), timeout=10) as connection:
+            connection.sendall(f"HEAD {path} HTTP/1.1\r\n{fields}\r\n".encode())
+            with connection.makefile("rb") as stream:
+                status = int(stream.readline().split()[1])
+                response_headers = http.client.parse_headers(stream)
+                return (
+                    status,
+                    {k.lower(): v for k, v in response_headers.items()},
+                    stream.read(),
+                )
+    connection = http.client.HTTPConnection(host, port, timeout=10)
+    try:
+        connection.request(method, path, body, headers)
+        response = connection.getresponse()
+        return (
+            response.status,
+            {k.lower(): v for k, v in response.getheaders()},
+            response.read(),
+        )
+    finally:
+        connection.close()
+
+
+path = personal + "/items/BQQK2222"
+status, _, body = request(path)
+assert status == 200, (path, status, body)
+assert json.loads(body)["data"]["title"] == "Private research", body
+
+status, group_headers, group_body = request(group + "/items/BQQK2222")
+assert status == 200, (status, group_body)
+assert json.loads(group_body)["data"]["title"] == "Private research", group_body
+status, library_headers, _ = request(personal + "/items?format=versions")
+assert status == 200, status
+status, _, body = request(
+    personal + "/items",
+    "PATCH",
+    extra={
+        "Content-Type": "application/json",
+        "If-Unmodified-Since-Version": library_headers["last-modified-version"],
+    },
+    body=json.dumps([{"key": "BQQK2222", "title": "Personal research"}]),
+)
+assert status == 200, (status, body)
+
+for prefix, kind, library_id, title in (
+    (personal, "user", 101, "Personal research"),
+    (group, "group", 303, "Private research"),
+):
+    for plural, singular, object_key in (
+        ("items", "item", "BQQK2222"),
+        ("collections", "collection", "CQLL2222"),
+        ("searches", "search", "SRCH2222"),
+    ):
+        collection = f"{prefix}/{plural}"
+        path = f"{collection}/{object_key}"
+        status, headers, body = request(path)
+        assert status == 200, (path, status, body)
+        obj = json.loads(body)
+        version = headers["last-modified-version"]
+        assert obj["key"] == object_key, obj
+        assert obj["version"] == int(version), obj
+        assert obj["library"]["id"] == library_id and obj["library"]["type"] == kind, (
+            obj
+        )
+        assert obj["links"]["self"]["href"] == address + path, obj
+        assert headers["content-type"] == "application/json", headers
+        assert "total-results" not in headers and "link" not in headers, headers
+        if plural == "items":
+            assert obj["data"]["title"] == title, obj
+        if plural == "searches":
+            assert "meta" not in obj, obj
+
+        status, batch_headers, body = request(
+            f"{collection}?{singular}Key={object_key}"
+        )
+        assert status == 200, (status, body)
+        assert int(batch_headers["last-modified-version"]) >= int(version), (
+            batch_headers
+        )
+        assert json.loads(body) == [
+            {
+                "key": object_key,
+                "version": int(version),
+                "data": obj["data"],
+            }
+        ], body
+        status, _, body = request(f"{collection}?limit=100")
+        assert status == 200, (status, body)
+        assert [entry for entry in json.loads(body) if entry["key"] == object_key] == [
+            obj
+        ], obj
+
+        status, head, body = request(path, "HEAD")
+        assert (status, head["last-modified-version"], head["content-type"], body) == (
+            200,
+            version,
+            headers["content-type"],
+            b"",
+        ), (path, status, head, body)
+        assert "total-results" not in head and "link" not in head, head
+
+        for cursor in (int(version), int(version) + 1):
+            status, cached, body = request(
+                path, extra={"If-Modified-Since-Version": str(cursor)}
+            )
+            assert (status, cached["last-modified-version"], body) == (
+                304,
+                version,
+                b"",
+            ), (
+                path,
+                status,
+                cached,
+                body,
+            )
+        for cursor in (str(int(version) - 1), "invalid"):
+            status, fresh, body = request(
+                path, extra={"If-Modified-Since-Version": cursor}
+            )
+            assert (status, fresh["last-modified-version"], json.loads(body)) == (
+                200,
+                version,
+                obj,
+            )
+
+        for method in ("GET", "HEAD"):
+            status, missing, body = request(
+                f"{collection}/MISSING2",
+                method,
+                extra={"If-Modified-Since-Version": "99999"},
+            )
+            assert status == 404 and "last-modified-version" not in missing, (
+                status,
+                missing,
+                body,
+            )
+            assert request(f"{collection}/invalid", method)[0] == 404, path
+            assert request(path, method, token="testtoken")[0] == 403, path
+
+status, headers, body = request(group + "/items/BQQK2222")
+assert (status, headers["last-modified-version"], body) == (
+    200,
+    group_headers["last-modified-version"],
+    group_body,
+)
+
+note = "/users/1/items/NTEDEL23"
+status, _, body = request(note, token="testtoken")
+assert status == 200 and json.loads(body)["data"]["itemType"] == "note", (status, body)
+for method in ("GET", "HEAD"):
+    status, headers, body = request(
+        note,
+        method,
+        token="task19-nonotes-write",
+        extra={"If-Modified-Since-Version": "99999"},
+    )
+    assert status == 404 and "last-modified-version" not in headers, (
+        status,
+        headers,
+        body,
+    )
+'''
+    machine.succeed("python3 -c " + shlex.join([object_probe, base, listing_key]))
 
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
