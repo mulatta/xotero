@@ -12,7 +12,7 @@ use axum::{
 use sqlx::PgPool;
 
 use crate::config::Config;
-use crate::handlers::files::{file_get, file_post, upload_put};
+use crate::handlers::files::{file_get, file_post, file_view_url, upload_put};
 use crate::handlers::fulltext::{
     fulltext_index, fulltext_item, fulltext_item_put, fulltext_versions, fulltext_write,
 };
@@ -113,6 +113,10 @@ fn read_routes() -> Router<AppState> {
                 get(fulltext_item),
             )
             .route(&format!("{library}/items/{{key}}/file"), get(file_get))
+            .route(
+                &format!("{library}/items/{{key}}/file/view/url"),
+                get(file_view_url),
+            )
             .route(&format!("{library}/deleted"), get(deleted));
     }
     routes

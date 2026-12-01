@@ -6,7 +6,8 @@ import base64
 import hashlib
 import json
 import shlex
-from urllib.parse import urlencode
+import xml.etree.ElementTree as ET
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 base = "http://localhost:8189"
 auth = "-H 'Zotero-API-Key: testtoken' -H 'Zotero-API-Version: 3'"
@@ -534,7 +535,95 @@ with subtest("an attachment file uploads to S3 and downloads via a presigned URL
     machine.succeed(f"grep -iq 'zotero-file-md5: {md5}' /tmp/dlhdr")
     # The redirect targets the object store directly, not this server.
     assert location.split("/", 3)[2] == "127.0.0.1:9000", location
-    assert machine.succeed(f"curl -sf '{location}'").strip() == "hello"
+    assert (
+        machine.succeed(f"curl -sf -D /tmp/pdf-object-hdr {shlex.quote(location)}")
+        == "hello"
+    )
+    machine.succeed(
+        "grep -Eiq '^content-type: application/pdf[[:space:]]*$' /tmp/pdf-object-hdr"
+    )
+
+with subtest("browser attachment URL authorizes direct RustFS range reads"):
+    file_path = f"{base}/users/1/items/ATTACH22/file"
+    view_path = f"{file_path}/view/url"
+    status = machine.succeed(
+        f"curl -sS -D /tmp/attachment-view.headers -o /tmp/attachment-view.url "
+        f"-w '%{{http_code}}' {view_path} {auth}"
+    ).strip()
+    assert status == "200", status
+    machine.succeed(
+        "grep -Eiq '^content-type: text/plain[[:space:]]*$' /tmp/attachment-view.headers"
+    )
+    machine.succeed(
+        "grep -Eiq '^cache-control: no-store[[:space:]]*$' /tmp/attachment-view.headers"
+    )
+    machine.fail("grep -qi '^location:' /tmp/attachment-view.headers")
+    view_url = machine.succeed("cat /tmp/attachment-view.url").strip()
+    view = urlsplit(view_url)
+    redirect = urlsplit(location)
+    assert (view.scheme, view.netloc, view.path) == (
+        redirect.scheme,
+        redirect.netloc,
+        redirect.path,
+    )
+    query = parse_qs(view.query)
+    assert query["X-Amz-Expires"] == parse_qs(redirect.query)["X-Amz-Expires"] == ["120"]
+    assert query["X-Amz-Signature"]
+    target = shlex.quote(view_url)
+    assert (
+        machine.succeed(
+            f"curl -sf -D /tmp/attachment-range.headers -H 'Range: bytes=0-2' {target} "
+            "-w '\\n%{http_code}'"
+        )
+        == "hel\n206"
+    )
+    machine.succeed(
+        "grep -Eiq '^content-range: bytes 0-2/5[[:space:]]*$' /tmp/attachment-range.headers"
+    )
+    for header in (
+        "content-type: application/pdf",
+        "content-length: 3",
+        "accept-ranges: bytes",
+    ):
+        machine.succeed(f"grep -Eiq '^{header}[[:space:]]*$' /tmp/attachment-range.headers")
+    received = machine.succeed(
+        f"curl -sS -D /tmp/storage-get.headers {target} -w '\\n%{{http_code}}'"
+    )
+    assert received == "hello\n200"
+    for header in ("content-type: application/pdf", "content-length: 5"):
+        machine.succeed(f"grep -Eiq '^{header}[[:space:]]*$' /tmp/storage-get.headers")
+    assert http_code(f"-I {target}") == "403"
+    status = machine.succeed(
+        f"curl -sS -H 'Range: bytes=99-100' -D /tmp/storage-error.headers "
+        f"-o /tmp/storage-error.xml -w '%{{http_code}}' {target}"
+    ).strip()
+    assert status == "416"
+    machine.succeed(
+        "grep -Fqi 'content-type: application/xml' /tmp/storage-error.headers"
+    )
+    machine.fail("grep -qi '^content-range:' /tmp/storage-error.headers")
+    assert (
+        ET.fromstring(machine.succeed("cat /tmp/storage-error.xml")).findtext("Code")
+        == "InvalidRange"
+    )
+    assert (
+        machine.succeed(
+            f"curl -sS -I -o /tmp/attachment-head.headers -w '%{{http_code}}' {file_path} {auth}"
+        ).strip()
+        == "302"
+    )
+    machine.succeed(f"grep -iq '^zotero-file-md5: {md5}' /tmp/attachment-head.headers")
+    machine.succeed(
+        "grep -iq '^location: http://127.0.0.1:9000/' /tmp/attachment-head.headers"
+    )
+    assert http_code(f"-I {view_path} {auth}") == "200"
+    assert http_code(view_path) == "403"
+    assert http_code(f"{base}/users/2/items/ATTACH22/file/view/url {auth}") == "403"
+    assert http_code(f"{base}/users/1/items/MISSING2/file/view/url {auth}") == "404"
+    assert (
+        http_code(f"-X PATCH '{file_path}?algorithm=xdelta' {auth} --data-binary delta")
+        == "405"
+    )
 
 with subtest(
     "a Zotero ZIP attachment preserves original metadata and compressed bytes"
@@ -602,11 +691,21 @@ with subtest(
     machine.succeed(f"grep -iq 'zotero-file-md5: {zip_md5}' /tmp/ziphdr")
     machine.succeed(f"grep -iq 'zotero-file-size: {zip_size}' /tmp/ziphdr")
     machine.succeed("grep -iq 'zotero-file-compressed: Yes' /tmp/ziphdr")
-    machine.succeed(
-        f"curl -sf -D /tmp/zip-object-hdr '{zip_location}' -o /tmp/downloaded.zip"
-    )
-    machine.succeed("grep -iq '^content-type: application/zip' /tmp/zip-object-hdr")
-    machine.fail("grep -iq '^content-encoding:' /tmp/zip-object-hdr")
+    zip_view_url = machine.succeed(
+        f"curl -sf {base}/users/1/items/ZIPATT22/file/view/url {auth}"
+    ).strip()
+    for zip_url in (zip_location, zip_view_url):
+        assert parse_qs(urlsplit(zip_url).query)["response-content-type"] == [
+            "application/zip"
+        ]
+        machine.succeed(
+            f"curl -sf -D /tmp/zip-object-hdr {shlex.quote(zip_url)} -o /tmp/downloaded.zip"
+        )
+        machine.succeed(
+            "grep -Eiq '^content-type: application/zip[[:space:]]*$' /tmp/zip-object-hdr"
+        )
+        machine.fail("grep -iq '^content-encoding:' /tmp/zip-object-hdr")
+        machine.succeed("cmp /tmp/ZIPATT22.zip /tmp/downloaded.zip")
     assert machine.succeed("unzip -p /tmp/downloaded.zip zipped.txt").strip() == (
         "compressed hello"
     )
@@ -3201,6 +3300,47 @@ for single, prefix in ((True, group), (False, fixture_personal)):
             "drop function reject_hierarchy_delete()"
         )
 
+with subtest("revoking a group grant stops new browser attachment URLs"):
+    group_items = f"{base}/groups/303/items"
+    group_file = f"{group_items}/GRPFILE2/file"
+    group_version = psql("select version from library where id = 303")
+    machine.succeed(
+        f"curl -sf -X POST {group_items} {listing_auth} "
+        f"-H 'If-Unmodified-Since-Version: {group_version}' "
+        '-d \'[{"key":"GRPFILE2","itemType":"attachment","linkMode":"imported_file",'
+        '"contentType":"text/*"}]\' '
+        '| jq -e \'.successful["0"].key == "GRPFILE2"\''
+    )
+    group_token = machine.succeed(
+        f"curl -sf -X POST {group_file} {listing_auth} -H 'If-None-Match: *' "
+        "-d 'md5=5d41402abc4b2a76b9719d911017c592&filename=group.txt&filesize=5&mtime=9' "
+        "| jq -er .uploadKey"
+    ).strip()
+    machine.succeed(f"curl -sf -X POST {base}/uploads/{group_token} --data-binary hello")
+    assert (
+        http_code(f"-X POST {group_file} {listing_auth} -d 'upload={group_token}'")
+        == "204"
+    )
+    group_view = f"{group_file}/view/url"
+    group_url = machine.succeed(f"curl -sf {group_view} {listing_auth}").strip()
+    assert parse_qs(urlsplit(group_url).query)["response-content-type"] == [
+        "application/octet-stream"
+    ]
+    group_download = (
+        f"curl -sf -D /tmp/group-object-hdr {shlex.quote(group_url)} "
+        "&& grep -Eiq '^content-type: application/octet-stream[[:space:]]*$' "
+        "/tmp/group-object-hdr"
+    )
+    assert machine.succeed(group_download) == "hello"
+    group_grant = "where api_key_id = 7101 and group_id = 303"
+    psql(f"update api_key_group_permissions set library = false, write = false {group_grant}")
+    try:
+        assert http_code(f"{group_view} {listing_auth}") == "403"
+        assert http_code(f"-I {group_view} {listing_auth}") == "403"
+        assert http_code(f"{group_file} {listing_auth}") == "403"
+        assert machine.succeed(group_download) == "hello"
+    finally:
+        psql(f"update api_key_group_permissions set library = true, write = true {group_grant}")
 
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
@@ -3245,7 +3385,14 @@ with subtest("storage SDK round-trips small and multipart encoded keys"):
             f"{base}/users/1/items/{item}/file {auth} "
             "&& grep -i '^location:' /tmp/sdk.headers | tr -d '\\r' | awk '{print $2}'"
         ).strip()
-        machine.succeed(f"curl -sf --max-time 60 '{location}' -o /tmp/sdk-download")
+        machine.succeed(
+            f"curl -sf --max-time 60 -D /tmp/sdk-download.headers "
+            f"{shlex.quote(location)} -o /tmp/sdk-download"
+        )
+        machine.succeed(
+            "grep -Eiq '^content-type: application/octet-stream[[:space:]]*$' "
+            "/tmp/sdk-download.headers"
+        )
         machine.succeed(f"cmp {payload} /tmp/sdk-download")
         print(f"SDK roundtrip {item} size={size} md5={digest} blob={blob}")
         print(upload_response, registration)

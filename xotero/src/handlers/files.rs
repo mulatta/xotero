@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::{
     extract::{Form, Path, Request, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
@@ -473,26 +473,75 @@ pub(crate) async fn file_get(
     Extension(context): Extension<RequestContext>,
     Path((_id, key)): Path<(String, String)>,
 ) -> Response {
-    if !valid_key(&key) {
+    serve_file(&state, &context, &key, FileResponse::Redirect).await
+}
+
+pub(crate) async fn file_view_url(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    Path((_id, key)): Path<(String, String)>,
+) -> Response {
+    serve_file(&state, &context, &key, FileResponse::Url).await
+}
+
+enum FileResponse {
+    Redirect,
+    Url,
+}
+
+fn download_content_type(compressed: bool, content_type: Option<&str>) -> &str {
+    if compressed {
+        return "application/zip";
+    }
+    let valid_name = |name: &str| {
+        name.len() <= 127
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&byte))
+    };
+    content_type
+        .filter(|value| {
+            value
+                .split_once('/')
+                .is_some_and(|(kind, subtype)| valid_name(kind) && valid_name(subtype))
+        })
+        .unwrap_or("application/octet-stream")
+}
+
+async fn serve_file(
+    state: &AppState,
+    context: &RequestContext,
+    key: &str,
+    response: FileResponse,
+) -> Response {
+    if !valid_key(key) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let mut tx = match state.pool.begin().await {
         Ok(tx) => tx,
         Err(error) => return server_error("begin file signing", error),
     };
-    let meta =
-        match store::file_for_signing(&mut tx, &key, request_access(), &context, &state.config)
-            .await
-        {
-            Ok(store::FileSigningOutcome::Allowed(meta)) => meta,
-            Ok(store::FileSigningOutcome::Missing) => return StatusCode::NOT_FOUND.into_response(),
-            Ok(store::FileSigningOutcome::Denied) => return StatusCode::FORBIDDEN.into_response(),
-            Err(error) => return server_error("authorize file signing", error),
-        };
+    let meta = match store::file_for_signing(&mut tx, key, request_access(), context, &state.config)
+        .await
+    {
+        Ok(store::FileSigningOutcome::Allowed(meta)) => meta,
+        Ok(store::FileSigningOutcome::Missing) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(store::FileSigningOutcome::Denied) => return StatusCode::FORBIDDEN.into_response(),
+        Err(error) => return server_error("authorize file signing", error),
+    };
     if let Err(error) = store::record_presign_ttl(&mut tx, state.storage.presign_ttl()).await {
         return server_error("record file signing lifetime", error);
     }
-    let url = match state.storage.presign_get(&meta.blob_key).await {
+    let content_type = download_content_type(meta.compressed, meta.content_type.as_deref());
+    let url = match state
+        .storage
+        .presign_get(&meta.blob_key, content_type)
+        .await
+    {
         Ok(url) => url,
         Err(error) => return s3_error("presign download", error),
     };
@@ -500,6 +549,16 @@ pub(crate) async fn file_get(
     // lookup. An unknown COMMIT outcome must not release this URL to the client.
     if let Err(error) = tx.commit().await {
         return server_error("commit file signing lifetime", error);
+    }
+    if matches!(response, FileResponse::Url) {
+        return (
+            [
+                (header::CONTENT_TYPE, "text/plain"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            url,
+        )
+            .into_response();
     }
     let mut headers = HeaderMap::new();
     headers.insert("location", header_value(&url));
@@ -514,4 +573,28 @@ pub(crate) async fn file_get(
         header_value(if meta.compressed { "Yes" } else { "No" }),
     );
     (StatusCode::FOUND, headers).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::download_content_type;
+
+    #[test]
+    fn selects_signed_download_content_type() {
+        for (compressed, stored_type, expected) in [
+            (false, Some("application/pdf"), "application/pdf"),
+            (false, Some("text/plain"), "text/plain"),
+            (true, Some("application/pdf"), "application/zip"),
+            (false, None, "application/octet-stream"),
+            (false, Some(""), "application/octet-stream"),
+            (false, Some("not-a-media-type"), "application/octet-stream"),
+            (false, Some("text/*"), "application/octet-stream"),
+        ] {
+            assert_eq!(
+                download_content_type(compressed, stored_type),
+                expected,
+                "compressed={compressed}, stored_type={stored_type:?}"
+            );
+        }
+    }
 }

@@ -209,6 +209,7 @@ pub struct FileMeta {
     pub filesize: i64,
     pub compressed: bool,
     pub blob_key: String,
+    pub content_type: Option<String>,
 }
 
 /// Client-visible metadata and immutable object pointer for an attachment file.
@@ -218,7 +219,8 @@ pub async fn file_meta<'e>(
     item_key: &str,
 ) -> sqlx::Result<Option<FileMeta>> {
     let row = sqlx::query(
-        "select f.md5, f.blob_md5, f.mtime, f.filesize, f.compressed, f.blob_key \
+        "select f.md5, f.blob_md5, f.mtime, f.filesize, f.compressed, f.blob_key, \
+                o.data->>'contentType' as content_type \
          from file f \
          join object o on o.library_id = f.library_id \
              and o.kind = 'item' \
@@ -238,6 +240,7 @@ pub async fn file_meta<'e>(
         filesize: r.get("filesize"),
         compressed: r.get("compressed"),
         blob_key: r.get("blob_key"),
+        content_type: r.get("content_type"),
     }))
 }
 

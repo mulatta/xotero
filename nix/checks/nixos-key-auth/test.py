@@ -1104,8 +1104,7 @@ with subtest("attachment permission routes require exact paths and scoped grants
     try:
         for path, method, expected in (
             ("/users/202/items/PRIVATCH/file", "GET", 403),
-            # Not implemented yet, so routing answers 404 before any key check.
-            ("/users/202/items/PRIVATCH/file/view/url", "GET", 404),
+            ("/users/202/items/PRIVATCH/file/view/url", "GET", 403),
             ("/users/202/items/PRIVATCH/filesuffix", "GET", 404),
             ("/users/202/items/PRIVATCH/file/view", "GET", 404),
             ("/users/202/items/PRIVATCH/file/view/url/extra", "GET", 404),
@@ -1126,10 +1125,11 @@ with subtest("attachment permission routes require exact paths and scoped grants
         )
         assert allowed_status == 302
         assert any(line.lower().startswith("location:") for line in allowed_headers)
-        url_status, _ = attachment_route_receipt(
+        url_status, url_headers = attachment_route_receipt(
             "/users/101/items/LEGACY22/file/view/url", alice
         )
-        assert url_status == 404
+        assert url_status == 200
+        assert "cache-control: no-store" in [line.lower() for line in url_headers]
     finally:
         psql("update api_key_user_permissions set files = true where api_key_id = 1002")
     assert body_admission_snapshot() == snapshot_before

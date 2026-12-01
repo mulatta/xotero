@@ -7,6 +7,8 @@
 //! short-lived pre-signed GET URL, so the bytes are read straight from the
 //! bucket and the read path never passes back through this server.
 
+use std::collections::HashMap;
+
 use s3::creds::Credentials;
 use s3::{Bucket, Region};
 
@@ -139,8 +141,11 @@ impl Storage {
         self.presign_ttl
     }
 
-    pub async fn presign_get(&self, key: &str) -> Result<String, S3Error> {
-        self.bucket.presign_get(key, self.presign_ttl, None).await
+    pub async fn presign_get(&self, key: &str, content_type: &str) -> Result<String, S3Error> {
+        let query = HashMap::from([("response-content-type".into(), content_type.into())]);
+        self.bucket
+            .presign_get(key, self.presign_ttl, Some(query))
+            .await
     }
 
     /// Verify exact stored bytes, never ETag or expanded attachment content.
