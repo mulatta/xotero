@@ -103,5 +103,8 @@ testPkgs.testers.runNixOSTest {
     ];
   };
 
-  testScript = builtins.readFile ./test.py;
+  testScript = ''
+    group_fixtures = "${../../../checks/contracts/data/global.json}"
+  ''
+  + builtins.readFile ./test.py;
 }

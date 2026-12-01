@@ -1535,6 +1535,34 @@ with subtest("group listings intersect user membership with key grants"):
     )
     assert json.loads(machine.succeed("cat /tmp/group-versions.json")) == {"303": 4}
 
+with subtest("user group listings match both wire fixtures"):
+    from urllib.parse import urlencode
+
+    with open(group_fixtures) as fixture_file:
+        group_cases = json.load(fixture_file)
+    for case in group_cases:
+        if case["contract"] not in {
+            "global.groups.list.json",
+            "global.groups.list.versions",
+        }:
+            continue
+        request = case["request"]
+        expected = json.loads(
+            json.dumps(case["response"]).replace("https://library.example.test", base)
+        )
+        url = base + request["path"] + "?" + urlencode(request["query"])
+        headers = machine.succeed(
+            f"curl -sS -D - -o /tmp/group-fixture.json {api_headers} "
+            f"-H 'Zotero-API-Key: {alice}' {shlex.quote(url)}"
+        )
+        assert int(headers.splitlines()[0].split()[1]) == expected["status"], headers
+        for name, value in expected["headers"].items():
+            assert response_header(headers, name) == value, (name, headers)
+        assert (
+            json.loads(machine.succeed("cat /tmp/group-fixture.json"))
+            == expected["body"]
+        )
+
 with subtest("group listings sort and page the live visible groups"):
     psql(
         """begin;
@@ -1550,11 +1578,13 @@ with subtest("group listings sort and page the live visible groups"):
     assert [
         group["id"]
         for group in get_json(
-            f"{path}?format=json&start=0&limit=100&sort=dateModified&direction=desc", alice
+            f"{path}?format=json&start=0&limit=100&sort=dateModified&direction=desc",
+            alice,
         )
     ] == [304, 303]
     assert [
-        group["id"] for group in get_json(f"{path}?sort=dateModified&direction=asc", alice)
+        group["id"]
+        for group in get_json(f"{path}?sort=dateModified&direction=asc", alice)
     ] == [303, 304]
 
     first = f"{listing_url}?limit=1&sort=title"
@@ -1611,7 +1641,9 @@ with subtest("group listings sort and page the live visible groups"):
     )
     assert get_json(f"{bob_path}?format=versions&limit=1", bob) == {"304": 2}
     assert get_json(f"{bob_path}?limit=1", bob)[0]["meta"]["isAdmin"] is True
-    psql("update group_memberships set role = 'member' where group_id = 304 and user_id = 202")
+    psql(
+        "update group_memberships set role = 'member' where group_id = 304 and user_id = 202"
+    )
     assert get_json(f"{bob_path}?limit=1", bob)[0]["meta"]["isAdmin"] is False
     psql("delete from group_memberships where group_id = 304 and user_id = 202")
     assert get_json(f"{bob_path}?format=versions&limit=1", bob) == {"303": 4}
@@ -1620,7 +1652,9 @@ with subtest("group listings sort and page the live visible groups"):
     assert http_code("/groups/304/items?format=versions", bob) == "403"
     assert http_code("/groups/304", alice) == "200"
 
-    psql("begin; delete from groups where id = 304; delete from library where id = 44; commit")
+    psql(
+        "begin; delete from groups where id = 304; delete from library where id = 44; commit"
+    )
 
 with subtest("group metadata and HEAD use upstream wrapper and version"):
     for label, token, is_admin in (
