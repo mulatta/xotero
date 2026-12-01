@@ -1747,9 +1747,10 @@ with subtest("group data routes resolve the authorized group library"):
         get_json("/groups/303/items?format=versions&since=0&includeTrashed=1", recovery)
         == expected_group_versions
     )
-    group_items = get_json(
-        "/groups/303/items?itemKey=GRPBKK22,GRPTRS22&format=json", bob
-    )
+    selected = "/groups/303/items?itemKey=GRPBKK22,GRPTRS22&format=json"
+    active_items = get_json(selected, bob)
+    assert [entry["key"] for entry in active_items] == ["GRPBKK22"], active_items
+    group_items = get_json(selected + "&includeTrashed=1", bob)
     assert {entry["key"] for entry in group_items} == {"GRPBKK22", "GRPTRS22"}
     assert (
         next(entry for entry in group_items if entry["key"] == "GRPBKK22")["data"][
