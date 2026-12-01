@@ -271,8 +271,8 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     the partial version-list, per-item and bulk-write contract cases.
 - [ ] 23. Implement single-object conditional CRUD
   - The personal and group routes support conditional PUT, PATCH and DELETE.
-    Bring bulk-write preconditions and per-object results into parity
-    with the pinned contract.
+    Object batch POST and PATCH now check library and entry versions and
+    report mixed outcomes. Complete the remaining partial contract proofs.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L`; pinned
     single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Add children, publications and collection hierarchy views

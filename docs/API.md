@@ -119,10 +119,12 @@ objects whose version exceeds `v`. A version listing with no changes returns
 `200` and an empty map. Settings can return `304` based on their version
 cursor. A full-text item read reports the full-text row's version.
 
-Current bulk mutations of objects, settings, tags, and full text require
-`If-Unmodified-Since-Version`. A missing or malformed value returns `428`.
-A version other than the current one returns `412` with the current `Last-Modified-Version`. File
-authorization uses an MD5 precondition as described in [Attachments](#attachments).
+Object batch POST and PATCH accept an optional library version. Bulk object
+DELETE, settings mutations at the library route, tag deletion, and full-text
+POST require `If-Unmodified-Since-Version`. On those routes, a missing or
+malformed header returns `428`, and a version mismatch returns `412` with the
+current library version. File authorization uses an MD5 precondition as
+described in [Attachments](#attachments).
 
 ### Reads
 
@@ -169,11 +171,33 @@ deletion feed. A denied descendant note or stored-file deletion returns
 | `POST <prefix>/settings` | `204`. Send a mapping from setting name to `{"value": ...}`. |
 | `DELETE <prefix>/settings?settingKey=k1,k2` | `204`. |
 
-Object writes return `successful`, `success`, `unchanged`, and `failed`
-maps keyed by the input index. The current `successful` map contains each
-successful stored object's `key`, `version`, and canonical `data`. The
-current implementation leaves `success`, `unchanged` and `failed` empty.
-Task 23 tracks the remaining batch results and bulk-write preconditions.
+For an object POST or PATCH, a library version older than the current one
+rejects the request with `412`. A malformed version header returns `400`.
+Without the header, a keyed entry needs a JSON `version`. To create a new
+object with a chosen key, use version zero. Omitting both the key and version
+lets the server assign a key. An empty batch returns `200` and the current
+library version.
+
+An HTTP 200 object batch reports an outcome for each submitted index.
+`successful` contains the saved object and `success` repeats its key for older
+clients. `unchanged` contains keys. Each `failed` entry contains a code and a
+message. One input can fail while another in the same batch is stored.
+
+```json
+{
+  "successful": {"0": {"key": "BQQK2222", "version": 8, "data": {"key": "BQQK2222", "version": 8, "itemType": "book"}}},
+  "success": {"0": "BQQK2222"},
+  "unchanged": {"1": "SAME2222"},
+  "failed": {"2": {"key": "LATE2222", "code": 412, "message": "Object has been modified since specified version"}}
+}
+```
+
+A successful or unchanged entry advances the library version. An unchanged
+object keeps its own version. A failed entry consumes no version. The
+`Last-Modified-Version` response header carries the final library version.
+A rejected library or key grant prevents the entire batch. In a writable
+group library, an attachment that requires a missing file-edit grant receives
+a per-entry 403 and other eligible entries can succeed.
 
 ## Full-text sync
 
