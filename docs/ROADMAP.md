@@ -270,8 +270,8 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     behavior. The full-text index and per-item PUT are implemented. Finish
     the partial version-list, per-item and bulk-write contract cases.
 - [ ] 23. Implement single-object conditional CRUD
-  - Build object-version writes on the verified personal and group GET and
-    HEAD routes. Bring bulk-write preconditions and per-object results into parity
+  - The personal and group routes support conditional PUT, PATCH and DELETE.
+    Bring bulk-write preconditions and per-object results into parity
     with the pinned contract.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L`; pinned
     single-object and mixed bulk write fixtures pass for user and group routes.

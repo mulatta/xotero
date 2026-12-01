@@ -137,6 +137,28 @@ HEAD, PUT and DELETE. PUT on an existing setting requires its current version.
 A missing version returns `428` and a stale version returns `412`. DELETE
 accepts a request without a version precondition.
 
+### Single-object writes
+
+With a writable API key, use `<prefix>/{items,collections,searches}/<key>`.
+`PUT` replaces the object's data. `PATCH` preserves omitted fields.
+Both accept a JSON object. For an existing object, supply its version in
+`If-Unmodified-Since-Version` or the JSON `version`. If both are present,
+they must agree. `DELETE` requires the header.
+
+A missing required version returns `428`. A version older than the object
+returns `412` with the object's current version. A missing object can be
+created with an unconditional PUT or with a PUT or PATCH at version zero.
+A positive version for a missing object returns `412`.
+
+A changed write returns `204` and the new library version. When the submitted
+data matches the stored object, the object keeps its version. The library
+counter advances and the response reports the previous library version.
+Deleting an item removes its eligible child notes, attachments and annotations.
+Deleting a collection removes its subcollections and updates surviving items'
+collection lists. All deletions in the transaction share one version in the
+deletion feed. A denied descendant note or stored-file deletion returns
+`403` and rolls back the transaction. Bulk deletion uses the same rules.
+
 ### Bulk writes
 
 | Request | Current response |
@@ -151,7 +173,7 @@ Object writes return `successful`, `success`, `unchanged`, and `failed`
 maps keyed by the input index. The current `successful` map contains each
 successful stored object's `key`, `version`, and canonical `data`. The
 current implementation leaves `success`, `unchanged` and `failed` empty.
-Task 23 tracks batch results, write preconditions and single-object writes.
+Task 23 tracks the remaining batch results and bulk-write preconditions.
 
 ## Full-text sync
 

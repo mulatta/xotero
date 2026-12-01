@@ -40,8 +40,8 @@ against the code when the task starts, and update this file when it changes.
 - 24 uses the single-object reads already in main and needs the remaining
   filters from 22b. Its attachment `enclosure` links depend on the working
   file-view route in 26.
-- Finish the object-version writes in 23 before adjusting bulk-write
-  preconditions and per-object results. Then verify Web editing in 32.
+- Task 23 has single-object version checks. Finish bulk-write preconditions
+  and per-object results before verifying Web editing in 32.
 - 28 needs the listing behavior in 22b and the engine from 27. Verify exports
   over HTTP with the real engine before the full Web Library workflows in 39.
 - 31 needs the routes in 30 for its external UI example. Its backend-only
