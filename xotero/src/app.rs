@@ -493,7 +493,7 @@ mod body_tests {
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
-                "PATCH",
+                "PUT",
                 "/xotero/web/api/users/1/items/ATTACH22",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
