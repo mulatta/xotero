@@ -190,12 +190,13 @@ pub(super) fn push_item_filters(
         if include_notes {
             sql.push(
                 r#" or (item_type = 'note' and jsonb_typeof(data->'note') = 'string' and (
-                    select convert_from(substring(title_bytes for (
-                        select max(n)
-                        from generate_series(76, 79) as n
-                        where case when length(title_bytes) <= n then true
-                                   else get_byte(title_bytes, n) not between 128 and 191 end
-                    )), 'UTF8')
+                    select case when length(title_bytes) <= 79
+                        then convert_from(title_bytes, 'UTF8')
+                        else convert_from(substring(title_bytes for (
+                            select max(n) from generate_series(76, 79) as n
+                            where get_byte(title_bytes, n) not between 128 and 191
+                        )), 'UTF8')
+                    end
                     from (select convert_to(split_part(
                         replace(replace(replace(replace(replace(note_text,
                             '&lt;', '<'), '&gt;', '>'), '&quot;', '"'), '&nbsp;', chr(160)), '&amp;', '&'),
@@ -205,7 +206,7 @@ pub(super) fn push_item_filters(
                         regexp_replace(left(data->>'note', 395), '</p>[[:space:]]*<p>', E'</p>\n<p>', 'g'),
                         $tags$<!--(?:[^-]|-(?!->))*(?:-->|$)|<[[:alpha:]/!?](?:[^<>"']|"[^"]*"|'[^']*')*(?:>|$)$tags$,
                         '', 'g'
-                    ) as note_text) as plain_note) as note_title
+                    ) as note_text) as plain_note offset 0) as note_title
                 ) ilike "#,
             )
             .push_bind(like.clone())

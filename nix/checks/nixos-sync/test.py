@@ -5819,6 +5819,17 @@ with subtest("scoped tags count matching visible items"):
     ):
         assert listing_get(f"{base}/groups/303/{suffix}", auth)[0] == 403
 
+    facet_write("/users/101", 101, "items", [
+        {"key": "R2UTF222", "itemType": "note", "note": "<p>" + "a" * 75 + "🌻한</p>",
+         "tags": [{"tag": "whole character"}]},
+        {"key": "R2UTF333", "itemType": "note", "note": "<p>" + "a" * 77 + "🌻</p>",
+         "tags": [{"tag": "partial character"}]},
+    ])
+    assert facet_counts(facet_rows("/users/101", "items/tags", itemQ="🌻")[1]) == {
+        "whole character": 1
+    }
+    assert facet_rows("/users/101", "items/tags", itemQ="🌻한")[1] == []
+
 with subtest("tag page size does not add PostgreSQL queries per tag"):
     tag_cost_probe = r"""
 import json
