@@ -38,7 +38,8 @@ against the code when the task starts, and update this file when it changes.
 ## Dependencies
 
 - 24 uses the single-object reads already in main and needs the remaining
-  filters from 22b.
+  filters from 22b. Its attachment `enclosure` links depend on the working
+  file-view route in 26.
 - Finish the object-version writes in 23 before adjusting bulk-write
   preconditions and per-object results. Then verify Web editing in 32.
 - 28 needs the listing behavior in 22b and the engine from 27. Verify exports

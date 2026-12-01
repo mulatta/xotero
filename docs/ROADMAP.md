@@ -282,10 +282,13 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - Add the group `createdByUser`/`lastModifiedByUser` and the attachment
     `enclosure` links that 22a leaves out of the envelope.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L` checks actual tree/details/publications fixtures.
-- [ ] 25. Complete the contract proof for individual settings
+- [ ] 25. Complete personal and group settings contracts
   - Reads and conditional updates are merged. Complete the six partial GET, PUT and DELETE
     contracts for the personal and private-group scopes. Prove the missing
     setting, stale version and private-group admin-only denial cases.
+    Replay the settings list and bulk POST and DELETE for both scopes.
+    The bulk-write fixtures allow an omitted version header. The server
+    currently requires it and returns `428` when it is missing.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync .#checks.x86_64-linux.nixos-key-auth -L`.
 - [ ] 26. Add browser attachment URL and ranged read contracts
   - Document bucket CORS for the UI origin. Exercise a signed full or ranged
