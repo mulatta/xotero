@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{cmp::Ordering, collections::HashMap};
 
 use axum::{
     body::Bytes,
@@ -12,8 +12,8 @@ use serde_json::{json, Map, Value};
 use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
-    conflict, csv_of, current_headers, if_modified_since, if_unmodified, precondition, since_check,
-    since_of, version_headers,
+    conflict, csv_of, current_headers, if_modified_since, precondition, since_check, since_of,
+    version_headers,
 };
 use crate::store::{SettingEdit, SettingEditResult};
 use crate::{store, AppState};
@@ -46,19 +46,30 @@ pub(crate) async fn setting_write(
     let Some(value) = body.remove("value") else {
         return setting_error(StatusCode::BAD_REQUEST, "Setting value required");
     };
-    let header_version = if_unmodified(&headers).filter(|version| *version >= 0);
+    let header_version = headers
+        .get("if-unmodified-since-version")
+        .and_then(|version| version.to_str().ok())
+        .and_then(parse_setting_version)
+        .map(|(version, _)| version);
     if headers.contains_key("if-unmodified-since-version") && header_version.is_none() {
         return setting_error(
             StatusCode::BAD_REQUEST,
             "Invalid If-Unmodified-Since-Version",
         );
     }
-    let body_version = match body.get("version") {
-        Some(version) => match version.as_i64().filter(|version| *version >= 0) {
-            Some(version) => Some(version),
-            None => return setting_error(StatusCode::BAD_REQUEST, "Invalid setting version"),
-        },
-        None => None,
+    let (body_version, body_version_sign) = match body.remove("version") {
+        None | Some(Value::Null) => (None, Ordering::Equal),
+        Some(version) => {
+            let parsed = match version {
+                Value::Number(version) => parse_setting_version(&version.to_string()),
+                Value::String(version) => parse_setting_version(&version),
+                _ => None,
+            };
+            let Some((version, sign)) = parsed else {
+                return setting_error(StatusCode::BAD_REQUEST, "Invalid setting version");
+            };
+            (Some(version), sign)
+        }
     };
     if matches!((header_version, body_version), (Some(header), Some(body)) if header != body) {
         return setting_error(
@@ -66,13 +77,29 @@ pub(crate) async fn setting_write(
             "If-Unmodified-Since-Version and setting version must match",
         );
     }
-    let Some(expected) = header_version.or(body_version) else {
-        return setting_error(
-            StatusCode::PRECONDITION_REQUIRED,
-            "If-Unmodified-Since-Version or setting version required",
-        );
-    };
-    apply_setting_edit(&state, &context, &key, SettingEdit::Put { value, expected }).await
+    apply_setting_edit(
+        &state,
+        &context,
+        &key,
+        SettingEdit::Put {
+            value,
+            expected: header_version.or(body_version),
+            body_version_sign,
+        },
+    )
+    .await
+}
+
+fn parse_setting_version(input: &str) -> Option<(i64, Ordering)> {
+    let input = input.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    if let Ok(version) = input.parse::<i64>() {
+        return Some((version, version.cmp(&0)));
+    }
+    let version = input
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())?;
+    Some((version as i64, version.partial_cmp(&0.0)?))
 }
 
 pub(crate) async fn setting_delete(
@@ -111,6 +138,10 @@ async fn apply_setting_edit(
         )
             .into_response(),
         Ok(SettingEditResult::Missing) => setting_error(StatusCode::NOT_FOUND, "Setting not found"),
+        Ok(SettingEditResult::VersionRequired) => setting_error(
+            StatusCode::PRECONDITION_REQUIRED,
+            "If-Unmodified-Since-Version or setting version required",
+        ),
         Ok(SettingEditResult::Denied) => {
             setting_error(StatusCode::FORBIDDEN, "Setting write denied")
         }

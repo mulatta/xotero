@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgExecutor, PgPool, Row};
 
@@ -34,7 +36,11 @@ pub(crate) async fn setting<'e>(
 }
 
 pub(crate) enum SettingEdit {
-    Put { value: Value, expected: i64 },
+    Put {
+        value: Value,
+        expected: Option<i64>,
+        body_version_sign: Ordering,
+    },
     Delete,
 }
 
@@ -42,6 +48,7 @@ pub(crate) enum SettingEditResult {
     Done(i64),
     Stale(i64),
     Missing,
+    VersionRequired,
     Denied,
 }
 
@@ -57,24 +64,47 @@ pub(crate) async fn edit_setting(
     else {
         return Ok(SettingEditResult::Denied);
     };
+    let current = setting(&mut *tx, library_id, key).await?;
+    if matches!(edit, SettingEdit::Delete) && current.is_none() {
+        return Ok(SettingEditResult::Missing);
+    }
     if super::mutation_authority::protected_setting(access, key) {
         return Ok(SettingEditResult::Denied);
     }
 
-    let current = setting(&mut *tx, library_id, key).await?;
     match (&edit, &current) {
-        (SettingEdit::Put { expected, .. }, Some((version, _))) if expected < version => {
+        (SettingEdit::Put { expected: None, .. }, Some(_)) => {
+            return Ok(SettingEditResult::VersionRequired);
+        }
+        (
+            SettingEdit::Put {
+                expected: Some(expected),
+                ..
+            },
+            Some((version, _)),
+        ) if expected < version => {
             return Ok(SettingEditResult::Stale(*version));
         }
-        (SettingEdit::Put { expected, .. }, None) if *expected != 0 => {
-            let version = super::current_version(&mut *tx, library_id).await?;
-            return Ok(SettingEditResult::Stale(version));
+        (
+            SettingEdit::Put {
+                expected,
+                body_version_sign,
+                ..
+            },
+            None,
+        ) => {
+            if expected.is_some_and(|version| version > 0) || *body_version_sign == Ordering::Less {
+                let version = super::current_version(&mut *tx, library_id).await?;
+                return Ok(SettingEditResult::Stale(version));
+            }
+            if *body_version_sign == Ordering::Greater {
+                return Ok(SettingEditResult::Missing);
+            }
         }
         (SettingEdit::Put { value, .. }, Some((_, stored))) if value == stored => {
             let version = super::current_version(&mut *tx, library_id).await?;
             return Ok(SettingEditResult::Done(version));
         }
-        (SettingEdit::Delete, None) => return Ok(SettingEditResult::Missing),
         _ => {}
     }
 

@@ -2173,6 +2173,20 @@ with subtest(
     assert "error" in json.loads(body)
     assert setting_request(group_setting, "PUT", {"value": []})[:2] == (428, None)
     assert setting_request(
+        group_setting, "PUT", {"value": group_colors, "version": None}
+    )[:2] == (428, None)
+    for expected in (-1, "-1", "invalid"):
+        status, modified, body = setting_request(
+            group_setting, "PUT", {"value": group_colors, "version": expected}
+        )
+        assert (status, modified) == (
+            (400, None) if expected == "invalid" else (412, group_version)
+        ), (expected, status, modified, body)
+    assert setting_request(group_setting, "PUT", {"value": group_colors}, -1)[:2] == (
+        412,
+        group_version,
+    )
+    assert setting_request(
         group_setting, "PUT", {"value": [], "version": group_version}, "invalid"
     )[:2] == (400, None)
     assert setting_request(group_setting, "PUT", {"value": []}, group_version - 1)[
@@ -2186,6 +2200,14 @@ with subtest(
     assert setting_request(
         group_setting, "PUT", {"value": group_colors}, group_version
     )[:2] == (204, library)
+    for expected in (str(group_version), None):
+        assert setting_request(
+            group_setting,
+            "PUT",
+            {"value": group_colors, "version": expected},
+            group_version,
+        ) == (204, library, "")
+    assert setting_request(group_setting)[:2] == (200, group_version)
 
     psql(
         "insert into group_memberships (group_id, user_id, role) values (303, 1, 'member')"
@@ -2194,13 +2216,22 @@ with subtest(
         200,
         group_version,
     )
+    protected_setting = f"{group}/attachmentRenameTemplate"
+    assert setting_request(protected_setting, "DELETE", credentials=auth)[:2] == (
+        404,
+        None,
+    )
+    assert setting_request(protected_setting, "DELETE", credentials=readonly)[0] == 403
     status, modified, body = setting_request(
-        f"{group}/attachmentRenameTemplate", "PUT", {"value": "{{ title }}"}, 0, auth
+        protected_setting, "PUT", {"value": "{{ title }}"}, credentials=auth
     )
     assert (status, modified) == (403, None)
     assert "error" in json.loads(body)
     assert setting_request(
-        group_setting, "PUT", {"value": [], "version": group_version}, credentials=auth
+        group_setting,
+        "PUT",
+        {"value": personal_colors, "version": str(group_version)},
+        credentials=auth,
     ) == (204, library + 1, "")
     status, modified, body = setting_request(
         group_setting, "PUT", {"value": group_colors}, group_version
@@ -2212,7 +2243,7 @@ with subtest(
     assert (status, modified, json.loads(body)) == (
         200,
         library + 1,
-        {"value": [], "version": library + 1},
+        {"value": personal_colors, "version": library + 1},
     )
 
     assert setting_request(group_setting, "DELETE", credentials=readonly)[0] == 403
@@ -2231,10 +2262,30 @@ with subtest(
         {"value": personal_colors, "version": personal_version},
     )
 
-    assert setting_request(group_setting, "PUT", {"value": group_colors}, 0) == (
-        204,
+    assert setting_request(group_setting, "PUT", {"value": group_colors}, 1)[0] == 412
+    for expected, status in ((-1, 412), ("-1", 412), ("0.5", 404)):
+        assert (
+            setting_request(
+                group_setting, "PUT", {"value": group_colors, "version": expected}
+            )[0]
+            == status
+        )
+    assert setting_request(group)[:2] == (200, library + 2)
+    create_body = shlex.quote(json.dumps({"value": group_colors}))
+    create = (
+        "-sS -o /dev/null -w '%{http_code}\n' -X PUT "
+        f"--data-binary {create_body} {base}{group_setting}"
+    )
+    creates = machine.succeed(
+        f"curl --parallel --parallel-immediate {listing_auth} {create} "
+        f"--next {auth} {create}"
+    )
+    assert sorted(creates.split()) == ["204", "428"], creates
+    status, modified, body = setting_request(group_setting)
+    assert (status, modified, json.loads(body)) == (
+        200,
         library + 3,
-        "",
+        {"value": group_colors, "version": library + 3},
     )
     status, _, body = setting_request(f"/groups/303/deleted?since={library + 1}")
     assert status == 200 and json.loads(body)["settings"] == [], (status, body)
@@ -2247,7 +2298,30 @@ with subtest(
         personal_version + 2,
         "",
     )
+    assert setting_request(
+        personal_setting, "PUT", {"value": personal_colors, "version": None}, -1
+    ) == (204, personal_version + 3, "")
+    assert setting_request(personal_setting, "DELETE", version="invalid") == (
+        204,
+        personal_version + 4,
+        "",
+    )
     assert setting_request(group_setting)[:2] == (200, library + 3)
+    protected_version = library + 4
+    assert setting_request(
+        protected_setting, "PUT", {"value": "{{ title }}", "version": 0}
+    ) == (204, protected_version, "")
+    assert setting_request(protected_setting, "DELETE", credentials=auth)[:2] == (
+        403,
+        None,
+    )
+    assert setting_request(protected_setting)[:2] == (200, protected_version)
+    assert setting_request(group)[:2] == (200, protected_version)
+    assert setting_request(protected_setting, "DELETE") == (
+        204,
+        protected_version + 1,
+        "",
+    )
     psql("delete from group_memberships where group_id = 303 and user_id = 1")
 
 with subtest("storage SDK round-trips small and multipart encoded keys"):
