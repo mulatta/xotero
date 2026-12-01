@@ -311,3 +311,23 @@ def test_conditional_object_writes_start_with_the_version_returned_by_get(scope)
                 int(case["response"]["headers"]["Last-Modified-Version"])
                 > obj["version"]
             )
+
+
+@pytest.mark.parametrize("scope", ["personal", "private-group"])
+def test_tag_filters_follow_the_seeded_items_in_each_result(scope):
+    cases = {
+        row["contract"].removeprefix(scope + "."): row
+        for row in json.loads((DATA / (scope + ".json")).read_text())
+    }
+    for suffix in ["library", "items", "top", "collection", "trash"]:
+        case = cases["tags." + suffix]
+        tags = case["response"]["body"]
+        assert [tag["tag"] for tag in tags] == (
+            [] if suffix == "trash" else ["systems"]
+        )
+        assert case["response"]["headers"]["Total-Results"] == str(len(tags))
+        for tag in tags:
+            library = case["request"]["path"].split("/")[:3]
+            assert tag["links"]["self"]["href"].endswith(
+                "/".join([*library, "tags", tag["tag"]])
+            )

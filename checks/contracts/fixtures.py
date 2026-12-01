@@ -184,7 +184,11 @@ def validate_fixture(contract: Contract, fixture: Fixture) -> None:
         case "tags":
             if not isinstance(payload, list):
                 raise ContractError(f"{identity}: tags envelope")
-            require(bool(payload), f"{identity}: empty tag fixture")
+            total = response.headers.get("Total-Results")
+            require(
+                total is not None and total.isdecimal() and int(total) >= len(payload),
+                f"{identity}: invalid tag count",
+            )
             for tag in payload:
                 require(
                     isinstance(tag, dict) and {"tag", "meta"} <= tag.keys(),
