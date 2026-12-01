@@ -62,10 +62,11 @@ The four server VMs use real PostgreSQL and RustFS.
 
 ### Tier 2. Real browser Web Library
 
-The `nixos-web-library` check signs in, finds a seeded private title in the
-upstream UI and signs out under a shared HTTPS origin. Its next cases cover
-editing and separate UI and API origins. Sign in through the trusted proxy,
-list personal items, save an edit, and sign out. Check the stored version.
+The `nixos-web-library` check signs in, finds a private title, creates a book
+and edits its title in the upstream UI under a shared HTTPS origin. It checks
+the saved title after reload and the version in PostgreSQL, then checks that
+logout and session revocation prevent further edits. Separate UI and API
+origins are planned.
 In split mode, capture the browser's unauthenticated OPTIONS at the proxy.
 Check that xotero allows the exact UI origin, returns
 `Access-Control-Allow-Credentials: true` and `Vary: Origin`, and issues a

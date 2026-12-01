@@ -319,9 +319,8 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     editor, worker, font, locale, and style dependencies.
   - Verify that every required asset loads from the test deployment at its pin.
 - [ ] 30. Connect external Web Library through a session-bound gateway
-  - The web session endpoints, browser configuration and read-only gateway
-    under `/xotero/web/` exist. Add session writes with the same library
-    permissions and keep long-lived API keys out of the browser.
+  - The session gateway supports library reads and personal item creation and
+    editing. Verify other write operations as their browser flows land.
   - Add an optional trusted HTTPS UI origin to the API server and its NixOS
     module. In split mode, allow credentials for that exact origin, set
     `Vary: Origin` and use `SameSite=None; Secure` session cookies. Keep
