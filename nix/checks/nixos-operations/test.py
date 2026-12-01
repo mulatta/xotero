@@ -200,18 +200,18 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
     )
     psql(
         """insert into object (library_id, kind, key, version, data)
-           values (1, 'item', 'OPSITEM2', 11,
-                   '{"key":"OPSITEM2","version":11,"itemType":"book","title":"Preserved book"}');
+           values (1, 'item', 'QPSITEM2', 11,
+                   '{"key":"QPSITEM2","version":11,"itemType":"book","title":"Preserved book"}');
            insert into setting (library_id, key, version, value)
            values (1, 'tagColors', 12, '[{"name":"kept","color":"#ff0000"}]');
            insert into fulltext
            (library_id, item_key, content, indexed_chars, total_chars,
             indexed_pages, total_pages, version)
-           values (1, 'OPSITEM2', 'preserved fulltext', 18, 18, 1, 1, 11);"""
+           values (1, 'QPSITEM2', 'preserved fulltext', 18, 18, 1, 1, 11);"""
     )
     start_xotero()
     assert migration_state() == expected_state, "v13 upgrade must reach current schema"
-    items = get_json("/users/101/items?itemKey=OPSITEM2", historical)
+    items = get_json("/users/101/items?itemKey=QPSITEM2", historical)
     assert [i["data"]["title"] for i in items] == ["Preserved book"], (
         f"historical key reads v13 item: {items}"
     )
@@ -219,7 +219,7 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
     assert settings["tagColors"]["value"] == [{"name": "kept", "color": "#ff0000"}], (
         f"v13 setting must survive the upgrade: {settings}"
     )
-    fulltext = get_json("/users/101/items/OPSITEM2/fulltext", historical)
+    fulltext = get_json("/users/101/items/QPSITEM2/fulltext", historical)
     assert fulltext["content"] == "preserved fulltext", (
         f"v13 fulltext survives: {fulltext}"
     )
