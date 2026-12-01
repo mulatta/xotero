@@ -13,8 +13,8 @@ use sqlx::PgConnection;
 use crate::error::{server_error, unsupported};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
-    conflict, csv_of, current_headers, header_value, link_header, object_precondition,
-    precondition, version_headers,
+    conflict, csv_of, current_headers, header_value, json_version, link_header,
+    object_precondition, optional_version_header, precondition, version_headers,
 };
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
@@ -469,6 +469,78 @@ pub(crate) async fn collection_items_top(
 /// Both POST and PATCH create-or-update with merge semantics (see `store::write`):
 /// the Zotero client uploads only an existing object's changed fields, so omitted
 /// fields must be preserved.
+fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure> {
+    let failure = |key, message: &str| store::BatchFailure {
+        key,
+        code: 400,
+        message: message.into(),
+    };
+    let Value::Object(mut fields) = object else {
+        return Err(failure(None, "Expected a JSON object"));
+    };
+    if let Some(data) = fields.shift_remove("data") {
+        let Value::Object(data) = data else {
+            return Err(failure(None, "Expected a JSON object in data"));
+        };
+        fields = data;
+    }
+    let key = fields
+        .shift_remove("key")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|key| valid_object_key(key))
+                .map(String::from)
+                .ok_or_else(|| failure(None, "Invalid JSON key"))
+        })
+        .transpose()?;
+    let version = fields
+        .shift_remove("version")
+        .as_ref()
+        .map(json_version)
+        .transpose()
+        .map_err(|message| failure(key.clone(), message))?;
+    if version.is_some() && key.is_none() {
+        return Err(failure(None, "JSON version requires a key"));
+    }
+    Ok(store::BatchObject {
+        key,
+        version,
+        fields,
+    })
+}
+
+fn batch_report(outcomes: Vec<store::BatchOutcome>) -> Value {
+    let mut successful = Map::new();
+    let mut success = Map::new();
+    let mut unchanged = Map::new();
+    let mut failed = Map::new();
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        let index = index.to_string();
+        match outcome {
+            store::BatchOutcome::Changed { key, version, data } => {
+                successful.insert(
+                    index.clone(),
+                    json!({ "key": key, "version": version, "data": data }),
+                );
+                success.insert(index, Value::from(key));
+            }
+            store::BatchOutcome::Unchanged(key) => {
+                unchanged.insert(index, Value::from(key));
+            }
+            store::BatchOutcome::Failed(error) => {
+                failed.insert(index, json!(error));
+            }
+        }
+    }
+    json!({
+        "successful": successful,
+        "success": success,
+        "unchanged": unchanged,
+        "failed": failed,
+    })
+}
+
 pub(crate) async fn write(
     state: &AppState,
     context: &crate::domain::RequestContext,
@@ -483,48 +555,26 @@ pub(crate) async fn write(
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
-    // Reject a malformed object key up front (a keyless object is fine — the
-    // store assigns one). A bad key would otherwise sync and the client would
-    // refuse it with "key is not valid".
-    if let Some(bad) = batch
-        .iter()
-        .filter_map(|o| o.get("key").and_then(Value::as_str))
-        .find(|k| !valid_object_key(k))
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!("invalid object key: {bad}"),
-        )
-            .into_response();
-    }
-    let expected = match precondition(&headers) {
-        Ok(v) => v,
-        Err(rejection) => return rejection.into_response(),
+    let expected = match optional_version_header(&headers) {
+        Ok(version) => version,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
-    let access = request_access();
     match store::write(
         &state.pool,
         store::MutationProof {
-            access,
+            access: request_access(),
             context,
             config: &state.config,
         },
         kind,
-        batch,
-        Some(expected),
+        batch.into_iter().map(batch_object).collect(),
+        expected,
     )
     .await
     {
-        Ok(store::ObjectMutation::Done((version, successful))) => (
-            version_headers(version),
-            Json(json!({
-                "successful": successful,
-                "success": {},
-                "unchanged": {},
-                "failed": {},
-            })),
-        )
-            .into_response(),
+        Ok(store::ObjectMutation::Done((version, results))) => {
+            (version_headers(version), Json(batch_report(results))).into_response()
+        }
         Ok(store::ObjectMutation::Conflict(current)) => conflict(current),
         Ok(store::ObjectMutation::Denied) => StatusCode::FORBIDDEN.into_response(),
         Ok(store::ObjectMutation::FileWriteDenied) => {
@@ -569,5 +619,72 @@ pub(crate) async fn delete(
             (StatusCode::FORBIDDEN, "group file editing denied").into_response()
         }
         Err(error) => server_error("delete", error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_payload_requires_valid_key_and_version() {
+        for input in [
+            json!(null),
+            json!({"key": "SHORT"}),
+            json!({"key": 2}),
+            json!({"version": 0}),
+            json!({"key": "SAME2222", "version": -1}),
+            json!({"key": "SAME2222", "version": "invalid"}),
+            json!({"key": "SAME2222", "data": "invalid"}),
+        ] {
+            assert_eq!(batch_object(input).err().unwrap().code, 400);
+        }
+        let generated = batch_object(json!({"itemType": "book"})).ok().unwrap();
+        assert!(generated.key.is_none());
+        assert!(generated.version.is_none());
+        let edited = batch_object(json!({
+            "data": {"key": "SAME2222", "version": 12, "title": "Winter"}
+        }))
+        .ok()
+        .unwrap();
+        assert_eq!(edited.key.as_deref(), Some("SAME2222"));
+        assert_eq!(edited.version, Some(12));
+        assert_eq!(
+            edited.fields,
+            json!({"title": "Winter"}).as_object().unwrap().clone()
+        );
+    }
+
+    #[test]
+    fn batch_report_uses_original_indices() {
+        let data = json!({"key": "FRESH222", "version": 13, "title": "Spring"});
+        let changed = store::BatchOutcome::Changed {
+            key: "FRESH222".into(),
+            version: 13,
+            data: data.clone(),
+        };
+        let unchanged = store::BatchOutcome::Unchanged("SAME2222".into());
+        let failed = store::BatchOutcome::Failed(store::BatchFailure {
+            key: Some("STALE222".into()),
+            code: 412,
+            message: "Object has been modified since specified version".into(),
+        });
+        assert_eq!(
+            batch_report(vec![changed, unchanged, failed]),
+            json!({
+                "successful": {"0": {"key": "FRESH222", "version": 13, "data": data}},
+                "success": {"0": "FRESH222"},
+                "unchanged": {"1": "SAME2222"},
+                "failed": {"2": {
+                    "key": "STALE222",
+                    "code": 412,
+                    "message": "Object has been modified since specified version",
+                }},
+            })
+        );
+        assert_eq!(
+            batch_report(vec![]),
+            json!({"successful": {}, "success": {}, "unchanged": {}, "failed": {}})
+        );
     }
 }

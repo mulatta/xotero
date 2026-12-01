@@ -454,30 +454,25 @@ with subtest("a stale write is rejected with 412"):
         == "412"
     )
 
-with subtest("a write without If-Unmodified-Since-Version is rejected with 428"):
-    # Without the precondition the version guard would be bypassed.
-    assert (
-        http_code(
-            f"-X POST {base}/users/1/items {auth} "
-            f'-d \'[{{"key":"NPRECN22","itemType":"book"}}]\''
-        )
-        == "428"
+with subtest("an explicit-key write without a version reports a per-object 428"):
+    before = library_version()
+    machine.succeed(
+        f"curl -sf -X POST {base}/users/1/items {auth} "
+        f"""-d '[{{"key":"NPRECN22","itemType":"book"}}]' """
+        f"""| jq -e '.failed."0".code == 428 and .successful == {{}}'"""
     )
+    assert library_version() == before
 
-with subtest("a malformed object key is rejected with 400"):
-    # The client refuses keys outside the 8-char base32 alphabet (no 0/1/O),
-    # queuing them with "key is not valid"; reject them at the API instead.
+with subtest("a malformed object key reports a per-object 400"):
+    before = library_version()
     for bad in ["HASOABC2", "HAS0ABC2", "SHORTKY", "TOOLONGKY", "lowercs2"]:
-        v = library_version()
-        assert (
-            http_code(
-                f"-X POST {base}/users/1/items {auth} "
-                f"-H 'If-Unmodified-Since-Version: {v}' "
-                f'-d \'[{{"key":"{bad}","itemType":"book"}}]\''
-            )
-            == "400"
-        ), bad
-    # The version did not move (nothing was written).
+        machine.succeed(
+            f"curl -sf -X POST {base}/users/1/items {auth} "
+            f"-H 'If-Unmodified-Since-Version: {before}' "
+            f"""-d '[{{"key":"{bad}","itemType":"book"}}]' """
+            f"""| jq -e '.failed."0".code == 400 and .successful == {{}}'"""
+        )
+    assert library_version() == before
     machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=HASOABC2&format=json' {auth} | jq -e '. == []'"
     )
@@ -1835,19 +1830,31 @@ def listing_get(url, request_auth=listing_auth):
     return int(status), headers, body
 
 
-def seed_listing(prefix, library_id):
+def seed_historical_listing(library_id):
+    version = listing_seed["library_version_start"]
+    kinds = {"/collections": "collection", "/searches": "search", "/items": "item"}
+    records = {}
     for write in listing_seed["writes"]:
-        # The API requires a precondition on every write; use the current
-        # library version when the seed does not pin one.
-        unmodified = write["if_unmodified"]
-        if unmodified is None:
-            unmodified = psql(f"select version from library where id = {library_id}")
-        condition = f"-H 'If-Unmodified-Since-Version: {unmodified}'"
-        machine.succeed(
-            f"printf %s {shlex.quote(json.dumps(write['body']))} | curl -sf "
-            f"-X POST {base}{prefix}{write['path_suffix']} {listing_auth} {condition} "
-            f"-H 'Content-Type: application/json' --data-binary @- -o /dev/null"
-        )
+        version += 1
+        kind = kinds[write["path_suffix"]]
+        for fields in write["body"]:
+            key = fields["key"]
+            data = records.get((kind, key), {}) | fields | {"version": version}
+            records[kind, key] = data
+    snapshot = json.dumps([
+        {"kind": kind, "key": key, "version": data["version"], "data": data}
+        for (kind, key), data in records.items()
+    ]).replace("'", "''")
+    psql(
+        f"""begin;
+            insert into object (library_id, kind, key, version, data)
+            select {library_id}, kind, key, version, data
+            from jsonb_to_recordset('{snapshot}') as record(
+                kind text, key text, version bigint, data jsonb
+            );
+            update library set version = {version} where id = {library_id};
+            commit"""
+    )
 
 
 def listing_keys(fmt, body):
@@ -1893,7 +1900,7 @@ listing_sets = (
 def check_listing_fixtures(scope, prefix, library_id):
     with open(f"{contract_data}/{scope}.json") as fixture_file:
         fixtures = {e["contract"]: e for e in json.load(fixture_file)}
-    seed_listing(prefix, library_id)
+    seed_historical_listing(library_id)
     for suffix in listing_sets:
         cid = f"{scope}.{suffix}"
         entry = fixtures[cid]
@@ -2851,6 +2858,145 @@ assert request("GET", fulltext, {}) == 404
         timeout=60,
     )
 
+
+with subtest("personal and group batches report independent write outcomes"):
+    with open(bulk_outcomes) as fixture_file:
+        bulk_fixture = json.load(fixture_file)
+    bulk_probe = r"""
+import json
+import sys
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+base, key, fixture = sys.argv[1:]
+fixture = json.loads(fixture)
+
+
+def request(path, method="GET", body=None, version=None, token=key, status=200):
+    headers = {"Zotero-API-Key": token, "Zotero-API-Version": "3"}
+    if version is not None:
+        headers["If-Unmodified-Since-Version"] = str(version)
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(body).encode()
+    req = Request(base + path, data=body, headers=headers, method=method)
+    try:
+        response = urlopen(req, timeout=15)
+    except HTTPError as error:
+        response = error
+    with response:
+        data = response.read()
+        assert response.status == status, (method, path, status, response.status, data)
+        revision = response.headers.get("Last-Modified-Version")
+        return (int(revision) if revision is not None else None), data
+
+
+def report(path, body, version=None, method="POST"):
+    revision, data = request(path, method, body, version)
+    return revision, json.loads(data)
+
+
+def read(path, key):
+    revision, data = request(f"{path}/{key}")
+    return revision, json.loads(data)["data"]
+
+
+empty = {key: {} for key in ("successful", "success", "unchanged", "failed")}
+for prefix in ("/users/101", "/groups/303"):
+    path = prefix + "/items"
+    initial, _ = request(path + "?format=versions")
+    seeded, seed = report(path, fixture["seed"], initial)
+    assert seed["success"] == {"0": "SAME2222", "1": "STALE222"}, seed
+    assert seeded == initial + 2
+    older, older_data = read(path, "SAME2222")
+    stale, stale_data = read(path, "STALE222")
+    assert older == seeded - 1 and stale == seeded and stale > 1
+
+    batch = [dict(fields) for fields in fixture["request"]]
+    for index in fixture["use_seed_version_at"]:
+        batch[index]["version"] = next(
+            obj["version"] for obj in seed["successful"].values()
+            if obj["key"] == batch[index]["key"]
+        )
+    revision, mixed = report(path, batch, seeded)
+    expected = fixture["expected"]
+    assert set(mixed) == set(empty)
+    assert mixed["success"] == expected["success"]
+    assert mixed["unchanged"] == expected["unchanged"]
+    assert {i: v["key"] for i, v in mixed["successful"].items()} == expected["successful_keys"]
+    assert {i: v["code"] for i, v in mixed["failed"].items()} == expected["failure_codes"]
+    assert set(mixed["successful"]) | set(mixed["unchanged"]) | set(mixed["failed"]) == {
+        str(i) for i in range(len(batch))
+    }
+    fresh, data = read(path, "FRESH222")
+    assert revision == seeded + 2 and fresh == seeded + 1
+    assert mixed["successful"]["0"]["version"] == fresh
+    assert mixed["successful"]["0"]["data"] == data
+    assert data["title"] == "Spring"
+    assert read(path, "STALE222") == (stale, stale_data)
+    assert read(path, "SAME2222") == (older, older_data)
+
+    assert request(path, "POST", batch, seeded, status=412)[0] == revision
+    assert report(path, []) == (revision, empty)
+    assert request(path, "POST", [], seeded, status=412)[0] == revision
+    request(path, "POST", batch, "invalid", status=400)
+    request(path, "POST", batch, token="testtoken", status=403)
+
+    _, result = report(path, [
+        {"key": "FRESH222", "title": "Requires revision"},
+        {"key": "EXPLCT22", "itemType": "book"},
+        {"key": "HASOABC2", "itemType": "book"},
+    ])
+    assert {i: v["code"] for i, v in result["failed"].items()} == {
+        "0": 428, "1": 428, "2": 400,
+    }
+    assert not result["successful"]
+    assert read(path, "FRESH222") == (fresh, data)
+    updated_title = "Personal summer" if prefix == "/users/101" else "Group summer"
+    replacement, valid = report(
+        path,
+        [
+            {"key": "FRESH222", "version": fresh, "title": updated_title},
+            None,
+            {"itemType": "book", "title": "Generated"},
+            {"key": "MISSING2", "version": fresh, "title": "Missing"},
+        ],
+        method="PATCH",
+    )
+    assert valid["success"] == {i: v["key"] for i, v in valid["successful"].items()}
+    assert set(valid["success"]) == {"0", "2"}
+    assert {i: v["code"] for i, v in valid["failed"].items()} == {"1": 400, "3": 404}
+    assert replacement == revision + 2
+    changed, changed_data = read(path, "FRESH222")
+    assert changed == replacement - 1 and changed_data["title"] == updated_title
+    assert changed_data["itemType"] == data["itemType"]
+    generated, generated_data = read(path, valid["success"]["2"])
+    assert generated == replacement and generated_data["title"] == "Generated"
+    replay, rejected = report(path, [{"key": "FRESH222", "version": fresh, "title": updated_title}])
+    assert replay == replacement and rejected["failed"]["0"]["code"] == 412
+    assert read(path, "FRESH222") == (changed, changed_data)
+
+assert read("/users/101/items", "FRESH222")[1]["title"] == "Personal summer"
+assert read("/groups/303/items", "FRESH222")[1]["title"] == "Group summer"
+
+group = "/groups/303/items"
+before, _ = request(group + "?format=versions")
+revision, gated = report(group, [
+    {"key": "DENIED22", "itemType": "attachment", "linkMode": "imported_file"},
+    {"key": "GRANTED2", "itemType": "book", "title": "Allowed"},
+], before)
+assert gated["failed"]["0"]["code"] == 403 and gated["success"] == {"1": "GRANTED2"}
+assert revision == before + 1
+assert read(group, "GRANTED2")[0] == revision
+request(group + "/DENIED22", status=404)
+"""
+    psql("update groups set file_editing = 'none' where id = 303")
+    try:
+        machine.succeed(
+            "python3 -c " + shlex.join([bulk_probe, base, listing_key, json.dumps(bulk_fixture)])
+        )
+    finally:
+        psql("update groups set file_editing = 'members' where id = 303")
 
 with subtest("single object writes honor version conditions and roll back failures"):
     psql(
@@ -4795,9 +4941,10 @@ try:
         if status == 200:
             result = json.loads(body)
             assert not result["failed"], result
-            assert int(headers["last-modified-version"]) == version + 1
-            assert scalar("select version from library where id=1") == version + 1
-            return version + 1, result["successful"]
+            fresh = version + len(batch)
+            assert int(headers["last-modified-version"]) == fresh
+            assert scalar("select version from library where id=1") == fresh
+            return fresh, result["successful"]
         return version, None
 
     partial_version, result = mutate([{"key": "RTCNVR22", "lastRead": 7,
@@ -4836,7 +4983,8 @@ try:
     assert result["1"]["data"]["itemType"] == "attachment"
     assert result["1"]["data"]["linkMode"] == "imported_file"
     assert result["1"]["data"]["futureField"] == {"kept": True}
-    assert result["0"]["version"] == result["1"]["version"] == duplicate_version
+    assert result["0"]["version"] == duplicate_version - 1
+    assert result["1"]["version"] == duplicate_version
     assert scalar("select count(*) from file where library_id=1 and item_key='RTDUPL22'") == 0
     assert scalar("select state from blob_retirements where blob_key=%s", (duplicate_blob,)) == "queued"
     print("RETIREMENT_DUPLICATE intermediate_conversion=true per_index_preserved=true", flush=True)
@@ -5280,7 +5428,7 @@ with subtest("selected item queries intersect filters and preserve page ordering
             f"-H 'Content-Type: application/json' --data-binary @- "
             f"| jq -e '(.successful | length) == {len(rows)} and (.failed | length) == 0'"
         )
-        version = str(int(live_version) + 1)
+        version = str(int(live_version) + len(rows))
         selected = "SELCCC22,SELBBB22,SELAAA22,SELAAA22,SELDDD22,ABSENT22"
 
         def get_selected(fmt, expected, **filters):

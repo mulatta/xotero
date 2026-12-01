@@ -70,27 +70,32 @@ pub(crate) fn object_precondition(
     headers: &HeaderMap,
     body_version: Option<&Value>,
 ) -> Result<Option<i64>, &'static str> {
-    let header = if_unmodified(headers);
-    if headers.contains_key("if-unmodified-since-version")
-        && !header.is_some_and(|version| version >= 0)
-    {
-        return Err("Invalid If-Unmodified-Since-Version");
-    }
-    let body = body_version
-        .map(|value| {
-            value
-                .as_i64()
-                .or_else(|| value.as_str()?.parse().ok())
-                .filter(|version| *version >= 0)
-                .ok_or("Invalid JSON version")
-        })
-        .transpose()?;
+    let header = optional_version_header(headers)?;
+    let body = body_version.map(json_version).transpose()?;
     if let (Some(header), Some(body)) = (header, body) {
         if header != body {
             return Err("If-Unmodified-Since-Version and JSON version disagree");
         }
     }
     Ok(header.or(body))
+}
+
+pub(crate) fn optional_version_header(headers: &HeaderMap) -> Result<Option<i64>, &'static str> {
+    let version = if_unmodified(headers);
+    if headers.contains_key("if-unmodified-since-version")
+        && !version.is_some_and(|version| version >= 0)
+    {
+        return Err("Invalid If-Unmodified-Since-Version");
+    }
+    Ok(version)
+}
+
+pub(crate) fn json_version(value: &Value) -> Result<i64, &'static str> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|version| *version >= 0)
+        .ok_or("Invalid JSON version")
 }
 
 /// Rejection for a mutating write without a usable version precondition.

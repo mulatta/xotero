@@ -462,94 +462,157 @@ pub async fn child_counts(
     Ok(counts)
 }
 
-/// Store a batch, stamping each object with the new library version. Both `POST`
-/// and `PATCH` create-or-update with **merge** semantics: each object's provided
-/// top-level fields are overlaid onto the existing stored object, omitted fields
-/// are kept, and an empty value clears a field. This matches the Zotero sync
-/// client, which uploads only the *changed* fields of an existing object via
-/// `POST` (e.g. just `lastRead` after opening an attachment) and relies on the
-/// server preserving the rest — a full replace would drop `itemType`/`linkMode`
-/// and corrupt the object. Returns `(new_version, successful_map)` keyed by index.
+pub struct BatchObject {
+    pub key: Option<String>,
+    pub version: Option<i64>,
+    pub fields: Map<String, Value>,
+}
+
+#[derive(serde::Serialize)]
+pub struct BatchFailure {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    pub code: u16,
+    pub message: String,
+}
+
+pub enum BatchOutcome {
+    Changed {
+        key: String,
+        version: i64,
+        data: Value,
+    },
+    Unchanged(String),
+    Failed(BatchFailure),
+}
+
 pub async fn write(
     pool: &PgPool,
     proof: super::MutationProof<'_>,
     kind: &str,
-    batch: Vec<Value>,
+    batch: Vec<Result<BatchObject, BatchFailure>>,
     expected: Option<i64>,
-) -> sqlx::Result<ObjectMutation<(i64, Value)>> {
-    let library_id = proof.access.library_id;
+) -> sqlx::Result<ObjectMutation<(i64, Vec<BatchOutcome>)>> {
     let mut tx = pool.begin().await?;
     let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
     else {
         return Ok(ObjectMutation::Denied);
     };
-    let allow_stored_file_write = access.group_id.is_none() || access.file_write;
-    if batch.is_empty() {
-        return Ok(match no_change(&mut tx, library_id, expected).await? {
-            Outcome::Done(version) => ObjectMutation::Done((version, Value::Object(Map::new()))),
-            Outcome::Conflict(current) => ObjectMutation::Conflict(current),
-            Outcome::Denied => ObjectMutation::Denied,
-        });
+    let library_id = access.library_id;
+    let current: i64 = sqlx::query_scalar("select version from library where id = $1")
+        .bind(library_id.get())
+        .fetch_one(&mut *tx)
+        .await?;
+    if expected.is_some_and(|expected| current > expected) {
+        return Ok(ObjectMutation::Conflict(current));
     }
-    let version = match guarded_version(&mut tx, library_id, expected).await? {
-        Outcome::Done(version) => version,
-        Outcome::Conflict(current) => return Ok(ObjectMutation::Conflict(current)),
-        Outcome::Denied => return Ok(ObjectMutation::Denied),
-    };
 
-    let batch: Vec<(String, Value)> = batch
+    let allow_stored_file_write = access.group_id.is_none() || access.file_write;
+    let batch: Vec<_> = batch
         .into_iter()
-        .map(|provided| {
-            let key = provided
-                .get("key")
-                .and_then(Value::as_str)
-                .map(String::from)
-                .unwrap_or_else(generate_key);
-            (key, provided)
+        .map(|entry| {
+            entry.map(|object| {
+                let key = object.key.clone().unwrap_or_else(generate_key);
+                (key, object)
+            })
         })
         .collect();
-    if kind == "item" {
-        let keys: Vec<&str> = batch.iter().map(|(key, _)| key.as_str()).collect();
-        super::files::lock_file_references(&mut tx, library_id, &keys).await?;
-    }
-    let mut successful = Map::new();
-    for (index, (key, provided)) in batch.into_iter().enumerate() {
-        // Start from the existing object (read in this txn so the version guard
-        // serialises it) and overlay the provided top-level fields; a new key has
-        // nothing to merge into, so the provided object is stored as-is.
-        let existing =
-            sqlx::query("select data from object where library_id = $1 and kind = $2 and key = $3")
-                .bind(library_id.get())
-                .bind(kind)
-                .bind(&key)
-                .fetch_optional(&mut *tx)
-                .await?
-                .map(|row| row.get::<Value, _>("data"));
-        let existing_is_stored_file = existing.as_ref().is_some_and(is_stored_file_attachment);
-        let is_new_item = kind == "item" && existing.is_none();
-        let mut object = match (existing, &provided) {
-            (Some(Value::Object(mut base)), Value::Object(fields)) => {
-                for (k, v) in fields {
-                    base.insert(k.clone(), v.clone());
-                }
-                Value::Object(base)
-            }
-            _ => provided,
-        };
-        if let Value::Object(fields) = &mut object {
-            fields.insert("key".into(), Value::from(key.clone()));
-            fields.insert("version".into(), Value::from(version));
+    let keys: Vec<&str> = batch
+        .iter()
+        .filter_map(|entry| entry.as_ref().ok().map(|(key, _)| key.as_str()))
+        .collect();
+    let mut existing = HashMap::new();
+    if !keys.is_empty() {
+        if kind == "item" {
+            super::files::lock_file_references(&mut tx, library_id, &keys).await?;
         }
+        existing = sqlx::query_as::<_, (String, i64, Value)>(
+            "select key, version, data from object where library_id = $1 and kind = $2 and key = any($3)",
+        )
+        .bind(library_id.get())
+        .bind(kind)
+        .bind(&keys)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|(key, version, data)| (key, (version, data)))
+        .collect();
+    }
+
+    let mut version = current;
+    let mut results = Vec::with_capacity(batch.len());
+    for entry in batch {
+        let (key, provided) = match entry {
+            Ok(entry) => entry,
+            Err(failure) => {
+                results.push(BatchOutcome::Failed(failure));
+                continue;
+            }
+        };
+        let current = existing.get(&key);
+        let failure = |code: u16, message: &str| {
+            BatchOutcome::Failed(BatchFailure {
+                key: provided.key.clone(),
+                code,
+                message: message.into(),
+            })
+        };
+        match (provided.version, current) {
+            (None, _) if provided.key.is_some() && expected.is_none() => {
+                results.push(failure(
+                    428,
+                    "If-Unmodified-Since-Version or JSON version required",
+                ));
+                continue;
+            }
+            (Some(expected), Some((current, _))) if *current > expected => {
+                results.push(failure(
+                    412,
+                    "Object has been modified since specified version",
+                ));
+                continue;
+            }
+            (Some(expected), None) if expected > 0 => {
+                results.push(failure(404, "Object not found at specified version"));
+                continue;
+            }
+            (None, Some(_)) if provided.key.is_none() => {
+                results.push(failure(409, "Assigned key already exists"));
+                continue;
+            }
+            _ => {}
+        }
+
+        let mut fields = current
+            .and_then(|(_, data)| data.as_object())
+            .cloned()
+            .unwrap_or_default();
+        fields.extend(provided.fields);
+        fields.insert("key".into(), Value::from(key.as_str()));
+        if let Some((current, _)) = current {
+            fields.insert("version".into(), Value::from(*current));
+        }
+        let mut object = Value::Object(fields);
+        let existing_is_stored_file =
+            current.is_some_and(|(_, data)| is_stored_file_attachment(data));
         let object_is_stored_file = is_stored_file_attachment(&object);
         if kind == "item"
             && !allow_stored_file_write
             && (existing_is_stored_file || object_is_stored_file)
         {
-            return Ok(ObjectMutation::FileWriteDenied);
+            results.push(failure(403, "group file editing denied"));
+            continue;
         }
-        if is_new_item {
+        if kind == "item" && current.is_none() {
             super::fulltext::remove_fulltext(&mut tx, library_id, &key).await?;
         }
+
+        version += 1;
+        if current.is_some_and(|(_, data)| data == &object) {
+            results.push(BatchOutcome::Unchanged(key));
+            continue;
+        }
+        object["version"] = Value::from(version);
         save_object(
             &mut tx,
             library_id,
@@ -560,13 +623,22 @@ pub async fn write(
             existing_is_stored_file && object_is_stored_file,
         )
         .await?;
-        successful.insert(
-            index.to_string(),
-            serde_json::json!({ "key": key, "version": version, "data": order_fields(object) }),
-        );
+        existing.insert(key.clone(), (version, object.clone()));
+        results.push(BatchOutcome::Changed {
+            key,
+            version,
+            data: order_fields(object),
+        });
+    }
+    if version != current {
+        sqlx::query("update library set version = $2 where id = $1")
+            .bind(library_id.get())
+            .bind(version)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
-    Ok(ObjectMutation::Done((version, Value::Object(successful))))
+    Ok(ObjectMutation::Done((version, results)))
 }
 
 /// Delete objects of `kind`, recording them in the deletion log.
