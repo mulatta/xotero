@@ -511,6 +511,7 @@ import signal
 import subprocess
 import threading
 import socket
+import time
 import urllib.parse
 
 import psycopg
@@ -2012,21 +2013,28 @@ try:
         (uncertain_blob,))==[("discarded",True)]
     sql("""update pending_uploads set created_at=clock_timestamp()-interval '2 hours',
         expires_at=clock_timestamp()-interval '1 hour' where blob_key=%s""",(pending_blob,))
-    # Registered-blob maintenance intentionally does not reset live uploads.
-    # A real new authorization invokes the existing finite pending cleanup pass.
     status,body,_=data_call("POST","/groups/707/items/SHARED22/file",
         urllib.parse.urlencode({"md5":hashlib.md5(b"cleanup probe").hexdigest(),
             "filename":"probe.txt","filesize":13,"mtime":1}),
         {"If-Match":hashlib.md5(b"registered group bytes").hexdigest()},member_key["token"])
     assert status==200,(status,body)
-    assert sql("select blob_key from pending_uploads where blob_key=%s",(pending_blob,))==[]
+    upload_key=json.loads(body)["uploadKey"]
+    assert isinstance(upload_key,str) and upload_key
+    deadline=time.monotonic()+90
+    while sql("select blob_key from pending_uploads where blob_key=%s",(pending_blob,)):
+        assert time.monotonic()<deadline,"expired pending upload was not removed"
+        time.sleep(0.25)
     for blob in (pending_blob,uncertain_blob):
-        status=subprocess.run(["curl","--silent","--show-error","--max-time","20",
-            "--aws-sigv4","aws:amz:us-east-1:s3","--user","rustfsadmin:rustfsadmin",
-            "--output","/dev/null","--write-out","%{http_code}",
-            "http://127.0.0.1:9000/zotero/"+blob],
-            check=True,stdout=subprocess.PIPE,text=True).stdout
-        assert status=="404",(blob,status)
+        while True:
+            status=subprocess.run(["curl","--silent","--show-error","--max-time","20",
+                "--aws-sigv4","aws:amz:us-east-1:s3","--user","rustfsadmin:rustfsadmin",
+                "--output","/dev/null","--write-out","%{http_code}",
+                "http://127.0.0.1:9000/zotero/"+blob],
+                check=True,stdout=subprocess.PIPE,text=True).stdout
+            if status=="404":
+                break
+            assert status=="200" and time.monotonic()<deadline,(blob,status)
+            time.sleep(0.25)
     assert download(signed_url)==(200,b"registered group bytes")
     group_receipts["registered_retirement_shared_grace_pending_receipts_no_collateral"]=True
     group_receipts["deletion_registration_observed_overlap"]=True

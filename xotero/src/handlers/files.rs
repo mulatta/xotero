@@ -164,7 +164,6 @@ pub(crate) async fn file_post(
 
     // Authorize: persist only the capability digest. Candidate bytes use a
     // separate random object ID so the database never stores the raw token.
-    cleanup_pending_uploads(&state).await;
     let Some(token) = upload_token() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };

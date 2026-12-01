@@ -1968,6 +1968,7 @@ import selectors
 import socket
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 import psycopg
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1983,6 +1984,7 @@ override.parent.mkdir(parents=True, exist_ok=True)
 condition = threading.Condition()
 events = []
 blocked = {}
+blocked_deletes = {}
 late = {}
 owned = []
 unrelated_id = None
@@ -2001,9 +2003,9 @@ def event(method, key, size=0):
         events.append((method, key, size))
         condition.notify_all()
 
-def wait_event(predicate):
+def wait_event(predicate, timeout=20):
     with condition:
-        assert condition.wait_for(lambda: predicate(events), timeout=20), events
+        assert condition.wait_for(lambda: predicate(events), timeout=timeout), events
 
 def journal_message(stream):
     # journald emits binary MESSAGE fields as JSON byte arrays.
@@ -2028,6 +2030,9 @@ class Proxy(BaseHTTPRequestHandler):
             event("pass-delete", key)
             if sum(row[0] == "pass-delete" for row in events) == 33:
                 assert cleanup_pass_gate.wait(30), "cleanup pass barrier not released"
+        if self.command == "DELETE" and not request.query and key in blocked_deletes:
+            event("held-delete", key)
+            assert blocked_deletes[key].wait(30), key
         phase = "initiate" if request.query == "uploads" else "complete"
         gate = late.get((phase, key)) if self.command == "POST" else None
         if gate is not None:
@@ -2109,16 +2114,20 @@ def service_ready(action):
     pid = subprocess.check_output(["systemctl", "show", "xotero", "-p", "MainPID", "--value"], text=True).strip()
     print("CHECKPOINT8_SERVICE_PID", pid, flush=True)
 
-def curl(path, *args):
-    return subprocess.check_output(["curl", "-sS", "--max-time", "30", *args, base + path], text=True)
+def curl(path, *args, timeout=30):
+    return subprocess.check_output(["curl", "-sS", "--max-time", str(timeout), *args, base + path], text=True)
 
 current = None
-def authorize(size, digest):
+def request_upload_key(size, digest, timeout=30):
     precondition = "If-None-Match: *" if current is None else "If-Match: " + current
-    token = json.loads(curl(
+    return json.loads(curl(
         "/users/1/items/STREAM22/file", *auth, "-X", "POST", "-H", precondition,
         "-d", f"md5={digest}&filename=stream.bin&filesize={size}&mtime=8",
+        timeout=timeout,
     ))["uploadKey"]
+
+def authorize(size, digest):
+    token = request_upload_key(size, digest)
     key = sql("select blob_key from pending_uploads where token_hash = decode('" +
               hashlib.sha256(token.encode()).hexdigest() + "', 'hex')")
     owned.append(key)
@@ -2567,6 +2576,41 @@ try:
     assert result.stdout.rsplit(b"\n", 1)[-1] == b"201", result.stdout
     assert register(token) == "204"
     print("STREAM_GZIP encoded=" + str(len(compressed)) + " decoded=5 status=201 registration=204", flush=True)
+    configure()
+    expired_token, expired_key = authorize(5, hashlib.md5(b"other").hexdigest())
+    assert curl("/uploads/" + expired_token, "-X", "POST", "--data-binary", "other",
+                "-o", "/dev/null", "-w", "%{http_code}") == "201"
+    assert s3("GET", expired_key) == (b"other", 200)
+    held_delete = ("held-delete", expired_key, 0)
+    blocked_deletes[expired_key] = threading.Event()
+    with psycopg.connect("dbname=xotero user=root host=/run/postgresql", autocommit=True) as notifications:
+        notifications.execute("LISTEN checkpoint8_state")
+        try:
+            sql("update pending_uploads set created_at=now()-interval '2 hours', "
+                f"expires_at=now()-interval '1 hour' where blob_key='{expired_key}' and state='uploaded'")
+            assert sql("select blob_key from pending_uploads "
+                       "where expires_at <= now() and state not in ('uploading', 'deleting')") == expired_key
+            started = time.monotonic()
+            fresh_token = request_upload_key(5, current, timeout=5)
+            elapsed = time.monotonic() - started
+            assert elapsed < 5, elapsed
+            assert fresh_token and fresh_token != expired_token
+            with condition:
+                assert held_delete not in events, events
+            wait_event(lambda rows: held_delete in rows, timeout=max(0, started + 90 - time.monotonic()))
+            time.sleep(10)
+        finally:
+            blocked_deletes[expired_key].set()
+        await_state(notifications, expired_key, "deleted")
+    assert ("delete", expired_key, 0) in events, events
+    assert sql(f"select count(*) from pending_uploads where blob_key='{expired_key}'") == "0"
+    assert s3("GET", expired_key)[1] == 404
+    location = curl("/users/1/items/STREAM22/file", *auth, "-f", "-o", "/dev/null", "-w", "%{redirect_url}")
+    assert subprocess.check_output(["curl", "-sf", "--max-time", "20", location]) == b"hello"
+    assert curl("/uploads/" + fresh_token, "-X", "POST", "--data-binary", "hello",
+                "-o", "/dev/null", "-w", "%{http_code}") == "201"
+    assert register(fresh_token) == "204"
+    print(f"STREAM_APPROVAL approval_seconds={elapsed:.3f} expired_object=404 registration=204", flush=True)
     # Malformed/size/hash failures cannot publish; small pre-network failures
     # remain retryable, while fresh authorization remains usable after cleanup.
     for data, size, expected_hash, encoding, expected in (
@@ -2620,7 +2664,7 @@ finally:
     root.rmdir()
     print("CHECKPOINT8_PROBE_CLEANUP", os.getpid(), "root_removed", not root.exists(), flush=True)
 """
-    print(machine.succeed("python3 -u -c " + shlex.quote(streaming_probe), timeout=180))
+    print(machine.succeed("python3 -u -c " + shlex.quote(streaming_probe), timeout=300))
     assert_attachment("STREAM22", "5d41402abc4b2a76b9719d911017c592", "hello", "stream-live-pointer")
     assert_attachment("ATTACH22", "8b04d5e3775d298e78455efc5ca404d5", "first", "stream-unrelated-pointer")
 
