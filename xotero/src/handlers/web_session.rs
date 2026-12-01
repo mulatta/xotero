@@ -73,6 +73,27 @@ pub(crate) fn session_proof(
     })
 }
 
+pub(crate) async fn permits_item_write(
+    state: &AppState,
+    proof: &crate::domain::WebSessionProof,
+) -> sqlx::Result<bool> {
+    let Some(csrf) = proof.csrf else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        "select exists(select 1 from web_sessions s
+         join api_key_user_permissions p on p.api_key_id=s.api_key_id
+         where s.token_hash=$1 and s.browser_hash=$2 and s.origin=$3 and s.csrf_hash=$4
+         and s.revoked_at is null and s.expires_at>clock_timestamp() and p.library and p.write)",
+    )
+    .bind(proof.token.as_slice())
+    .bind(proof.browser.as_slice())
+    .bind(&proof.origin)
+    .bind(csrf.as_slice())
+    .fetch_one(&state.pool)
+    .await
+}
+
 async fn random_token() -> std::io::Result<String> {
     use tokio::io::AsyncReadExt;
     let mut bytes = [0u8; 32];

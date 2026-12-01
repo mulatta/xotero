@@ -2000,7 +2000,73 @@ try:
     assert web_read("/items/new?itemType=book",web_member)[0]==200
     assert web_read("/users/202/items",web_member,"HEAD")[1]==b""
     assert web_read("/users/202/items",web_member,"POST",[
-        ("Zotero-API-Key",member_key["token"]),("X-Xotero-CSRF",web_member_csrf)])[0]==405
+        ("Zotero-API-Key",member_key["token"]),("X-Xotero-CSRF",web_member_csrf)])[0]==403
+
+    def web_edit(method,path,payload,cookies=web_member,token=web_member_csrf,site=origin,extra=()):
+        status,body,headers=request(method,web_prefix+path,cookies,token,user=None,
+            request_origin=site,extra=extra,body=payload)
+        assert headers["Cache-Control"]=="no-store"
+        assert not headers.get_all("Set-Cookie")
+        return status,body,headers
+
+    item_path="/users/202/items/WEBREAD2"
+    read_item_path="/users/202/items?itemKey=WEBREAD2"
+    item_version=(("If-Unmodified-Since-Version","0"),)
+    patch={"title":"Edited by the browser session"}
+    for cookies,token,site,extra,status in [
+        ({},web_member_csrf,origin,item_version+(("Zotero-API-Key",member_key["token"]),),401),
+        (web_member,None,origin,item_version,403),
+        (web_member,"0"*64,origin,item_version+(("Content-Encoding","bogus"),),403),
+        (web_member,web_owner_csrf,origin,item_version,403),
+        (web_member,web_member_csrf,None,item_version,403),
+        (web_member,web_member_csrf,"null",item_version,403),
+        (web_member,web_member_csrf,"https://library.example.test:443",item_version,403),
+        (web_member,web_member_csrf,origin,item_version+(("Origin",origin),),403),
+        (web_member,web_member_csrf,origin,item_version+(("X-Xotero-CSRF",web_member_csrf),),403),
+        (web_owner,web_owner_csrf,origin,item_version,403),
+    ]:
+        assert web_edit("PATCH",item_path,patch,cookies,token,site,extra)[0]==status
+    assert web_edit("POST","/users/202/items/WEBREAD2/file",{},extra=item_version)[0]==405
+    assert web_edit("DELETE",item_path,{},extra=item_version)[0]==405
+    assert web_edit("POST",f"/groups/{gid}/items",[])[0]==405
+    status,body,_=web_read(read_item_path)
+    assert status==200 and json.loads(body)[0]["version"]==0
+    status,_,headers=web_edit("PATCH",item_path,patch,extra=item_version)
+    assert status==204
+    status,body,_=web_read(read_item_path)
+    updated,=json.loads(body)
+    assert status==200 and updated["data"]["title"]==patch["title"]
+    assert updated["version"]==int(headers["Last-Modified-Version"])
+    assert web_edit("PATCH",item_path,{"title":"Stale"},extra=item_version)[0]==412
+    assert json.loads(web_read("/users/101/items?itemKey=WEBREAD2",web_owner)[1])[0]["data"]["title"]=="Reader 101"
+    web_receipts["web_session_item_write"]=True
+
+    timed_jar,timed_csrf=login(user="second",user_id=202)
+    live_version=(("If-Unmodified-Since-Version",str(updated["version"])),)
+    lib_version=sql("select version from library where id=22")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        with connect() as blocker:
+            blocker.execute("select id from library where id=22 for update")
+            future=executor.submit(web_edit,"PATCH",item_path,{"title":"Revoked while waiting"},
+                timed_jar,timed_csrf,origin,live_version)
+            wait_edge(blocker.info.backend_pid)
+            blocker.execute("update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
+                (token_hash(timed_jar),))
+            blocker.commit()
+            assert future.result(timeout=25)[0]==403
+    assert web_edit("PATCH",item_path,patch,timed_jar,timed_csrf,extra=live_version)[0]==401
+    restricted,restricted_csrf=login(user="second",user_id=202)
+    sql("""update api_key_user_permissions set write=false where api_key_id=
+        (select api_key_id from web_sessions where token_hash=%s)""",(token_hash(restricted),))
+    assert web_read(read_item_path,restricted)[0]==200
+    assert web_edit("PATCH",item_path,patch,restricted,restricted_csrf,extra=live_version)[0]==403
+    sql("""update web_sessions set created_at=clock_timestamp()-interval '9 hours',
+        expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
+        (token_hash(restricted),))
+    assert web_edit("PATCH",item_path,patch,restricted,restricted_csrf,extra=live_version)[0]==401
+    assert sql("select version from library where id=22")==lib_version
+    assert json.loads(web_read(read_item_path)[1])==[updated]
+    web_receipts["web_write_revoked_after_admission"]=True
 
     requested_group=f"/groups/{gid}/items"
     compare_web_list(requested_group+"?limit=1&sort=title&direction=asc",

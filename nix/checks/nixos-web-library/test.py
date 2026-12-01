@@ -1,4 +1,6 @@
 import json
+import json
+import re
 import shlex
 import uuid
 
@@ -76,3 +78,21 @@ machine.copy_from_machine("/tmp/web-library-network.json")
 if status == 0:
     machine.copy_from_machine("/tmp/web-library.png")
 assert status == 0, output
+
+edit = json.loads(machine.succeed("cat /tmp/web-library-network.json"))["edit"]
+key = edit["key"]
+assert re.fullmatch(r"[2-9A-NP-Z]{8}", key)
+stored = f"""
+    select count(*), count(*) filter (
+        where key = '{key}' and version = {int(edit["editedVersion"])}
+          and data->>'title' = '{title} edited'
+    )
+    from object join personal_libraries using (library_id)
+    where user_id = 101 and kind = 'item'
+"""
+assert (
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored)}"
+    ).strip()
+    == "2|1"
+)

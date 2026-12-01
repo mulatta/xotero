@@ -19,6 +19,37 @@
     const signIn = document.getElementById("sign-in");
     const signOut = document.getElementById("sign-out");
 
+    function configureLibraryFetch(userID, csrfToken) {
+      const send = window.fetch.bind(window);
+      const apiPath = "/xotero/web/api";
+      const itemsPath = apiPath + "/users/" + userID + "/items";
+      window.fetch = (input, init) => {
+        if (typeof input !== "string") {
+          return send(input, init);
+        }
+        const url = new URL(input, location.href);
+        const method = init?.method?.toUpperCase() ?? "GET";
+        if (method === "GET" && url.origin === "https://api.zotero.org" &&
+            url.pathname === "/items/new") {
+          return send(apiPath + url.pathname + url.search, {
+            ...init,
+            credentials: "same-origin",
+            redirect: "error",
+          });
+        }
+        const itemKey = url.pathname.slice(itemsPath.length + 1);
+        if (csrfToken && url.origin === location.origin &&
+            ((method === "POST" && url.pathname === itemsPath) ||
+             (method === "PATCH" && url.pathname.startsWith(itemsPath + "/") &&
+              /^[2-9A-NP-Z]{8}$/.test(itemKey)))) {
+          const headers = new Headers(init?.headers);
+          headers.set("X-Xotero-CSRF", csrfToken);
+          return send(url.href, { ...init, headers, credentials: "same-origin", redirect: "error" });
+        }
+        return send(input, init);
+      };
+    }
+
     async function checkedFetch(path, options) {
       const response = await fetch(path, options);
       if (!response.ok) {
@@ -54,12 +85,27 @@
       signIn.hidden = false;
     } else if (response.ok) {
       const { userID, ...config } = await response.json();
+      const csrfToken = sessionStorage.getItem("csrfToken");
+      configureLibraryFetch(userID, csrfToken);
       document.getElementById("zotero-web-library-config").textContent =
         JSON.stringify({
           ...config,
           userId: String(userID),
           userSlug: "reader",
-          libraries: { includeUserGroups: false },
+          libraries: {
+            includeMyLibrary: false,
+            includeUserGroups: false,
+            include: [{
+              key: "u" + userID,
+              name: "My Library",
+              slug: "reader",
+              isMyLibrary: true,
+              isExternal: false,
+              isPublic: false,
+              isReadOnly: !csrfToken,
+              isFileUploadAllowed: false,
+            }],
+          },
           streamingApiUrl: "",
         });
       signOut.hidden = false;

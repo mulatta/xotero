@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,14 +10,24 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import Request, Route, WebSocketRoute, expect, sync_playwright
+from playwright.sync_api import (
+    Page,
+    Request,
+    Route,
+    WebSocketRoute,
+    expect,
+    sync_playwright,
+)
 
 origin = "https://library.example.test"
 config_path = "/xotero/web/config"
 session_path = "/xotero/web/session"
 library_path = "/xotero/web/api/users/101"
 private_list_paths = {library_path + "/items", library_path + "/items/top"}
+items_path = library_path + "/items"
+template_path = "/xotero/web/api/items/new"
 title = sys.argv[1]
+edited_title = title + " edited"
 
 
 class NetworkResponse(TypedDict):
@@ -29,6 +40,7 @@ class NetworkResponse(TypedDict):
 network: list[NetworkResponse] = []
 external: list[str] = []
 page_errors: list[str] = []
+edit: dict[str, int | str] = {}
 
 
 def local(url: str) -> bool:
@@ -43,6 +55,17 @@ def record(request: Request, status: int) -> None:
             "resource": request.resource_type,
             "status": status,
         }
+    )
+
+
+def try_patch(page: Page, path: str, headers: dict[str, str], title: str) -> int:
+    return page.evaluate(
+        """async ({path, headers, title}) => (await fetch(path, {
+            method: "PATCH",
+            headers: {...headers, "Content-Type": "application/json"},
+            body: JSON.stringify({title}),
+        })).status""",
+        {"path": path, "headers": headers, "title": title},
     )
 
 
@@ -171,7 +194,35 @@ try:
             library_path + "/collections",
         ):
             assert boot_responses[(pathname, 200)], boot_responses
-        page.screenshot(path="/tmp/web-library.png")
+        csrf = login.value.json()["csrfToken"]
+        assert csrf not in host_config
+        writes_from = len(network)
+        page.get_by_title("New Item", exact=True).click()
+        with (
+            page.expect_response(
+                lambda r: urlsplit(r.url).path == template_path
+            ) as template,
+            page.expect_response(
+                lambda r: r.url == origin + items_path and r.request.method == "POST"
+            ) as create,
+        ):
+            page.get_by_label("New Item Type Picker").get_by_text(
+                "Book", exact=True
+            ).click()
+        assert template.value.ok and template.value.json()["itemType"] == "book"
+        assert parse_qs(urlsplit(template.value.url).query) == {"itemType": ["book"]}
+        assert create.value.status == 200, create.value.text()
+        create_headers = create.value.request.all_headers()
+        assert "if-unmodified-since-version" not in create_headers
+        assert create.value.request.post_data_json[0]["itemType"] == "book"
+        created = create.value.json()
+        assert set(created["successful"]) == {"0"} and not created["failed"], created
+        book = created["successful"]["0"]
+        key = book["key"]
+        assert re.fullmatch(r"[2-9A-NP-Z]{8}", key)
+        assert book["data"]["title"] == ""
+        key_path = f"{items_path}/{key}"
+        assert int(create.value.headers["last-modified-version"]) == book["version"]
 
         view_path = library_path + "/items/WEBATT22/file/view/url"
         signed_url = page.evaluate(
@@ -207,6 +258,57 @@ try:
         assert b"AccessDenied" in expired.body()
         storage_page.close()
 
+        title_field = page.locator('[data-key="title"]')
+        title_field.locator(".editable").click()
+        editor = title_field.get_by_role("textbox")
+        editor.fill(edited_title)
+        with page.expect_response(
+            lambda r: r.url == origin + key_path and r.request.method == "PATCH"
+        ) as patch:
+            editor.press("Enter")
+        assert patch.value.status == 204, patch.value.text()
+        patch_headers = patch.value.request.all_headers()
+        assert int(patch_headers["if-unmodified-since-version"]) == book["version"]
+        assert patch.value.request.post_data_json["title"] == edited_title
+        for headers in (create_headers, patch_headers):
+            assert headers["origin"] == origin
+            assert headers["x-xotero-csrf"] == csrf
+            assert "__Host-xotero-session=" in headers["cookie"]
+            assert "zotero-api-key" not in headers and "authorization" not in headers
+        version = int(patch.value.headers["last-modified-version"])
+        assert version == book["version"] + 1
+        expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
+        page.reload()
+        expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        [saved] = page.evaluate(
+            """async path => {
+                const response = await fetch(path, {cache: "no-store"});
+                if (!response.ok) throw new Error(String(response.status));
+                return response.json();
+            }""",
+            f"{items_path}?itemKey={key}",
+        )
+        assert saved["key"] == key and saved["data"]["title"] == edited_title
+        assert saved["version"] == version
+        page.screenshot(path="/tmp/web-library.png")
+        edit.update(key=key, createdVersion=book["version"], editedVersion=version)
+        assert [
+            (entry["method"], entry["path"], entry["status"])
+            for entry in network[writes_from:]
+            if entry["method"] != "GET"
+        ] == [("POST", items_path, 200), ("PATCH", key_path, 204)]
+        assert (
+            sum(entry["path"] == template_path for entry in network[writes_from:]) == 1
+        )
+
+        wrong_library = key_path.replace("/users/101/", "/users/202/")
+        proof = {
+            "X-Xotero-CSRF": csrf,
+            "If-Unmodified-Since-Version": str(version),
+        }
+        assert try_patch(page, wrong_library, proof, "Denied") == 403
+        saved_cookies = context.storage_state()
         with page.expect_response(
             lambda response: response.url == origin + session_path + "/logout"
         ) as logout:
@@ -221,11 +323,55 @@ try:
             == 401
         )
         expect(page.get_by_text(title, exact=True)).to_have_count(0)
+        stale = browser.new_context(
+            storage_state=saved_cookies, service_workers="block"
+        )
+        stale.route("**/*", filter_request)
+        stale.route_web_socket("**/*", reject_websocket)
+        stale_page = stale.new_page()
+        stale_page.goto(origin + "/")
+        expect(stale_page.get_by_role("button", name="Sign in")).to_be_visible()
+        edit["afterLogout"] = try_patch(stale_page, key_path, proof, "Logged out")
+        assert edit["afterLogout"] == 401
+        stale.close()
+
+        with page.expect_response(
+            lambda r: r.url == origin + session_path and r.request.method == "POST"
+        ) as relogin:
+            page.get_by_role("button", name="Sign in").click()
+        assert relogin.value.ok
+        expect(page.get_by_title("New Item", exact=True)).to_be_visible()
+        proof["X-Xotero-CSRF"] = relogin.value.json()["csrfToken"]
+        subprocess.run(
+            [
+                "sudo",
+                "-u",
+                "xotero",
+                "psql",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-d",
+                "xotero",
+                "-c",
+                (
+                    "update web_sessions set revoked_at=clock_timestamp() "
+                    "where user_id=101 and revoked_at is null"
+                ),
+            ],
+            check=True,
+        )
+        edit["afterRevocation"] = try_patch(page, key_path, proof, "Revoked")
+        assert edit["afterRevocation"] == 401
         assert not page_errors, page_errors
         assert not external, external
         browser.close()
 finally:
-    receipt = {"network": network, "external": external, "pageErrors": page_errors}
+    receipt = {
+        "network": network,
+        "external": external,
+        "pageErrors": page_errors,
+        "edit": edit,
+    }
     Path("/tmp/web-library-network.json").write_text(
         json.dumps(receipt, indent=2) + "\n"
     )

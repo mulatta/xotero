@@ -35,7 +35,7 @@ use crate::handlers::settings::{
 };
 use crate::handlers::tags::{tags_delete, tags_get};
 use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
-use crate::http::middleware::{log_and_auth, not_found, web_read, MAX_BODY};
+use crate::http::middleware::{log_and_auth, not_found, web_item_write, web_read, MAX_BODY};
 use crate::query::ListKind;
 use crate::s3;
 
@@ -199,11 +199,21 @@ fn write_routes() -> Router<AppState> {
     routes
 }
 
+async fn post_items(
+    State(state): State<AppState>,
+    Extension(context): Extension<crate::domain::RequestContext>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
+    write(&state, &context, "item", headers, body).await
+}
+
 pub(crate) fn router(state: AppState) -> Router {
     let mut web_state = state.clone();
     Arc::make_mut(&mut web_state.config).public_url =
         format!("{}{WEB_API_PREFIX}", state.config.web_origin);
     let web_auth = middleware::from_fn_with_state(web_state.clone(), web_read);
+    let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_item_write);
     let web_routes = Router::new()
         .route(WEB_CONFIG_PATH, get(web_session::config))
         .route_layer(web_auth.clone())
@@ -211,6 +221,32 @@ pub(crate) fn router(state: AppState) -> Router {
             WEB_API_PREFIX,
             read_routes()
                 .route_layer(web_auth)
+                .route(
+                    "/users/{id}/items",
+                    post(post_items).route_layer(web_write_auth.clone()),
+                )
+                .route(
+                    "/users/{id}/items/{key}",
+                    patch(
+                        |State(state): State<AppState>,
+                         Path((_id, key)): Path<(String, String)>,
+                         Extension(context): Extension<crate::domain::RequestContext>,
+                         headers: HeaderMap,
+                         body: Bytes| async move {
+                            write_one(
+                                &state,
+                                &context,
+                                ListKind::Items,
+                                &key,
+                                Method::PATCH,
+                                &headers,
+                                &body,
+                            )
+                            .await
+                        },
+                    )
+                    .route_layer(web_write_auth),
+                )
                 .fallback(web_session::not_found),
         )
         .layer(middleware::map_response(|response| async {
@@ -433,6 +469,16 @@ mod body_tests {
             ),
             (
                 "PATCH",
+                "/xotero/web/api/users/1/items/WEBBOOK2",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/users/1/items",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "PATCH",
                 "/xotero/web/api/groups/1/items",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
@@ -473,11 +519,20 @@ mod body_tests {
                 StatusCode::NOT_FOUND,
             ),
         ] {
-            let request = Request::builder()
-                .method(method)
-                .uri(path)
-                .body(Body::empty())
-                .unwrap();
+            let has_cookies = status == StatusCode::FORBIDDEN;
+            let request = Request::builder().method(method).uri(path);
+            let request = if has_cookies {
+                request.header(
+                    "cookie",
+                    format!(
+                        "__Host-xotero-session={0}; __Host-xotero-browser={0}",
+                        "0".repeat(64)
+                    ),
+                )
+            } else {
+                request
+            };
+            let request = request.body(Body::empty()).unwrap();
             let response = router.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), status, "{method} {path}");
         }

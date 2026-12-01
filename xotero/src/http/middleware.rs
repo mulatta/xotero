@@ -297,6 +297,46 @@ pub(crate) async fn web_read(
     }
 }
 
+pub(crate) async fn web_item_write(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let (mut parts, body) = request.into_parts();
+    tracing::info!(method = %parts.method, path = parts.uri.path(), "web item write");
+    let proof = match web_session::session_proof(&parts.headers, &state.config.web_origin, true) {
+        Ok(proof) => Arc::new(proof),
+        Err(status) => return status.into_response(),
+    };
+    let context = match store::authenticate_web_read(&state.pool, Arc::clone(&proof)).await {
+        Ok(Some(context)) => context,
+        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(_) => return web_session::failure(),
+    };
+    let access = match library_access(&state, parts.uri.path(), &context).await {
+        Ok(Some(access)) => access,
+        Ok(None) => return StatusCode::FORBIDDEN.into_response(),
+        Err(error) => return error.into_response(),
+    };
+    match web_session::permits_item_write(&state, &proof).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(_) => return web_session::failure(),
+    }
+    let bytes = match buffered_body(body, &parts.headers, MAX_BODY).await {
+        Ok(bytes) => bytes,
+        Err(status) => return status.into_response(),
+    };
+    parts.headers.remove("content-encoding");
+    parts.headers.remove("content-length");
+    parts.extensions.insert(context);
+    request_access_scope(
+        access,
+        next.run(Request::from_parts(parts, Body::from(bytes))),
+    )
+    .await
+}
+
 /// Decode gzip write bodies, log safe routing metadata, and reject anything
 /// without the configured key except bootstrap endpoints. Query strings, form
 /// values, and content never enter logs because they can hold capability tokens
