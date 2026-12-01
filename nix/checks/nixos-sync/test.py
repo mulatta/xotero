@@ -2548,6 +2548,7 @@ with subtest(
             """-d '[{"key":"BQQK2222","content":"legacy book"},
                     {"key":"MISS2222","content":"no item"},{"content":"no key"}]' """
             """| jq -e '.successful == {"0":{"key":"BQQK2222"}}
+                         and .success == {"0":"BQQK2222"} and .unchanged == {}
                          and .failed."1".code == 400 and .failed."2".code == 400'"""
         )
         status, headers, body = listing_get(f"{fulltext_url}?since={version}")

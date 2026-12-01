@@ -93,6 +93,14 @@ def check_write_report(fixture: Fixture) -> None:
         item = submitted[int(index)]
         if not isinstance(item, dict) or not isinstance(wrapper, dict):
             raise ContractError(f"{identity}: successful object")
+        if fixture.request.path.endswith("/fulltext"):
+            key = item.get("key")
+            check_key(key, identity)
+            require(
+                wrapper == {"key": key} and success[index] == key,
+                f"{identity}: full-text success must name the submitted key",
+            )
+            continue
         data = wrapper.get("data")
         if not isinstance(data, dict):
             raise ContractError(f"{identity}: successful canonical data")
