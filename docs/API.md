@@ -251,13 +251,14 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   fields sort descending and other fields ascending. Ties order by object
   version, then key, in the same direction.
 - `limit` defaults to 25 (max 100) for `json`. `keys` and `versions` are
-  unlimited unless `limit` is given. `start` offsets the page. `since` keeps
+  unlimited unless `limit` is given. With an `itemKey` selection the page size
+  is fixed at 100 for all three formats. `start` offsets the page. `since` keeps
   objects whose version is greater.
 - Every response carries `Last-Modified-Version` and `Total-Results`, the
   full match count.
-- `Link` lists `first`, `prev`, `next` and `last` as dataserver builds them:
-  only non-default parameters, sorted by name, and `first`/`last` only when
-  they differ from the requested page. xotero has no website, so it never
+- `Link` lists non-default parameters in name order. Repeated `tag` parameters
+  remain separate so following a page link preserves the intersection.
+  `first` and `last` appear only when they differ from the requested page. xotero has no website, so it never
   emits `rel="alternate"`. A single-page listing has no `Link`.
 - `keys` is `text/plain`, one key per line with a trailing newline.
   `versions` is a `{key: version}` object.
@@ -280,7 +281,7 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   `links.attachment` and `links.enclosure` file links, are not emitted.
 - An `itemKey` selection on `/items` returns normal item envelopes, a
   result count and pagination links when another page exists. The selection
-  limit defaults to 100. An explicitly empty or entirely invalid key list
+  page size is always 100, including when a different `limit` is supplied. An explicitly empty or entirely invalid key list
   returns zero results. A key-only JSON request on `/items/top` keeps its
   original `{key, version, data}` response, as do collection and search
   batch reads.
@@ -301,7 +302,7 @@ Item listings (`GET /users/<id>/items?format=json`) accept:
 |---|---|
 | `q` + `qmode` | Search term. `titleCreatorYear` (default) matches title/creators/date; `everything` also matches stored full-text content. |
 | `itemType` | Filter by type (`book`; OR via `a \|\| b`; negate via `-note`). |
-| `tag` | Repeat for AND, use `\|\|` for OR, prefix a term with `-` to exclude a tag, and use `\-` for a literal leading hyphen. |
+| `tag` | Repeat for AND, use `\|\|` for OR, prefix a group with `-` to exclude every tag in that group and omit annotations, and use `\-` for a literal leading hyphen. |
 | `sort`, `direction`, `limit`, `start`, `since` | See Listings. |
 | `includeTrashed` | Include trashed items (excluded by default). |
 
