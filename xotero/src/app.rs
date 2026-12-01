@@ -423,13 +423,13 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn browser_gateway_exposes_only_read_methods_on_data_routes() {
+    async fn browser_gateway_requires_session_for_item_writes() {
         let router = test_router();
         for (method, path, status) in [
             (
                 "POST",
                 "/xotero/web/api/users/1/items",
-                StatusCode::METHOD_NOT_ALLOWED,
+                StatusCode::UNAUTHORIZED,
             ),
             (
                 "PATCH",
