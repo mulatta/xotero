@@ -4961,3 +4961,22 @@ with subtest("selected item queries intersect filters and preserve page ordering
             f"{base}/groups/303/items?format={fmt}&itemKey=SELAAA22",
             restricted_auth,
         )[0] == 403
+
+with subtest("deleting a parent reports its children in the same library deletion feed"):
+    for prefix in ("/users/101", "/groups/303"):
+        for key, data in (
+            ("PARENT22", {"itemType": "book", "title": "Parent"}),
+            ("CHILD222", {"itemType": "note", "parentItem": "PARENT22", "note": "Child"}),
+        ):
+            url = f"{base}{prefix}/items/{key}"
+            payload = shlex.quote(json.dumps(data))
+            assert http_code(f"-X PUT {url} {listing_auth} -H 'If-Unmodified-Since-Version: 0' -d {payload}") == "204"
+    parent = f"{base}/users/101/items/PARENT22"
+    status, headers, _ = listing_get(parent)
+    assert status == 200
+    version = int(headers["last-modified-version"])
+    assert http_code(f"-X DELETE {parent} {listing_auth} -H 'If-Unmodified-Since-Version: {version}'") == "204"
+    assert listing_get(f"{base}/users/101/items/CHILD222")[0] == 404
+    status, _, body = listing_get(f"{base}/users/101/deleted?since={version}")
+    assert status == 200 and {"PARENT22", "CHILD222"} <= set(json.loads(body)["items"])
+    assert listing_get(f"{base}/groups/303/items/CHILD222")[0] == 200
