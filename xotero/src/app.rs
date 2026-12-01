@@ -426,6 +426,28 @@ mod body_tests {
     }
 
     #[tokio::test]
+    async fn data_api_distinguishes_malformed_bearer_from_other_schemes() {
+        for (path, authorization, expected) in [
+            ("/itemTypes", "Bearer", StatusCode::BAD_REQUEST),
+            ("/itemTypes", "Bearer\tkey", StatusCode::BAD_REQUEST),
+            ("/itemTypes", "Basic fixture", StatusCode::OK),
+            (
+                "/users/1/items",
+                "bEaReR  key=unknown",
+                StatusCode::BAD_REQUEST,
+            ),
+            ("/users/1/items", "Basic fixture", StatusCode::FORBIDDEN),
+        ] {
+            let request = Request::get(path)
+                .header("authorization", authorization)
+                .body(Body::empty())
+                .unwrap();
+            let response = test_router().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected, "{path} {authorization}");
+        }
+    }
+
+    #[tokio::test]
     async fn corrupt_gzip_is_bad_request_instead_of_raw_fallback() {
         let request = Request::post("/login")
             .header("content-type", "application/x-www-form-urlencoded")
