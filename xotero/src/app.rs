@@ -86,9 +86,8 @@ pub(crate) fn router(state: AppState) -> Router {
             move |State(state): State<AppState>,
                   Path((_id, key)): Path<(String, String)>,
                   method: Method,
-                  RawQuery(raw): RawQuery,
-                  headers: HeaderMap| async move {
-                read_one(&state, kind, &key, method, raw.as_deref(), &headers).await
+                  RawQuery(raw): RawQuery| async move {
+                read_one(&state, kind, &key, method, raw.as_deref()).await
             },
         )
     };

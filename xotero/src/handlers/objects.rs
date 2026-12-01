@@ -13,8 +13,7 @@ use sqlx::PgConnection;
 use crate::error::{server_error, unsupported};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
-    conflict, csv_of, current_headers, header_value, if_modified_since, link_header, precondition,
-    version_headers,
+    conflict, csv_of, current_headers, header_value, link_header, precondition, version_headers,
 };
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
@@ -26,7 +25,6 @@ pub(crate) async fn read_one(
     key: &str,
     method: Method,
     raw: Option<&str>,
-    headers: &HeaderMap,
 ) -> Response {
     let params = query::Params::parse(raw);
     if !matches!(params.get("format"), None | Some("json")) {
@@ -37,7 +35,6 @@ pub(crate) async fn read_one(
         return not_found();
     }
     let head = method == Method::HEAD;
-    let since = if_modified_since(headers);
     let result = async {
         let mut tx = store::listing_snapshot(&state.pool).await?;
         let object = store::ListedObject::by_key(
@@ -57,8 +54,6 @@ pub(crate) async fn read_one(
                     header::HeaderValue::from_static("application/json"),
                 );
                 (headers, ()).into_response()
-            } else if since > 0 && since >= object.version {
-                (StatusCode::NOT_MODIFIED, headers).into_response()
             } else {
                 let mut values =
                     envelopes(&mut tx, &state.config.public_url, kind, vec![object]).await?;

@@ -2059,21 +2059,7 @@ for prefix, kind, library_id, title in (
         ), (path, status, head, body)
         assert "total-results" not in head and "link" not in head, head
 
-        for cursor in (int(version), int(version) + 1):
-            status, cached, body = request(
-                path, extra={"If-Modified-Since-Version": str(cursor)}
-            )
-            assert (status, cached["last-modified-version"], body) == (
-                304,
-                version,
-                b"",
-            ), (
-                path,
-                status,
-                cached,
-                body,
-            )
-        for cursor in (str(int(version) - 1), "invalid"):
+        for cursor in (str(int(version) - 1), version, str(int(version) + 1), "invalid"):
             status, fresh, body = request(
                 path, extra={"If-Modified-Since-Version": cursor}
             )
