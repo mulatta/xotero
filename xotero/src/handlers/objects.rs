@@ -116,21 +116,6 @@ async fn reject(state: &AppState) -> Response {
     }
 }
 
-/// The `?itemKey=…` batch read the sync client sends to `/items` and
-/// `/items/top`. Returns `None` for any other request.
-async fn item_batch_read(
-    state: &AppState,
-    params: &query::Params,
-    q: &query::ItemQuery,
-) -> Option<Response> {
-    let csv = params.get("itemKey")?;
-    if q.listing.format != query::Format::Json {
-        return None;
-    }
-    let keys: Vec<String> = csv.split(',').map(String::from).collect();
-    Some(batch_read(state, "item", &keys, request_permissions().notes).await)
-}
-
 async fn batch_read(state: &AppState, kind: &str, keys: &[String], notes: bool) -> Response {
     match store::objects(&state.pool, request_library(), kind, keys, notes).await {
         Ok((value, version)) => (version_headers(version), Json(value)).into_response(),
@@ -199,6 +184,9 @@ async fn envelopes(
     kind: query::ListKind,
     objects: Vec<store::ListedObject>,
 ) -> sqlx::Result<Vec<Value>> {
+    if objects.is_empty() {
+        return Ok(Vec::new());
+    }
     let library = store::library_envelope(conn, request_library()).await?;
     let keys: Vec<String> = objects.iter().map(|object| object.key.clone()).collect();
     Ok(match kind {
@@ -277,7 +265,7 @@ async fn item_listing(
     .unwrap_or_else(|error| server_error("listing", error))
 }
 
-/// `GET /users/<id>/items`: the `itemKey` batch read, or the listing.
+/// `GET /users/<id>/items`: item listings and selected-key queries.
 pub(crate) async fn items_get(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
@@ -288,14 +276,10 @@ pub(crate) async fn items_get(
         Ok(q) => q,
         Err(query::Unsupported) => return reject(&state).await,
     };
-    if let Some(resp) = item_batch_read(&state, &params, &q).await {
-        return resp;
-    }
     item_listing(&state, uri.path(), &params, &q).await
 }
 
-/// `GET /users/<id>/items/top`: top-level items (no `parentItem`). Also answers
-/// the sync `itemKey` batch read sent here.
+/// `GET /users/<id>/items/top`: top-level items (no `parentItem`).
 pub(crate) async fn items_top(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
@@ -306,8 +290,26 @@ pub(crate) async fn items_top(
         Ok(q) => q,
         Err(query::Unsupported) => return reject(&state).await,
     };
-    if let Some(resp) = item_batch_read(&state, &params, &q).await {
-        return resp;
+    let batch_keys = q.item_keys.as_ref().filter(|_| {
+        q.listing.format == query::Format::Json
+            && [
+                "q",
+                "qmode",
+                "itemType",
+                "tag",
+                "includeTrashed",
+                "since",
+                "sort",
+                "order",
+                "direction",
+                "limit",
+                "start",
+            ]
+            .iter()
+            .all(|name| params.get(name).is_none())
+    });
+    if let Some(keys) = batch_keys {
+        return batch_read(&state, "item", keys, request_permissions().notes).await;
     }
     q.top = true;
     item_listing(&state, uri.path(), &params, &q).await

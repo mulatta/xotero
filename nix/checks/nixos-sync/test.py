@@ -1694,12 +1694,11 @@ psql(
 )
 
 
-def listing_get(url):
-    """Return (status, headers, body) of a GET with the listing key."""
+def listing_get(url, request_auth=listing_auth):
     machine.succeed("rm -f /tmp/listing.headers /tmp/listing.body")
     status = machine.succeed(
         f"curl -s -g -D /tmp/listing.headers -o /tmp/listing.body -w '%{{http_code}}' "
-        f"{shlex.quote(url)} {listing_auth}"
+        f"{shlex.quote(url)} {request_auth}"
     ).strip()
     raw = machine.succeed("base64 -w0 /tmp/listing.headers")
     headers = {}
@@ -1728,7 +1727,7 @@ def seed_listing(prefix, library_id):
 
 def listing_keys(fmt, body):
     if fmt == "keys":
-        return body.split("\n")[:-1]
+        return [] if body == "\n" else body.split("\n")[:-1]
     parsed = json.loads(body)
     return [o["key"] for o in parsed] if isinstance(parsed, list) else list(parsed)
 
@@ -1757,6 +1756,8 @@ listing_sets = (
         "collection.get",
         "search.get",
         "failure.absent-object",
+        "items.selected-details",
+        "items.trash-selected",
         "unsupported.unknown-format",
         "unsupported.atom",
         "unsupported.invalid-sort",
@@ -4209,3 +4210,133 @@ finally:
     print(
         machine.succeed("python3 -u -c " + shlex.quote(retirement_probe), timeout=240)
     )
+
+with subtest("selected item queries intersect filters and preserve page ordering"):
+    for prefix, library_id in (("/users/101", 101), ("/groups/303", 303)):
+        rows = [
+            {
+                "key": "SELAAA22",
+                "itemType": "book",
+                "title": "Alpha",
+                "date": "1843",
+                "tags": [{"tag": "selected"}, {"tag": "-literal"}],
+                "creators": [{"creatorType": "author", "lastName": "Able"}],
+            },
+            {
+                "key": "SELBBB22",
+                "itemType": "book",
+                "title": "Beta",
+                "date": "1842",
+                "tags": [{"tag": "selected"}],
+                "creators": [{"creatorType": "author", "lastName": "Baker"}],
+            },
+            {
+                "key": "SELCCC22",
+                "itemType": "book",
+                "title": "Beta",
+                "date": "1842",
+                "tags": [{"tag": "selected"}, {"tag": "excluded"}],
+            },
+            {"key": "SELDDD22", "itemType": "book", "title": "Deleted", "deleted": True, "tags": [{"tag": "selected"}]},
+            {
+                "key": "SELNTE22",
+                "itemType": "note",
+                "parentItem": "SELAAA22",
+                "note": "Selected note",
+            },
+            {"key": "SELHIL22", "itemType": "annotation", "annotationType": "highlight"},
+        ]
+        if library_id == 303:
+            rows[0]["title"] = "Alpha group"
+        live_version = psql(f"select version from library where id = {library_id}").strip()
+        machine.succeed(
+            f"printf %s {shlex.quote(json.dumps(rows))} | curl -sf "
+            f"-X POST {base}{prefix}/items {listing_auth} "
+            f"-H 'If-Unmodified-Since-Version: {live_version}' "
+            f"-H 'Content-Type: application/json' --data-binary @- "
+            f"| jq -e '(.successful | length) == {len(rows)} and (.failed | length) == 0'"
+        )
+        version = str(int(live_version) + 1)
+        selected = "SELCCC22,SELBBB22,SELAAA22,SELAAA22,SELDDD22,ABSENT22"
+
+        def get_selected(fmt, expected, **filters):
+            params = urlencode({"format": fmt, **filters}, doseq=True)
+            status, headers, body = listing_get(f"{base}{prefix}/items?{params}")
+            assert status == 200, (prefix, params, status, body)
+            assert headers["last-modified-version"] == version, (params, headers)
+            assert headers["content-type"] == (
+                "text/plain" if fmt == "keys" else "application/json"
+            ), (params, headers)
+            assert headers["total-results"] == str(len(expected)), (params, headers)
+            assert listing_keys(fmt, body) == expected, (params, body)
+            return headers, body
+
+        for fmt in ("json", "keys", "versions"):
+            get_selected(
+                fmt, ["SELBBB22", "SELAAA22"],
+                itemKey=selected, sort="itemKeyList", tag=["selected", "-excluded"],
+            )
+            get_selected(
+                fmt, ["SELAAA22", "SELBBB22"],
+                itemKey=selected, sort="itemKeyList", direction="desc",
+                tag=["selected", "-excluded"],
+            )
+            get_selected(fmt, [], itemKey="SELHIL22", tag="-absent")
+            get_selected(fmt, ["SELAAA22"], itemKey=selected, tag=r"\-literal")
+            get_selected(fmt, [], itemKey="SELDDD22", includeTrashed=0)
+            get_selected(fmt, ["SELDDD22"], itemKey="SELDDD22", includeTrashed=1)
+            get_selected(fmt, ["SELBBB22"], itemKey=selected, q="Beta", tag="-excluded")
+            get_selected(fmt, [], itemKey="invalid", tag="selected")
+
+        status, headers, body = listing_get(
+            f"{base}{prefix}/items/top?format=json&itemKey=SELNTE22"
+        )
+        assert status == 200 and headers["last-modified-version"] == version, (status, headers)
+        assert listing_keys("json", body) == ["SELNTE22"], body
+
+        _, body = get_selected("json", ["SELAAA22"], itemKey="SELAAA22")
+        payload = json.loads(body)[0]
+        assert payload["library"]["id"] == library_id, payload
+        assert payload["data"]["title"] == rows[0]["title"], payload
+        assert payload["meta"]["numChildren"] == 1, payload
+        assert payload["links"]["self"]["href"] == f"{base}{prefix}/items/SELAAA22", payload
+        get_selected("keys", ["SELAAA22", "SELBBB22", "SELCCC22"], itemKey=selected, sort="title")
+        get_selected("keys", ["SELAAA22", "SELBBB22", "SELCCC22"], itemKey=selected, sort="creator")
+        get_selected("keys", ["SELBBB22", "SELCCC22", "SELAAA22"], itemKey=selected, sort="date", direction="asc")
+
+        params = urlencode({"itemKey": selected, "format": "keys", "start": 100, "tag": ["selected", "-excluded"]}, doseq=True)
+        status, headers, body = listing_get(f"{base}{prefix}/items?{params}")
+        assert status == 200 and body == "\n", (status, body)
+        assert headers["total-results"] == "2", headers
+        assert 'rel="next"' not in headers["link"], headers
+        first = next(
+            part.split(">")[0].lstrip(" <")
+            for part in headers["link"].split(", <")
+            if 'rel="first"' in part
+        )
+        status, headers, body = listing_get(first)
+        assert status == 200 and headers["total-results"] == "2", (status, headers)
+        assert listing_keys("keys", body) == ["SELBBB22", "SELAAA22"], body
+
+    token = "selected-items-no-notes"
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    psql(
+        f"""insert into api_keys (id, user_id, name, token_hash)
+            values (7102, 101, 'selected items no notes', decode('{token_hash}', 'hex'));
+            insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+            values (7102, true, false, false, false)"""
+    )
+    restricted_auth = f"-H 'Zotero-API-Key: {token}' -H 'Zotero-API-Version: 3'"
+    status, _, body = listing_get(f"{base}/users/101/items?itemKey=SELAAA22", restricted_auth)
+    assert status == 200 and json.loads(body)[0]["meta"]["numChildren"] == 0, (status, body)
+    for fmt in ("json", "keys", "versions"):
+        status, headers, body = listing_get(
+            f"{base}/users/101/items?format={fmt}&itemKey=SELNTE22,SELHIL22",
+            restricted_auth,
+        )
+        assert status == 200 and headers["total-results"] == "1", (status, headers)
+        assert listing_keys(fmt, body) == ["SELHIL22"], body
+        assert listing_get(
+            f"{base}/groups/303/items?format={fmt}&itemKey=SELAAA22",
+            restricted_auth,
+        )[0] == 403
