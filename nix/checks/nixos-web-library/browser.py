@@ -146,9 +146,24 @@ try:
                     and urlsplit(response.url).path in private_list_paths
                 )
             ) as listing,
+            page.expect_response(
+                lambda response: (
+                    urlsplit(response.url).path == items_path + "/top/tags"
+                    and response.request.method == "GET"
+                )
+            ) as tags,
         ):
             page.get_by_role("button", name="Sign in").click()
 
+        assert tags.value.ok, tags.value.status
+        [facet] = tags.value.json()
+        assert facet["tag"] == "Manuscripts"
+        assert facet["meta"]["numItems"] == 1
+        assert (
+            facet["links"]["self"]["href"]
+            == origin + library_path + "/tags/Manuscripts"
+        )
+        expect(page.locator('[data-tag="Manuscripts"]')).to_be_visible()
         assert login.value.ok
         assert config_response.value.headers["cache-control"] == "no-store"
         configured = config_response.value.json()

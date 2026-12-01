@@ -32,7 +32,8 @@ sql = f"""
     insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBBOOK2', 0,
            jsonb_build_object('key', 'WEBBOOK2', 'version', 0, 'itemType', 'book',
-                              'title', '{title}', 'creators', jsonb_build_array())
+                              'title', '{title}', 'creators', jsonb_build_array(),
+                              'tags', jsonb_build_array(jsonb_build_object('tag', 'Manuscripts')))
     from personal_libraries where user_id = 101;
     insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBATT22', 0,
