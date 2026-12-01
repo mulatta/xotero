@@ -285,3 +285,29 @@ def test_selected_fixtures_use_the_current_item_and_a_trashed_item(scope):
         assert expected
         assert fixture["response"]["body"] == expected
         assert fixture["response"]["headers"]["Total-Results"] == str(len(expected))
+
+
+@pytest.mark.parametrize("scope", ["personal", "private-group"])
+def test_conditional_object_writes_start_with_the_version_returned_by_get(scope):
+    cases = {
+        row["contract"].removeprefix(scope + "."): row
+        for row in json.loads((DATA / (scope + ".json")).read_text())
+    }
+    for kind in ["item", "collection", "search"]:
+        read = cases[kind + ".get"]
+        obj = read["response"]["body"]
+        for method in ["put", "patch", "delete"]:
+            case = cases[kind + "." + method]
+            request = case["request"]
+            assert request["path"] == read["request"]["path"]
+            assert (
+                int(request["headers"]["If-Unmodified-Since-Version"]) == obj["version"]
+            )
+            if request["body"] is not None:
+                assert request["body"]["key"] == obj["key"]
+                assert request["body"]["version"] == obj["version"]
+                assert any(obj["data"].get(k) != v for k, v in request["body"].items())
+            assert (
+                int(case["response"]["headers"]["Last-Modified-Version"])
+                > obj["version"]
+            )
