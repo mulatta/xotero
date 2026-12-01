@@ -410,9 +410,21 @@ alternatives and a leading `-` to exclude an item type. Repeat `tag` to
 require a match for each tag parameter. Listings exclude trashed items unless
 the request includes `includeTrashed=1`. The default
 `titleCreatorYear` mode searches titles, creators, and dates.
-`qmode=everything` also searches stored full text. The library-level
-`/tags` route returns tags and item counts. See Task 22b and the inventory
-for query and tag cases still awaiting parity.
+`qmode=everything` also searches stored full text.
+
+Item listings include `/items/top` for items without a parent and `/items/trash`
+for trashed items. Collection listings use `/collections/<key>/items` and
+`/collections/<key>/items/top`. These routes accept the item search, filter,
+sort and pagination parameters. The top listing also supports `format=versions`
+and `itemKey`.
+
+The library `/tags` endpoint returns 25 rows by default and accepts `start`
+and `limit` up to 100 rows per page. The default sort is `dateModified`
+descending. Each row contains the tag name, a self link, its type and
+`meta.numItems`. The library listing also returns the count as `numItems`
+for existing clients. On item and collection tag listings, the count uses only
+visible items that match the filters. `Total-Results` counts matched tags
+before pagination. Follow the response's `Link` header for another page.
 
 ## Historical sync evidence
 
