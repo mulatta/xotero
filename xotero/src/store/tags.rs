@@ -46,7 +46,7 @@ pub async fn tags(
             where entry->>'tag' is not null and ",
     );
     if let Some(items) = &q.items {
-        push_item_filters(&mut sql, library_id, items, include_notes, true);
+        push_item_filters(&mut sql, library_id, items, include_notes);
     } else {
         sql.push("library_id = ")
             .push_bind(library_id.get())
@@ -99,15 +99,17 @@ pub async fn tags(
             .push_bind(&q.exclude_types)
             .push(")");
     }
+    let order = format!("{} {}, tag, tag_type", q.sort.sql(), q.direction.sql());
     sql.push(
         ") select (select count(*) from matching) as total,
-                      coalesce(jsonb_agg(to_jsonb(page)), '[]'::jsonb) as tags
-              from (select tag, tag_type, num_items from matching order by ",
+                      coalesce(jsonb_agg(jsonb_build_object(
+                          'tag', tag, 'tag_type', tag_type, 'num_items', num_items
+                      ) order by ",
     )
-    .push(q.sort.sql())
-    .push(" ")
-    .push(q.direction.sql())
-    .push(", tag, tag_type limit ")
+    .push(&order)
+    .push("), '[]'::jsonb) as tags from (select * from matching order by ")
+    .push(&order)
+    .push(" limit ")
     .push_bind(q.limit)
     .push(" offset ")
     .push_bind(q.start)

@@ -155,7 +155,6 @@ pub(super) fn push_item_filters(
     library_id: LibraryId,
     q: &ItemQuery,
     include_notes: bool,
-    search_note_text: bool,
 ) {
     sql.push("library_id = ")
         .push_bind(library_id.get())
@@ -185,16 +184,32 @@ pub(super) fn push_item_filters(
 
     if let Some(term) = &q.q {
         let like = format!("%{}%", escape_like(term));
-        // titleCreatorYear matches title/date/creator names via the search_text
-        // column (trgm-indexed); everything also matches stored full-text content.
-        // That OR spans the fulltext table, so that mode cannot use the index.
         sql.push(" and (search_text ilike ")
             .push_bind(like.clone())
             .push(" escape '\\'");
-        if search_note_text && include_notes {
-            sql.push(" or (item_type = 'note' and data->>'note' ilike ")
-                .push_bind(like.clone())
-                .push(" escape '\\')");
+        if include_notes {
+            sql.push(
+                r#" or (item_type = 'note' and jsonb_typeof(data->'note') = 'string' and (
+                    select convert_from(substring(title_bytes for (
+                        select max(n)
+                        from generate_series(76, 79) as n
+                        where case when length(title_bytes) <= n then true
+                                   else get_byte(title_bytes, n) not between 128 and 191 end
+                    )), 'UTF8')
+                    from (select convert_to(split_part(
+                        replace(replace(replace(replace(replace(note_text,
+                            '&lt;', '<'), '&gt;', '>'), '&quot;', '"'), '&nbsp;', chr(160)), '&amp;', '&'),
+                        chr(10), 1
+                    ), 'UTF8') as title_bytes
+                    from (select regexp_replace(
+                        regexp_replace(left(data->>'note', 395), '</p>[[:space:]]*<p>', E'</p>\n<p>', 'g'),
+                        $tags$<!--(?:[^-]|-(?!->))*(?:-->|$)|<[[:alpha:]/!?](?:[^<>"']|"[^"]*"|'[^']*')*(?:>|$)$tags$,
+                        '', 'g'
+                    ) as note_text) as plain_note) as note_title
+                ) ilike "#,
+            )
+            .push_bind(like.clone())
+            .push(" escape '\\')");
         }
         if q.qmode == QMode::Everything {
             sql.push(
@@ -355,7 +370,7 @@ pub async fn query_items(
                 sql.push(q.listing.order_by(q.listing.sort.order_expr()));
             }
         },
-        |sql| push_item_filters(sql, library_id, q, include_notes, false),
+        |sql| push_item_filters(sql, library_id, q, include_notes),
     )
     .await
 }
