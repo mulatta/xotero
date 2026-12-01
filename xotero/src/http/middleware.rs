@@ -308,21 +308,16 @@ pub(crate) async fn web_item_write(
         Ok(proof) => Arc::new(proof),
         Err(status) => return status.into_response(),
     };
-    let context = match store::authenticate_web_read(&state.pool, Arc::clone(&proof)).await {
+    let context = match store::authenticate_web_read(&state.pool, proof).await {
         Ok(Some(context)) => context,
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return web_session::failure(),
     };
     let access = match library_access(&state, parts.uri.path(), &context).await {
-        Ok(Some(access)) => access,
-        Ok(None) => return StatusCode::FORBIDDEN.into_response(),
+        Ok(Some(access)) if access.permissions.write => access,
+        Ok(_) => return StatusCode::FORBIDDEN.into_response(),
         Err(error) => return error.into_response(),
     };
-    match web_session::permits_item_write(&state, &proof).await {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
-        Err(_) => return web_session::failure(),
-    }
     let bytes = match buffered_body(body, &parts.headers, MAX_BODY).await {
         Ok(bytes) => bytes,
         Err(status) => return status.into_response(),

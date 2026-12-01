@@ -194,7 +194,8 @@ try:
             library_path + "/collections",
         ):
             assert boot_responses[(pathname, 200)], boot_responses
-        csrf = login.value.json()["csrfToken"]
+        csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
+        assert isinstance(csrf, str) and csrf
         assert csrf not in host_config
         writes_from = len(network)
         page.get_by_title("New Item", exact=True).click()
@@ -203,18 +204,27 @@ try:
                 lambda r: urlsplit(r.url).path == template_path
             ) as template,
             page.expect_response(
-                lambda r: r.url == origin + items_path and r.request.method == "POST"
+                lambda r: (
+                    local(r.url)
+                    and urlsplit(r.url).path == items_path
+                    and r.request.method == "POST"
+                )
             ) as create,
         ):
             page.get_by_label("New Item Type Picker").get_by_text(
                 "Book", exact=True
             ).click()
         assert template.value.ok and template.value.json()["itemType"] == "book"
-        assert parse_qs(urlsplit(template.value.url).query) == {"itemType": ["book"]}
+        assert parse_qs(urlsplit(template.value.url).query) == {
+            "format": ["json"],
+            "itemType": ["book"],
+        }
         assert create.value.status == 200, create.value.text()
         create_headers = create.value.request.all_headers()
         assert "if-unmodified-since-version" not in create_headers
-        assert create.value.request.post_data_json[0]["itemType"] == "book"
+        create_payload = create.value.request.post_data_json
+        assert isinstance(create_payload, list)
+        assert create_payload[0]["itemType"] == "book"
         created = create.value.json()
         assert set(created["successful"]) == {"0"} and not created["failed"], created
         book = created["successful"]["0"]
@@ -263,13 +273,19 @@ try:
         editor = title_field.get_by_role("textbox")
         editor.fill(edited_title)
         with page.expect_response(
-            lambda r: r.url == origin + key_path and r.request.method == "PATCH"
+            lambda r: (
+                local(r.url)
+                and urlsplit(r.url).path == key_path
+                and r.request.method == "PATCH"
+            )
         ) as patch:
             editor.press("Enter")
         assert patch.value.status == 204, patch.value.text()
         patch_headers = patch.value.request.all_headers()
         assert int(patch_headers["if-unmodified-since-version"]) == book["version"]
-        assert patch.value.request.post_data_json["title"] == edited_title
+        patch_payload = patch.value.request.post_data_json
+        assert isinstance(patch_payload, dict)
+        assert patch_payload["title"] == edited_title
         for headers in (create_headers, patch_headers):
             assert headers["origin"] == origin
             assert headers["x-xotero-csrf"] == csrf
@@ -278,8 +294,12 @@ try:
         version = int(patch.value.headers["last-modified-version"])
         assert version == book["version"] + 1
         expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
-        page.reload()
+        item_url = page.url
+        assert urlsplit(item_url).path == f"/reader/items/{key}/library"
+        document = page.reload()
+        assert document is not None and document.ok
         expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
+        assert page.url == item_url
         page.wait_for_load_state("networkidle")
         [saved] = page.evaluate(
             """async path => {
@@ -341,7 +361,9 @@ try:
             page.get_by_role("button", name="Sign in").click()
         assert relogin.value.ok
         expect(page.get_by_title("New Item", exact=True)).to_be_visible()
-        proof["X-Xotero-CSRF"] = relogin.value.json()["csrfToken"]
+        csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
+        assert isinstance(csrf, str) and csrf
+        proof["X-Xotero-CSRF"] = csrf
         subprocess.run(
             [
                 "sudo",

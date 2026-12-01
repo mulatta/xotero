@@ -4,6 +4,8 @@ use sqlx::PgConnection;
 use crate::config::Config;
 use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
 
+use super::web_sessions::SessionCandidate;
+
 /// Original server-authenticated coordinates, never authority cached across
 /// body collection. Store callers pass this explicitly; no HTTP task-local is
 /// consulted inside a transaction.
@@ -18,10 +20,34 @@ pub(super) async fn lock_mutation_authority(
     proof: &MutationProof<'_>,
 ) -> sqlx::Result<Option<LibraryAccess>> {
     let original = proof.context;
-    let RequestCredential::ApiKey(token) = &original.credential else {
-        return Ok(None);
-    };
     let access = proof.access;
+    let (hash, session) = match &original.credential {
+        RequestCredential::ApiKey(token) => (Sha256::digest(token.as_bytes()).into(), None),
+        RequestCredential::WebSession {
+            proof: session,
+            key_digest,
+        } => {
+            let Some(csrf) = &session.csrf else {
+                return Ok(None);
+            };
+            if access.group_id.is_some()
+                || access.library_id != original.principal.library_id
+                || session.origin != proof.config.web_origin
+            {
+                return Ok(None);
+            }
+            let Some(candidate) = SessionCandidate::discover(conn, session).await? else {
+                return Ok(None);
+            };
+            if candidate.user() != original.principal.user_id.get()
+                || candidate.library() != access.library_id.get()
+                || Some(candidate.key) != original.api_key_id.map(|key| key.get())
+            {
+                return Ok(None);
+            }
+            (*key_digest, Some((candidate, session, csrf)))
+        }
+    };
     let owner: Option<i64> = match access.group_id {
         Some(group) => {
             let owner = sqlx::query_scalar(
@@ -90,6 +116,11 @@ pub(super) async fn lock_mutation_authority(
     {
         return Ok(None);
     }
+    if let Some((candidate, _, _)) = &session {
+        if !candidate.lock_identity(conn).await? {
+            return Ok(None);
+        }
+    }
     if let Some(key) = original.api_key_id {
         for query in [
             "select id from api_keys where id=$1 for share",
@@ -136,7 +167,11 @@ pub(super) async fn lock_mutation_authority(
     }
     // Recompute after the last wait, preserving every original association.
     // Optional grants contribute only if their positive row was locked.
-    let hash = Sha256::digest(token.as_bytes());
+    if let Some((candidate, session, csrf)) = session {
+        if !candidate.valid_item_write(conn, session, csrf).await? {
+            return Ok(None);
+        }
+    }
     let (principal, permissions) = match original.api_key_id {
         Some(key) => {
             let Some((current, principal, permissions)) =

@@ -13,7 +13,8 @@ pub async fn authenticate_web_read<'e>(
 ) -> sqlx::Result<Option<RequestContext>> {
     let row = sqlx::query(
         "select s.user_id, s.library_id, u.username, u.display_name, k.id as api_key_id, \
-                k.token_hash, p.library, p.notes, p.files \
+                k.token_hash, p.library, p.notes, p.files, \
+                (p.write and s.csrf_hash=$4) is true as write \
          from web_sessions s \
          join api_keys k on k.id=s.api_key_id and k.user_id=s.user_id \
          join api_key_user_permissions p on p.api_key_id=k.id \
@@ -27,6 +28,7 @@ pub async fn authenticate_web_read<'e>(
     .bind(proof.token.as_slice())
     .bind(proof.browser.as_slice())
     .bind(&proof.origin)
+    .bind(proof.csrf.as_ref().map(|hash| hash.as_slice()))
     .fetch_optional(executor)
     .await?;
     row.map(|row| {
@@ -42,7 +44,7 @@ pub async fn authenticate_web_read<'e>(
                 library: row.get("library"),
                 notes: row.get("notes"),
                 files: row.get("files"),
-                write: false,
+                write: row.get("write"),
             },
             api_key_id: Some(api_key_id),
         })
@@ -476,6 +478,27 @@ impl SessionCandidate {
         self.live(conn, proof).await
     }
 
+    pub(super) async fn valid_item_write(
+        &self,
+        conn: &mut PgConnection,
+        proof: &WebSessionProof,
+        csrf: &[u8; 32],
+    ) -> sqlx::Result<bool> {
+        Ok(self.valid_read(conn, proof).await? && Self::matches_csrf(conn, proof, csrf).await?)
+    }
+
+    async fn matches_csrf(
+        conn: &mut PgConnection,
+        proof: &WebSessionProof,
+        csrf: &[u8; 32],
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar("select csrf_hash=$2 from web_sessions where token_hash=$1")
+            .bind(proof.token.as_slice())
+            .bind(csrf.as_slice())
+            .fetch_one(conn)
+            .await
+    }
+
     async fn live(&self, conn: &mut PgConnection, proof: &WebSessionProof) -> sqlx::Result<bool> {
         let live: bool = sqlx::query_scalar(
             "select exists(select 1 from web_sessions s join api_keys k \
@@ -522,14 +545,8 @@ impl SessionCandidate {
             return Ok(Err(AdminDenial::Unauthenticated));
         }
         audit.actor = crate::domain::UserId::new(self.binding.user);
-        if let Some(csrf) = proof.csrf {
-            let matches: bool =
-                sqlx::query_scalar("select csrf_hash=$2 from web_sessions where token_hash=$1")
-                    .bind(proof.token.as_slice())
-                    .bind(csrf.as_slice())
-                    .fetch_one(conn)
-                    .await?;
-            if !matches {
+        if let Some(csrf) = &proof.csrf {
+            if !Self::matches_csrf(conn, proof, csrf).await? {
                 return Ok(Err(AdminDenial::Unauthorized));
             }
         }
