@@ -240,9 +240,6 @@ fn batch_content<'a>(
         Some(Value::Array(_)) => Cow::Borrowed("Array"),
         Some(Value::Object(_)) => return Err((400, "Invalid full-text content".into())),
     };
-    if content.contains('\0') {
-        return Err((400, "Invalid full-text content".into()));
-    }
     Ok((key, content))
 }
 
@@ -259,6 +256,17 @@ pub(super) async fn remove_fulltext(
     Ok(())
 }
 
+fn clean_content(content: &str) -> Cow<'_, str> {
+    let strip = |ch| matches!(ch, '\x00'..='\x08' | '\x0b'..='\x1f' | '\x7f');
+    let Some(first) = content.find(strip) else {
+        return Cow::Borrowed(content);
+    };
+    let mut cleaned = String::with_capacity(content.len() - 1);
+    cleaned.push_str(&content[..first]);
+    cleaned.extend(content[first..].chars().filter(|&ch| !strip(ch)));
+    Cow::Owned(cleaned)
+}
+
 async fn upsert_fulltext(
     conn: &mut PgConnection,
     library_id: LibraryId,
@@ -267,6 +275,7 @@ async fn upsert_fulltext(
     item: &Value,
     version: i64,
 ) -> sqlx::Result<()> {
+    let content = clean_content(content);
     let count = |name: &str| match &item[name] {
         Value::Number(value) => value
             .as_i64()
@@ -293,7 +302,7 @@ async fn upsert_fulltext(
     )
     .bind(library_id.get())
     .bind(key)
-    .bind(content)
+    .bind(content.as_ref())
     .bind(count("indexedChars"))
     .bind(count("totalChars"))
     .bind(count("indexedPages"))
@@ -302,4 +311,22 @@ async fn upsert_fulltext(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_ascii_controls_except_tab_and_lf() {
+        let controls: String = (0..32).map(char::from).collect();
+        let content = format!("앞{controls}\u{007f}뒤\u{0085}é 😀");
+        assert_eq!(clean_content(&content), "앞\t\n뒤\u{0085}é 😀");
+    }
+
+    #[test]
+    fn borrows_content_that_needs_no_changes() {
+        let content = "앞\té\n뒤😀";
+        assert!(matches!(clean_content(content), Cow::Borrowed(value) if value == content));
+    }
 }
