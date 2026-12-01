@@ -88,12 +88,14 @@ async fn random_token() -> std::io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn set_cookie(response: &mut Response, state: &AppState, name: &str, token: &str, lifetime: u32) {
-    let same_site = if state.config.api_origin == state.config.web_origin {
-        "Lax"
-    } else {
-        "None"
-    };
+fn set_cookie(
+    response: &mut Response,
+    separate_origin: bool,
+    name: &str,
+    token: &str,
+    lifetime: u32,
+) {
+    let same_site = if separate_origin { "None" } else { "Lax" };
     let value = format!(
         "{name}={token}; Secure; HttpOnly; SameSite={same_site}; Path=/; Max-Age={lifetime}"
     );
@@ -126,7 +128,7 @@ pub(crate) fn browser_routes(
     methods: &[Method],
     login: bool,
 ) -> Router<AppState> {
-    if state.config.web_origin == state.config.api_origin {
+    if !state.config.separate_web_origin() {
         return routes;
     }
     let origin = HeaderValue::from_str(&state.config.web_origin).expect("validated UI origin");
@@ -208,7 +210,7 @@ pub(crate) async fn config(
             "apiAuthorityPart": authority,
             "apiScheme": scheme,
             "apiPath": format!("{}/", WEB_API_PREFIX.trim_start_matches('/')),
-            "credentials": if state.config.api_origin == state.config.web_origin { "same-origin" } else { "include" }
+            "credentials": if state.config.separate_web_origin() { "include" } else { "same-origin" }
         },
     }))
 }
@@ -238,7 +240,13 @@ pub(crate) async fn challenge(State(state): State<AppState>, headers: HeaderMap)
         return failure();
     }
     let mut response = Json(serde_json::json!({"csrfToken":csrf})).into_response();
-    set_cookie(&mut response, &state, BROWSER, &browser, 28800);
+    set_cookie(
+        &mut response,
+        state.config.separate_web_origin(),
+        BROWSER,
+        &browser,
+        28800,
+    );
     private(response)
 }
 
@@ -283,8 +291,20 @@ pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(Some(user)) => {
             let mut response =
                 Json(serde_json::json!({"csrfToken":csrf,"userID":user})).into_response();
-            set_cookie(&mut response, &state, SESSION, &token, 28800);
-            set_cookie(&mut response, &state, BROWSER, &browser, 28800);
+            set_cookie(
+                &mut response,
+                state.config.separate_web_origin(),
+                SESSION,
+                &token,
+                28800,
+            );
+            set_cookie(
+                &mut response,
+                state.config.separate_web_origin(),
+                BROWSER,
+                &browser,
+                28800,
+            );
             private(response)
         }
         Ok(None) => StatusCode::FORBIDDEN.into_response(),
@@ -314,10 +334,37 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) ->
     {
         Ok(true) => {
             let mut response = StatusCode::NO_CONTENT.into_response();
-            set_cookie(&mut response, &state, SESSION, "", 0);
+            set_cookie(
+                &mut response,
+                state.config.separate_web_origin(),
+                SESSION,
+                "",
+                0,
+            );
             private(response)
         }
         Ok(false) => StatusCode::FORBIDDEN.into_response(),
         Err(_) => failure(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_and_challenge_cookies_follow_the_ui_origin_policy() {
+        for (split, same_site) in [(true, "None"), (false, "Lax")] {
+            for (name, value, age) in [
+                (SESSION, "fixture", 28800),
+                (BROWSER, "fixture", 28800),
+                (SESSION, "", 0),
+            ] {
+                let mut response = StatusCode::OK.into_response();
+                set_cookie(&mut response, split, name, value, age);
+                assert_eq!(response.headers()[SET_COOKIE].to_str().unwrap(),
+                    format!("{name}={value}; Secure; HttpOnly; SameSite={same_site}; Path=/; Max-Age={age}"));
+            }
+        }
     }
 }

@@ -4,6 +4,9 @@ import shlex
 import uuid
 
 title = f"Private Web Library book {uuid.uuid4().hex}"
+term = "index" + uuid.uuid4().hex
+content = f"The manuscript contains {term}."
+api_origin = "@apiOrigin@"
 start_all()
 machine.wait_for_unit("rustfs.service")
 machine.wait_for_unit("xotero.service")
@@ -36,6 +39,19 @@ sql = f"""
                               'tags', jsonb_build_array(jsonb_build_object('tag', 'Manuscripts')))
     from personal_libraries where user_id = 101;
     insert into object (library_id, kind, key, version, data)
+    select library_id, 'item', 'WEBFULL2', 0,
+           jsonb_build_object('key', 'WEBFULL2', 'version', 0, 'itemType', 'attachment',
+                              'linkMode', 'imported_file', 'title', 'Indexed manuscript',
+                              'contentType', 'application/pdf')
+    from personal_libraries where user_id = 101;
+    insert into object (library_id, kind, key, version, data)
+    select library_id, 'collection', fixture.key, 0,
+           jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name,
+                              'parentCollection', false)
+    from personal_libraries
+    cross join (values ('WEBCLL01', 'Web page one'), ('WEBCLL02', 'Web page two')) fixture(key, name)
+    where user_id = 101;
+    insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBATT22', 0,
            jsonb_build_object('key', 'WEBATT22', 'itemType', 'attachment', 'linkMode', 'imported_file',
                               'contentType', 'text/plain', 'title', 'Browser attachment')
@@ -43,6 +59,9 @@ sql = f"""
     insert into file (library_id, item_key, md5, blob_md5, filename, filesize, mtime, version, blob_key)
     select library_id, 'WEBATT22', md5('notes'), md5('notes'), 'notes.txt', 5, 0, 0, 'notes.txt'
     from personal_libraries where user_id = 101;
+    insert into fulltext (library_id, item_key, content, indexed_chars, total_chars, version)
+    select library_id, 'WEBFULL2', '{content}', {len(content)}, {len(content)}, 0
+    from personal_libraries where user_id = 101
 """
 machine.succeed(
     f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sql)}"
@@ -55,7 +74,8 @@ machine.succeed(
 )
 machine.succeed(
     "openssl req -new -newkey rsa:2048 -sha256 -nodes "
-    "-subj /CN=library.example.test -addext subjectAltName=DNS:library.example.test "
+    "-subj /CN=library.example.test "
+    "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,DNS:third.example.test "
     "-keyout /run/web-library-tls/host-key.pem -out /run/web-library-tls/host.csr"
 )
 machine.succeed(
@@ -71,7 +91,7 @@ machine.succeed("systemctl start nginx.service")
 machine.wait_for_open_port(443)
 
 status, output = machine.execute(
-    f"python /etc/xotero-test/browser.py {shlex.quote(title)}"
+    f"cd /etc/xotero-test && python -m browser {shlex.quote(title)} {shlex.quote(term)} {shlex.quote(api_origin)}"
 )
 print(output, flush=True)
 machine.copy_from_machine("/tmp/web-library-network.json")
@@ -79,20 +99,65 @@ if status == 0:
     machine.copy_from_machine("/tmp/web-library.png")
 assert status == 0, output
 
-edit = json.loads(machine.succeed("cat /tmp/web-library-network.json"))["edit"]
+report = json.loads(machine.succeed("cat /tmp/web-library-network.json"))
+edit = report["edit"]
 key = edit["key"]
 assert re.fullmatch(r"[2-9A-NP-Z]{8}", key)
+if api_origin != "https://library.example.test":
+    with subtest("Chromium preflights reach the API"):
+        requests = machine.succeed("cat /var/log/nginx/web-preflight.log").splitlines()
+        base = "https://library.example.test"
+        for method, path in [
+            ("POST", "/xotero/web/session"),
+            ("POST", "/xotero/web/api/users/101/items"),
+            ("PATCH", f"/xotero/web/api/users/101/items/{key}"),
+        ]:
+            assert any(
+                line.split()[:3] == [base, method, path]
+                and 200 <= int(line.split()[3]) < 300
+                for line in requests
+            ), requests
+        machine.copy_from_machine("/var/log/nginx/web-preflight.log")
+    with subtest("The UI and third host receive no credentials"):
+        received = machine.succeed(
+            "cat /var/log/nginx/web-public-requests.log"
+        ).splitlines()
+        assert "library.example.test GET / absent" in received, received
+        assert "third.example.test GET /probe absent" in received, received
+        assert "third.example.test GET / absent" in received, received
+        assert all(line.split()[-1] == "absent" for line in received), received
+        machine.copy_from_machine("/var/log/nginx/web-public-requests.log")
 stored = f"""
     select count(*), count(*) filter (
         where key = '{key}' and version = {int(edit["editedVersion"])}
           and data->>'title' = '{title} edited'
     )
     from object join personal_libraries using (library_id)
-    where user_id = 101 and kind = 'item' and item_type = 'book'
+    where user_id = 101 and kind = 'item'
 """
 assert (
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored)}"
     ).strip()
-    == "2|1"
+    == "4|1"
 )
+
+
+search = report["search"]
+assert search["matchingKeys"] == [key], search
+assert search["selectedKey"] == key, search
+assert search["titleAfterReload"] == title + " edited", search
+
+with subtest("Web Library finds an attachment by its indexed text"):
+    fulltext = report["fulltext"]
+    assert fulltext["titleSearchKeys"] == [], fulltext
+    assert fulltext["fulltextSearchKeys"] == ["WEBFULL2"], fulltext
+    assert fulltext["visibleTitle"] == "Indexed manuscript", fulltext
+    assert fulltext["apiStatus"] == 200, fulltext
+    assert fulltext["apiContent"] == content, fulltext
+
+if api_origin != "https://library.example.test":
+    with subtest("Schema, group, and attachment links use the configured API"):
+        machine.succeed(
+            f"python /etc/xotero-test/origin_links.py {shlex.quote(api_origin)}"
+        )

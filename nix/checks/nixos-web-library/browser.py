@@ -1,25 +1,28 @@
 import json
-import os
 import re
 import subprocess
 import sys
 import tempfile
-import time
 from collections import Counter
 from pathlib import Path
+from time import monotonic, sleep
 from typing import TypedDict
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
+from origin_links import launch_browser
 from playwright.sync_api import (
     Page,
     Request,
-    Route,
+    Response,
     WebSocketRoute,
     expect,
     sync_playwright,
 )
 
-origin = "https://library.example.test"
+ui_origin = "https://library.example.test"
+api_origin = sys.argv[3]
+cross_origin = ui_origin != api_origin
+third_origin = "https://third.example.test"
 config_path = "/xotero/web/config"
 session_path = "/xotero/web/session"
 library_path = "/xotero/web/api/users/101"
@@ -27,11 +30,13 @@ private_list_paths = {library_path + "/items", library_path + "/items/top"}
 items_path = library_path + "/items"
 template_path = "/xotero/web/api/items/new"
 title = sys.argv[1]
+indexed_term = sys.argv[2]
 edited_title = title + " edited"
 
 
 class NetworkResponse(TypedDict):
     method: str
+    origin: str
     path: str
     resource: str
     status: int
@@ -39,110 +44,130 @@ class NetworkResponse(TypedDict):
 
 network: list[NetworkResponse] = []
 external: list[str] = []
+performance: dict[str, dict[str, float] | int] = {}
 page_errors: list[str] = []
 edit: dict[str, int | str] = {}
+search: dict[str, list[str] | str] = {}
+fulltext: dict[str, list[str] | int | str | None] = {}
+routing: dict[str, int | str | None] = {}
 
 
-def local(url: str) -> bool:
-    return url.startswith(origin + "/")
-
-
-def record(request: Request, status: int) -> None:
+def record(response: Response) -> None:
+    request = response.request
+    url = urlsplit(request.url)
+    if url.scheme not in {"http", "https"}:
+        return
+    origin = f"{url.scheme}://{url.netloc}"
     network.append(
         {
             "method": request.method,
-            "path": urlsplit(request.url).path,
+            "origin": origin,
+            "path": url.path,
             "resource": request.resource_type,
-            "status": status,
+            "status": response.status,
         }
+    )
+
+
+def preflight_count() -> int:
+    if not cross_origin:
+        return 0
+    return len(Path("/var/log/nginx/web-preflight.log").read_text().splitlines())
+
+
+def matches_search(response: Response, term: str, mode: str) -> bool:
+    url = urlsplit(response.url)
+    query = parse_qs(url.query)
+    return (
+        response.url.startswith(api_origin + "/")
+        and response.request.method == "GET"
+        and url.path == items_path + "/top"
+        and query.get("q") == [term]
+        and query.get("qmode") == [mode]
+        and query.get("format", ["json"]) == ["json"]
     )
 
 
 def try_patch(page: Page, path: str, headers: dict[str, str], title: str) -> int:
     return page.evaluate(
         """async ({path, headers, title}) => (await fetch(path, {
-            method: "PATCH",
+            method: "PATCH", credentials: "include",
             headers: {...headers, "Content-Type": "application/json"},
             body: JSON.stringify({title}),
         })).status""",
-        {"path": path, "headers": headers, "title": title},
+        {"path": api_origin + path, "headers": headers, "title": title},
     )
 
 
 try:
     with tempfile.TemporaryDirectory() as browser_data, sync_playwright() as playwright:
-        cert_db = Path(browser_data) / "pki/nssdb"
-        cert_db.mkdir(parents=True)
-        db_arg = f"sql:{cert_db}"
-        subprocess.run(["certutil", "-N", "--empty-password", "-d", db_arg], check=True)
-        subprocess.run(
-            [
-                "certutil",
-                "-A",
-                "-d",
-                db_arg,
-                "-n",
-                "Web Library fixture",
-                "-t",
-                "C,,",
-                "-i",
-                "/run/web-library-tls/ca.pem",
-            ],
-            check=True,
-        )
-        browser = playwright.chromium.launch(
-            executable_path="/run/current-system/sw/bin/chromium",
-            env=os.environ | {"XDG_DATA_HOME": browser_data},
-        )
+        browser = launch_browser(playwright, browser_data)
         context = browser.new_context(service_workers="block")
         signed_url = ""
-        context.on(
-            "response", lambda response: record(response.request, response.status)
-        )
+        context.on("response", record)
 
-        def filter_request(route: Route) -> None:
-            if route.request.url == signed_url:
-                headers = route.request.all_headers()
-                assert {"authorization", "cookie", "zotero-api-key"}.isdisjoint(headers)
-                route.continue_()
-            elif local(route.request.url):
-                route.continue_()
-            else:
-                external.append(route.request.url.partition("?")[0])
-                route.abort()
+        def check_destination(request: Request) -> None:
+            if urlsplit(request.url).scheme not in {"http", "https"}:
+                return
+            if signed_url and request.url == signed_url:
+                headers = request.all_headers()
+                assert {
+                    "authorization",
+                    "cookie",
+                    "zotero-api-key",
+                    "x-xotero-csrf",
+                }.isdisjoint(headers)
+                return
+            if request.url.startswith((ui_origin + "/", api_origin + "/")):
+                return
+            if (
+                cross_origin
+                and request.method == "GET"
+                and request.url
+                in {
+                    third_origin + "/",
+                    third_origin + "/probe",
+                }
+            ):
+                return
+            external.append(request.url.partition("?")[0])
 
         def reject_websocket(route: WebSocketRoute) -> None:
             external.append(route.url)
             route.close()
 
-        context.route("**/*", filter_request)
+        context.on("request", check_destination)
         context.route_web_socket("**/*", reject_websocket)
         page = context.new_page()
         page.on("pageerror", lambda error: page_errors.append(str(error)))
-        document = page.goto(origin + "/")
+        document = page.goto(ui_origin + "/")
         assert document is not None and document.ok
         expect(page.get_by_role("button", name="Sign in")).to_be_visible()
         assert (
             page.evaluate(
-                "async path => (await fetch(path, {cache: 'no-store'})).status",
-                library_path + "/items",
+                "async path => (await fetch(path, {cache: 'no-store', credentials: 'include'})).status",
+                api_origin + items_path,
             )
             == 401
         )
 
+        boot_from = len(network)
+        boot_preflights = preflight_count()
         with (
             page.expect_response(
                 lambda response: (
-                    response.url == origin + session_path
+                    response.url == api_origin + session_path
                     and response.request.method == "POST"
                 )
             ) as login,
             page.expect_response(
-                lambda response: response.url == origin + config_path and response.ok
+                lambda response: (
+                    response.url == api_origin + config_path and response.ok
+                )
             ) as config_response,
             page.expect_response(
                 lambda response: (
-                    local(response.url)
+                    response.url.startswith(api_origin + "/")
                     and urlsplit(response.url).path in private_list_paths
                 )
             ) as listing,
@@ -153,28 +178,41 @@ try:
                 )
             ) as tags,
         ):
+            first_page_started = monotonic()
             page.get_by_role("button", name="Sign in").click()
 
+        expect(
+            page.locator("#zotero-web-library").get_by_text(title, exact=True)
+        ).to_be_visible()
+        first_page_ms = (monotonic() - first_page_started) * 1000
         assert tags.value.ok, tags.value.status
         [facet] = tags.value.json()
         assert facet["tag"] == "Manuscripts"
         assert facet["meta"]["numItems"] == 1
         assert (
             facet["links"]["self"]["href"]
-            == origin + library_path + "/tags/Manuscripts"
+            == api_origin + library_path + "/tags/Manuscripts"
         )
         expect(page.locator('[data-tag="Manuscripts"]')).to_be_visible()
+
         assert login.value.ok
+        if cross_origin:
+            cors = config_response.value.headers
+            assert cors["access-control-allow-origin"] == ui_origin
+            assert cors["access-control-allow-credentials"] == "true"
+            assert "origin" in [
+                part.strip().lower() for part in cors["vary"].split(",")
+            ]
         assert config_response.value.headers["cache-control"] == "no-store"
         configured = config_response.value.json()
         assert configured == {
             "userID": 101,
             "apiKey": "",
             "apiConfig": {
-                "apiAuthorityPart": "library.example.test",
+                "apiAuthorityPart": urlsplit(api_origin).netloc,
                 "apiScheme": "https",
                 "apiPath": "xotero/web/api/",
-                "credentials": "same-origin",
+                "credentials": "include" if cross_origin else "same-origin",
             },
         }
         host_config = page.locator("#zotero-web-library-config").text_content()
@@ -185,8 +223,12 @@ try:
         assert upstream_config["apiConfig"] == configured["apiConfig"]
         assert upstream_config["apiKey"] == ""
         cookies = {cookie["name"]: cookie for cookie in context.cookies()}
-        session = cookies["__Host-xotero-session"]
-        assert session["secure"] and session["httpOnly"]
+        for name in ("__Host-xotero-session", "__Host-xotero-browser"):
+            cookie = cookies[name]
+            assert cookie["secure"] and cookie["httpOnly"]
+            assert cookie["sameSite"] == ("None" if cross_origin else "Lax")
+            assert cookie["domain"] == urlsplit(api_origin).hostname
+            assert cookie["path"] == "/"
         response = listing.value
         assert response.ok, (response.url, response.status, response.text())
         assert response.headers["cache-control"] == "no-store"
@@ -195,9 +237,6 @@ try:
         assert "zotero-api-key" not in headers and "authorization" not in headers
         assert "key" not in parse_qs(urlsplit(response.url).query)
         assert any(item["data"]["title"] == title for item in response.json())
-        expect(
-            page.locator("#zotero-web-library").get_by_text(title, exact=True)
-        ).to_be_visible()
         page.wait_for_load_state("networkidle")
         assert not page_errors, page_errors
         assert not external, external
@@ -213,14 +252,22 @@ try:
         assert isinstance(csrf, str) and csrf
         assert csrf not in host_config
         writes_from = len(network)
+        performance["firstPageApiRequests"] = sum(
+            entry["path"].startswith("/xotero/web/api/")
+            and entry["method"] != "OPTIONS"
+            for entry in network[boot_from:]
+        )
+        edit_preflights = preflight_count()
+        performance["firstPagePreflights"] = edit_preflights - boot_preflights
+        edit_started = monotonic()
         page.get_by_title("New Item", exact=True).click()
         with (
             page.expect_response(
-                lambda r: urlsplit(r.url).path == template_path
+                lambda r: r.url.split("?", 1)[0] == api_origin + template_path
             ) as template,
             page.expect_response(
                 lambda r: (
-                    local(r.url)
+                    r.url.startswith(api_origin + "/")
                     and urlsplit(r.url).path == items_path
                     and r.request.method == "POST"
                 )
@@ -255,12 +302,20 @@ try:
         editor.fill(edited_title)
         with page.expect_response(
             lambda r: (
-                local(r.url)
+                r.url.startswith(api_origin + "/")
                 and urlsplit(r.url).path == key_path
                 and r.request.method == "PATCH"
             )
         ) as patch:
+            save_started = monotonic()
             editor.press("Enter")
+        expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
+        edit_visible = monotonic()
+        performance["visibleDurationMs"] = {
+            "firstPage": first_page_ms,
+            "createAndEdit": (edit_visible - edit_started) * 1000,
+            "save": (edit_visible - save_started) * 1000,
+        }
         assert patch.value.status == 204, patch.value.text()
         patch_headers = patch.value.request.all_headers()
         assert int(patch_headers["if-unmodified-since-version"]) == book["version"]
@@ -268,13 +323,37 @@ try:
         assert isinstance(patch_payload, dict)
         assert patch_payload["title"] == edited_title
         for headers in (create_headers, patch_headers):
-            assert headers["origin"] == origin
+            assert headers["origin"] == ui_origin
             assert headers["x-xotero-csrf"] == csrf
             assert "__Host-xotero-session=" in headers["cookie"]
             assert "zotero-api-key" not in headers and "authorization" not in headers
         version = int(patch.value.headers["last-modified-version"])
         assert version == book["version"] + 1
-        expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        performance["editPreflights"] = preflight_count() - edit_preflights
+        performance["editApiRequests"] = sum(
+            entry["path"].startswith("/xotero/web/api/")
+            and entry["method"] != "OPTIONS"
+            for entry in network[writes_from:]
+        )
+        assert performance["firstPageApiRequests"] == 4, performance
+        assert performance["editApiRequests"] == 3, performance
+        assert performance["firstPagePreflights"] <= (5 if cross_origin else 0), (
+            performance
+        )
+        assert performance["editPreflights"] <= (2 if cross_origin else 0), performance
+        timings = {}
+        for action, observed in [
+            ("firstList", listing.value),
+            ("template", template.value),
+            ("create", create.value),
+            ("edit", patch.value),
+        ]:
+            observed.finished()
+            end = observed.request.timing["responseEnd"]
+            assert end >= 0, (action, observed.request.timing)
+            timings[action] = end
+        performance["requestDurationMs"] = timings
         item_url = page.url
         assert urlsplit(item_url).path == f"/reader/items/{key}/library"
         document = page.reload()
@@ -284,33 +363,146 @@ try:
         page.wait_for_load_state("networkidle")
         [saved] = page.evaluate(
             """async path => {
-                const response = await fetch(path, {cache: "no-store"});
+                const response = await fetch(path, {cache: "no-store", credentials: "include"});
                 if (!response.ok) throw new Error(String(response.status));
                 return response.json();
             }""",
-            f"{items_path}?itemKey={key}",
+            f"{api_origin}{items_path}?itemKey={key}",
         )
         assert saved["key"] == key and saved["data"]["title"] == edited_title
         assert saved["version"] == version
         page.screenshot(path="/tmp/web-library.png")
         edit.update(key=key, createdVersion=book["version"], editedVersion=version)
+
+        library = page.locator("#zotero-web-library")
+        search_input = library.locator('input.search-input[type="search"]')
+        with page.expect_response(
+            lambda r: matches_search(r, edited_title, "titleCreatorYear")
+        ) as title_search:
+            search_input.fill(edited_title)
+        result = title_search.value
+        assert result.ok, (result.url, result.status, result.text())
+        search["matchingKeys"] = [item["key"] for item in result.json()]
+        assert search["matchingKeys"] == [key], search
+
+        search_path = f"/reader/search/{quote(edited_title, safe='')}/titleCreatorYear"
+        search_url_pattern = re.escape(ui_origin + search_path)
+        expect(page).to_have_url(
+            re.compile(search_url_pattern + r"(?:/item-list|/library)?$")
+        )
+        row = library.locator(f'[role="row"][data-key="{key}"]')
+        row.get_by_text(edited_title, exact=True).click()
+        expect(page).to_have_url(
+            re.compile(
+                search_url_pattern
+                + rf"/items/{key}(?:/item-list|/item-details|/library)?$"
+            )
+        )
+        expect(row).to_have_attribute("aria-selected", "true")
+        search_url = page.url
+
+        with page.expect_response(
+            lambda r: matches_search(r, edited_title, "titleCreatorYear")
+        ) as reloaded_search:
+            document = page.reload()
+        assert document is not None and document.ok
+        result = reloaded_search.value
+        assert result.ok, (result.url, result.status, result.text())
+        assert [item["key"] for item in result.json()] == search["matchingKeys"]
+        expect(page).to_have_url(search_url)
+        expect(row).to_have_attribute("aria-selected", "true")
+        selected_key = library.locator(
+            '[role="row"][data-key][aria-selected="true"]'
+        ).get_attribute("data-key")
+        assert selected_key is not None and selected_key == key
+        search["selectedKey"] = selected_key
+        reloaded_title = title_field.get_by_text(edited_title, exact=True)
+        expect(reloaded_title).to_be_visible()
+        search["titleAfterReload"] = reloaded_title.inner_text()
+        page.wait_for_load_state("networkidle")
+
+        with page.expect_response(
+            lambda r: matches_search(r, indexed_term, "titleCreatorYear")
+        ) as indexed_title_search:
+            search_input.fill(indexed_term)
+        result = indexed_title_search.value
+        assert result.ok, (result.url, result.status, result.text())
+        fulltext["titleSearchKeys"] = [item["key"] for item in result.json()]
+
+        library.get_by_title("Search Mode", exact=True).click()
+        with page.expect_response(
+            lambda r: matches_search(r, indexed_term, "everything")
+        ) as indexed_search:
+            page.locator('[data-qmode="everything"]').click()
+        result = indexed_search.value
+        assert result.ok, (result.url, result.status, result.text())
+        matches = result.json()
+        fulltext["fulltextSearchKeys"] = [item["key"] for item in matches]
+        (match,) = matches
+        attachment_key = match["key"]
+        attachment_row = library.locator(f'[role="row"][data-key="{attachment_key}"]')
+        attachment_title = attachment_row.get_by_text(
+            match["data"]["title"], exact=True
+        )
+        expect(attachment_title).to_be_visible()
+        fulltext["visibleTitle"] = attachment_title.inner_text()
+
+        fulltext_response = page.evaluate(
+            """async path => {
+                const response = await fetch(path, {cache: "no-store", credentials: "include"});
+                const data = response.ok ? await response.json() : {};
+                return {status: response.status, content: data.content ?? null};
+            }""",
+            f"{api_origin}{items_path}/{attachment_key}/fulltext",
+        )
+        fulltext["apiStatus"] = fulltext_response["status"]
+        fulltext["apiContent"] = fulltext_response["content"]
+
+        paging = page.evaluate(
+            """async path => {
+                const response = await fetch(path, {cache: "no-store", credentials: "include"});
+                return {
+                    status: response.status, link: response.headers.get("Link"),
+                    total: response.headers.get("Total-Results"),
+                    version: response.headers.get("Last-Modified-Version")
+                };
+            }""",
+            f"{api_origin}{library_path}/collections?limit=1",
+        )
+        routing["pagingStatus"] = paging["status"]
+        routing["pagingLink"] = paging["link"]
+        assert paging["status"] == 200, paging
+        assert paging["link"] is not None, paging
+        assert "/xotero/web/api/xotero/web/api/" not in paging["link"], paging
+        links = re.findall(r"<([^>]+)>", paging["link"])
+        assert links and all(
+            url.split("?", 1)[0] == api_origin + library_path + "/collections"
+            for url in links
+        ), paging
+        assert paging["total"] == "2", paging
+        assert paging["version"] == str(version), paging
+
         assert [
             (entry["method"], entry["path"], entry["status"])
             for entry in network[writes_from:]
-            if entry["method"] != "GET"
+            if entry["method"] not in {"GET", "OPTIONS"}
         ] == [("POST", items_path, 200), ("PATCH", key_path, 204)]
         assert (
-            sum(entry["path"] == template_path for entry in network[writes_from:]) == 1
+            sum(
+                entry["path"] == template_path and entry["method"] == "GET"
+                for entry in network[writes_from:]
+            )
+            == 1
         )
 
         view_path = library_path + "/items/WEBATT22/file/view/url"
         signed_url = page.evaluate(
             """async path => {
-                const res = await fetch(path);
+                const res = await fetch(path, {credentials: "include"});
                 if (res.status !== 200) throw new Error('View URL status ' + res.status);
                 return res.text();
             }""",
-            view_path,
+            api_origin + view_path,
         )
         parts = urlsplit(signed_url)
         assert (parts.scheme, parts.netloc, parts.path) == (
@@ -330,12 +522,37 @@ try:
         assert ranged == [206, "bytes 1-3/5", "ote"], ranged
         ttl = int(parse_qs(parts.query)["X-Amz-Expires"][0])
         assert ttl == 4
-        time.sleep(ttl + 1)
+        sleep(ttl + 1)
         storage_page = context.new_page()
         expired = storage_page.goto(signed_url)
         assert expired is not None and expired.status == 403
         assert b"AccessDenied" in expired.body()
         storage_page.close()
+
+        if cross_origin:
+            probe = page.evaluate(
+                """async url => (await fetch(url, {
+                    credentials: "include", mode: "no-cors", cache: "no-store"
+                })).type""",
+                third_origin + "/probe",
+            )
+            assert probe == "opaque"
+            third = context.new_page()
+            document = third.goto(third_origin + "/")
+            assert document is not None and document.ok
+            assert third.title() == "Third origin"
+            denied = third.evaluate(
+                """async url => {
+                    try {
+                        return (await fetch(url, {credentials: "include"})).status;
+                    } catch (error) {
+                        return error.name;
+                    }
+                }""",
+                api_origin + items_path,
+            )
+            assert denied == "TypeError", denied
+            third.close()
 
         wrong_library = key_path.replace("/users/101/", "/users/202/")
         proof = {
@@ -345,14 +562,14 @@ try:
         assert try_patch(page, wrong_library, proof, "Denied") == 403
         saved_cookies = context.storage_state()
         with page.expect_response(
-            lambda response: response.url == origin + session_path + "/logout"
+            lambda response: response.url == api_origin + session_path + "/logout"
         ) as logout:
             page.get_by_role("button", name="Sign out").click()
         assert logout.value.status == 204
         expect(page.get_by_role("button", name="Sign in")).to_be_visible()
         assert (
             page.evaluate(
-                "async url => (await fetch(url, {cache: 'no-store'})).status",
+                "async url => (await fetch(url, {cache: 'no-store', credentials: 'include'})).status",
                 response.url,
             )
             == 401
@@ -361,17 +578,18 @@ try:
         stale = browser.new_context(
             storage_state=saved_cookies, service_workers="block"
         )
-        stale.route("**/*", filter_request)
+        stale.on("response", record)
+        stale.on("request", check_destination)
         stale.route_web_socket("**/*", reject_websocket)
         stale_page = stale.new_page()
-        stale_page.goto(origin + "/")
+        stale_page.goto(ui_origin + "/")
         expect(stale_page.get_by_role("button", name="Sign in")).to_be_visible()
         edit["afterLogout"] = try_patch(stale_page, key_path, proof, "Logged out")
         assert edit["afterLogout"] == 401
         stale.close()
 
         with page.expect_response(
-            lambda r: r.url == origin + session_path and r.request.method == "POST"
+            lambda r: r.url == api_origin + session_path and r.request.method == "POST"
         ) as relogin:
             page.get_by_role("button", name="Sign in").click()
         assert relogin.value.ok
@@ -401,6 +619,13 @@ try:
         assert edit["afterRevocation"] == 401
         assert not page_errors, page_errors
         assert not external, external
+        for entry in network:
+            if entry["path"].startswith("/xotero/web/"):
+                assert entry["origin"] == api_origin, entry
+            elif entry["origin"] == "http://127.0.0.1:9000":
+                assert entry["path"] == "/zotero/notes.txt", entry
+            elif entry["origin"] != third_origin:
+                assert entry["origin"] == ui_origin, entry
         browser.close()
 finally:
     receipt = {
@@ -408,6 +633,10 @@ finally:
         "external": external,
         "pageErrors": page_errors,
         "edit": edit,
+        "search": search,
+        "fulltext": fulltext,
+        "routing": routing,
+        "performance": performance,
     }
     Path("/tmp/web-library-network.json").write_text(
         json.dumps(receipt, indent=2) + "\n"

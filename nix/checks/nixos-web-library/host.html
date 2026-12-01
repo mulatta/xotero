@@ -15,12 +15,18 @@
     {"desktop": [], "mobile": []}
   </script>
   <script type="module">
+    const apiOrigin = "@apiOrigin@" || location.origin;
+    const credentials = apiOrigin === location.origin ? "same-origin" : "include";
+    const send = window.fetch.bind(window);
     const sessionPath = "/xotero/web/session";
     const signIn = document.getElementById("sign-in");
     const signOut = document.getElementById("sign-out");
 
+    function apiFetch(path, options) {
+      return send(apiOrigin + path, { ...options, credentials, redirect: "error" });
+    }
+
     function configureLibraryFetch(userID, csrfToken) {
-      const send = window.fetch.bind(window);
       const apiPath = "/xotero/web/api";
       const itemsPath = apiPath + "/users/" + userID + "/items";
       window.fetch = (input, init) => {
@@ -31,27 +37,23 @@
         const method = init?.method?.toUpperCase() ?? "GET";
         if (method === "GET" && url.origin === "https://api.zotero.org" &&
             url.pathname === "/items/new") {
-          return send(apiPath + url.pathname + url.search, {
-            ...init,
-            credentials: "same-origin",
-            redirect: "error",
-          });
+          return apiFetch(apiPath + url.pathname + url.search, init);
         }
         const itemKey = url.pathname.slice(itemsPath.length + 1);
-        if (csrfToken && url.origin === location.origin &&
+        if (csrfToken && url.origin === apiOrigin &&
             ((method === "POST" && url.pathname === itemsPath) ||
              (method === "PATCH" && url.pathname.startsWith(itemsPath + "/") &&
               /^[2-9A-NP-Z]{8}$/.test(itemKey)))) {
           const headers = new Headers(init?.headers);
           headers.set("X-Xotero-CSRF", csrfToken);
-          return send(url.href, { ...init, headers, credentials: "same-origin", redirect: "error" });
+          return apiFetch(url.pathname + url.search, { ...init, headers });
         }
         return send(input, init);
       };
     }
 
     async function checkedFetch(path, options) {
-      const response = await fetch(path, options);
+      const response = await apiFetch(path, options);
       if (!response.ok) {
         throw new Error(`${response.status} for ${path}`);
       }
@@ -80,7 +82,7 @@
       location.assign("/");
     });
 
-    const response = await fetch("/xotero/web/config");
+    const response = await apiFetch("/xotero/web/config");
     if (response.status === 401) {
       signIn.hidden = false;
     } else if (response.ok) {

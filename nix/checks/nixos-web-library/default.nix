@@ -1,8 +1,20 @@
-{ pkgs, self }:
+{
+  pkgs,
+  self,
+  crossOrigin ? false,
+}:
 
 let
   testPkgs = pkgs.extend self.overlays.default;
   host = "library.example.test";
+  apiHost = if crossOrigin then "api.example.test" else host;
+  thirdHost = "third.example.test";
+  credentialReport = "access_log /var/log/nginx/web-public-requests.log web_public_request;";
+  tls = {
+    onlySSL = true;
+    sslCertificate = "/run/web-library-tls/host.pem";
+    sslCertificateKey = "/run/web-library-tls/host-key.pem";
+  };
   version = "1.8.3";
   release = testPkgs.fetchurl {
     url = "https://github.com/zotero/web-library/releases/download/v${version}/web-library-v${version}.zip";
@@ -17,11 +29,12 @@ let
         unzip -q ${release}
         mkdir "$out"
         mv web-library-v${version}/static "$out/"
-        install -m 644 ${./host.html} "$out/index.html"
+        substitute ${./host.html} "$out/index.html" \
+          --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}'
       '';
 in
 testPkgs.testers.runNixOSTest {
-  name = "xotero-web-library";
+  name = "xotero-web-library${testPkgs.lib.optionalString crossOrigin "-cross-origin"}";
 
   nodes.machine = {
     imports = [
@@ -29,11 +42,17 @@ testPkgs.testers.runNixOSTest {
       (import ../aws-client.nix { pkgs = testPkgs; })
     ];
     virtualisation.memorySize = 3072;
-    networking.hosts."127.0.0.1" = [ host ];
+    networking.hosts."127.0.0.1" = [
+      host
+    ]
+    ++ testPkgs.lib.optionals crossOrigin [
+      apiHost
+      thirdHost
+    ];
 
     services.xotero = {
       enable = true;
-      publicUrl = "https://${host}";
+      publicUrl = "https://${apiHost}";
       bootstrapUserId = 101;
       bootstrapUsername = "reader";
       bootstrapDisplayName = "Reader";
@@ -41,12 +60,15 @@ testPkgs.testers.runNixOSTest {
       bootstrapOidcSubject = "reader";
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
       s3 = {
-        endpoint = "http://127.0.0.1:9000";
-        region = "us-east-1";
         presignTtl = 4;
+        region = "us-east-1";
+        endpoint = "http://127.0.0.1:9000";
         accessKeyFile = testPkgs.writeText "web-test-s3-access" "rustfsadmin";
         secretKeyFile = testPkgs.writeText "web-test-s3-secret" "rustfsadmin";
       };
+    }
+    // testPkgs.lib.optionalAttrs crossOrigin {
+      webLibraryOrigin = "https://${host}";
     };
 
     services.rustfs = {
@@ -70,7 +92,7 @@ testPkgs.testers.runNixOSTest {
 
     services.nginx = {
       enable = true;
-      appendHttpConfig = ''
+      commonHttpConfig = ''
         map $http_authorization $oidc_reader {
           default "";
           "Bearer fixture-reader-auth" reader;
@@ -79,41 +101,79 @@ testPkgs.testers.runNixOSTest {
           default "";
           reader https://id.example.test;
         }
+      ''
+      + testPkgs.lib.optionalString crossOrigin ''
+        map $request_method $fixture_preflight {
+          default 0;
+          OPTIONS 1;
+        }
+        log_format web_public_request '$host $request_method $uri $fixture_credentials';
+        log_format web_preflight '$http_origin $http_access_control_request_method $uri $status';
+        map "$http_cookie:$http_authorization:$http_x_xotero_csrf:$http_zotero_api_key" $fixture_credentials {
+          ":::" absent;
+          default present;
+        }
       '';
-      virtualHosts.${host} = {
-        onlySSL = true;
-        sslCertificate = "/run/web-library-tls/host.pem";
-        sslCertificateKey = "/run/web-library-tls/host-key.pem";
-        locations."= /xotero/web/session" = {
-          proxyPass = "http://127.0.0.1:8189";
-          extraConfig = ''
-            proxy_set_header Authorization "";
-            proxy_set_header X-Xotero-OIDC-Issuer $oidc_issuer;
-            proxy_set_header X-Xotero-OIDC-Subject $oidc_reader;
-          '';
-        };
-        locations."/xotero/web/" = {
-          proxyPass = "http://127.0.0.1:8189";
-          extraConfig = ''
-            proxy_set_header X-Xotero-OIDC-Issuer "";
-            proxy_set_header X-Xotero-OIDC-Subject "";
-          '';
-        };
-        locations."/static/" = {
-          proxyPass = "http://127.0.0.1:8090";
-          extraConfig = "proxy_set_header Cookie \"\";";
-        };
-        locations."~ \"^/reader/items/[2-9A-NP-Z]{8}/library$\"".extraConfig = "rewrite ^ / last;";
-        locations."/" = {
-          proxyPass = "http://127.0.0.1:8090/index.html";
-          extraConfig = "proxy_set_header Cookie \"\";";
-        };
-      };
+      virtualHosts = testPkgs.lib.mkMerge [
+        {
+          ${apiHost} = {
+            locations."= /xotero/web/session" = {
+              proxyPass = "http://127.0.0.1:8189";
+              extraConfig = ''
+                proxy_set_header Authorization "";
+                proxy_set_header X-Xotero-OIDC-Issuer $oidc_issuer;
+                proxy_set_header X-Xotero-OIDC-Subject $oidc_reader;
+              '';
+            };
+            locations."/xotero/web/" = {
+              proxyPass = "http://127.0.0.1:8189";
+              extraConfig = ''
+                proxy_set_header X-Xotero-OIDC-Issuer "";
+                proxy_set_header X-Xotero-OIDC-Subject "";
+              '';
+            };
+          };
+        }
+        {
+          ${host} = tls // {
+            locations."/static/" = {
+              proxyPass = "http://127.0.0.1:8090";
+              extraConfig = "proxy_set_header Cookie \"\";";
+            };
+            locations."~ \"^/reader/items/[2-9A-NP-Z]{8}/library$\"".extraConfig = "rewrite ^ / last;";
+            locations."~ \"^/reader/search/[^/]+/titleCreatorYear/items/[2-9A-NP-Z]{8}(/item-list|/item-details|/library)?$\"".extraConfig =
+              "rewrite ^ / last;";
+            locations."/" = {
+              proxyPass = "http://127.0.0.1:8090/index.html";
+              extraConfig = "proxy_set_header Cookie \"\";";
+            };
+          };
+        }
+        (testPkgs.lib.optionalAttrs crossOrigin {
+          ${host} = {
+            extraConfig = credentialReport;
+            locations."/xotero/web/".return = "404";
+          };
+          ${apiHost} = tls // {
+            extraConfig = "access_log /var/log/nginx/web-preflight.log web_preflight if=$fixture_preflight;";
+            locations."/".return = "404";
+          };
+          ${thirdHost} = tls // {
+            extraConfig = credentialReport;
+            locations."= /probe".return = "204";
+            locations."= /".extraConfig = ''
+              default_type text/html;
+              return 200 '<!doctype html><title>Third origin</title>';
+            '';
+          };
+        })
+      ];
     };
     systemd.services.nginx.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.after = [ "rustfs.service" ];
 
     environment.etc."xotero-test/browser.py".source = ./browser.py;
+    environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
     environment.systemPackages = [
       testPkgs.chromium
       testPkgs.nss.tools
@@ -123,5 +183,7 @@ testPkgs.testers.runNixOSTest {
     ];
   };
 
-  testScript = builtins.readFile ./test.py;
+  testScript = builtins.replaceStrings [ "@apiOrigin@" ] [ "https://${apiHost}" ] (
+    builtins.readFile ./test.py
+  );
 }

@@ -1,0 +1,144 @@
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import Browser, Page, Playwright, expect, sync_playwright
+
+UI_ORIGIN = "https://library.example.test"
+BLOB_KEY = "origin-links/WEBFULL2"
+
+
+def seed_links(payload: bytes) -> None:
+    subprocess.run(
+        ["aws", "s3", "cp", "-", f"s3://zotero/{BLOB_KEY}"], input=payload, check=True
+    )
+    digest = hashlib.md5(payload, usedforsecurity=False).hexdigest()
+    subprocess.run(
+        ["sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-d", "xotero"],
+        input=f"""
+            begin;
+            insert into library (id, kind) values (88, 'group');
+            insert into groups (id, library_id, owner_user_id, name)
+                values (808, 88, 101, 'Origin links');
+            insert into group_memberships (group_id, user_id, role)
+                values (808, 101, 'owner');
+            insert into file (library_id, item_key, md5, blob_md5, filename,
+                              filesize, mtime, version, blob_key)
+                select library_id, 'WEBFULL2', '{digest}', '{digest}', 'sample.pdf',
+                       {len(payload)}, 1, 0, '{BLOB_KEY}'
+                from personal_libraries where user_id = 101;
+            commit;
+        """,
+        text=True,
+        check=True,
+    )
+
+
+def web_get(page: Page, url: str, credentials: str, *, json_body: bool = True):
+    return page.evaluate(
+        """async ({url, credentials, jsonBody}) => {
+            const response = await fetch(url, {credentials, redirect: "error"});
+            if (response.status !== 200) throw new Error(response.status + " for " + url);
+            return jsonBody ? response.json() : response.text();
+        }""",
+        {"url": url, "credentials": credentials, "jsonBody": json_body},
+    )
+
+
+def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
+    db = Path(browser_data) / "pki/nssdb"
+    db.mkdir(parents=True)
+    certutil = ["certutil", "-d", f"sql:{db}"]
+    subprocess.run([*certutil, "-N", "--empty-password"], check=True)
+    subprocess.run(
+        [
+            *certutil,
+            "-A",
+            "-n",
+            "Web Library fixture",
+            "-t",
+            "C,,",
+            "-i",
+            "/run/web-library-tls/ca.pem",
+        ],
+        check=True,
+    )
+    return playwright.chromium.launch(
+        executable_path="/run/current-system/sw/bin/chromium",
+        env=os.environ | {"XDG_DATA_HOME": browser_data},
+        args=[
+            "--proxy-server=http://127.0.0.1:9",
+            "--proxy-bypass-list=library.example.test;api.example.test;third.example.test",
+        ],
+    )
+
+
+def check_links(api_origin: str) -> None:
+    assert api_origin != UI_ORIGIN
+    payload = b"Web Library fixture " + secrets.token_bytes(48)
+    seed_links(payload)
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        context = browser.new_context(service_workers="block")
+        page = context.new_page()
+        requests: list[str] = []
+        page.on("request", lambda request: requests.append(request.url))
+        page.goto(UI_ORIGIN)
+        with page.expect_response(
+            lambda response: (
+                response.url.split("?")[0]
+                == api_origin + "/xotero/web/api/users/101/collections"
+            )
+        ) as collections:
+            page.get_by_role("button", name="Sign in").click()
+        assert collections.value.ok
+        expect(page.get_by_title("New Item", exact=True)).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        assert all(not urlsplit(url).path.endswith("/schema") for url in requests)
+        host_config = page.locator("#zotero-web-library-config").text_content()
+        assert host_config is not None
+        config = json.loads(host_config)["apiConfig"]
+        api = (
+            f"{config['apiScheme']}://{config['apiAuthorityPart']}/{config['apiPath']}"
+        )
+        assert api == api_origin + "/xotero/web/api/"
+        credentials = config["credentials"]
+        schema = web_get(page, api + "schema", credentials)
+        assert (
+            str(schema["version"])
+            == collections.value.request.all_headers()["zotero-schema-version"]
+        )
+        assert any(item["itemType"] == "book" for item in schema["itemTypes"])
+        [group] = web_get(page, api + "users/101/groups", credentials)
+        group_url = group["links"]["self"]["href"]
+        assert group_url == api + "groups/808"
+        assert web_get(page, group_url, credentials)["data"]["name"] == "Origin links"
+        signed = web_get(
+            page,
+            api + "users/101/items/WEBFULL2/file/view/url",
+            credentials,
+            json_body=False,
+        )
+        url = urlsplit(signed)
+        assert (url.scheme, url.netloc, url.path) == (
+            "http",
+            "127.0.0.1:9000",
+            f"/zotero/{BLOB_KEY}",
+        )
+        assert parse_qs(url.query)["X-Amz-Signature"][0]
+        assert context.cookies([signed]) == []
+        download = playwright.request.new_context()
+        response = download.get(signed, max_redirects=0)
+        assert response.status == 200 and response.body() == payload
+        download.dispose()
+        browser.close()
+
+
+if __name__ == "__main__":
+    check_links(sys.argv[1])

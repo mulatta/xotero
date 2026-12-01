@@ -87,6 +87,10 @@
           nixos-operations = import ./nix/checks/nixos-operations { inherit pkgs self; };
           nixos-sync = import ./nix/checks/nixos-sync { inherit pkgs self; };
           nixos-web-library = import ./nix/checks/nixos-web-library { inherit pkgs self; };
+          nixos-web-library-cross-origin = import ./nix/checks/nixos-web-library {
+            inherit pkgs self;
+            crossOrigin = true;
+          };
         }
       );
 

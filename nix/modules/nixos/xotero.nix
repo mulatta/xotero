@@ -78,7 +78,7 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = "https://library.example.org";
-      description = "HTTPS origin of the Web Library UI. Defaults to the origin of publicUrl.";
+      description = "HTTPS origin of the Web Library UI. Setting this option requires an HTTPS publicUrl. By default the UI uses the origin of publicUrl.";
     };
 
     database = lib.mkOption {

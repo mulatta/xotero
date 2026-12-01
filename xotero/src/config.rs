@@ -35,6 +35,10 @@ pub(crate) struct Config {
 }
 
 impl Config {
+    pub(crate) fn separate_web_origin(&self) -> bool {
+        self.api_origin != self.web_origin
+    }
+
     pub(crate) fn recovery_permissions(&self, digest: &[u8]) -> Option<Permissions> {
         recovery_permissions(&self.keys, digest)
     }

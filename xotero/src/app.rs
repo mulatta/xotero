@@ -500,6 +500,9 @@ mod body_tests {
             let request = Request::get(path).body(Body::empty()).unwrap();
             let response = test_router().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert!(!response
+                .headers()
+                .contains_key("access-control-allow-origin"));
             assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
         }
     }
