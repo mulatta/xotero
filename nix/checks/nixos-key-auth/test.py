@@ -2746,16 +2746,33 @@ with subtest("notes permission filters notes without hiding library or annotatio
         sort |
         diff -u - <(printf '%s\\n' LEGACY22 PRIVATCH | sort)"""
     )
-    machine.succeed(
-        f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
-        '{base}/users/202/tags' |
-        jq -e '. == [
-          {{"tag":"annotation-only","numItems":1}},
-          {{"tag":"book-only","numItems":1}},
-          {{"tag":"note-only","numItems":1}},
-          {{"tag":"shared-tag","numItems":2}}
-        ]'"""
-    )
+    library_tags = get_json("/users/202/tags", bob)
+    expected_counts = [
+        ("annotation-only", 1),
+        ("book-only", 1),
+        ("note-only", 1),
+        ("shared-tag", 2),
+    ]
+    assert library_tags == [
+        {
+            "tag": name,
+            "numItems": count,
+            "meta": {"type": 0, "numItems": count},
+            "links": {
+                "self": {
+                    "type": "application/json",
+                    "href": f"{base}/users/202/tags/{name}",
+                }
+            },
+        }
+        for name, count in expected_counts
+    ], library_tags
+    visible_tags = get_json("/users/202/items/tags", bob)
+    assert [(tag["tag"], tag["meta"]["numItems"]) for tag in visible_tags] == [
+        ("annotation-only", 1),
+        ("book-only", 1),
+        ("shared-tag", 1),
+    ], visible_tags
 
 with subtest("no-notes writers retain upstream batch mutation behavior"):
     before = psql("select version from library where id = 22")
