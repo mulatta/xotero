@@ -5625,7 +5625,7 @@ with subtest("scoped tags count matching visible items"):
                 {
                     "key": "R2NTE222",
                     "itemType": "note",
-                    "note": "Facet note",
+                    "note": "<p>Facet note</p><p>Second paragraph only</p>",
                     "parentItem": "R2BKAA22",
                     "tags": [{"tag": shared}, {"tag": "r2 child"}],
                 },
@@ -5689,6 +5689,7 @@ with subtest("scoped tags count matching visible items"):
             shared: 1,
             "r2 child": 1,
         }
+        assert facet_rows(prefix, f"{scoped}/tags", itemQ="Second paragraph only")[1] == []
         assert facet_rows(prefix, f"{scoped}/tags", itemQ="Lantern")[1] == []
         assert facet_counts(
             facet_rows(
