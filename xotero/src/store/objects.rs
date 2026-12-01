@@ -139,7 +139,7 @@ pub async fn objects(
 
 /// Escape LIKE/ILIKE wildcards so a search term matches literally; the `escape
 /// '\'` clause in the query below makes `\` the escape character.
-fn escape_like(term: &str) -> String {
+pub(super) fn escape_like(term: &str) -> String {
     term.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
@@ -150,11 +150,12 @@ fn escape_like(term: &str) -> String {
 /// they always filter identically. Filters compare the generated columns from
 /// migration 0006 (item_type/is_top/deleted/search_text/tag_names/…), so they
 /// are plain indexed comparisons rather than jsonb digging.
-fn push_item_filters(
+pub(super) fn push_item_filters(
     sql: &mut QueryBuilder<Postgres>,
     library_id: LibraryId,
     q: &ItemQuery,
     include_notes: bool,
+    search_note_text: bool,
 ) {
     sql.push("library_id = ")
         .push_bind(library_id.get())
@@ -190,6 +191,11 @@ fn push_item_filters(
         sql.push(" and (search_text ilike ")
             .push_bind(like.clone())
             .push(" escape '\\'");
+        if search_note_text && include_notes {
+            sql.push(" or (item_type = 'note' and data->>'note' ilike ")
+                .push_bind(like.clone())
+                .push(" escape '\\')");
+        }
         if q.qmode == QMode::Everything {
             sql.push(
                 " or exists (select 1 from fulltext f \
@@ -349,7 +355,7 @@ pub async fn query_items(
                 sql.push(q.listing.order_by(q.listing.sort.order_expr()));
             }
         },
-        |sql| push_item_filters(sql, library_id, q, include_notes),
+        |sql| push_item_filters(sql, library_id, q, include_notes, false),
     )
     .await
 }

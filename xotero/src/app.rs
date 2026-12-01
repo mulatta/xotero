@@ -33,10 +33,10 @@ use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
     settings_write,
 };
-use crate::handlers::tags::{tags_delete, tags_get};
+use crate::handlers::tags::{tags_delete, tags_route};
 use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
 use crate::http::middleware::{log_and_auth, not_found, web_item_write, web_read, MAX_BODY};
-use crate::query::ListKind;
+use crate::query::{ListKind, TagScope};
 use crate::s3;
 
 #[derive(Clone)]
@@ -105,7 +105,27 @@ fn read_routes() -> Router<AppState> {
             .route(&format!("{library}/items"), get(items_get))
             .route(&format!("{library}/items/top"), get(items_top))
             .route(&format!("{library}/items/trash"), get(items_trash))
-            .route(&format!("{library}/tags"), get(tags_get))
+            .route(
+                &format!("{library}/items/tags"),
+                tags_route(TagScope::Items),
+            )
+            .route(
+                &format!("{library}/items/top/tags"),
+                tags_route(TagScope::Top),
+            )
+            .route(
+                &format!("{library}/items/trash/tags"),
+                tags_route(TagScope::Trash),
+            )
+            .route(
+                &format!("{library}/collections/{{key}}/items/tags"),
+                tags_route(TagScope::Collection),
+            )
+            .route(
+                &format!("{library}/collections/{{key}}/items/top/tags"),
+                tags_route(TagScope::CollectionTop),
+            )
+            .route(&format!("{library}/tags"), tags_route(TagScope::Library))
             .route(&format!("{library}/fulltext"), get(fulltext_versions))
             .route(&format!("{library}/fulltext/index"), get(fulltext_index))
             .route(

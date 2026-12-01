@@ -152,7 +152,7 @@ pub(crate) fn link_header(
         let mut pairs = params.to_vec();
         if start > 0 {
             pairs.push(("start".into(), start.to_string()));
-            pairs.sort();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
         }
         if pairs.is_empty() {
             return base.to_string();
@@ -172,7 +172,7 @@ pub(crate) fn link_header(
         parts.push(format!("<{}>; rel=\"prev\"", url(start - limit)));
     }
     if (start > 0 || limit < total) && limit != 0 {
-        if start + limit < total {
+        if start.saturating_add(limit) < total {
             parts.push(format!("<{}>; rel=\"next\"", url(start + limit)));
         }
         let last_start = if start >= total || total % limit == 0 {

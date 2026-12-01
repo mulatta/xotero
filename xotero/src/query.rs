@@ -72,7 +72,7 @@ pub enum QMode {
 impl QMode {
     fn parse(value: Option<&str>) -> Self {
         match value {
-            Some("everything") => QMode::Everything,
+            Some(mode) if mode.eq_ignore_ascii_case("everything") => QMode::Everything,
             _ => QMode::TitleCreatorYear,
         }
     }
@@ -440,6 +440,28 @@ pub struct TagFilter {
     pub negated: bool,
 }
 
+fn tag_groups(groups: Vec<&str>) -> Vec<TagFilter> {
+    groups
+        .into_iter()
+        .filter_map(|group| {
+            let group = group.trim();
+            let negated = group.starts_with('-');
+            let group = if negated || group.starts_with(r"\-") {
+                &group[1..]
+            } else {
+                group
+            };
+            let names: Vec<_> = group
+                .split("||")
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(String::from)
+                .collect();
+            (!names.is_empty()).then_some(TagFilter { names, negated })
+        })
+        .collect()
+}
+
 /// A parsed item listing request: a search term, filters and the shared
 /// listing window. Built from the query string; consumed by `store::query_items`.
 #[derive(Debug)]
@@ -470,26 +492,7 @@ impl ItemQuery {
                 .collect::<Vec<_>>()
         });
 
-        let tags = params
-            .all("tag")
-            .into_iter()
-            .filter_map(|group| {
-                let group = group.trim();
-                let negated = group.starts_with('-');
-                let group = if negated || group.starts_with(r"\-") {
-                    &group[1..]
-                } else {
-                    group
-                };
-                let names: Vec<_> = group
-                    .split("||")
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(String::from)
-                    .collect();
-                (!names.is_empty()).then_some(TagFilter { names, negated })
-            })
-            .collect();
+        let tags = tag_groups(params.all("tag"));
 
         let trash = match params.get("includeTrashed") {
             Some("1" | "true") => TrashFilter::Include,
@@ -515,12 +518,263 @@ impl ItemQuery {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum TagScope {
+    Library,
+    Items,
+    Top,
+    Trash,
+    Collection,
+    CollectionTop,
+}
+
+#[derive(Clone, Copy)]
+pub enum TagSort {
+    Title,
+    NumItems,
+    DateAdded,
+    DateModified,
+    ServerDateModified,
+}
+
+impl TagSort {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::NumItems => "numItems",
+            Self::DateAdded => "dateAdded",
+            Self::DateModified => "dateModified",
+            Self::ServerDateModified => "serverDateModified",
+        }
+    }
+
+    pub fn sql(self) -> &'static str {
+        match self {
+            Self::Title => "lower(tag)",
+            Self::NumItems => "num_items",
+            Self::DateAdded => "first_version",
+            Self::DateModified | Self::ServerDateModified => "last_version",
+        }
+    }
+
+    fn default_direction(self) -> Direction {
+        match self {
+            Self::DateAdded | Self::DateModified => Direction::Desc,
+            _ => Direction::Asc,
+        }
+    }
+}
+
+pub struct TagQuery {
+    pub items: Option<ItemQuery>,
+    pub collection: Option<String>,
+    pub names: Option<Vec<String>>,
+    pub include_types: Vec<i32>,
+    pub exclude_types: Vec<i32>,
+    pub terms: Vec<String>,
+    pub starts_with: bool,
+    pub since: Option<i64>,
+    pub start: i64,
+    pub limit: i64,
+    pub sort: TagSort,
+    pub direction: Direction,
+}
+
+impl TagQuery {
+    pub fn parse(
+        params: &Params,
+        scope: TagScope,
+        collection: Option<String>,
+    ) -> Result<Self, Unsupported> {
+        if !matches!(params.get("format"), None | Some("json")) {
+            return Err(Unsupported);
+        }
+        let (sort, sort_direction) = match params.get("sort").or_else(|| params.get("order")) {
+            None | Some("dateModified") => (TagSort::DateModified, None),
+            Some(value @ ("asc" | "desc")) => {
+                (TagSort::DateModified, Some(Direction::parse(value)?))
+            }
+            Some("title") => (TagSort::Title, None),
+            Some("numItems") => (TagSort::NumItems, None),
+            Some("dateAdded") => (TagSort::DateAdded, None),
+            Some("serverDateModified") => (TagSort::ServerDateModified, None),
+            _ => return Err(Unsupported),
+        };
+        let direction = sort_direction
+            .or(params.get("direction").map(Direction::parse).transpose()?)
+            .unwrap_or_else(|| sort.default_direction());
+        let starts_with = match params.get("qmode").map(str::to_ascii_lowercase).as_deref() {
+            None | Some("contains") => false,
+            Some("startswith") => true,
+            _ => return Err(Unsupported),
+        };
+        let names = match params.all("tag").as_slice() {
+            [] | [""] => None,
+            [value] => Some(value.split(" || ").map(String::from).collect()),
+            _ => return Err(Unsupported),
+        };
+        let mut include_types = Vec::new();
+        let mut exclude_types = Vec::new();
+        for group in tag_groups(params.all("tagType")) {
+            let types = if group.negated {
+                &mut exclude_types
+            } else {
+                &mut include_types
+            };
+            for name in group.names {
+                types.push(name.parse().map_err(|_| Unsupported)?);
+            }
+        }
+        let since = params
+            .get("since")
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| Unsupported)?;
+        let start = params
+            .get("start")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0)
+            .max(0);
+        let limit = params
+            .get("limit")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(25)
+            .min(100);
+        let items = match scope {
+            TagScope::Library => None,
+            _ => {
+                let item_params = Params(
+                    params
+                        .0
+                        .iter()
+                        .filter_map(|(key, value)| {
+                            let name = match key.as_str() {
+                                "itemQ" => "q",
+                                "itemQMode" => "qmode",
+                                "itemTag" => "tag",
+                                "itemKey" | "itemType" | "includeTrashed" => key,
+                                _ => return None,
+                            };
+                            Some((name.to_string(), value.clone()))
+                        })
+                        .collect(),
+                );
+                let mut items = ItemQuery::from_params(&item_params)?;
+                items.top = matches!(scope, TagScope::Top | TagScope::CollectionTop);
+                if matches!(scope, TagScope::Trash) {
+                    items.trash = TrashFilter::Only;
+                }
+                Some(items)
+            }
+        };
+        Ok(Self {
+            items,
+            collection,
+            names,
+            include_types,
+            exclude_types,
+            terms: params
+                .all("q")
+                .into_iter()
+                .filter(|term| !term.is_empty())
+                .map(String::from)
+                .collect(),
+            starts_with,
+            since,
+            start,
+            limit,
+            sort,
+            direction,
+        })
+    }
+
+    pub fn link_params(&self, params: &Params) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        if !matches!(self.sort, TagSort::DateModified) {
+            pairs.push(("sort".into(), self.sort.name().into()));
+        }
+        if self.direction != self.sort.default_direction() {
+            pairs.push(("direction".into(), self.direction.sql().into()));
+        }
+        if self.limit != 25 {
+            pairs.push(("limit".into(), self.limit.to_string()));
+        }
+        if let Some(since) = self.since {
+            pairs.push(("since".into(), since.to_string()));
+        }
+        if let Some(mode) = params.get("qmode") {
+            pairs.push(("qmode".into(), mode.to_ascii_lowercase()));
+        }
+        pairs.extend(
+            params
+                .0
+                .iter()
+                .filter(|(key, value)| {
+                    !value.is_empty()
+                        && (matches!(key.as_str(), "tag" | "tagType" | "q")
+                            || self.items.is_some()
+                                && matches!(
+                                    key.as_str(),
+                                    "itemQ"
+                                        | "itemQMode"
+                                        | "itemTag"
+                                        | "itemKey"
+                                        | "itemType"
+                                        | "includeTrashed"
+                                ))
+                })
+                .cloned(),
+        );
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        pairs
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn query(raw: &str) -> ItemQuery {
         ItemQuery::from_params(&Params::parse(Some(raw))).unwrap()
+    }
+
+    #[test]
+    fn facet_params_keep_tag_and_item_search_separate() {
+        let params = Params::parse(Some(
+            "q=Query&qmode=startswith&tag=tag-value&itemQ=Title&itemQMode=everything&itemTag=z&itemTag=-a",
+        ));
+        let q = TagQuery::parse(&params, TagScope::Trash, None).unwrap();
+        assert_eq!(q.terms, ["Query"]);
+        assert!(q.starts_with);
+        assert_eq!(q.names.as_deref(), Some(&["tag-value".to_string()][..]));
+        assert_eq!(
+            q.link_params(&params),
+            [
+                ("itemQ".into(), "Title".into()),
+                ("itemQMode".into(), "everything".into()),
+                ("itemTag".into(), "z".into()),
+                ("itemTag".into(), "-a".into()),
+                ("q".into(), "Query".into()),
+                ("qmode".into(), "startswith".into()),
+                ("tag".into(), "tag-value".into()),
+            ]
+        );
+        let items = q.items.unwrap();
+        assert_eq!(items.q.as_deref(), Some("Title"));
+        assert_eq!(items.qmode, QMode::Everything);
+        assert_eq!(items.trash, TrashFilter::Only);
+        assert_eq!(items.tags[0].names, ["z"]);
+        assert!(!items.tags[0].negated);
+        assert_eq!(items.tags[1].names, ["a"]);
+        assert!(items.tags[1].negated);
+
+        let q = TagQuery::parse(&params, TagScope::Library, None).unwrap();
+        assert!(q.items.is_none());
+        assert!(q
+            .link_params(&params)
+            .iter()
+            .all(|(key, _)| !key.starts_with("item")));
     }
 
     #[test]

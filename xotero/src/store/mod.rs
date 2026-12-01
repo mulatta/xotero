@@ -56,7 +56,7 @@ pub use sessions::{
 };
 pub use settings::{delete_settings, settings, write_settings};
 pub(crate) use settings::{edit_setting, setting, SettingEdit, SettingEditResult};
-pub use tags::{delete_tags, tags};
+pub use tags::{collection_exists, delete_tags, tags};
 pub(super) use versions::version_map;
 pub use versions::{current_version, deleted};
 pub use web_sessions::{

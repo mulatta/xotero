@@ -1177,6 +1177,14 @@ with subtest("convenience listings: top, trash, collection items and tags"):
         f"| jq -e '.[] | select(.tag == \"shelf\") | .numItems == 1'"
     )
 
+with subtest("Web Library can load tags for top-level items"):
+    request = f"'{base}/users/1/items/top/tags?sort=title&itemQ=Shelf' {auth}"
+    assert http_code(request) == "200"
+    machine.succeed(
+        f"curl -sf {request} | jq -e 'map({{tag, meta}}) == "
+        '[{"tag":"shelf","meta":{"type":0,"numItems":1}}]' + "'"
+    )
+
 with subtest("top filtering covers parentItem:false and the versions view"):
     # A top-level item may carry parentItem:false rather than omitting it; the
     # /top versions view (the client's parent-first phase) must be top-filtered.
@@ -1890,6 +1898,11 @@ listing_sets = (
         "failure.absent-object",
         "items.selected-details",
         "items.trash-selected",
+        "tags.library",
+        "tags.items",
+        "tags.top",
+        "tags.collection",
+        "tags.trash",
         "unsupported.unknown-format",
         "unsupported.atom",
         "unsupported.invalid-sort",
@@ -5541,3 +5554,337 @@ with subtest("deleting a parent reports its children in the same library deletio
     status, _, body = listing_get(f"{base}/users/101/deleted?since={version}")
     assert status == 200 and {"PARENT22", "CHILD222"} <= set(json.loads(body)["items"])
     assert listing_get(f"{base}/groups/303/items/CHILD222")[0] == 200
+
+with subtest("scoped tags count matching visible items"):
+    shared = "r2 shared"
+    encoded_tag = "r2 café +/*?#"
+    collection_key = "R2CLL222"
+    empty_collection = "R2EMPTY2"
+
+    def facet_rows(prefix, suffix, request_auth=listing_auth, **params):
+        url = f"{base}{prefix}/{suffix}"
+        if params:
+            url += "?" + urlencode(params, doseq=True)
+        status, headers, body = listing_get(url, request_auth)
+        assert status == 200, (url, status, body)
+        assert headers["content-type"] == "application/json", headers
+        return headers, json.loads(body)
+
+    def facet_counts(rows):
+        return {row["tag"]: row["meta"]["numItems"] for row in rows}
+
+    def facet_write(prefix, library_id, endpoint, rows):
+        version = psql(f"select version from library where id = {library_id}")
+        machine.succeed(
+            f"printf %s {shlex.quote(json.dumps(rows))} | curl -sf "
+            f"-X POST {base}{prefix}/{endpoint} {listing_auth} "
+            f"-H 'If-Unmodified-Since-Version: {version}' "
+            "-H 'Content-Type: application/json' --data-binary @- "
+            f"| jq -e '(.successful | length) == {len(rows)}'"
+        )
+
+    for prefix, library_id, unique in (
+        ("/users/101", 101, "r2 personal"),
+        ("/groups/303", 303, "r2 group"),
+    ):
+        facet_write(
+            prefix,
+            library_id,
+            "collections",
+            [
+                {"key": collection_key, "name": "Tagged collection"},
+                {"key": empty_collection, "name": "Empty collection"},
+            ],
+        )
+        facet_write(
+            prefix,
+            library_id,
+            "items",
+            [
+                {
+                    "key": "R2BKAA22",
+                    "itemType": "book",
+                    "title": "Facet compass",
+                    "collections": [collection_key],
+                    "tags": [
+                        {"tag": shared},
+                        {"tag": unique},
+                        {"tag": encoded_tag, "type": 1},
+                    ],
+                },
+                {
+                    "key": "R2EXTS22",
+                    "itemType": "book",
+                    "title": "Another book",
+                    "tags": [
+                        {"tag": shared},
+                        {"tag": "r2 excluded"},
+                        {"tag": "r2 outside"},
+                    ],
+                },
+                {
+                    "key": "R2NTE222",
+                    "itemType": "note",
+                    "note": "Facet note",
+                    "parentItem": "R2BKAA22",
+                    "tags": [{"tag": shared}, {"tag": "r2 child"}],
+                },
+                {
+                    "key": "R2FILE22",
+                    "itemType": "attachment",
+                    "title": "Facet document",
+                    "parentItem": "R2BKAA22",
+                    "linkMode": "linked_url",
+                    "tags": [{"tag": "r2 full text"}],
+                },
+                {
+                    "key": "R2DEL222",
+                    "itemType": "book",
+                    "title": "Facet trash",
+                    "deleted": True,
+                    "collections": [collection_key],
+                    "tags": [{"tag": shared}, {"tag": "r2 trashed"}],
+                },
+                {
+                    "key": "R2BENCH2",
+                    "itemType": "book",
+                    "title": "Tag count fixture",
+                    "tags": [{"tag": f"r2 benchmark {n:02}"} for n in range(25)],
+                },
+            ],
+        )
+        version = psql(f"select version from library where id = {library_id}")
+        psql(
+            f"insert into fulltext (library_id, item_key, content, version) "
+            f"values ({library_id}, 'R2FILE22', 'Lantern', {version})"
+        )
+
+        scoped = f"collections/{collection_key}/items"
+        expected_top = {shared: 1, unique: 1, encoded_tag: 1}
+        headers, rows = facet_rows(
+            prefix, f"{scoped}/top/tags", sort="title", itemQ="Facet"
+        )
+        assert headers["total-results"] == "3", headers
+        assert headers["last-modified-version"] == version, headers
+        assert facet_counts(rows) == expected_top, rows
+        assert next(row for row in rows if row["tag"] == encoded_tag) == {
+            "tag": encoded_tag,
+            "links": {
+                "self": {
+                    "href": f"{base}{prefix}/tags/r2+caf%C3%A9+%2B%2F%2A%3F%23",
+                    "type": "application/json",
+                }
+            },
+            "meta": {"type": 1, "numItems": 1},
+        }, rows
+        assert facet_counts(facet_rows(prefix, f"{scoped}/tags")[1]) == {
+            **expected_top,
+            shared: 2,
+            "r2 child": 1,
+            "r2 full text": 1,
+        }
+        assert facet_counts(
+            facet_rows(prefix, f"{scoped}/tags", itemQ="Facet note")[1]
+        ) == {
+            shared: 1,
+            "r2 child": 1,
+        }
+        assert facet_rows(prefix, f"{scoped}/tags", itemQ="Lantern")[1] == []
+        assert facet_counts(
+            facet_rows(
+                prefix,
+                f"{scoped}/tags",
+                itemQ="Lantern",
+                itemQMode="everything",
+            )[1]
+        ) == {"r2 full text": 1}
+        assert facet_counts(
+            facet_rows(prefix, "items/trash/tags", itemQ="Facet")[1]
+        ) == {
+            shared: 1,
+            "r2 trashed": 1,
+        }
+        assert facet_rows(prefix, "items/tags", itemTag=[shared, "absent"])[1] == []
+        assert (
+            facet_counts(
+                facet_rows(
+                    prefix,
+                    "items/tags",
+                    itemTag=[shared, f"{unique} || r2 outside", "-r2 excluded"],
+                )[1]
+            )
+            == expected_top
+        )
+        assert facet_counts(
+            facet_rows(
+                prefix,
+                "items/tags",
+                itemKey="R2BKAA22,R2EXTS22",
+                itemType="book",
+                tag=f"{shared} || {unique}",
+                q="r2",
+                qmode="startswith",
+                tagType="0",
+            )[1]
+        ) == {shared: 2, unique: 1}
+        assert facet_counts(
+            facet_rows(
+                prefix,
+                "items/top/tags",
+                itemKey="R2DEL222",
+                includeTrashed=1,
+            )[1]
+        ) == {shared: 1, "r2 trashed": 1}
+        assert (
+            facet_rows(prefix, f"collections/{empty_collection}/items/top/tags")[1]
+            == []
+        )
+        assert (
+            listing_get(f"{base}{prefix}/collections/R2MISS22/items/top/tags")[0] == 404
+        )
+
+        headers, rows = facet_rows(
+            prefix,
+            "items/top/tags",
+            sort="title",
+            itemQ="Facet compass",
+            itemTag=[shared, f"{unique} || {encoded_tag}"],
+            limit=1,
+        )
+        assert headers["total-results"] == "3" and len(rows) == 1, (headers, rows)
+        next_url = next(
+            part.split(">")[0][1:]
+            for part in headers["link"].split(", ")
+            if 'rel="next"' in part
+        )
+        assert "itemTag=r2+shared&itemTag=" in next_url and "%2B%2F" in next_url, (
+            next_url
+        )
+        status, next_headers, next_body = listing_get(next_url)
+        assert status == 200 and next_headers["total-results"] == "3", next_headers
+        assert [row["tag"] for row in json.loads(next_body)] == [unique], next_body
+        headers, rows = facet_rows(
+            prefix, "items/top/tags", itemQ="Facet compass", start=200
+        )
+        assert headers["total-results"] == "3" and rows == [], (headers, rows)
+        assert listing_get(f"{base}{prefix}/items/tags?tag=a&tag=b")[0] == 400
+        assert listing_get(f"{base}{prefix}/items/tags?format=keys")[0] == 400
+        assert facet_counts(
+            facet_rows(
+                prefix,
+                "tags",
+                itemQ="impossible",
+                itemTag="absent",
+                tag=shared,
+            )[1]
+        ) == {shared: 3}
+        assert listing_get(f"{base}{prefix}/publications/items/tags")[0] == 404
+
+    assert facet_counts(
+        facet_rows(
+            "/users/101",
+            "items/tags",
+            restricted_auth,
+            tag=shared,
+        )[1]
+    ) == {shared: 2}
+    assert (
+        facet_rows("/users/101", "items/tags", restricted_auth, itemQ="Facet note")[1]
+        == []
+    )
+    assert facet_counts(
+        facet_rows(
+            "/users/101",
+            f"collections/{collection_key}/items/tags",
+            restricted_auth,
+            tag=f"{shared} || r2 child",
+        )[1]
+    ) == {shared: 1}
+    assert facet_counts(
+        facet_rows(
+            "/users/101",
+            "tags",
+            restricted_auth,
+            tag=f"{shared} || r2 child",
+        )[1]
+    ) == {shared: 3, "r2 child": 1}
+    for suffix in (
+        "tags",
+        "items/tags",
+        "items/top/tags",
+        "items/trash/tags",
+        f"collections/{collection_key}/items/tags",
+        f"collections/{collection_key}/items/top/tags",
+    ):
+        assert listing_get(f"{base}/groups/303/{suffix}", auth)[0] == 403
+
+with subtest("tag page size does not add PostgreSQL queries per tag"):
+    tag_cost_probe = r"""
+import json
+import os
+import re
+import statistics
+import subprocess
+import time
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+origin = "http://localhost:8189/users/101"
+headers = {"Zotero-API-Key": "listing-fixture-key", "Zotero-API-Version": "3"}
+
+def fetch(scope, limit):
+    params = {"q": "r2 benchmark", "sort": "title", "limit": limit}
+    if scope == "items/top/tags":
+        params["itemQ"] = "Tag count fixture"
+    before = time.perf_counter_ns()
+    with urlopen(Request(f"{origin}/{scope}?{urlencode(params)}", headers=headers), timeout=10) as response:
+        status = response.status
+        total = response.headers.get("Total-Results")
+        body = response.read()
+    elapsed_ms = (time.perf_counter_ns() - before) / 1_000_000
+    assert status == 200 and total == "25", (scope, limit, status, total)
+    rows = json.loads(body)
+    assert [(row["tag"], row["meta"]["numItems"]) for row in rows] == [
+        (f"r2 benchmark {n:02}", 1) for n in range(limit)
+    ], (scope, limit, rows)
+    return elapsed_ms
+
+def log_statements(enable):
+    command = "alter system set log_statement = 'all'" if enable else "alter system reset log_statement"
+    for statement in (command, "select pg_reload_conf()"):
+        subprocess.run(["sudo", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1",
+                        "-Atc", statement], check=True, stdout=subprocess.DEVNULL)
+
+def journal(*args):
+    subprocess.run(["journalctl", "--sync"], check=True)
+    return subprocess.check_output(["journalctl", "-u", "postgresql", "-o", "cat", *args], text=True)
+
+scopes = ("tags", "items/top/tags")
+limits = (1, 25)
+samples = {(scope, limit): [] for scope in scopes for limit in limits}
+print("R2_TAG_COST_ENV", os.cpu_count(), os.getloadavg(), flush=True)
+for scope, limit in samples:
+    fetch(scope, limit)
+for _ in range(6):
+    for (scope, limit), times in samples.items():
+        times.append(fetch(scope, limit))
+
+log_statements(True)
+try:
+    for scope in scopes:
+        counts = []
+        for limit in limits:
+            cursor = journal("-n", "1", "--show-cursor").rsplit("-- cursor: ", 1)[1].strip()
+            fetch(scope, limit)
+            lines = journal("--after-cursor", cursor).splitlines()
+            statements = [line for line in lines if re.search(r"LOG:\s+(?:execute .*:|statement:)", line)]
+            counts.append(len(statements))
+            assert sum("with facets as (" in line for line in statements) == 1, statements
+            times = samples[(scope, limit)]
+            print("R2_TAG_COST", scope, limit, "postgres_statements", counts[-1],
+                  "http_ms", times, "median_ms", statistics.median(times), flush=True)
+        assert counts[0] == counts[1], (scope, counts)
+finally:
+    log_statements(False)
+"""
+    print(machine.succeed("python3 -u -c " + shlex.quote(tag_cost_probe), timeout=60))
