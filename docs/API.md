@@ -264,6 +264,16 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   `versions` is a `{key: version}` object.
 - `/items` excludes trashed items in every format unless `includeTrashed` is
   set. `/items/trash` lists only trashed items.
+- On `/items`, `itemKey` limits the listing to the given keys in `json`,
+  `keys`, and `versions`. Selected JSON items use the normal item envelope.
+  `Total-Results` counts all matches, and `Link` carries pagination links
+  when another page exists. The page size is 100 even if the request supplies
+  a different `limit`. Use `includeTrashed=1` to include selected items
+  in the trash.
+- `itemKey=` or a list containing only invalid keys returns `Total-Results: 0`
+  on `/items`. Upstream Zotero drops the key filter when no valid keys remain
+  and lists items subject to the other filters and a page size of 100.
+  For `sort=itemKeyList`, xotero returns `400` if no valid keys remain.
 - `json` entries are dataserver envelopes:
   - item: `{key, version, library, links, meta, data}`. `links.self`, and
     `links.up` for a child. `meta` holds `creatorSummary` and `parsedDate` for
@@ -279,13 +289,12 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
 
 - Group item `meta.createdByUser` and `meta.lastModifiedByUser`, and the
   `links.attachment` and `links.enclosure` file links, are not emitted.
-- An `itemKey` selection on `/items` returns normal item envelopes, a
-  result count and pagination links when another page exists. The selection
-  page size is always 100, including when a different `limit` is supplied. An explicitly empty or entirely invalid key list
-  returns zero results. A key-only JSON request on `/items/top` keeps its
-  original `{key, version, data}` response, as do collection and search
-  batch reads.
 - Query filters and tag listings below are inventory targets for Task 22b.
+
+### Legacy batch reads
+
+A key-only JSON request on `/items/top` returns `{key, version, data}` entries.
+Collection and search batch reads use the same response shape.
 
 ## Read/query API (CLI-facing extension)
 
