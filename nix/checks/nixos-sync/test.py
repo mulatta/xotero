@@ -2038,13 +2038,12 @@ for prefix, kind, library_id, title in (
         assert int(batch_headers["last-modified-version"]) >= int(version), (
             batch_headers
         )
-        assert json.loads(body) == [
-            {
-                "key": object_key,
-                "version": int(version),
-                "data": obj["data"],
-            }
-        ], body
+        selected = obj if plural == "items" else {
+            "key": object_key,
+            "version": int(version),
+            "data": obj["data"],
+        }
+        assert json.loads(body) == [selected], body
         status, _, body = request(f"{collection}?limit=100")
         assert status == 200, (status, body)
         assert [entry for entry in json.loads(body) if entry["key"] == object_key] == [
