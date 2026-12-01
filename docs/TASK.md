@@ -58,7 +58,3 @@ against the code when the task starts, and update this file when it changes.
   and attachment full text. Product read tools follow that evaluation and
   the Web Library compatibility handoff in 40. Write tools also need the
   version-checked writes from 23.
-
-## Unconfirmed dependencies
-
-- Task 26 appears independent of Task 22. Confirm when Task 26 starts.

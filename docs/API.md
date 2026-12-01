@@ -283,7 +283,17 @@ without advancing it.
 `Zotero-File-MD5`, `Zotero-File-Modification-Time`, and
 `Zotero-File-Compressed` set to `Yes` or `No`. Fetch the bytes from the
 short-lived, pre-signed object storage URL. A missing file returns `404`.
-Task 26 tracks the browser file-view URL and ranged-read contracts.
+
+`GET <prefix>/items/<key>/file/view/url` returns the signed GET URL as
+`200 text/plain` with `Cache-Control: no-store`. Both routes check the
+current file grant before issuing a URL. Revoking the grant prevents
+issuance of another URL. A URL already issued remains valid until expiry.
+
+Send the storage GET without API or session credentials. A satisfiable
+byte range returns `206` with `Content-Range`. An unsatisfiable range
+returns `416`. Storage serves compressed uploads as `application/zip`.
+For other uploads it uses the attachment's media type, with
+`application/octet-stream` as the fallback for a missing or invalid type.
 
 ## Listings
 
