@@ -1960,6 +1960,8 @@ try:
             "apiAuthorityPart":"library.example.test","apiScheme":"https",
             "apiPath":"xotero/web/api/","credentials":"same-origin"}}
 
+    web_receipts={}
+    web_receipts["web_session_config"]=True
     personal_scope={"user":{"library":True,"notes":True,"write":False,"files":True},
         "groups":{"all":{"library":False,"write":False},"individual":[]}}
     web_member_key=mint(personal_scope,cookies=web_member,token=web_member_csrf)
@@ -2050,8 +2052,8 @@ try:
         (token_hash(expired),))
     assert web_read(requested_group,expired)[0]==401
     assert request("GET",config_path,expired,user=None)[0]==401
-    print("WEB_SESSION_READ_GATEWAY "+json.dumps({"config":True,"personal_group":True,
-        "scope_and_lifecycle":True,"signed_file":True},sort_keys=True),flush=True)
+    web_receipts["web_session_reads"]=True
+    print("WEB_SESSION_READ_GATEWAY "+json.dumps(web_receipts,sort_keys=True),flush=True)
 
     pending,pending_blob=candidate("PENDNG22",b"pending member bytes",individual_key["token"])
     uncertain,uncertain_blob=candidate("UNCERT22",b"uncertain candidate bytes")
