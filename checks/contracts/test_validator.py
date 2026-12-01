@@ -2,6 +2,7 @@
 
 import copy
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,11 +13,11 @@ ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 
 
-def invoke(inventory, fixtures):
+def invoke(inventory, fixtures, validator=ROOT / "validate.py"):
     return subprocess.run(
         [
             sys.executable,
-            str(ROOT / "validate.py"),
+            str(validator),
             "--inventory",
             str(inventory),
             *[part for fixture in fixtures for part in ("--fixture", str(fixture))],
@@ -184,3 +185,34 @@ def test_list_meta_is_optional_only_for_searches(tmp_path, listing, accepted):
     result = invoke(DATA / "web-api.json", fixture_paths)
     # Then only the search listing may omit the object meta.
     assert (result.returncode == 0) is accepted, result.stderr
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_wrapped_proving_subtest_requires_exact_name(tmp_path, matches):
+    contracts = tmp_path / "checks" / "contracts"
+    shutil.copytree(ROOT, contracts)
+    inventory_path = contracts / "data" / "web-api.json"
+    inventory = json.loads(inventory_path.read_text())
+    shutil.copytree(ROOT.parents[1] / "nix" / "checks", tmp_path / "nix" / "checks")
+    proof = next(
+        contract["proof"]
+        for contract in inventory["contracts"]
+        if contract["id"] == "global.uploads.bytes"
+    )
+    driver = tmp_path / proof["file"]
+    name = proof["subtest"]
+    wrapped = f'with subtest(\n    "{name}"\n):'
+    source = driver.read_text().replace(f'with subtest("{name}"):', wrapped)
+    assert wrapped in source
+    driver.write_text(source)
+    if not matches:
+        proof["subtest"] = f"{name} again"
+        inventory_path.write_text(json.dumps(inventory))
+
+    result = invoke(inventory_path, [], contracts / "validate.py")
+    if matches:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["accepted"] is True
+    else:
+        assert result.returncode == 1, result.stdout
+        assert "global.uploads.bytes: nonexistent proving subtest" in result.stderr
