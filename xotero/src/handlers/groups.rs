@@ -1,7 +1,5 @@
-use std::collections::HashMap;
-
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
@@ -10,7 +8,8 @@ use serde_json::{json, Map, Value};
 
 use crate::domain::{GroupId, RequestContext, UserId};
 use crate::error::server_error;
-use crate::http::headers::{header_value, version_headers};
+use crate::http::headers::{header_value, link_header, version_headers};
+use crate::query::{Format, ListKind, Listing, Params};
 use crate::{store, AppState};
 
 use crate::domain::{GroupAction, GroupChanges, GroupRole, GroupTarget};
@@ -350,7 +349,7 @@ pub(crate) async fn groups(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     Path(target_user_id): Path<i64>,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
 ) -> Response {
     let Some(target_user_id) = UserId::new(target_user_id) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -360,12 +359,21 @@ pub(crate) async fn groups(
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => return server_error("read group-list user", error),
     }
-    let groups = match store::groups_for_user(
+    let params = Params::parse(query.as_deref());
+    let listing = match Listing::parse(&params, ListKind::Collections) {
+        Ok(listing) if listing.format != Format::Keys => listing,
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    if listing.start > 1000 {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let (total, groups) = match store::groups_for_user(
         &state.pool,
         target_user_id,
         context.principal.user_id,
         context.api_key_id,
         context.api_key_id.is_none() && context.permissions.library,
+        &listing,
     )
     .await
     {
@@ -373,19 +381,26 @@ pub(crate) async fn groups(
         Err(error) => return server_error("list groups", error),
     };
     let mut headers = HeaderMap::new();
-    headers.insert("total-results", header_value(&groups.len().to_string()));
-    headers.insert(
-        "link",
-        header_value(&format!(
-            "<{}/users/{}/groups>; rel=\"alternate\"",
-            state.config.public_url,
-            target_user_id.get()
-        )),
+    headers.insert("total-results", header_value(&total.to_string()));
+    let base = format!(
+        "{}/users/{}/groups",
+        state.config.public_url,
+        target_user_id.get()
     );
-    if params
-        .get("format")
-        .is_some_and(|format| format == "versions")
-    {
+    let alternate = format!("<{base}>; rel=\"alternate\"");
+    let link = link_header(
+        &base,
+        &listing.link_params(&Params::parse(None)),
+        listing.start,
+        listing.limit.min(i64::MAX - listing.start),
+        total,
+    );
+    let link = match link {
+        Some(link) => format!("{link}, {alternate}"),
+        None => alternate,
+    };
+    headers.insert("link", header_value(&link));
+    if listing.format == Format::Versions {
         let versions = groups
             .into_iter()
             .map(|group| (group.id.get().to_string(), Value::from(group.version)))
