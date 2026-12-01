@@ -1785,16 +1785,35 @@ with subtest("group data routes resolve the authorized group library"):
     assert http_code("/groups/999/items?format=versions", alice) == "404"
 
 with subtest("group mutations enforce key grants, role policy and file policy"):
-    assert (
-        http_code(
-            "/groups/303/items",
-            bob,
-            method="POST",
-            body='[{"key":"DENIED22","itemType":"book"}]',
-            version=17,
-        )
-        == "403"
-    )
+    def group_item_snapshot():
+        return json.loads(psql(
+            """select jsonb_build_object(
+                'version', (select version from library where id = 33),
+                'objects', (select coalesce(jsonb_object_agg(key, to_jsonb(o)), '{}')
+                            from object o where library_id = 33 and kind = 'item'),
+                'deleted', (select jsonb_agg(d order by kind, key)
+                            from deletion d where library_id = 33),
+                'files', (select jsonb_agg(f order by item_key)
+                          from file f where library_id = 33),
+                'uploads', (select jsonb_agg(p order by token_hash)
+                            from pending_uploads p where library_id = 33)
+            )"""
+        ))
+
+    def group_batch(token, version, body):
+        raw = machine.succeed(
+            f"curl -sS --max-time 10 -i -X POST {api_headers} "
+            f"-H 'Zotero-API-Key: {token}' -H 'Content-Type: application/json' "
+            f"-H 'If-Unmodified-Since-Version: {version}' "
+            f"--data {shlex.quote(json.dumps(body))} {base}/groups/303/items"
+        ).replace("\r\n", "\n")
+        headers, _, payload = raw.partition("\n\n")
+        return int(headers.splitlines()[0].split()[1]), headers, payload
+
+    initial = group_item_snapshot()
+    for version in (initial["version"], initial["version"] - 1):
+        assert group_batch(bob, version, [{"key": "DENIED22", "itemType": "book"}])[0] == 403
+        assert group_item_snapshot() == initial
     psql(
         f"""insert into api_keys (id, user_id, name, token_hash)
             values
@@ -1843,41 +1862,66 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
             '{"key":"XLDATT22","version":18,"itemType":"attachment",
               "linkMode":"imported_file","filename":"existing.pdf"}')"""
     )
-    assert (
-        http_code(
-            "/groups/303/items",
-            bob_group_rw,
-            method="POST",
-            body=(
-                '[{"key":"GRPATT22","itemType":"attachment",'
-                '"linkMode":"imported_file","filename":"private.pdf"}]'
-            ),
-            version=18,
-        )
-        == "403"
+    before = group_item_snapshot()
+    version = before["version"]
+    assert version == 18
+    create_attachment = {
+        "key": "GRPATT22",
+        "itemType": "attachment",
+        "linkMode": "imported_file",
+        "filename": "private.pdf",
+    }
+    convert_attachment = {"key": "XLDATT22", "itemType": "book"}
+
+    status, headers, payload = group_batch(
+        bob_group_rw, version, [create_attachment, convert_attachment]
     )
-    assert (
-        http_code(
-            "/groups/303/items",
-            bob_group_rw,
-            method="POST",
-            body=(
-                '[{"key":"RLLBCK22","itemType":"book"},'
-                '{"key":"XLDATT22","itemType":"book"}]'
-            ),
-            version=18,
-        )
-        == "403"
+    assert status == 200, (status, payload)
+    assert response_header(headers, "Last-Modified-Version") == str(version)
+    result = json.loads(payload)
+    assert result["success"] == result["successful"] == result["unchanged"] == {}
+    assert {idx: (error["key"], error["code"]) for idx, error in result["failed"].items()} == {
+        "0": ("GRPATT22", 403),
+        "1": ("XLDATT22", 403),
+    }
+    assert group_item_snapshot() == before
+
+    status, headers, _ = group_batch(bob_group_rw, version - 1, [create_attachment])
+    assert status == 412
+    assert response_header(headers, "Last-Modified-Version") == str(version)
+    assert group_item_snapshot() == before
+
+    status, headers, payload = group_batch(
+        bob_group_rw, version, [convert_attachment | {"version": version - 1}]
     )
-    assert (
-        get_json("/groups/303/items?itemKey=RLLBCK22&format=json", bob_group_rw) == []
+    assert status == 200, (status, payload)
+    assert response_header(headers, "Last-Modified-Version") == str(version)
+    result = json.loads(payload)
+    assert result["success"] == result["successful"] == result["unchanged"] == {}
+    assert {idx: error["code"] for idx, error in result["failed"].items()} == {"0": 412}
+    assert group_item_snapshot() == before
+
+    status, headers, payload = group_batch(
+        bob_group_rw, version, [convert_attachment, {"key": "GRPMIX22", "itemType": "book"}]
     )
+    assert status == 200, (status, payload)
+    version += 1
+    assert response_header(headers, "Last-Modified-Version") == str(version)
+    result = json.loads(payload)
+    assert result["success"] == {"1": "GRPMIX22"}
+    assert set(result["successful"]) == {"1"} and result["unchanged"] == {}
+    assert {idx: error["code"] for idx, error in result["failed"].items()} == {"0": 403}
+    after = group_item_snapshot()
+    book = after["objects"].pop("GRPMIX22")
+    assert book["version"] == version == result["successful"]["1"]["version"]
+    assert book["data"] == result["successful"]["1"]["data"]
+    assert after == before | {"version": version}
     assert (
         http_code(
             "/groups/303/items?itemKey=XLDATT22",
             bob_group_rw,
             method="DELETE",
-            version=18,
+            version=version,
         )
         == "403"
     )
@@ -1887,14 +1931,14 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
         ]["itemType"]
         == "attachment"
     )
-    assert psql("select version from library where id = 33") == "18"
+    assert group_item_snapshot() == after | {"objects": after["objects"] | {"GRPMIX22": book}}
     assert (
         http_code(
             "/groups/303/settings",
             bob_group_rw,
             method="POST",
             body='{"attachmentRenameTemplate":{"value":"{{ title }}"}}',
-            version=18,
+            version=version,
         )
         == "403"
     )
@@ -1904,7 +1948,7 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
             bob_group_rw,
             method="POST",
             body='{"memberSetting":{"value":"allowed"}}',
-            version=18,
+            version=version,
         )
         == "204"
     )
@@ -1914,7 +1958,7 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
             alice,
             method="POST",
             body='{"attachmentRenameTemplate":{"value":"{{ title }}"}}',
-            version=19,
+            version=version + 1,
         )
         == "204"
     )
@@ -1923,7 +1967,7 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
             "/groups/303/settings?settingKey=attachmentRenameTemplate",
             bob_group_rw,
             method="DELETE",
-            version=20,
+            version=version + 2,
         )
         == "403"
     )
@@ -1932,16 +1976,10 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
         """insert into api_key_all_groups_permissions (api_key_id, library, write)
            values (1005, true, true)"""
     )
-    assert (
-        http_code(
-            "/groups/303/items",
-            bob_full,
-            method="POST",
-            body='[{"key":"ALLRW222","itemType":"book"}]',
-            version=20,
-        )
-        == "403"
-    )
+    before_role_denial = group_item_snapshot()
+    for guard in (version + 2, version + 1):
+        assert group_batch(bob_full, guard, [{"key": "ALLRW222", "itemType": "book"}])[0] == 403
+        assert group_item_snapshot() == before_role_denial
     psql("update groups set library_editing = 'members' where id = 303")
     assert (
         http_code(
@@ -1949,7 +1987,7 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
             bob_full,
             method="POST",
             body='[{"key":"ALLRW222","itemType":"book"}]',
-            version=20,
+            version=version + 2,
         )
         == "200"
     )
