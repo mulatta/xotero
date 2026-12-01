@@ -32,26 +32,31 @@ supported routes is in `checks/contracts`.
 
 ## Clients
 
-Pinned upstream [Web Library](https://github.com/zotero/web-library) is the
-supported client target, and its packaging is still in progress. Until then, use
-the HTTP API with an API key. The browser-approved login flow at `/keys/sessions`
-stays available for issuing keys, but desktop Zotero is not a supported client.
+xotero releases the backend. Pinned upstream
+[Web Library 1.8.3](https://github.com/zotero/web-library) is the only human-facing
+client target. The deployer supplies the UI separately. Chromium verifies
+sign-in, private listing and sign-out with the pinned UI. For direct HTTP
+access, use a user-owned API key.
+The browser-approved `/keys/sessions` flow can issue keys. See the
+[authenticated read example](docs/API.md#read-your-personal-library).
 
-## Components (flake outputs)
+## Flake outputs
 
-| Output                | Purpose                                                  |
-| --------------------- | -------------------------------------------------------- |
-| `packages.xotero`     | the server binary                                        |
-| `nixosModules.xotero` | systemd service, local PostgreSQL, loaded credentials    |
-| `packages.zotero-schema` | Zotero schema served by `/schema`, pinned via Web Library |
-| `overlays.default`    | adds `pkgs.xotero` and `pkgs.zotero-schema`              |
+| Output | Purpose |
+| --- | --- |
+| `packages.<system>.xotero` | Server binary |
+| `nixosModules.xotero` | systemd service, local PostgreSQL, and credentials |
+| `packages.<system>.zotero-schema` | Schema served by `/schema`, pinned via Web Library |
+| `packages.<system>.translation-server` | Optional local translation engine for planned exports |
+| `overlays.default` | Adds `pkgs.xotero`, `pkgs.zotero-schema`, and `pkgs.translation-server` |
 
 ## Deployment
 
-The server must bind to a loopback address behind a reverse proxy. The proxy
-authenticates the browser with OIDC, removes any identity headers sent by the
-caller, and sets `X-Xotero-OIDC-Issuer` and `X-Xotero-OIDC-Subject` from verified
-claims. Expose the server only over HTTPS.
+The backend installs independently of Web Library. Bind the server to a
+loopback address behind a reverse proxy. The proxy authenticates the browser
+with OIDC, removes any identity headers sent by the caller, and sets
+`X-Xotero-OIDC-Issuer` and `X-Xotero-OIDC-Subject` from verified claims. Expose
+the server only over HTTPS.
 
 **Generate the secrets** (one line each):
 
@@ -96,6 +101,19 @@ services.xotero = {
 Attachment upload limits are set with `uploadConcurrency`, `uploadParts`,
 `uploadMaxBytes`, and `uploadTimeout`.
 
+### Web Library deployment target
+
+Today the session endpoints accept the origin of `services.xotero.publicUrl`.
+The trusted proxy verifies OIDC claims. Users sign in without an API key.
+The host can then fetch the user's configuration and read their library
+through the session gateway.
+
+The release target lets operators deploy the UI and API independently, behind
+one HTTPS origin or at separate HTTPS origins. In the split deployment the UI
+host supplies the API address, and the operator configures the trusted UI
+origin on the API server. Browser editing and split hosting are tracked in
+[Tasks 29 to 32](docs/ROADMAP.md#wave-e-exports-and-external-web-library).
+
 ## Security
 
 - **Authorize first.** The server authorizes a request before it reads the body.
@@ -120,9 +138,10 @@ Implemented and covered by NixOS VM tests:
 - personal and private group libraries with role-based access
 - the read and query API, including search, filters, sorting, and pagination
 
-Remaining work includes the packaged Web Library, full public API coverage,
-exports, health endpoints, graceful shutdown, and backup and restore drills.
-Internal Zotero.org infrastructure is out of scope.
+Remaining work includes external Web Library compatibility, full public API
+coverage, exports, health endpoints, graceful shutdown, and backup and restore
+drills. A future [MCP adapter](docs/ROADMAP.md#mcp-integration) will use the same
+public HTTP API with user-owned keys.
 
 ## Development
 

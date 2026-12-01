@@ -1,68 +1,10 @@
 # Task order
 
 This file holds the order and dependencies of the open tasks. Task scope and
-acceptance live in `docs/ROADMAP.md`; tasks here are referenced by number only.
+acceptance live in the [roadmap](ROADMAP.md).
 
 Dependencies are inferred from each task's acceptance criteria. Confirm an edge
 against the code when the task starts, and update this file when it changes.
-
-## Graph
-
-```
-                          main
-                            |
-                 +----------+----------+
-                 | P1 pin RustFS        |
-                 | P2 move VM scripts   |  (decision pending)
-                 | P3 report upstream   |  (independent)
-                 +----------+----------+
-                            |
-       +--------------------+--------------------+
-       v                    v                    v
-   Lane API             Lane packaging       Lane operations
-   (Wave D)                                  (Wave F)
-
-   22a listings/paging  27 translation-srv   33 migrate
-    |                    |                    |
-    v                    |                    v
-   22b query filters     |                   34 single process
-    :                    |
-    v                    |
-   22c full text, groups |
-    |                    |
-    v                    |
-   23 conditional CRUD   |
-    |                    |
-    v                    |                   35 SIGTERM
-   26 file URL/range     |                    :
-    |                    |                    v
-    v                    |                   36 liveness/readiness
-   24 children/tree      |  <-- 22a, 22b
-    |                    |
-    v                    |
-   25 settings <..23     |
-    |                    |
-    |                    +----> 28 export <-- 22a
-    |
-    |                   29 web-library assets
-    |                    |
-    |                    v
-    +...............>   30 session gateway
-                         |
-                         +----> 32 browser gate
-                         |
-                         +----> 31 deploy surface <-- 27
-                         |       |
-                         |       v
-                         |      38 release checks
-                         |
-                         +----> 37 backup/restore <-- 33, 26
-
-   28, 32, Wave D ----> 39 Web workflows ----> 40 ledger ----> F1-F4
-
-   ---->  hard dependency: the target needs the source merged
-   ....>  soft dependency: shared code, or needed for the target to work end to end
-```
 
 ## Prerequisite cleanup
 
@@ -73,29 +15,49 @@ against the code when the task starts, and update this file when it changes.
   `nix/checks/<name>/`; `checks/` holds only the contract inventory.
 - P3. Report the missing StorageClass in ListMultipartUploads to RustFS.
 
-## Lanes
+## Available features and remaining checks
 
-- API: 22a, 22b, 22c, 23, 26, 24, 25, one at a time. Each edits
-  `nix/checks/nixos-sync/test.py` and `checks/contracts`, and only one agent
-  may write a path. 22b filters the listings 22a builds; 22c shares only the
-  `versions` format with them. Contract data lives in `checks/contracts/data/`.
-- Packaging: 27 and 29 can run beside the API lane.
-- Operations: 33 then 34, 35 then 36. They can run beside the other lanes.
-  The first of these tasks creates the `nixos-operations` check.
+- 21 and 22a serve pinned metadata, templates, and listing envelopes.
+- 25 serves individual settings and checks the version on updates. Task 25 in the
+  roadmap lists the remaining contract cases.
+- 27 supplies the pinned translation engine.
+- 33 has the migration command, systemd hook, and `nixos-operations` check.
+  Database-only configuration and retry behavior remain open.
 
-## Join points
+## Work that can proceed in parallel
 
-- 24 needs 22a and 22b.
-- 28 needs 22a and 27. Export rides on `format=` of the item listings, which
-  22a answers with 400 for every export format until 28 serves them.
-- 30 needs 29. It needs Wave D and the sort-key debt fix to work end to end,
-  and it creates the `nixos-web-library` check.
-- 31 needs 27 and 30. 38 needs 31.
-- 32 needs 30.
-- 37 needs 33, 26 and 30.
-- 39 needs 28, 32 and Wave D. 40 follows 39, and F1 to F4 follow 40.
+- API. Continue 22b, the full-text part of 22c, the writes from 23, and 26 as
+  their files become available. Only one change at a time owns shared routes,
+  contract data, or VM drivers. Complete sort-key parity in 22b.
+- External Web Library. Task 30 provides configuration and session reads.
+  The browser check in 32 already reads the personal list with the pinned
+  assets. Add session writes and the separate UI origin for the edit checks.
+- Operations. Continue 33, then 34. Work on 35 and 36 in sequence alongside
+  the other lanes.
 
-## Unconfirmed edges
+## Dependencies
 
-- 26 independent of 22: inferred from acceptance text only.
-- 24 on 22a and 22b: its publications tag listing uses the 22b tag filters.
+- 24 uses the single-object reads already in main and needs the remaining
+  filters from 22b.
+- Finish the object-version writes in 23 before adjusting bulk-write
+  preconditions and per-object results. Then verify Web editing in 32.
+- 28 needs the listing behavior in 22b and the engine from 27. Verify exports
+  over HTTP with the real engine before the full Web Library workflows in 39.
+- 31 needs the routes in 30 for its external UI example. Its backend-only
+  install check can proceed independently. 38 needs the completed deployment
+  and release guidance from 31.
+- 37 needs 33, 26, and the browser login from 32 to verify restored attachments.
+- 39 needs 28, both deployment checks from 32, and the remaining Wave D
+  contracts used by the pinned client. Finish navigation and editing before
+  checking group access removal and file permissions. Then verify PDF,
+  full-text, export, citations, and configured services. 40 follows the full
+  Web Library feature inventory in 39. Run F1 to F4 against the handoff and
+  completed operations work.
+- The MCP adapter evaluation needs public search, object detail, group access,
+  and attachment full text. Product read tools follow that evaluation and
+  the Web Library compatibility handoff in 40. Write tools also need the
+  version-checked writes from 23.
+
+## Unconfirmed dependencies
+
+- Task 26 appears independent of Task 22. Confirm when Task 26 starts.

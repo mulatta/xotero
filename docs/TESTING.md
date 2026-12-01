@@ -3,12 +3,12 @@
 ## Purpose
 
 Test the server against its production-shaped Linux environment and upstream Web
-Library. NixOS checks are the repeatable contract gate. Web Library is the only
-supported client, so the desktop GUI tier is retired.
+Library. NixOS checks verify the backend over HTTP. Chromium runs the pinned Web Library against a separate static
+host and the session API.
 
 ## Verification tiers
 
-### Tier 0: fast code checks
+### Tier 0. Source and documentation checks
 
 Run before every code commit:
 
@@ -19,9 +19,13 @@ Run before every code commit:
 - treefmt/flake formatting check
 - shellcheck for changed scripts
 
-### Tier 1: x86_64-linux NixOS integration
+For a documentation change, check changed paths, links, flake output names,
+and contract IDs against source. Cite the check results for the revision
+that supports each runtime claim.
 
-Use real PostgreSQL and RustFS, not mocks.
+### Tier 1. x86_64-linux NixOS integration
+
+The four server VMs use real PostgreSQL and RustFS.
 
 - `checks.x86_64-linux.api-contracts`
   - executable inventory of supported Web API contracts
@@ -56,10 +60,26 @@ Use real PostgreSQL and RustFS, not mocks.
     back through the API
   - failed migration: the unit fails in `ExecStartPre` and nothing listens
 
-### Tier 2: real browser Web Library (planned)
+### Tier 2. Real browser Web Library
 
-Plan Task 32 adds this gate. Task 30 names the check `nixos-web-library`. It must
-load the packaged UI, map the current user, and call the real authorized API.
+The `nixos-web-library` check signs in, finds a seeded private title in the
+upstream UI and signs out under a shared HTTPS origin. Its next cases cover
+editing and separate UI and API origins. Sign in through the trusted proxy,
+list personal items, save an edit, and sign out. Check the stored version.
+In split mode, capture the browser's unauthenticated OPTIONS at the proxy.
+Check that xotero allows the exact UI origin, returns
+`Access-Control-Allow-Credentials: true` and `Vary: Origin`, and issues a
+`SameSite=None; Secure` cookie. Check `SameSite=Lax` for a shared origin.
+Exercise an untrusted origin and verify that it cannot read data, change
+state or receive a session cookie. From the UI origin, read signed storage
+bytes without session credentials, then verify that the URL expires.
+Task 39 covers each active feature in
+personal and private group libraries. Record rendered results, HTTP requests
+and p95 per journey.
+
+Use Tier 1 results to describe backend behavior. Use Tier 2 results to declare
+Web Library compatibility. Operations and release checks in Tasks 33 to 38
+and audits F1 to F4 are required for the production readiness decision.
 
 ### Role and isolation coverage
 
@@ -70,33 +90,35 @@ user A personal -> user B denied
 user A group owner -> full group control
 user B group admin -> upstream admin permissions
 user C group member -> configured read/write/file permissions
-removed member -> immediate access loss
+owner removes member -> group, direct item and new file URL access denied
 revoked key -> immediate access loss
 same item key in two libraries -> isolated metadata and bytes
 ```
 
 ### API contract entries
 
-Each inventory entry in `checks/contracts/data/web-api.json` links upstream
-documentation, the `dataserver` location, request and response fixtures, the
-integration test, and its profile and support status.
+The [contract inventory](../checks/contracts/data/web-api.json) records source
+references and proof state for each case. See the
+[API support levels](API.md#support-levels) for the meaning of each state.
 
 ## Historical desktop compatibility run
 
-Run `20260723T190144Z-setup` on 2026-07-24 passed a two-user private-group sync
+A historical run passed a two-user private-group sync
 with a stock Zotero client, migrations 1 through 13, and a compressed attachment.
 Desktop support has since been removed, so this run is history and not a gate.
 
 ## Current status
 
-Tasks 1 to 20 of the roadmap are merged. CI passes these checks on `main`:
+The flake registers these checks on x86_64-linux:
 
 - `checks.x86_64-linux.api-contracts`
 - `checks.x86_64-linux.clippy`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.nixos-admin`
 - `checks.x86_64-linux.nixos-key-auth`
+- `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-sync`
+- `checks.x86_64-linux.nixos-web-library`
 
 Structure status:
 
@@ -112,8 +134,10 @@ Structure status:
 
 ## Remaining release-gate work
 
-- Add the real browser gate. Plan Task 32.
-- Add backup/restore drill covering metadata, full text, original item hashes,
-  compressed blob hashes, and S3 bytes. Plan Task 37.
+- Extend the browser check to session edits and split deployments in Task 32.
+- Add a restore drill with a separate database, bucket, and credentials.
+  Verify metadata, full text, original and compressed hashes, and attachment
+  bytes through Web login and download. Plan Task 37.
+- Verify the standalone backend release outputs. Plan Task 38.
 - Resolve or expire three legacy pending rows from the failed pre-migration ZIP
   attempts; they cannot register because migration cannot reconstruct ZIP hash.

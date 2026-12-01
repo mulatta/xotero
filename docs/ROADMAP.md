@@ -8,10 +8,11 @@ This file holds what comes next. `DESIGN.md` describes what exists today.
 2. Build the xotero server first, including multi-user, groups, roles, and
    library-scoped permissions.
 3. Evolve and optimize PostgreSQL storage through explicit migrations.
-4. Use pinned upstream Web Library as the only client. Desktop support and any
-   dedicated or custom client are out of scope.
-5. Enter beta when Web Library works end to end, then harden multi-user operation.
-6. Use release candidates to stabilize the server and Web Library together.
+4. Release xotero as a standalone backend. Pinned upstream Web Library, hosted
+   separately, is the only human-facing client target.
+5. Verify authenticated personal and private group workflows in Web Library.
+   Use separate compatibility and production readiness criteria.
+6. Reuse the public HTTP API for future MCP tools.
 
 ## Compatibility promise
 
@@ -71,9 +72,10 @@ Required before alpha:
 - Personal and group library route families
 - Read, write, notes, and file permissions
 
-Profile A is sufficient for Web Library and core Web API consumers. It must
-support multiple users and private groups before alpha, even though multi-user
-production hardening continues during beta.
+Profile A defines the data and permission baseline for authenticated personal
+and private group libraries. Bring forward any Profile B calls required by the
+pinned Web Library, such as single objects and children. Production hardening
+continues during beta.
 
 ### Profile B: Public API Completeness
 
@@ -100,14 +102,13 @@ xotero-specific APIs use a separate namespace and never alter upstream paths:
 ```text
 /xotero/capabilities
 /xotero/admin/...
-/xotero/agents/...
+/xotero/web/...
 ```
 
 Potential Profile C features:
 
 - Instance administration
-- Agent-safe search and write workflows
-- Device and agent pairing
+- Web Library session, configuration, and API gateway
 - Health, readiness, and diagnostics
 - Client capability discovery
 
@@ -115,36 +116,26 @@ Potential Profile C features:
 
 ### Web Library
 
-Pinned upstream `zotero/web-library` is the only supported client. It runs
-same-origin through a session-bound gateway, with no custom Web client and no
-hosted Zotero service dependency.
+The deployer supplies pinned upstream `zotero/web-library` assets from a
+separate host. Support a reverse proxy under one HTTPS origin and independent
+HTTPS origins for the UI and API. The host supplies the API address. The proxy
+verifies OIDC claims, and xotero enforces the session, origin, CSRF and library
+permissions. Verify both deployments in Chromium.
+See [ADR 0002](adr/0002-web-library-client.md).
 
-## Agent integration
+## MCP integration
 
-Agents use the same public API as any other consumer. Provider credentials stay
-inside native agent runtimes.
+Evaluate an existing Zotero MCP adapter against the same public HTTP API with
+a user-owned read key. Check whether it can search, retrieve item metadata and
+attachment text, and list collections and related items. Reuse compatible tools
+and add missing operations after Web Library acceptance.
 
-```text
-Agent runtime -> xotero tool adapter -> xotero API
-```
-
-Initial safe tools:
-
-- search library objects;
-- retrieve item metadata;
-- retrieve attachment text;
-- list collections and related items;
-- draft and create notes;
-- propose and apply tags;
-- create item relations;
-- render citations when supported.
-
-Read operations may be automatic. Writes require scoped credentials and an
-explicit approval policy. Coding-agent filesystem and shell tools are not
-implicitly exposed.
-
-Common implementations may include a machine-readable `xoteroctl` CLI and agent
-tool adapters.
+Later tools may draft notes and propose tags. Applying a change requires user
+approval for the target library, object, version, and change, plus a key with
+write permission. Relations and citation tools follow the corresponding public
+HTTP contracts. Provider credentials stay in the agent runtime. MCP tools use
+HTTP for library data and apply the same scopes and revocation as other API
+callers. The adapter's deployment and transport are open.
 
 ## Release train
 
@@ -161,12 +152,13 @@ Deliverables:
 - Personal libraries, private groups, memberships, and roles
 - Profile A user and group endpoints
 - Library-scoped PostgreSQL and S3 operations
-- Packaged upstream Web Library and a real browser gate
+- External pinned Web Library and a real browser gate
 - Initial backup and migration tooling
 
 Exit criteria for alpha:
 
-- Profile A inventory is complete and implemented.
+- Required Profile A contracts and any other calls needed by the pinned Web
+  Library 1.8.3 are proven for every active user workflow in Task 39.
 - Two users have isolated personal libraries.
 - Two users can collaborate in one private group library.
 - Owner/admin/member behavior matches captured upstream contracts.
@@ -183,7 +175,6 @@ Deliverables:
 
 - Versioned Profile A contract suite
 - Progressive Profile B implementation
-- Agent tool protocol and `xoteroctl`
 - Health and readiness endpoints
 - Documented backup, restore, and key rotation
 - NixOS deployment and initial OCI/Compose paths
@@ -219,16 +210,14 @@ Stable-beta gate:
 - Migration and restore tests cover all supported beta releases.
 - One deployment can be operated without undocumented manual database changes.
 
-### Release candidates: client convergence
+### Release candidates: backend stabilization
 
-Release candidates freeze declared API profiles and stabilize all supported
-client surfaces.
+Release candidates freeze declared API profiles and stabilize the backend release.
 
 Deliverables:
 
 - Web Library compatibility matrix
 - Browser session and attachment CORS hardening
-- Accessibility and localization pass
 - NixOS, OCI, and Compose release artifacts
 - Upgrade, backup, restore, and disaster-recovery documentation
 - Security review and release threat model
@@ -245,7 +234,9 @@ Exit criteria for 1.0:
 
 ## Current work
 
-Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
+Tasks 1 to 21, 22a and 27 are merged. Task 25 serves individual settings.
+Its remaining contract cases are listed under Task 25. Task 33 has
+a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 
 ### Wave D: browser API semantics
 
@@ -275,10 +266,15 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
     omits trashed items unless `includeTrashed` is set. Verify tag deletion
     fixtures for both libraries. Task 19 exercises the personal route with
     the `tags` parameter.
-  - [ ] 22c. Full-text index, versions, bulk and per-item reads and writes, and
-    the global `/groups` listing.
+  - [ ] 22c. Preserve the verified group JSON, versions, paging and membership
+    behavior while adding the full-text index and per-item PUT. Verify the existing version listing,
+    per-item GET, and bulk POST against their inventory fixtures.
 - [ ] 23. Implement single-object conditional CRUD
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L`; pinned single-object request/response fixtures pass for user/group.
+  - Build object-version writes on the verified personal and group GET and
+    HEAD routes. Bring bulk-write preconditions and per-object results into parity
+    with the pinned contract.
+  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L`; pinned
+    single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Add children, publications and collection hierarchy views
   - Includes the publications tag listing (`/publications/items/tags`).
   - Index `data->>'parentItem'` and `data->>'parentCollection'`; 22a counts
@@ -286,11 +282,18 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
   - Add the group `createdByUser`/`lastModifiedByUser` and the attachment
     `enclosure` links that 22a leaves out of the envelope.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L` checks actual tree/details/publications fixtures.
-- [ ] 25. Add individual-setting conditional operations
+- [ ] 25. Complete the contract proof for individual settings
+  - Reads and conditional updates are merged. Complete the six partial GET, PUT and DELETE
+    contracts for the personal and private-group scopes. Prove the missing
+    setting, stale version and private-group admin-only denial cases.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync .#checks.x86_64-linux.nixos-key-auth -L`.
 - [ ] 26. Add browser attachment URL and ranged read contracts
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L`; actual file-URL text resolves to correct bytes/range.
-### Wave E: exports, Web packaging, deployment
+  - Document bucket CORS for the UI origin. Exercise a signed full or ranged
+    GET in the browser without session credentials and check expiry.
+  - `nixos-sync` checks the signed file URL and ranged bytes.
+    `nixos-web-library` checks the bucket CORS response and expiry in Chromium.
+
+### Wave E: exports and external Web Library
 
 - [x] 27. Package pinned internal translation engine
   - Acceptance: `nix build .#packages.x86_64-linux.translation-server -L` succeeds in sandbox with complete pinned dependency closure.
@@ -305,15 +308,50 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
     `NODE_CONFIG`, so a deployer override replaces the loopback default.
 - [ ] 28. Implement all advertised export formats
   - Replaces the 400 that 22a returns for every export `format=` value.
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-web-library -L`; every advertised format has content/MIME fixture checked against same pinned real engine.
-- [ ] 29. Package complete upstream Web Library assets
-  - Acceptance: `nix build .#packages.x86_64-linux.web-library -L` creates HTML, JS/CSS, reader/editor/worker/font/locale/style assets from complete sandbox closure.
-- [ ] 30. Connect Web UI through session-bound gateway
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-web-library -L` loads real packaged UI, maps current user and calls real authorized API.
-- [ ] 31. Make Web the supported deployment surface
-  - Acceptance: `nix build .#packages.x86_64-linux.xotero .#packages.x86_64-linux.web-library .#packages.x86_64-linux.translation-server -L`; targeted module evaluation passes with only OIDC secrets.
-- [ ] 32. Add real browser contract integration gate
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-web-library -L` returns successful real rendered browser assertions and network trace.
+  - Verify response bodies and MIME types over HTTP against the pinned real
+    engine for both personal and private group libraries.
+- [ ] 29. Pin the external Web Library assets used for compatibility
+  - Record the upstream build and asset revisions in the inventory. The
+    deployer or browser fixture supplies the build, including its reader,
+    editor, worker, font, locale, and style dependencies.
+  - Verify that every required asset loads from the test deployment at its pin.
+- [ ] 30. Connect external Web Library through a session-bound gateway
+  - The web session endpoints, browser configuration and read-only gateway
+    under `/xotero/web/` exist. Add session writes with the same library
+    permissions and keep long-lived API keys out of the browser.
+  - Add an optional trusted HTTPS UI origin to the API server and its NixOS
+    module. In split mode, allow credentials for that exact origin, set
+    `Vary: Origin` and use `SameSite=None; Secure` session cookies. Keep
+    `SameSite=Lax` for a shared origin.
+  - Define which proxy can supply verified OIDC identity headers.
+    Exercise origin and CSRF checks, exact OIDC identity mapping, and
+    revocation. Verify the configuration and the gateway against
+    `global.web.config` and `global.web.gateway` in the inventory.
+- [ ] 31. Document standalone server installation and external UI routing
+  - Verify the server package and NixOS module install without a UI package.
+    Document an HTTPS reverse proxy that sends UI and static assets to the
+    external host and session, configuration, and API requests to xotero.
+    The UI host configures the pinned client's API address and credential
+    mode (`include` for separate origins). The release's template helper
+    uses a default client targeting api.zotero.org. A host-side adapter routes
+    template requests to the configured API and adds the CSRF token on writes.
+    In split deployments the proxy forwards OPTIONS to xotero. Task 27
+    supplies the export engine.
+- [ ] 32. Extend the real browser compatibility check
+  - The pinned 1.8.3 UI already signs in, lists a private item and signs out
+    in Chromium with the UI host and API behind a shared HTTPS origin.
+  - Serve the pinned UI and API at one HTTPS origin and at two configured
+    HTTPS origins. Prove login, private listing, editing and logout. Verify
+    that the browser sends OPTIONS without credentials and the API replies
+    with the exact UI origin, `Access-Control-Allow-Credentials: true` and
+    `Vary: Origin`. Check the cookie attributes in each deployment. Reject
+    an untrusted origin without issuing a cookie or changing data. Verify
+    that a third host receives no credentials. Read signed storage bytes from
+    the UI and verify expiry under Task 26. Record UI results and requests.
+  - Extend the browser check to prove item creation, edit, reload, and session
+    revocation once conditional writes are ready. Verify templates use the same
+    deployment and writes carry the required Origin and CSRF token.
+
 ### Wave F: operations and release gates
 
 - [ ] 33. Add controlled explicit migration command
@@ -339,14 +377,42 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; dependency transitions yield correct liveness/readiness.
 - [ ] 37. Prove backup, restore and upgrade recovery
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L` restores separate DB/bucket/secret fixture and verifies full logical manifest plus Web login/file retrieval.
-- [ ] 38. Wire focused release checks and web-only output guard
-  - Acceptance: `nix build .#checks.x86_64-linux.web-only-surface .#checks.x86_64-linux.formatting -L`; `nix eval --json .#packages --apply builtins.attrNames` and targeted per-system attrs confirm intended surfaces.
-### Wave G: Web journeys and handoff
+- [ ] 38. Verify standalone backend release outputs
+  - Inspect the flake packages and NixOS module and build the backend release.
+    Check that the release and its runtime closure install without Web Library.
+    Keep the pinned schema and optional translation engine available.
+  - Future release checks should confirm these outputs and formatting. Use
+    `nix eval --json .#packages.x86_64-linux --apply builtins.attrNames` to list
+    the Linux packages.
 
-- [ ] 39. Exercise complete first-class Web workflows
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-web-library .#checks.x86_64-linux.nixos-admin -L` plus live browser exercise; rendered expected data and network responses agree.
-- [ ] 40. Reconcile local guidance and release ledger
-  - Acceptance: Direct agent prose review against actual commands/outputs; `git diff --cached --name-only` has no docs/plans/AGENTS, and read-only `git status --short` accounts for every path.
+### Wave G: Web workflows and handoff
+
+- [ ] 39. Exercise the authenticated Web Library workflows
+  - Inventory the active features of Web Library 1.8.3. Record a browser
+    result for each feature in personal and private group libraries wherever
+    the UI offers it. Check rendered data against the API response and stored
+    state. Test the permission denial for actions the user cannot perform.
+  - Exercise search, filters, sorting, paging, saved searches, nested
+    collections, trash, and publications. Reopen the selected item after a reload.
+  - Create, edit and delete items, notes, collections and tags. Save settings
+    and verify a conflicting edit from another session.
+  - Exercise group discovery, role-limited writes and owner removal of a
+    member. Verify the removed member loses group and item access and cannot
+    obtain a new file URL. Voluntary departure is deferred.
+  - Upload and replace an attachment, compare downloaded bytes, open a PDF,
+    and verify annotation and page rotation behavior in the reader.
+  - Search indexed text, reindex, export items and collections, and generate
+    citations and bibliographies with two styles.
+  - Exercise configured identifier lookup, recognition and streaming services.
+    Verify error handling, credential scope and destinations. Compare request
+    counts and p95 for each journey with its baseline before the handoff.
+- [ ] 40. Publish the supported API and verify the release criteria
+  - Reconcile the supported contract list with the actual checks and outputs.
+    Record Web Library compatibility separately from production readiness.
+    Production readiness also requires Tasks 33 to 38 and audits F1 to F4.
+  - Review guidance against actual commands and outputs. Check staged paths
+    against commit scope and keep documentation in separate commits.
+
 ### Final audits
 
 - [ ] F1. Plan compliance audit
@@ -360,10 +426,6 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
 - **P1** blocks an alpha-quality operational or compatibility claim.
 - **P2** should be addressed before a stable release.
 
-### P0: immediate cleanup
-
-- [ ] Make README status text agree with the current multi-user server.
-
 ### P1: schema and migrations
 
 - [ ] Document backup-before-upgrade and rollback-by-restore procedures.
@@ -374,16 +436,15 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
 
 - [ ] Centralize Zotero error, version-header, pagination, and conditional-write
   responses so handlers cannot silently omit contract details.
-- [ ] Separate current verified behavior in `docs/API.md` from target support.
 - [ ] Inventory API-version, schema-version, content-negotiation, conditional
   request, pagination, and output-format edge cases. Plan Task 22.
 - [ ] Match dataserver sort keys. Title sort uses `data->>'title'` instead of
   `sortTitle`, creator sort uses the first creator's last name instead of the
   creator summary, and `parsedDate` is a reduced port of
-  `Zotero_Date::strToDate`. Resolve after 22c and before Task 30 connects the
-  Web UI, because the UI orders every list by these keys.
+  `Zotero_Date::strToDate`. Verify the full page order with the Task 22b item
+  listing fixtures.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
-  but it has no separate proxy setting. Plan Task 31.
+  but it has no separate proxy setting. See Task 30.
 
 ### P1: operations
 
@@ -402,8 +463,8 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
 
 ### P1: test and quality gates
 
-- [ ] Add a real browser gate for upstream Web Library. Direct HTTP integration
-  tests are not a client-compatibility substitute. Plan Task 32.
+- [ ] Extend the Chromium private-library read check to editing and separate
+  UI and API origins. See Task 32.
 - [ ] Confirm two-user, two-library, same-object-key isolation coverage.
 - [ ] Add backup and restore tests. Plan Task 37.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
@@ -436,11 +497,11 @@ Tasks 1 to 21 are merged. See `docs/TASK.md` for task order and dependencies.
 | Normalize identities, keys, libraries, groups, and memberships      | Accepted   | Security invariants require relational constraints                     |
 | Authenticate OIDC at a trusted reverse proxy                        | Accepted   | Keeps provider-specific protocol outside xotero                        |
 | Map `(issuer, subject)` to local users                              | Accepted   | Email is not a stable identity key                                     |
-| Use pinned upstream Web Library as the only client                  | Accepted   | See ADR 0002                                                           |
+| Use pinned upstream Web Library as the only human-facing client      | Accepted   | See ADR 0002                                                           |
 | Keep `/keys/sessions` and `/login` login sessions                   | Accepted   | See ADR 0002                                                           |
 | Use patched official Zotero throughout pre-alpha                    | Superseded | Desktop support is removed                                             |
-| Begin custom browser Web Library after stable beta                  | Superseded | Upstream Web Library is packaged instead                               |
-| Begin custom agent-first client at alpha                            | Superseded | Web Library is the only client                                         |
+| Begin custom browser Web Library after stable beta                  | Superseded | The deployer hosts upstream Web Library                               |
+| Begin custom agent-first client at alpha                            | Superseded | Agents use the public HTTP API                                         |
 | Harden multi-user behavior during beta                              | Accepted   | Functional support precedes production security/concurrency claims     |
 | Keep agent provider credentials in native agent runtimes            | Accepted   | Enables subscriptions without credential extraction                    |
 | Separate tool adapters from optional session adapters               | Superseded | No dedicated GUI needs session adapters                                |
