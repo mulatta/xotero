@@ -409,7 +409,9 @@ filtering, and the paging and sorting parameters above. Use `||` for
 alternatives and a leading `-` to exclude an item type. Repeat `tag` to
 require a match for each tag parameter. Listings exclude trashed items unless
 the request includes `includeTrashed=1`. The default
-`titleCreatorYear` mode searches titles, creators, and dates.
+`titleCreatorYear` mode searches titles, creators, and dates. When the reader
+has notes access, this search also matches the first-line title of a note.
+Item listings and item-scoped tag listings use the same case-insensitive search.
 `qmode=everything` also searches stored full text.
 
 Item listings include `/items/top` for items without a parent and `/items/trash`
