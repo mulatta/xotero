@@ -203,7 +203,7 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
            values (1, 'item', 'QPSITEM2', 11,
                    '{"key":"QPSITEM2","version":11,"itemType":"book","title":"Preserved book"}'),
                   (1, 'item', 'ATTACH22', 11,
-                   '{"itemType":"attachment","linkMode":"imported_file","filename":"preserved.pdf"}');
+                   '{"key":"ATTACH22","version":11,"itemType":"attachment","linkMode":"imported_file","filename":"preserved.pdf"}');
            insert into setting (library_id, key, version, value)
            values (1, 'tagColors', 12, '[{"name":"kept","color":"#ff0000"}]');
            insert into fulltext
