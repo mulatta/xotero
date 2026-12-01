@@ -278,8 +278,12 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
 
 - Group item `meta.createdByUser` and `meta.lastModifiedByUser`, and the
   `links.attachment` and `links.enclosure` file links, are not emitted.
-- `itemKey`, `collectionKey` and `searchKey` batch reads still return bare
-  `{key, version, data}` objects (Task 22b).
+- An `itemKey` selection on `/items` returns normal item envelopes, a
+  result count and pagination links when another page exists. The selection
+  limit defaults to 100. An explicitly empty or entirely invalid key list
+  returns zero results. A key-only JSON request on `/items/top` keeps its
+  original `{key, version, data}` response, as do collection and search
+  batch reads.
 - Query filters and tag listings below are inventory targets for Task 22b.
 
 ## Read/query API (CLI-facing extension)
@@ -297,7 +301,7 @@ Item listings (`GET /users/<id>/items?format=json`) accept:
 |---|---|
 | `q` + `qmode` | Search term. `titleCreatorYear` (default) matches title/creators/date; `everything` also matches stored full-text content. |
 | `itemType` | Filter by type (`book`; OR via `a \|\| b`; negate via `-note`). |
-| `tag` | Filter by tag (repeat for AND, `\|\|` for OR). |
+| `tag` | Repeat for AND, use `\|\|` for OR, prefix a term with `-` to exclude a tag, and use `\-` for a literal leading hyphen. |
 | `sort`, `direction`, `limit`, `start`, `since` | See Listings. |
 | `includeTrashed` | Include trashed items (excluded by default). |
 
