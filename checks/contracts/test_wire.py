@@ -265,3 +265,23 @@ def test_hierarchy_fixtures_select_children_of_the_requested_parent(scope):
             assert cases["item-children.versions"]["response"]["body"] == {
                 obj["key"]: obj["version"] for obj in children
             }
+
+
+@pytest.mark.parametrize("scope", ["personal", "private-group"])
+def test_selected_fixtures_use_the_current_item_and_a_trashed_item(scope):
+    cases = {
+        entry["contract"].removeprefix(scope + "."): entry
+        for entry in json.loads((DATA / (scope + ".json")).read_text())
+    }
+    for target, source in [
+        ("items.selected-details", "items.stable-page"),
+        ("items.trash-selected", "items-trash.json"),
+    ]:
+        fixture = cases[target]
+        keys = fixture["request"]["query"]["itemKey"].split(",")
+        expected = [
+            obj for obj in cases[source]["response"]["body"] if obj["key"] in keys
+        ]
+        assert expected
+        assert fixture["response"]["body"] == expected
+        assert fixture["response"]["headers"]["Total-Results"] == str(len(expected))

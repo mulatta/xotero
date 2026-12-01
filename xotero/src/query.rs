@@ -155,10 +155,11 @@ pub enum Sort {
     Extra,
     AddedBy,
     ServerDateModified,
+    ItemKeyList,
 }
 
 impl Sort {
-    const ALL: [(&'static str, Sort); 17] = [
+    const ALL: [(&'static str, Sort); 18] = [
         ("dateModified", Sort::DateModified),
         ("dateAdded", Sort::DateAdded),
         ("title", Sort::Title),
@@ -176,6 +177,7 @@ impl Sort {
         ("extra", Sort::Extra),
         ("addedBy", Sort::AddedBy),
         ("serverDateModified", Sort::ServerDateModified),
+        ("itemKeyList", Sort::ItemKeyList),
     ];
 
     fn parse(value: &str, kind: ListKind) -> Result<Self, Unsupported> {
@@ -232,8 +234,8 @@ impl Sort {
     /// creator's last name; the rest read a top-level jsonb field. xotero
     /// records no adding user, so `addedBy` orders by `dateAdded`, and keeps
     /// no separate server timestamp, so `serverDateModified` by `dateModified`.
-    pub fn order_expr(self) -> &'static str {
-        match self {
+    pub fn order_expr(self) -> Option<&'static str> {
+        Some(match self {
             Sort::DateModified | Sort::ServerDateModified => "data->>'dateModified'",
             Sort::DateAdded | Sort::AddedBy => "data->>'dateAdded'",
             Sort::Title => "data->>'title'",
@@ -249,7 +251,8 @@ impl Sort {
             Sort::CallNumber => "data->>'callNumber'",
             Sort::Rights => "data->>'rights'",
             Sort::Extra => "data->>'extra'",
-        }
+            Sort::ItemKeyList => return None,
+        })
     }
 }
 
@@ -294,11 +297,22 @@ impl Listing {
         let format = Format::parse(params.get("format"))?;
 
         // Upstream moves `sort=asc|desc` to the direction of the default sort.
-        let (sort, sort_direction) = match params.get("sort") {
-            None => (Sort::DateModified, None),
-            Some(value @ ("asc" | "desc")) => (Sort::DateModified, Some(Direction::parse(value)?)),
-            Some(value) => (Sort::parse(value, kind)?, None),
+        let raw_sort = params.get("sort");
+        let (sort, sort_direction) = if params.get("order") == Some("itemKeyList") {
+            let direction = raw_sort.and_then(|value| Direction::parse(value).ok());
+            (Sort::parse("itemKeyList", kind)?, direction)
+        } else {
+            match raw_sort {
+                None => (Sort::DateModified, None),
+                Some(value @ ("asc" | "desc")) => {
+                    (Sort::DateModified, Some(Direction::parse(value)?))
+                }
+                Some(value) => (Sort::parse(value, kind)?, None),
+            }
         };
+        if sort == Sort::ItemKeyList && params.get("itemKey").is_none_or(str::is_empty) {
+            return Err(Unsupported);
+        }
         let direction = match (sort_direction, params.get("direction")) {
             (Some(direction), _) => direction,
             (None, Some(value)) => Direction::parse(value)?,
@@ -306,9 +320,13 @@ impl Listing {
         };
 
         // Like upstream, a non-positive or unparseable limit keeps the default.
-        let limit = match params.get("limit").and_then(|s| s.parse::<i64>().ok()) {
-            Some(n) if n > 0 => format.max_limit().map_or(n, |max| n.min(max)),
-            _ => format.default_limit(),
+        let limit = if kind == ListKind::Items && params.get("itemKey").is_some() {
+            100
+        } else {
+            match params.get("limit").and_then(|s| s.parse::<i64>().ok()) {
+                Some(n) if n > 0 => format.max_limit().map_or(n, |max| n.min(max)),
+                _ => format.default_limit(),
+            }
         };
         let start = params
             .get("start")
@@ -350,6 +368,16 @@ impl Listing {
         if let Some(since) = self.since {
             out.push(("since".into(), since.to_string()));
         }
+        if let Some(keys) = params.get("itemKey") {
+            out.push(("itemKey".into(), keys.into()));
+        }
+        out.extend(
+            params
+                .all("tag")
+                .into_iter()
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| ("tag".into(), value.into())),
+        );
         for (name, default) in FILTER_DEFAULTS {
             let values = params.all(name);
             if values.is_empty() {
@@ -388,16 +416,14 @@ impl Listing {
 
 /// Upstream filter parameters and their defaults, as `getNonDefaultParams`
 /// compares them. `includeTrashed` defaults to 0, which PHP equates with "0".
-const FILTER_DEFAULTS: [(&str, &str); 10] = [
+const FILTER_DEFAULTS: [(&str, &str); 8] = [
     ("collectionKey", ""),
     ("include", "data"),
     ("includeTrashed", "0"),
-    ("itemKey", ""),
     ("itemType", ""),
     ("q", ""),
     ("qmode", ""),
     ("searchKey", ""),
-    ("tag", ""),
     ("tagType", ""),
 ];
 
@@ -408,6 +434,12 @@ pub enum TrashFilter {
     Only,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct TagFilter {
+    pub names: Vec<String>,
+    pub negated: bool,
+}
+
 /// A parsed item listing request: a search term, filters and the shared
 /// listing window. Built from the query string; consumed by `store::query_items`.
 #[derive(Debug)]
@@ -415,9 +447,8 @@ pub struct ItemQuery {
     pub q: Option<String>,
     pub qmode: QMode,
     pub item_type: TypeFilter,
-    /// AND of OR-groups: each repeated `tag` param is one group, `||`-split into
-    /// alternatives. An item must carry a tag from every group.
-    pub tags: Vec<Vec<String>>,
+    pub item_keys: Option<Vec<String>>,
+    pub tags: Vec<TagFilter>,
     pub listing: Listing,
     pub trash: TrashFilter,
     pub top: bool,
@@ -432,18 +463,32 @@ impl ItemQuery {
             .filter(|s| !s.is_empty())
             .map(String::from);
 
+        let item_keys = params.get("itemKey").map(|keys| {
+            keys.split(',')
+                .filter(|key| crate::http::validation::valid_object_key(key))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        });
+
         let tags = params
             .all("tag")
             .into_iter()
-            .map(|group| {
-                group
+            .filter_map(|group| {
+                let group = group.trim();
+                let negated = group.starts_with('-');
+                let group = if negated || group.starts_with(r"\-") {
+                    &group[1..]
+                } else {
+                    group
+                };
+                let names: Vec<_> = group
                     .split("||")
                     .map(str::trim)
-                    .filter(|t| !t.is_empty())
+                    .filter(|name| !name.is_empty())
                     .map(String::from)
-                    .collect::<Vec<_>>()
+                    .collect();
+                (!names.is_empty()).then_some(TagFilter { names, negated })
             })
-            .filter(|group: &Vec<String>| !group.is_empty())
             .collect();
 
         let trash = match params.get("includeTrashed") {
@@ -451,12 +496,18 @@ impl ItemQuery {
             _ => TrashFilter::Exclude,
         };
 
+        let listing = Listing::parse(params, ListKind::Items)?;
+        if listing.sort == Sort::ItemKeyList && item_keys.as_ref().is_none_or(Vec::is_empty) {
+            return Err(Unsupported);
+        }
+
         Ok(ItemQuery {
             q,
             qmode: QMode::parse(params.get("qmode")),
             item_type: TypeFilter::parse(params.get("itemType")),
+            item_keys,
             tags,
-            listing: Listing::parse(params, ListKind::Items)?,
+            listing,
             trash,
             top: false,
             collection: None,
@@ -525,7 +576,37 @@ mod tests {
     fn tags_repeat_for_and_pipe_for_or() {
         // Two repeated params -> two AND groups; the second has two OR alternatives.
         let q = query("tag=urgent&tag=todo || later");
-        assert_eq!(q.tags, vec![vec!["urgent"], vec!["todo", "later"]]);
+        assert_eq!(
+            q.tags,
+            [
+                TagFilter {
+                    names: vec!["urgent".into()],
+                    negated: false,
+                },
+                TagFilter {
+                    names: vec!["todo".into(), "later".into()],
+                    negated: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn negative_tag_groups_and_literal_hyphen_are_distinct() {
+        let q = query("tag=-one%20||%20two&tag=%5C-literal");
+        assert_eq!(
+            q.tags,
+            [
+                TagFilter {
+                    names: vec!["one".into(), "two".into()],
+                    negated: true,
+                },
+                TagFilter {
+                    names: vec!["-literal".into()],
+                    negated: false,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -561,12 +642,12 @@ mod tests {
         assert_eq!(query("direction=asc").listing.direction, Direction::Asc);
         assert_eq!(
             Sort::Creator.order_expr(),
-            "data->'creators'->0->>'lastName'"
+            Some("data->'creators'->0->>'lastName'")
         );
         // date/itemType sort via the generated columns (migration 0006).
         assert_eq!(query("sort=date").listing.sort, Sort::Date);
-        assert_eq!(Sort::Date.order_expr(), "date_year");
-        assert_eq!(Sort::ItemType.order_expr(), "item_type");
+        assert_eq!(Sort::Date.order_expr(), Some("date_year"));
+        assert_eq!(Sort::ItemType.order_expr(), Some("item_type"));
     }
 
     fn listing(raw: &str, kind: ListKind) -> Result<Listing, Unsupported> {
@@ -615,6 +696,36 @@ mod tests {
         assert_eq!(
             listing("since=17", ListKind::Items).unwrap().since,
             Some(17)
+        );
+    }
+
+    #[test]
+    fn selected_item_sort_requires_keys_and_accepts_legacy_alias() {
+        let input = "itemKey=QBQQK223,QART2223";
+        let modern = listing(&format!("{input}&sort=itemKeyList"), ListKind::Items).unwrap();
+        let legacy = listing(
+            &format!("{input}&order=itemKeyList&sort=asc"),
+            ListKind::Items,
+        )
+        .unwrap();
+        assert_eq!(modern.sort.name(), "itemKeyList");
+        assert_eq!(modern.sort, legacy.sort);
+        assert_eq!(modern.direction, Direction::Asc);
+        assert_eq!(legacy.direction, Direction::Asc);
+        assert!(listing("itemKey=&sort=itemKeyList", ListKind::Items).is_err());
+    }
+
+    #[test]
+    fn selected_item_paging_preserves_filter_groups() {
+        assert_eq!(
+            link_params("itemKey=QBQQK223,QART2223&format=keys&tag=shared&tag=-blocked"),
+            pairs(&[
+                ("format", "keys"),
+                ("itemKey", "QBQQK223,QART2223"),
+                ("limit", "100"),
+                ("tag", "-blocked"),
+                ("tag", "shared"),
+            ])
         );
     }
 
@@ -689,7 +800,8 @@ mod tests {
                 ("itemType", "book"),
                 ("q", "rust"),
                 ("since", "17"),
-                ("tag", "a,b")
+                ("tag", "a"),
+                ("tag", "b"),
             ])
         );
         assert_eq!(link_params("sort=asc"), pairs(&[("direction", "asc")]));
@@ -698,7 +810,7 @@ mod tests {
     #[test]
     fn server_date_modified_sorts_by_date_modified() {
         let l = listing("sort=serverDateModified", ListKind::Items).unwrap();
-        assert_eq!(l.sort.order_expr(), "data->>'dateModified'");
+        assert_eq!(l.sort.order_expr(), Some("data->>'dateModified'"));
         assert_eq!(l.direction, Direction::Asc);
     }
 
@@ -706,7 +818,7 @@ mod tests {
     fn order_by_ties_break_on_version_then_key() {
         let order = |raw| {
             let l = listing(raw, ListKind::Items).unwrap();
-            l.order_by(Some(l.sort.order_expr()))
+            l.order_by(l.sort.order_expr())
         };
         // Empty-first sorts: empties are the lowest values.
         assert_eq!(

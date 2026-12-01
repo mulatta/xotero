@@ -69,7 +69,6 @@ def validate_fixture(contract: Contract, fixture: Fixture) -> None:
     for name, value in {
         "{userId}": "101",
         "{groupId}": "303",
-        "{key}": "BQQK2222",
         "{collectionKey}": "CQLL2222",
         "{settingKey}": "tagColors",
         "{id}": "202",
@@ -79,7 +78,11 @@ def validate_fixture(contract: Contract, fixture: Fixture) -> None:
     }.items():
         path = path.replace(name, value)
     require(fixture.scope == contract.scope, f"{identity}: scope mismatch")
-    require(request.path == path, f"{identity}: path/library mismatch")
+    path_pattern = re.escape(path).replace(re.escape("{key}"), OBJECT_KEY.pattern)
+    require(
+        re.fullmatch(path_pattern, request.path) is not None,
+        f"{identity}: path/library mismatch",
+    )
     require(request.method == contract.method, f"{identity}: method mismatch")
     require(
         request.authorization == contract.authorization,

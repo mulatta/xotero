@@ -212,23 +212,25 @@ with subtest("the login consent endpoint validates the session token"):
     assert http_code(f"{base}/keys/sessions/nope") == "404"
 
 
-def public(path):
+def fetch_public(path):
     status = machine.succeed(
         f"curl -sS -D /tmp/public.h -o /tmp/public.b -w '%{{http_code}}' '{base}{path}'"
     )
-    return (
-        int(status),
-        machine.succeed("cat /tmp/public.b"),
-        machine.succeed("cat /tmp/public.h").lower(),
-    )
+    return int(status), machine.succeed("cat /tmp/public.h").lower()
+
+
+def public(path):
+    status, headers = fetch_public(path)
+    return status, machine.succeed("cat /tmp/public.b"), headers
 
 
 with subtest("public metadata and templates follow the pinned schema"):
     # No API key: Web Library reads these before any library is selected.
-    status, body, head = public("/schema")
+    status, head = fetch_public("/schema")
     assert status == 200 and "content-type: application/json" in head, (status, head)
-    assert body == machine.succeed("cat /etc/xotero-test/zotero-schema.json")
-    schema = json.loads(body)
+    machine.succeed("cmp /tmp/public.b /etc/xotero-test/zotero-schema.json")
+    with open(pinned_schema, "rb") as schema_file:
+        schema = json.load(schema_file)
     assert f"zotero-schema-version: {schema['version']}" in head, head
     special = {"note", "attachment", "annotation"}
     regular = [t for t in schema["itemTypes"] if t["itemType"] not in special]
@@ -1694,12 +1696,11 @@ psql(
 )
 
 
-def listing_get(url):
-    """Return (status, headers, body) of a GET with the listing key."""
+def listing_get(url, request_auth=listing_auth):
     machine.succeed("rm -f /tmp/listing.headers /tmp/listing.body")
     status = machine.succeed(
         f"curl -s -g -D /tmp/listing.headers -o /tmp/listing.body -w '%{{http_code}}' "
-        f"{shlex.quote(url)} {listing_auth}"
+        f"{shlex.quote(url)} {request_auth}"
     ).strip()
     raw = machine.succeed("base64 -w0 /tmp/listing.headers")
     headers = {}
@@ -1728,7 +1729,7 @@ def seed_listing(prefix, library_id):
 
 def listing_keys(fmt, body):
     if fmt == "keys":
-        return body.split("\n")[:-1]
+        return [] if body == "\n" else body.split("\n")[:-1]
     parsed = json.loads(body)
     return [o["key"] for o in parsed] if isinstance(parsed, list) else list(parsed)
 
@@ -1753,6 +1754,12 @@ listing_sets = (
     + [
         "items.stable-page",
         "items.since-refresh",
+        "item.get",
+        "collection.get",
+        "search.get",
+        "failure.absent-object",
+        "items.selected-details",
+        "items.trash-selected",
         "unsupported.unknown-format",
         "unsupported.atom",
         "unsupported.invalid-sort",
@@ -1931,6 +1938,393 @@ with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as d
         "sudo -u xotero python3 -c " + shlex.join([snapshot_probe, base, listing_key]),
         timeout=60,
     )
+
+with subtest("single object GET and HEAD use the authorized library and object version"):
+    object_probe = r'''
+import http.client
+import json
+import socket
+import sys
+from urllib.parse import urlsplit
+
+address, key = sys.argv[1:]
+server = urlsplit(address)
+host, port = server.hostname or "", server.port or 0
+assert host and port, address
+personal = "/users/101"
+group = "/groups/303"
+
+
+def request(path, method="GET", token=key, extra=None, body=None):
+    headers = {"Zotero-API-Key": token, "Zotero-API-Version": "3"}
+    headers.update(extra or {})
+    if method == "HEAD":
+        headers.update({"Host": server.netloc, "Connection": "close"})
+        fields = "".join(f"{name}: {value}\r\n" for name, value in headers.items())
+        with socket.create_connection((host, port), timeout=10) as connection:
+            connection.sendall(f"HEAD {path} HTTP/1.1\r\n{fields}\r\n".encode())
+            with connection.makefile("rb") as stream:
+                status = int(stream.readline().split()[1])
+                response_headers = http.client.parse_headers(stream)
+                return (
+                    status,
+                    {k.lower(): v for k, v in response_headers.items()},
+                    stream.read(),
+                )
+    connection = http.client.HTTPConnection(host, port, timeout=10)
+    try:
+        connection.request(method, path, body, headers)
+        response = connection.getresponse()
+        return (
+            response.status,
+            {k.lower(): v for k, v in response.getheaders()},
+            response.read(),
+        )
+    finally:
+        connection.close()
+
+
+path = personal + "/items/BQQK2222"
+status, _, body = request(path)
+assert status == 200, (path, status, body)
+assert json.loads(body)["data"]["title"] == "Private research", body
+
+status, group_headers, group_body = request(group + "/items/BQQK2222")
+assert status == 200, (status, group_body)
+assert json.loads(group_body)["data"]["title"] == "Private research", group_body
+status, library_headers, _ = request(personal + "/items?format=versions")
+assert status == 200, status
+status, _, body = request(
+    personal + "/items",
+    "PATCH",
+    extra={
+        "Content-Type": "application/json",
+        "If-Unmodified-Since-Version": library_headers["last-modified-version"],
+    },
+    body=json.dumps([{"key": "BQQK2222", "title": "Personal research"}]),
+)
+assert status == 200, (status, body)
+
+for prefix, kind, library_id, title in (
+    (personal, "user", 101, "Personal research"),
+    (group, "group", 303, "Private research"),
+):
+    for plural, singular, object_key in (
+        ("items", "item", "BQQK2222"),
+        ("collections", "collection", "CQLL2222"),
+        ("searches", "search", "SRCH2222"),
+    ):
+        collection = f"{prefix}/{plural}"
+        path = f"{collection}/{object_key}"
+        status, headers, body = request(path)
+        assert status == 200, (path, status, body)
+        obj = json.loads(body)
+        version = headers["last-modified-version"]
+        assert obj["key"] == object_key, obj
+        assert obj["version"] == int(version), obj
+        assert obj["library"]["id"] == library_id and obj["library"]["type"] == kind, (
+            obj
+        )
+        assert obj["links"]["self"]["href"] == address + path, obj
+        assert headers["content-type"] == "application/json", headers
+        assert "total-results" not in headers and "link" not in headers, headers
+        if plural == "items":
+            assert obj["data"]["title"] == title, obj
+        if plural == "searches":
+            assert "meta" not in obj, obj
+
+        status, batch_headers, body = request(
+            f"{collection}?{singular}Key={object_key}"
+        )
+        assert status == 200, (status, body)
+        assert int(batch_headers["last-modified-version"]) >= int(version), (
+            batch_headers
+        )
+        selected = obj if plural == "items" else {
+            "key": object_key,
+            "version": int(version),
+            "data": obj["data"],
+        }
+        assert json.loads(body) == [selected], body
+        status, _, body = request(f"{collection}?limit=100")
+        assert status == 200, (status, body)
+        assert [entry for entry in json.loads(body) if entry["key"] == object_key] == [
+            obj
+        ], obj
+
+        status, head, body = request(path, "HEAD")
+        assert (status, head["last-modified-version"], head["content-type"], body) == (
+            200,
+            version,
+            headers["content-type"],
+            b"",
+        ), (path, status, head, body)
+        assert "total-results" not in head and "link" not in head, head
+
+        for cursor in (str(int(version) - 1), version, str(int(version) + 1), "invalid"):
+            status, fresh, body = request(
+                path, extra={"If-Modified-Since-Version": cursor}
+            )
+            assert (status, fresh["last-modified-version"], json.loads(body)) == (
+                200,
+                version,
+                obj,
+            )
+
+        for method in ("GET", "HEAD"):
+            status, missing, body = request(
+                f"{collection}/MISSING2",
+                method,
+                extra={"If-Modified-Since-Version": "99999"},
+            )
+            assert status == 404 and "last-modified-version" not in missing, (
+                status,
+                missing,
+                body,
+            )
+            assert request(f"{collection}/invalid", method)[0] == 404, path
+            assert request(path, method, token="testtoken")[0] == 403, path
+
+status, headers, body = request(group + "/items/BQQK2222")
+assert (status, headers["last-modified-version"], body) == (
+    200,
+    group_headers["last-modified-version"],
+    group_body,
+)
+
+note = "/users/1/items/NTEDEL23"
+status, _, body = request(note, token="testtoken")
+assert status == 200 and json.loads(body)["data"]["itemType"] == "note", (status, body)
+for method in ("GET", "HEAD"):
+    status, headers, body = request(
+        note,
+        method,
+        token="task19-nonotes-write",
+        extra={"If-Modified-Since-Version": "99999"},
+    )
+    assert status == 404 and "last-modified-version" not in headers, (
+        status,
+        headers,
+        body,
+    )
+'''
+    machine.succeed("python3 -c " + shlex.join([object_probe, base, listing_key]))
+
+with subtest(
+    "single settings use object versions and isolate personal and group writes"
+):
+
+    def setting_request(
+        path, method="GET", data=None, version=None, credentials=listing_auth
+    ):
+        condition = (
+            f"-H 'If-Unmodified-Since-Version: {version}'"
+            if version is not None
+            else ""
+        )
+        payload = (
+            f"--data-binary {shlex.quote(json.dumps(data))}" if data is not None else ""
+        )
+        status = machine.succeed(
+            f"curl -sS -D /tmp/single-setting.headers -o /tmp/single-setting.body "
+            f"-w '%{{http_code}}' -X {method} {credentials} {condition} {payload} {base}{path}"
+        ).strip()
+        headers = machine.succeed("cat /tmp/single-setting.headers")
+        modified = next(
+            (
+                int(line.split(":", 1)[1])
+                for line in headers.splitlines()
+                if line.lower().startswith("last-modified-version:")
+            ),
+            None,
+        )
+        body = machine.succeed("cat /tmp/single-setting.body")
+        return int(status), modified, body
+
+    personal = "/users/101/settings"
+    group = "/groups/303/settings"
+    key = "tagColors"
+    personal_setting = f"{personal}/{key}"
+    group_setting = f"{group}/{key}"
+    personal_colors = [{"name": "personal", "color": "#ff6666"}]
+    group_colors = [{"name": "group", "color": "#6666ff"}]
+
+    def seed_setting(path, name, value):
+        status, version, _ = setting_request(path)
+        assert status == 200, (path, status)
+        status, written, _ = setting_request(
+            path, "POST", {name: {"value": value}}, version
+        )
+        assert (status, written) == (204, version + 1), (path, status, written)
+        return written
+
+    personal_version = seed_setting(personal, key, personal_colors)
+    group_version = seed_setting(group, key, group_colors)
+    library = seed_setting(group, "unrelated", True)
+
+    for path, version, value in (
+        (personal_setting, personal_version, personal_colors),
+        (group_setting, group_version, group_colors),
+    ):
+        status, modified, body = setting_request(path)
+        assert (status, modified) == (200, version), (path, status, modified, body)
+        assert json.loads(body) == {"value": value, "version": version}
+
+    status, modified, body = setting_request(f"{group}/missing")
+    assert (status, modified) == (404, None)
+    assert "error" in json.loads(body)
+    assert setting_request(group_setting, "PUT", {"value": []})[:2] == (428, None)
+    assert setting_request(
+        group_setting, "PUT", {"value": group_colors, "version": None}
+    )[:2] == (428, None)
+    for expected in (-1, "-1", "invalid"):
+        status, modified, body = setting_request(
+            group_setting, "PUT", {"value": group_colors, "version": expected}
+        )
+        assert (status, modified) == (
+            (400, None) if expected == "invalid" else (412, group_version)
+        ), (expected, status, modified, body)
+    assert setting_request(group_setting, "PUT", {"value": group_colors}, -1)[:2] == (
+        412,
+        group_version,
+    )
+    assert setting_request(
+        group_setting, "PUT", {"value": [], "version": group_version}, "invalid"
+    )[:2] == (400, None)
+    assert setting_request(group_setting, "PUT", {"value": []}, group_version - 1)[
+        :2
+    ] == (412, group_version)
+    assert setting_request(
+        group_setting, "PUT", {"value": [], "version": group_version}, group_version + 1
+    )[:2] == (400, None)
+    assert setting_request(group)[:2] == (200, library)
+
+    assert setting_request(
+        group_setting, "PUT", {"value": group_colors}, group_version
+    )[:2] == (204, library)
+    for expected in (str(group_version), None):
+        assert setting_request(
+            group_setting,
+            "PUT",
+            {"value": group_colors, "version": expected},
+            group_version,
+        ) == (204, library, "")
+    assert setting_request(group_setting)[:2] == (200, group_version)
+
+    psql(
+        "insert into group_memberships (group_id, user_id, role) values (303, 1, 'member')"
+    )
+    assert setting_request(group_setting, credentials=readonly)[:2] == (
+        200,
+        group_version,
+    )
+    protected_setting = f"{group}/attachmentRenameTemplate"
+    assert setting_request(protected_setting, "DELETE", credentials=auth)[:2] == (
+        404,
+        None,
+    )
+    assert setting_request(protected_setting, "DELETE", credentials=readonly)[0] == 403
+    status, modified, body = setting_request(
+        protected_setting, "PUT", {"value": "{{ title }}"}, credentials=auth
+    )
+    assert (status, modified) == (403, None)
+    assert "error" in json.loads(body)
+    assert setting_request(
+        group_setting,
+        "PUT",
+        {"value": personal_colors, "version": str(group_version)},
+        credentials=auth,
+    ) == (204, library + 1, "")
+    status, modified, body = setting_request(
+        group_setting, "PUT", {"value": group_colors}, group_version
+    )
+    assert (status, modified) == (412, library + 1), (status, modified, body)
+    assert "error" in json.loads(body)
+    assert setting_request(group)[:2] == (200, library + 1)
+    status, modified, body = setting_request(group_setting)
+    assert (status, modified, json.loads(body)) == (
+        200,
+        library + 1,
+        {"value": personal_colors, "version": library + 1},
+    )
+
+    assert setting_request(group_setting, "DELETE", credentials=readonly)[0] == 403
+    assert setting_request(group_setting, "DELETE") == (204, library + 2, "")
+    assert setting_request(group_setting, "DELETE")[:2] == (404, None)
+    assert setting_request(group_setting)[:2] == (404, None)
+    status, modified, body = setting_request(group)
+    assert (status, modified) == (200, library + 2)
+    assert key not in json.loads(body)
+    status, _, body = setting_request(f"/groups/303/deleted?since={library + 1}")
+    assert status == 200 and json.loads(body)["settings"] == [key], (status, body)
+    status, modified, body = setting_request(personal_setting)
+    assert (status, modified, json.loads(body)) == (
+        200,
+        personal_version,
+        {"value": personal_colors, "version": personal_version},
+    )
+
+    assert setting_request(group_setting, "PUT", {"value": group_colors}, 1)[0] == 412
+    for expected, status in ((-1, 412), ("-1", 412), ("0.5", 404)):
+        assert (
+            setting_request(
+                group_setting, "PUT", {"value": group_colors, "version": expected}
+            )[0]
+            == status
+        )
+    assert setting_request(group)[:2] == (200, library + 2)
+    create_body = shlex.quote(json.dumps({"value": group_colors}))
+    create = (
+        "-sS -o /dev/null -w '%{http_code}\n' -X PUT "
+        f"--data-binary {create_body} {base}{group_setting}"
+    )
+    creates = machine.succeed(
+        f"curl --parallel --parallel-immediate {listing_auth} {create} "
+        f"--next {auth} {create}"
+    )
+    assert sorted(creates.split()) == ["204", "428"], creates
+    status, modified, body = setting_request(group_setting)
+    assert (status, modified, json.loads(body)) == (
+        200,
+        library + 3,
+        {"value": group_colors, "version": library + 3},
+    )
+    status, _, body = setting_request(f"/groups/303/deleted?since={library + 1}")
+    assert status == 200 and json.loads(body)["settings"] == [], (status, body)
+
+    assert setting_request(
+        personal_setting, "PUT", {"value": []}, personal_version
+    ) == (204, personal_version + 1, "")
+    assert setting_request(personal_setting, "DELETE") == (
+        204,
+        personal_version + 2,
+        "",
+    )
+    assert setting_request(
+        personal_setting, "PUT", {"value": personal_colors, "version": None}, -1
+    ) == (204, personal_version + 3, "")
+    assert setting_request(personal_setting, "DELETE", version="invalid") == (
+        204,
+        personal_version + 4,
+        "",
+    )
+    assert setting_request(group_setting)[:2] == (200, library + 3)
+    protected_version = library + 4
+    assert setting_request(
+        protected_setting, "PUT", {"value": "{{ title }}", "version": 0}
+    ) == (204, protected_version, "")
+    assert setting_request(protected_setting, "DELETE", credentials=auth)[:2] == (
+        403,
+        None,
+    )
+    assert setting_request(protected_setting)[:2] == (200, protected_version)
+    assert setting_request(group)[:2] == (200, protected_version)
+    assert setting_request(protected_setting, "DELETE") == (
+        204,
+        protected_version + 1,
+        "",
+    )
+    psql("delete from group_memberships where group_id = 303 and user_id = 1")
 
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
@@ -3817,3 +4211,133 @@ finally:
     print(
         machine.succeed("python3 -u -c " + shlex.quote(retirement_probe), timeout=240)
     )
+
+with subtest("selected item queries intersect filters and preserve page ordering"):
+    for prefix, library_id in (("/users/101", 101), ("/groups/303", 303)):
+        rows = [
+            {
+                "key": "SELAAA22",
+                "itemType": "book",
+                "title": "Alpha",
+                "date": "1843",
+                "tags": [{"tag": "selected"}, {"tag": "-literal"}],
+                "creators": [{"creatorType": "author", "lastName": "Able"}],
+            },
+            {
+                "key": "SELBBB22",
+                "itemType": "book",
+                "title": "Beta",
+                "date": "1842",
+                "tags": [{"tag": "selected"}],
+                "creators": [{"creatorType": "author", "lastName": "Baker"}],
+            },
+            {
+                "key": "SELCCC22",
+                "itemType": "book",
+                "title": "Beta",
+                "date": "1842",
+                "tags": [{"tag": "selected"}, {"tag": "excluded"}],
+            },
+            {"key": "SELDDD22", "itemType": "book", "title": "Deleted", "deleted": True, "tags": [{"tag": "selected"}]},
+            {
+                "key": "SELNTE22",
+                "itemType": "note",
+                "parentItem": "SELAAA22",
+                "note": "Selected note",
+            },
+            {"key": "SELHIL22", "itemType": "annotation", "annotationType": "highlight"},
+        ]
+        if library_id == 303:
+            rows[0]["title"] = "Alpha group"
+        live_version = psql(f"select version from library where id = {library_id}").strip()
+        machine.succeed(
+            f"printf %s {shlex.quote(json.dumps(rows))} | curl -sf "
+            f"-X POST {base}{prefix}/items {listing_auth} "
+            f"-H 'If-Unmodified-Since-Version: {live_version}' "
+            f"-H 'Content-Type: application/json' --data-binary @- "
+            f"| jq -e '(.successful | length) == {len(rows)} and (.failed | length) == 0'"
+        )
+        version = str(int(live_version) + 1)
+        selected = "SELCCC22,SELBBB22,SELAAA22,SELAAA22,SELDDD22,ABSENT22"
+
+        def get_selected(fmt, expected, **filters):
+            params = urlencode({"format": fmt, **filters}, doseq=True)
+            status, headers, body = listing_get(f"{base}{prefix}/items?{params}")
+            assert status == 200, (prefix, params, status, body)
+            assert headers["last-modified-version"] == version, (params, headers)
+            assert headers["content-type"] == (
+                "text/plain" if fmt == "keys" else "application/json"
+            ), (params, headers)
+            assert headers["total-results"] == str(len(expected)), (params, headers)
+            assert listing_keys(fmt, body) == expected, (params, body)
+            return headers, body
+
+        for fmt in ("json", "keys", "versions"):
+            get_selected(
+                fmt, ["SELBBB22", "SELAAA22"],
+                itemKey=selected, sort="itemKeyList", tag=["selected", "-excluded"],
+            )
+            get_selected(
+                fmt, ["SELAAA22", "SELBBB22"],
+                itemKey=selected, sort="itemKeyList", direction="desc",
+                tag=["selected", "-excluded"],
+            )
+            get_selected(fmt, [], itemKey="SELHIL22", tag="-absent")
+            get_selected(fmt, ["SELAAA22"], itemKey=selected, tag=r"\-literal")
+            get_selected(fmt, [], itemKey="SELDDD22", includeTrashed=0)
+            get_selected(fmt, ["SELDDD22"], itemKey="SELDDD22", includeTrashed=1)
+            get_selected(fmt, ["SELBBB22"], itemKey=selected, q="Beta", tag="-excluded")
+            get_selected(fmt, [], itemKey="invalid", tag="selected")
+
+        status, headers, body = listing_get(
+            f"{base}{prefix}/items/top?format=json&itemKey=SELNTE22"
+        )
+        assert status == 200 and headers["last-modified-version"] == version, (status, headers)
+        assert listing_keys("json", body) == ["SELNTE22"], body
+
+        _, body = get_selected("json", ["SELAAA22"], itemKey="SELAAA22")
+        payload = json.loads(body)[0]
+        assert payload["library"]["id"] == library_id, payload
+        assert payload["data"]["title"] == rows[0]["title"], payload
+        assert payload["meta"]["numChildren"] == 1, payload
+        assert payload["links"]["self"]["href"] == f"{base}{prefix}/items/SELAAA22", payload
+        get_selected("keys", ["SELAAA22", "SELBBB22", "SELCCC22"], itemKey=selected, sort="title")
+        get_selected("keys", ["SELAAA22", "SELBBB22", "SELCCC22"], itemKey=selected, sort="creator")
+        get_selected("keys", ["SELBBB22", "SELCCC22", "SELAAA22"], itemKey=selected, sort="date", direction="asc")
+
+        params = urlencode({"itemKey": selected, "format": "keys", "start": 100, "tag": ["selected", "-excluded"]}, doseq=True)
+        status, headers, body = listing_get(f"{base}{prefix}/items?{params}")
+        assert status == 200 and body == "\n", (status, body)
+        assert headers["total-results"] == "2", headers
+        assert 'rel="next"' not in headers["link"], headers
+        first = next(
+            part.split(">")[0].lstrip(" <")
+            for part in headers["link"].split(", <")
+            if 'rel="first"' in part
+        )
+        status, headers, body = listing_get(first)
+        assert status == 200 and headers["total-results"] == "2", (status, headers)
+        assert listing_keys("keys", body) == ["SELBBB22", "SELAAA22"], body
+
+    token = "selected-items-no-notes"
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    psql(
+        f"""insert into api_keys (id, user_id, name, token_hash)
+            values (7102, 101, 'selected items no notes', decode('{token_hash}', 'hex'));
+            insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+            values (7102, true, false, false, false)"""
+    )
+    restricted_auth = f"-H 'Zotero-API-Key: {token}' -H 'Zotero-API-Version: 3'"
+    status, _, body = listing_get(f"{base}/users/101/items?itemKey=SELAAA22", restricted_auth)
+    assert status == 200 and json.loads(body)[0]["meta"]["numChildren"] == 0, (status, body)
+    for fmt in ("json", "keys", "versions"):
+        status, headers, body = listing_get(
+            f"{base}/users/101/items?format={fmt}&itemKey=SELNTE22,SELHIL22",
+            restricted_auth,
+        )
+        assert status == 200 and headers["total-results"] == "1", (status, headers)
+        assert listing_keys(fmt, body) == ["SELHIL22"], body
+        assert listing_get(
+            f"{base}/groups/303/items?format={fmt}&itemKey=SELAAA22",
+            restricted_auth,
+        )[0] == 403
