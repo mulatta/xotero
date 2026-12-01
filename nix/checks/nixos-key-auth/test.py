@@ -1364,6 +1364,7 @@ with subtest("library version lookup failures return 500 without version headers
                         current,
                     )
                 )
+        requests.append((f"{scope}/items", 200, "--data '[]'", "POST", current))
         for endpoint, method, body, status in (
             ("items", "POST", "[]", 200),
             ("settings", "POST", "{}", 204),
@@ -1416,7 +1417,6 @@ with subtest("library version lookup failures return 500 without version headers
                 400,
             ),
             ("/users/101/items", alice, "POST", "--data invalid-json", 400),
-            ("/users/101/items", alice, "POST", "--data '[]'", 428),
         ):
             assert (
                 version_response(
