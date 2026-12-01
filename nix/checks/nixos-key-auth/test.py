@@ -1155,6 +1155,22 @@ with subtest("non-default legacy attachment path survives the blob-key migration
     assert machine.succeed(f"curl -sf '{old_location}'").strip() == "old22"
     psql("delete from object where library_id = 22 and key = 'OLDLIB22'")
 
+with subtest("bearer credentials use the same managed key and library grants"):
+    items_url = f"{base}/users/101/items?format=versions"
+    direct = machine.succeed(f"curl -fsS -H 'Zotero-API-Key: {alice}' '{items_url}'")
+    bearer = machine.succeed(f"curl -fsS -H 'Authorization: Bearer {alice}' '{items_url}'")
+    assert json.loads(bearer) == json.loads(direct)
+    for credentials, expected in (
+        (f"-H 'Authorization: Bearer {bob}'", "403"),
+        (f"-H 'Authorization: Bearer {revoked}'", "403"),
+        ("-H 'Authorization: Bearer key=unknown'", "400"),
+        (f"-H 'Zotero-API-Key: {bob}' -H 'Authorization: Bearer {alice}'", "403"),
+    ):
+        status = machine.succeed(
+            f"curl -sS -o /dev/null -w '%{{http_code}}' {credentials} '{items_url}'"
+        ).strip()
+        assert status == expected, (status, expected)
+
 with subtest("current-key introspection returns the authenticated DB owner"):
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {alice}' {base}/keys/current |
