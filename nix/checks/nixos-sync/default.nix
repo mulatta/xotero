@@ -73,6 +73,7 @@ testPkgs.testers.runNixOSTest {
 
   testScript = ''
     contract_data = "${../../../checks/contracts/data}"
+    pinned_schema = "${testPkgs.zotero-schema}/schema.json"
   ''
   + builtins.readFile ./test.py;
 }

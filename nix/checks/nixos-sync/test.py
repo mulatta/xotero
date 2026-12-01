@@ -212,23 +212,25 @@ with subtest("the login consent endpoint validates the session token"):
     assert http_code(f"{base}/keys/sessions/nope") == "404"
 
 
-def public(path):
+def fetch_public(path):
     status = machine.succeed(
         f"curl -sS -D /tmp/public.h -o /tmp/public.b -w '%{{http_code}}' '{base}{path}'"
     )
-    return (
-        int(status),
-        machine.succeed("cat /tmp/public.b"),
-        machine.succeed("cat /tmp/public.h").lower(),
-    )
+    return int(status), machine.succeed("cat /tmp/public.h").lower()
+
+
+def public(path):
+    status, headers = fetch_public(path)
+    return status, machine.succeed("cat /tmp/public.b"), headers
 
 
 with subtest("public metadata and templates follow the pinned schema"):
     # No API key: Web Library reads these before any library is selected.
-    status, body, head = public("/schema")
+    status, head = fetch_public("/schema")
     assert status == 200 and "content-type: application/json" in head, (status, head)
-    assert body == machine.succeed("cat /etc/xotero-test/zotero-schema.json")
-    schema = json.loads(body)
+    machine.succeed("cmp /tmp/public.b /etc/xotero-test/zotero-schema.json")
+    with open(pinned_schema, "rb") as schema_file:
+        schema = json.load(schema_file)
     assert f"zotero-schema-version: {schema['version']}" in head, head
     special = {"note", "attachment", "annotation"}
     regular = [t for t in schema["itemTypes"] if t["itemType"] not in special]
