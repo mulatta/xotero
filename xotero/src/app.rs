@@ -6,7 +6,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
     http::{HeaderMap, Method, Uri},
     middleware,
-    routing::{delete as route_delete, get, patch, post, put},
+    routing::{delete as route_delete, get, patch, post, put, MethodFilter},
     Extension, Router,
 };
 use sqlx::PgPool;
@@ -27,7 +27,7 @@ use crate::handlers::metadata::{
 };
 use crate::handlers::objects::{
     collection_items, collection_items_top, delete, items_get, items_top, items_trash, read,
-    read_one, write,
+    read_one, write, write_one,
 };
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
@@ -145,6 +145,21 @@ fn write_routes() -> Router<AppState> {
             },
         )
     };
+    let object = |kind| {
+        axum::routing::on(
+            MethodFilter::PUT
+                .or(MethodFilter::PATCH)
+                .or(MethodFilter::DELETE),
+            move |State(state): State<AppState>,
+                  Extension(context): Extension<crate::domain::RequestContext>,
+                  Path((_id, key)): Path<(String, String)>,
+                  method: Method,
+                  headers: HeaderMap,
+                  body: Bytes| async move {
+                write_one(&state, &context, kind, &key, method, &headers, &body).await
+            },
+        )
+    };
     let mut routes = Router::new().route("/uploads/{key}", post(upload_put));
     for scope in ["users", "groups"] {
         let library = format!("/{scope}/{{id}}");
@@ -160,6 +175,15 @@ fn write_routes() -> Router<AppState> {
             .route(&format!("{library}/collections"), objects("collection"))
             .route(&format!("{library}/searches"), objects("search"))
             .route(&format!("{library}/items"), objects("item"))
+            .route(
+                &format!("{library}/collections/{{key}}"),
+                object(ListKind::Collections),
+            )
+            .route(
+                &format!("{library}/searches/{{key}}"),
+                object(ListKind::Searches),
+            )
+            .route(&format!("{library}/items/{{key}}"), object(ListKind::Items))
             .route(&format!("{library}/tags"), route_delete(tags_delete))
             .route(&format!("{library}/fulltext"), post(fulltext_write))
             .route(
@@ -416,6 +440,11 @@ mod body_tests {
             (
                 "PUT",
                 "/xotero/web/api/users/1/items/ATTACH22/fulltext",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/users/1/items/ATTACH22",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             ("GET", "/xotero/web/api/keys/current", StatusCode::NOT_FOUND),

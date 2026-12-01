@@ -69,6 +69,34 @@ pub enum ObjectMutation<T> {
     Denied,
 }
 
+pub enum SingleObjectWrite {
+    Update {
+        version: Option<i64>,
+        fields: Map<String, Value>,
+        replace: bool,
+    },
+    Delete {
+        version: i64,
+    },
+}
+
+pub enum SingleObjectMutation {
+    Done(i64),
+    Conflict(Option<i64>),
+    Missing,
+    MissingVersion,
+    FileWriteDenied,
+    Denied,
+}
+
+fn object_kind(kind: ListKind) -> &'static str {
+    match kind {
+        ListKind::Items => "item",
+        ListKind::Collections => "collection",
+        ListKind::Searches => "search",
+    }
+}
+
 pub async fn listing_snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
     pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
@@ -223,11 +251,7 @@ impl ListedObject {
         include_notes: bool,
         with_data: bool,
     ) -> sqlx::Result<Option<Self>> {
-        let kind = match kind {
-            ListKind::Items => "item",
-            ListKind::Collections => "collection",
-            ListKind::Searches => "search",
-        };
+        let kind = object_kind(kind);
         let row = sqlx::query(
             "select key, version, case when $5 then data end as data from object \
              where library_id = $1 and kind = $2 and key = $3 \
@@ -526,31 +550,16 @@ pub async fn write(
         if is_new_item {
             super::fulltext::remove_fulltext(&mut tx, library_id, &key).await?;
         }
-        sqlx::query(
-            "insert into object (library_id, kind, key, version, data) \
-             values ($1, $2, $3, $4, $5) \
-             on conflict (library_id, kind, key) \
-             do update set version = $4, data = $5",
+        save_object(
+            &mut tx,
+            library_id,
+            kind,
+            &key,
+            version,
+            &object,
+            existing_is_stored_file && object_is_stored_file,
         )
-        .bind(library_id.get())
-        .bind(kind)
-        .bind(&key)
-        .bind(version)
-        .bind(&object)
-        .execute(&mut *tx)
         .await?;
-        if kind == "item" && !(existing_is_stored_file && object_is_stored_file) {
-            // File metadata is valid only while one stored attachment identity
-            // remains continuous. Reusing a deleted or converted key must not
-            // resurrect bytes registered for its previous identity.
-            super::files::remove_file_reference(&mut tx, library_id, &key).await?;
-        }
-        sqlx::query("delete from deletion where library_id = $1 and kind = $2 and key = $3")
-            .bind(library_id.get())
-            .bind(kind)
-            .bind(&key)
-            .execute(&mut *tx)
-            .await?;
         successful.insert(
             index.to_string(),
             serde_json::json!({ "key": key, "version": version, "data": order_fields(object) }),
@@ -605,27 +614,193 @@ pub async fn delete(
                 return Ok(ObjectMutation::FileWriteDenied);
             }
         }
-        sqlx::query("delete from object where library_id = $1 and kind = $2 and key = $3")
-            .bind(library_id.get())
-            .bind(kind)
-            .bind(key)
-            .execute(&mut *tx)
-            .await?;
-        if kind == "item" {
-            super::files::remove_file_reference(&mut tx, library_id, key).await?;
-            super::fulltext::remove_fulltext(&mut tx, library_id, key).await?;
-        }
-        sqlx::query(
-            "insert into deletion (library_id, kind, key, version) values ($1, $2, $3, $4) \
-             on conflict (library_id, kind, key) do update set version = $4",
-        )
-        .bind(library_id.get())
-        .bind(kind)
-        .bind(key)
-        .bind(version)
-        .execute(&mut *tx)
-        .await?;
+        delete_object(&mut tx, library_id, kind, key, version).await?;
     }
     tx.commit().await?;
     Ok(ObjectMutation::Done(version))
+}
+
+pub async fn write_one(
+    pool: &PgPool,
+    proof: super::MutationProof<'_>,
+    kind: ListKind,
+    key: &str,
+    mutation: SingleObjectWrite,
+) -> sqlx::Result<SingleObjectMutation> {
+    use SingleObjectMutation::{Conflict, Denied, Done, FileWriteDenied, Missing, MissingVersion};
+
+    let mut tx = pool.begin().await?;
+    let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
+    else {
+        return Ok(Denied);
+    };
+    let library_id = access.library_id;
+    let current = ListedObject::by_key(&mut tx, library_id, kind, key, true, true).await?;
+    let current_version = current.as_ref().map(|object| object.version);
+    let existing = current.and_then(|object| object.data);
+    let is_item = kind == ListKind::Items;
+    let kind = object_kind(kind);
+    if is_item
+        && !access.permissions.notes
+        && existing
+            .as_ref()
+            .and_then(|data| data.get("itemType"))
+            .and_then(Value::as_str)
+            == Some("note")
+    {
+        return Ok(Missing);
+    }
+    let expected = match &mutation {
+        SingleObjectWrite::Update { version, .. } => *version,
+        SingleObjectWrite::Delete { version } => Some(*version),
+    };
+    match (current_version, expected) {
+        (Some(_), None) => return Ok(MissingVersion),
+        (Some(current), Some(expected)) if current > expected => {
+            return Ok(Conflict(Some(current)));
+        }
+        (None, Some(expected)) if expected > 0 => return Ok(Conflict(None)),
+        (None, None) if matches!(mutation, SingleObjectWrite::Update { replace: false, .. }) => {
+            return Ok(Missing);
+        }
+        _ => {}
+    }
+    let existing_file = is_item && existing.as_ref().is_some_and(is_stored_file_attachment);
+    let allow_file_write = access.group_id.is_none() || access.file_write;
+    if existing_file && !allow_file_write {
+        return Ok(FileWriteDenied);
+    }
+
+    let updated = match mutation {
+        SingleObjectWrite::Update {
+            fields, replace, ..
+        } => {
+            let mut previous = match existing {
+                Some(Value::Object(ref fields)) => Some(fields.clone()),
+                _ => None,
+            };
+            if let Some(previous) = &mut previous {
+                previous.shift_remove("key");
+                previous.shift_remove("version");
+            }
+            let next = if replace {
+                fields
+            } else {
+                let mut next = previous.clone().unwrap_or_default();
+                next.extend(fields);
+                next
+            };
+            let unchanged = previous.as_ref() == Some(&next);
+            Some((Value::Object(next), unchanged))
+        }
+        SingleObjectWrite::Delete { .. } => None,
+    };
+    let updated_file = is_item
+        && updated
+            .as_ref()
+            .is_some_and(|(data, _)| is_stored_file_attachment(data));
+    if updated_file && !allow_file_write {
+        return Ok(FileWriteDenied);
+    }
+
+    let version = super::advance_version(&mut tx, library_id).await?;
+    let response_version = match updated {
+        Some((_, true)) => version - 1,
+        Some((mut object, false)) => {
+            if is_item {
+                super::files::lock_file_references(&mut tx, library_id, &[key]).await?;
+            }
+            if is_item && current_version.is_none() {
+                super::fulltext::remove_fulltext(&mut tx, library_id, key).await?;
+            }
+            object["key"] = Value::from(key);
+            object["version"] = Value::from(version);
+            save_object(
+                &mut tx,
+                library_id,
+                kind,
+                key,
+                version,
+                &object,
+                existing_file && updated_file,
+            )
+            .await?;
+            version
+        }
+        None => {
+            if current_version.is_some() {
+                if is_item {
+                    super::files::lock_file_references(&mut tx, library_id, &[key]).await?;
+                }
+                delete_object(&mut tx, library_id, kind, key, version).await?;
+            }
+            version
+        }
+    };
+    tx.commit().await?;
+    Ok(Done(response_version))
+}
+
+async fn save_object(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    kind: &str,
+    key: &str,
+    version: i64,
+    object: &Value,
+    preserve_file_reference: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "insert into object (library_id, kind, key, version, data) \
+         values ($1, $2, $3, $4, $5) \
+         on conflict (library_id, kind, key) \
+         do update set version = $4, data = $5",
+    )
+    .bind(library_id.get())
+    .bind(kind)
+    .bind(key)
+    .bind(version)
+    .bind(object)
+    .execute(&mut *conn)
+    .await?;
+    if kind == "item" && !preserve_file_reference {
+        super::files::remove_file_reference(conn, library_id, key).await?;
+    }
+    sqlx::query("delete from deletion where library_id = $1 and kind = $2 and key = $3")
+        .bind(library_id.get())
+        .bind(kind)
+        .bind(key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn delete_object(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    kind: &str,
+    key: &str,
+    version: i64,
+) -> sqlx::Result<()> {
+    sqlx::query("delete from object where library_id = $1 and kind = $2 and key = $3")
+        .bind(library_id.get())
+        .bind(kind)
+        .bind(key)
+        .execute(&mut *conn)
+        .await?;
+    if kind == "item" {
+        super::files::remove_file_reference(conn, library_id, key).await?;
+        super::fulltext::remove_fulltext(conn, library_id, key).await?;
+    }
+    sqlx::query(
+        "insert into deletion (library_id, kind, key, version) values ($1, $2, $3, $4) \
+         on conflict (library_id, kind, key) do update set version = $4",
+    )
+    .bind(library_id.get())
+    .bind(kind)
+    .bind(key)
+    .bind(version)
+    .execute(conn)
+    .await?;
+    Ok(())
 }

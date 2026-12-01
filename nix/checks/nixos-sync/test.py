@@ -2752,6 +2752,200 @@ assert request("GET", fulltext, {}) == 404
         timeout=60,
     )
 
+
+with subtest("single object writes honor version conditions and roll back failures"):
+    psql(
+        "create function reject_single_object_delete() returns trigger language plpgsql as "
+        "$$ begin raise exception 'test tombstone rollback'; end $$; "
+        "create trigger reject_single_object_delete before insert on deletion for each row "
+        "when (new.key = 'UWRBK222') execute function reject_single_object_delete()"
+    )
+    psql("update groups set file_editing = 'none' where id = 303")
+    write_probe = r'''
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import psycopg
+
+base, key = sys.argv[1:]
+version_header = "Last-Modified-Version"
+
+
+def request(path, method="GET", body=None, version=None, token=key, status=200):
+    headers = {"Zotero-API-Key": token, "Zotero-API-Version": "3"}
+    if version is not None:
+        headers["If-Unmodified-Since-Version"] = str(version)
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(body).encode()
+    req = Request(base + path, data=body, headers=headers, method=method)
+    try:
+        response = urlopen(req, timeout=15)
+    except HTTPError as error:
+        response = error
+    with response:
+        payload = response.read()
+        assert status is None or response.status == status, (
+            method, path, status, response.status, payload
+        )
+        version = response.headers.get(version_header)
+        return response.status, int(version) if version is not None else None, payload
+
+
+def current(prefix):
+    return request(prefix + "/items?format=versions")[1]
+
+
+def data(path):
+    _, version, raw = request(path)
+    return version, json.loads(raw)["data"]
+
+
+def deleted(prefix, since):
+    return json.loads(request(f"{prefix}/deleted?since={since}")[2])
+
+
+def persisted(library, kind, key):
+    with psycopg.connect("dbname=xotero host=/run/postgresql") as db:
+        return db.execute(
+            """select l.version, o.version, d.version from library l
+               left join object o on o.library_id=l.id and o.kind=%s and o.key=%s
+               left join deletion d on d.library_id=l.id and d.kind=%s and d.key=%s
+               where l.id=%s""",
+            (kind, key, kind, key, library),
+        ).fetchone()
+
+
+def changed(path, method, version, body=None, expected=None):
+    status, fresh, payload = request(path, method, body, version, status=204)
+    assert payload == b"", (method, path, status, payload)
+    if expected is not None:
+        assert fresh == expected, (method, path, fresh, expected)
+    return fresh
+
+
+for prefix, library in (("/users/101", 101), ("/groups/303", 303)):
+    start = current(prefix)
+    for plural, kind, seed, field, removed in (
+        ("items", "item", {"itemType": "book", "title": "Seed", "date": "2024"}, "title", "date"),
+        ("collections", "collection", {"name": "Seed", "parentCollection": False}, "name", "parentCollection"),
+        ("searches", "search", {
+            "name": "Seed",
+            "conditions": [{"condition": "tag", "operator": "is", "value": "research"}],
+            "deleted": False,
+        }, "name", "deleted"),
+    ):
+        listing = f"{prefix}/{plural}"
+        path = listing + "/UWRITE22"
+        initial = current(prefix)
+        request(path, "PATCH", seed, status=404)
+        request(path, "DELETE", seed | {"version": 0}, status=428)
+        assert request(path, "PATCH", seed, initial, status=412)[1] is None
+        changed(path, "DELETE", 0, expected=initial + 1)
+        assert persisted(library, kind, "UWRITE22") == (initial + 1, None, None)
+        assert "UWRITE22" not in deleted(prefix, start)[plural]
+        created = changed(path, "PUT", None, seed, expected=initial + 2)
+        assert data(path) == (created, seed | {"key": "UWRITE22", "version": created})
+
+        _, newer, _ = request(
+            listing, "POST", [seed | {"key": "UWRITE23"}], created,
+        )
+        assert newer == created + 1
+        request(path, "PATCH", {field: "No condition"}, status=428)
+        request(path, "PATCH", [], created, status=400)
+        request(path, "PATCH", {"version": "invalid"}, created, status=400)
+        request(path, "PATCH", {field: "Invalid"}, "invalid", status=400)
+        request(path, "PATCH", {"version": newer}, created, status=400)
+        request(path, "PATCH", {"key": "UWRITE23"}, created, status=409)
+        request(path, "DELETE", token="testtoken", version=created, status=403)
+        request(path, "DELETE", {"version": created}, status=428)
+        assert request(path, "PATCH", {field: "Stale"}, created - 1, status=412)[1] == created
+        assert current(prefix) == newer
+        assert data(path) == (created, seed | {"key": "UWRITE22", "version": created})
+
+        patched = changed(path, "PATCH", None, {field: "Patched", "version": created})
+        assert patched == newer + 1
+        assert data(path) == (
+            patched, seed | {"key": "UWRITE22", "version": patched, field: "Patched"}
+        )
+        assert removed in data(path)[1]
+
+        fresh = changed(path, "PUT", patched, {k: v for k, v in seed.items() if k != removed})
+        assert fresh == patched + 1 and removed not in data(path)[1]
+        assert json.loads(request(f"{listing}?format=versions&since={patched}")[2]) == {
+            "UWRITE22": fresh
+        }
+        changed(path, "PATCH", fresh, {field: "Seed"}, expected=fresh)
+        assert persisted(library, kind, "UWRITE22") == (fresh + 1, fresh, None)
+
+        barrier = Barrier(2)
+
+        def contender(title):
+            barrier.wait(timeout=15)
+            return request(path, "PATCH", {field: title}, fresh, status=None)
+
+        with ThreadPoolExecutor(2) as clients:
+            first = clients.submit(contender, "First")
+            second = clients.submit(contender, "Second")
+            responses = [first.result(), second.result()]
+        assert sorted(status for status, _, _ in responses) == [204, 412], responses
+        winner = "First" if responses[0][0] == 204 else "Second"
+        assert all(version == fresh + 2 for _, version, _ in responses), responses
+        assert data(path)[1][field] == winner
+
+        _, advanced, _ = request(listing, "POST", [seed | {"key": "UWRITE23"}], fresh + 2)
+        assert advanced == fresh + 3
+        changed(path, "PATCH", fresh + 2, {field: winner}, expected=advanced)
+        assert data(path)[0] == fresh + 2 and current(prefix) == advanced + 1
+        changed(path, "PATCH", advanced + 1, {field: "Later condition"}, expected=advanced + 2)
+
+        removed_at = changed(path, "DELETE", advanced + 2, expected=advanced + 3)
+        request(path, status=404)
+        assert deleted(prefix, removed_at - 1)[plural] == ["UWRITE22"]
+        assert request(path, "DELETE", version=removed_at, status=412)[1] is None
+        changed(path, "DELETE", 0, expected=removed_at + 1)
+        assert deleted(prefix, removed_at)[plural] == []
+        restored = changed(path, "PATCH", 0, seed, expected=removed_at + 2)
+        assert data(path)[0] == restored
+        assert deleted(prefix, removed_at - 1)[plural] == []
+
+    path = prefix + "/items/UWRBK222"
+    version = changed(path, "PUT", 0, {"itemType": "book", "title": "Kept"})
+    request(path, "DELETE", version=version, status=500)
+    assert current(prefix) == version
+    assert data(path)[1]["title"] == "Kept"
+    assert persisted(library, "item", "UWRBK222") == (version, version, None)
+
+    if prefix == "/users/101":
+        personal_item = data(prefix + "/items/UWRITE22")
+
+assert data("/users/101/items/UWRITE22") == personal_item
+group = "/groups/303"
+before = current(group)
+request(
+    group + "/items/UFIL2222",
+    "PUT",
+    {"itemType": "attachment", "linkMode": "imported_file", "title": "PDF"},
+    version=0,
+    status=403,
+)
+assert persisted(303, "item", "UFIL2222") == (before, None, None)
+'''
+    try:
+        machine.succeed(
+            "sudo -u xotero python3 -c " + shlex.join([write_probe, base, listing_key])
+        )
+    finally:
+        psql(
+            "update groups set file_editing = 'members' where id = 303; "
+            "drop trigger reject_single_object_delete on deletion; "
+            "drop function reject_single_object_delete()"
+        )
+
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
     machine.succeed("dd if=/dev/zero of=/tmp/sdk-large bs=1M count=9 status=none")

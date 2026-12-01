@@ -7,17 +7,118 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
 
 use crate::error::{server_error, unsupported};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
-    conflict, csv_of, current_headers, header_value, link_header, precondition, version_headers,
+    conflict, csv_of, current_headers, header_value, link_header, object_precondition,
+    precondition, version_headers,
 };
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
 use crate::{envelope, query, store, AppState};
+
+use store::{SingleObjectMutation, SingleObjectWrite};
+
+pub(crate) async fn write_one(
+    state: &AppState,
+    context: &crate::domain::RequestContext,
+    kind: query::ListKind,
+    key: &str,
+    method: Method,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Response {
+    let parse = || -> Result<SingleObjectWrite, (StatusCode, &'static str)> {
+        if !valid_object_key(key) {
+            return Err((StatusCode::NOT_FOUND, "Not found"));
+        }
+        let bad_request = |message| (StatusCode::BAD_REQUEST, message);
+        if method == Method::DELETE {
+            let condition = object_precondition(headers, None).map_err(bad_request)?;
+            let version = condition.ok_or((
+                StatusCode::PRECONDITION_REQUIRED,
+                "If-Unmodified-Since-Version required",
+            ))?;
+            return Ok(SingleObjectWrite::Delete { version });
+        }
+        let mut fields = serde_json::from_slice::<Map<String, Value>>(body)
+            .map_err(|_| bad_request("Expected a JSON object"))?;
+        if let Some(data) = fields.shift_remove("data") {
+            let Value::Object(data) = data else {
+                return Err(bad_request("Expected a JSON object in data"));
+            };
+            fields = data;
+        }
+        if let Some(provided_key) = fields.shift_remove("key") {
+            let provided_key = provided_key
+                .as_str()
+                .filter(|value| valid_object_key(value))
+                .ok_or_else(|| bad_request("Invalid JSON key"))?;
+            if provided_key != key {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "JSON key does not match the request path",
+                ));
+            }
+        }
+        let version = object_precondition(headers, fields.shift_remove("version").as_ref())
+            .map_err(bad_request)?;
+        Ok(SingleObjectWrite::Update {
+            version,
+            fields,
+            replace: method == Method::PUT,
+        })
+    };
+    let error = |status, message| (status, Json(json!({ "error": message }))).into_response();
+    let mutation = match parse() {
+        Ok(mutation) => mutation,
+        Err((status, message)) => return error(status, message),
+    };
+    match store::write_one(
+        &state.pool,
+        store::MutationProof {
+            access: request_access(),
+            context,
+            config: &state.config,
+        },
+        kind,
+        key,
+        mutation,
+    )
+    .await
+    {
+        Ok(SingleObjectMutation::Done(version)) => {
+            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
+        }
+        Ok(SingleObjectMutation::Conflict(version)) => {
+            let headers = version.map(version_headers).unwrap_or_default();
+            let message = if version.is_some() {
+                "Object has been modified"
+            } else {
+                "Object not found at specified version"
+            };
+            (
+                StatusCode::PRECONDITION_FAILED,
+                headers,
+                Json(json!({ "error": message })),
+            )
+                .into_response()
+        }
+        Ok(SingleObjectMutation::MissingVersion) => error(
+            StatusCode::PRECONDITION_REQUIRED,
+            "If-Unmodified-Since-Version or JSON version required",
+        ),
+        Ok(SingleObjectMutation::Missing) => error(StatusCode::NOT_FOUND, "Not found"),
+        Ok(SingleObjectMutation::Denied) => StatusCode::FORBIDDEN.into_response(),
+        Ok(SingleObjectMutation::FileWriteDenied) => {
+            (StatusCode::FORBIDDEN, "group file editing denied").into_response()
+        }
+        Err(error) => server_error("single object write", error),
+    }
+}
 
 pub(crate) async fn read_one(
     state: &AppState,

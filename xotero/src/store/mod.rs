@@ -47,7 +47,8 @@ pub use keys::{admin_key_guard, deny_key, key_guard, ApiKeyTarget};
 pub use mutation_authority::MutationProof;
 pub use objects::{
     child_counts, collection_counts, delete, library_envelope, listing_snapshot, objects,
-    query_items, query_named, write, ListedObject, ObjectMutation,
+    query_items, query_named, write, write_one, ListedObject, ObjectMutation, SingleObjectMutation,
+    SingleObjectWrite,
 };
 pub use sessions::{
     cancel_login_session, complete_login_session, create_login_session, login_session,
@@ -92,13 +93,17 @@ pub(super) async fn guarded_version(
     if matches!(expected, Some(v) if v != current) {
         return Ok(Outcome::Conflict(current));
     }
-    let version = current + 1;
-    sqlx::query("update library set version = $2 where id = $1")
+    Ok(Outcome::Done(advance_version(conn, library_id).await?))
+}
+
+async fn advance_version(
+    conn: &mut sqlx::PgConnection,
+    library_id: LibraryId,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar("update library set version = version + 1 where id = $1 returning version")
         .bind(library_id.get())
-        .bind(version)
-        .execute(&mut *conn)
-        .await?;
-    Ok(Outcome::Done(version))
+        .fetch_one(conn)
+        .await
 }
 
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {

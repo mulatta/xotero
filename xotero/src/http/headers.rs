@@ -4,6 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use serde_json::Value;
 
 use crate::{http::access::request_library, store, AppState};
 
@@ -63,6 +64,33 @@ pub(crate) fn if_unmodified(headers: &HeaderMap) -> Option<i64> {
 /// Required` — the same contract the file endpoints use.
 pub(crate) fn precondition(headers: &HeaderMap) -> Result<i64, PreconditionRequired> {
     if_unmodified(headers).ok_or(PreconditionRequired)
+}
+
+pub(crate) fn object_precondition(
+    headers: &HeaderMap,
+    body_version: Option<&Value>,
+) -> Result<Option<i64>, &'static str> {
+    let header = if_unmodified(headers);
+    if headers.contains_key("if-unmodified-since-version")
+        && !header.is_some_and(|version| version >= 0)
+    {
+        return Err("Invalid If-Unmodified-Since-Version");
+    }
+    let body = body_version
+        .map(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .filter(|version| *version >= 0)
+                .ok_or("Invalid JSON version")
+        })
+        .transpose()?;
+    if let (Some(header), Some(body)) = (header, body) {
+        if header != body {
+            return Err("If-Unmodified-Since-Version and JSON version disagree");
+        }
+    }
+    Ok(header.or(body))
 }
 
 /// Rejection for a mutating write without a usable version precondition.
