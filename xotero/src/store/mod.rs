@@ -35,7 +35,7 @@ pub use files::{
     FileRegistrationOutcome, FileSigningOutcome, PendingUpload, PendingUploadState,
 };
 pub use fulltext::{
-    fulltext_index_status, fulltext_item, fulltext_versions, write_fulltext, write_fulltext_item,
+    fulltext_item, fulltext_versions, write_fulltext, write_fulltext_item, FulltextItemWrite,
 };
 pub use group_management::{deny_group, group_guard, GroupDenial};
 pub use groups::{

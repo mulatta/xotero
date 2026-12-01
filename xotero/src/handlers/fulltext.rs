@@ -14,19 +14,8 @@ use crate::http::access::{request_access, request_library};
 use crate::http::headers::{conflict, precondition, since_of, version_headers};
 use crate::{store, AppState};
 
-pub(crate) async fn fulltext_index(State(state): State<AppState>) -> Response {
-    match store::fulltext_index_status(&state.pool, request_library()).await {
-        Ok((indexed, expected)) if indexed >= expected => {
-            Json(json!({ "status": "indexed" })).into_response()
-        }
-        Ok((indexed, expected)) => Json(json!({
-            "status": "incomplete",
-            "indexedCount": indexed,
-            "expectedCount": expected,
-        }))
-        .into_response(),
-        Err(error) => server_error("fulltext index", error),
-    }
+pub(crate) async fn fulltext_index() -> Response {
+    Json(json!({ "status": "indexed" })).into_response()
 }
 
 /// `GET /fulltext?format=versions&since=N` → `{itemKey: version}` for content
@@ -67,21 +56,7 @@ pub(crate) async fn fulltext_item_put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !matches!(
-        headers
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()),
-        Some("application/json" | "application/json; charset=UTF-8")
-    ) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let item: Value = match serde_json::from_slice(&body) {
-        Ok(item) => item,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
-    };
-    if !item.get("content").is_some_and(Value::is_string) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
+    let item = fulltext_put_payload(&headers, &body);
     match store::write_fulltext_item(
         &state.pool,
         store::MutationProof {
@@ -90,18 +65,43 @@ pub(crate) async fn fulltext_item_put(
             config: &state.config,
         },
         &key,
-        &item,
+        item.as_ref(),
     )
     .await
     {
-        Ok(store::Outcome::Done(Some(version))) => {
+        Ok(store::Outcome::Done(store::FulltextItemWrite::Written(version))) => {
             (StatusCode::NO_CONTENT, version_headers(version)).into_response()
         }
-        Ok(store::Outcome::Done(None)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(store::Outcome::Done(store::FulltextItemWrite::Missing)) => {
+            StatusCode::NOT_FOUND.into_response()
+        }
+        Ok(store::Outcome::Done(store::FulltextItemWrite::Invalid)) => {
+            StatusCode::BAD_REQUEST.into_response()
+        }
         Ok(store::Outcome::Conflict(current)) => conflict(current),
         Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => server_error("fulltext item write", error),
     }
+}
+
+fn fulltext_put_payload(headers: &HeaderMap, body: &[u8]) -> Option<Value> {
+    if !matches!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json" | "application/json; charset=UTF-8")
+    ) {
+        return None;
+    }
+    let mut item: Value = serde_json::from_slice(body).ok()?;
+    let content = item.get_mut("content")?;
+    *content = match content {
+        Value::String(_) => return Some(item),
+        Value::Number(number) => Value::String(number.to_string()),
+        Value::Bool(value) => Value::String(if *value { "1" } else { "" }.into()),
+        _ => return None,
+    };
+    Some(item)
 }
 
 /// `POST /fulltext` — store a batch of extracted content, returning the per-index
@@ -135,13 +135,13 @@ pub(crate) async fn fulltext_write(
     )
     .await
     {
-        Ok(store::Outcome::Done((version, successful))) => (
+        Ok(store::Outcome::Done((version, report))) => (
             version_headers(version),
             Json(json!({
-                "successful": successful,
+                "successful": report.successful,
                 "success": {},
                 "unchanged": {},
-                "failed": {},
+                "failed": report.failed,
             })),
         )
             .into_response(),

@@ -502,6 +502,7 @@ pub async fn write(
                 .await?
                 .map(|row| row.get::<Value, _>("data"));
         let existing_is_stored_file = existing.as_ref().is_some_and(is_stored_file_attachment);
+        let is_new_item = kind == "item" && existing.is_none();
         let mut object = match (existing, &provided) {
             (Some(Value::Object(mut base)), Value::Object(fields)) => {
                 for (k, v) in fields {
@@ -521,6 +522,9 @@ pub async fn write(
             && (existing_is_stored_file || object_is_stored_file)
         {
             return Ok(ObjectMutation::FileWriteDenied);
+        }
+        if is_new_item {
+            super::fulltext::remove_fulltext(&mut tx, library_id, &key).await?;
         }
         sqlx::query(
             "insert into object (library_id, kind, key, version, data) \
@@ -609,6 +613,7 @@ pub async fn delete(
             .await?;
         if kind == "item" {
             super::files::remove_file_reference(&mut tx, library_id, key).await?;
+            super::fulltext::remove_fulltext(&mut tx, library_id, key).await?;
         }
         sqlx::query(
             "insert into deletion (library_id, kind, key, version) values ($1, $2, $3, $4) \

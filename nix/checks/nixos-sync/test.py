@@ -971,6 +971,22 @@ with subtest("full-text content uploads, lists versions, and downloads"):
         f"| jq -e '.content == \"hello world\" and .totalPages == 1'"
     )
 
+with subtest("stored attachment full-text PUT honors read-only access"):
+    item_url = f"{base}/users/1/items/ATTACH22/fulltext"
+    assert http_code(f"-X PUT {item_url} {readonly} -d '{{}}'") == "403"
+    assert http_code(f"{base}/users/1/items/ATTACH22/file {auth}") == "302"
+    assert (
+        http_code(
+            f"-X PUT {item_url} {auth} -H 'Content-Type: application/json' "
+            """-d '{"content":"hello world","indexedPages":1,"totalPages":1}'"""
+        )
+        == "204"
+    )
+    machine.succeed(
+        f"curl -sf {item_url} {readonly} "
+        """| jq -e '. == {"content":"hello world","indexedPages":1,"totalPages":1}'"""
+    )
+
 with subtest("a stale full-text write is rejected with 412"):
     assert (
         http_code(
@@ -2343,6 +2359,7 @@ with subtest(
         version += 1
         item_url = f"{base}{prefix}/items/FULTXT22/fulltext"
         index_url = f"{base}{prefix}/fulltext/index"
+        assert listing_get(item_url)[0] == 404
         status, _, body = listing_get(index_url)
         assert status == 200 and json.loads(body) == {"status": "indexed"}
         machine.succeed(
@@ -2373,17 +2390,17 @@ with subtest(
         assert f"last-modified-version: {version + 1}" in response, response
         assert response[-1] == "0", response
 
-        def assert_fulltext_version(expected_version):
-            status, headers, body = listing_get(versions_url)
+        def assert_fulltext_version(url, expected_version):
+            status, headers, body = listing_get(url)
             assert status == 200
             assert headers["last-modified-version"] == str(expected_version)
             assert json.loads(body) == {"FULTXT22": expected_version}
 
-        assert_fulltext_version(version + 1)
+        assert_fulltext_version(versions_url, version + 1)
         status, headers, body = listing_get(item_url)
         assert status == 200
         assert headers["last-modified-version"] == str(version + 1)
-        assert json.loads(body) == {**payload, "indexedPages": 0, "totalPages": 0}
+        assert json.loads(body) == payload, body
         status, headers, body = listing_get(index_url)
         assert status == 200 and json.loads(body) == {"status": "indexed"}
         assert "last-modified-version" not in headers
@@ -2394,7 +2411,9 @@ with subtest(
 
         for key in ("MISS2222", "BQQK2222", "LINK2222"):
             target = f"{base}{prefix}/items/{key}/fulltext"
+            assert listing_get(target)[0] == 404, key
             assert http_code(f"-X PUT {target} {listing_auth} {put_data}") == "404", key
+            assert http_code(f"-X PUT {target} {listing_auth} -d '{{}}'") == "404", key
         assert http_code(f"-X PUT {item_url} {auth} {put_data}") == "403"
         assert http_code(f"-X PUT {item_url} {listing_auth} -d '{{}}'") == "400"
         assert (
@@ -2404,21 +2423,209 @@ with subtest(
             == "400"
         )
         assert http_code(f"{index_url} {auth}") == "403"
-        assert_fulltext_version(version + 1)
+        assert_fulltext_version(versions_url, version + 1)
+        for sent, expected in (("", ""), (123, "123")):
+            scalar_payload = json.dumps(
+                {"content": sent, "indexedChars": 0, "totalPages": 0}
+            )
+            assert (
+                http_code(
+                    f"-X PUT {item_url} {listing_auth} -H 'Content-Type: application/json' "
+                    f"-d {shlex.quote(scalar_payload)}"
+                )
+                == "204"
+            )
+            status, _, body = listing_get(item_url)
+            assert status == 200 and json.loads(body) == {"content": expected}, body
 
+with subtest("deleting and recreating attachments does not restore full text"):
+    for prefix, library_id in (("/users/101", 101), ("/groups/303", 303)):
+        items_url = f"{base}{prefix}/items"
+        item_url = f"{items_url}/FTDEL222/fulltext"
+        index_url = f"{base}{prefix}/fulltext/index"
+        versions_url = f"{base}{prefix}/fulltext?format=versions&since=0"
+        query_url = f"{items_url}?q=platypus&qmode=everything&format=keys"
+        create_data = """-d '[{"key":"FTDEL222","itemType":"attachment","linkMode":"linked_file"}]'"""
+        version = int(psql(f"select version from library where id = {library_id}"))
+        assert (
+            http_code(
+                f"-X POST {items_url} {listing_auth} {create_data} "
+                f"-H 'If-Unmodified-Since-Version: {version}'"
+            )
+            == "200"
+        )
+        assert (
+            http_code(
+                f"-X PUT {item_url} {listing_auth} -H 'Content-Type: application/json' "
+                """-d '{"content":"platypus"}'"""
+            )
+            == "204"
+        )
+        version += 2
+        assert listing_get(query_url)[2].strip() == "FTDEL222"
+        delete_url = f"{items_url}?itemKey=FTDEL222"
+        assert (
+            http_code(
+                f"-X DELETE {delete_url} {auth} -H 'If-Unmodified-Since-Version: {version}'"
+            )
+            == "403"
+        )
+        assert (
+            http_code(
+                f"-X DELETE {delete_url} {listing_auth} "
+                f"-H 'If-Unmodified-Since-Version: {version - 1}'"
+            )
+            == "412"
+        )
+        status, headers, body = listing_get(item_url)
+        assert status == 200 and json.loads(body)["content"] == "platypus", body
+        assert headers["last-modified-version"] == str(version)
+        assert (
+            http_code(
+                f"-X DELETE {delete_url} {listing_auth} "
+                f"-H 'If-Unmodified-Since-Version: {version}'"
+            )
+            == "204"
+        )
+        assert listing_get(query_url)[2].strip() == ""
+        status, _, body = listing_get(index_url)
+        assert status == 200 and json.loads(body) == {"status": "indexed"}, body
+        assert listing_get(item_url)[0] == 404
+        assert "FTDEL222" not in json.loads(listing_get(versions_url)[2])
+        assert (
+            psql(
+                f"select count(*) from fulltext where library_id = {library_id} "
+                "and item_key = 'FTDEL222'"
+            )
+            == "0"
+        )
+        assert (
+            http_code(
+                f"-X POST {items_url} {listing_auth} {create_data} "
+                f"-H 'If-Unmodified-Since-Version: {version + 1}'"
+            )
+            == "200"
+        )
+        assert listing_get(item_url)[0] == 404
+        assert listing_get(query_url)[2].strip() == ""
+
+with subtest("legacy orphan full text is hidden and cannot attach to new items"):
     psql(
         """insert into fulltext (library_id, item_key, content, version)
            values (303, 'ORPHAN22', 'orphaned text', 1)"""
     )
     status, _, body = listing_get(f"{base}/groups/303/fulltext/index")
     assert status == 200
-    assert json.loads(body) == {
-        "status": "incomplete",
-        "indexedCount": 1,
-        "expectedCount": 2,
-    }
-    status, _, body = listing_get(f"{base}/users/101/fulltext/index")
-    assert status == 200 and json.loads(body) == {"status": "indexed"}
+    assert json.loads(body) == {"status": "indexed"}, body
+    items_url = f"{base}/groups/303/items"
+    item_url = f"{items_url}/ORPHAN22/fulltext"
+    query_url = f"{items_url}?q=orphaned&qmode=everything&format=keys"
+    versions_url = f"{base}/groups/303/fulltext?format=versions&since=0"
+    assert listing_get(item_url)[0] == 404
+    assert "ORPHAN22" not in json.loads(listing_get(versions_url)[2])
+    assert listing_get(query_url)[2].strip() == ""
+    version = int(psql("select version from library where id = 303"))
+    assert (
+        http_code(
+            f"-X POST {items_url} {listing_auth} "
+            f"-H 'If-Unmodified-Since-Version: {version}' "
+            """-d '[{"key":"ORPHAN22","itemType":"attachment","linkMode":"linked_file"}]'"""
+        )
+        == "200"
+    )
+    assert listing_get(item_url)[0] == 404
+    assert listing_get(query_url)[2].strip() == ""
+
+with subtest(
+    "legacy bulk full-text writes preserve existing items and reject missing keys"
+):
+    for prefix, library_id in (("/users/101", 101), ("/groups/303", 303)):
+        version = int(psql(f"select version from library where id = {library_id}"))
+        fulltext_url = f"{base}{prefix}/fulltext"
+        machine.succeed(
+            f"curl -sf -X POST {fulltext_url} {listing_auth} "
+            f"-H 'If-Unmodified-Since-Version: {version}' "
+            """-d '[{"key":"BQQK2222","content":"legacy book"},
+                    {"key":"MISS2222","content":"no item"},{"content":"no key"}]' """
+            """| jq -e '.successful == {"0":{"key":"BQQK2222"}}
+                         and .failed."1".code == 400 and .failed."2".code == 400'"""
+        )
+        status, headers, body = listing_get(f"{fulltext_url}?since={version}")
+        assert status == 200 and json.loads(body) == {"BQQK2222": version + 1}, body
+        assert headers["last-modified-version"] == str(version + 1)
+        status, headers, body = listing_get(f"{base}{prefix}/items/BQQK2222/fulltext")
+        assert status == 200 and json.loads(body) == {"content": "legacy book"}, body
+        assert headers["last-modified-version"] == str(version + 1)
+
+with subtest("full-text PUT waiting behind item deletion cannot restore deleted text"):
+    fulltext_delete_probe = '''
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import psycopg
+
+base, key = sys.argv[1:]
+headers = {"Zotero-API-Key": key, "Zotero-API-Version": "3"}
+items = f"{base}/groups/303/items"
+fulltext = f"{items}/FTRACE22/fulltext"
+
+def request(method, url, extra_headers, data=None):
+    try:
+        with urlopen(Request(url, data=data, headers=headers | extra_headers, method=method),
+                     timeout=30) as response:
+            return response.status
+    except HTTPError as error:
+        return error.code
+
+def wait_for_blocker(db, pending, blocker):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if pending.done():
+            raise AssertionError(("request bypassed PostgreSQL lock", pending.result()))
+        rows = db.execute(
+            "select pid from pg_stat_activity where %s = any(pg_blocking_pids(pid))",
+            (blocker,),
+        ).fetchall()
+        if rows:
+            assert len(rows) == 1, rows
+            return rows[0][0]
+        time.sleep(0.02)
+    raise AssertionError(("request never waited for PostgreSQL lock", blocker))
+
+content_type = {"Content-Type": "application/json"}
+attachment = b'[{"key":"FTRACE22","itemType":"attachment","linkMode":"linked_file"}]'
+with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as db:
+    version = db.execute("select version from library where id=303").fetchone()[0]
+    assert request("POST", items, {"If-Unmodified-Since-Version": str(version)}, attachment) == 200
+    assert request("PUT", fulltext, content_type, b'{"content":"concurrent platypus"}') == 204
+    version += 2
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        with db.transaction():
+            db.execute("""
+                select key from object
+                where library_id=303 and kind='item' and key='FTRACE22' for update
+            """)
+            deleted = clients.submit(request, "DELETE", f"{items}?itemKey=FTRACE22",
+                                     {"If-Unmodified-Since-Version": str(version)})
+            delete_pid = wait_for_blocker(db, deleted, db.info.backend_pid)
+            updated = clients.submit(request, "PUT", fulltext, content_type,
+                                     b'{"content":"unrelated text"}')
+            wait_for_blocker(db, updated, delete_pid)
+        assert deleted.result() == 204
+        assert updated.result() == 404
+    assert db.execute("select version from library where id=303").fetchone()[0] == version + 1
+assert request("GET", fulltext, {}) == 404
+assert request("POST", items, {"If-Unmodified-Since-Version": str(version + 1)}, attachment) == 200
+assert request("GET", fulltext, {}) == 404
+'''
+    machine.succeed(
+        "sudo -u xotero python3 -c "
+        + shlex.join([fulltext_delete_probe, base, listing_key]),
+        timeout=60,
+    )
 
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
