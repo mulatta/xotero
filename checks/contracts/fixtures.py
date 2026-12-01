@@ -196,6 +196,22 @@ def validate_fixture(contract: Contract, fixture: Fixture) -> None:
                     isinstance(entry, dict) and "localized" in entry,
                     f"{identity}: localized metadata entry",
                 )
+        case "admin-users":
+            if not isinstance(payload, list):
+                raise ContractError(f"{identity}: admin user listing array")
+            fields = {
+                "userID",
+                "libraryID",
+                "username",
+                "displayName",
+                "disabled",
+                "instanceAdmin",
+            }
+            for entry in payload:
+                require(
+                    isinstance(entry, dict) and set(entry) == fields,
+                    f"{identity}: admin user fields",
+                )
         case "groups":
             if not isinstance(payload, list):
                 raise ContractError(f"{identity}: group listing array")

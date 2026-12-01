@@ -89,6 +89,7 @@ class Contract(Record):
         "text",
         "metadata",
         "groups",
+        "admin-users",
     ]
     precondition: Precondition
     authorization: Authorization

@@ -236,3 +236,32 @@ def test_keys_format_rejects_json_mime_even_when_contract_agrees(scope, family):
     # When the boundary checks wire semantics independently of copied values.
     with pytest.raises(ContractError):
         validate_fixture(contract, Fixture.model_validate(raw))
+
+
+@pytest.mark.parametrize("scope", ["personal", "private-group"])
+def test_hierarchy_fixtures_select_children_of_the_requested_parent(scope):
+    cases = {
+        entry["contract"].removeprefix(scope + "."): entry
+        for entry in json.loads((DATA / (scope + ".json")).read_text())
+    }
+    for target, listing, parent_field in [
+        ("item-children.json", "items.json", "parentItem"),
+        ("collections.children", "collections.list.json", "parentCollection"),
+    ]:
+        case = cases[target]
+        parent = case["request"]["path"].split("/")[-2]
+        children = [
+            obj
+            for obj in cases[listing]["response"]["body"]
+            if obj["data"].get(parent_field) == parent
+        ]
+        assert children
+        assert case["response"]["body"] == children
+        assert case["response"]["headers"]["Total-Results"] == str(len(children))
+        assert 'rel="next"' not in case["response"]["headers"].get("Link", "")
+        if target == "item-children.json":
+            keys = [obj["key"] for obj in children]
+            assert cases["item-children.keys"]["response"]["body"].splitlines() == keys
+            assert cases["item-children.versions"]["response"]["body"] == {
+                obj["key"]: obj["version"] for obj in children
+            }
