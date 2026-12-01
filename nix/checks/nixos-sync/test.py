@@ -109,13 +109,19 @@ with subtest("login session hands out the key only after authorization"):
     # GET /login renders a consent page only — it does NOT authorize, so a
     # prefetch or cross-site GET can't silently grant the key.
     machine.succeed(f"curl -sf '{login_url}' | grep -qi 'Authorize'")
-    machine.succeed(f"curl -sf {base}/keys/sessions/{token} | jq -e '.status == \"pending\"'")
+    machine.succeed(
+        f"curl -sf {base}/keys/sessions/{token} | jq -e '.status == \"pending\"'"
+    )
     machine.succeed(f"curl -sf {base}/keys/sessions/{token} | jq -e '.apiKey == null'")
     restart_xotero()
-    machine.succeed(f"curl -sf {base}/keys/sessions/{token} | jq -e '.status == \"pending\"'")
+    machine.succeed(
+        f"curl -sf {base}/keys/sessions/{token} | jq -e '.status == \"pending\"'"
+    )
     # A cross-site form POST (foreign Origin) is refused even with a valid identity.
     assert (
-        http_code(f"-X POST {base}/login -H 'Origin: https://evil.example' {oidc} -d 'session={token}'")
+        http_code(
+            f"-X POST {base}/login -H 'Origin: https://evil.example' {oidc} -d 'session={token}'"
+        )
         == "403"
     )
     # Authorization requires both stable OIDC claims and their exact configured pair.
@@ -145,9 +151,7 @@ with subtest("login session hands out the key only after authorization"):
     )
     for identity_headers in rejected_identities:
         assert (
-            http_code(
-                f"-X POST {base}/login {identity_headers} -d 'session={token}'"
-            )
+            http_code(f"-X POST {base}/login {identity_headers} -d 'session={token}'")
             == "403"
         )
         machine.succeed(
@@ -163,7 +167,7 @@ with subtest("login session hands out the key only after authorization"):
     assert set(login_key) <= set("23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"), login_key
     assert login_key != "testtoken"
     machine.succeed(
-        "jq -e '.status == \"completed\" and .userID == 1 and .username == \"xotero\"' "
+        'jq -e \'.status == "completed" and .userID == 1 and .username == "xotero"\' '
         "/tmp/completed-session"
     )
 
@@ -171,7 +175,7 @@ with subtest("login session hands out the key only after authorization"):
     machine.succeed(f"curl -sf {base}/keys/sessions/{token} > /tmp/restarted-session")
     assert machine.succeed("jq -r .apiKey /tmp/restarted-session").strip() == login_key
     machine.succeed(
-        "jq -e '.status == \"completed\" and .userID == 1 and .username == \"xotero\"' "
+        'jq -e \'.status == "completed" and .userID == 1 and .username == "xotero"\' '
         "/tmp/restarted-session"
     )
     machine.succeed(
@@ -191,7 +195,9 @@ with subtest("login session hands out the key only after authorization"):
     )
     assert http_code(f"-X DELETE {base}/keys/sessions/{token}") == "409"
 
-    machine.succeed(f"curl -sf -X POST {base}/keys/sessions -d '{{}}' > /tmp/cancel-session")
+    machine.succeed(
+        f"curl -sf -X POST {base}/keys/sessions -d '{{}}' > /tmp/cancel-session"
+    )
     cancel_token = machine.succeed("jq -r .sessionToken /tmp/cancel-session").strip()
     assert http_code(f"-X DELETE {base}/keys/sessions/{cancel_token}") == "204"
     machine.succeed(
@@ -204,6 +210,7 @@ with subtest("the login consent endpoint validates the session token"):
     assert http_code(f"{base}/login?session=nope") == "404"  # unknown session
     assert http_code(f"-X POST {base}/login {oidc} -d 'session=nope'") == "404"
     assert http_code(f"{base}/keys/sessions/nope") == "404"
+
 
 def public(path):
     status = machine.succeed(
@@ -256,13 +263,20 @@ with subtest("public metadata and templates follow the pinned schema"):
     for item_type in regular:
         name = item_type["itemType"]
         names = [f["field"] for f in item_type["fields"]]
-        primary = [c["creatorType"] for c in item_type["creatorTypes"] if c.get("primary")]
+        primary = [
+            c["creatorType"] for c in item_type["creatorTypes"] if c.get("primary")
+        ]
         status, body, _ = public(f"/items/new?itemType={name}")
         template = json.loads(body)
         assert status == 200, (name, status, body)
         assert list(template) == [
-            "itemType", names[0], "creators", *names[1:],
-            "tags", "collections", "relations",
+            "itemType",
+            names[0],
+            "creators",
+            *names[1:],
+            "tags",
+            "collections",
+            "relations",
         ], (name, list(template))
         assert template["creators"] == [
             {"creatorType": primary[0], "firstName": "", "lastName": ""}
@@ -280,28 +294,54 @@ with subtest("public metadata and templates follow the pinned schema"):
         assert rest == sorted(rest), name
 
     assert json.loads(public("/items/new?itemType=note")[1]) == {
-        "itemType": "note", "note": "", "tags": [], "collections": [], "relations": {},
+        "itemType": "note",
+        "note": "",
+        "tags": [],
+        "collections": [],
+        "relations": {},
     }
     for mode in ("imported_file", "imported_url", "linked_file", "linked_url"):
-        template = json.loads(public(f"/items/new?itemType=attachment&linkMode={mode}")[1])
+        template = json.loads(
+            public(f"/items/new?itemType=attachment&linkMode={mode}")[1]
+        )
         expected = ["itemType", "linkMode", "title", "accessDate"]
         expected += ["url"] if mode.endswith("_url") else []
-        expected += ["note", "tags", "collections", "relations", "contentType", "charset"]
+        expected += [
+            "note",
+            "tags",
+            "collections",
+            "relations",
+            "contentType",
+            "charset",
+        ]
         expected += ["path"] if mode == "linked_file" else []
         expected += ["filename", "md5", "mtime"] if mode.startswith("imported_") else []
         assert list(template) == expected, (mode, list(template))
         assert template["linkMode"] == mode
-    assert json.loads(public("/items/new?itemType=attachment&linkMode=embedded_image")[1]) == {
-        "itemType": "attachment", "linkMode": "embedded_image", "parentItem": "",
-        "contentType": "", "filename": "", "md5": None, "mtime": None,
+    assert json.loads(
+        public("/items/new?itemType=attachment&linkMode=embedded_image")[1]
+    ) == {
+        "itemType": "attachment",
+        "linkMode": "embedded_image",
+        "parentItem": "",
+        "contentType": "",
+        "filename": "",
+        "md5": None,
+        "mtime": None,
     }
     for kind in ("highlight", "note", "image", "ink", "underline", "text"):
-        template = json.loads(public(f"/items/new?itemType=annotation&annotationType={kind}")[1])
+        template = json.loads(
+            public(f"/items/new?itemType=annotation&annotationType={kind}")[1]
+        )
         expected = ["itemType", "parentItem", "annotationType"]
         expected += ["annotationText"] if kind in ("highlight", "underline") else []
         expected += [
-            "annotationComment", "annotationColor", "annotationPageLabel",
-            "annotationSortIndex", "annotationPosition", "tags",
+            "annotationComment",
+            "annotationColor",
+            "annotationPageLabel",
+            "annotationSortIndex",
+            "annotationPosition",
+            "tags",
         ]
         assert list(template) == expected, (kind, list(template))
         assert template["annotationSortIndex"] == "00000|000000|00000"
@@ -317,8 +357,14 @@ with subtest("public metadata and templates follow the pinned schema"):
         head = machine.succeed(f"curl -sS -o /dev/null -D - {args}").lower()
         assert stamp in head, (args, head)
     # A presented key must be valid even where no key is required.
-    for key, expected in (("testtoken", "200"), ("readonlytoken", "200"), ("nope", "403")):
-        assert http_code(f"-H 'Zotero-API-Key: {key}' {base}/itemTypes") == expected, key
+    for key, expected in (
+        ("testtoken", "200"),
+        ("readonlytoken", "200"),
+        ("nope", "403"),
+    ):
+        assert http_code(f"-H 'Zotero-API-Key: {key}' {base}/itemTypes") == expected, (
+            key
+        )
 
     # dataserver routes before it authenticates, so an unknown path is 404
     # whatever the key, while a known data route still needs one.
@@ -333,8 +379,14 @@ with subtest("public metadata and templates follow the pinned schema"):
         ("/items/new?itemType=nope", "Invalid item type 'nope'"),
         ("/items/new?itemType=attachment", "linkMode required for itemType=attachment"),
         ("/items/new?itemType=attachment&linkMode=nope", "Invalid linkMode 'nope'"),
-        ("/items/new?itemType=annotation", "annotationType required for itemType=annotation"),
-        ("/items/new?itemType=annotation&annotationType=nope", "Invalid annotationType 'nope'"),
+        (
+            "/items/new?itemType=annotation",
+            "annotationType required for itemType=annotation",
+        ),
+        (
+            "/items/new?itemType=annotation&annotationType=nope",
+            "Invalid annotationType 'nope'",
+        ),
         ("/itemTypeFields", "'itemType' not provided"),
         ("/itemTypeFields?itemType=annotation", "Invalid item type 'annotation'"),
         ("/itemTypeCreatorTypes?itemType=nope", "Invalid item type 'nope'"),
@@ -352,25 +404,34 @@ with subtest("the api key is required off the bootstrap paths"):
     assert http_code(f"{base}/keys/current -H 'Zotero-API-Version: 3'") == "403"
 
 with subtest("a read-only key reads but cannot write"):
-    assert http_code(f"'{base}/users/1/items?format=versions&since=0' {readonly}") == "200"
-    machine.succeed(f"curl -sf {base}/keys/current {readonly} | jq -e '.access.user.write == null'")
-    machine.succeed(f"curl -sf {base}/keys/current {auth} | jq -e '.access.user.write == true'")
+    assert (
+        http_code(f"'{base}/users/1/items?format=versions&since=0' {readonly}") == "200"
+    )
+    machine.succeed(
+        f"curl -sf {base}/keys/current {readonly} | jq -e '.access.user.write == null'"
+    )
+    machine.succeed(
+        f"curl -sf {base}/keys/current {auth} | jq -e '.access.user.write == true'"
+    )
     assert (
         http_code(
             f"-X POST {base}/users/1/items {readonly} "
             f"-H 'If-Unmodified-Since-Version: 0' "
-            f"-d '[{{\"key\":\"RDNLY222\",\"itemType\":\"book\"}}]'"
+            f'-d \'[{{"key":"RDNLY222","itemType":"book"}}]\''
         )
         == "403"
     )
-    assert http_code(f"-X DELETE '{base}/users/1/items?itemKey=ITEM2223' {readonly}") == "403"
+    assert (
+        http_code(f"-X DELETE '{base}/users/1/items?itemKey=ITEM2223' {readonly}")
+        == "403"
+    )
 
 with subtest("an item round-trips through write and read"):
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: 0' "
-        f"-d '[{{\"key\":\"ITEM2223\",\"itemType\":\"book\",\"title\":\"t\"}}]' "
-        f"| jq -e '.successful.\"0\".key == \"ITEM2223\"'"
+        f'-d \'[{{"key":"ITEM2223","itemType":"book","title":"t"}}]\' '
+        f'| jq -e \'.successful."0".key == "ITEM2223"\''
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/items?format=versions&since=0' {auth} | jq -e '.ITEM2223'"
@@ -385,7 +446,7 @@ with subtest("a stale write is rejected with 412"):
         http_code(
             f"-X POST {base}/users/1/items {auth} "
             f"-H 'If-Unmodified-Since-Version: 0' "
-            f"-d '[{{\"key\":\"ITEMSTAL\",\"itemType\":\"book\"}}]'"
+            f'-d \'[{{"key":"ITEMSTAL","itemType":"book"}}]\''
         )
         == "412"
     )
@@ -395,7 +456,7 @@ with subtest("a write without If-Unmodified-Since-Version is rejected with 428")
     assert (
         http_code(
             f"-X POST {base}/users/1/items {auth} "
-            f"-d '[{{\"key\":\"NPRECN22\",\"itemType\":\"book\"}}]'"
+            f'-d \'[{{"key":"NPRECN22","itemType":"book"}}]\''
         )
         == "428"
     )
@@ -430,9 +491,9 @@ with subtest("attachment data is emitted with linkMode first"):
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
-        f"-d '[{{\"key\":\"ATTACH22\",\"itemType\":\"attachment\","
-        f"\"linkMode\":\"imported_file\",\"filename\":\"t.pdf\","
-        f"\"contentType\":\"application/pdf\"}}]' | jq -e .successful"
+        f'-d \'[{{"key":"ATTACH22","itemType":"attachment",'
+        f'"linkMode":"imported_file","filename":"t.pdf",'
+        f'"contentType":"application/pdf"}}]\' | jq -e .successful'
     )
     first_key = machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=ATTACH22&format=json' {auth} "
@@ -453,7 +514,9 @@ with subtest("an attachment file uploads to S3 and downloads via a presigned URL
     assert token and token != "ATTACH22", token
     # Bytes are POSTed to the token URL (xotero verifies them and PUTs to S3);
     # registration then commits via the token.
-    machine.succeed(f"printf hello | curl -sf -X POST {base}/uploads/{token} --data-binary @-")
+    machine.succeed(
+        f"printf hello | curl -sf -X POST {base}/uploads/{token} --data-binary @-"
+    )
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items/ATTACH22/file {auth} "
         f"-H 'If-None-Match: *' -d 'upload={token}'"
@@ -471,12 +534,14 @@ with subtest("an attachment file uploads to S3 and downloads via a presigned URL
     assert location.split("/", 3)[2] == "127.0.0.1:9000", location
     assert machine.succeed(f"curl -sf '{location}'").strip() == "hello"
 
-with subtest("a Zotero ZIP attachment preserves original metadata and compressed bytes"):
+with subtest(
+    "a Zotero ZIP attachment preserves original metadata and compressed bytes"
+):
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
-        "-d '[{\"key\":\"ZIPATT22\",\"itemType\":\"attachment\","
-        "\"linkMode\":\"imported_file\",\"contentType\":\"text/plain\"}]' "
+        '-d \'[{"key":"ZIPATT22","itemType":"attachment",'
+        '"linkMode":"imported_file","contentType":"text/plain"}]\' '
         "| jq -e .successful"
     )
     machine.succeed(
@@ -545,8 +610,8 @@ with subtest("a Zotero ZIP attachment preserves original metadata and compressed
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=ZIPATT22&format=json' {auth} "
-        f"| jq -e '.[0].data.md5 == \"{original_md5}\" "
-        "and .[0].data.filename == \"zipped.txt\"'"
+        f'| jq -e \'.[0].data.md5 == "{original_md5}" '
+        'and .[0].data.filename == "zipped.txt"\''
     )
     assert (
         psql(
@@ -591,14 +656,20 @@ with subtest("an unregistered replacement cannot change the live attachment"):
            where library_id = 1 and item_key = 'ATTACH22'"""
     )
     restart_xotero()
-    assert psql(
-        "select state || ':' || (expires_at = 'infinity'::timestamptz)::text "
-        "from pending_uploads where item_key = 'ATTACH22'"
-    ) == "discarded:true"
+    assert (
+        psql(
+            "select state || ':' || (expires_at = 'infinity'::timestamptz)::text "
+            "from pending_uploads where item_key = 'ATTACH22'"
+        )
+        == "discarded:true"
+    )
     assert http_code(f"-X POST {base}/uploads/{abandoned} --data-binary world") == "409"
-    assert http_code(
-        f"-X POST {base}/users/1/items/ATTACH22/file {auth} -d 'upload={abandoned}'"
-    ) == "400"
+    assert (
+        http_code(
+            f"-X POST {base}/users/1/items/ATTACH22/file {auth} -d 'upload={abandoned}'"
+        )
+        == "400"
+    )
     assert_attachment("ATTACH22", old_md5, "hello", "interrupted-candidate-cleanup")
     abandoned = machine.succeed(
         f"curl -sf -X POST {base}/users/1/items/ATTACH22/file {auth} "
@@ -610,10 +681,7 @@ with subtest("an unregistered replacement cannot change the live attachment"):
         f"printf world | curl -sf -X POST {base}/uploads/{abandoned} --data-binary @-"
     )
     assert (
-        http_code(
-            f"-X POST {base}/uploads/{abandoned} --data-binary 'world'"
-        )
-        == "409"
+        http_code(f"-X POST {base}/uploads/{abandoned} --data-binary 'world'") == "409"
     )
 
     # Uploaded bytes are an immutable candidate. Until registration commits its
@@ -645,10 +713,13 @@ with subtest("an unregistered replacement cannot change the live attachment"):
     assert_attachment("ATTACH22", world_md5, "world", "replacement-registered")
     # Then: publishing the replacement durably retires the displaced pointer in
     # the same transaction, without deleting its still-valid download bytes.
-    assert psql(
-        f"select state = 'queued' and not_before > clock_timestamp() "
-        f"from blob_retirements where blob_key = '{displaced_blob}'"
-    ) == "t"
+    assert (
+        psql(
+            f"select state = 'queued' and not_before > clock_timestamp() "
+            f"from blob_retirements where blob_key = '{displaced_blob}'"
+        )
+        == "t"
+    )
     machine.succeed(f"aws s3api head-object --bucket zotero --key '{displaced_blob}'")
 
 with subtest("expired upload candidates are deleted before their rows"):
@@ -675,7 +746,12 @@ with subtest("expired upload candidates are deleted before their rows"):
            where library_id = 1 and item_key = 'ATTACH22' and state = 'uploaded'"""
     )
     restart_xotero()
-    assert psql("select count(*) from pending_uploads where expires_at <> 'infinity'::timestamptz") == "0"
+    assert (
+        psql(
+            "select count(*) from pending_uploads where expires_at <> 'infinity'::timestamptz"
+        )
+        == "0"
+    )
     machine.fail(f"aws s3api head-object --bucket zotero --key '{expired_blob}'")
     assert_attachment("ATTACH22", world_md5, "world", "expired-candidate-cleanup")
     psql(
@@ -694,7 +770,12 @@ with subtest("expired upload candidates are deleted before their rows"):
            from generate_series(1, 33) as i"""
     )
     restart_xotero()
-    assert psql("select count(*) from pending_uploads where expires_at <> 'infinity'::timestamptz") == "0"
+    assert (
+        psql(
+            "select count(*) from pending_uploads where expires_at <> 'infinity'::timestamptz"
+        )
+        == "0"
+    )
 
 with subtest("serial replacements compare-and-swap the registered md5"):
     world_md5 = "7d793037a0760186574b0282f2f435e7"
@@ -754,7 +835,7 @@ with subtest("serial replacements compare-and-swap the registered md5"):
     assert_attachment("ATTACH22", first_md5, "first", "replacement-race-winner")
     machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=ATTACH22&format=json' {auth} "
-        f"| jq -e '.[0].data.md5 == \"{first_md5}\" "
+        f'| jq -e \'.[0].data.md5 == "{first_md5}" '
         f"and .[0].data.version == {version_after_first}'"
     )
 
@@ -843,10 +924,10 @@ with subtest("annotations round-trip as ordinary items"):
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
-        f"-d '[{{\"key\":\"ANNQT223\",\"itemType\":\"annotation\","
-        f"\"annotationType\":\"highlight\",\"annotationText\":\"marked\","
-        f"\"parentItem\":\"ATTACH22\"}}]' "
-        f"| jq -e '.successful.\"0\".data.annotationText == \"marked\"'"
+        f'-d \'[{{"key":"ANNQT223","itemType":"annotation",'
+        f'"annotationType":"highlight","annotationText":"marked",'
+        f'"parentItem":"ATTACH22"}}]\' '
+        f'| jq -e \'.successful."0".data.annotationText == "marked"\''
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=ANNQT223&format=json' {auth} "
@@ -866,9 +947,9 @@ with subtest("full-text content uploads, lists versions, and downloads"):
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/fulltext {auth} "
         f"-H 'If-Unmodified-Since-Version: {version}' "
-        f"-d '[{{\"key\":\"ATTACH22\",\"content\":\"hello world\","
-        f"\"indexedChars\":11,\"totalChars\":11,\"indexedPages\":1,\"totalPages\":1}}]' "
-        f"| jq -e '.successful.\"0\".key == \"ATTACH22\"'"
+        f'-d \'[{{"key":"ATTACH22","content":"hello world",'
+        f'"indexedChars":11,"totalChars":11,"indexedPages":1,"totalPages":1}}]\' '
+        f'| jq -e \'.successful."0".key == "ATTACH22"\''
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/fulltext?format=versions&since=0' {auth} | jq -e '.ATTACH22'"
@@ -893,7 +974,7 @@ with subtest("a stale full-text write is rejected with 412"):
         http_code(
             f"-X POST {base}/users/1/fulltext {auth} "
             f"-H 'If-Unmodified-Since-Version: 0' "
-            f"-d '[{{\"key\":\"ATTACH22\",\"content\":\"x\"}}]'"
+            f'-d \'[{{"key":"ATTACH22","content":"x"}}]\''
         )
         == "412"
     )
@@ -941,9 +1022,7 @@ with subtest("the query API reports Total-Results and a next-page Link"):
     assert "localhost:8189" in headers, headers
 
 with subtest("a read-only key can drive the query API"):
-    assert (
-        http_code(f"'{base}/users/1/items?q=borrow' {readonly}") == "200"
-    )
+    assert http_code(f"'{base}/users/1/items?q=borrow' {readonly}") == "200"
 
 with subtest("convenience listings: top, trash, collection items and tags"):
     version = library_version()
@@ -1033,6 +1112,7 @@ with subtest("malformed (non-array) item data does not 500 the query API"):
     )
 
 with subtest("Total-Results stays correct past the last page"):
+
     def total_results(qs):
         return machine.succeed(
             f"curl -sf -D - -o /dev/null '{base}/users/1/items?{qs}' {auth} "
@@ -1129,11 +1209,14 @@ with subtest("a versions read with nothing newer returns 200 + empty map, not 30
         f"curl -sf -D /tmp/empty-versions.headers -o /dev/null "
         f"'{base}/users/1/items?format=versions&since={v}' {auth}"
     )
-    machine.succeed(f"grep -iq 'last-modified-version: {v}' /tmp/empty-versions.headers")
+    machine.succeed(
+        f"grep -iq 'last-modified-version: {v}' /tmp/empty-versions.headers"
+    )
     # settings still 304s — getSettings sends the If-Modified-Since-Version header
     # and handles a 304 itself.
     assert (
-        http_code(f"{base}/users/1/settings -H 'If-Modified-Since-Version: {v}' {auth}") == "304"
+        http_code(f"{base}/users/1/settings -H 'If-Modified-Since-Version: {v}' {auth}")
+        == "304"
     )
 
 with subtest("collections round-trip through write, read, versions and delete"):
@@ -1141,7 +1224,7 @@ with subtest("collections round-trip through write, read, versions and delete"):
         f"curl -sf -X POST {base}/users/1/collections {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
         f'-d \'[{{"key":"CQLL2223","name":"Papers"}}]\' '
-        f"| jq -e '.successful.\"0\".key == \"CQLL2223\"'"
+        f'| jq -e \'.successful."0".key == "CQLL2223"\''
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/collections?collectionKey=CQLL2223&format=json' {auth} "
@@ -1150,8 +1233,10 @@ with subtest("collections round-trip through write, read, versions and delete"):
     machine.succeed(
         f"curl -sf '{base}/users/1/collections?format=versions&since=0' {auth} | jq -e '.CQLL2223'"
     )
-    machine.succeed(f"curl -sf -X DELETE '{base}/users/1/collections?collectionKey=CQLL2223' {auth} "
-                    f"-H 'If-Unmodified-Since-Version: {library_version()}'")
+    machine.succeed(
+        f"curl -sf -X DELETE '{base}/users/1/collections?collectionKey=CQLL2223' {auth} "
+        f"-H 'If-Unmodified-Since-Version: {library_version()}'"
+    )
     machine.succeed(
         f"curl -sf '{base}/users/1/deleted?since=0' {auth} | jq -e '.collections | index(\"CQLL2223\")'"
     )
@@ -1161,14 +1246,16 @@ with subtest("saved searches round-trip through write, read and delete"):
         f"curl -sf -X POST {base}/users/1/searches {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
         f'-d \'[{{"key":"SRCH2223","name":"Recent","conditions":[]}}]\' '
-        f"| jq -e '.successful.\"0\".key == \"SRCH2223\"'"
+        f'| jq -e \'.successful."0".key == "SRCH2223"\''
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/searches?searchKey=SRCH2223&format=json' {auth} "
         f"| jq -e '.[0].data.name == \"Recent\"'"
     )
-    machine.succeed(f"curl -sf -X DELETE '{base}/users/1/searches?searchKey=SRCH2223' {auth} "
-                    f"-H 'If-Unmodified-Since-Version: {library_version()}'")
+    machine.succeed(
+        f"curl -sf -X DELETE '{base}/users/1/searches?searchKey=SRCH2223' {auth} "
+        f"-H 'If-Unmodified-Since-Version: {library_version()}'"
+    )
     machine.succeed(
         f"curl -sf '{base}/users/1/deleted?since=0' {auth} | jq -e '.searches | index(\"SRCH2223\")'"
     )
@@ -1181,7 +1268,7 @@ with subtest("settings round-trip through write, read and delete"):
     )
     machine.succeed(
         f"curl -sf {base}/users/1/settings {auth} "
-        f"| jq -e '.tagColors.value[0].name == \"x\" and (.tagColors.version | type == \"number\")'"
+        f'| jq -e \'.tagColors.value[0].name == "x" and (.tagColors.version | type == "number")\''
     )
     # A stale settings write is a 412.
     assert (
@@ -1196,7 +1283,9 @@ with subtest("settings round-trip through write, read and delete"):
         f"curl -sf -X DELETE '{base}/users/1/settings?settingKey=tagColors' {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}'"
     )
-    machine.succeed(f"curl -sf {base}/users/1/settings {auth} | jq -e '.tagColors == null'")
+    machine.succeed(
+        f"curl -sf {base}/users/1/settings {auth} | jq -e '.tagColors == null'"
+    )
     machine.succeed(
         f"curl -sf '{base}/users/1/deleted?since=0' {auth} | jq -e '.settings | index(\"tagColors\")'"
     )
@@ -1219,7 +1308,7 @@ with subtest("deleted tag feed returns tag names as strings"):
     print("TASK19_CREATE", creation_status, creation_body, flush=True)
     machine.succeed(
         f"printf '%s' {shlex.quote(creation_body)} "
-        f"| jq -e '(.successful | keys | sort) == [\"0\",\"1\",\"2\",\"3\"] "
+        f'| jq -e \'(.successful | keys | sort) == ["0","1","2","3"] '
         f"and (.failed | length) == 0'"
     )
     notes_writer_token = "task19-nonotes-write"
@@ -1251,8 +1340,8 @@ with subtest("deleted tag feed returns tag names as strings"):
     print("TASK19_NO_NOTES_VISIBLE_ITEMS", no_notes_items, flush=True)
     machine.succeed(
         f"printf '%s' {shlex.quote(no_notes_items)} "
-        f"| jq -e 'map(.key) == [\"ANNDEL23\"] "
-        f"and .[0].data.tags[0].tag == \"gone-tag\"'"
+        f'| jq -e \'map(.key) == ["ANNDEL23"] '
+        f'and .[0].data.tags[0].tag == "gone-tag"\''
     )
     aggregate_before = machine.succeed(
         f"curl -sf {base}/users/1/tags {notes_writer_auth}"
@@ -1260,9 +1349,9 @@ with subtest("deleted tag feed returns tag names as strings"):
     print("TASK19_NO_NOTES_AGGREGATE_TAGS_BEFORE", aggregate_before, flush=True)
     machine.succeed(
         f"printf '%s' {shlex.quote(aggregate_before)} "
-        f"| jq -e 'any(.[]; .tag == \"gone-tag\" and .numItems == 3) "
-        f"and any(.[]; .tag == \"keep-tag\" and .numItems == 1) "
-        f"and any(.[]; .tag == \"note-only\" and .numItems == 1)'"
+        f'| jq -e \'any(.[]; .tag == "gone-tag" and .numItems == 3) '
+        f'and any(.[]; .tag == "keep-tag" and .numItems == 1) '
+        f'and any(.[]; .tag == "note-only" and .numItems == 1)\''
     )
     since = library_version()
     assert int(since) > 0
@@ -1287,7 +1376,15 @@ with subtest("deleted tag feed returns tag names as strings"):
         since,
         tag_version,
     )
-    print("TASK19_TAG_DELETE", tag_status, "before", since, "after", tag_version, flush=True)
+    print(
+        "TASK19_TAG_DELETE",
+        tag_status,
+        "before",
+        since,
+        "after",
+        tag_version,
+        flush=True,
+    )
     no_notes_items_after = machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=NTEDEL23,ANNDEL23&format=json' "
         f"{notes_writer_auth}"
@@ -1295,8 +1392,8 @@ with subtest("deleted tag feed returns tag names as strings"):
     print("TASK19_NO_NOTES_VISIBLE_ITEMS_AFTER", no_notes_items_after, flush=True)
     machine.succeed(
         f"printf '%s' {shlex.quote(no_notes_items_after)} "
-        f"| jq -e 'map(.key) == [\"ANNDEL23\"] and .[0].data.tags == [] "
-        f"and .[0].data.annotationText == \"visible\"'"
+        f'| jq -e \'map(.key) == ["ANNDEL23"] and .[0].data.tags == [] '
+        f'and .[0].data.annotationText == "visible"\''
     )
     # Tag deletion stays library-wide: it mutates book, note, and annotation
     # tags while keeping those item records visible and preserving other tags.
@@ -1306,7 +1403,7 @@ with subtest("deleted tag feed returns tag names as strings"):
     print("TASK19_BOOK_AFTER_TAG_DELETE", book, flush=True)
     machine.succeed(
         f"printf '%s' {shlex.quote(book)} "
-        f"| jq -e '.[0].data.tags == [{{\"tag\":\"keep-tag\"}}]'"
+        f'| jq -e \'.[0].data.tags == [{{"tag":"keep-tag"}}]\''
     )
     for key in ("NTEDEL23", "ANNDEL23"):
         item = machine.succeed(
@@ -1316,16 +1413,16 @@ with subtest("deleted tag feed returns tag names as strings"):
         if key == "NTEDEL23":
             machine.succeed(
                 f"printf '%s' {shlex.quote(item)} "
-                f"| jq -e '.[0].key == \"NTEDEL23\" "
-                f"and .[0].data.tags == [{{\"tag\":\"note-only\"}}] "
-                f"and .[0].data.note == \"visible\"'"
+                f'| jq -e \'.[0].key == "NTEDEL23" '
+                f'and .[0].data.tags == [{{"tag":"note-only"}}] '
+                f'and .[0].data.note == "visible"\''
             )
         else:
             machine.succeed(
                 f"printf '%s' {shlex.quote(item)} "
-                f"| jq -e '.[0].key == \"ANNDEL23\" "
+                f'| jq -e \'.[0].key == "ANNDEL23" '
                 f"and .[0].data.tags == [] "
-                f"and .[0].data.annotationText == \"visible\"'"
+                f'and .[0].data.annotationText == "visible"\''
             )
     aggregate_tags = machine.succeed(
         f"curl -sf {base}/users/1/tags {notes_writer_auth}"
@@ -1333,9 +1430,9 @@ with subtest("deleted tag feed returns tag names as strings"):
     print("TASK19_AGGREGATE_TAGS", aggregate_tags, flush=True)
     machine.succeed(
         f"printf '%s' {shlex.quote(aggregate_tags)} "
-        f"| jq -e 'all(.[]; .tag != \"gone-tag\") "
-        f"and any(.[]; .tag == \"keep-tag\" and .numItems == 1) "
-        f"and any(.[]; .tag == \"note-only\" and .numItems == 1)'"
+        f'| jq -e \'all(.[]; .tag != "gone-tag") '
+        f'and any(.[]; .tag == "keep-tag" and .numItems == 1) '
+        f'and any(.[]; .tag == "note-only" and .numItems == 1)\''
     )
     delete_since = library_version()
     item_delete_status = machine.succeed(
@@ -1347,7 +1444,9 @@ with subtest("deleted tag feed returns tag names as strings"):
         "grep -i '^last-modified-version:' /tmp/task19-item-delete.headers "
         "| tr -d '\\r' | awk '{print $2}'"
     ).strip()
-    assert item_delete_status == "204" and item_delete_version == str(int(delete_since) + 1), (
+    assert item_delete_status == "204" and item_delete_version == str(
+        int(delete_since) + 1
+    ), (
         item_delete_status,
         delete_since,
         item_delete_version,
@@ -1365,18 +1464,14 @@ with subtest("deleted tag feed returns tag names as strings"):
         f"curl -sS -w '\\nTASK19_HTTP_STATUS=%{{http_code}}' "
         f"'{base}/users/1/deleted?since={since}' {auth}"
     ).strip()
-    deleted_feed, deleted_status = deleted_response.rsplit(
-        "\nTASK19_HTTP_STATUS=", 1
-    )
+    deleted_feed, deleted_status = deleted_response.rsplit("\nTASK19_HTTP_STATUS=", 1)
     assert deleted_status == "200", deleted_status
     print("TASK19_DELETED_FEED", deleted_status, deleted_feed, flush=True)
     machine.succeed(
-        f"printf '%s' {shlex.quote(deleted_feed)} "
-        f"| jq -e '.tags == [\"gone-tag\"]'"
+        f"printf '%s' {shlex.quote(deleted_feed)} | jq -e '.tags == [\"gone-tag\"]'"
     )
     machine.succeed(
-        f"printf '%s' {shlex.quote(deleted_feed)} "
-        f"| jq -e '.items == [\"DELITM23\"]'"
+        f"printf '%s' {shlex.quote(deleted_feed)} | jq -e '.items == [\"DELITM23\"]'"
     )
     machine.succeed(
         f"printf '%s' {shlex.quote(deleted_feed)} "
@@ -1384,7 +1479,7 @@ with subtest("deleted tag feed returns tag names as strings"):
     )
     machine.succeed(
         f"printf '%s' {shlex.quote(deleted_feed)} "
-        f"| jq -e '.tags == [\"gone-tag\"] and .items == [\"DELITM23\"] "
+        f'| jq -e \'.tags == ["gone-tag"] and .items == ["DELITM23"] '
         f"and .collections == [] and .searches == [] and .settings == []'"
     )
     malformed_since = machine.succeed(
@@ -1398,14 +1493,14 @@ with subtest("deleted tag feed returns tag names as strings"):
     print("TASK19_MALFORMED_SINCE", malformed_status, malformed_body, flush=True)
     machine.succeed(
         f"printf '%s' {shlex.quote(malformed_body)} "
-        f"| jq -e '(.tags | index(\"gone-tag\")) != null "
-        f"and (.items | index(\"DELITM23\")) != null'"
+        f'| jq -e \'(.tags | index("gone-tag")) != null '
+        f'and (.items | index("DELITM23")) != null\''
     )
 
 with subtest("a gzip-compressed write body is decoded"):
     # The real client gzips write bodies; exercise the decompression middleware.
     machine.succeed(
-        f"printf '%s' '[{{\"key\":\"GZIP2223\",\"itemType\":\"book\",\"title\":\"zipped\"}}]' "
+        f'printf \'%s\' \'[{{"key":"GZIP2223","itemType":"book","title":"zipped"}}]\' '
         f"| gzip | curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
         f"-H 'Content-Encoding: gzip' --data-binary @- | jq -e .successful"
@@ -1420,12 +1515,12 @@ with subtest("PATCH updates items and is gated by the read-only key"):
         f"curl -sf -X PATCH {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
         f'-d \'[{{"key":"GZIP2223","itemType":"book","title":"patched"}}]\' '
-        f"| jq -e '.successful.\"0\".data.title == \"patched\"'"
+        f'| jq -e \'.successful."0".data.title == "patched"\''
     )
     assert (
         http_code(
             f"-X PATCH {base}/users/1/items {readonly} "
-            f"-H 'If-Unmodified-Since-Version: 0' -d '[{{\"key\":\"X\",\"itemType\":\"book\"}}]'"
+            f'-H \'If-Unmodified-Since-Version: 0\' -d \'[{{"key":"X","itemType":"book"}}]\''
         )
         == "403"
     )
@@ -1445,8 +1540,8 @@ with subtest("PATCH merges: a partial update keeps unspecified fields"):
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=MERGEIT2&format=json' {auth} "
-        f"| jq -e '.[0].data.title==\"new\" and .[0].data.itemType==\"book\" "
-        f"and .[0].data.tags[0].tag==\"keep\"'"
+        f'| jq -e \'.[0].data.title=="new" and .[0].data.itemType=="book" '
+        f'and .[0].data.tags[0].tag=="keep"\''
     )
 
 with subtest("POST also merges: a partial upload keeps unspecified fields"):
@@ -1467,8 +1562,8 @@ with subtest("POST also merges: a partial upload keeps unspecified fields"):
     )
     machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=PMERGEAT&format=json' {auth} "
-        f"| jq -e '.[0].data.itemType==\"attachment\" and .[0].data.linkMode==\"imported_file\" "
-        f"and .[0].data.filename==\"f.pdf\" and .[0].data.lastRead==1700000000'"
+        f'| jq -e \'.[0].data.itemType=="attachment" and .[0].data.linkMode=="imported_file" '
+        f'and .[0].data.filename=="f.pdf" and .[0].data.lastRead==1700000000\''
     )
 
 with subtest("deletes are recorded in the deletion log"):
@@ -1485,7 +1580,9 @@ with subtest("request journal keeps routing evidence without secrets or content"
     upload_marker = "XOTERO_JOURNAL_UPLOAD_SECRET_7F3C9A"
     json_marker = "XOTERO_JOURNAL_JSON_SECRET_4D8E2B"
 
-    machine.succeed(f"curl -sf -X POST {base}/keys/sessions -d '{{}}' > /tmp/journal-session")
+    machine.succeed(
+        f"curl -sf -X POST {base}/keys/sessions -d '{{}}' > /tmp/journal-session"
+    )
     session_token = machine.succeed("jq -r .sessionToken /tmp/journal-session").strip()
     login_url = machine.succeed("jq -r .loginURL /tmp/journal-session").strip()
     machine.succeed(f"curl -sf -o /dev/null '{login_url}'")
@@ -1522,8 +1619,8 @@ with subtest("request journal keeps routing evidence without secrets or content"
         f"curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'Content-Type: application/json' "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
-        f"--data '[{{\"key\":\"LGSEC223\",\"itemType\":\"book\","
-        f"\"title\":\"{json_marker}\"}}]' | jq -e .successful"
+        f'--data \'[{{"key":"LGSEC223","itemType":"book",'
+        f'"title":"{json_marker}"}}]\' | jq -e .successful'
     )
 
     machine.succeed("journalctl --sync")
@@ -1558,9 +1655,7 @@ with subtest("request journal keeps routing evidence without secrets or content"
         for line in journal_lines
     )
     assert any(
-        "request" in line
-        and "method=POST" in line
-        and "path=/uploads/{token}" in line
+        "request" in line and "method=POST" in line and "path=/uploads/{token}" in line
         for line in journal_lines
     )
 
@@ -1570,12 +1665,17 @@ with subtest("request journal keeps routing evidence without secrets or content"
 fixture_origin = "https://library.example.test"
 listing_key = "listing-fixture-key"
 listing_auth = f"-H 'Zotero-API-Key: {listing_key}' -H 'Zotero-API-Version: 3'"
-listing_seed = json.load(open(f"{contract_data}/listing-seed.json"))
+with open(f"{contract_data}/listing-seed.json") as fixture_file:
+    listing_seed = json.load(fixture_file)
 
 psql("insert into users (id, username, display_name) values (101, 'alice', 'Alice')")
-psql(f"insert into library (id, version, kind) values (101, {listing_seed['library_version_start']}, 'personal')")
+psql(
+    f"insert into library (id, version, kind) values (101, {listing_seed['library_version_start']}, 'personal')"
+)
 psql("insert into personal_libraries (user_id, library_id) values (101, 101)")
-psql(f"insert into library (id, version, kind) values (303, {listing_seed['library_version_start']}, 'group')")
+psql(
+    f"insert into library (id, version, kind) values (303, {listing_seed['library_version_start']}, 'group')"
+)
 psql(
     """begin;
        insert into groups (id, library_id, owner_user_id, name)
@@ -1634,18 +1734,35 @@ def listing_keys(fmt, body):
 
 
 listing_sets = (
-    [f"{o}.{f}" for o in ("items", "items-top", "items-trash", "collection-items",
-                          "collection-items-top")
-     for f in ("json", "keys", "versions")]
-    + [f"{o}.list.{f}" for o in ("collections", "searches")
-       for f in ("json", "keys", "versions")]
-    + ["items.stable-page", "items.since-refresh", "unsupported.unknown-format",
-       "unsupported.atom", "unsupported.invalid-sort"]
+    [
+        f"{o}.{f}"
+        for o in (
+            "items",
+            "items-top",
+            "items-trash",
+            "collection-items",
+            "collection-items-top",
+        )
+        for f in ("json", "keys", "versions")
+    ]
+    + [
+        f"{o}.list.{f}"
+        for o in ("collections", "searches")
+        for f in ("json", "keys", "versions")
+    ]
+    + [
+        "items.stable-page",
+        "items.since-refresh",
+        "unsupported.unknown-format",
+        "unsupported.atom",
+        "unsupported.invalid-sort",
+    ]
 )
 
 
 def check_listing_fixtures(scope, prefix, library_id):
-    fixtures = {e["contract"]: e for e in json.load(open(f"{contract_data}/{scope}.json"))}
+    with open(f"{contract_data}/{scope}.json") as fixture_file:
+        fixtures = {e["contract"]: e for e in json.load(fixture_file)}
     seed_listing(prefix, library_id)
     for suffix in listing_sets:
         cid = f"{scope}.{suffix}"
@@ -1660,7 +1777,11 @@ def check_listing_fixtures(scope, prefix, library_id):
         assert status == expected["status"], (cid, status, expected["status"], body)
         for name, value in expected["headers"].items():
             assert headers.get(name.lower()) == localize(value), (
-                cid, name, headers.get(name.lower()), localize(value))
+                cid,
+                name,
+                headers.get(name.lower()),
+                localize(value),
+            )
         for name in ("Link", "Total-Results"):
             if name not in expected["headers"]:
                 assert name.lower() not in headers, (cid, name, headers[name.lower()])
@@ -1672,7 +1793,9 @@ def check_listing_fixtures(scope, prefix, library_id):
 
         if "sequence" in entry:
             fmt = request["query"].get("format", "json")
-            url = f"{base}{request['path']}?" + urlencode({**request["query"], "start": 0}, doseq=True)
+            url = f"{base}{request['path']}?" + urlencode(
+                {**request["query"], "start": 0}, doseq=True
+            )
             seen, link = [], ""
             while url:
                 status, headers, body = listing_get(url)
@@ -1680,8 +1803,11 @@ def check_listing_fixtures(scope, prefix, library_id):
                 seen += listing_keys(fmt, body)
                 link = headers.get("link", "")
                 url = next(
-                    (part.split(">")[0].lstrip(" <") for part in link.split(", <")
-                     if 'rel="next"' in part),
+                    (
+                        part.split(">")[0].lstrip(" <")
+                        for part in link.split(", <")
+                        if 'rel="next"' in part
+                    ),
                     None,
                 )
             assert seen == entry["sequence"], (cid, seen, entry["sequence"])
@@ -1712,10 +1838,20 @@ with subtest("personal and private-group item listings respect trash filters"):
         ):
             status, headers, body = listing_get(f"{base}{prefix}{suffix}")
             assert status == 200, (prefix, suffix, status)
-            assert sorted(listing_keys("keys", body)) == sorted(expected_keys), (prefix, suffix, body)
-            assert headers["total-results"] == str(len(expected_keys)), (prefix, suffix, headers)
+            assert sorted(listing_keys("keys", body)) == sorted(expected_keys), (
+                prefix,
+                suffix,
+                body,
+            )
+            assert headers["total-results"] == str(len(expected_keys)), (
+                prefix,
+                suffix,
+                headers,
+            )
 
-with subtest("a concurrent item write leaves the in-flight listing and its version consistent"):
+with subtest(
+    "a concurrent item write leaves the in-flight listing and its version consistent"
+):
     snapshot_probe = '''
 import json
 import sys
@@ -1817,13 +1953,18 @@ with subtest("storage SDK round-trips small and multipart encoded keys"):
             f"-d 'md5={digest}&filename=sdk.bin&filesize={size}&mtime=1' "
             "| jq -r .uploadKey"
         ).strip()
-        psql(f"update pending_uploads set blob_key = '{blob}' where item_key = '{item}'")
+        psql(
+            f"update pending_uploads set blob_key = '{blob}' where item_key = '{item}'"
+        )
         upload_response = machine.succeed(
             f"curl -sS --max-time 60 -i -X POST {base}/uploads/{token} "
             f"--data-binary @{payload} -w '\\n%{{http_code}}'"
         )
         assert upload_response.rsplit("\n", 1)[-1] == "201", upload_response
-        assert psql(f"select state from pending_uploads where item_key = '{item}'") == "uploaded"
+        assert (
+            psql(f"select state from pending_uploads where item_key = '{item}'")
+            == "uploaded"
+        )
         registration = machine.succeed(
             f"curl -sS --max-time 60 -i -X POST {base}/users/1/items/{item}/file {auth} "
             f"-H 'If-None-Match: *' -d 'upload={token}'"
@@ -1862,7 +2003,10 @@ with subtest("storage SDK round-trips small and multipart encoded keys"):
             f"where item_key = '{item}'"
         )
         restart_xotero()
-        assert psql(f"select count(*) from pending_uploads where item_key = '{item}'") == "0"
+        assert (
+            psql(f"select count(*) from pending_uploads where item_key = '{item}'")
+            == "0"
+        )
         machine.fail(f"aws s3api head-object --bucket zotero --key '{cleanup_blob}'")
 
 with subtest("provider failures never publish or mark uploads complete"):
@@ -1933,12 +2077,17 @@ HTTPServer(("127.0.0.1", 9000), Provider).serve_forever()
                 "--data-binary @/tmp/sdk-large -w '\\n%{http_code}'"
             )
             assert response.rsplit("\n", 1)[-1] == "500", (mode, response)
-            states = psql("select string_agg(distinct state, ',') from pending_uploads where item_key = 'SDKLARGE'")
+            states = psql(
+                "select string_agg(distinct state, ',') from pending_uploads where item_key = 'SDKLARGE'"
+            )
             assert states == "discarded", (mode, states)
-            assert psql(
-                "select bool_and(expires_at = 'infinity'::timestamptz) "
-                "from pending_uploads where item_key = 'SDKLARGE'"
-            ) == "t"
+            assert (
+                psql(
+                    "select bool_and(expires_at = 'infinity'::timestamptz) "
+                    "from pending_uploads where item_key = 'SDKLARGE'"
+                )
+                == "t"
+            )
             registration = machine.succeed(
                 f"curl -sS --max-time 60 -i -X POST {base}/users/1/items/SDKLARGE/file {auth} "
                 f"-H 'If-Match: {digest}' -d 'upload={token}'"
@@ -1955,7 +2104,9 @@ HTTPServer(("127.0.0.1", 9000), Provider).serve_forever()
         machine.succeed("systemctl start rustfs.service")
         machine.wait_for_open_port(9000)
 
-with subtest("stream admission cancellation deadlines and restart use real PostgreSQL and RustFS"):
+with subtest(
+    "stream admission cancellation deadlines and restart use real PostgreSQL and RustFS"
+):
     streaming_probe = r"""
 import gzip
 import hashlib
@@ -2665,16 +2816,25 @@ finally:
     print("CHECKPOINT8_PROBE_CLEANUP", os.getpid(), "root_removed", not root.exists(), flush=True)
 """
     print(machine.succeed("python3 -u -c " + shlex.quote(streaming_probe), timeout=300))
-    assert_attachment("STREAM22", "5d41402abc4b2a76b9719d911017c592", "hello", "stream-live-pointer")
-    assert_attachment("ATTACH22", "8b04d5e3775d298e78455efc5ca404d5", "first", "stream-unrelated-pointer")
+    assert_attachment(
+        "STREAM22", "5d41402abc4b2a76b9719d911017c592", "hello", "stream-live-pointer"
+    )
+    assert_attachment(
+        "ATTACH22",
+        "8b04d5e3775d298e78455efc5ca404d5",
+        "first",
+        "stream-unrelated-pointer",
+    )
 
-with subtest("retirement migration preserves populated shared pointers and pending uploads"):
+with subtest(
+    "retirement migration preserves populated shared pointers and pending uploads"
+):
     machine.succeed("sudo -u postgres createdb checkpoint9_upgrade")
     try:
         machine.succeed(
             "for migration in /etc/xotero-checkpoint9-migrations/00{0,1}*.sql; do "
-            "case \"$migration\" in */0014*) continue;; esac; "
-            "sudo -u postgres psql -v ON_ERROR_STOP=1 -d checkpoint9_upgrade -f \"$migration\"; done"
+            'case "$migration" in */0014*) continue;; esac; '
+            'sudo -u postgres psql -v ON_ERROR_STOP=1 -d checkpoint9_upgrade -f "$migration"; done'
         )
         seed = """
             insert into library (id, kind, version) values (2, 'personal', 17);
@@ -2724,7 +2884,9 @@ with subtest("retirement migration preserves populated shared pointers and pendi
     finally:
         machine.succeed("sudo -u postgres dropdb checkpoint9_upgrade")
 
-with subtest("registered blob retirement observes grace locks claims and durable retry"):
+with subtest(
+    "registered blob retirement observes grace locks claims and durable retry"
+):
     retirement_probe = r"""
 import hashlib
 import http.client
@@ -3652,4 +3814,6 @@ finally:
     print("CHECKPOINT9_PROBE_CLEANUP", os.getpid(), "root_removed", not root.exists(),
           "proxy_thread_alive", proxy_thread.is_alive(), flush=True)
 """
-    print(machine.succeed("python3 -u -c " + shlex.quote(retirement_probe), timeout=240))
+    print(
+        machine.succeed("python3 -u -c " + shlex.quote(retirement_probe), timeout=240)
+    )

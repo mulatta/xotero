@@ -7,7 +7,6 @@ from models import Contract, Fixture
 from pydantic import JsonValue
 from wire import OBJECT_KEY, ContractError, require, validate_wire
 
-
 # Task 22a listings whose fixture records the full key order across every page,
 # so the runtime check can page through the live listing and compare.
 LISTING_SEQUENCE = frozenset(

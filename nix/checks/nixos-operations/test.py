@@ -4,7 +4,6 @@ import hashlib
 import json
 import shlex
 
-
 base = "http://localhost:8189"
 recovery = "recoverytoken"
 historical = "HistoricalOps23456789Ab"

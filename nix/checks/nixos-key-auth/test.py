@@ -4,7 +4,6 @@ import hashlib
 import json
 import shlex
 
-
 base = "http://localhost:8189"
 recovery = "recoverytoken"
 alice = "AliceKey23456789AbCdEfGh"
@@ -257,8 +256,7 @@ with subtest("keyless OIDC starts without an implicit recovery credential"):
     keyless.wait_for_unit("xotero.service")
     keyless.wait_for_open_port(8189)
     keyless.succeed(
-        "! systemctl show xotero.service -p Environment | "
-        "grep -q XOTERO_KEYS="
+        "! systemctl show xotero.service -p Environment | grep -q XOTERO_KEYS="
     )
     keyless_script = """
 import http.client
@@ -754,8 +752,7 @@ finally:
         race.stdout.close()
 '''
     machine.succeed(
-        "printf 0123456789abcdef0123456789abcdef "
-        "> /etc/xotero-test/checkpoint11-kdf"
+        "printf 0123456789abcdef0123456789abcdef > /etc/xotero-test/checkpoint11-kdf"
     )
     machine.succeed(f"python3 -c {shlex.quote(upgrade_script)}")
 
@@ -830,8 +827,10 @@ machine.wait_for_open_port(8189)
 
 with subtest("populated v7 data survives the identity migration"):
     assert (
-        psql("select string_agg(version::text, ',' order by version) from _sqlx_migrations")
-          == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21"
+        psql(
+            "select string_agg(version::text, ',' order by version) from _sqlx_migrations"
+        )
+        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21"
     )
     assert psql("select count(*) from pending_uploads") == "0"
     assert psql("select bool_and(not compressed) from file") == "t"
@@ -908,9 +907,7 @@ with subtest("bootstrap identity owns the legacy personal library"):
     assert psql("select pg_get_serial_sequence('users', 'id')") == (
         "public.users_id_checkpoint20"
     )
-    assert psql(
-        "select last_value from users_id_checkpoint20"
-    ) == "101"
+    assert psql("select last_value from users_id_checkpoint20") == "101"
 
 with subtest("bootstrap OIDC identity remains unique across restarts"):
     restart_xotero()
@@ -1099,9 +1096,10 @@ with subtest("file permissions cover legacy and percent-decoded route keys"):
 
 with subtest("attachment permission routes require exact paths and scoped grants"):
     snapshot_before = body_admission_snapshot()
-    assert psql(
-        "select files from api_key_user_permissions where api_key_id = 1002"
-    ) == "t"
+    assert (
+        psql("select files from api_key_user_permissions where api_key_id = 1002")
+        == "t"
+    )
     psql("update api_key_user_permissions set files = false where api_key_id = 1002")
     try:
         for path, method, expected in (
@@ -1120,8 +1118,7 @@ with subtest("attachment permission routes require exact paths and scoped grants
             assert status == expected, (path, method, status, expected)
             if expected == 403:
                 assert not any(
-                    line.lower().startswith("location:")
-                    for line in response_headers
+                    line.lower().startswith("location:") for line in response_headers
                 )
 
         allowed_status, allowed_headers = attachment_route_receipt(
@@ -1140,7 +1137,9 @@ with subtest("attachment permission routes require exact paths and scoped grants
 
 with subtest("non-default legacy attachment path survives the blob-key migration"):
     assert (
-        psql("select blob_key from file where library_id = 22 and item_key = 'OLDLIB22'")
+        psql(
+            "select blob_key from file where library_id = 22 and item_key = 'OLDLIB22'"
+        )
         == "libraries/22/OLDLIB22"
     )
     old_location = machine.succeed(
@@ -1227,16 +1226,34 @@ with subtest("library version lookup failures return 500 without version headers
                where c.oid = 'library'::regclass and grantee <> c.relowner) a)
     )"""
     acl_before = json.loads(psql(acl_sql))
-    assert acl_before[:8] == ["xotero", False, "xotero", True, True, True, True, 0], acl_before
-    print("VERSION-FAULT engine=" + psql("select version()") + " acl=" + json.dumps(acl_before))
+    assert acl_before[:8] == ["xotero", False, "xotero", True, True, True, True, 0], (
+        acl_before
+    )
+    print(
+        "VERSION-FAULT engine="
+        + psql("select version()")
+        + " acl="
+        + json.dumps(acl_before)
+    )
     snapshot_sql = " union all ".join(
         f"select '{table}', md5(coalesce(string_agg(row_to_json(t)::text, "
         f"'' order by row_to_json(t)::text), '')) from {table} t"
         for table in (
-            "library", "object", "file", "setting", "fulltext", "deletion",
-            "pending_uploads", "users", "personal_libraries", "api_keys",
-            "api_key_user_permissions", "api_key_group_permissions",
-            "api_key_all_groups_permissions", "groups", "group_memberships",
+            "library",
+            "object",
+            "file",
+            "setting",
+            "fulltext",
+            "deletion",
+            "pending_uploads",
+            "users",
+            "personal_libraries",
+            "api_keys",
+            "api_key_user_permissions",
+            "api_key_group_permissions",
+            "api_key_all_groups_permissions",
+            "groups",
+            "group_memberships",
         )
     )
     snapshot_before = psql(snapshot_sql)
@@ -1244,8 +1261,12 @@ with subtest("library version lookup failures return 500 without version headers
     failures = []
 
     def version_response(
-        path: str, expected: int, phase: str, extra: str = "",
-        method: str = "GET", token: str = alice,
+        path: str,
+        expected: int,
+        phase: str,
+        extra: str = "",
+        method: str = "GET",
+        token: str = alice,
     ) -> tuple[int, list[str], str]:
         command = (
             f"curl --max-time 10 -sS -i -X {method} {api_headers} "
@@ -1259,8 +1280,14 @@ with subtest("library version lookup failures return 500 without version headers
             for line in headers.splitlines()
             if line.lower().startswith("last-modified-version:")
         ]
-        receipt = dict(phase=phase, command=command, status=status,
-                       versions=version_headers, headers=headers, body=body)
+        receipt = {
+            "phase": phase,
+            "command": command,
+            "status": status,
+            "versions": version_headers,
+            "headers": headers,
+            "body": body,
+        }
         print("VERSION-FAULT " + json.dumps(receipt))
         if status != expected or (phase == "fault" and version_headers):
             failures.append(receipt)
@@ -1268,26 +1295,62 @@ with subtest("library version lookup failures return 500 without version headers
 
     requests = []
     for scope, library_id, item_key in (
-        ("/users/101", 1, "LEGACY22"), ("/groups/303", 33, "GRPBKK22"),
+        ("/users/101", 1, "LEGACY22"),
+        ("/groups/303", 33, "GRPBKK22"),
     ):
         current = int(psql(f"select version from library where id = {library_id}"))
-        requests.extend([
-            (f"{scope}/settings?since=0", 200, "", "GET", current),
-            (f"{scope}/settings", 304, f"-H 'If-Modified-Since-Version: {current}'", "GET", current),
-            (f"{scope}/settings?since={current}", 304, "", "GET", current),
-            (f"{scope}/items?itemKey={item_key}&format=json", 200, "", "GET", current),
-            (f"{scope}/collections?collectionKey=MISS2222&format=json", 200, "", "GET", current),
-            (f"{scope}/searches?searchKey=MISS2222&format=json", 200, "", "GET", current),
-            (f"{scope}/items?limit=1", 200, "", "GET", current),
-            (f"{scope}/items?format=keys", 200, "", "GET", current),
-            (f"{scope}/tags", 200, "", "GET", current),
-            (f"{scope}/deleted?since=0", 200, "", "GET", current),
-        ])
+        requests.extend(
+            [
+                (f"{scope}/settings?since=0", 200, "", "GET", current),
+                (
+                    f"{scope}/settings",
+                    304,
+                    f"-H 'If-Modified-Since-Version: {current}'",
+                    "GET",
+                    current,
+                ),
+                (f"{scope}/settings?since={current}", 304, "", "GET", current),
+                (
+                    f"{scope}/items?itemKey={item_key}&format=json",
+                    200,
+                    "",
+                    "GET",
+                    current,
+                ),
+                (
+                    f"{scope}/collections?collectionKey=MISS2222&format=json",
+                    200,
+                    "",
+                    "GET",
+                    current,
+                ),
+                (
+                    f"{scope}/searches?searchKey=MISS2222&format=json",
+                    200,
+                    "",
+                    "GET",
+                    current,
+                ),
+                (f"{scope}/items?limit=1", 200, "", "GET", current),
+                (f"{scope}/items?format=keys", 200, "", "GET", current),
+                (f"{scope}/tags", 200, "", "GET", current),
+                (f"{scope}/deleted?since=0", 200, "", "GET", current),
+            ]
+        )
         for endpoint in ("items", "items/top", "collections", "searches", "fulltext"):
             for since in (0, current):
-                requests.append((f"{scope}/{endpoint}?format=versions&since={since}", 200, "", "GET", current))
+                requests.append(
+                    (
+                        f"{scope}/{endpoint}?format=versions&since={since}",
+                        200,
+                        "",
+                        "GET",
+                        current,
+                    )
+                )
         for endpoint, method, body, status in (
-            ("items", "POST", "[]", 200), ("settings", "POST", "{}", 204),
+            ("items", "POST", "[]", 200),
+            ("settings", "POST", "{}", 204),
             ("settings?settingKey=", "DELETE", None, 204),
             ("tags?tags=", "DELETE", None, 204),
             ("fulltext", "POST", "[]", 200),
@@ -1297,17 +1360,29 @@ with subtest("library version lookup failures return 500 without version headers
             expected_version = current - 1 if status == 412 else current
             extra = f"-H 'If-Unmodified-Since-Version: {expected_version}'"
             if body is not None:
-                extra += f" -H 'Content-Type: application/json' --data {shlex.quote(body)}"
+                extra += (
+                    f" -H 'Content-Type: application/json' --data {shlex.quote(body)}"
+                )
             requests.append((f"{scope}/{endpoint}", status, extra, method, current))
     file_form = "filename=legacy.pdf&filesize=5&mtime=1700000000000&md5="
     for precondition, md5, status in (
         ("If-None-Match: *", "5d41402abc4b2a76b9719d911017c592", 200),
         ("If-None-Match: *", "00000000000000000000000000000000", 412),
-        ("If-Match: 00000000000000000000000000000000", "5d41402abc4b2a76b9719d911017c592", 412),
+        (
+            "If-Match: 00000000000000000000000000000000",
+            "5d41402abc4b2a76b9719d911017c592",
+            412,
+        ),
     ):
-        requests.append(("/users/101/items/LEGACY22/file", status,
-                         f"-H '{precondition}' --data '{file_form}{md5}'", "POST",
-                         int(psql("select version from library where id = 1"))))
+        requests.append(
+            (
+                "/users/101/items/LEGACY22/file",
+                status,
+                f"-H '{precondition}' --data '{file_form}{md5}'",
+                "POST",
+                int(psql("select version from library where id = 1")),
+            )
+        )
 
     def version_controls(phase: str) -> None:
         for token, owner in ((alice, 101), (bob, 202), (recovery, 101)):
@@ -1317,13 +1392,28 @@ with subtest("library version lookup failures return 500 without version headers
             ("/users/101/settings", bob, "GET", "", 403),
             ("/groups/303/items?format=versions", bob_full, "GET", "", 403),
             ("/groups/999/items?format=versions", alice, "GET", "", 404),
-            ("/users/101/items/bad!/file", alice, "POST", "-H 'If-None-Match: *' --data md5=0", 400),
+            (
+                "/users/101/items/bad!/file",
+                alice,
+                "POST",
+                "-H 'If-None-Match: *' --data md5=0",
+                400,
+            ),
             ("/users/101/items", alice, "POST", "--data invalid-json", 400),
             ("/users/101/items", alice, "POST", "--data '[]'", 428),
         ):
-            assert version_response(path, status, phase + "-control", extra, method, token)[0] == status
+            assert (
+                version_response(
+                    path, status, phase + "-control", extra, method, token
+                )[0]
+                == status
+            )
         assert get_json("/users/101/groups?format=versions", alice) == {"303": 4}
-        print("VERSION-FAULT controls=" + phase + " owners=101,202,101 invalid=403 group-discovery=200")
+        print(
+            "VERSION-FAULT controls="
+            + phase
+            + " owners=101,202,101 invalid=403 group-discovery=200"
+        )
 
     for path, status, extra, method, current in requests:
         actual, headers, body = version_response(path, status, "warm", extra, method)
@@ -1334,10 +1424,16 @@ with subtest("library version lookup failures return 500 without version headers
 
     # When: deny only library-version SELECT, leaving live authentication intact.
     try:
-        print("VERSION-FAULT SQL: BEGIN; REVOKE SELECT ON TABLE public.library FROM xotero; GRANT SELECT (id, kind) ON TABLE public.library TO xotero; COMMIT;")
-        psql("begin; revoke select on table public.library from xotero; grant select (id, kind) on table public.library to xotero; commit")
+        print(
+            "VERSION-FAULT SQL: BEGIN; REVOKE SELECT ON TABLE public.library FROM xotero; GRANT SELECT (id, kind) ON TABLE public.library TO xotero; COMMIT;"
+        )
+        psql(
+            "begin; revoke select on table public.library from xotero; grant select (id, kind) on table public.library to xotero; commit"
+        )
         acl_fault = json.loads(psql(acl_sql))
-        assert acl_fault[:7] == ["xotero", False, "xotero", False, True, True, False], acl_fault
+        assert acl_fault[:7] == ["xotero", False, "xotero", False, True, True, False], (
+            acl_fault
+        )
         assert psql("select id, kind from library where id = 1") == "1|personal"
         denied, denial = machine.execute(
             "sudo -u xotero psql -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -At "
@@ -1350,16 +1446,29 @@ with subtest("library version lookup failures return 500 without version headers
         for path, _, extra, method, _ in requests:
             version_response(path, 500, "fault", extra, method)
     finally:
-        print("VERSION-FAULT SQL: BEGIN; REVOKE SELECT (id, kind) ON TABLE public.library FROM xotero; GRANT SELECT ON TABLE public.library TO xotero; COMMIT;")
-        psql("begin; revoke select (id, kind) on table public.library from xotero; grant select on table public.library to xotero; commit")
+        print(
+            "VERSION-FAULT SQL: BEGIN; REVOKE SELECT (id, kind) ON TABLE public.library FROM xotero; GRANT SELECT ON TABLE public.library TO xotero; COMMIT;"
+        )
+        psql(
+            "begin; revoke select (id, kind) on table public.library from xotero; grant select on table public.library to xotero; commit"
+        )
         assert json.loads(psql(acl_sql)) == acl_before
         assert psql(snapshot_sql) == snapshot_before
         assert psql("select id, version from library order by id") == versions_before
-        print("VERSION-FAULT restore=effective-privileges-equal snapshots=unchanged versions=" + versions_before)
+        print(
+            "VERSION-FAULT restore=effective-privileges-equal snapshots=unchanged versions="
+            + versions_before
+        )
         version_controls("restored")
         for path, status, extra, method, current in requests:
-            actual, headers, body = version_response(path, status, "restored", extra, method)
-            assert actual == status and headers == [str(current)], (path, actual, headers)
+            actual, headers, body = version_response(
+                path, status, "restored", extra, method
+            )
+            assert actual == status and headers == [str(current)], (
+                path,
+                actual,
+                headers,
+            )
             if "format=versions&since=" in path and path.endswith(f"since={current}"):
                 assert json.loads(body) == {}
         assert psql(snapshot_sql) == snapshot_before
@@ -1388,9 +1497,7 @@ with subtest("group listings intersect user membership with key grants"):
         listing = json.loads(machine.succeed(f"cat /tmp/groups-{user_id}.json"))
         assert len(listing) == 1
         assert_group_entry(listing[0], is_admin)
-        assert get_json(f"/users/{user_id}/groups?format=versions", token) == {
-            "303": 4
-        }
+        assert get_json(f"/users/{user_id}/groups?format=versions", token) == {"303": 4}
 
     assert get_json("/users/202/groups", bob_ro) == []
     assert get_json("/users/202/groups?format=versions", bob_ro) == {}
@@ -1405,8 +1512,7 @@ with subtest("group listings intersect user membership with key grants"):
     assert http_code("/users/999/groups", alice) == "404"
 
     list_head = machine.succeed(
-        f"curl -sfI {api_headers} -H 'Zotero-API-Key: {alice}' "
-        f"{base}/users/101/groups"
+        f"curl -sfI {api_headers} -H 'Zotero-API-Key: {alice}' {base}/users/101/groups"
     )
     assert response_header(list_head, "Total-Results") == "1"
     assert 'rel="alternate"' in response_header(list_head, "Link")
@@ -1442,8 +1548,7 @@ with subtest("group metadata and HEAD use upstream wrapper and version"):
         assert_group_entry(entry, is_admin)
 
         head_headers = machine.succeed(
-            f"curl -sfI {api_headers} -H 'Zotero-API-Key: {token}' "
-            f"{base}/groups/303"
+            f"curl -sfI {api_headers} -H 'Zotero-API-Key: {token}' {base}/groups/303"
         )
         assert response_header(head_headers, "Last-Modified-Version") == "4"
         assert not any(
@@ -1523,9 +1628,12 @@ with subtest("group data routes resolve the authorized group library"):
         "/groups/303/items?itemKey=GRPBKK22,GRPTRS22&format=json", bob
     )
     assert {entry["key"] for entry in group_items} == {"GRPBKK22", "GRPTRS22"}
-    assert next(
-        entry for entry in group_items if entry["key"] == "GRPBKK22"
-    )["data"]["title"] == "Group fixture item"
+    assert (
+        next(entry for entry in group_items if entry["key"] == "GRPBKK22")["data"][
+            "title"
+        ]
+        == "Group fixture item"
+    )
     assert get_json("/groups/303/settings", bob)["groupSetting"]["value"] == "shared"
     assert get_json("/groups/303/collections?format=versions", bob) == {}
     assert get_json("/groups/303/searches?format=versions", bob) == {}
@@ -1572,9 +1680,7 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
         "/groups/303/items/GRPBKK22/file", bob_group_rw, "PUT"
     )
     assert group_put_status == 403
-    assert not any(
-        line.lower().startswith("location:") for line in group_put_headers
-    )
+    assert not any(line.lower().startswith("location:") for line in group_put_headers)
     assert body_admission_snapshot() == group_snapshot
     print(
         "ATTACHMENT-ROUTE group-grant=allowed personal-files=false "
@@ -1624,8 +1730,7 @@ with subtest("group mutations enforce key grants, role policy and file policy"):
         == "403"
     )
     assert (
-        get_json("/groups/303/items?itemKey=RLLBCK22&format=json", bob_group_rw)
-        == []
+        get_json("/groups/303/items?itemKey=RLLBCK22&format=json", bob_group_rw) == []
     )
     assert (
         http_code(
@@ -2016,7 +2121,10 @@ with subtest("browser login mints distinct hashed full-access keys for Alice"):
     assert len(first_key) == 24
     assert set(first_key) <= set("23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"), first_key
     assert first_key != recovery
-    assert int(psql("select count(*) from api_keys where user_id = 101")) == initial_alice_keys + 1
+    assert (
+        int(psql("select count(*) from api_keys where user_id = 101"))
+        == initial_alice_keys + 1
+    )
     first_api_key_id = psql(
         f"""select api_key_id from login_sessions
             where token_hash = decode('{sha256_hex(first_session)}', 'hex')"""
@@ -2025,7 +2133,10 @@ with subtest("browser login mints distinct hashed full-access keys for Alice"):
 
     # Approval is a one-way state transition. A replay cannot mint another key.
     assert approve_login_session(first_session) == "409"
-    assert int(psql("select count(*) from api_keys where user_id = 101")) == initial_alice_keys + 1
+    assert (
+        int(psql("select count(*) from api_keys where user_id = 101"))
+        == initial_alice_keys + 1
+    )
     assert (
         psql(
             f"""select api_key_id from login_sessions
@@ -2042,7 +2153,10 @@ with subtest("browser login mints distinct hashed full-access keys for Alice"):
     assert len(second_key) == 24
     assert set(second_key) <= set("23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"), second_key
     assert second_key not in (first_key, recovery)
-    assert int(psql("select count(*) from api_keys where user_id = 101")) == initial_alice_keys + 2
+    assert (
+        int(psql("select count(*) from api_keys where user_id = 101"))
+        == initial_alice_keys + 2
+    )
 
     for session, key in ((first_session, first_key), (second_session, second_key)):
         session_hash = sha256_hex(session)
@@ -2185,7 +2299,10 @@ with subtest("mapped non-bootstrap OIDC identity mints a key for Bob"):
     bob_login_key = bob_result["apiKey"]
     assert len(bob_login_key) == 24
     assert set(bob_login_key) <= set("23456789ABCDEFGHIJKLMNPQRSTUVWXYZ")
-    assert int(psql("select count(*) from api_keys where user_id = 202")) == initial_bob_keys + 1
+    assert (
+        int(psql("select count(*) from api_keys where user_id = 202"))
+        == initial_bob_keys + 1
+    )
     assert (
         psql(
             f"""select ls.status = 'completed'
@@ -2240,15 +2357,23 @@ with subtest("expired login sessions are terminal without minting a key"):
     )
     assert http_code(f"/keys/sessions/{expired_session}") == "410"
     assert http_code(f"/keys/sessions/{expired_session}", method="DELETE") == "409"
-    assert psql("select count(*) from api_keys where user_id = 101") == alice_keys_before_expiry
+    assert (
+        psql("select count(*) from api_keys where user_id = 101")
+        == alice_keys_before_expiry
+    )
 
 with subtest("disabled bootstrap user cannot approve a login session"):
     disabled_session = create_login_session()
     disabled_hash = sha256_hex(disabled_session)
-    alice_keys_before_disable = psql("select count(*) from api_keys where user_id = 101")
+    alice_keys_before_disable = psql(
+        "select count(*) from api_keys where user_id = 101"
+    )
     psql("update users set disabled_at = now() where id = 101")
     assert approve_login_session(disabled_session) == "403"
-    assert psql("select count(*) from api_keys where user_id = 101") == alice_keys_before_disable
+    assert (
+        psql("select count(*) from api_keys where user_id = 101")
+        == alice_keys_before_disable
+    )
     assert (
         psql(
             f"""select status = 'pending' and api_key_id is null
@@ -2296,7 +2421,9 @@ with subtest("file permissions deny incomplete body before decoding"):
     psql("update api_key_user_permissions set files = false where api_key_id = 1005")
     try:
         before = body_admission_snapshot()
-        assert incomplete_body_status("/users/202/items/PRIVATCH/file", bob_full) == "403"
+        assert (
+            incomplete_body_status("/users/202/items/PRIVATCH/file", bob_full) == "403"
+        )
         assert body_admission_snapshot() == before
     finally:
         psql("update api_key_user_permissions set files = true where api_key_id = 1005")
@@ -2377,9 +2504,7 @@ with subtest("notes permission filters notes without hiding library or annotatio
           and all(.[]; .data.itemType != "note")
         '"""
     )
-    machine.succeed(
-        "grep -i '^total-results: 3' /tmp/note-list-headers"
-    )
+    machine.succeed("grep -i '^total-results: 3' /tmp/note-list-headers")
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/items?format=keys' |
@@ -2518,7 +2643,9 @@ with subtest("same attachment key stays isolated across personal libraries"):
         "-d 'md5=5d41402abc4b2a76b9719d911017c592&filename=alice.pdf&filesize=5&mtime=1' "
         "| jq -r .uploadKey"
     ).strip()
-    machine.succeed(f"printf hello | curl -sf -X POST {base}/uploads/{alice_token} --data-binary @-")
+    machine.succeed(
+        f"printf hello | curl -sf -X POST {base}/uploads/{alice_token} --data-binary @-"
+    )
     machine.succeed(
         f"curl -sf -X POST {base}/users/101/items/SHARED22/file {api_headers} "
         f"-H 'Zotero-API-Key: {alice}' -H 'If-None-Match: *' -d 'upload={alice_token}'"
@@ -2535,7 +2662,9 @@ with subtest("same attachment key stays isolated across personal libraries"):
         "-d 'md5=7d793037a0760186574b0282f2f435e7&filename=bob.pdf&filesize=5&mtime=2' "
         "| jq -r .uploadKey"
     ).strip()
-    machine.succeed(f"printf world | curl -sf -X POST {base}/uploads/{bob_token} --data-binary @-")
+    machine.succeed(
+        f"printf world | curl -sf -X POST {base}/uploads/{bob_token} --data-binary @-"
+    )
     machine.succeed(
         f"curl -sf -X POST {base}/users/202/items/SHARED22/file {api_headers} "
         f"-H 'Zotero-API-Key: {bob_full}' -H 'If-None-Match: *' -d 'upload={bob_token}'"
@@ -2571,7 +2700,9 @@ with subtest("recovery upload cannot cross bootstrap-user reconfiguration"):
     before = body_admission_snapshot()
     assert incomplete_body_status(f"/uploads/{recovery_pending}") == "403"
     assert body_admission_snapshot() == before
-    assert http_code(f"/uploads/{recovery_pending}", method="POST", body="world") == "403"
+    assert (
+        http_code(f"/uploads/{recovery_pending}", method="POST", body="world") == "403"
+    )
     psql(
         """update pending_uploads
            set created_at = now() - interval '2 hours',
@@ -2614,15 +2745,23 @@ with subtest("gzip admission enforces exact public and authenticated boundaries"
     for corruption in ("truncated", "crc"):
         assert gzip_body_status("/login", 1024 * 1024, corruption=corruption) == "400"
         assert gzip_body_status("/users/101/items", 64, recovery, corruption) == "400"
-    assert gzip_body_status("/users/101/items", 256 * 1024 * 1024 + 1, recovery) == "413"
+    assert (
+        gzip_body_status("/users/101/items", 256 * 1024 * 1024 + 1, recovery) == "413"
+    )
     assert body_admission_snapshot() == before
     # A valid authorized JSON body padded to the actual API maximum is accepted.
     boundary_before = json.loads(body_admission_snapshot())
     version_before = int(psql("select version from library where id = 1"))
-    assert psql("select count(*) from object where library_id = 1 and key = 'BNDRY222'") == "0"
-    assert gzip_body_status(
-        "/users/101/items", 256 * 1024 * 1024, recovery, version=version_before
-    ) == "200"
+    assert (
+        psql("select count(*) from object where library_id = 1 and key = 'BNDRY222'")
+        == "0"
+    )
+    assert (
+        gzip_body_status(
+            "/users/101/items", 256 * 1024 * 1024, recovery, version=version_before
+        )
+        == "200"
+    )
     version_after = int(psql("select version from library where id = 1"))
     boundary_after = json.loads(body_admission_snapshot())
     assert version_after == version_before + 1
@@ -2632,8 +2771,15 @@ with subtest("gzip admission enforces exact public and authenticated boundaries"
     print(f"gzip-boundary-version before={version_before} after={version_after}")
 
 with subtest("database stores only fixed-length key digests"):
-    assert psql("select count(*) from api_keys where octet_length(token_hash) = 32") == "9"
-    assert psql("select count(*) from api_keys where encode(token_hash, 'escape') like '%token%'") == "0"
+    assert (
+        psql("select count(*) from api_keys where octet_length(token_hash) = 32") == "9"
+    )
+    assert (
+        psql(
+            "select count(*) from api_keys where encode(token_hash, 'escape') like '%token%'"
+        )
+        == "0"
+    )
 
 with subtest("completed bootstrap never rewrites changed OIDC ownership"):
     machine.succeed("systemctl stop xotero.service")
@@ -2673,11 +2819,20 @@ with subtest("explicit recovery roles and pending digest authorization survive r
     assert http_code("/keys/current", "xotero-dev-key") == "403"
     before = body_admission_snapshot()
     version = psql("select version from library where id = 1")
-    attachment = json.dumps([{
-        "key": "RCVR2222", "itemType": "attachment",
-        "linkMode": "imported_file", "filename": "recovery.txt",
-    }])
-    assert http_code("/users/101/items", readonly_recovery, "POST", attachment, version) == "403"
+    attachment = json.dumps(
+        [
+            {
+                "key": "RCVR2222",
+                "itemType": "attachment",
+                "linkMode": "imported_file",
+                "filename": "recovery.txt",
+            }
+        ]
+    )
+    assert (
+        http_code("/users/101/items", readonly_recovery, "POST", attachment, version)
+        == "403"
+    )
     assert body_admission_snapshot() == before
     assert http_code("/users/101/items", recovery, "POST", attachment, version) == "200"
     pending = machine.succeed(
@@ -2686,11 +2841,14 @@ with subtest("explicit recovery roles and pending digest authorization survive r
         "-d 'md5=5d41402abc4b2a76b9719d911017c592&filename=recovery.txt&filesize=5&mtime=1' "
         "| jq -r .uploadKey"
     ).strip()
-    assert psql(
-        f"select bootstrap_user_id = 101 and authorizer_key_hash = "
-        f"decode('{sha256_hex(recovery)}', 'hex') from pending_uploads "
-        f"where token_hash = decode('{sha256_hex(pending)}', 'hex')"
-    ) == "t"
+    assert (
+        psql(
+            f"select bootstrap_user_id = 101 and authorizer_key_hash = "
+            f"decode('{sha256_hex(recovery)}', 'hex') from pending_uploads "
+            f"where token_hash = decode('{sha256_hex(pending)}', 'hex')"
+        )
+        == "t"
+    )
     override = "/run/systemd/system/xotero.service.d/test-recovery.conf"
     machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
     try:
@@ -2705,26 +2863,40 @@ with subtest("explicit recovery roles and pending digest authorization survive r
             restart_xotero()
             before = body_admission_snapshot()
             assert incomplete_body_status(f"/uploads/{pending}") == "403"
-            assert http_code(f"/uploads/{pending}", method="POST", body="hello") == "403"
+            assert (
+                http_code(f"/uploads/{pending}", method="POST", body="hello") == "403"
+            )
             assert body_admission_snapshot() == before
-            assert http_code("/keys/current", recovery) == ("403" if mode == "removed" else "200")
+            assert http_code("/keys/current", recovery) == (
+                "403" if mode == "removed" else "200"
+            )
             assert http_code("/keys/current", first_key) == "200"
             assert poll_login_session(first_session)["apiKey"] == first_key
             assert http_code("/keys/current", "xotero-dev-key") == "403"
-            print("recovery-reload " + mode + ": pending upload denied; DB key and KDF replay valid")
+            print(
+                "recovery-reload "
+                + mode
+                + ": pending upload denied; DB key and KDF replay valid"
+            )
     finally:
         machine.succeed(f"rm -f {override} && systemctl daemon-reload")
         restart_xotero()
     assert http_code(f"/uploads/{pending}", method="POST", body="hello") == "201"
-    assert machine.succeed(
-        f"curl -s -o /dev/null -w '%{{http_code}}' -X POST "
-        f"{base}/users/101/items/RCVR2222/file {api_headers} "
-        f"-H 'Zotero-API-Key: {recovery}' -d 'upload={pending}'"
-    ).strip() == "204"
-    assert machine.succeed(
-        f"curl -sfL {api_headers} -H 'Zotero-API-Key: {recovery}' "
-        f"{base}/users/101/items/RCVR2222/file"
-    ) == "hello"
+    assert (
+        machine.succeed(
+            f"curl -s -o /dev/null -w '%{{http_code}}' -X POST "
+            f"{base}/users/101/items/RCVR2222/file {api_headers} "
+            f"-H 'Zotero-API-Key: {recovery}' -d 'upload={pending}'"
+        ).strip()
+        == "204"
+    )
+    assert (
+        machine.succeed(
+            f"curl -sfL {api_headers} -H 'Zotero-API-Key: {recovery}' "
+            f"{base}/users/101/items/RCVR2222/file"
+        )
+        == "hello"
+    )
 
 with subtest("login collision detection compares the configured recovery digest"):
     collision_session = create_login_session()
@@ -2758,7 +2930,9 @@ pathlib.Path("/run/xotero-collision").write_bytes(bytes(key[:24]))
         assert psql("select count(*) from api_keys") == count
         assert poll_login_session(collision_session)["status"] == "pending"
     finally:
-        machine.succeed(f"rm -f {override} /run/xotero-collision && systemctl daemon-reload")
+        machine.succeed(
+            f"rm -f {override} /run/xotero-collision && systemctl daemon-reload"
+        )
         restart_xotero()
 
 
@@ -2775,7 +2949,9 @@ def registration_snapshot(library_id: int, item_key: str) -> str:
     )
 
 
-def authorize_bytes(path: str, token: str, payload: str, previous: str | None = None) -> str:
+def authorize_bytes(
+    path: str, token: str, payload: str, previous: str | None = None
+) -> str:
     condition = "If-None-Match: *" if previous is None else f"If-Match: {previous}"
     digest = hashlib.md5(payload.encode()).hexdigest()
     response = machine.succeed(
@@ -2798,7 +2974,9 @@ def register_upload(path: str, token: str, upload: str) -> str:
     ).strip()
 
 
-with subtest("registration revalidates original authority with a different live caller"):
+with subtest(
+    "registration revalidates original authority with a different live caller"
+):
     original_personal = "Task6PersonalOriginal2345"
     registrar_personal = "Task6PersonalRegistrar23"
     original_group = "Task6GroupOriginal234567"
@@ -2836,33 +3014,57 @@ with subtest("registration revalidates original authority with a different live 
     authority_failures = []
     for label, library_id, scope, original, registrar, revoke, restore in (
         (
-            "original-key-revoked", 22, "/users/202", original_personal, registrar_personal,
+            "original-key-revoked",
+            22,
+            "/users/202",
+            original_personal,
+            registrar_personal,
             "update api_keys set revoked_at = now() where id = 6001",
             "update api_keys set revoked_at = null where id = 6001",
         ),
         (
-            "original-personal-files-removed", 22, "/users/202", original_personal, registrar_personal,
+            "original-personal-files-removed",
+            22,
+            "/users/202",
+            original_personal,
+            registrar_personal,
             "update api_key_user_permissions set files = false where api_key_id = 6001",
             "update api_key_user_permissions set files = true where api_key_id = 6001",
         ),
         (
-            "original-membership-removed", 88, "/groups/808", original_group, registrar_group,
+            "original-membership-removed",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
             "delete from group_memberships where group_id = 808 and user_id = 202",
             "insert into group_memberships (group_id, user_id, role) values (808, 202, 'member'); "
             + group_grant_restore,
         ),
         (
-            "original-group-grant-removed", 88, "/groups/808", original_group, registrar_group,
+            "original-group-grant-removed",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
             "delete from api_key_group_permissions where api_key_id = 6003",
             group_grant_restore,
         ),
         (
-            "original-group-file-policy-denied", 88, "/groups/808", original_group, registrar_group,
+            "original-group-file-policy-denied",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
             "update groups set file_editing = 'admins' where id = 808",
             "update groups set file_editing = 'members' where id = 808",
         ),
         (
-            "original-key-owner-disabled", 88, "/groups/808", original_group, registrar_group,
+            "original-key-owner-disabled",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
             "update users set disabled_at = now() where id = 202",
             "update users set disabled_at = null where id = 202",
         ),
@@ -2879,7 +3081,9 @@ with subtest("registration revalidates original authority with a different live 
         )
         baseline = authorize_bytes(path, registrar, "hello")
         assert register_upload(path, registrar, baseline) == "204"
-        pending = authorize_bytes(path, original, "world", hashlib.md5(b"hello").hexdigest())
+        pending = authorize_bytes(
+            path, original, "world", hashlib.md5(b"hello").hexdigest()
+        )
         try:
             if label == "original-key-revoked":
                 assert http_code("/keys/current", original, method="DELETE") == "204"
@@ -2893,8 +3097,10 @@ with subtest("registration revalidates original authority with a different live 
             # Then: denial cannot consume the token or mutate pointer/version.
             after = registration_snapshot(library_id, item_key)
             receipt = {
-                "case": label, "status": int(status),
-                "before": json.loads(before), "after": json.loads(after),
+                "case": label,
+                "status": int(status),
+                "before": json.loads(before),
+                "after": json.loads(after),
                 "snapshot_unchanged": after == before,
             }
             print("REGISTRATION-AUTHORITY " + json.dumps(receipt, sort_keys=True))
@@ -2911,7 +3117,9 @@ with subtest("registration revalidates original authority with a different live 
         f"stale original authorization published: {authority_failures}"
     )
 
-with subtest("live explicit group authority registers once without personal file permission"):
+with subtest(
+    "live explicit group authority registers once without personal file permission"
+):
     psql(
         """insert into object (library_id, kind, key, version, data)
            values (88, 'item', 'T6LIVE22', 0,
@@ -2926,14 +3134,20 @@ with subtest("live explicit group authority registers once without personal file
     assert int(psql("select version from library where id = 88")) == before + 1
     assert register_upload(path, registrar_group, pending) == "400"
     assert registration_snapshot(88, "T6LIVE22") == snapshot
-    assert machine.succeed(
-        f"curl -sfL --max-time 10 {api_headers} -H 'Zotero-API-Key: {registrar_group}' {base}{path}"
-    ) == "hello"
-    print("REGISTRATION-AUTHORITY live-explicit-group personal-files=false statuses=204,400 bytes=hello")
+    assert (
+        machine.succeed(
+            f"curl -sfL --max-time 10 {api_headers} -H 'Zotero-API-Key: {registrar_group}' {base}{path}"
+        )
+        == "hello"
+    )
+    print(
+        "REGISTRATION-AUTHORITY live-explicit-group personal-files=false statuses=204,400 bytes=hello"
+    )
 
 
-def registration_lock_race(path: str, token: str, upload: str, mutation: str,
-                           item_lock: str | None = None) -> dict:
+def registration_lock_race(
+    path: str, token: str, upload: str, mutation: str, item_lock: str | None = None
+) -> dict:
     """Release contenders only after PostgreSQL reports the exact blocking edge."""
     script = f"""
 import json
@@ -3016,35 +3230,93 @@ with ExitStack() as stack:
     return json.loads(machine.succeed(f"python3 -c {shlex.quote(script)}"))
 
 
-with subtest("committed revocation wins after observed registration authority lock wait"):
+with subtest(
+    "committed revocation wins after observed registration authority lock wait"
+):
     race_cases = (
-        ("original-key", 22, "/users/202", original_personal, registrar_personal,
-         "update api_keys set revoked_at = now() where id = 6001",
-         "update api_keys set revoked_at = null where id = 6001"),
-        ("current-key", 22, "/users/202", original_personal, registrar_personal,
-         "update api_keys set revoked_at = now() where id = 6002",
-         "update api_keys set revoked_at = null where id = 6002"),
-        ("current-personal-files", 22, "/users/202", original_personal, registrar_personal,
-         "update api_key_user_permissions set files = false where api_key_id = 6002",
-         "update api_key_user_permissions set files = true where api_key_id = 6002"),
-        ("original-group-grant", 88, "/groups/808", original_group, registrar_group,
-         "update api_key_group_permissions set write = false where api_key_id = 6003",
-         "update api_key_group_permissions set write = true where api_key_id = 6003"),
-        ("current-group-grant", 88, "/groups/808", original_group, registrar_group,
-         "update api_key_group_permissions set write = false where api_key_id = 6004",
-         "update api_key_group_permissions set write = true where api_key_id = 6004"),
-        ("original-membership", 88, "/groups/808", original_group, registrar_group,
-         "delete from group_memberships where group_id = 808 and user_id = 202",
-         "insert into group_memberships (group_id, user_id, role) values (808, 202, 'member'); "
-         + group_grant_restore),
-        ("group-file-policy", 88, "/groups/808", original_group, registrar_group,
-         "update groups set file_editing = 'none' where id = 808",
-         "update groups set file_editing = 'members' where id = 808"),
-        ("group-owner-disabled", 88, "/groups/808", original_group, registrar_group,
-         "update users set disabled_at = now() where id = 101",
-         "update users set disabled_at = null where id = 101"),
+        (
+            "original-key",
+            22,
+            "/users/202",
+            original_personal,
+            registrar_personal,
+            "update api_keys set revoked_at = now() where id = 6001",
+            "update api_keys set revoked_at = null where id = 6001",
+        ),
+        (
+            "current-key",
+            22,
+            "/users/202",
+            original_personal,
+            registrar_personal,
+            "update api_keys set revoked_at = now() where id = 6002",
+            "update api_keys set revoked_at = null where id = 6002",
+        ),
+        (
+            "current-personal-files",
+            22,
+            "/users/202",
+            original_personal,
+            registrar_personal,
+            "update api_key_user_permissions set files = false where api_key_id = 6002",
+            "update api_key_user_permissions set files = true where api_key_id = 6002",
+        ),
+        (
+            "original-group-grant",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
+            "update api_key_group_permissions set write = false where api_key_id = 6003",
+            "update api_key_group_permissions set write = true where api_key_id = 6003",
+        ),
+        (
+            "current-group-grant",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
+            "update api_key_group_permissions set write = false where api_key_id = 6004",
+            "update api_key_group_permissions set write = true where api_key_id = 6004",
+        ),
+        (
+            "original-membership",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
+            "delete from group_memberships where group_id = 808 and user_id = 202",
+            "insert into group_memberships (group_id, user_id, role) values (808, 202, 'member'); "
+            + group_grant_restore,
+        ),
+        (
+            "group-file-policy",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
+            "update groups set file_editing = 'none' where id = 808",
+            "update groups set file_editing = 'members' where id = 808",
+        ),
+        (
+            "group-owner-disabled",
+            88,
+            "/groups/808",
+            original_group,
+            registrar_group,
+            "update users set disabled_at = now() where id = 101",
+            "update users set disabled_at = null where id = 101",
+        ),
     )
-    for index, (label, library_id, scope, original, registrar, revoke, restore) in enumerate(race_cases):
+    for index, (
+        label,
+        library_id,
+        scope,
+        original,
+        registrar,
+        revoke,
+        restore,
+    ) in enumerate(race_cases):
         item_key = "T6RACE" + "23456789"[index] + "2"
         path = f"{scope}/items/{item_key}/file"
         psql(
@@ -3058,8 +3330,14 @@ with subtest("committed revocation wins after observed registration authority lo
         try:
             receipt = registration_lock_race(path, registrar, pending, revoke)
             after = registration_snapshot(library_id, item_key)
-            receipt.update({"case": label, "winner": "revocation",
-                            "before": json.loads(before), "after": json.loads(after)})
+            receipt.update(
+                {
+                    "case": label,
+                    "winner": "revocation",
+                    "before": json.loads(before),
+                    "after": json.loads(after),
+                }
+            )
             print("REGISTRATION-LOCK " + json.dumps(receipt, sort_keys=True))
             assert receipt["response"].splitlines()[0].split()[1] == "403", receipt
             assert after == before, receipt
@@ -3083,23 +3361,37 @@ with subtest("locked registration commits before a later revocation"):
     before = registration_snapshot(22, "T6FIRST2")
     try:
         receipt = registration_lock_race(
-            path, registrar_personal, pending,
+            path,
+            registrar_personal,
+            pending,
             "update api_keys set revoked_at = now() where id = 6001",
             "select 1 from object where library_id = 22 and key = 'T6FIRST2' for update",
         )
         after = registration_snapshot(22, "T6FIRST2")
-        receipt.update({"case": "registration-first", "winner": "registration",
-                        "before": json.loads(before), "after": json.loads(after)})
+        receipt.update(
+            {
+                "case": "registration-first",
+                "winner": "registration",
+                "before": json.loads(before),
+                "after": json.loads(after),
+            }
+        )
         print("REGISTRATION-LOCK " + json.dumps(receipt, sort_keys=True))
         assert receipt["response"].splitlines()[0].split()[1] == "204", receipt
-        assert json.loads(after)["library_version"] == json.loads(before)["library_version"] + 1
+        assert (
+            json.loads(after)["library_version"]
+            == json.loads(before)["library_version"] + 1
+        )
         assert json.loads(after)["pending"] is None
         assert register_upload(path, registrar_personal, pending) == "400"
         assert registration_snapshot(22, "T6FIRST2") == after
-        assert machine.succeed(
-            f"curl -sfL --max-time 10 {api_headers} "
-            f"-H 'Zotero-API-Key: {registrar_personal}' {base}{path}"
-        ) == "hello"
+        assert (
+            machine.succeed(
+                f"curl -sfL --max-time 10 {api_headers} "
+                f"-H 'Zotero-API-Key: {registrar_personal}' {base}{path}"
+            )
+            == "hello"
+        )
     finally:
         psql("update api_keys set revoked_at = null where id = 6001")
 
@@ -3209,9 +3501,7 @@ print(json.dumps(missing_metadata_receipt), flush=True)
 '''
     compile(missing_metadata_script, "checkpoint20-missing-metadata", "exec")
     missing_metadata_receipt = json.loads(
-        machine.succeed(
-            f"python3 -c {shlex.quote(missing_metadata_script)}"
-        )
+        machine.succeed(f"python3 -c {shlex.quote(missing_metadata_script)}")
     )
     assert missing_metadata_receipt["exit"] == 101
     assert missing_metadata_receipt["bootstrap_marker"] is False
