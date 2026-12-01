@@ -486,12 +486,10 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
     }
     let key = fields
         .shift_remove("key")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|key| valid_object_key(key))
-                .map(String::from)
-                .ok_or_else(|| failure(None, "Invalid JSON key"))
+        .map(|value| match value {
+            Value::String(key) if valid_object_key(&key) => Ok(key),
+            Value::String(key) => Err(failure(Some(key), "Invalid JSON key")),
+            _ => Err(failure(None, "Invalid JSON key")),
         })
         .transpose()?;
     let version = fields
@@ -628,16 +626,22 @@ mod tests {
 
     #[test]
     fn batch_payload_requires_valid_key_and_version() {
-        for input in [
-            json!(null),
-            json!({"key": "SHORT"}),
-            json!({"key": 2}),
-            json!({"version": 0}),
-            json!({"key": "SAME2222", "version": -1}),
-            json!({"key": "SAME2222", "version": "invalid"}),
-            json!({"key": "SAME2222", "data": "invalid"}),
+        for (input, key) in [
+            (json!(null), None),
+            (json!({"key": "SHORT"}), Some("SHORT")),
+            (json!({"key": 2}), None),
+            (json!({"version": 0}), None),
+            (json!({"key": "SAME2222", "version": -1}), Some("SAME2222")),
+            (
+                json!({"key": "SAME2222", "version": "invalid"}),
+                Some("SAME2222"),
+            ),
+            (json!({"key": "SAME2222", "data": "invalid"}), None),
+            (json!({"data": {"key": "HASOABC2"}}), Some("HASOABC2")),
         ] {
-            assert_eq!(batch_object(input).err().unwrap().code, 400);
+            let failure = batch_object(input).err().unwrap();
+            assert_eq!(failure.code, 400);
+            assert_eq!(failure.key.as_deref(), key);
         }
         let generated = batch_object(json!({"itemType": "book"})).ok().unwrap();
         assert!(generated.key.is_none());

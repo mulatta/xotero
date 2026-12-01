@@ -11,11 +11,19 @@ use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilte
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
 fn object_json(row: PgRow) -> Value {
+    let version = row.get("version");
     serde_json::json!({
         "key": row.get::<String, _>("key"),
-        "version": row.get::<i64, _>("version"),
-        "data": order_fields(row.get::<Value, _>("data")),
+        "version": version,
+        "data": read_data(row.get("data"), version),
     })
+}
+
+fn read_data(mut data: Value, version: i64) -> Value {
+    if let Some(stored_version) = data.get_mut("version") {
+        *stored_version = Value::from(version);
+    }
+    order_fields(data)
 }
 
 /// Zotero's `fromJSON` processes fields in object order and requires a
@@ -264,10 +272,15 @@ impl ListedObject {
         .bind(with_data)
         .fetch_optional(conn)
         .await?;
-        Ok(row.map(|row| ListedObject {
-            key: row.get("key"),
-            version: row.get("version"),
-            data: row.get::<Option<Value>, _>("data").map(order_fields),
+        Ok(row.map(|row| {
+            let version = row.get("version");
+            ListedObject {
+                key: row.get("key"),
+                version,
+                data: row
+                    .get::<Option<Value>, _>("data")
+                    .map(|data| read_data(data, version)),
+            }
         }))
     }
 }
@@ -304,10 +317,13 @@ async fn fetch_page(
         .fetch_all(conn)
         .await?
         .into_iter()
-        .map(|row| ListedObject {
-            key: row.get("key"),
-            version: row.get("version"),
-            data: with_data.then(|| order_fields(row.get("data"))),
+        .map(|row| {
+            let version = row.get("version");
+            ListedObject {
+                key: row.get("key"),
+                version,
+                data: with_data.then(|| read_data(row.get("data"), version)),
+            }
         })
         .collect();
     Ok((objects, total))
@@ -583,15 +599,15 @@ pub async fn write(
             _ => {}
         }
 
-        let mut fields = current
-            .and_then(|(_, data)| data.as_object())
-            .cloned()
-            .unwrap_or_default();
+        let previous = current.and_then(|(_, data)| data.as_object());
+        let unchanged = previous.is_some_and(|fields| {
+            provided
+                .fields
+                .iter()
+                .all(|(name, value)| fields.get(name) == Some(value))
+        });
+        let mut fields = previous.cloned().unwrap_or_default();
         fields.extend(provided.fields);
-        fields.insert("key".into(), Value::from(key.as_str()));
-        if let Some((current, _)) = current {
-            fields.insert("version".into(), Value::from(*current));
-        }
         let mut object = Value::Object(fields);
         let existing_is_stored_file =
             current.is_some_and(|(_, data)| is_stored_file_attachment(data));
@@ -608,10 +624,11 @@ pub async fn write(
         }
 
         version += 1;
-        if current.is_some_and(|(_, data)| data == &object) {
+        if unchanged {
             results.push(BatchOutcome::Unchanged(key));
             continue;
         }
+        object["key"] = Value::from(key.as_str());
         object["version"] = Value::from(version);
         save_object(
             &mut tx,
