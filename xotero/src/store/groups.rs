@@ -2,6 +2,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
 use crate::domain::{ApiKeyId, GroupId, LibraryAccess, LibraryId, Permissions, UserId};
+use crate::query::{Listing, Sort};
 
 pub struct GroupGrant {
     pub group_id: Option<GroupId>,
@@ -85,10 +86,10 @@ fn group_metadata_from_row(row: &PgRow) -> sqlx::Result<GroupMetadata> {
     })
 }
 
-const GROUP_METADATA_SELECT: &str = "\
-    select g.id, g.library_id, g.version, g.name, g.description, g.url, g.type, \
+const GROUP_METADATA_COLUMNS: &str = "\
+           g.id, g.version, g.name, g.description, g.url, g.type, \
            g.library_reading, g.library_editing, g.file_editing, \
-           g.owner_user_id as owner, membership.role, \
+           g.owner_user_id as owner, \
            coalesce((select array_agg(gm.user_id order by gm.user_id) \
                      from group_memberships gm \
                      join users gu on gu.id = gm.user_id and gu.disabled_at is null \
@@ -100,7 +101,9 @@ const GROUP_METADATA_SELECT: &str = "\
            to_char(g.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created, \
            to_char(g.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as last_modified, \
            (select count(*) from object o \
-            where o.library_id = g.library_id and o.kind = 'item') as num_items \
+            where o.library_id = g.library_id and o.kind = 'item') as num_items";
+
+const VISIBLE_GROUPS: &str = "\
     from groups g \
     join group_memberships target_membership \
       on target_membership.group_id = g.id and target_membership.user_id = $1 \
@@ -126,16 +129,44 @@ pub async fn groups_for_user(
     requesting_user_id: UserId,
     api_key_id: Option<ApiKeyId>,
     static_library_access: bool,
-) -> sqlx::Result<Vec<GroupMetadata>> {
-    let query = format!("{GROUP_METADATA_SELECT} order by g.id");
+    listing: &Listing,
+) -> sqlx::Result<(i64, Vec<GroupMetadata>)> {
+    let sort = match listing.sort {
+        Sort::DateAdded => "g.created_at",
+        Sort::Title => "lower(g.name)",
+        _ => "g.updated_at",
+    };
+    let direction = listing.direction.sql();
+    let order = format!("{sort} {direction}, g.id {direction}");
+    let query = format!(
+        "with visible as (\
+             select g.id, g.created_at, g.updated_at, g.name, membership.role {VISIBLE_GROUPS}\
+         ), page as (\
+             select g.id, g.role from visible g \
+             order by {order} limit nullif($5::bigint, 0) offset $6\
+         ) \
+         select totals.total, page.role, {GROUP_METADATA_COLUMNS} \
+         from (select count(*) as total from visible) totals \
+         left join page on true \
+         left join groups g on g.id = page.id \
+         order by {order}"
+    );
     let rows = sqlx::query(&query)
         .bind(target_user_id.get())
         .bind(requesting_user_id.get())
         .bind(static_library_access)
         .bind(api_key_id.map(ApiKeyId::get))
+        .bind(listing.limit)
+        .bind(listing.start)
         .fetch_all(pool)
         .await?;
-    rows.iter().map(group_metadata_from_row).collect()
+    let total = rows[0].get("total");
+    let groups = rows
+        .iter()
+        .filter(|row| row.get::<Option<i64>, _>("id").is_some())
+        .map(group_metadata_from_row)
+        .collect::<sqlx::Result<_>>()?;
+    Ok((total, groups))
 }
 
 pub async fn active_user_exists(pool: &PgPool, user_id: UserId) -> sqlx::Result<bool> {
@@ -255,7 +286,8 @@ pub async fn group_for_user(
     api_key_id: Option<ApiKeyId>,
     static_library_access: bool,
 ) -> sqlx::Result<Option<GroupMetadata>> {
-    let query = format!("{GROUP_METADATA_SELECT} and g.id = $5");
+    let query =
+        format!("select membership.role, {GROUP_METADATA_COLUMNS} {VISIBLE_GROUPS} and g.id = $5");
     let row = sqlx::query(&query)
         .bind(user_id.get())
         .bind(user_id.get())
