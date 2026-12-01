@@ -26,7 +26,7 @@ against the code when the task starts, and update this file when it changes.
 
 ## Work that can proceed in parallel
 
-- API. Continue 22b, the full-text part of 22c, the writes from 23, and 26 as
+- API. Continue 22b, the remaining full-text contract cases in 22c, the writes from 23, and 26 as
   their files become available. Only one change at a time owns shared routes,
   contract data, or VM drivers. Complete sort-key parity in 22b.
 - External Web Library. Task 30 provides configuration and session reads.

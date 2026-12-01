@@ -130,8 +130,6 @@ authorization uses an MD5 precondition as described in [Attachments](#attachment
 | --- | --- |
 | `GET <prefix>/settings` | `200` with a map from each setting name to its `value` and `version`, or `304` when the larger of `since` and `If-Modified-Since-Version` is positive and at least the current library version. |
 | `GET <prefix>/deleted?since=<v>` | `200` with string arrays for `collections`, `searches`, `items`, `settings`, and `tags`. |
-| `GET <prefix>/fulltext?format=versions&since=<v>` | `200` with a map from item key to full-text version. |
-| `GET <prefix>/items/<key>/fulltext` | `200` with `indexedChars`, `totalChars`, `indexedPages`, `totalPages`, and `content`, or `404` when missing. |
 
 Individual item, collection and search routes accept GET and HEAD under either
 library prefix. They use the object's version. Individual settings accept GET,
@@ -148,13 +146,97 @@ accepts a request without a version precondition.
 | `DELETE <prefix>/tags?tags=t1\|\|t2` | `204`. Tag names appear as strings in the deletion feed. |
 | `POST <prefix>/settings` | `204`. Send a mapping from setting name to `{"value": ...}`. |
 | `DELETE <prefix>/settings?settingKey=k1,k2` | `204`. |
-| `POST <prefix>/fulltext` | `200` with batch results. Send an array of entries with `key`, `content`, and the indexed and total character and page counts. |
 
 Object writes return `successful`, `success`, `unchanged`, and `failed`
 maps keyed by the input index. The current `successful` map contains each
 successful stored object's `key`, `version`, and canonical `data`. The
 current implementation leaves `success`, `unchanged` and `failed` empty.
 Task 23 tracks batch results, write preconditions and single-object writes.
+
+## Full-text sync
+
+Use `/users/<userID>` for a personal library and `/groups/<groupID>` for a group
+library as `<prefix>`. These endpoints require library access. For a personal
+library, the key must belong to the enabled user. For a group library, the key's
+user must be a member with a group library grant. Both writes also require write
+access. A group write must satisfy the group's library editing policy. These
+endpoints use library permissions independently of file permissions. The server
+returns `403` when the key lacks the required access.
+
+| Request | Successful response |
+|---|---|
+| `GET <prefix>/fulltext/index` | `200` with `{"status":"indexed"}` and no `Last-Modified-Version` header. The status is constant, including for an empty library. |
+| `GET <prefix>/fulltext?format=versions&since=<v>` | `200` with a map from item keys to full-text row versions greater than `since`. The cursor defaults to `0`. An empty result is `{}`. `Last-Modified-Version` gives the current library version. |
+| `GET <prefix>/items/<key>/fulltext` | `200` with `content` and the nonzero counters. `Last-Modified-Version` gives the full-text row version, which matches the entry in the versions map. |
+| `PUT <prefix>/items/<key>/fulltext` | `204` with an empty body and the new version in `Last-Modified-Version`. |
+| `POST <prefix>/fulltext` | `200` with a report keyed by input index. `Last-Modified-Version` gives the library version after the batch. |
+
+The versions map includes only keys that still identify attachments. The
+versions request returns `200` even when the cursor is at the current library
+version. The item GET returns `404` when the item is missing, is not an
+attachment, has `linkMode: "linked_url"`, or has no stored full text. The response
+omits each of `indexedChars`, `totalChars`, `indexedPages`, and `totalPages`
+whose value is zero.
+
+Both writes accept `Content-Type: application/json` or
+`Content-Type: application/json; charset=UTF-8`. Send plain JSON or gzip it and
+set `Content-Encoding: gzip`. The request body and the decoded body each have a
+256 MiB limit. The four counters are optional and default to zero, including when
+a write replaces existing text. The server stores integers. It truncates
+fractional numbers toward zero, parses numeric strings, and converts `true`,
+nonempty arrays, and objects to `1`. It converts `false`, `null`, empty arrays,
+and nonnumeric strings to `0`. Both writes strip ASCII control characters from
+content before storage, except for tabs and line feeds.
+
+### Write one item's full text
+
+Send a JSON object with `content` and any counters. `content` accepts strings,
+including an empty string, numbers, and booleans. The server converts numbers to
+strings, `true` to `"1"`, and `false` to `""`. For an eligible attachment, an
+unsupported content type, malformed JSON, or missing, null, array, or object
+`content` returns `400`.
+
+PUT returns `404` for a missing item, a non-attachment, or a linked URL
+attachment. PUT ignores `If-Unmodified-Since-Version`. Every successful PUT
+advances the library version by one and assigns that version to the full-text
+row, including when the submitted text matches the stored text.
+
+### Write a batch of full text
+
+Send a JSON array of up to 10 entries. Each entry has an attachment `key` and
+can include `content` and the counters. The server accepts linked URL attachments
+in the batch and includes their full-text versions in the versions map. The item
+GET and PUT return `404` for those attachments.
+
+Set `If-Unmodified-Since-Version` to the current library version. A missing or
+unparseable header returns `428`. A version mismatch returns `412` with the
+current library version in `Last-Modified-Version`. An unsupported content type
+or a body that is not a JSON array returns `400`. More than 10 entries returns
+`413`.
+
+The report uses zero-based input indexes as JSON object keys. Each stored entry
+appears in `successful` as an object with `key`, and in `success` as the key
+string. `unchanged` is always empty. Each rejected entry appears in `failed`
+with a numeric `code` and a `message`. The report includes the supplied `key`
+and omits it for a missing key, a JSON null, or an empty string.
+
+```json
+{
+  "successful": {"0": {"key": "ATTACH22"}},
+  "success": {"0": "ATTACH22"},
+  "unchanged": {},
+  "failed": {"1": {"code": 400, "message": "Item key not provided"}}
+}
+```
+
+The batch converts absent, null, and `false` content to `""`, converts `true`
+to `"1"`, and converts numbers and arrays to strings. Arrays become `"Array"`.
+An object supplied as content produces a per-entry failure with code `400`.
+
+Each successful entry advances the library version by one and gets its own
+version in input order. Failed entries leave the version unchanged. An empty
+batch or a batch with only per-entry failures returns the current version
+without advancing it.
 
 ## Attachments
 

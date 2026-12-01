@@ -267,8 +267,8 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     fixtures for both libraries. Task 19 exercises the personal route with
     the `tags` parameter.
   - [ ] 22c. Preserve the verified group JSON, versions, paging and membership
-    behavior while adding the full-text index and per-item PUT. Verify the existing version listing,
-    per-item GET, and bulk POST against their inventory fixtures.
+    behavior. The full-text index and per-item PUT are implemented. Finish
+    the partial version-list, per-item and bulk-write contract cases.
 - [ ] 23. Implement single-object conditional CRUD
   - Build object-version writes on the verified personal and group GET and
     HEAD routes. Bring bulk-write preconditions and per-object results into parity
