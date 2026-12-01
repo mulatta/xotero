@@ -290,9 +290,9 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     The bulk-write fixtures allow an omitted version header. The server
     currently requires it and returns `428` when it is missing.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync .#checks.x86_64-linux.nixos-key-auth -L`.
-- [ ] 26. Add browser attachment URL and ranged read contracts
-  - Document bucket CORS for the UI origin. Exercise a signed full or ranged
-    GET in the browser without session credentials and check expiry.
+- [x] 26. Add browser attachment URL and ranged read contracts
+  - [Attachments](API.md#attachments) describes the signed GET and the
+    bucket CORS rule for the UI origin.
   - `nixos-sync` checks the signed file URL and ranged bytes.
     `nixos-web-library` checks the bucket CORS response and expiry in Chromium.
 

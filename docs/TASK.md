@@ -20,15 +20,17 @@ against the code when the task starts, and update this file when it changes.
 - 21 and 22a serve pinned metadata, templates, and listing envelopes.
 - 25 serves individual settings and checks the version on updates. Task 25 in the
   roadmap lists the remaining contract cases.
+- 26 serves short-lived URLs for stored attachments. Chromium reads a
+  byte range directly from the bucket and checks that the URL expires.
 - 27 supplies the pinned translation engine.
 - 33 has the migration command, systemd hook, and `nixos-operations` check.
   Database-only configuration and retry behavior remain open.
 
 ## Work that can proceed in parallel
 
-- API. Continue 22b, the remaining full-text contract cases in 22c, the writes from 23, and 26 as
-  their files become available. Only one change at a time owns shared routes,
-  contract data, or VM drivers. Complete sort-key parity in 22b.
+- API. Continue 22b, the remaining full-text contract cases in 22c, and the
+  writes from 23 as their files become available. Only one change at a time
+  owns shared routes, contract data, or VM drivers. Complete sort-key parity in 22b.
 - External Web Library. Task 30 provides configuration and session reads.
   The browser check in 32 already reads the personal list with the pinned
   assets. Add session writes and the separate UI origin for the edit checks.

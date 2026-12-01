@@ -295,6 +295,16 @@ returns `416`. Storage serves compressed uploads as `application/zip`.
 For other uploads it uses the attachment's media type, with
 `application/octet-stream` as the fallback for a missing or invalid type.
 
+Serve signed downloads from a dedicated storage origin. A browser can
+render an uploaded HTML or SVG document with the storage origin's
+permissions. Keep the API and the Web Library on separate origins from
+that content.
+
+Configure the bucket's CORS rule with the Web Library origin in `AllowedOrigins`,
+`GET` in `AllowedMethods`, `Range` in `AllowedHeaders`, and
+`Content-Range` in `ExposeHeaders`. Use a storage endpoint reachable by
+the browser over HTTPS. The signed URL includes the storage host.
+
 ## Listings
 
 ### Listings verified by the sync VM
