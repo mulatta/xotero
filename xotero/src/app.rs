@@ -13,7 +13,9 @@ use sqlx::PgPool;
 
 use crate::config::Config;
 use crate::handlers::files::{file_get, file_post, upload_put};
-use crate::handlers::fulltext::{fulltext_item, fulltext_versions, fulltext_write};
+use crate::handlers::fulltext::{
+    fulltext_index, fulltext_item, fulltext_item_put, fulltext_versions, fulltext_write,
+};
 use crate::handlers::groups::{group_get, groups};
 use crate::handlers::keys::{key_current, manage};
 use crate::handlers::login::{
@@ -105,6 +107,7 @@ fn read_routes() -> Router<AppState> {
             .route(&format!("{library}/items/trash"), get(items_trash))
             .route(&format!("{library}/tags"), get(tags_get))
             .route(&format!("{library}/fulltext"), get(fulltext_versions))
+            .route(&format!("{library}/fulltext/index"), get(fulltext_index))
             .route(
                 &format!("{library}/items/{{key}}/fulltext"),
                 get(fulltext_item),
@@ -159,6 +162,10 @@ fn write_routes() -> Router<AppState> {
             .route(&format!("{library}/items"), objects("item"))
             .route(&format!("{library}/tags"), route_delete(tags_delete))
             .route(&format!("{library}/fulltext"), post(fulltext_write))
+            .route(
+                &format!("{library}/items/{{key}}/fulltext"),
+                put(fulltext_item_put),
+            )
             .route(&format!("{library}/items/{{key}}/file"), post(file_post));
     }
     routes
@@ -378,6 +385,7 @@ mod body_tests {
             "/xotero/web/config",
             "/xotero/web/api/users/1/items",
             "/xotero/web/api/itemTypes",
+            "/xotero/web/api/groups/1/fulltext/index",
         ] {
             let request = Request::get(path).body(Body::empty()).unwrap();
             let response = test_router().oneshot(request).await.unwrap();
@@ -403,6 +411,11 @@ mod body_tests {
             (
                 "DELETE",
                 "/xotero/web/api/users/1/tags",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/items/ATTACH22/fulltext",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             ("GET", "/xotero/web/api/keys/current", StatusCode::NOT_FOUND),

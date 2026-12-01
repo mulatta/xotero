@@ -34,7 +34,9 @@ pub use files::{
     reset_interrupted_pending_uploads, reset_pending_upload, stored_file_attachment_exists,
     FileRegistrationOutcome, FileSigningOutcome, PendingUpload, PendingUploadState,
 };
-pub use fulltext::{fulltext_item, fulltext_versions, write_fulltext};
+pub use fulltext::{
+    fulltext_index_status, fulltext_item, fulltext_versions, write_fulltext, write_fulltext_item,
+};
 pub use group_management::{deny_group, group_guard, GroupDenial};
 pub use groups::{
     active_user_exists, api_key_group_grants, group_for_user, groups_for_user,

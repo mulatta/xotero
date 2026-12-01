@@ -2326,6 +2326,100 @@ with subtest(
     )
     psql("delete from group_memberships where group_id = 303 and user_id = 1")
 
+with subtest(
+    "attachment full-text PUT and index status in personal and group libraries"
+):
+    for prefix, library_id, content in (
+        ("/users/101", 101, "personal wombat"),
+        ("/groups/303", 303, "group wombat"),
+    ):
+        version = int(psql(f"select version from library where id = {library_id}"))
+        machine.succeed(
+            f"curl -sf -X POST {base}{prefix}/items {listing_auth} "
+            f"-H 'If-Unmodified-Since-Version: {version}' "
+            """-d '[{"key":"FULTXT22","itemType":"attachment","linkMode":"linked_file"}]' """
+            """| jq -e '.successful."0".key == "FULTXT22"'"""
+        )
+        version += 1
+        item_url = f"{base}{prefix}/items/FULTXT22/fulltext"
+        index_url = f"{base}{prefix}/fulltext/index"
+        status, _, body = listing_get(index_url)
+        assert status == 200 and json.loads(body) == {"status": "indexed"}
+        machine.succeed(
+            f"curl -sf -X POST {base}{prefix}/fulltext {listing_auth} "
+            f"-H 'If-Unmodified-Since-Version: {version}' "
+            """-d '[{"key":"FULTXT22","content":"previous document","indexedPages":1}]' """
+            """| jq -e '.successful."0" == {"key":"FULTXT22"} and .failed == {}'"""
+        )
+        version += 1
+        versions_url = f"{base}{prefix}/fulltext?format=versions&since={version}"
+        payload = {
+            "content": content,
+            "indexedChars": len(content),
+            "totalChars": len(content),
+        }
+        put_data = (
+            f"-H 'Content-Type: application/json' -d {shlex.quote(json.dumps(payload))}"
+        )
+        response = (
+            machine.succeed(
+                f"curl -sS -D - -o /dev/null -w '%{{size_download}}' "
+                f"-X PUT {item_url} {listing_auth} {put_data}"
+            )
+            .lower()
+            .splitlines()
+        )
+        assert response[0].split()[1] == "204", (prefix, response)
+        assert f"last-modified-version: {version + 1}" in response, response
+        assert response[-1] == "0", response
+
+        def assert_fulltext_version(expected_version):
+            status, headers, body = listing_get(versions_url)
+            assert status == 200
+            assert headers["last-modified-version"] == str(expected_version)
+            assert json.loads(body) == {"FULTXT22": expected_version}
+
+        assert_fulltext_version(version + 1)
+        status, headers, body = listing_get(item_url)
+        assert status == 200
+        assert headers["last-modified-version"] == str(version + 1)
+        assert json.loads(body) == {**payload, "indexedPages": 0, "totalPages": 0}
+        status, headers, body = listing_get(index_url)
+        assert status == 200 and json.loads(body) == {"status": "indexed"}
+        assert "last-modified-version" not in headers
+        status, _, body = listing_get(
+            f"{base}{prefix}/items?q=wombat&qmode=everything&format=keys"
+        )
+        assert status == 200 and body.strip() == "FULTXT22"
+
+        for key in ("MISS2222", "BQQK2222", "LINK2222"):
+            target = f"{base}{prefix}/items/{key}/fulltext"
+            assert http_code(f"-X PUT {target} {listing_auth} {put_data}") == "404", key
+        assert http_code(f"-X PUT {item_url} {auth} {put_data}") == "403"
+        assert http_code(f"-X PUT {item_url} {listing_auth} -d '{{}}'") == "400"
+        assert (
+            http_code(
+                f"-X PUT {item_url} {listing_auth} -H 'Content-Type: application/json' -d '[]'"
+            )
+            == "400"
+        )
+        assert http_code(f"{index_url} {auth}") == "403"
+        assert_fulltext_version(version + 1)
+
+    psql(
+        """insert into fulltext (library_id, item_key, content, version)
+           values (303, 'ORPHAN22', 'orphaned text', 1)"""
+    )
+    status, _, body = listing_get(f"{base}/groups/303/fulltext/index")
+    assert status == 200
+    assert json.loads(body) == {
+        "status": "incomplete",
+        "indexedCount": 1,
+        "expectedCount": 2,
+    }
+    status, _, body = listing_get(f"{base}/users/101/fulltext/index")
+    assert status == 200 and json.loads(body) == {"status": "indexed"}
+
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
     machine.succeed("dd if=/dev/zero of=/tmp/sdk-large bs=1M count=9 status=none")
