@@ -294,3 +294,6 @@ with subtest("Chromium copies two CSL styles as text and HTML"):
             if line.split()[:3] == ["third.example.test", "GET", path]
         ]
         assert received and set(received) == {"absent"}, (path, received)
+
+with subtest("Citation style installation survives reloading"):
+    machine.succeed("cd /etc/xotero-test && python -m style_installer")
