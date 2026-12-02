@@ -201,7 +201,10 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
     psql(
         """insert into object (library_id, kind, key, version, data)
            values (1, 'item', 'QPSITEM2', 11,
-                   '{"key":"QPSITEM2","version":11,"itemType":"book","title":"Preserved book"}'),
+                   '{"key":"QPSITEM2","version":11,"itemType":"book","title":"Preserved book",
+                     "creators":[{"creatorType":"editor","lastName":"Zulu"},{"creatorType":"author","name":"Able"}]}'),
+                  (1, 'item', 'BKSECND2', 11,
+                   '{"key":"BKSECND2","version":11,"itemType":"book","creators":[{"creatorType":"editor","lastName":"Moss"}]}'),
                   (1, 'item', 'ATTACH22', 11,
                    '{"key":"ATTACH22","version":11,"itemType":"attachment","linkMode":"imported_file","filename":"preserved.pdf"}');
            insert into setting (library_id, key, version, value)
@@ -225,6 +228,24 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
     assert fulltext["content"] == "preserved fulltext", (
         f"v13 fulltext survives: {fulltext}"
     )
+
+with subtest("creator sorting pages upgraded items and survives a database restore"):
+    keys = ["QPSITEM2", "BKSECND2", "ATTACH22"]
+    for direction, order in (("asc", keys), ("desc", keys[::-1])):
+        for start in (0, 2):
+            page = get_json(
+                f"/users/101/items?sort=creator&direction={direction}&limit=2&start={start}",
+                historical,
+            )
+            assert [item["key"] for item in page] == order[start : start + 2], page
+    recreate_database("restored_library")
+    machine.succeed("sudo -u xotero pg_dump -Fc xotero > /tmp/library.dump")
+    machine.succeed(
+        "sudo -u xotero pg_restore --exit-on-error -d restored_library /tmp/library.dump"
+    )
+    rows = "select key, data, sort_creator from object order by key"
+    assert psql(rows, "restored_library") == psql(rows)
+
 
 with subtest("failed migration stops the unit before it listens"):
     machine.succeed("systemctl stop xotero.service")

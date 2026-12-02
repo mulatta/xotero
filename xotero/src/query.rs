@@ -230,8 +230,7 @@ impl Sort {
     /// The SQL expression to order items by. `date`/`itemType` use the generated
     /// columns (migration 0006) — `date_year` is the first 4-digit year from the
     /// freeform date, so "circa 1990" / "January 2000" sort chronologically
-    /// rather than by their leading character. `creator` orders by the first
-    /// creator's last name; the rest read a top-level jsonb field. xotero
+    /// rather than by their leading character. xotero
     /// records no adding user, so `addedBy` orders by `dateAdded`, and keeps
     /// no separate server timestamp, so `serverDateModified` by `dateModified`.
     pub fn order_expr(self) -> Option<&'static str> {
@@ -239,7 +238,7 @@ impl Sort {
             Sort::DateModified | Sort::ServerDateModified => "data->>'dateModified'",
             Sort::DateAdded | Sort::AddedBy => "data->>'dateAdded'",
             Sort::Title => "data->>'title'",
-            Sort::Creator => "data->'creators'->0->>'lastName'",
+            Sort::Creator => "sort_creator",
             Sort::Date => "date_year",
             Sort::ItemType => "item_type",
             Sort::Publisher => "data->>'publisher'",
@@ -407,6 +406,12 @@ impl Listing {
                 Direction::Desc => "last",
             };
             format!("nullif({expr}, '') {dir} nulls {nulls}")
+        } else if self.sort == Sort::Creator {
+            let nulls = match self.direction {
+                Direction::Asc => "last",
+                Direction::Desc => "first",
+            };
+            format!("{expr} {dir} nulls {nulls}")
         } else {
             format!("coalesce({expr}, '') = '' {dir}, {expr} {dir}")
         };
@@ -898,10 +903,7 @@ mod tests {
         assert_eq!(query("sort=title").listing.sort, Sort::Title);
         assert_eq!(query("sort=creator").listing.sort, Sort::Creator);
         assert_eq!(query("direction=asc").listing.direction, Direction::Asc);
-        assert_eq!(
-            Sort::Creator.order_expr(),
-            Some("data->'creators'->0->>'lastName'")
-        );
+        assert_eq!(Sort::Creator.order_expr(), Some("sort_creator"));
         // date/itemType sort via the generated columns (migration 0006).
         assert_eq!(query("sort=date").listing.sort, Sort::Date);
         assert_eq!(Sort::Date.order_expr(), Some("date_year"));
@@ -1090,8 +1092,7 @@ mod tests {
         // Other sorts put empties after values ascending, before them descending.
         assert_eq!(
             order("sort=creator"),
-            "coalesce(data->'creators'->0->>'lastName', '') = '' asc, \
-             data->'creators'->0->>'lastName' asc, version asc, key asc"
+            "sort_creator asc nulls last, version asc, key asc"
         );
         assert_eq!(
             order(""),

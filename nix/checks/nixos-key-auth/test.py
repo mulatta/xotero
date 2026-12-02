@@ -436,9 +436,11 @@ tables = ["library", "object", "setting", "deletion", "fulltext", "users",
 def durable_snapshot():
     families = {}
     for table in tables:
-        # Compare every historical column; the forward policy ceiling is
-        # asserted separately rather than treated as lost historical data.
-        row = "to_jsonb(t)-'policy_limited'" if table == "api_key_group_permissions" else "to_jsonb(t)"
+        row = "to_jsonb(t)"
+        if table == "api_key_group_permissions":
+            row += "-'policy_limited'"
+        elif table == "object":
+            row += "-'sort_creator'"
         families[table] = sql(f"select coalesce(jsonb_agg({row} order by ({row})::text), '[]') from {table} t")
     families["file_metadata"] = sql("""select jsonb_agg(to_jsonb(f) - 'blob_key' order by library_id,item_key) from file f""")
     families["old_checksums"] = sql("select jsonb_agg(row(version,checksum) order by version) from _sqlx_migrations where version <= 13")
@@ -600,7 +602,11 @@ for label in ["wrong-hash", "missing", "wrong-size", "malformed-hash", "negative
         case _:
             raise AssertionError(label)
     before = sql("select jsonb_agg(f order by library_id,item_key) from file f")
-    before_objects = sql("select jsonb_agg(o order by library_id,kind,key) from object o")
+    object_row = "to_jsonb(o)"
+    if sql("select exists(select from _sqlx_migrations where version=22)") == "f":
+        object_row += "-'sort_creator'"
+    object_snapshot = f"select jsonb_agg({object_row} order by library_id,kind,key) from object o"
+    before_objects = sql(object_snapshot)
     case_environment = environment | {"XOTERO_DATABASE_URL":
         "postgresql://xotero@localhost/"+database+"?host=/run/postgresql"}
     if label == "provider403":
@@ -681,7 +687,7 @@ for label in ["wrong-hash", "missing", "wrong-size", "malformed-hash", "negative
     if label == "unsupported-schema":
         assert "does not exist" in failure_output, failure_output
     assert sql("select jsonb_agg(f order by library_id,item_key) from file f") == before, label
-    assert sql("select jsonb_agg(o order by library_id,kind,key) from object o") == before_objects, label
+    assert sql(object_snapshot) == before_objects, label
     if fault_server is not None:
         assert requests and all(method=="GET" and path.startswith("/zotero/libraries/")
                                 for method,path in requests), (label,requests)
@@ -830,7 +836,7 @@ with subtest("populated v7 data survives the identity migration"):
         psql(
             "select string_agg(version::text, ',' order by version) from _sqlx_migrations"
         )
-        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21"
+        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22"
     )
     assert psql("select count(*) from pending_uploads") == "0"
     assert psql("select bool_and(not compressed) from file") == "t"

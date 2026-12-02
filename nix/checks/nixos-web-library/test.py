@@ -252,3 +252,28 @@ with subtest("A reader opens a member group, reloads it, and goes back"):
 
 with subtest("A reader adds and removes a tag on a personal item"):
     machine.succeed(f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}")
+
+with subtest("Creator sorting survives reloading the collection"):
+    sorting_sql = """
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'collection', 'SRTCQ222', 0,
+               '{"key":"SRTCQ222","version":0,"name":"Sort fixtures"}'
+        from personal_libraries where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0, jsonb_build_object(
+            'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+            'creators', fixture.creators, 'collections', jsonb_build_array('SRTCQ222'))
+        from personal_libraries cross join (values
+            ('SRTBK222', 'First', '[{"creatorType":"author","lastName":"Moss"}]'::jsonb),
+            ('SRTBK333', 'Second', '[]'::jsonb),
+            ('SRTBK444', 'Third', '[{"creatorType":"editor","lastName":"Zulu"},
+                                    {"creatorType":"author","lastName":"Able"}]'::jsonb)
+        ) fixture(key, title, creators)
+        where user_id = 101
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sorting_sql)}"
+    )
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
+    )
