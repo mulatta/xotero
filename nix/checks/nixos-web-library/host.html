@@ -97,7 +97,7 @@
           userSlug: "reader",
           libraries: {
             includeMyLibrary: false,
-            includeUserGroups: false,
+            includeUserGroups: sessionStorage.getItem("includeUserGroups") === "true",
             include: [{
               key: "u" + userID,
               name: "My Library",

@@ -216,3 +216,25 @@ with subtest("A reader opens the selected book's attachments in five fresh profi
         if status:
             failed_profiles.append(profile)
     assert not failed_profiles, failed_profiles
+
+with subtest("A reader opens a member group, reloads it, and goes back"):
+    group_sql = """
+        insert into users (id, username, display_name)
+            values (202, 'group-owner', 'Group Owner');
+        insert into library (id, kind) values (99, 'group'), (100, 'group');
+        insert into groups (id, library_id, owner_user_id, name, library_editing)
+            values (909, 99, 202, 'Reading Group', 'admins'),
+                   (910, 100, 202, 'Private Group', 'admins');
+        insert into group_memberships (group_id, user_id, role)
+            values (909, 202, 'owner'), (910, 202, 'owner'), (909, 101, 'member');
+        insert into object (library_id, kind, key, version, data)
+            values (99, 'item', 'GRPBQQK2', 0, '{"key":"GRPBQQK2","version":0,
+                     "itemType":"book","title":"Shared reading","creators":[]}');
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(group_sql)}"
+    )
+    machine.succeed(
+        f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/group_navigation.py {shlex.quote(api_origin)}"
+    )
+    machine.copy_from_machine("/tmp/web-library-group-navigation.json")

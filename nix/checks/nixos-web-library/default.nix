@@ -141,6 +141,7 @@ testPkgs.testers.runNixOSTest {
               extraConfig = "proxy_set_header Cookie \"\";";
             };
             locations."/reader/".extraConfig = "rewrite ^ / last;";
+            locations."/groups/".extraConfig = "rewrite ^ / last;";
             locations."/" = {
               proxyPass = "http://127.0.0.1:8090/index.html";
               extraConfig = "proxy_set_header Cookie \"\";";
@@ -171,6 +172,7 @@ testPkgs.testers.runNixOSTest {
     systemd.services.xotero.after = [ "rustfs.service" ];
 
     environment.etc."xotero-test/browser.py".source = ./browser.py;
+    environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
     environment.systemPackages = [
       testPkgs.chromium
