@@ -298,9 +298,9 @@ with subtest("A member opens a group and loses access when its owner removes the
             values ('https://id.example.test', 'group-owner', 202);
         insert into library (id, kind) values (22, 'personal'), (99, 'group'), (100, 'group');
         insert into personal_libraries (user_id, library_id) values (202, 22);
-        insert into groups (id, library_id, owner_user_id, name, library_editing)
-            values (909, 99, 202, 'Reading Group', 'admins'),
-                   (910, 100, 202, 'Private Group', 'admins');
+        insert into groups (id, library_id, owner_user_id, name, library_editing, file_editing)
+            values (909, 99, 202, 'Reading Group', 'admins', 'admins'),
+                   (910, 100, 202, 'Private Group', 'admins', 'admins');
         insert into group_memberships (group_id, user_id, role)
             values (909, 202, 'owner'), (910, 202, 'owner'), (909, 101, 'member');
         insert into object (library_id, kind, key, version, data)
@@ -308,11 +308,16 @@ with subtest("A member opens a group and loses access when its owner removes the
                      "itemType":"book","title":"Shared reading","creators":[]}'),
                    (22, 'item', 'PRIVATE2', 0, '{"key":"PRIVATE2","version":0,
                      "itemType":"book","title":"Owner reading"}'),
+                   (99, 'item', 'GRPTQP22', 0, '{"key":"GRPTQP22","version":0,
+                     "itemType":"attachment","title":"Group attachment",
+                     "linkMode":"imported_file","contentType":"text/plain"}'),
                    (99, 'item', 'GRPATT22', 0, '{"key":"GRPATT22","version":0,
                      "itemType":"attachment","title":"Shared notes","parentItem":"GRPBQQK2",
                      "linkMode":"imported_file","contentType":"text/plain"}');
         insert into file (library_id, item_key, md5, blob_md5, filename, filesize, mtime, version, blob_key)
-            values (99, 'GRPATT22', md5('group notes'), md5('group notes'),
+            values (99, 'GRPTQP22', md5('group notes'), md5('group notes'),
+                    'group-notes.txt', 11, 0, 0, 'group-notes.txt'),
+                   (99, 'GRPATT22', md5('group notes'), md5('group notes'),
                     'group-notes.txt', 11, 0, 0, 'group-notes.txt');
     """
     machine.succeed(

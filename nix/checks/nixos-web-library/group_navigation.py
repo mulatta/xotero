@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import tempfile
 from hashlib import sha256
@@ -30,6 +31,8 @@ def check_navigation(page: Page, api_origin: str) -> None:
     rows = page.locator('#zotero-web-library [role="row"][data-key]:visible')
     personal_book = rows.and_(page.locator('[data-key="PARENT22"]'))
     group_book = rows.and_(page.locator('[data-key="GRPBQQK2"]'))
+    group_attachment = rows.and_(page.locator('[data-key="GRPTQP22"]'))
+    file_path = "/groups/909/items/GRPTQP22/file"
     group_views = []
 
     def get(path: str):
@@ -72,7 +75,8 @@ def check_navigation(page: Page, api_origin: str) -> None:
 
     assert listing.value.status == 200
     personal_keys = [item["key"] for item in listing.value.json()]
-    assert "PARENT22" in personal_keys and "GRPBQQK2" not in personal_keys
+    assert "PARENT22" in personal_keys
+    assert not {"GRPTQP22", "GRPBQQK2"}.intersection(personal_keys)
 
     def personal_view() -> list[str]:
         expect(page).to_have_url(personal_url)
@@ -94,11 +98,22 @@ def check_navigation(page: Page, api_origin: str) -> None:
                 assert document.url == group_url
         response = fetched.value
         assert response.status == 200
-        items = [(item["key"], item["data"]["title"]) for item in response.json()]
-        assert items == [("GRPBQQK2", "Shared reading")], items
+        entries = response.json()
+        items = sorted((item["key"], item["data"]["title"]) for item in entries)
+        assert items == [
+            ("GRPBQQK2", "Shared reading"),
+            ("GRPTQP22", "Group attachment"),
+        ], items
+        attachment = next(item for item in entries if item["key"] == "GRPTQP22")
+        assert attachment["links"].get("enclosure") == {
+            "href": api + file_path,
+            "type": "text/plain",
+            "title": "group-notes.txt",
+            "length": 11,
+        }, attachment["links"]
         expect(page).to_have_url(group_url)
         expect(group).to_have_attribute("aria-selected", "true")
-        expect(rows).to_have_count(1)
+        expect(rows).to_have_count(2)
         title = group_book.get_by_text("Shared reading", exact=True)
         expect(title).to_be_visible()
         group_views.append(
@@ -115,6 +130,39 @@ def check_navigation(page: Page, api_origin: str) -> None:
 
     page.go_back()
     restored_keys = personal_view()
+    back_url = page.url
+
+    group.click()
+    expect(page).to_have_url(group_url)
+    with page.expect_response(get(file_path + "/view/url")) as view:
+        group_attachment.get_by_text("Group attachment", exact=True).click()
+    assert view.value.status == 200
+    assert view.value.header_value("cache-control") == "no-store"
+    signed_url = view.value.text()
+    storage = urlsplit(signed_url)
+    assert (storage.scheme, storage.netloc, storage.path) == (
+        "http",
+        "127.0.0.1:9000",
+        "/zotero/group-notes.txt",
+    )
+    download = page.get_by_role("button", name="Download Attachment", exact=True)
+    expect(download).to_have_attribute(
+        "href", re.compile(r"^http://127\.0\.0\.1:9000/zotero/group-notes\.txt\?")
+    )
+    with page.context.expect_event(
+        "response",
+        predicate=lambda response: (
+            response.request.method == "GET" and response.url == signed_url
+        ),
+    ) as downloaded:
+        download.click()
+    assert downloaded.value.status == 200
+    body = downloaded.value.body()
+    assert body == b"group notes", body
+    downloaded.value.frame.page.close()
+    page.goto(back_url)
+    assert personal_view() == restored_keys
+
     Path("/tmp/web-library-group-navigation.json").write_text(
         json.dumps(
             {
@@ -124,8 +172,15 @@ def check_navigation(page: Page, api_origin: str) -> None:
                 "personalListing": listing.value.url,
                 "personalKeys": personal_keys,
                 "groupViews": group_views,
-                "backUrl": page.url,
+                "backUrl": back_url,
                 "backKeys": restored_keys,
+                "download": {
+                    "view": view.value.url,
+                    "viewStatus": view.value.status,
+                    "storagePath": storage.path,
+                    "status": downloaded.value.status,
+                    "bytes": len(body),
+                },
             }
         )
         + "\n"

@@ -339,7 +339,7 @@ impl ListedObject {
         access: LibraryAccess,
         items: impl Iterator<Item = (&'a str, &'a Value)>,
     ) -> sqlx::Result<HashMap<String, AttachmentFile>> {
-        if access.group_id.is_some() || !access.permissions.files {
+        if !access.permissions.files {
             return Ok(HashMap::new());
         }
         let keys: Vec<_> = items

@@ -578,9 +578,15 @@ with subtest("registered personal attachments expose enclosures with file access
     assert http_code(f"{attachment}/file {metadata_auth}") == "403"
     item = json.loads(machine.succeed(f"curl -sf {attachment} {metadata_auth}"))
     page = json.loads(machine.succeed(f"curl -sf '{listing}' {metadata_auth}"))
+    batch = json.loads(
+        machine.succeed(
+            f"curl -sf '{base}/users/1/items/top?itemKey=ATTACH22' {metadata_auth}"
+        )
+    )
     assert item["key"] == "ATTACH22" and "enclosure" not in item["links"], item
     assert [entry["key"] for entry in page] == ["ATTACH22"], page
     assert "enclosure" not in page[0]["links"], page
+    assert batch == [{field: item[field] for field in ("key", "version", "data")}], batch
 
 with subtest("browser attachment URL authorizes direct RustFS range reads"):
     file_path = f"{base}/users/1/items/ATTACH22/file"
@@ -3595,9 +3601,15 @@ for single, prefix in ((True, group), (False, fixture_personal)):
             "drop function reject_hierarchy_delete()"
         )
 
-with subtest("revoking a group grant stops new browser attachment URLs"):
+with subtest("group enclosures and browser attachment URLs follow the current read grant"):
     group_items = f"{base}/groups/303/items"
-    group_file = f"{group_items}/GRPFILE2/file"
+    group_item = f"{group_items}/GRPFILE2"
+    group_file = f"{group_item}/file"
+    group_reads = (
+        group_item,
+        f"{group_items}?itemKey=GRPFILE2",
+        f"{group_items}/top?itemKey=GRPFILE2",
+    )
     group_version = psql("select version from library where id = 303")
     machine.succeed(
         f"curl -sf -X POST {group_items} {listing_auth} "
@@ -3606,6 +3618,20 @@ with subtest("revoking a group grant stops new browser attachment URLs"):
         '"contentType":"text/*"}]\' '
         '| jq -e \'.successful["0"].key == "GRPFILE2"\''
     )
+
+    def read_group_attachment():
+        for path in group_reads:
+            payload = json.loads(
+                machine.succeed(f"curl -sf {shlex.quote(path)} {listing_auth}")
+            )
+            if isinstance(payload, list):
+                (payload,) = payload
+            assert payload["key"] == "GRPFILE2", payload
+            yield payload
+
+    for item in read_group_attachment():
+        assert "enclosure" not in item.get("links", {}), item
+
     group_token = machine.succeed(
         f"curl -sf -X POST {group_file} {listing_auth} -H 'If-None-Match: *' "
         "-d 'md5=5d41402abc4b2a76b9719d911017c592&filename=group.txt&filesize=5&mtime=9' "
@@ -3627,24 +3653,38 @@ with subtest("revoking a group grant stops new browser attachment URLs"):
         "/tmp/group-object-hdr"
     )
     assert machine.succeed(group_download) == "hello"
-    group_item = f"{group_items}/GRPFILE2"
-    item = json.loads(machine.succeed(f"curl -sf {group_item} {listing_auth}"))
-    assert "enclosure" not in item["links"], item["links"]
-    page = json.loads(
-        machine.succeed(f"curl -sf '{group_items}?itemKey=GRPFILE2' {listing_auth}")
-    )
-    assert [entry["key"] for entry in page] == ["GRPFILE2"], page
-    assert "enclosure" not in page[0]["links"], page
+    expected_enclosure = {
+        "href": group_file,
+        "title": "group.txt",
+        "length": 5,
+        "type": "text/*",
+    }
+    registered = list(read_group_attachment())
+    for item in registered:
+        assert item.get("links", {}).get("enclosure") == expected_enclosure, item
+    assert set(registered[2]) == {"key", "version", "data", "links"}, registered[2]
+
     group_grant = "where api_key_id = 7101 and group_id = 303"
-    psql(f"update api_key_group_permissions set library = false, write = false {group_grant}")
+    psql(
+        "update api_key_user_permissions set files = false where api_key_id = 7101; "
+        f"update api_key_group_permissions set write = false {group_grant}"
+    )
     try:
+        assert list(read_group_attachment()) == registered
+        assert http_code(f"{group_file} {listing_auth}") == "302"
+        assert http_code(f"{group_view} {listing_auth}") == "200"
+        psql(f"update api_key_group_permissions set library = false {group_grant}")
         assert http_code(f"{group_view} {listing_auth}") == "403"
         assert http_code(f"-I {group_view} {listing_auth}") == "403"
         assert http_code(f"{group_file} {listing_auth}") == "403"
-        assert http_code(f"{group_item} {listing_auth}") == "403"
+        for path in group_reads:
+            assert http_code(f"{shlex.quote(path)} {listing_auth}") == "403"
         assert machine.succeed(group_download) == "hello"
     finally:
-        psql(f"update api_key_group_permissions set library = true, write = true {group_grant}")
+        psql(
+            "update api_key_user_permissions set files = true where api_key_id = 7101; "
+            f"update api_key_group_permissions set library = true, write = true {group_grant}"
+        )
 
 with subtest("storage SDK round-trips small and multipart encoded keys"):
     machine.succeed("printf 'sdk-small' >/tmp/sdk-small")
