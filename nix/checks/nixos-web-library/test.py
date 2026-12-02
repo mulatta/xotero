@@ -180,6 +180,12 @@ with subtest("Only the verified browser attachment has a registered file"):
         == f"{uploaded_key}|w9 renamed.bin|6|{version}|{version}"
     )
 
+with subtest("A reader replaces a personal attachment and downloads the new file"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m replace_file {shlex.quote(api_origin)} {shlex.quote(uploaded_key)}"
+    )
+    machine.copy_from_machine("/tmp/web-library-replace-file.json")
+
 with subtest(
     "Moving a renamed collection persists its parent and advances the library version"
 ):
