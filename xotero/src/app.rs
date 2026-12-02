@@ -4,12 +4,13 @@ use std::sync::Arc;
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
-    http::{HeaderMap, Method, Uri},
+    http::{header, HeaderMap, HeaderName, Method, Uri},
     middleware,
     routing::{delete as route_delete, get, patch, post, put, MethodFilter, MethodRouter},
     Extension, Router,
 };
 use sqlx::PgPool;
+use tower_http::cors::CorsLayer;
 
 use crate::config::Config;
 use crate::handlers::files::{file_get, file_post, file_view_url, upload_put};
@@ -284,6 +285,20 @@ pub(crate) fn router(state: AppState) -> Router {
     let logout = Router::new()
         .route("/xotero/web/session/logout", post(web_session::logout))
         .route_layer(session_auth);
+    let group_read = web_session::group_management_cors(
+        get(crate::handlers::groups::manage),
+        &state,
+        CorsLayer::new()
+            .allow_methods(Method::GET)
+            .expose_headers([header::ETAG]),
+    );
+    let group_remove_member = web_session::group_management_cors(
+        route_delete(crate::handlers::groups::manage),
+        &state,
+        CorsLayer::new()
+            .allow_methods(Method::DELETE)
+            .allow_headers([header::IF_MATCH, HeaderName::from_static("x-xotero-csrf")]),
+    );
 
     Router::new()
         .route(
@@ -292,7 +307,7 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/xotero/groups/{id}",
-            get(crate::handlers::groups::manage)
+            group_read
                 .patch(crate::handlers::groups::manage)
                 .delete(crate::handlers::groups::manage),
         )
@@ -308,7 +323,7 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/xotero/groups/{id}/members/{userId}",
-            put(crate::handlers::groups::manage).delete(crate::handlers::groups::manage),
+            group_remove_member.put(crate::handlers::groups::manage),
         )
         .route(
             "/xotero/admin/groups/{id}/members/{userId}",
@@ -397,6 +412,10 @@ mod body_tests {
     }
 
     fn test_router_for(api_origin: &str) -> Router {
+        router(test_state(api_origin))
+    }
+
+    fn test_state(api_origin: &str) -> AppState {
         let storage_config = s3::Config {
             endpoint: "http://127.0.0.1:9000".into(),
             region: "us-east-1".into(),
@@ -425,14 +444,14 @@ mod body_tests {
             upload_max_bytes: 256 * 1024 * 1024,
             upload_timeout: Duration::from_secs(300),
         };
-        router(AppState {
+        AppState {
             config: Arc::new(config),
             pool: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/test")
                 .unwrap(),
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
-        })
+        }
     }
 
     #[tokio::test]
@@ -555,6 +574,106 @@ mod body_tests {
             .to_str()
             .unwrap()
             .contains("last-modified-version"));
+    }
+
+    #[tokio::test]
+    async fn owner_group_read_exposes_etag_to_configured_ui() {
+        let ui = "https://library.example.test";
+        let api = "https://api.example.test";
+        for api_origin in [api, ui] {
+            let state = test_state(api_origin);
+            state.pool.close().await;
+            let router = router(state);
+            for origin in [None, Some(api_origin), Some(ui)] {
+                let mut request = Request::get("/xotero/groups/1");
+                if let Some(origin) = origin {
+                    request = request.header("origin", origin);
+                }
+                let response = router
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+                assert_eq!(response.headers()["cache-control"], "no-store");
+                let headers = response.headers();
+                if api_origin != ui && origin == Some(ui) {
+                    assert_eq!(headers["access-control-allow-origin"], ui);
+                    assert_eq!(headers["access-control-allow-credentials"], "true");
+                    assert_eq!(headers["access-control-expose-headers"], "etag");
+                } else {
+                    assert!(!headers.contains_key("access-control-allow-origin"));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_group_cors_preflights_only_the_browser_operations() {
+        let router = test_router_for("https://api.example.test");
+        let ui = "https://library.example.test";
+        let member = "/xotero/groups/1/members/2";
+        let request = |path, origin, method| {
+            Request::builder()
+                .method("OPTIONS")
+                .uri(path)
+                .header("origin", origin)
+                .header("access-control-request-method", method)
+                .header("access-control-request-headers", "if-match, x-xotero-csrf")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = router
+            .clone()
+            .oneshot(request(member, ui, "DELETE"))
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let headers = response.headers();
+        assert_eq!(headers["access-control-allow-origin"], ui);
+        assert_eq!(headers["access-control-allow-credentials"], "true");
+        assert_eq!(headers["access-control-allow-methods"], "DELETE");
+        assert_eq!(
+            headers["access-control-allow-headers"],
+            "if-match,x-xotero-csrf"
+        );
+        assert!(headers["vary"].to_str().unwrap().contains("origin"));
+
+        for (path, method) in [
+            ("/xotero/groups", "POST"),
+            ("/xotero/admin/groups/1", "GET"),
+            ("/xotero/admin/groups/1/members/2", "DELETE"),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(path, ui, method))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert!(!response
+                .headers()
+                .contains_key("access-control-allow-origin"));
+        }
+
+        let third = "https://third.example.test";
+        for request in [
+            Request::get("/xotero/groups/1")
+                .header("origin", third)
+                .body(Body::empty())
+                .unwrap(),
+            Request::get("/xotero/groups/1")
+                .header("origin", ui)
+                .header("origin", ui)
+                .body(Body::empty())
+                .unwrap(),
+            request(member, third, "DELETE"),
+        ] {
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(!response
+                .headers()
+                .contains_key("access-control-allow-origin"));
+        }
     }
 
     #[tokio::test]

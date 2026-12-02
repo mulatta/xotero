@@ -95,6 +95,11 @@ machine.succeed(
     "chgrp nginx /run/web-library-tls/host-key.pem",
     "chmod 640 /run/web-library-tls/host-key.pem",
 )
+machine.succeed(
+    "umask 077 && cd /run/web-library-tls && openssl rand -hex 16 > owner-token "
+    """&& sed 's/.*/"Bearer &" group-owner;/' owner-token > owner.map """
+    "&& chgrp nginx owner.map && chmod 640 owner.map"
+)
 machine.succeed("systemctl start nginx.service")
 machine.wait_for_open_port(443)
 
@@ -228,11 +233,15 @@ with subtest("A reader opens the selected book's attachments in five fresh profi
             failed_profiles.append(profile)
     assert not failed_profiles, failed_profiles
 
-with subtest("A reader opens a member group, reloads it, and goes back"):
+with subtest("A member opens a group and loses access when its owner removes them"):
+    machine.succeed("printf 'group notes' | aws s3 cp - s3://zotero/group-notes.txt")
     group_sql = """
         insert into users (id, username, display_name)
             values (202, 'group-owner', 'Group Owner');
-        insert into library (id, kind) values (99, 'group'), (100, 'group');
+        insert into external_identities (issuer, subject, user_id)
+            values ('https://id.example.test', 'group-owner', 202);
+        insert into library (id, kind) values (22, 'personal'), (99, 'group'), (100, 'group');
+        insert into personal_libraries (user_id, library_id) values (202, 22);
         insert into groups (id, library_id, owner_user_id, name, library_editing)
             values (909, 99, 202, 'Reading Group', 'admins'),
                    (910, 100, 202, 'Private Group', 'admins');
@@ -240,14 +249,27 @@ with subtest("A reader opens a member group, reloads it, and goes back"):
             values (909, 202, 'owner'), (910, 202, 'owner'), (909, 101, 'member');
         insert into object (library_id, kind, key, version, data)
             values (99, 'item', 'GRPBQQK2', 0, '{"key":"GRPBQQK2","version":0,
-                     "itemType":"book","title":"Shared reading","creators":[]}');
+                     "itemType":"book","title":"Shared reading","creators":[]}'),
+                   (22, 'item', 'PRIVATE2', 0, '{"key":"PRIVATE2","version":0,
+                     "itemType":"book","title":"Owner reading"}'),
+                   (99, 'item', 'GRPATT22', 0, '{"key":"GRPATT22","version":0,
+                     "itemType":"attachment","title":"Shared notes","parentItem":"GRPBQQK2",
+                     "linkMode":"imported_file","contentType":"text/plain"}');
+        insert into file (library_id, item_key, md5, blob_md5, filename, filesize, mtime, version, blob_key)
+            values (99, 'GRPATT22', md5('group notes'), md5('group notes'),
+                    'group-notes.txt', 11, 0, 0, 'group-notes.txt');
     """
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(group_sql)}"
     )
-    machine.succeed(
+    status, output = machine.execute(
         f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/group_navigation.py {shlex.quote(api_origin)}"
     )
+    if status:
+        print(
+            machine.succeed("cat /var/log/nginx/web-group-management.log"), flush=True
+        )
+    assert status == 0, output
     machine.copy_from_machine("/tmp/web-library-group-navigation.json")
 
 with subtest("A reader adds and removes a tag on a personal item"):

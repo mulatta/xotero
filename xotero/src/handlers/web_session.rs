@@ -1,17 +1,20 @@
+use std::sync::Arc;
+
 use axum::{
     extract::{Request, State},
     http::{
-        header::{SET_COOKIE, VARY},
+        header::{ORIGIN, SET_COOKIE, VARY},
         HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
+    routing::MethodRouter,
     Extension, Json, Router,
 };
 use sha2::{Digest, Sha256};
 use tower_http::cors::CorsLayer;
 
-use crate::domain::RequestContext;
+use crate::{config::Config, domain::RequestContext};
 use crate::{store, AppState};
 
 pub(crate) const WEB_API_PREFIX: &str = "/xotero/web/api";
@@ -179,6 +182,43 @@ async fn require_ui_origin(
     let mut origins = req.headers().get_all("origin").iter();
     if origins.next() != Some(&origin) || origins.next().is_some() {
         return private((StatusCode::FORBIDDEN, [(VARY, "Origin")]).into_response());
+    }
+    next.run(req).await
+}
+
+pub(crate) fn group_management_cors(
+    route: MethodRouter<AppState>,
+    state: &AppState,
+    cors: CorsLayer,
+) -> MethodRouter<AppState> {
+    if !state.config.separate_web_origin() {
+        return route;
+    }
+    let origin = HeaderValue::from_str(&state.config.web_origin).expect("validated UI origin");
+    route
+        .options(|| async { StatusCode::METHOD_NOT_ALLOWED })
+        .route_layer(cors.allow_origin([origin]).allow_credentials(true))
+        .route_layer(middleware::from_fn_with_state(
+            state.config.clone(),
+            require_group_management_origin,
+        ))
+}
+
+async fn require_group_management_origin(
+    State(config): State<Arc<Config>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let origin = singleton(req.headers(), ORIGIN.as_str());
+    let allowed = match origin {
+        Some(origin) => origin == config.api_origin || origin == config.web_origin,
+        None => !req.headers().contains_key(ORIGIN),
+    };
+    if !allowed {
+        return private((StatusCode::FORBIDDEN, [(VARY, "Origin")]).into_response());
+    }
+    if req.method() == Method::OPTIONS && origin != Some(config.web_origin.as_str()) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     next.run(req).await
 }

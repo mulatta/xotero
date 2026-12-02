@@ -93,13 +93,16 @@ testPkgs.testers.runNixOSTest {
     services.nginx = {
       enable = true;
       commonHttpConfig = ''
-        map $http_authorization $oidc_reader {
+        log_format web_group_request '$request_method $uri $status';
+        map $http_authorization $oidc_subject {
           default "";
           "Bearer fixture-reader-auth" reader;
+          include /run/web-library-tls/*.map;
         }
-        map $oidc_reader $oidc_issuer {
+        map $oidc_subject $oidc_issuer {
           default "";
           reader https://id.example.test;
+          group-owner https://id.example.test;
         }
       ''
       + testPkgs.lib.optionalString crossOrigin ''
@@ -122,7 +125,16 @@ testPkgs.testers.runNixOSTest {
               extraConfig = ''
                 proxy_set_header Authorization "";
                 proxy_set_header X-Xotero-OIDC-Issuer $oidc_issuer;
-                proxy_set_header X-Xotero-OIDC-Subject $oidc_reader;
+                proxy_set_header X-Xotero-OIDC-Subject $oidc_subject;
+              '';
+            };
+            locations."/xotero/groups/" = {
+              proxyPass = "http://127.0.0.1:8189";
+              extraConfig = ''
+                access_log /var/log/nginx/web-group-management.log web_group_request;
+                proxy_set_header Authorization "";
+                proxy_set_header X-Xotero-OIDC-Issuer "";
+                proxy_set_header X-Xotero-OIDC-Subject "";
               '';
             };
             locations."/xotero/web/" = {
