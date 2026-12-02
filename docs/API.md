@@ -371,6 +371,11 @@ then replay each Task 22a fixture and page every listing to its end. See
 `personal.items.json` and `private-group.items.json` for authenticated item
 list examples.
 
+For a personal library, `/users/<id>/publications/items/top` lists published
+top-level items. Web Library uses JSON to display the list and `format=keys`
+to locate a selected item. `/users/<id>/publications/items/tags` returns
+tags for visible published items.
+
 Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
 `/items/trash`, `/items/<key>/children`, `/collections/<key>/items`,
 `/collections/<key>/items/top`,
