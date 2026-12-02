@@ -178,17 +178,19 @@ fn single_write(kind: ListKind, methods: MethodFilter) -> MethodRouter<AppState>
     )
 }
 
+fn batch_write_and_delete(kind: &'static str, methods: MethodFilter) -> MethodRouter<AppState> {
+    batch_write(kind, methods).delete(
+        move |State(state): State<AppState>,
+              Extension(context): Extension<crate::domain::RequestContext>,
+              headers: HeaderMap,
+              Query(p): Query<HashMap<String, String>>| async move {
+            delete(&state, &context, kind, headers, p).await
+        },
+    )
+}
+
 fn write_routes() -> Router<AppState> {
-    let objects = |kind: &'static str| {
-        batch_write(kind, MethodFilter::POST.or(MethodFilter::PATCH)).delete(
-            move |State(state): State<AppState>,
-                  Extension(context): Extension<crate::domain::RequestContext>,
-                  headers: HeaderMap,
-                  Query(p): Query<HashMap<String, String>>| async move {
-                delete(&state, &context, kind, headers, p).await
-            },
-        )
-    };
+    let objects = |kind| batch_write_and_delete(kind, MethodFilter::POST.or(MethodFilter::PATCH));
     let object = |kind| {
         single_write(
             kind,
@@ -247,7 +249,8 @@ pub(crate) fn router(state: AppState) -> Router {
                 .route_layer(web_auth)
                 .route(
                     "/users/{id}/items",
-                    batch_write("item", MethodFilter::POST).route_layer(web_write_auth.clone()),
+                    batch_write_and_delete("item", MethodFilter::POST)
+                        .route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/users/{id}/collections",
@@ -305,8 +308,7 @@ pub(crate) fn router(state: AppState) -> Router {
             Method::POST,
             Method::PATCH,
             Method::PUT,
-            Method::DELETE,
-        ],
+            Method::DELETE,],
         false,
     )
     .with_state(web_state);
@@ -602,6 +604,11 @@ mod body_tests {
                 false,
             ),
             ("/xotero/web/api/groups/1/items/WEBBOOK2", "PATCH", false),
+            (
+                "/xotero/web/api/users/1/items?itemKey=WEBBOOK2",
+                "DELETE",
+                false,
+            ),
         ] {
             let request = Request::builder()
                 .method("OPTIONS")
@@ -619,7 +626,10 @@ mod body_tests {
             let methods = headers["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|m| m.trim() == method));
             if !path.starts_with(WEB_API_PREFIX) {
-                assert!(!methods.contains("DELETE"));
+                assert_eq!(
+                    methods.contains("DELETE"),
+                    path.starts_with("/xotero/web/api/")
+                );
                 assert!(!methods.contains("PUT"));
             }
             let allowed = headers["access-control-allow-headers"].to_str().unwrap();
@@ -783,6 +793,11 @@ mod body_tests {
     async fn browser_gateway_limits_session_writes() {
         let router = test_router();
         for (method, path, status) in [
+            (
+                "DELETE",
+                "/xotero/web/api/users/1/items?itemKey=WEBBOOK2",
+                StatusCode::UNAUTHORIZED,
+            ),
             (
                 "POST",
                 "/xotero/web/api/users/1/items",

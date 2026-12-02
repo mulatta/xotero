@@ -335,7 +335,7 @@ with subtest("A member opens and filters a group before its owner removes them")
 with subtest("A reader adds and removes a tag on a personal item"):
     machine.succeed(f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}")
 
-with subtest("A reader moves a personal item to Trash and restores it"):
+with subtest("A reader trashes, restores and permanently deletes a personal item"):
     status, output = machine.execute(
         f"cd /etc/xotero-test && python -m item_trash {shlex.quote(api_origin)}"
     )

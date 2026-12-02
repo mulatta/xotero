@@ -32,6 +32,15 @@
       const apiPath = "/xotero/web/api";
       const libraryPath = apiPath + "/users/" + userID;
       const itemsPath = libraryPath + "/items";
+      let libraryVersion;
+      function rememberVersion(response) {
+        const version = response.headers.get("Last-Modified-Version");
+        if (response.ok && version !== null && /^\d+$/.test(version) &&
+            (libraryVersion === undefined || BigInt(version) > BigInt(libraryVersion))) {
+          libraryVersion = version;
+        }
+        return response;
+      }
       window.fetch = (input, init) => {
         if (typeof input !== "string") {
           return send(input, init);
@@ -42,10 +51,16 @@
             url.pathname === "/items/new") {
           return apiFetch(apiPath + url.pathname + url.search, init);
         }
+        if (method === "GET" && url.origin === apiOrigin && url.pathname === itemsPath + "/trash") {
+          return send(input, init).then(rememberVersion);
+        }
+        const deleteItems = method === "DELETE" && url.pathname === itemsPath &&
+          url.searchParams.has("itemKey");
         const resource = url.pathname.slice(libraryPath.length);
         const groupItemPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items\/[2-9A-NP-Z]{8}$/;
         if (csrfToken && url.origin === apiOrigin &&
-            ((["PUT", "DELETE"].includes(method) && url.pathname === libraryPath + "/settings/tagColors") ||
+            (deleteItems ||
+             (["PUT", "DELETE"].includes(method) && url.pathname === libraryPath + "/settings/tagColors") ||
              (method === "POST" && ([itemsPath, libraryPath + "/collections"].includes(url.pathname) ||
                (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)))) ||
              (method === "PATCH" &&
@@ -53,8 +68,11 @@
                 /^\/(items\/[2-9A-NP-Z]{8}(\/file)?|collections\/[2-9A-NP-Z]{8})$/.test(resource)) ||
                groupItemPath.test(url.pathname))))) {
           const headers = new Headers(init?.headers);
+          if (deleteItems && libraryVersion && !headers.has("If-Unmodified-Since-Version")) {
+            headers.set("If-Unmodified-Since-Version", libraryVersion);
+          }
           headers.set("X-Xotero-CSRF", csrfToken);
-          return apiFetch(url.pathname + url.search, { ...init, headers });
+          return apiFetch(url.pathname + url.search, { ...init, headers }).then(rememberVersion);
         }
         if (method === "POST" && init?.body instanceof ArrayBuffer) {
           const headers = new Headers();
