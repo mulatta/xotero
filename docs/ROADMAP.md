@@ -309,10 +309,16 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     inventory and fails the build when a pinned file's sha256 differs. Its
     wrapper sets `NODE_CONFIG='{"host":"127.0.0.1"}'` unless the deployer sets
     `NODE_CONFIG`, so a deployer override replaces the loopback default.
-- [ ] 28. Implement all advertised export formats
-  - Replaces the 400 that 22a returns for every export `format=` value.
-  - Verify response bodies and MIME types over HTTP against the pinned real
-    engine for both personal and private group libraries.
+- [x] 28. Implement all advertised export formats
+  - The `nixos-exports` subtest `BibTeX and all other pinned translators export authorized items`
+    checks HTTP status, MIME type, attachment name, and exported fixture
+    titles for all 16 formats. It exercises selected items, collection top
+    items, and library top items in personal and private group libraries.
+  - `upstream outage returns 503` and `disabled export returns 503` check
+    a personal BibTeX request with `includeTrashed=1`. The two
+    `failure.export-unavailable` inventory contracts still need verification
+    of the specified queries and JSON error responses. The offline subtests
+    use only a personal library.
 - [ ] 29. Pin the external Web Library assets used for compatibility
   - Record the upstream build and asset revisions in the inventory. The
     deployer or browser fixture supplies the build, including its reader,

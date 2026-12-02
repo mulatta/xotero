@@ -386,9 +386,8 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
 - Listings accept `format=json` (default), `keys` or `versions`. Item listings
   also accept `biblatex`, `bibtex`, `bookmarks`, `coins`, `csljson`, `csv`,
   `endnote_xml`, `mods`, `rdf_bibliontology`, `rdf_dc`, `rdf_zotero`, `refer`,
-  `refworks_tagged`, `ris`, `tei` and `wikipedia`. Enable the local translator
-  with `services.xotero.translationServer.enable`. An unavailable translator
-  returns `503`. Unsupported formats, including `atom`, return `400`
+  `refworks_tagged`, `ris`, `tei` and `wikipedia`. Unsupported formats,
+  including `atom` and `evernote`, return `400`
   `{"error":"Unsupported API combination"}`.
 - `sort` must be a dataserver sort field for the route, and `direction` must
   be `asc` or `desc`; otherwise the same `400`. Without `direction`, date
@@ -398,7 +397,7 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   unlimited unless `limit` is given. With an `itemKey` selection the page size
   is fixed at 100 for all three formats. `start` offsets the page. `since` keeps
   objects whose version is greater.
-- Every response carries `Last-Modified-Version` and `Total-Results`, the
+- Successful listings carry `Last-Modified-Version` and `Total-Results`, the
   full match count.
 - `Link` lists non-default parameters in name order. Repeated `tag` parameters
   remain separate so following a page link preserves the intersection.
@@ -430,6 +429,23 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   - search: `{key, version, library, links, data}` with no `meta`.
   - `library` is `{type, id, name}`, named after the user's display name or
     the group.
+
+### Item exports
+
+Enable the local translator with `services.xotero.translationServer.enable`.
+Exports use the item listing's access rules, filters, and pagination.
+A successful nonempty export includes the format's `Content-Type` and a
+`Content-Disposition` attachment header. An empty export returns an empty
+`text/plain` body.
+
+xotero admits up to two export requests per server process. It returns
+`503` immediately when both slots are in use or the translator is disabled.
+The JSON body sent to the translator is limited to 32 MiB. xotero returns
+`413` if the body exceeds that limit. The translator's response body has a
+separate 32 MiB limit. xotero returns `503` if the translator is unreachable,
+returns an invalid or oversized response, or misses the 30-second HTTP
+deadline. The deadline covers the translator HTTP request through receipt
+of the response body.
 
 ### Open listing contracts
 
