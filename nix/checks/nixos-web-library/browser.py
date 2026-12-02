@@ -20,7 +20,7 @@ from playwright.sync_api import (
 )
 
 ui_origin = "https://library.example.test"
-api_origin = sys.argv[3]
+api_origin = sys.argv[-1]
 cross_origin = ui_origin != api_origin
 third_origin = "https://third.example.test"
 config_path = "/xotero/web/config"
@@ -98,6 +98,64 @@ def try_patch(
         }))).status""",
         {"path": api_origin + path, "headers": headers, "fields": fields},
     )
+
+
+if sys.argv[1] == "--identifier":
+    service_url = "https://translation.example.test/search"
+    article = "Local identifier lookup article"
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        context = browser.new_context(service_workers="block")
+        page = context.new_page()
+        page.goto(ui_origin + "/")
+        page.get_by_role("button", name="Sign in").click()
+        add = page.get_by_role("button", name="Add By Identifier")
+        field = page.get_by_role("dialog", name="Add By Identifier").get_by_role(
+            "textbox"
+        )
+        context.on("response", record)
+        add.click()
+        field.fill("12345672")
+        with page.expect_response(service_url) as missing:
+            field.press("Enter")
+        assert missing.value.request.post_data == "12345672"
+        assert missing.value.status == 501, missing.value.status
+        expect(
+            page.get_by_role("listitem").filter(
+                has_text="Zotero could not recognize the specified identifier. "
+                "Please verify the identifier and try again.",
+            )
+        ).to_be_visible()
+        assert not any(
+            r["method"] == "POST" and r["path"] == items_path for r in network
+        )
+        page.reload()
+        add.click()
+        field.fill("12345671")
+        with (
+            page.expect_response(
+                lambda r: (
+                    r.request.method == "POST"
+                    and r.url.split("?")[0] == api_origin + items_path
+                )
+            ) as write,
+            page.expect_response(service_url) as lookup,
+        ):
+            field.press("Enter")
+        assert lookup.value.request.post_data == "12345671"
+        assert lookup.value.status == 200, lookup.value.status
+        assert lookup.value.json()[0]["title"] == article
+        assert write.value.ok, write.value.status
+        batch = write.value.json()
+        assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
+        item = batch["successful"]["0"]
+        assert item["data"]["itemType"] == "journalArticle"
+        assert item["data"]["title"] == article
+        page.reload()
+        row = page.locator(f'[role="row"][data-key="{item["key"]}"]')
+        expect(row.get_by_text(article, exact=True)).to_be_visible()
+        browser.close()
+    sys.exit(0)
 
 
 if sys.argv[1] == "--children":

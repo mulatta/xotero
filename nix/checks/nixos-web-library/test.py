@@ -83,7 +83,8 @@ machine.succeed(
 machine.succeed(
     "openssl req -new -newkey rsa:2048 -sha256 -nodes "
     "-subj /CN=library.example.test "
-    "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,DNS:third.example.test "
+    "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,DNS:third.example.test,"
+    "DNS:translation.example.test,DNS:eutils.ncbi.nlm.nih.gov "
     "-keyout /run/web-library-tls/host-key.pem -out /run/web-library-tls/host.csr"
 )
 machine.succeed(
@@ -307,3 +308,25 @@ with subtest("Creator sorting survives reloading the collection"):
     machine.succeed(
         f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
     )
+
+with subtest(
+    "Add By Identifier translates a local PubMed record and reports a missing PMID"
+):
+    machine.succeed("systemctl start identifier-translation.service")
+    machine.wait_for_open_port(1971)
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m browser --identifier {shlex.quote(api_origin)}"
+    )
+    machine.copy_from_machine("/var/log/nginx/identifier.log")
+    machine.copy_from_machine("/var/log/nginx/pubmed.log")
+    assert status == 0, output
+    received = machine.succeed("cat /var/log/nginx/identifier.log").splitlines()
+    assert received == [
+        "translation.example.test POST /search 501 absent",
+        "translation.example.test POST /search 200 absent",
+    ], received
+    lookups = machine.succeed("cat /var/log/nginx/pubmed.log").splitlines()
+    assert lookups == [
+        f"GET /entrez/eutils/efetch.fcgi PubMed xml {pmid} 200"
+        for pmid in ("12345672", "12345671")
+    ], lookups

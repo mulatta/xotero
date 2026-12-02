@@ -44,6 +44,8 @@ testPkgs.testers.runNixOSTest {
     virtualisation.memorySize = 3072;
     networking.hosts."127.0.0.1" = [
       host
+      "translation.example.test"
+      "eutils.ncbi.nlm.nih.gov"
     ]
     ++ testPkgs.lib.optionals crossOrigin [
       apiHost
@@ -91,6 +93,24 @@ testPkgs.testers.runNixOSTest {
       };
     };
 
+    systemd.services.identifier-translation = {
+      environment = {
+        NODE_CONFIG = builtins.toJSON {
+          host = "127.0.0.1";
+          port = 1971;
+          allowedOrigins = [ "https://${host}" ];
+        };
+        NODE_EXTRA_CA_CERTS = "%d/lookup-ca.pem";
+      };
+      serviceConfig = {
+        DynamicUser = true;
+        IPAddressDeny = "any";
+        IPAddressAllow = "localhost";
+        LoadCredential = "lookup-ca.pem:/run/web-library-tls/ca.pem";
+        ExecStart = "${testPkgs.translation-server}/bin/translation-server";
+      };
+    };
+
     services.nginx = {
       enable = true;
       commonHttpConfig = ''
@@ -105,6 +125,12 @@ testPkgs.testers.runNixOSTest {
           reader https://id.example.test;
           group-owner https://id.example.test;
         }
+        map "$http_cookie:$http_authorization:$http_x_xotero_csrf:$http_zotero_api_key" $fixture_credentials {
+          ":::" absent;
+          default present;
+        }
+        log_format identifier '$host $request_method $uri $upstream_status $fixture_credentials';
+        log_format pubmed '$request_method $uri $arg_db $arg_retmode $arg_id $status';
       ''
       + testPkgs.lib.optionalString crossOrigin ''
         map $request_method $fixture_preflight {
@@ -113,13 +139,28 @@ testPkgs.testers.runNixOSTest {
         }
         log_format web_public_request '$host $request_method $uri $fixture_credentials';
         log_format web_preflight '$http_origin $http_access_control_request_method $uri $status';
-        map "$http_cookie:$http_authorization:$http_x_xotero_csrf:$http_zotero_api_key" $fixture_credentials {
-          ":::" absent;
-          default present;
-        }
       '';
       virtualHosts = testPkgs.lib.mkMerge [
         {
+          "translation.example.test" = tls // {
+            extraConfig = "access_log /var/log/nginx/identifier.log identifier;";
+            locations."= /search".proxyPass = "http://127.0.0.1:1971";
+            locations."/".return = "404";
+          };
+          "eutils.ncbi.nlm.nih.gov" = tls // {
+            extraConfig = "access_log /var/log/nginx/pubmed.log pubmed;";
+            locations."= /entrez/eutils/efetch.fcgi".extraConfig = ''
+              default_type application/xml;
+              if ($arg_id = 12345671) {
+                return 200 '<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>12345671</PMID><Article><ArticleTitle>Local identifier lookup article</ArticleTitle></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>';
+              }
+              if ($arg_id = 12345672) {
+                return 200 '<PubmedArticleSet></PubmedArticleSet>';
+              }
+              return 404;
+            '';
+            locations."/".return = "404";
+          };
           ${apiHost} = {
             locations."= /xotero/web/session" = {
               proxyPass = "http://127.0.0.1:8189";
