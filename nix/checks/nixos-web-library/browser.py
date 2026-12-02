@@ -11,6 +11,8 @@ from pathlib import Path
 from time import monotonic, sleep
 from typing import TypedDict
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.request import Request as ApiRequest
+from urllib.request import urlopen
 
 from origin_links import launch_browser
 from playwright.sync_api import (
@@ -53,7 +55,7 @@ edit: dict[str, int | str] = {}
 collection: dict[str, int | str] = {}
 subcollection: dict[str, int | str] = {}
 search: dict[str, list[str] | str] = {}
-fulltext: dict[str, list[str] | int | str | None] = {}
+fulltext: dict[str, object] = {}
 trash_keys: dict[str, list[str]] = {}
 routing: dict[str, int | str | None] = {}
 upload_receipt: dict[str, int | str] = {}
@@ -445,6 +447,7 @@ if sys.argv[1] == "--children":
 
 title = sys.argv[1]
 indexed_term = sys.argv[2]
+content = sys.argv[4]
 edited_title = title + " edited"
 
 try:
@@ -771,37 +774,90 @@ try:
         ) as indexed_title_search:
             search_input.fill(indexed_term)
         result = indexed_title_search.value
-        assert result.ok, (result.url, result.status, result.text())
+        assert result.status == 200, (result.url, result.status, result.text())
         fulltext["titleSearchKeys"] = [item["key"] for item in result.json()]
+        assert fulltext["titleSearchKeys"] == [], fulltext
 
         library.get_by_title("Search Mode", exact=True).click()
+        fulltext_item_path = f"{items_path}/WEBFULL2/fulltext"
+        index_path = f"{library_path}/fulltext/index"
+        api_key = Path("/etc/xotero-test/app-key").read_text().strip()
+        payload = {
+            "content": content,
+            "indexedChars": len(content),
+            "totalChars": len(content),
+        }
+        write = ApiRequest(
+            "http://127.0.0.1:8189/users/101/items/WEBFULL2/fulltext",
+            method="PUT",
+            headers={
+                "Content-Type": "application/json",
+                "Zotero-API-Key": api_key,
+                "Zotero-API-Version": "3",
+            },
+            data=json.dumps(payload).encode(),
+        )
+        with urlopen(write, timeout=10) as write_result:
+            fulltext["writeStatus"] = write_result.status
+            assert write_result.status == 204
+            written_version = int(write_result.headers["Last-Modified-Version"])
+            fulltext["writtenVersion"] = written_version
+        assert written_version == version + 1, fulltext
+
         with page.expect_response(
             lambda r: matches_search(r, indexed_term, "everything")
         ) as indexed_search:
             page.locator('[data-qmode="everything"]').click()
         result = indexed_search.value
-        assert result.ok, (result.url, result.status, result.text())
+        fulltext["searchStatus"] = result.status
+        assert result.status == 200, (result.url, result.status, result.text())
+        headers = result.all_headers()
+        fulltext["totalResults"] = headers.get("total-results")
+        fulltext["reindexingHeader"] = headers.get("zotero-full-text-reindexing")
+        assert fulltext["totalResults"] == "1", fulltext
+        assert fulltext["reindexingHeader"] is None, fulltext
+        assert headers["last-modified-version"] == str(written_version), fulltext
         matches = result.json()
         fulltext["fulltextSearchKeys"] = [item["key"] for item in matches]
-        (match,) = matches
-        attachment_key = match["key"]
-        attachment_row = library.locator(f'[role="row"][data-key="{attachment_key}"]')
-        attachment_title = attachment_row.get_by_text(
-            match["data"]["title"], exact=True
-        )
+        assert [
+            (item["key"], item["data"]["itemType"], item["data"]["title"])
+            for item in matches
+        ] == [("WEBFULL2", "attachment", "Indexed manuscript")], matches
+        result_rows = library.locator('[role="row"][data-key]:visible')
+        expect(result_rows).to_have_count(1)
+        expect(result_rows).to_have_attribute("data-key", "WEBFULL2")
+        attachment_title = result_rows.get_by_text("Indexed manuscript", exact=True)
         expect(attachment_title).to_be_visible()
         fulltext["visibleTitle"] = attachment_title.inner_text()
+        fulltext["progressElements"] = page.locator(
+            ".fulltext-reindexing-progress, .fulltext-reindexing-popover"
+        ).count()
+        assert fulltext["progressElements"] == 0, fulltext
+        assert all(entry["path"] != index_path for entry in network), network
 
-        fulltext_response = page.evaluate(
-            """async path => {
-                const response = await fetch(path, {cache: "no-store", credentials: "include"});
-                const data = response.ok ? await response.json() : {};
-                return {status: response.status, content: data.content ?? null};
+        fulltext["item"], fulltext["index"] = page.evaluate(
+            """async paths => {
+                return Promise.all(paths.map(async path => {
+                    const response = await fetch(path, {cache: "no-store", credentials: "include"});
+                    return {
+                        status: response.status,
+                        version: response.headers.get("Last-Modified-Version"),
+                        data: response.ok ? await response.json() : null,
+                    };
+                }));
             }""",
-            f"{api_origin}{items_path}/{attachment_key}/fulltext",
+            [api_origin + fulltext_item_path, api_origin + index_path],
         )
-        fulltext["apiStatus"] = fulltext_response["status"]
-        fulltext["apiContent"] = fulltext_response["content"]
+        assert fulltext["item"] == {
+            "status": 200,
+            "version": str(written_version),
+            "data": payload,
+        }, fulltext
+        assert fulltext["index"] == {
+            "status": 200,
+            "version": None,
+            "data": {"status": "indexed"},
+        }, fulltext
 
         paging = page.evaluate(
             """async path => {
@@ -825,7 +881,7 @@ try:
             for url in links
         ), paging
         assert paging["total"] == "2", paging
-        assert paging["version"] == str(version), paging
+        assert paging["version"] == str(written_version), paging
 
         assert [
             (entry["method"], entry["path"], entry["status"])
@@ -1422,6 +1478,13 @@ try:
         )
         assert not page_errors, page_errors
         assert not external, external
+        assert (
+            sum(
+                entry["method"] == "GET" and entry["path"] == index_path
+                for entry in network
+            )
+            == 1
+        ), network
         for entry in network:
             if entry["path"].startswith("/xotero/web/"):
                 assert entry["origin"] == api_origin, entry

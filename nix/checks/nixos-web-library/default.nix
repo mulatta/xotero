@@ -21,6 +21,7 @@ let
     proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
     proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
   '';
+  appKeyFile = testPkgs.writeText "xotero-app-key" "testtoken";
   credentialReport = "access_log /var/log/nginx/web-public-requests.log web_public_request;";
   tls = {
     onlySSL = true;
@@ -88,6 +89,7 @@ testPkgs.testers.runNixOSTest {
       bootstrapDisplayName = "Reader";
       bootstrapOidcIssuer = "https://id.example.test";
       bootstrapOidcSubject = "reader";
+      keys.app.file = appKeyFile;
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
       s3 = {
         presignTtl = 4;
@@ -326,6 +328,10 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/citation_clipboard.py".source = ./citation_clipboard.py;
     environment.etc."xotero-test/edit_conflict.py".source = ./edit_conflict.py;
     environment.etc."xotero-test/collection_membership.py".source = ./collection_membership.py;
+    environment.etc."xotero-test/app-key" = {
+      source = appKeyFile;
+      mode = "0400";
+    };
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;

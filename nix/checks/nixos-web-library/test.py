@@ -67,9 +67,6 @@ sql = f"""
     insert into file (library_id, item_key, md5, blob_md5, filename, filesize, mtime, version, blob_key)
     select library_id, 'WEBATT22', md5('notes'), md5('notes'), 'notes.txt', 5, 0, 0, 'notes.txt'
     from personal_libraries where user_id = 101;
-    insert into fulltext (library_id, item_key, content, indexed_chars, total_chars, version)
-    select library_id, 'WEBFULL2', '{content}', {len(content)}, {len(content)}, 0
-    from personal_libraries where user_id = 101
 """
 machine.succeed(
     f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sql)}"
@@ -120,7 +117,8 @@ with subtest("Web Library negotiates a personal stream subscription"):
     )
 
 status, output = machine.execute(
-    f"cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem python -m browser {shlex.quote(title)} {shlex.quote(term)} {shlex.quote(api_origin)}"
+    "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+    + shlex.join(["python", "-m", "browser", title, term, api_origin, content])
 )
 print(output, flush=True)
 machine.copy_from_machine("/tmp/web-library-network.json")
@@ -234,13 +232,16 @@ assert search["matchingKeys"] == [key], search
 assert search["selectedKey"] == key, search
 assert search["titleAfterReload"] == title + " edited", search
 
-with subtest("Web Library finds an attachment by its indexed text"):
+with subtest("Web Library finds committed attachment full text immediately"):
     fulltext = report["fulltext"]
     assert fulltext["titleSearchKeys"] == [], fulltext
     assert fulltext["fulltextSearchKeys"] == ["WEBFULL2"], fulltext
     assert fulltext["visibleTitle"] == "Indexed manuscript", fulltext
-    assert fulltext["apiStatus"] == 200, fulltext
-    assert fulltext["apiContent"] == content, fulltext
+    assert fulltext["item"]["data"] == {
+        "content": content,
+        "indexedChars": len(content),
+        "totalChars": len(content),
+    }, fulltext
 
 with subtest("A reader adds and removes a personal item from a collection"):
     status, output = machine.execute(
