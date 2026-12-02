@@ -113,7 +113,9 @@ at the API origin. It fetches `/xotero/web/config` there and gives the returned
 for requests to the separate API, including templates. Session writes send the
 CSRF token to the API. The API uses its own origin for pagination and resource
 links. Credentialed CORS applies to the session, config and Web Library API
-paths for the configured UI origin.
+paths for the configured UI origin. The same origin can read the group ETag
+with `GET /xotero/groups/<id>` and use it in `If-Match` when the owner sends
+`DELETE /xotero/groups/<id>/members/<userId>` with the session CSRF token.
 
 The session and browser cookies are host-only, Secure and HttpOnly. The default
 deployment uses SameSite=Lax. The separate-origin configuration uses
