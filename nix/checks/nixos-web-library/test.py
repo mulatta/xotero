@@ -33,6 +33,11 @@ machine.succeed("printf notes | aws s3 cp - s3://zotero/notes.txt")
 
 sql = f"""
     insert into object (library_id, kind, key, version, data)
+    select library_id, 'item', 'WEBTRSH2', 0,
+           jsonb_build_object('key', 'WEBTRSH2', 'itemType', 'book',
+                              'title', 'Discarded manuscript', 'deleted', 1)
+    from personal_libraries where user_id = 101;
+    insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBBOOK2', 0,
            jsonb_build_object('key', 'WEBBOOK2', 'version', 0, 'itemType', 'book',
                               'title', '{title}', 'inPublications', true, 'creators', jsonb_build_array(),
@@ -142,7 +147,7 @@ assert (
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored)}"
     ).strip()
-    == "4|1"
+    == "5|1"
 )
 
 

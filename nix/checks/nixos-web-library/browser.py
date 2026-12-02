@@ -47,6 +47,7 @@ edit: dict[str, int | str] = {}
 collection: dict[str, int | str] = {}
 search: dict[str, list[str] | str] = {}
 fulltext: dict[str, list[str] | int | str | None] = {}
+trash_keys: dict[str, list[str]] = {}
 routing: dict[str, int | str | None] = {}
 
 
@@ -561,8 +562,15 @@ try:
             == 1
         )
 
-        document = page.goto(ui_origin + "/")
+        with page.expect_response(
+            lambda r: (
+                r.request.method == "GET"
+                and r.url.split("?", 1)[0] == api_origin + items_path + "/top"
+            )
+        ) as top_listing:
+            document = page.goto(ui_origin + "/")
         assert document is not None and document.ok
+        assert top_listing.value.status == 200
         library_url = ui_origin + "/reader/library"
         tag_url = ui_origin + "/reader/tags/Manuscripts/library"
         expect(page).to_have_url(library_url)
@@ -571,6 +579,37 @@ try:
         row_keys = "rows => rows.map(row => row.dataset.key)"
         initial_keys = rows.evaluate_all(row_keys)
         assert set(initial_keys) == {key, "WEBATT22", "WEBBOOK2", "WEBFULL2"}
+        assert initial_keys == [item["key"] for item in top_listing.value.json()]
+
+        trash = library.get_by_role("treeitem", name="Trash", exact=True)
+        trash_listing = api_origin + items_path + "/trash"
+        for step, action in (("select", trash.click), ("reload", page.reload)):
+            with page.expect_response(
+                lambda r: (
+                    r.request.method == "GET"
+                    and r.url.split("?", 1)[0] == trash_listing
+                )
+            ) as fetched_trash:
+                action()
+            result = fetched_trash.value
+            assert result.status == 200, (result.url, result.status)
+            assert result.header_value("total-results") == "1"
+            [trashed] = result.json()
+            assert trashed["key"] == "WEBTRSH2"
+            expect(page).to_have_url(ui_origin + "/reader/trash")
+            expect(trash).to_have_attribute("aria-selected", "true")
+            expect(rows).to_have_count(1)
+            expect(rows).to_have_attribute("data-key", trashed["key"])
+            expect(
+                rows.get_by_text(trashed["data"]["title"], exact=True)
+            ).to_be_visible()
+            trash_keys[step] = rows.evaluate_all(row_keys)
+
+        page.go_back()
+        expect(page).to_have_url(library_url)
+        expect(rows).to_have_count(len(initial_keys))
+        trash_keys["return"] = rows.evaluate_all(row_keys)
+        assert trash_keys["return"] == initial_keys
 
         with page.expect_response(
             lambda r: (
@@ -963,6 +1002,7 @@ finally:
         "collection": collection,
         "search": search,
         "fulltext": fulltext,
+        "trashKeys": trash_keys,
         "routing": routing,
         "performance": performance,
     }
