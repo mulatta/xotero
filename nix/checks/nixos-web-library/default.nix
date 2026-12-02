@@ -46,6 +46,8 @@ testPkgs.testers.runNixOSTest {
       host
       "translation.example.test"
       "eutils.ncbi.nlm.nih.gov"
+      "doi.org"
+      "export.arxiv.org"
     ]
     ++ testPkgs.lib.optionals crossOrigin [
       apiHost
@@ -130,6 +132,7 @@ testPkgs.testers.runNixOSTest {
           default present;
         }
         log_format identifier '$host $request_method $uri $upstream_status $fixture_credentials';
+        log_format identifier_metadata '$host $request_method $uri $fixture_credentials';
         log_format pubmed '$request_method $uri $arg_db $arg_retmode $arg_id $status';
       ''
       + testPkgs.lib.optionalString crossOrigin ''
@@ -145,6 +148,23 @@ testPkgs.testers.runNixOSTest {
           "translation.example.test" = tls // {
             extraConfig = "access_log /var/log/nginx/identifier.log identifier;";
             locations."= /search".proxyPass = "http://127.0.0.1:1971";
+            locations."/".return = "404";
+          };
+          "doi.org" = tls // {
+            extraConfig = "access_log /var/log/nginx/identifier-metadata.log identifier_metadata;";
+            locations."= /10.1234/local-fixture".extraConfig = ''
+              default_type application/vnd.citationstyles.csl+json;
+              return 200 '{"type":"article-journal","title":"Local DOI article","DOI":"10.1234/local-fixture"}';
+            '';
+            locations."/".return = "404";
+          };
+          "export.arxiv.org" = tls // {
+            extraConfig = "access_log /var/log/nginx/identifier-metadata.log identifier_metadata;";
+            locations."= /api/query".extraConfig = ''
+              default_type application/atom+xml;
+              if ($arg_id_list != 2401.00001) { return 404; }
+              return 200 '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2401.00001</id><title>Local preprint</title><updated>2024-01-02</updated></entry></feed>';
+            '';
             locations."/".return = "404";
           };
           "eutils.ncbi.nlm.nih.gov" = tls // {
