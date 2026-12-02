@@ -48,14 +48,41 @@ pub struct Children {
     pub annotations: i64,
 }
 
+pub struct AttachmentFile {
+    pub filename: String,
+    pub filesize: i64,
+    pub compressed: bool,
+}
+
+impl AttachmentFile {
+    pub fn insert_enclosure(&self, library: &Library, base: &str, item: &mut Value) {
+        let mut link = Map::new();
+        if let Some(mime) = item["data"]["contentType"]
+            .as_str()
+            .filter(|mime| !mime.is_empty())
+        {
+            link.insert("type".into(), mime.into());
+        }
+        let key = item["key"].as_str().expect("object key is a string");
+        let href = library.objects_url(base, &format!("items/{key}/file"));
+        link.insert("href".into(), href.into());
+        if !self.compressed {
+            if !self.filename.is_empty() {
+                link.insert("title".into(), self.filename.as_str().into());
+            }
+            link.insert("length".into(), self.filesize.into());
+        }
+        item["links"]["enclosure"] = Value::Object(link);
+    }
+}
+
 fn json_link(href: String) -> Value {
     json!({"href": href, "type": "application/json"})
 }
 
 /// Upstream `Zotero_Item::toJSON` envelope for one item. `primary` is the
 /// item type's primary creator type from the schema. Group
-/// `createdByUser`/`lastModifiedByUser` and the file links (`attachment`,
-/// `enclosure`) are not emitted.
+/// `createdByUser`/`lastModifiedByUser` and `links.attachment` are not emitted.
 pub fn item(
     library: &Library,
     base: &str,

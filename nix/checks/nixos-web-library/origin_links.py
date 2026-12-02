@@ -86,7 +86,7 @@ def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
         env=os.environ | {"XDG_DATA_HOME": browser_data},
         args=[
             "--proxy-server=http://127.0.0.1:9",
-            "--proxy-bypass-list=library.example.test;api.example.test;third.example.test",
+            "--proxy-bypass-list=library.example.test;api.example.test;third.example.test;recognizer.example.test",
         ],
     )
 

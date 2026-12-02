@@ -83,7 +83,8 @@ machine.succeed(
 machine.succeed(
     "openssl req -new -newkey rsa:2048 -sha256 -nodes "
     "-subj /CN=library.example.test "
-    "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,DNS:third.example.test "
+    "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,"
+    "DNS:third.example.test,DNS:recognizer.example.test "
     "-keyout /run/web-library-tls/host-key.pem -out /run/web-library-tls/host.csr"
 )
 machine.succeed(
@@ -301,3 +302,14 @@ with subtest("Creator sorting survives reloading the collection"):
     machine.succeed(
         f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
     )
+
+
+with subtest("Configured PDF recognition through the native Web Library UI"):
+    machine.wait_for_unit("web-library-recognizer.service")
+    machine.wait_for_open_port(8091)
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m pdf_recognition {shlex.quote(api_origin)}"
+    )
+    print(output, flush=True)
+    print(machine.succeed("journalctl -u web-library-recognizer --no-pager"), flush=True)
+    assert status == 0, output

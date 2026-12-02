@@ -245,7 +245,16 @@ async fn reject(state: &AppState) -> Response {
 }
 
 async fn batch_read(state: &AppState, kind: &str, keys: &[String], notes: bool) -> Response {
-    match store::objects(&state.pool, request_library(), kind, keys, notes).await {
+    match store::objects(
+        &state.pool,
+        request_access(),
+        kind,
+        keys,
+        notes,
+        &state.config.public_url,
+    )
+    .await
+    {
         Ok((value, version)) => (version_headers(version), Json(value)).into_response(),
         Err(error) => server_error("batch read", error),
     }
@@ -314,8 +323,7 @@ async fn listing_response(
     Ok(response)
 }
 
-/// Wrap a json page in the envelope for its kind, with one library lookup and
-/// one count query per page.
+/// Wrap a JSON page in the envelope for its kind.
 async fn envelopes(
     conn: &mut PgConnection,
     base: &str,
@@ -330,9 +338,17 @@ async fn envelopes(
     let keys: Vec<String> = objects.iter().map(|object| object.key.clone()).collect();
     Ok(match kind {
         query::ListKind::Items => {
+            let access = request_access();
             let children =
-                store::child_counts(conn, request_library(), &keys, publications).await?;
-            let notes = request_permissions().notes;
+                store::child_counts(conn, access.library_id, &keys, publications).await?;
+            let files = store::ListedObject::attachment_files(
+                conn,
+                access,
+                objects
+                    .iter()
+                    .filter_map(|item| Some((item.key.as_str(), item.data.as_ref()?))),
+            )
+            .await?;
             objects
                 .into_iter()
                 .map(|item| {
@@ -347,11 +363,14 @@ async fn envelopes(
                         item.version,
                         data,
                         children.get(&item.key).copied().unwrap_or_default(),
-                        notes,
+                        access.permissions.notes,
                         primary,
                     );
                     if publications {
                         envelope::publication(&mut value, &library, base);
+                    }
+                    if let Some(file) = files.get(&item.key) {
+                        file.insert_enclosure(&library, base, &mut value);
                     }
                     value
                 })

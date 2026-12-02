@@ -8,6 +8,7 @@ let
   testPkgs = pkgs.extend self.overlays.default;
   host = "library.example.test";
   apiHost = if crossOrigin then "api.example.test" else host;
+  recognizerHost = "recognizer.example.test";
   thirdHost = "third.example.test";
   credentialReport = "access_log /var/log/nginx/web-public-requests.log web_public_request;";
   tls = {
@@ -30,7 +31,8 @@ let
         mkdir "$out"
         mv web-library-v${version}/static "$out/"
         substitute ${./host.html} "$out/index.html" \
-          --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}'
+          --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
+          --replace-fail '@recognizerOrigin@' 'https://${recognizerHost}'
       '';
 in
 testPkgs.testers.runNixOSTest {
@@ -44,6 +46,7 @@ testPkgs.testers.runNixOSTest {
     virtualisation.memorySize = 3072;
     networking.hosts."127.0.0.1" = [
       host
+      recognizerHost
     ]
     ++ testPkgs.lib.optionals crossOrigin [
       apiHost
@@ -87,6 +90,14 @@ testPkgs.testers.runNixOSTest {
       serviceConfig = {
         DynamicUser = true;
         ExecStart = "${testPkgs.python3}/bin/python -m http.server --bind 127.0.0.1 --directory ${webAssets} 8090";
+      };
+    };
+
+    systemd.services.web-library-recognizer = {
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        DynamicUser = true;
+        ExecStart = "${testPkgs.python3}/bin/python ${./recognizer.py}";
       };
     };
 
@@ -148,6 +159,12 @@ testPkgs.testers.runNixOSTest {
             };
           };
         }
+        {
+          ${recognizerHost} = tls // {
+            locations."= /fixture/recognize".proxyPass = "http://127.0.0.1:8091";
+            locations."/".return = "404";
+          };
+        }
         (testPkgs.lib.optionalAttrs crossOrigin {
           ${host} = {
             extraConfig = credentialReport;
@@ -175,6 +192,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
+    environment.etc."xotero-test/pdf_recognition.py".source = ./pdf_recognition.py;
     environment.etc."xotero-test/sorting.py".source = ./sorting.py;
     environment.systemPackages = [
       testPkgs.chromium
