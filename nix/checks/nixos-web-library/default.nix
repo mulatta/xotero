@@ -9,6 +9,17 @@ let
   host = "library.example.test";
   apiHost = if crossOrigin then "api.example.test" else host;
   thirdHost = "third.example.test";
+  userId = 101;
+  streamPath = "/xotero/web/stream";
+  streamServer = testPkgs.callPackage ../../packages/stream-server { };
+  streamProxy = ''
+    if ($http_origin != "https://${host}") { return 403; }
+    if ($args != "") { return 400; }
+    auth_request /_stream_personal_access;
+    proxy_pass_request_headers off;
+    proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
+    proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
+  '';
   credentialReport = "access_log /var/log/nginx/web-public-requests.log web_public_request;";
   tls = {
     onlySSL = true;
@@ -30,7 +41,8 @@ let
         mkdir "$out"
         mv web-library-v${version}/static "$out/"
         substitute ${./host.html} "$out/index.html" \
-          --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}'
+          --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
+          --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}'
       '';
 in
 testPkgs.testers.runNixOSTest {
@@ -56,7 +68,7 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       publicUrl = "https://${apiHost}";
       translationServer.enable = true;
-      bootstrapUserId = 101;
+      bootstrapUserId = userId;
       bootstrapUsername = "reader";
       bootstrapDisplayName = "Reader";
       bootstrapOidcIssuer = "https://id.example.test";
@@ -83,6 +95,29 @@ testPkgs.testers.runNixOSTest {
           RUSTFS_SECRET_KEY=rustfsadmin
         ''
       );
+    };
+
+    services.redis.servers.stream = {
+      enable = true;
+      port = 6379;
+    };
+
+    systemd.services.web-library-stream = {
+      wantedBy = [ "multi-user.target" ];
+      after = [ "redis-stream.service" ];
+      requires = [ "redis-stream.service" ];
+      environment.NODE_CONFIG = builtins.toJSON {
+        httpPort = 8091;
+        apiURL = "http://127.0.0.1:8189/";
+        logLevel = "info";
+        redis.url = "redis://127.0.0.1:6379";
+      };
+      serviceConfig = {
+        DynamicUser = true;
+        ExecStart = testPkgs.lib.getExe streamServer;
+        IPAddressDeny = "any";
+        IPAddressAllow = "localhost";
+      };
     };
 
     systemd.services.web-library-static = {
@@ -165,6 +200,30 @@ testPkgs.testers.runNixOSTest {
             locations."/".return = "404";
           };
           ${apiHost} = {
+            locations."= ${streamPath}" = {
+              proxyPass = "http://127.0.0.1:8091/";
+              proxyWebsockets = true;
+              extraConfig = streamProxy + ''
+                proxy_set_header X-Xotero-Stream-Topic /users/${toString userId};
+              '';
+            };
+            locations."= ${streamPath}-baseline" = {
+              proxyPass = "http://127.0.0.1:8091/";
+              proxyWebsockets = true;
+              extraConfig = streamProxy;
+            };
+            locations."= /_stream_personal_access" = {
+              proxyPass = "http://127.0.0.1:8189/xotero/web/api/users/${toString userId}/items?limit=1";
+              extraConfig = ''
+                internal;
+                proxy_method GET;
+                proxy_pass_request_body off;
+                proxy_pass_request_headers off;
+                proxy_set_header Content-Length "";
+                proxy_set_header Cookie $http_cookie;
+                proxy_set_header Origin $http_origin;
+              '';
+            };
             locations."= /xotero/web/session" = {
               proxyPass = "http://127.0.0.1:8189";
               extraConfig = ''
@@ -234,6 +293,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
     environment.etc."xotero-test/sorting.py".source = ./sorting.py;
+    environment.etc."xotero-test/streaming.py".source = ./streaming.py;
     environment.systemPackages = [
       testPkgs.chromium
       testPkgs.nss.tools
