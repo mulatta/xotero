@@ -284,6 +284,13 @@ with subtest("A member opens a group and loses access when its owner removes the
 with subtest("A reader adds and removes a tag on a personal item"):
     machine.succeed(f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}")
 
+with subtest("A reader trashes, restores and permanently deletes a personal item"):
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m item_trash {shlex.quote(api_origin)}"
+    )
+    machine.copy_from_machine("/tmp/web-library-item-trash.json")
+    assert status == 0, output
+
 with subtest("Creator sorting survives reloading the collection"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)
