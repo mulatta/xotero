@@ -259,8 +259,11 @@ pub(crate) fn router(state: AppState) -> Router {
                 )
                 .route(
                     "/users/{id}/items/{key}",
-                    single_write(ListKind::Items, MethodFilter::PATCH)
-                        .route_layer(web_write_auth.clone()),
+                    single_write(
+                        ListKind::Items,
+                        MethodFilter::PATCH.or(MethodFilter::DELETE),
+                    )
+                    .route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/groups/{id}/items/{key}",
@@ -610,6 +613,7 @@ mod body_tests {
                 "DELETE",
                 false,
             ),
+            ("/xotero/web/api/users/1/items/WEBBOOK2", "DELETE", false),
         ] {
             let request = Request::builder()
                 .method("OPTIONS")
@@ -630,7 +634,10 @@ mod body_tests {
             let methods = headers["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|m| m.trim() == method));
             if !path.starts_with(WEB_API_PREFIX) {
-                assert!(!methods.contains("DELETE"));
+                assert_eq!(
+                    methods.contains("DELETE"),
+                    path.starts_with("/xotero/web/api/")
+                );
                 assert!(!methods.contains("PUT"));
             }
             let allowed = headers["access-control-allow-headers"].to_str().unwrap();

@@ -233,15 +233,16 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         assert creation["successful"]["0"]["data"]["tags"] == []
         parent_key = creation["successful"]["0"]["key"]
         print(f"Created parent {parent_key}", flush=True)
+        item_url = f"{items}/{key}"
         assert writes == [
             ("POST", items),
-            ("PATCH", f"{items}/{key}"),
-            ("POST", f"{items}/{key}/file"),
+            ("PATCH", item_url),
+            ("POST", item_url + "/file"),
         ], writes
         assert writes_seen == [
             ("POST", items, 200),
-            ("PATCH", f"{items}/{key}", 204),
-            ("POST", f"{items}/{key}/file", 200),
+            ("PATCH", item_url, 204),
+            ("POST", item_url + "/file", 200),
         ], writes_seen
         stored = json.loads(snapshot())
         parents = [
@@ -260,16 +261,59 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         previous = json.loads(before)
         renamed = TITLE + ".pdf"
         child = check_renamed_file(
-            page, f"{items}/{key}", pdf, previous, stored, write_responses[-1], renamed
+            page, item_url, pdf, previous, stored, write_responses[-1], renamed
         )
         assert child["parentItem"] == parent_key and child["title"] == "PDF", child
         assert [o for o in stored["items"] if o["key"] not in {parent_key, key}] == [
             o for o in previous["items"] if o["key"] != key
         ]
-        print("Recognized PDF linked and renamed without replacing bytes", flush=True)
+
         dialog.get_by_title("Close Dialog").click()
+        parent_row = page.locator(f'[role="row"][data-key="{parent_key}"]')
+        parent_row.get_by_text(TITLE, exact=True).click()
+        toolbar = page.get_by_role("toolbar", name="items toolbar")
+        toolbar.get_by_role("button", name="More", exact=True).click()
+        responses.clear()
+        with page.expect_response(
+            lambda r, url=items + "/" + parent_key: (
+                r.request.method == "DELETE" and r.url.partition("?")[0] == url
+            )
+        ) as removed:
+            page.get_by_role("menuitem", name="Undo Retrieve Metadata").click()
+        assert removed.value.status == 204, (removed.value.status, removed.value.text())
+        restored_row = page.locator(f'[role="row"][data-key="{key}"]')
+        expect(restored_row.get_by_text(filename, exact=True)).to_be_visible()
+        expect(parent_row).to_have_count(0)
+        writes_after_undo = [
+            r
+            for r in responses
+            if r.url.startswith(items)
+            and r.request.method in {"POST", "PATCH", "DELETE", "PUT"}
+        ]
+        assert [
+            (r.request.method, r.url.partition("?")[0], r.status)
+            for r in writes_after_undo
+        ] == [
+            ("PATCH", item_url, 204),
+            ("POST", item_url + "/file", 200),
+            ("DELETE", items + "/" + parent_key, 204),
+        ]
+        restored = json.loads(snapshot())
+        assert [o for o in restored["items"] if o["key"] != key] == [
+            o for o in previous["items"] if o["key"] != key
+        ]
+        child = check_renamed_file(
+            page, item_url, pdf, previous, restored, writes_after_undo[1], filename
+        )
+        assert not child.get("parentItem") and child["title"] == filename, child
+        assert child["collections"] == [], child
         page.reload()
-        expect(page.get_by_role("row").filter(has_text=TITLE)).to_be_visible()
+        expect(restored_row.get_by_text(filename, exact=True)).to_be_visible()
+        expect(parent_row).to_have_count(0)
+        print(
+            "Recognized and renamed PDF, undo restored standalone attachment after reload",
+            flush=True,
+        )
     assert not denied, denied
 
 

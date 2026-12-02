@@ -399,7 +399,7 @@ with subtest("A stale title edit shows the conflict and preserves the first save
         == f"Title saved by editor A|{final_version}|{final_version}|{final_version}"
     ), stored
 
-with subtest("Configured PDF recognition through the native Web Library UI"):
+with subtest("PDF recognition renames the attachment and undo restores the original file"):
     machine.wait_for_unit("web-library-recognizer.service")
     machine.wait_for_open_port(8092)
     status, output = machine.execute(
