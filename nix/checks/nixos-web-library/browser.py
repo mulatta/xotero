@@ -100,6 +100,37 @@ def try_patch(
     )
 
 
+def add_identifier(page: Page, identifier: str, article: str, item_type: str) -> dict:
+    service_url = "https://translation.example.test/search"
+    add = page.get_by_role("button", name="Add By Identifier")
+    field = page.get_by_role("dialog", name="Add By Identifier").get_by_role("textbox")
+    add.click()
+    field.fill(identifier)
+    with (
+        page.expect_response(
+            lambda r: (
+                r.request.method == "POST"
+                and r.url.split("?")[0] == api_origin + items_path
+            )
+        ) as write,
+        page.expect_response(service_url) as lookup,
+    ):
+        field.press("Enter")
+    assert lookup.value.request.post_data == identifier.removeprefix("arXiv:")
+    assert lookup.value.status == 200, lookup.value.status
+    assert lookup.value.json()[0]["title"] == article
+    assert write.value.ok, write.value.status
+    batch = write.value.json()
+    assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
+    item = batch["successful"]["0"]
+    assert item["data"]["itemType"] == item_type
+    assert item["data"]["title"] == article
+    page.reload()
+    row = page.locator(f'[role="row"][data-key="{item["key"]}"]')
+    expect(row.get_by_text(article, exact=True)).to_be_visible()
+    return item["data"]
+
+
 if sys.argv[1] == "--identifier":
     service_url = "https://translation.example.test/search"
     article = "Local identifier lookup article"
@@ -130,30 +161,24 @@ if sys.argv[1] == "--identifier":
             r["method"] == "POST" and r["path"] == items_path for r in network
         )
         page.reload()
-        add.click()
-        field.fill("12345671")
-        with (
-            page.expect_response(
-                lambda r: (
-                    r.request.method == "POST"
-                    and r.url.split("?")[0] == api_origin + items_path
-                )
-            ) as write,
-            page.expect_response(service_url) as lookup,
-        ):
-            field.press("Enter")
-        assert lookup.value.request.post_data == "12345671"
-        assert lookup.value.status == 200, lookup.value.status
-        assert lookup.value.json()[0]["title"] == article
-        assert write.value.ok, write.value.status
-        batch = write.value.json()
-        assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
-        item = batch["successful"]["0"]
-        assert item["data"]["itemType"] == "journalArticle"
-        assert item["data"]["title"] == article
-        page.reload()
-        row = page.locator(f'[role="row"][data-key="{item["key"]}"]')
-        expect(row.get_by_text(article, exact=True)).to_be_visible()
+        add_identifier(page, "12345671", article, "journalArticle")
+        browser.close()
+    sys.exit(0)
+
+
+if sys.argv[1] == "--doi-arxiv":
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        page = browser.new_page(service_workers="block")
+        page.goto(ui_origin)
+        page.get_by_role("button", name="Sign in").click()
+        doi = "10.1234/local-fixture"
+        journal = add_identifier(page, doi, "Local DOI article", "journalArticle")
+        assert journal["DOI"] == doi, journal
+        preprint = add_identifier(
+            page, "arXiv:2401.00001", "Local preprint", "preprint"
+        )
+        assert preprint["url"] == "https://arxiv.org/abs/2401.00001", preprint
         browser.close()
     sys.exit(0)
 

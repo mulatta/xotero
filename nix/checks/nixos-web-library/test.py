@@ -84,7 +84,7 @@ machine.succeed(
     "openssl req -new -newkey rsa:2048 -sha256 -nodes "
     "-subj /CN=library.example.test "
     "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,DNS:third.example.test,"
-    "DNS:translation.example.test,DNS:eutils.ncbi.nlm.nih.gov "
+    "DNS:translation.example.test,DNS:eutils.ncbi.nlm.nih.gov,DNS:doi.org,DNS:export.arxiv.org "
     "-keyout /run/web-library-tls/host-key.pem -out /run/web-library-tls/host.csr"
 )
 machine.succeed(
@@ -329,4 +329,14 @@ with subtest(
     assert lookups == [
         f"GET /entrez/eutils/efetch.fcgi PubMed xml {pmid} 200"
         for pmid in ("12345672", "12345671")
+    ], lookups
+
+with subtest("Add By Identifier saves a DOI article and an arXiv preprint"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m browser --doi-arxiv {shlex.quote(api_origin)}"
+    )
+    lookups = machine.succeed("cat /var/log/nginx/identifier-metadata.log").splitlines()
+    assert lookups == [
+        "doi.org GET /10.1234/local-fixture absent",
+        "export.arxiv.org GET /api/query absent",
     ], lookups
