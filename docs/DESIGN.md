@@ -110,6 +110,12 @@ to a separate key and reads the copy to verify its size and MD5. The transaction
 rechecks the session, file permissions and original upload precondition before
 publishing the file pointer.
 
+For personal PDF edits, the server verifies the registered source bytes,
+applies the Web Library's VCDIFF patch with xdelta3, and checks the result
+against the size and MD5 from authorization. It writes a new object and
+verifies the stored bytes before registering the replacement. Registration
+rechecks the original upload authority inside the transaction.
+
 Removed blobs enter `blob_retirements`, so issued pre-signed URLs can expire
 before deletion. API-key uploads stream through bounded hashing with concurrency, size,
 and time limits. An upload whose remote outcome is unknown keeps its pending row
