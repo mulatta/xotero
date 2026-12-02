@@ -96,6 +96,12 @@ responses. Each mutation requires the session cookie, exact Origin and
 session CSRF token. For a rename, the client sends the new `name` in the
 body and the current collection version in `If-Unmodified-Since-Version`.
 An older version receives 412. Item edits use the current item version. The server checks the live session again inside the write transaction.
+Under the same personal library path, the client uses
+`PUT /settings/tagColors` to save the ordered tag colors and
+`DELETE /settings/tagColors` to remove them. The client sends the current setting version in
+`If-Unmodified-Since-Version` on PUT. A missing version returns 428 and a
+stale version returns 412. DELETE also accepts an unconditional request.
+Other setting keys and group setting writes return 405 at the gateway.
 See `global.web.config` and
 `global.web.gateway` in the contract inventory.
 
