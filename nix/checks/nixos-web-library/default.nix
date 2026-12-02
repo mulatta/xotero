@@ -322,6 +322,7 @@ testPkgs.testers.runNixOSTest {
               proxyPass = "http://127.0.0.1:8090";
               extraConfig = "proxy_set_header Cookie \"\";";
             };
+            locations."= /reader".extraConfig = "rewrite ^ / last;";
             locations."/reader/".extraConfig = "rewrite ^ / last;";
             locations."/groups/".extraConfig = "rewrite ^ / last;";
             locations."/" = {
@@ -372,6 +373,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;
+    environment.etc."xotero-test/collection_trash.py".source = ./collection_trash.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
     environment.etc."xotero-test/personal_notes.py".source = ./personal_notes.py;
     environment.etc."xotero-test/pdf_recognition.py".source = ./pdf_recognition.py;

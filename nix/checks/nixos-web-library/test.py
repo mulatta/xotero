@@ -633,3 +633,8 @@ with subtest("File import saves a translated RIS book and reports invalid input"
 
 with subtest("Citation style installation survives reloading"):
     machine.succeed("cd /etc/xotero-test && python -m style_installer")
+
+with subtest("Deleting a collection moves it out of the library tree"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m collection_trash {shlex.quote(api_origin)}"
+    )
