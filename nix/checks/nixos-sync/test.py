@@ -3097,11 +3097,45 @@ def changed(path, method, version, body=None, expected=None):
     return fresh
 
 
+prefix = "/users/101"
+listing = prefix + "/collections"
+root_key = "RTPRNT22"
+path = f"{listing}/{root_key}"
+created = changed(path, "PUT", 0, {"name": "Root"})
+for historical_parent in ({}, {"parentCollection": None}):
+    with psycopg.connect("dbname=xotero host=/run/postgresql") as db:
+        db.execute(
+            """update object set data = (data - 'parentCollection') || %s::jsonb
+               where library_id=101 and kind='collection' and key=%s""",
+            (json.dumps(historical_parent), root_key),
+        )
+    version, root = data(path)
+    assert version == created and root["parentCollection"] is False, root
+    for method in ("POST", "PUT", "PATCH"):
+        for body in (
+            root,
+            root | {"parentCollection": None},
+            {k: v for k, v in root.items() if k != "parentCollection"},
+        ):
+            before = current(prefix)
+            if method == "POST":
+                _, fresh, raw = request(listing, method, [body])
+                assert fresh == before + 1
+                assert json.loads(raw) == {
+                    "successful": {}, "success": {}, "unchanged": {"0": root_key}, "failed": {}
+                }
+            else:
+                changed(path, method, None, body, expected=before)
+            assert persisted(101, "collection", root_key) == (before + 1, created, None)
+            assert json.loads(request(f"{listing}?format=versions&since={created}")[2]) == {}
+
 for prefix, library in (("/users/101", 101), ("/groups/303", 303)):
+    parent = "PARENT22"
+    changed(f"{prefix}/collections/{parent}", "PUT", 0, {"name": "Parent"})
     start = current(prefix)
     for plural, kind, seed, field, removed in (
         ("items", "item", {"itemType": "book", "title": "Seed", "date": "2024"}, "title", "date"),
-        ("collections", "collection", {"name": "Seed", "parentCollection": False}, "name", "parentCollection"),
+        ("collections", "collection", {"name": "Seed", "parentCollection": parent}, "name", "parentCollection"),
         ("searches", "search", {
             "name": "Seed",
             "conditions": [{"condition": "tag", "operator": "is", "value": "research"}],
@@ -3143,7 +3177,9 @@ for prefix, library in (("/users/101", 101), ("/groups/303", 303)):
         )
         assert removed in data(path)[1]
 
-        fresh = changed(path, "PUT", patched, {k: v for k, v in seed.items() if k != removed})
+        replacement = seed | {field: "Patched"}
+        del replacement[removed]
+        fresh = changed(path, "PUT", patched, replacement)
         assert fresh == patched + 1
         replaced = data(path)[1]
         if kind == "collection":
@@ -3153,7 +3189,7 @@ for prefix, library in (("/users/101", 101), ("/groups/303", 303)):
         assert json.loads(request(f"{listing}?format=versions&since={patched}")[2]) == {
             "UWRITE22": fresh
         }
-        changed(path, "PATCH", fresh, {field: "Seed"}, expected=fresh)
+        changed(path, "PATCH", fresh, {field: "Patched"}, expected=fresh)
         assert persisted(library, kind, "UWRITE22") == (fresh + 1, fresh, None)
 
         barrier = Barrier(2)
@@ -3186,6 +3222,27 @@ for prefix, library in (("/users/101", 101), ("/groups/303", 303)):
         restored = changed(path, "PATCH", 0, seed, expected=removed_at + 2)
         assert data(path)[0] == restored
         assert deleted(prefix, removed_at - 1)[plural] == []
+
+        if kind == "collection":
+            detached = changed(
+                path, "PATCH", restored, {"parentCollection": None}, expected=restored + 1
+            )
+            assert data(path)[1]["parentCollection"] is False
+            with psycopg.connect("dbname=xotero host=/run/postgresql") as db:
+                assert db.execute(
+                    """select data->'parentCollection' from object
+                       where library_id=%s and kind='collection' and key='UWRITE22'""",
+                    (library,),
+                ).fetchone() == (False,)
+            _, attached, raw = request(listing, "POST", [
+                {"key": "UWRITE22", "version": detached, "parentCollection": parent}
+            ])
+            assert attached == detached + 1
+            assert json.loads(raw)["successful"]["0"]["data"]["parentCollection"] == parent
+            assert persisted(library, kind, "UWRITE22") == (attached, attached, None)
+            assert json.loads(request(f"{listing}?format=versions&since={detached}")[2]) == {
+                "UWRITE22": attached
+            }
 
     path = prefix + "/items/UWRBK222"
     version = changed(path, "PUT", 0, {"itemType": "book", "title": "Kept"})

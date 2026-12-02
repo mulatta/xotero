@@ -19,10 +19,14 @@ fn object_json(row: PgRow, kind: &str) -> Value {
     })
 }
 
-fn read_data(kind: &str, mut data: Value, version: i64) -> Value {
+fn normalize_collection_parent(kind: &str, data: &mut Value) {
     if kind == "collection" && data.is_object() && data["parentCollection"].is_null() {
         data["parentCollection"] = Value::Bool(false);
     }
+}
+
+fn read_data(kind: &str, mut data: Value, version: i64) -> Value {
+    normalize_collection_parent(kind, &mut data);
     if let Some(stored_version) = data.get_mut("version") {
         *stored_version = Value::from(version);
     }
@@ -589,7 +593,10 @@ pub async fn write(
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .map(|(key, version, data)| (key, (version, data)))
+        .map(|(key, version, mut data)| {
+            normalize_collection_parent(kind, &mut data);
+            (key, (version, data))
+        })
         .collect();
     }
 
@@ -638,15 +645,11 @@ pub async fn write(
         }
 
         let previous = current.and_then(|(_, data)| data.as_object());
-        let unchanged = previous.is_some_and(|fields| {
-            provided
-                .fields
-                .iter()
-                .all(|(name, value)| fields.get(name) == Some(value))
-        });
         let mut fields = previous.cloned().unwrap_or_default();
         fields.extend(provided.fields);
         let mut object = Value::Object(fields);
+        normalize_collection_parent(kind, &mut object);
+        let unchanged = current.is_some_and(|(_, stored)| stored == &object);
         let existing_is_stored_file =
             current.is_some_and(|(_, data)| is_stored_file_attachment(data));
         let object_is_stored_file = is_stored_file_attachment(&object);
@@ -802,8 +805,10 @@ pub async fn write_one(
                 next.extend(fields);
                 next
             };
-            let unchanged = previous.as_ref() == Some(&next);
-            Some((Value::Object(next), unchanged))
+            let mut object = Value::Object(next);
+            normalize_collection_parent(kind, &mut object);
+            let unchanged = previous.as_ref() == object.as_object();
+            Some((object, unchanged))
         }
         SingleObjectWrite::Delete { .. } => None,
     };
