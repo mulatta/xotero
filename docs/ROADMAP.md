@@ -279,8 +279,7 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - Includes the publications tag listing (`/publications/items/tags`).
   - Index `data->>'parentItem'` and `data->>'parentCollection'`; 22a counts
     children and subcollections by scanning each listed page.
-  - Add the group `createdByUser`/`lastModifiedByUser` and the attachment
-    `enclosure` links that 22a leaves out of the envelope.
+  - Add group `createdByUser` and `lastModifiedByUser` metadata.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L` checks actual tree/details/publications fixtures.
 - [ ] 25. Complete personal and group settings contracts
   - Reads and conditional updates are merged. Complete the six partial GET, PUT and DELETE

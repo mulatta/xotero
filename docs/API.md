@@ -453,7 +453,7 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   - item: `{key, version, library, links, meta, data}`. `links.self`, and
     `links.up` for a child. `meta` holds `creatorSummary` and `parsedDate` for
     regular items, and `numChildren` for regular items, notes and PDF
-    attachments. A registered personal attachment includes `links.enclosure`
+    attachments. A registered personal or group attachment includes `links.enclosure`
     when the caller can read files. It gives the file GET URL and MIME type.
     Uncompressed files also include the stored filename and byte length.
   - collection: the same, with `links.up` for a subcollection and `meta`
@@ -482,13 +482,13 @@ of the response body.
 ### Open listing contracts
 
 - Group item `meta.createdByUser` and `meta.lastModifiedByUser`, and
-  `links.attachment` are not emitted. Group attachments omit `links.enclosure`.
+  `links.attachment` are not emitted.
 - Task 22b tracks parity for query filters, tag listings, and list-order sorts.
 
 ### Legacy batch reads
 
 A key-only JSON request on `/items/top` returns `{key, version, data}` entries.
-An item with a downloadable personal attachment also includes `links.enclosure`.
+A downloadable attachment in either library also includes `links.enclosure`.
 Collection and search batch reads use the same three-field response shape.
 
 ## Query filters
