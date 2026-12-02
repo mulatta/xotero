@@ -24,8 +24,9 @@ PostgreSQL and attachment bytes live in S3-compatible storage.
   member.
 - **API keys.** Keys are stored as digests, owned by a user, scoped to libraries
   and to read, write, notes, and files permissions, and revoked immediately.
-- **Attachments.** Uploads pass through the server for verification and go to a
-  library-scoped object. Downloads redirect to a short-lived pre-signed URL.
+- **Attachments.** The Web Library uploads personal attachments to object storage.
+  The server verifies the stored bytes before registration. API-key uploads
+  stream through the server. Downloads redirect to a short-lived pre-signed URL.
 
 The API contract is in [`docs/API.md`](docs/API.md). The executable inventory of
 supported routes is in `checks/contracts`.

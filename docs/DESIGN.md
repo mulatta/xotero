@@ -104,10 +104,14 @@ Bytes live in object storage. `file` rows hold the current pointer, and
 lose it. New blobs use `libraries/<library-id>/uploads/<upload-token>` keys. Blobs
 from the original single-user library keep their legacy bare keys.
 
-Registration rechecks the original upload authority inside the transaction.
+The Web Library sends personal attachment bytes directly to a staging object
+using a signed multipart POST. At registration the server copies that object
+to a separate key and reads the copy to verify its size and MD5. The transaction
+rechecks the session, file permissions and original upload precondition before
+publishing the file pointer.
 
 Removed blobs enter `blob_retirements`, so issued pre-signed URLs can expire
-before deletion. Uploads stream through bounded hashing with concurrency, size,
+before deletion. API-key uploads stream through bounded hashing with concurrency, size,
 and time limits. An upload whose remote outcome is unknown keeps its pending row
 as a cleanup identity, so a late remote write is still deleted.
 

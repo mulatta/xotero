@@ -90,7 +90,8 @@ The session gateway at `/xotero/web/api/…` supports GET and HEAD subject to
 the user's library permissions. Under `/xotero/web/api/users/<id>`, a signed-in
 user can create personal items with `POST /items`, edit one with
 `PATCH /items/<key>`, create personal collections with `POST /collections`, and rename a collection
-with `PATCH /collections/<key>`.
+with `PATCH /collections/<key>`. A personal attachment uses
+`POST /items/<key>/file` for upload authorization and registration.
 Root collections carry `data.parentCollection: false` in write and read
 responses. Each mutation requires the session cookie, exact Origin and
 session CSRF token. For a rename, the client sends the new `name` in the
@@ -375,7 +376,8 @@ permissions. Keep the API and the Web Library on separate origins from
 that content.
 
 Configure the bucket's CORS rule with the Web Library origin in `AllowedOrigins`,
-`GET` in `AllowedMethods`, `Range` in `AllowedHeaders`, and
+`GET` and `POST` in `AllowedMethods`, `Range` and `Content-Type` in
+`AllowedHeaders`, and
 `Content-Range` in `ExposeHeaders`. Use a storage endpoint reachable by
 the browser over HTTPS. The signed URL includes the storage host.
 
