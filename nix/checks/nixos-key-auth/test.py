@@ -441,6 +441,8 @@ def durable_snapshot():
             row += "-'policy_limited'"
         elif table == "object":
             row += "-'sort_creator'"
+        elif table == "pending_uploads":
+            row += "-'web_session_hash'"
         families[table] = sql(f"select coalesce(jsonb_agg({row} order by ({row})::text), '[]') from {table} t")
     families["file_metadata"] = sql("""select jsonb_agg(to_jsonb(f) - 'blob_key' order by library_id,item_key) from file f""")
     families["old_checksums"] = sql("select jsonb_agg(row(version,checksum) order by version) from _sqlx_migrations where version <= 13")
@@ -514,6 +516,7 @@ try:
                          ("BAREKY22","BAREKY22"), ("CUSTMK22","checkpoint11/custom"),
                          ("uploads/checkpoint11","libraries/22/uploads/checkpoint11")]:
         assert sql(f"select blob_key from file where item_key='{key}'") == pointer
+    assert sql("select count(*) from pending_uploads where web_session_hash is not null") == "0"
     assert durable_snapshot() == snapshot
     assert sql("select count(*) from legacy_blob_reconciliation") == "0"
     assert sql("select count(*) from blob_retirements where blob_key='libraries/22/PREFXK22'") == "0"
@@ -836,7 +839,7 @@ with subtest("populated v7 data survives the identity migration"):
         psql(
             "select string_agg(version::text, ',' order by version) from _sqlx_migrations"
         )
-        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22"
+        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23"
     )
     assert psql("select count(*) from pending_uploads") == "0"
     assert psql("select bool_and(not compressed) from file") == "t"

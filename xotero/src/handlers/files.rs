@@ -9,7 +9,7 @@ use axum::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::domain::{LibraryId, RequestContext};
+use crate::domain::{LibraryId, RequestContext, RequestCredential};
 use crate::error::{s3_error, server_error};
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{conflict, current_headers, header_value, version_headers};
@@ -24,9 +24,6 @@ fn key_hash(key: &str) -> Vec<u8> {
     Sha256::digest(key.as_bytes()).to_vec()
 }
 
-/// Attachment file endpoint. The same path serves both POST steps:
-/// authorisation (`md5`/`filename`/`filesize`/`mtime` form) and registration
-/// (`upload` form, after the bytes have been PUT to the upload URL).
 pub(crate) async fn file_post(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
@@ -34,14 +31,19 @@ pub(crate) async fn file_post(
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
-    let crate::domain::RequestCredential::ApiKey(token) = &context.credential else {
-        return StatusCode::FORBIDDEN.into_response();
+    let access = request_access();
+    let (authorizer_key_hash, web_session_hash) = match &context.credential {
+        RequestCredential::ApiKey(token) => (key_hash(token), None),
+        RequestCredential::WebSession { proof, key_digest }
+            if access.group_id.is_none() && access.file_write && proof.csrf.is_some() =>
+        {
+            (key_digest.to_vec(), Some(proof.token.to_vec()))
+        }
+        RequestCredential::WebSession { .. } => return StatusCode::FORBIDDEN.into_response(),
     };
     if !valid_key(&key) {
         return (StatusCode::BAD_REQUEST, "invalid item key").into_response();
     }
-    // Registration step: the client posts upload=<token> after PUTting the bytes
-    // to the upload endpoint, which verified them and stored the object.
     if let Some(token) = form.get("upload") {
         let token_hash = key_hash(token);
         let upload = match store::pending_upload(&state.pool, &token_hash).await {
@@ -54,20 +56,40 @@ pub(crate) async fn file_post(
         if upload.item_key != key {
             return (StatusCode::BAD_REQUEST, "upload token does not match item").into_response();
         }
-        if upload.library_id != request_library() {
+        if upload.library_id != access.library_id {
             return (StatusCode::FORBIDDEN, "upload token library mismatch").into_response();
         }
-        if upload.group_id != request_access().group_id {
+        if upload.group_id != access.group_id {
             return (StatusCode::FORBIDDEN, "upload token group mismatch").into_response();
         }
-        if upload.state != store::PendingUploadState::Uploaded {
-            return (StatusCode::BAD_REQUEST, "no uploaded bytes").into_response();
+        if upload.web_session_hash != web_session_hash {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        match upload.state {
+            store::PendingUploadState::Uploaded => {}
+            store::PendingUploadState::Authorized if web_session_hash.is_some() => {
+                let result = tokio::spawn(seal_browser_upload(
+                    state.clone(),
+                    token_hash.clone(),
+                    upload,
+                ))
+                .await;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(response)) => return *response,
+                    Err(error) => {
+                        tracing::error!(%error, "seal browser upload");
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                }
+            }
+            _ => return (StatusCode::BAD_REQUEST, "no uploaded bytes").into_response(),
         }
         let outcome = store::register_file(
             &state.pool,
             &token_hash,
             &key,
-            request_access(),
+            access,
             &context,
             &state.config,
         )
@@ -135,6 +157,24 @@ pub(crate) async fn file_post(
             .is_some_and(|value| !value.is_empty() && value != "0");
     let upload_md5 = zip_md5.cloned().unwrap_or_else(|| md5.clone());
 
+    let browser_size = if web_session_hash.is_some() {
+        let Some(size) = form
+            .get("filesize")
+            .and_then(|size| size.parse::<u32>().ok())
+        else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        if u64::from(size) > state.config.upload_max_bytes {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        if compressed || md5.len() != 32 || !md5.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        Some(size)
+    } else {
+        None
+    };
+
     // md5 hex compares case-insensitively, matching the verification in
     // upload_put (which lowercases) so dedup and replace agree on normalization.
     if if_none_match {
@@ -167,7 +207,6 @@ pub(crate) async fn file_post(
 
     // Authorize: persist only the capability digest. Candidate bytes use a
     // separate random object ID so the database never stores the raw token.
-    let authorizer_key_hash = key_hash(token);
     let Some(token) = upload_token() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -178,6 +217,7 @@ pub(crate) async fn file_post(
         library_id: request_library(),
         group_id: request_access().group_id,
         authorizer_key_hash,
+        web_session_hash,
         bootstrap_user_id: context
             .api_key_id
             .is_none()
@@ -200,9 +240,26 @@ pub(crate) async fn file_post(
         compressed,
         state: store::PendingUploadState::Authorized,
     };
+    let signed_upload =
+        if let (Some(size), Some(staging_key)) = (browser_size, upload.browser_staging_key()) {
+            match state
+                .storage
+                .signed_upload(&staging_key, size, &candidate_id)
+                .await
+            {
+                Ok(body) => Some(body),
+                Err(error) => return s3_error("sign browser upload", error),
+            }
+        } else {
+            None
+        };
     if let Err(error) = store::create_pending_upload(&state.pool, &key_hash(&token), &upload).await
     {
         return server_error("create pending upload", error);
+    }
+    if let Some(mut body) = signed_upload {
+        body["uploadKey"] = json!(token);
+        return Json(body).into_response();
     }
     // Empty prefix/suffix: the client PUTs the raw file bytes to url.
     Json(json!({
@@ -213,6 +270,76 @@ pub(crate) async fn file_post(
         "suffix": "",
     }))
     .into_response()
+}
+
+async fn seal_browser_upload(
+    state: AppState,
+    token_hash: Vec<u8>,
+    upload: store::PendingUpload,
+) -> Result<(), Box<Response>> {
+    let deadline = tokio::time::Instant::now() + state.config.upload_timeout;
+    let _permit = tokio::time::timeout_at(deadline, state.uploads.acquire())
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT.into_response())?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    let Some(staging_key) = upload.browser_staging_key() else {
+        return Err(StatusCode::BAD_REQUEST.into_response().into());
+    };
+    let size =
+        u64::try_from(upload.filesize).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let claimed = store::claim_pending_upload(&state.pool, &token_hash)
+        .await
+        .map_err(|error| server_error("claim browser upload", error))?;
+    if !claimed {
+        return Err(StatusCode::CONFLICT.into_response().into());
+    }
+    let verified = tokio::time::timeout_at(deadline, async {
+        if !state
+            .storage
+            .copy_upload(&staging_key, &upload.blob_key)
+            .await?
+        {
+            return Ok(false);
+        }
+        state
+            .storage
+            .verify_object(
+                &upload.blob_key,
+                size,
+                &upload.upload_md5,
+                state.config.upload_timeout,
+            )
+            .await
+    })
+    .await;
+    let uncertain = !matches!(verified, Ok(Ok(_)));
+    let failure = match verified {
+        Ok(Ok(true)) => {
+            match store::mark_pending_upload_uploaded(
+                &state.pool,
+                &token_hash,
+                deadline,
+                std::future::pending(),
+            )
+            .await
+            {
+                Ok(true) => return Ok(()),
+                Ok(false) => StatusCode::CONFLICT.into_response(),
+                Err(error) => return Err(server_error("complete browser upload", error).into()),
+            }
+        }
+        Ok(Ok(false)) => (
+            StatusCode::BAD_REQUEST,
+            "stored upload does not match authorized bytes",
+        )
+            .into_response(),
+        Ok(Err(error)) => s3_error("verify browser upload", error),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+    if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, uncertain).await {
+        tracing::warn!(%error, "discard failed browser upload");
+    }
+    Err(failure.into())
 }
 
 pub(crate) async fn cleanup_pending_uploads(state: &AppState) {
@@ -235,19 +362,22 @@ pub(crate) async fn cleanup_pending_uploads(state: &AppState) {
             return;
         }
         for candidate in garbage {
-            match tokio::time::timeout(
-                state.config.upload_timeout,
-                state.storage.delete(&candidate.blob_key),
-            )
-            .await
-            {
+            let deleted = tokio::time::timeout(state.config.upload_timeout, async {
+                state.storage.delete(&candidate.blob_key).await?;
+                if let Some(key) = &candidate.staging_key {
+                    state.storage.delete(key).await?;
+                }
+                Ok::<_, crate::s3::S3Error>(())
+            })
+            .await;
+            match deleted {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "delete pending upload candidate");
                     continue;
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "pending upload cleanup deadline");
+                Err(_) => {
+                    tracing::warn!("pending upload cleanup deadline");
                     continue;
                 }
             }
@@ -336,7 +466,7 @@ async fn receive_upload(
         }
         Err(error) => return server_error("pending upload lookup", error),
     };
-    if upload.state != store::PendingUploadState::Authorized {
+    if upload.web_session_hash.is_some() || upload.state != store::PendingUploadState::Authorized {
         return (StatusCode::CONFLICT, "upload token already used").into_response();
     }
     match upload.authorized(&state.pool, &state.config).await {
