@@ -21,7 +21,10 @@ buildNpmPackage {
   makeCacheWritable = true;
   dontNpmBuild = true;
 
-  patches = [ ./fixture-session.patch ];
+  patches = [
+    ./fixture-session.patch
+    ./live-session.patch
+  ];
 
   postInstall = ''
     app="$out/lib/node_modules/zotero-stream-server"
