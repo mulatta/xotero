@@ -360,6 +360,40 @@ with subtest("A reader creates and edits a personal note in the Web Library edit
         [note["key"], final_save["version"], final_save["html"]]
     ], saved_note
 
+with subtest("A stale title edit shows the conflict and preserves the first save"):
+    conflict_sql = """
+        insert into object (library_id, kind, key, version, data)
+        select library.id, 'item', 'EDITBK22', library.version, jsonb_build_object(
+            'key', 'EDITBK22', 'version', library.version, 'itemType', 'book',
+            'title', 'Book before concurrent edits')
+        from library join personal_libraries on library.id = library_id
+        where user_id = 101 returning version
+    """
+    psql = "sudo -u xotero psql -v ON_ERROR_STOP=1 -qAt -d xotero -c "
+    initial_version = int(machine.succeed(psql + shlex.quote(conflict_sql)))
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m edit_conflict {shlex.quote(api_origin)} {initial_version}"
+    )
+    print(output, flush=True)
+    conflict_stored = """
+        select data->>'title', object.version, data->>'version', library.version
+        from object join personal_libraries using (library_id)
+        join library on library.id = object.library_id
+        where user_id = 101 and object.kind = 'item' and object.key = 'EDITBK22'
+    """
+    stored = machine.succeed(psql + shlex.quote(conflict_stored)).strip()
+    print(f"Stored conflict fixture: {stored}", flush=True)
+    if status:
+        _, trace = machine.execute("cat /tmp/web-library-edit-conflict.json")
+        print(trace, flush=True)
+    assert status == 0, output
+    machine.copy_from_machine("/tmp/web-library-edit-conflict.json")
+    final_version = initial_version + 1
+    assert (
+        stored
+        == f"Title saved by editor A|{final_version}|{final_version}|{final_version}"
+    ), stored
+
 with subtest("Creator sorting and virtual list selection survive reloading"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)
