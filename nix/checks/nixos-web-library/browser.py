@@ -641,9 +641,12 @@ try:
         key_path = f"{items_path}/{key}"
         assert int(create.value.headers["last-modified-version"]) == book["version"]
 
+        library = page.locator("#zotero-web-library")
+        row = library.locator(f'[role="row"][data-key="{key}"]')
+        committed_title = row.get_by_text(edited_title, exact=True)
         title_field = page.locator('[data-key="title"]')
         title_field.locator(".editable").click()
-        editor = title_field.get_by_role("textbox")
+        editor = title_field.locator("textarea.editable-control")
         editor.fill(edited_title)
         with page.expect_response(
             lambda r: (
@@ -654,7 +657,7 @@ try:
         ) as patch:
             save_started = monotonic()
             editor.press("Enter")
-        expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
+        expect(committed_title).to_be_visible()
         edit_visible = monotonic()
         performance["visibleDurationMs"] = {
             "firstPage": first_page_ms,
@@ -703,7 +706,7 @@ try:
         assert urlsplit(item_url).path == f"/reader/items/{key}/library"
         document = page.reload()
         assert document is not None and document.ok
-        expect(title_field.get_by_text(edited_title, exact=True)).to_be_visible()
+        expect(committed_title).to_be_visible()
         assert page.url == item_url
         page.wait_for_load_state("networkidle")
         [saved] = page.evaluate(
@@ -719,7 +722,6 @@ try:
         page.screenshot(path="/tmp/web-library.png")
         edit.update(key=key, createdVersion=book["version"], editedVersion=version)
 
-        library = page.locator("#zotero-web-library")
         search_input = library.locator('input.search-input[type="search"]')
         with page.expect_response(
             lambda r: matches_search(r, edited_title, "titleCreatorYear")
@@ -735,8 +737,7 @@ try:
         expect(page).to_have_url(
             re.compile(search_url_pattern + r"(?:/item-list|/library)?$")
         )
-        row = library.locator(f'[role="row"][data-key="{key}"]')
-        row.get_by_text(edited_title, exact=True).click()
+        committed_title.click()
         expect(page).to_have_url(
             re.compile(
                 search_url_pattern
@@ -761,9 +762,8 @@ try:
         ).get_attribute("data-key")
         assert selected_key is not None and selected_key == key
         search["selectedKey"] = selected_key
-        reloaded_title = title_field.get_by_text(edited_title, exact=True)
-        expect(reloaded_title).to_be_visible()
-        search["titleAfterReload"] = reloaded_title.inner_text()
+        expect(committed_title).to_be_visible()
+        search["titleAfterReload"] = committed_title.inner_text()
         page.wait_for_load_state("networkidle")
 
         with page.expect_response(

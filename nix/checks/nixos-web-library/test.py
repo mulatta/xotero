@@ -409,6 +409,12 @@ with subtest("Configured PDF recognition through the native Web Library UI"):
     print(machine.succeed("journalctl -u web-library-recognizer --no-pager"), flush=True)
     assert status == 0, output
 
+with subtest("The Zotero Reader renders an authorized PDF and its stored annotation"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m pdf_reader {shlex.quote(api_origin)}"
+    )
+    machine.copy_from_machine("/tmp/web-library-pdf-reader.json")
+
 with subtest("Creator sorting and virtual list selection survive reloading"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)
