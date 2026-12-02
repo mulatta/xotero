@@ -98,21 +98,6 @@ machine.succeed(
 machine.succeed("systemctl start nginx.service")
 machine.wait_for_open_port(443)
 
-with subtest("Web Library negotiates a personal stream subscription"):
-    machine.wait_for_unit("redis-stream.service")
-    machine.wait_for_unit("web-library-stream.service")
-    machine.wait_for_open_port(8091)
-    machine.succeed(
-        f"cd /etc/xotero-test && python -m streaming {shlex.quote(api_origin)} {shlex.quote(title)}"
-    )
-    machine.succeed(
-        "journalctl -u web-library-stream.service --no-pager "
-        "| grep -F \"4400 - 'subscriptions' array is empty\""
-    )
-    machine.wait_until_succeeds(
-        "test \"$(redis-cli --raw PUBSUB NUMSUB /users/101 | tail -n1)\" = 0"
-    )
-
 status, output = machine.execute(
     f"cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem python -m browser {shlex.quote(title)} {shlex.quote(term)} {shlex.quote(api_origin)}"
 )
@@ -315,4 +300,25 @@ with subtest("Creator sorting survives reloading the collection"):
     )
     machine.succeed(
         f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
+    )
+
+
+with subtest("Web Library refreshes after a committed personal item edit"):
+    machine.wait_for_unit("redis-stream.service")
+    machine.wait_for_unit("xotero-stream-publisher.service")
+    machine.wait_for_unit("web-library-stream.service")
+    machine.wait_for_open_port(8091)
+    print(
+        machine.succeed(
+            "cd /etc/xotero-test && python -m streaming "
+            + shlex.join([api_origin, key, search["titleAfterReload"]])
+        ),
+        flush=True,
+    )
+    machine.succeed(
+        "journalctl -u web-library-stream.service --no-pager "
+        "| grep -F \"4400 - 'subscriptions' array is empty\""
+    )
+    machine.wait_until_succeeds(
+        "test \"$(redis-cli --raw PUBSUB NUMSUB /users/101 | tail -n1)\" = 0"
     )
