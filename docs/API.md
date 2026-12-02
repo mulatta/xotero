@@ -383,8 +383,12 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
 `/collections/<key>/items/top`,
 `/collections`, `/searches`.
 
-- `format` is `json` (default), `keys` or `versions`. Any other value,
-  including `atom` and the export formats, answers `400`
+- Listings accept `format=json` (default), `keys` or `versions`. Item listings
+  also accept `biblatex`, `bibtex`, `bookmarks`, `coins`, `csljson`, `csv`,
+  `endnote_xml`, `mods`, `rdf_bibliontology`, `rdf_dc`, `rdf_zotero`, `refer`,
+  `refworks_tagged`, `ris`, `tei` and `wikipedia`. Enable the local translator
+  with `services.xotero.translationServer.enable`. An unavailable translator
+  returns `503`. Unsupported formats, including `atom`, return `400`
   `{"error":"Unsupported API combination"}`.
 - `sort` must be a dataserver sort field for the route, and `direction` must
   be `asc` or `desc`; otherwise the same `400`. Without `direction`, date

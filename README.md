@@ -47,7 +47,7 @@ The browser-approved `/keys/sessions` flow can issue keys. See the
 | `packages.<system>.xotero` | Server binary |
 | `nixosModules.xotero` | systemd service, local PostgreSQL, and credentials |
 | `packages.<system>.zotero-schema` | Schema served by `/schema`, pinned via Web Library |
-| `packages.<system>.translation-server` | Optional local translation engine for planned exports |
+| `packages.<system>.translation-server` | Optional local translation engine for item exports |
 | `overlays.default` | Adds `pkgs.xotero`, `pkgs.zotero-schema`, and `pkgs.translation-server` |
 
 ## Deployment
@@ -136,7 +136,7 @@ Implemented and covered by NixOS VM tests:
 - the read and query API, including search, filters, sorting, and pagination
 
 Remaining work includes external Web Library compatibility, full public API
-coverage, exports, health endpoints, graceful shutdown, and backup and restore
+coverage, health endpoints, graceful shutdown, and backup and restore
 drills. A future [MCP adapter](docs/ROADMAP.md#mcp-integration) will use the same
 public HTTP API with user-owned keys.
 
