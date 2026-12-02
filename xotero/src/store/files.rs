@@ -10,6 +10,7 @@ use crate::domain::{
 };
 
 use super::is_stored_file_attachment;
+use super::MutationProof;
 
 #[derive(Debug)]
 pub enum LegacyReconciliationError {
@@ -409,12 +410,13 @@ async fn lock_file_authorities(
     access: LibraryAccess,
     context: &RequestContext,
     upload: Option<&PendingUpload>,
+    write: bool,
     config: &Config,
 ) -> sqlx::Result<Option<i64>> {
     let scope = FileScope {
         library_id: access.library_id,
         group_id: access.group_id,
-        write: upload.is_some(),
+        write,
     };
     let (caller_hash, session) = match &context.credential {
         RequestCredential::ApiKey(token) => (Sha256::digest(token.as_bytes()).into(), None),
@@ -638,7 +640,7 @@ pub async fn file_for_signing(
     context: &RequestContext,
     config: &Config,
 ) -> sqlx::Result<FileSigningOutcome> {
-    if lock_file_authorities(conn, access, context, None, config)
+    if lock_file_authorities(conn, access, context, None, false, config)
         .await?
         .is_none()
     {
@@ -1023,6 +1025,90 @@ pub enum FileRegistrationOutcome {
     Denied,
 }
 
+impl FileRegistrationOutcome {
+    pub async fn rename_existing(
+        pool: &PgPool,
+        proof: &MutationProof<'_>,
+        item_key: &str,
+        md5: &str,
+        filename: &str,
+        filesize: i64,
+        mtime: i64,
+    ) -> sqlx::Result<Self> {
+        let access = proof.access;
+        if access.group_id.is_some()
+            || !matches!(
+                proof.context.credential,
+                RequestCredential::WebSession { .. }
+            )
+        {
+            return Ok(Self::Denied);
+        }
+        let mut tx = pool.begin().await?;
+        let Some(current_version) =
+            lock_file_authorities(&mut tx, access, proof.context, None, true, proof.config).await?
+        else {
+            return Ok(Self::Denied);
+        };
+        let library_id = access.library_id;
+        let file = sqlx::query(
+            "select f.md5, f.filename, f.filesize, f.compressed, o.version as item_version, \
+                    o.data->>'filename' as item_filename \
+             from object o left join file f on f.library_id = o.library_id and f.item_key = o.key \
+             where o.library_id = $1 and o.kind = 'item' and o.key = $2 \
+               and o.data->>'itemType' = 'attachment' \
+               and o.data->>'linkMode' in ('imported_file', 'imported_url') \
+             for update of o",
+        )
+        .bind(library_id.get())
+        .bind(item_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(file) = file else {
+            return Ok(Self::InvalidItem);
+        };
+        let Some(current_md5) = file
+            .get::<Option<&str>, _>("md5")
+            .filter(|value| value.eq_ignore_ascii_case(md5))
+        else {
+            return Ok(Self::Conflict(current_version));
+        };
+        if file.get::<bool, _>("compressed") || file.get::<i64, _>("filesize") != filesize {
+            return Ok(Self::InvalidUpload);
+        }
+        if file.get::<&str, _>("filename") == filename
+            && file.get::<Option<&str>, _>("item_filename") == Some(filename)
+        {
+            tx.commit().await?;
+            return Ok(Self::Done(file.get("item_version")));
+        }
+        let version = current_version + 1;
+        sqlx::query(
+            "update file set filename = $3, mtime = $4, version = $5 \
+             where library_id = $1 and item_key = $2",
+        )
+        .bind(library_id.get())
+        .bind(item_key)
+        .bind(filename)
+        .bind(mtime)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?;
+        stamp_attachment_file(
+            &mut tx,
+            library_id,
+            item_key,
+            version,
+            current_md5,
+            mtime,
+            filename,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Self::Done(version))
+    }
+}
+
 pub async fn due_blob_keys(pool: &PgPool, cutoff: &str, after: &str) -> sqlx::Result<Vec<String>> {
     // Discovery takes no queue-row locks. Keyset pagination makes a pass finite
     // even when live references prevent claiming the earliest due rows.
@@ -1135,7 +1221,7 @@ pub async fn register_file(
     }
 
     let Some(current_version) =
-        lock_file_authorities(&mut tx, access, context, Some(&upload), config).await?
+        lock_file_authorities(&mut tx, access, context, Some(&upload), true, config).await?
     else {
         return Ok(FileRegistrationOutcome::Denied);
     };
@@ -1204,11 +1290,6 @@ pub async fn register_file(
         retire_blob(&mut tx, old_blob).await?;
     }
     let version = current_version + 1;
-    sqlx::query("update library set version = $2 where id = $1")
-        .bind(library_id.get())
-        .bind(version)
-        .execute(&mut *tx)
-        .await?;
     sqlx::query(
         "insert into file \
          (library_id, item_key, blob_key, md5, blob_md5, filename, filesize, mtime, \
@@ -1230,21 +1311,15 @@ pub async fn register_file(
     .bind(version)
     .execute(&mut *tx)
     .await?;
-    // Real Zotero stamps original-file metadata onto the attachment item when
-    // registering a ZIP. Clients use filename to select its primary ZIP entry.
-    sqlx::query(
-        "update object set version = $3, \
-         data = data || jsonb_build_object( \
-             'md5', $4::text, 'mtime', $5::bigint, 'filename', $6::text, 'version', $3) \
-         where library_id = $1 and kind = 'item' and key = $2",
+    stamp_attachment_file(
+        &mut tx,
+        library_id,
+        item_key,
+        version,
+        &upload.md5,
+        upload.mtime,
+        &upload.filename,
     )
-    .bind(library_id.get())
-    .bind(item_key)
-    .bind(version)
-    .bind(&upload.md5)
-    .bind(upload.mtime)
-    .bind(&upload.filename)
-    .execute(&mut *tx)
     .await?;
     if let Some(staging_key) = staging_key {
         sqlx::query(
@@ -1262,4 +1337,35 @@ pub async fn register_file(
         .await?;
     tx.commit().await?;
     Ok(FileRegistrationOutcome::Done(version))
+}
+
+async fn stamp_attachment_file(
+    conn: &mut sqlx::PgConnection,
+    library_id: LibraryId,
+    item_key: &str,
+    version: i64,
+    md5: &str,
+    mtime: i64,
+    filename: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("update library set version = $2 where id = $1")
+        .bind(library_id.get())
+        .bind(version)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "update object set version = $3, \
+         data = data || jsonb_build_object( \
+             'md5', $4::text, 'mtime', $5::bigint, 'filename', $6::text, 'version', $3) \
+         where library_id = $1 and kind = 'item' and key = $2",
+    )
+    .bind(library_id.get())
+    .bind(item_key)
+    .bind(version)
+    .bind(md5)
+    .bind(mtime)
+    .bind(filename)
+    .execute(conn)
+    .await?;
+    Ok(())
 }

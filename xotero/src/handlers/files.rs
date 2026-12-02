@@ -138,10 +138,6 @@ pub(crate) async fn file_post(
     }
 
     let md5 = form.get("md5").cloned().unwrap_or_default();
-    let stored_md5 = match store::file_meta(&state.pool, request_library(), &key).await {
-        Ok(meta) => meta.map(|meta| meta.md5),
-        Err(error) => return server_error("file auth", error),
-    };
     let zip_md5 = form.get("zipMD5").filter(|value| !value.is_empty());
     let zip_filename = form.get("zipFilename").filter(|value| !value.is_empty());
     if zip_md5.is_some() != zip_filename.is_some() {
@@ -164,17 +160,69 @@ pub(crate) async fn file_post(
         else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if u64::from(size) > state.config.upload_max_bytes {
+        let rename = !if_none_match
+            && if_match
+                .as_ref()
+                .is_some_and(|want| want.eq_ignore_ascii_case(&md5));
+        if !rename && u64::from(size) > state.config.upload_max_bytes {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
         }
         if compressed || md5.len() != 32 || !md5.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return StatusCode::BAD_REQUEST.into_response();
+        }
+        if rename {
+            let Some(filename) = form
+                .get("filename")
+                .filter(|name| !name.is_empty() && !name.contains('\0'))
+            else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let Some(mtime) = form
+                .get("mtime")
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|&value| value > 0)
+            else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let proof = store::MutationProof {
+                access,
+                context: &context,
+                config: &state.config,
+            };
+            return match store::FileRegistrationOutcome::rename_existing(
+                &state.pool,
+                &proof,
+                &key,
+                &md5,
+                filename,
+                i64::from(size),
+                mtime,
+            )
+            .await
+            {
+                Ok(store::FileRegistrationOutcome::Done(version)) => {
+                    (version_headers(version), Json(json!({ "exists": 1 }))).into_response()
+                }
+                Ok(store::FileRegistrationOutcome::Conflict(version)) => conflict(version),
+                Ok(store::FileRegistrationOutcome::InvalidItem) => {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+                Ok(store::FileRegistrationOutcome::InvalidUpload) => {
+                    StatusCode::BAD_REQUEST.into_response()
+                }
+                Ok(store::FileRegistrationOutcome::Denied) => StatusCode::FORBIDDEN.into_response(),
+                Err(error) => server_error("rename registered file", error),
+            };
         }
         Some(size)
     } else {
         None
     };
 
+    let stored_md5 = match store::file_meta(&state.pool, request_library(), &key).await {
+        Ok(meta) => meta.map(|meta| meta.md5),
+        Err(error) => return server_error("file auth", error),
+    };
     // md5 hex compares case-insensitively, matching the verification in
     // upload_put (which lowercases) so dedup and replace agree on normalization.
     if if_none_match {

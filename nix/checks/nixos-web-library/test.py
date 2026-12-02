@@ -172,12 +172,12 @@ with subtest("Only the verified browser attachment has a registered file"):
         where user_id = 101 and object.kind = 'item' and object.key = item_key
           and item_key in ('{uploaded_key}', '{unregistered_key}')
     """
-    version = int(upload["version"])
+    version = int(upload["renamedVersion"])
     assert (
         machine.succeed(
             f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored_file)}"
         ).strip()
-        == f"{uploaded_key}|w9.bin|6|{version}|{version}"
+        == f"{uploaded_key}|w9 renamed.bin|6|{version}|{version}"
     )
 
 with subtest(
