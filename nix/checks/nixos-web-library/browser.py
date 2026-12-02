@@ -528,6 +528,51 @@ try:
         expect(rows).to_have_count(4)
         assert rows.evaluate_all(row_keys) == initial_keys
 
+        root = library.get_by_role("treeitem", name="Web page one", exact=True)
+        nested = library.get_by_role("treeitem", name="Web page two", exact=True)
+        for node, collection_key, item_key in (
+            (root, "WEBCLL01", "WEBBOOK2"),
+            (nested, "WEBCLL02", "WEBFULL2"),
+        ):
+            node.click()
+            expect(node).to_have_attribute("aria-selected", "true")
+            expect(rows).to_have_count(1)
+            expect(rows).to_have_attribute("data-key", item_key)
+            collection_url = page.url
+            assert urlsplit(collection_url).path.split("/")[1:4] == [
+                "reader",
+                "collections",
+                collection_key,
+            ]
+            listing_url = (
+                f"{api_origin}{library_path}/collections/{collection_key}/items/top"
+            )
+            with page.expect_response(
+                lambda response: (
+                    response.url.split("?", 1)[0] == listing_url
+                    and response.request.method == "GET"
+                )
+            ) as fetched:
+                document = page.reload()
+            assert fetched.value.status == 200
+            assert fetched.value.header_value("total-results") == "1"
+            assert [item["key"] for item in fetched.value.json()] == [item_key]
+            assert document is not None and document.ok, page.url
+            expect(page).to_have_url(collection_url)
+            expect(node).to_have_attribute("aria-selected", "true")
+            expect(rows).to_have_count(1)
+            expect(rows).to_have_attribute("data-key", item_key)
+            if collection_key == "WEBCLL01":
+                root_url = collection_url
+                root.press("ArrowRight")
+                expect(nested).to_be_visible()
+
+        page.go_back()
+        expect(page).to_have_url(root_url)
+        expect(root).to_have_attribute("aria-selected", "true")
+        expect(rows).to_have_count(1)
+        expect(rows).to_have_attribute("data-key", "WEBBOOK2")
+
         view_path = library_path + "/items/WEBATT22/file/view/url"
         signed_url = page.evaluate(
             """async path => {

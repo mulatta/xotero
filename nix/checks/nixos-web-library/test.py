@@ -36,20 +36,23 @@ sql = f"""
     select library_id, 'item', 'WEBBOOK2', 0,
            jsonb_build_object('key', 'WEBBOOK2', 'version', 0, 'itemType', 'book',
                               'title', '{title}', 'creators', jsonb_build_array(),
+                              'collections', jsonb_build_array('WEBCLL01'),
                               'tags', jsonb_build_array(jsonb_build_object('tag', 'Manuscripts')))
     from personal_libraries where user_id = 101;
     insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBFULL2', 0,
            jsonb_build_object('key', 'WEBFULL2', 'version', 0, 'itemType', 'attachment',
                               'linkMode', 'imported_file', 'title', 'Indexed manuscript',
+                              'collections', jsonb_build_array('WEBCLL02'),
                               'contentType', 'application/pdf')
     from personal_libraries where user_id = 101;
     insert into object (library_id, kind, key, version, data)
     select library_id, 'collection', fixture.key, 0,
            jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name,
-                              'parentCollection', false)
+                              'parentCollection', fixture.parent)
     from personal_libraries
-    cross join (values ('WEBCLL01', 'Web page one'), ('WEBCLL02', 'Web page two')) fixture(key, name)
+    cross join (values ('WEBCLL01', 'Web page one', 'false'::jsonb),
+                       ('WEBCLL02', 'Web page two', '"WEBCLL01"'::jsonb)) fixture(key, name, parent)
     where user_id = 101;
     insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBATT22', 0,
