@@ -440,7 +440,7 @@ def durable_snapshot():
         if table == "api_key_group_permissions":
             row += "-'policy_limited'"
         elif table == "object":
-            row += "-'sort_creator'"
+            row += "-'sort_creator'-'sort_title'"
         elif table == "pending_uploads":
             row += "-'web_session_hash'"
         families[table] = sql(f"select coalesce(jsonb_agg({row} order by ({row})::text), '[]') from {table} t")
@@ -608,6 +608,8 @@ for label in ["wrong-hash", "missing", "wrong-size", "malformed-hash", "negative
     object_row = "to_jsonb(o)"
     if sql("select exists(select from _sqlx_migrations where version=22)") == "f":
         object_row += "-'sort_creator'"
+    if sql("select exists(select from _sqlx_migrations where version=25)") == "f":
+        object_row += "-'sort_title'"
     object_snapshot = f"select jsonb_agg({object_row} order by library_id,kind,key) from object o"
     before_objects = sql(object_snapshot)
     case_environment = environment | {"XOTERO_DATABASE_URL":
@@ -839,7 +841,7 @@ with subtest("populated v7 data survives the identity migration"):
         psql(
             "select string_agg(version::text, ',' order by version) from _sqlx_migrations"
         )
-        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24"
+        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25"
     )
     assert psql("select count(*) from pending_uploads") == "0"
     assert psql("select bool_and(not compressed) from file") == "t"
