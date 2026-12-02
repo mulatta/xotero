@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import re
 import sys
 import tempfile
 from hashlib import sha256
@@ -24,22 +25,36 @@ from psycopg import Connection, connect
 def check_navigation(page: Page, api_origin: str) -> None:
     api = api_origin + "/xotero/web/api"
     personal_url = UI_ORIGIN + "/reader/library"
-    group_url = UI_ORIGIN + "/groups/909/reading_group/library"
+    group_root = UI_ORIGIN + "/groups/909/reading_group"
+    group_url = group_root + "/library"
+    group_items_path = "/groups/909/items/top"
     tree = page.get_by_role("navigation", name="collection tree")
     personal = tree.locator('[role="treeitem"][data-key="u101"]')
     group = tree.get_by_role("treeitem", name="Reading Group", exact=True)
     rows = page.locator('#zotero-web-library [role="row"][data-key]:visible')
     personal_book = rows.and_(page.locator('[data-key="PARENT22"]'))
+    personal_control = rows.and_(page.locator('[data-key="PRVREAD2"]'))
     group_book = rows.and_(page.locator('[data-key="GRPBQQK2"]'))
     group_attachment = rows.and_(page.locator('[data-key="GRPTQP22"]'))
     file_path = "/groups/909/items/GRPTQP22/file"
+    group_items = {
+        "GRPBQQK2": "Shared reading",
+        "GRPFIELD": "Field notes",
+        "GRPTQP22": "Group attachment",
+    }
+    row_keys = "rows => rows.map(row => row.dataset.key)"
     group_views = []
+    filtered_views = []
 
-    def get(path: str):
+    def get(path: str, **filters: str):
         def matches(response: Response) -> bool:
+            url, _, query_string = response.url.partition("?")
+            query = parse_qs(query_string)
             return (
                 response.request.method == "GET"
-                and response.url.partition("?")[0] == api + path
+                and url == api + path
+                and query.get("format", ["json"]) == ["json"]
+                and all(query.get(key) == [value] for key, value in filters.items())
             )
 
         return matches
@@ -74,22 +89,28 @@ def check_navigation(page: Page, api_origin: str) -> None:
     expect(group).to_have_attribute("data-key", "g909")
 
     assert listing.value.status == 200
-    personal_keys = [item["key"] for item in listing.value.json()]
-    assert "PARENT22" in personal_keys
-    assert not {"GRPTQP22", "GRPBQQK2"}.intersection(personal_keys)
+    personal_items = listing.value.json()
+    personal_keys = [item["key"] for item in personal_items]
+    assert "PARENT22" in personal_keys and group_items.keys().isdisjoint(personal_keys)
+    [control] = [item for item in personal_items if item["key"] == "PRVREAD2"]
+    assert control["data"]["title"] == "Personal reading"
+    assert control["data"]["tags"] == [{"tag": "Fieldwork"}]
 
     def personal_view() -> list[str]:
         expect(page).to_have_url(personal_url)
         expect(personal).to_have_attribute("aria-selected", "true")
         expect(personal_book.get_by_text("First source", exact=True)).to_be_visible()
+        expect(
+            personal_control.get_by_text("Personal reading", exact=True)
+        ).to_be_visible()
         expect(rows).to_have_count(len(personal_keys))
-        keys = rows.evaluate_all("rows => rows.map(row => row.dataset.key)")
+        keys = rows.evaluate_all(row_keys)
         assert keys == personal_keys, keys
         return keys
 
     personal_view()
     for action in ("open", "reload"):
-        with page.expect_response(get("/groups/909/items/top")) as fetched:
+        with page.expect_response(get(group_items_path)) as fetched:
             if action == "open":
                 group.click()
             else:
@@ -100,10 +121,7 @@ def check_navigation(page: Page, api_origin: str) -> None:
         assert response.status == 200
         entries = response.json()
         items = sorted((item["key"], item["data"]["title"]) for item in entries)
-        assert items == [
-            ("GRPBQQK2", "Shared reading"),
-            ("GRPTQP22", "Group attachment"),
-        ], items
+        assert len(items) == len(group_items) and dict(items) == group_items, items
         attachment = next(item for item in entries if item["key"] == "GRPTQP22")
         assert attachment["links"].get("enclosure") == {
             "href": api + file_path,
@@ -113,9 +131,11 @@ def check_navigation(page: Page, api_origin: str) -> None:
         }, attachment["links"]
         expect(page).to_have_url(group_url)
         expect(group).to_have_attribute("aria-selected", "true")
-        expect(rows).to_have_count(2)
+        expect(rows).to_have_count(len(group_items))
+        expect(rows.get_by_text("Field notes", exact=True)).to_be_visible()
         title = group_book.get_by_text("Shared reading", exact=True)
         expect(title).to_be_visible()
+        assert sorted(rows.evaluate_all(row_keys)) == [key for key, _ in items]
         group_views.append(
             {
                 "action": action,
@@ -127,6 +147,64 @@ def check_navigation(page: Page, api_origin: str) -> None:
                 "visibleTitle": title.inner_text(),
             }
         )
+
+    search = page.locator('#zotero-web-library input.search-input[type="search"]')
+    tag = page.locator('#zotero-web-library [data-tag="Fieldwork"]')
+    for name, apply_filter, filters, suffix, expected_key in (
+        (
+            "search",
+            lambda: search.fill("reading"),
+            {"q": "reading", "qmode": "titleCreatorYear"},
+            "/search/reading/titleCreatorYear",
+            "GRPBQQK2",
+        ),
+        (
+            "tag",
+            tag.click,
+            {"tag": "Fieldwork"},
+            "/tags/Fieldwork",
+            "GRPFIELD",
+        ),
+    ):
+        filtered_url = ""
+        for step, action in (("apply", apply_filter), ("reload", page.reload)):
+            with page.expect_response(get(group_items_path, **filters)) as fetched:
+                document = action()
+                if step == "reload":
+                    assert document is not None and document.ok
+            response = fetched.value
+            assert response.status == 200, (response.url, response.status)
+            assert response.header_value("total-results") == "1"
+            items = [(item["key"], item["data"]["title"]) for item in response.json()]
+            assert items == [(expected_key, group_items[expected_key])], items
+            expect(rows).to_have_count(1)
+            expect(rows).to_have_attribute("data-key", expected_key)
+            expect(
+                rows.get_by_text(group_items[expected_key], exact=True)
+            ).to_be_visible()
+            if step == "apply":
+                path = re.escape(group_root + suffix)
+                expect(page).to_have_url(
+                    re.compile(path + r"(?:/library|/item-list)?$")
+                )
+                filtered_url = page.url
+            else:
+                expect(page).to_have_url(filtered_url)
+            filtered_views.append(
+                {
+                    "filter": name,
+                    "step": step,
+                    "url": page.url,
+                    "request": response.url,
+                    "status": response.status,
+                    "items": items,
+                    "visibleKeys": rows.evaluate_all(row_keys),
+                }
+            )
+        page.go_back()
+        expect(page).to_have_url(group_url)
+        expect(group).to_have_attribute("aria-selected", "true")
+        expect(rows).to_have_count(len(group_items))
 
     page.go_back()
     restored_keys = personal_view()
@@ -172,6 +250,7 @@ def check_navigation(page: Page, api_origin: str) -> None:
                 "personalListing": listing.value.url,
                 "personalKeys": personal_keys,
                 "groupViews": group_views,
+                "filteredViews": filtered_views,
                 "backUrl": back_url,
                 "backKeys": restored_keys,
                 "download": {

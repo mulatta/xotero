@@ -297,7 +297,7 @@ with subtest("A reader downloads two selected books in three formats"):
     machine.wait_for_open_port(1969)
     print(machine.succeed(f"cd /etc/xotero-test && python -m selected_exports {shlex.quote(api_origin)}"))
 
-with subtest("A member opens a group and loses access when its owner removes them"):
+with subtest("A member opens and filters a group before its owner removes them"):
     machine.succeed("printf 'group notes' | aws s3 cp - s3://zotero/group-notes.txt")
     group_sql = """
         insert into users (id, username, display_name)
@@ -314,6 +314,8 @@ with subtest("A member opens a group and loses access when its owner removes the
         insert into object (library_id, kind, key, version, data)
             values (99, 'item', 'GRPBQQK2', 0, '{"key":"GRPBQQK2","version":0,
                      "itemType":"book","title":"Shared reading","creators":[]}'),
+                   (99, 'item', 'GRPFIELD', 0, '{"key":"GRPFIELD","version":0,
+                     "itemType":"book","title":"Field notes","tags":[{"tag":"Fieldwork"}]}'),
                    (22, 'item', 'PRIVATE2', 0, '{"key":"PRIVATE2","version":0,
                      "itemType":"book","title":"Owner reading"}'),
                    (99, 'item', 'GRPTQP22', 0, '{"key":"GRPTQP22","version":0,
@@ -322,6 +324,10 @@ with subtest("A member opens a group and loses access when its owner removes the
                    (99, 'item', 'GRPATT22', 0, '{"key":"GRPATT22","version":0,
                      "itemType":"attachment","title":"Shared notes","parentItem":"GRPBQQK2",
                      "linkMode":"imported_file","contentType":"text/plain"}');
+        insert into object (library_id, kind, key, version, data)
+            select library_id, 'item', 'PRVREAD2', 0, '{"key":"PRVREAD2","version":0,
+                    "itemType":"book","title":"Personal reading","tags":[{"tag":"Fieldwork"}]}'
+            from personal_libraries where user_id = 101;
         insert into file (library_id, item_key, md5, blob_md5, filename, filesize, mtime, version, blob_key)
             values (99, 'GRPTQP22', md5('group notes'), md5('group notes'),
                     'group-notes.txt', 11, 0, 0, 'group-notes.txt'),
