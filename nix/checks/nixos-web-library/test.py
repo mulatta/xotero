@@ -84,7 +84,7 @@ machine.succeed(
     "openssl req -new -newkey rsa:2048 -sha256 -nodes "
     "-subj /CN=library.example.test "
     "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,DNS:third.example.test,"
-    "DNS:translation.example.test,DNS:eutils.ncbi.nlm.nih.gov "
+    "DNS:translation.example.test,DNS:eutils.ncbi.nlm.nih.gov,DNS:recognizer.example.test "
     "-keyout /run/web-library-tls/host-key.pem -out /run/web-library-tls/host.csr"
 )
 machine.succeed(
@@ -393,6 +393,16 @@ with subtest("A stale title edit shows the conflict and preserves the first save
         stored
         == f"Title saved by editor A|{final_version}|{final_version}|{final_version}"
     ), stored
+
+with subtest("Configured PDF recognition through the native Web Library UI"):
+    machine.wait_for_unit("web-library-recognizer.service")
+    machine.wait_for_open_port(8092)
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m pdf_recognition {shlex.quote(api_origin)}"
+    )
+    print(output, flush=True)
+    print(machine.succeed("journalctl -u web-library-recognizer --no-pager"), flush=True)
+    assert status == 0, output
 
 with subtest("Creator sorting and virtual list selection survive reloading"):
     sorting_sql = """

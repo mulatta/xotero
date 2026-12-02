@@ -709,6 +709,17 @@ pub async fn write(
         let previous = current.and_then(|(_, data)| data.as_object());
         let mut fields = previous.cloned().unwrap_or_default();
         fields.extend(provided.fields);
+        if kind == "item"
+            && current.is_none()
+            && matches!(
+                proof.context.credential,
+                crate::domain::RequestCredential::WebSession { .. }
+            )
+        {
+            fields
+                .entry("tags")
+                .or_insert_with(|| serde_json::json!([]));
+        }
         let mut object = Value::Object(fields);
         normalize_collection_parent(kind, &mut object);
         let unchanged = current.is_some_and(|(_, stored)| stored == &object);

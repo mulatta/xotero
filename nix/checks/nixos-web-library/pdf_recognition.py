@@ -1,0 +1,237 @@
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+from item_tags import sql
+from origin_links import UI_ORIGIN, launch_browser
+from playwright.sync_api import Page, Request, Response, Route, expect, sync_playwright
+
+RECOGNIZER = "https://recognizer.example.test/fixture/recognize"
+STORAGE = "http://127.0.0.1:9000"
+TITLE = "Recognized fixture article"
+JOURNAL = "Journal of Fixture Studies"
+FIXTURES = (("PDFERR22", "unavailable.pdf", 503), ("PDFREC22", "accepted.pdf", 200))
+
+
+def handmade_pdf() -> bytes:
+    stream = b"BT /F1 18 Tf 40 140 Td (Paperfixture metadata sample) Tj ET\n"
+    objects = (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+        ),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream",
+    )
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(b"%d 0 obj\n" % index + obj + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 6\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(b"%010d 00000 n \n" % offset)
+    pdf.extend(b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref)
+    return bytes(pdf)
+
+
+def seed(pdf: bytes) -> None:
+    subprocess.run(
+        ["aws", "s3", "cp", "-", "s3://zotero/recognition.pdf"],
+        input=pdf,
+        check=True,
+    )
+    digest = hashlib.md5(pdf, usedforsecurity=False).hexdigest()
+    for key, filename, _ in FIXTURES:
+        sql(f"""
+            insert into object (library_id, kind, key, version, data)
+            select id, 'item', '{key}', version, jsonb_build_object(
+                'key', '{key}', 'version', version, 'itemType', 'attachment',
+                'linkMode', 'imported_file', 'title', '{filename}',
+                'filename', '{filename}', 'contentType', 'application/pdf',
+                'md5', '{digest}', 'collections', '[]'::jsonb)
+            from library join personal_libraries on library_id = id where user_id = 101;
+            insert into file (library_id, item_key, md5, blob_md5, filename,
+                              filesize, mtime, version, blob_key)
+            select id, '{key}', '{digest}', '{digest}', '{filename}', {len(pdf)},
+                   1, version, 'recognition.pdf'
+            from library join personal_libraries on library_id = id where user_id = 101;
+        """)
+
+
+def snapshot() -> str:
+    return sql("""
+        select jsonb_build_object(
+            'version', library.version,
+            'items', (select jsonb_agg(to_jsonb(o) order by o.key) from object o
+                      where o.library_id = library.id and o.kind = 'item'),
+            'files', (select jsonb_agg(to_jsonb(f) order by f.item_key) from file f
+                      where f.library_id = library.id))
+        from library join personal_libraries on library_id = id where user_id = 101
+    """)
+
+
+def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
+    items = api_origin + "/xotero/web/api/users/101/items"
+    denied: list[str] = []
+    responses: list[Response] = []
+    requests: list[Request] = []
+
+    def route_request(route: Route) -> None:
+        request = route.request
+        url = urlsplit(request.url)
+        origin = f"{url.scheme}://{url.netloc}"
+        if (
+            request.url == RECOGNIZER
+            or (origin == STORAGE and request.method == "GET")
+            or (
+                origin in {UI_ORIGIN, api_origin}
+                and url.path.rsplit("/", 1)[-1]
+                not in {"search", "web", "import", "recognize"}
+            )
+        ):
+            route.continue_()
+        else:
+            denied.append(request.url.partition("?")[0])
+            print(f"Blocked request: {denied[-1]}", flush=True)
+            route.abort()
+
+    def record(response: Response) -> None:
+        responses.append(response)
+        path = response.url.partition("?")[0]
+        if (
+            path == RECOGNIZER
+            or path.startswith(STORAGE)
+            or path.endswith("/file/view/url")
+            or (path.startswith(items) and response.request.method != "GET")
+        ):
+            print(
+                f"{response.request.method} {path} HTTP {response.status}", flush=True
+            )
+
+    page.context.route("http*://**", route_request)
+    page.on("request", lambda request: requests.append(request))
+    page.on("response", record)
+    page.goto(UI_ORIGIN)
+    page.get_by_role("button", name="Sign in").click()
+    retrieve = page.get_by_title("Retrieve Metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Metadata Retrieval")
+    for key, filename, expected_status in FIXTURES:
+        before = snapshot()
+        responses.clear()
+        requests.clear()
+        page.locator(f'[role="row"][data-key="{key}"]').get_by_text(
+            filename, exact=True
+        ).click()
+        with page.expect_response(
+            lambda r: r.url == RECOGNIZER and r.request.method == "POST"
+        ) as result:
+            retrieve.click()
+        assert result.value.status == expected_status, result.value.status
+        expect(dialog.get_by_label("Metadata retrieval progress")).to_have_attribute(
+            "aria-valuenow", "100"
+        )
+        result_row = dialog.get_by_role("row", name=filename, exact=True)
+        expect(result_row.get_by_text("Error", exact=True)).to_be_visible()
+        writes = [
+            (r.method, r.url.partition("?")[0])
+            for r in requests
+            if r.url.startswith(items)
+            and r.method in {"POST", "PUT", "PATCH", "DELETE"}
+        ]
+        stored_pdf = [
+            r
+            for r in responses
+            if r.url.partition("?")[0] == STORAGE + "/zotero/recognition.pdf" and r.ok
+        ]
+        assert stored_pdf and stored_pdf[-1].body() == pdf
+        signed = [
+            r
+            for r in responses
+            if r.url.partition("?")[0] == f"{items}/{key}/file/view/url" and r.ok
+        ]
+        assert signed and signed[-1].text() == stored_pdf[-1].url
+        headers = result.value.request.all_headers()
+        assert {
+            "cookie",
+            "authorization",
+            "x-xotero-csrf",
+            "zotero-api-key",
+        }.isdisjoint(headers), headers.keys()
+        if expected_status == 503:
+            assert not writes, writes
+            assert snapshot() == before
+            print(
+                "Recognizer HTTP 503, UI Error, items and files unchanged", flush=True
+            )
+            dialog.get_by_title("Close Dialog").click()
+            expect(dialog).to_be_hidden()
+            continue
+
+        write_responses = [
+            r
+            for r in responses
+            if (r.request.method, r.url.partition("?")[0]) in writes
+        ]
+        writes_seen = [
+            (r.request.method, r.url.partition("?")[0], r.status)
+            for r in write_responses
+        ]
+        print(f"Recognizer HTTP 200, library writes: {writes_seen}", flush=True)
+        assert write_responses and writes_seen[0] == ("POST", items, 200), writes_seen
+        creation = write_responses[0].json()
+        assert not creation["failed"], creation["failed"]
+        assert creation["successful"]["0"]["data"]["tags"] == []
+        parent_key = creation["successful"]["0"]["key"]
+        print(f"Created parent {parent_key}", flush=True)
+        assert writes == [("POST", items), ("PATCH", f"{items}/{key}")], writes
+        assert writes_seen == [
+            ("POST", items, 200),
+            ("PATCH", f"{items}/{key}", 204),
+        ], writes_seen
+        stored = json.loads(snapshot())
+        parents = [
+            o["data"] for o in stored["items"] if o["data"].get("title") == TITLE
+        ]
+        assert len(parents) == 1, parents
+        parent = parents[0]
+        assert parent["key"] == parent_key, parent
+        assert parent["itemType"] == "journalArticle", parent
+        assert parent["publicationTitle"] == JOURNAL, parent
+        assert parent["date"] == "2024", parent
+        assert parent["collections"] == [] and parent["tags"] == [], parent
+        assert parent["creators"] == [
+            {"creatorType": "author", "firstName": "Ada", "lastName": "Moss"}
+        ], parent
+        child = next(o["data"] for o in stored["items"] if o["key"] == key)
+        assert child["parentItem"] == parent_key, child
+        assert child["title"] == "PDF" and child["filename"] == filename, child
+        previous = json.loads(before)
+        assert [o for o in stored["items"] if o["key"] not in {parent_key, key}] == [
+            o for o in previous["items"] if o["key"] != key
+        ]
+        assert stored["files"] == previous["files"]
+        print(
+            "Parent and attachment link persisted; UI Error on automatic rename",
+            flush=True,
+        )
+        dialog.get_by_title("Close Dialog").click()
+        page.reload()
+        expect(page.get_by_role("row").filter(has_text=TITLE)).to_be_visible()
+    assert not denied, denied
+
+
+if __name__ == "__main__":
+    pdf = handmade_pdf()
+    seed(pdf)
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        context = browser.new_context(service_workers="block")
+        recognize(context.new_page(), sys.argv[1], pdf)
+        browser.close()

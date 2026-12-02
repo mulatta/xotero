@@ -8,6 +8,7 @@ let
   testPkgs = pkgs.extend self.overlays.default;
   host = "library.example.test";
   apiHost = if crossOrigin then "api.example.test" else host;
+  recognizerHost = "recognizer.example.test";
   thirdHost = "third.example.test";
   userId = 101;
   streamPath = "/xotero/web/stream";
@@ -54,7 +55,8 @@ let
         substitute ${./host.html} "$out/index.html" \
           --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
           --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}' \
-          --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}'
+          --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}' \
+          --replace-fail '@recognizerOrigin@' 'https://${recognizerHost}'
       '';
 in
 testPkgs.testers.runNixOSTest {
@@ -71,6 +73,7 @@ testPkgs.testers.runNixOSTest {
       "translation.example.test"
       "eutils.ncbi.nlm.nih.gov"
       thirdHost
+      recognizerHost
     ]
     ++ testPkgs.lib.optionals crossOrigin [
       apiHost
@@ -137,6 +140,14 @@ testPkgs.testers.runNixOSTest {
       serviceConfig = {
         DynamicUser = true;
         ExecStart = "${testPkgs.python3}/bin/python -m http.server --bind 127.0.0.1 --directory ${webAssets} 8090";
+      };
+    };
+
+    systemd.services.web-library-recognizer = {
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        DynamicUser = true;
+        ExecStart = "${testPkgs.python3}/bin/python ${./recognizer.py}";
       };
     };
 
@@ -282,6 +293,12 @@ testPkgs.testers.runNixOSTest {
             };
           };
         }
+        {
+          ${recognizerHost} = tls // {
+            locations."= /fixture/recognize".proxyPass = "http://127.0.0.1:8092";
+            locations."/".return = "404";
+          };
+        }
         (testPkgs.lib.optionalAttrs crossOrigin {
           ${host} = {
             extraConfig = credentialReport;
@@ -313,6 +330,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
     environment.etc."xotero-test/personal_notes.py".source = ./personal_notes.py;
+    environment.etc."xotero-test/pdf_recognition.py".source = ./pdf_recognition.py;
     environment.etc."xotero-test/sorting.py".source = ./sorting.py;
     environment.etc."xotero-test/streaming.py".source = ./streaming.py;
     environment.systemPackages = [
