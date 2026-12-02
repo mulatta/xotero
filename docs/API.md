@@ -317,6 +317,8 @@ without advancing it.
 
 ## Attachments
 
+With an API key, upload a file in three requests.
+
 1. Authorize with `POST <prefix>/items/<key>/file`. Send the form fields
    `md5`, `filename`, `filesize`, and `mtime` in milliseconds. For a
    compressed upload, send `zipMD5` and `zipFilename` together. Use
@@ -333,6 +335,21 @@ without advancing it.
    `upload=<uploadKey>`. The server rechecks the authorization and stored
    precondition. Success returns `204` with `Last-Modified-Version`. The
    attachment data records the original `md5` and `mtime`.
+
+A Web Library session can upload an uncompressed personal attachment through
+`POST /xotero/web/api/users/<id>/items/<key>/file`. Send the same authorization
+form and file precondition, the session cookies, the configured UI origin and
+`X-Xotero-CSRF`. The authorization response supplies a storage URL, a multipart
+content type, a prefix, a suffix and an upload key. POST the prefix, file bytes
+and suffix to storage using that content type. The signed form expires after
+five minutes and permits one object key and the declared file size. Storage
+returns 201. Keep session cookies and the CSRF header on the API origin.
+
+Register the file at the same API path with `upload=<uploadKey>` using the
+session that authorized it. The server copies the uploaded object, checks its
+size and MD5, and rechecks file write access and the original precondition.
+Registration returns 204 with `Last-Modified-Version`. Logging out before
+registration makes the session request return 401.
 
 `GET <prefix>/items/<key>/file` returns `302` with `Location`,
 `Zotero-File-MD5`, `Zotero-File-Modification-Time`, and
