@@ -330,3 +330,8 @@ with subtest(
         f"GET /entrez/eutils/efetch.fcgi PubMed xml {pmid} 200"
         for pmid in ("12345672", "12345671")
     ], lookups
+
+with subtest("Deleting a collection moves it out of the library tree"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m collection_trash {shlex.quote(api_origin)}"
+    )
