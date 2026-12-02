@@ -3,7 +3,7 @@ import tempfile
 from urllib.parse import parse_qs, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser
-from playwright.sync_api import Response, expect, sync_playwright
+from playwright.sync_api import Page, Response, expect, sync_playwright
 
 api_origin = sys.argv[1]
 listing = api_origin + "/xotero/web/api/users/101/collections/SRTCQ222/items/top"
@@ -15,6 +15,85 @@ def collection_listing(response: Response) -> bool:
     return (
         response.request.method == "GET" and response.url.partition("?")[0] == listing
     )
+
+
+def check_paging(page: Page) -> None:
+    collection = "PAGCQQ22"
+    endpoint = (
+        api_origin + f"/xotero/web/api/users/101/collections/{collection}/items/top"
+    )
+    digits = str.maketrans("0123456789", "23456789AB")
+    keys = ["PAGB" + f"{i:04d}".translate(digits) for i in range(1, 81)]
+
+    def listing_format(response: Response, format_: str = "json") -> bool:
+        url = urlsplit(response.url)
+        query = parse_qs(url.query)
+        return (
+            response.request.method == "GET"
+            and response.url.partition("?")[0] == endpoint
+            and query.get("format", ["json"]) == [format_]
+        )
+
+    def check_page(response: Response, start: int) -> int:
+        query = parse_qs(urlsplit(response.url).query)
+        assert response.ok, (response.url, response.status)
+        assert query.get("start", ["0"]) == [str(start)], query
+        assert query["sort"] == ["title"] and query["direction"] == ["asc"], query
+        assert response.headers["total-results"] == str(len(keys))
+        limit = int(query["limit"][0])
+        assert limit > 0, query
+        actual = [item["key"] for item in response.json()]
+        assert actual == keys[start : start + limit], (response.url, actual)
+        return start + len(actual)
+
+    with page.expect_response(listing_format) as first:
+        page.get_by_role("treeitem", name="Paging fixtures", exact=True).click()
+    boundary = check_page(first.value, 0)
+    assert 5 < boundary < len(keys)
+    table = page.locator('.items-table[role="grid"]')
+    body = table.locator(".items-table-body")
+    rows = body.locator('[role="row"][data-key]')
+    expect(table).to_have_attribute("aria-rowcount", str(len(keys)))
+    first_row = table.locator(f'[role="row"][data-key="{keys[0]}"]')
+    expect(first_row).to_be_visible()
+    box = first_row.bounding_box()
+    assert box is not None
+    body.hover()
+    with page.expect_response(listing_format) as second:
+        page.mouse.wheel(0, (boundary - 5) * box["height"])
+    assert check_page(second.value, boundary) > boundary + 1
+
+    for index in range(boundary - 2, boundary + 2):
+        row = table.locator(f'[role="row"][data-key="{keys[index]}"]')
+        expect(row).to_be_in_viewport()
+        expect(row).to_have_attribute("aria-rowindex", str(index + 1))
+
+    rendered = rows.evaluate_all(
+        "(rows) => rows.map(row => [Number(row.getAttribute('aria-rowindex')), row.dataset.key])"
+    )
+    positions = [position for position, _ in rendered]
+    assert positions == sorted(set(positions)), rendered
+    assert all(keys[position - 1] == key for position, key in rendered), rendered
+
+    key = keys[boundary]
+    selected = table.locator(f'[role="row"][data-key="{key}"]')
+    selected.click()
+    permalink = UI_ORIGIN + f"/reader/collections/{collection}/items/{key}/collection"
+    expect(page).to_have_url(permalink)
+    expect(selected).to_have_attribute("aria-selected", "true")
+    url = page.url
+    with page.expect_response(
+        lambda response: listing_format(response, "keys")
+    ) as lookup:
+        document = page.reload()
+    assert document is not None and document.ok
+    assert lookup.value.ok
+    assert lookup.value.text().splitlines() == keys
+    expect(page).to_have_url(url)
+    expect(table).to_have_attribute("aria-rowcount", str(len(keys)))
+    expect(selected).to_be_in_viewport()
+    expect(selected).to_have_attribute("aria-selected", "true")
+    expect(selected).to_have_attribute("aria-rowindex", str(boundary + 1))
 
 
 with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
@@ -57,4 +136,8 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     check_listing(reloaded.value, "creator", "desc", descending)
     expect(creator).to_have_attribute("aria-sort", "descending")
     visible_order(descending)
+    paging_page = browser.new_page(service_workers="block")
+    paging_page.goto(UI_ORIGIN)
+    paging_page.get_by_role("button", name="Sign in").click()
+    check_paging(paging_page)
     browser.close()

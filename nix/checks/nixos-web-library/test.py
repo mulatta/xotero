@@ -253,7 +253,7 @@ with subtest("A reader opens a member group, reloads it, and goes back"):
 with subtest("A reader adds and removes a tag on a personal item"):
     machine.succeed(f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}")
 
-with subtest("Creator sorting survives reloading the collection"):
+with subtest("Creator sorting and virtual list selection survive reloading"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)
         select library_id, 'collection', 'SRTCQ222', 0,
@@ -269,6 +269,21 @@ with subtest("Creator sorting survives reloading the collection"):
             ('SRTBK444', 'Third', '[{"creatorType":"editor","lastName":"Zulu"},
                                     {"creatorType":"author","lastName":"Able"}]'::jsonb)
         ) fixture(key, title, creators)
+        where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'collection', 'PAGCQQ22', 0,
+               '{"key":"PAGCQQ22","version":0,"name":"Paging fixtures"}'
+        from personal_libraries where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0,
+               jsonb_build_object('key', fixture.key,
+                   'version', 0, 'itemType', 'book', 'title', 'Paging ' || fixture.number,
+                   'creators', '[]'::jsonb, 'collections', jsonb_build_array('PAGCQQ22'))
+        from personal_libraries cross join (
+            select 'PAGB' || translate(lpad(n::text, 4, '0'), '0123456789', '23456789AB') as key,
+                   lpad(n::text, 4, '0') as number
+            from generate_series(1, 80) as series(n)
+        ) fixture
         where user_id = 101
     """
     machine.succeed(
