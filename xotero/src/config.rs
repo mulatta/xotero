@@ -25,6 +25,7 @@ pub(crate) struct Config {
     /// login and upload URLs handed to the client, which must be reachable by it
     /// — not the internal bind address. (Downloads use a pre-signed bucket URL.)
     pub(crate) public_url: String,
+    pub(crate) canonical_public_url: String,
     pub(crate) api_origin: String,
     pub(crate) web_origin: String,
     pub(crate) database_url: String,
@@ -94,6 +95,7 @@ impl Config {
                 _ => panic!("XOTERO_BOOTSTRAP_INSTANCE_ADMIN must be true or false"),
             },
             library_id,
+            canonical_public_url: public_url.trim_end_matches('/').to_owned(),
             public_url,
             translation_addr,
             api_origin,

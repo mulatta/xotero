@@ -182,8 +182,15 @@ pub(crate) async fn read_one(
                 );
                 (headers, ()).into_response()
             } else {
-                let mut values =
-                    envelopes(&mut tx, &state.config.public_url, kind, vec![object], false).await?;
+                let mut values = envelopes(
+                    &mut tx,
+                    &state.config.public_url,
+                    kind,
+                    vec![object],
+                    false,
+                    None,
+                )
+                .await?;
                 let value = values.pop().expect("one envelope for one object");
                 (headers, Json(value)).into_response()
             }
@@ -304,16 +311,17 @@ async fn listing_response(
                 kind,
                 objects,
                 publications,
+                export
+                    .is_some()
+                    .then_some(state.config.canonical_public_url.as_str()),
             )
             .await?;
             if let Some((format, exporter, _permit)) = export {
                 tx.commit().await?;
                 for value in &mut values {
-                    let uri = value["links"]["self"]["href"].take();
                     let Value::Object(mut data) = value["data"].take() else {
                         return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
                     };
-                    data.insert("uri".into(), uri);
                     for field in ["creators", "tags"] {
                         data.entry(field)
                             .or_insert_with(|| Value::Array(Vec::new()));
@@ -362,6 +370,7 @@ async fn envelopes(
     kind: query::ListKind,
     objects: Vec<store::ListedObject>,
     publications: bool,
+    export_base: Option<&str>,
 ) -> sqlx::Result<Vec<Value>> {
     if objects.is_empty() {
         return Ok(Vec::new());
@@ -371,6 +380,7 @@ async fn envelopes(
     Ok(match kind {
         query::ListKind::Items => {
             let access = request_access();
+            let export_items_url = export_base.map(|base| library.objects_url(base, "items"));
             let children =
                 store::child_counts(conn, access.library_id, &keys, publications).await?;
             let files = store::ListedObject::attachment_files(
@@ -384,7 +394,10 @@ async fn envelopes(
             objects
                 .into_iter()
                 .map(|item| {
-                    let data = item.data.unwrap_or_default();
+                    let mut data = item.data.unwrap_or_default();
+                    if let (Some(url), Some(fields)) = (&export_items_url, data.as_object_mut()) {
+                        fields.insert("uri".into(), format!("{url}/{}", item.key).into());
+                    }
                     let primary = data
                         .get("itemType")
                         .and_then(Value::as_str)

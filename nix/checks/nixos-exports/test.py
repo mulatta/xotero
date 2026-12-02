@@ -87,9 +87,9 @@ def seed():
     digest = hashlib.sha256(TOKEN.encode()).hexdigest()
     restricted = hashlib.sha256(NO_NOTES.encode()).hexdigest()
     sql(f"""
-        insert into library (id, version, kind) values (303, 0, 'group');
+        insert into library (id, version, kind) values (304, 0, 'group');
         insert into groups (id, library_id, owner_user_id, name)
-        values (303, 303, 1, 'Export group');
+        values (303, 304, 1, 'Export group');
         insert into group_memberships (group_id, user_id, role) values (303, 1, 'owner');
         insert into api_keys (id, user_id, name, token_hash) values
         (7101, 1, 'export', decode('{digest}', 'hex')),
@@ -310,8 +310,9 @@ def verify(inventory):
     )
 
 
-def verify_export_projection():
+def verify_export_identity(*, projection):
     origin = "http://localhost:8189"
+    public_base = origin + "/reference"
     session = origin + "/xotero/web/session"
     sql("""
         update object set data = data || '{"inPublications":true,"tags":[{"tag":"private"}]}'
@@ -339,36 +340,48 @@ def verify_export_projection():
             stdout=subprocess.DEVNULL,
             check=True,
         )
-        for base, auth in [
-            (origin, ["-H", f"Zotero-API-Key: {TOKEN}"]),
-            (origin + "/xotero/web/api", ["-b", cookies]),
+        api_key = ["-H", f"Zotero-API-Key: {TOKEN}"]
+        web_api = origin + "/xotero/web/api"
+        web_session = ["-b", cookies]
+        for base, auth, scope, publications in [
+            (origin, api_key, "/users/1", False),
+            (origin, api_key, "/users/1", True),
+            (origin, api_key, "/groups/303", False),
+            (web_api, web_session, "/users/1", False),
+            (web_api, web_session, "/users/1", True),
         ]:
-            for publications in [False, True]:
-                path = "/users/1/" + ("publications/" if publications else "") + "items"
-                url = base + path + ("/top" if publications else "")
-                body = subprocess.check_output(
-                    [
-                        "curl",
-                        "-fsS",
-                        *auth,
-                        url + "?format=csljson&itemKey=BQQK2222,BQQK2223",
-                    ]
+            path = scope + ("/publications/items/top" if publications else "/items")
+            url = base + path
+            body = subprocess.check_output(
+                [
+                    "curl",
+                    "-fsS",
+                    *auth,
+                    url + "?format=csljson&itemKey=BQQK2222,BQQK2223",
+                ]
+            )
+            items = json.loads(body)
+            expected_keys = ["BQQK2222"] if publications else ["BQQK2222", "BQQK2223"]
+            expected_uris = [
+                f"{public_base}{scope}/items/{key}" for key in expected_keys
+            ]
+            field = "uri" if projection else "id"
+            assert sorted(item[field] for item in items) == expected_uris, (
+                url,
+                field,
+                items,
+            )
+            if not projection:
+                continue
+            assert sorted(item["key"] for item in items) == expected_keys, items
+            selected = next(item for item in items if item["key"] == "BQQK2222")
+            if publications:
+                assert selected["tags"] == [] and "collections" not in selected, (
+                    selected
                 )
-                items = json.loads(body)
-                expected_keys = (
-                    ["BQQK2222"] if publications else ["BQQK2222", "BQQK2223"]
-                )
-                assert sorted(item["key"] for item in items) == expected_keys, items
-                for item in items:
-                    assert item["uri"] == f"{base}{path}/{item['key']}", item
-                selected = next(item for item in items if item["key"] == "BQQK2222")
-                if publications:
-                    assert selected["tags"] == [] and "collections" not in selected, (
-                        selected
-                    )
-                    assert "inPublications" not in selected, selected
-                else:
-                    assert selected["tags"] == [{"tag": "private"}], selected
+                assert "inPublications" not in selected, selected
+            elif scope == "/users/1":
+                assert selected["tags"] == [{"tag": "private"}], selected
 
 
 def verify_limits():
@@ -445,7 +458,7 @@ def verify_limits():
                 assert [response.result()[0] for response in pending] == [200, 200]
 
             mode = "projection"
-            verify_export_projection()
+            verify_export_identity(projection=True)
 
             for invalid_mode in ("oversize", "chunked", "invalid", "redirect"):
                 mode = invalid_mode
@@ -485,3 +498,4 @@ if __name__ == "__main__":
         verify_limits()
     else:
         verify(json.loads(Path(sys.argv[1]).read_text()))
+        verify_export_identity(projection=False)

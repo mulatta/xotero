@@ -21,7 +21,7 @@ testPkgs.testers.runNixOSTest {
       services.xotero = {
         enable = true;
         translationServer.enable = true;
-        publicUrl = "http://localhost:8189";
+        publicUrl = "http://localhost:8189/reference";
         bootstrapOidcIssuer = "https://id.example.test";
         bootstrapOidcSubject = "owner-subject";
         loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";

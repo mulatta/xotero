@@ -438,6 +438,7 @@ mod body_tests {
             library_id: crate::domain::LibraryId::new(1).unwrap(),
             bind: "127.0.0.1:8189".into(),
             public_url: "http://localhost:8189".into(),
+            canonical_public_url: "http://localhost:8189".into(),
             database_url: "postgres://localhost/test".into(),
             s3: storage_config.clone(),
             upload_concurrency: 4,

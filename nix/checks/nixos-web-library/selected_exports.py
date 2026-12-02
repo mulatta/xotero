@@ -125,6 +125,12 @@ def main(api_origin: str) -> None:
             assert body and body == bytes(wire), fmt
             actual = books(fmt, body)
             assert actual == expected, (fmt, actual)
+            if fmt == "csljson":
+                ids = sorted(row["id"] for row in json.loads(body))
+                assert ids == [
+                    f"{api_origin}/users/101/items/{key}"
+                    for key in ("PARENT22", "PARENT33")
+                ], ids
             print(download.suggested_filename, len(body), actual)
         browser.close()
 
