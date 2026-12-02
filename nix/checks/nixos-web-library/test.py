@@ -330,3 +330,11 @@ with subtest(
         f"GET /entrez/eutils/efetch.fcgi PubMed xml {pmid} 200"
         for pmid in ("12345672", "12345671")
     ], lookups
+
+with subtest("A reader assigns and removes a personal tag color"):
+    status, output = machine.execute(
+        f"NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)} --colors"
+    )
+    print(output, flush=True)
+    machine.copy_from_machine("/tmp/web-library-tag-colors.json")
+    assert status == 0, status

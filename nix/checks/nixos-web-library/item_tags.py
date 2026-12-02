@@ -3,9 +3,18 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from pathlib import Path
 
 from origin_links import UI_ORIGIN, launch_browser
-from playwright.sync_api import Page, Response, expect, sync_playwright
+from playwright.sync_api import (
+    APIResponse,
+    Page,
+    Playwright,
+    Response,
+    expect,
+    sync_playwright,
+)
 
 KEY = "TAGBQQK2"
 TAG = "To review"
@@ -118,9 +127,165 @@ def check_item_tags(page: Page, api_origin: str) -> None:
         assert stored == [version, expected_tags], stored
 
 
+def check_tag_colors(
+    playwright: Playwright,
+    page: Page,
+    api_origin: str,
+    receipt: dict[str, str | int | bool],
+) -> None:
+    settings = api_origin + "/xotero/web/api/users/101/settings"
+    url = settings + "/tagColors"
+    color = "#FF6666"
+    body = {"value": [{"name": "Manuscripts", "color": color}]}
+    tag_selector = 'li[data-tag="Manuscripts"][role="button"]'
+    origin = {"Origin": UI_ORIGIN}
+
+    def open_menu(target: Page) -> None:
+        target.get_by_title("Tag Selector Options", exact=True).click()
+        target.get_by_text("Manage Tags", exact=True).filter(visible=True).click()
+        row = target.get_by_role("dialog", name="Manage Tags").locator(
+            'li[data-tag="Manuscripts"]'
+        )
+        row.hover()
+        row.get_by_title("More", exact=True).click()
+
+    def write(action: Callable[[], None], method: str) -> int:
+        with page.expect_response(
+            lambda r: r.request.method == method and r.url.partition("?")[0] == url
+        ) as saved:
+            action()
+        response = saved.value
+        receipt[method] = response.status
+        assert response.status == 204, (response.status, response.text())
+        headers = response.request.all_headers()
+        assert headers["origin"] == UI_ORIGIN
+        assert headers["x-xotero-csrf"] == csrf
+        if method == "PUT":
+            assert headers["if-unmodified-since-version"] == "0"
+            assert response.request.post_data_json == body
+        return int(response.headers["last-modified-version"])
+
+    def sign_in(target: Page) -> None:
+        target.goto(UI_ORIGIN)
+        target.get_by_role("button", name="Sign in").click()
+        expect(target.get_by_title("Tag Selector Options", exact=True)).to_be_visible()
+
+    def assert_setting(target: Page, version: int | None) -> None:
+        response = target.request.get(url, headers=origin)
+        tag = target.locator(tag_selector)
+        expect(tag).to_be_visible()
+        if version is None:
+            assert response.status == 404
+            expect(tag.and_(target.locator("[data-color]"))).to_have_count(0)
+        else:
+            assert response.status == 200
+            assert response.json() == {**body, "version": version}
+            expect(tag).to_have_attribute("data-color", color.lower())
+
+    def assert_fresh_profile(version: int | None) -> None:
+        with tempfile.TemporaryDirectory() as data:
+            browser = launch_browser(playwright, data)
+            try:
+                fresh = browser.new_context(service_workers="block").new_page()
+                sign_in(fresh)
+                assert_setting(fresh, version)
+            finally:
+                browser.close()
+
+    sign_in(page)
+    csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
+    assert csrf
+    assert_setting(page, None)
+    open_menu(page)
+    page.get_by_text("Assign Color", exact=True).filter(visible=True).click()
+    version = write(
+        page.get_by_role("button", name="Set Color", exact=True).click, "PUT"
+    )
+    receipt["version"] = version
+
+    proof = {**origin, "X-Xotero-CSRF": csrf}
+
+    def rejected(
+        name: str, method: str, target: str, headers: dict[str, str], status: int
+    ) -> APIResponse:
+        response = page.request.fetch(
+            target,
+            method=method,
+            headers=headers,
+            data={"value": []} if method == "PUT" else None,
+        )
+        receipt[name] = response.status
+        assert response.status == status, (name, response.status, response.text())
+        return response
+
+    stale = rejected(
+        "stalePut", "PUT", url, {**proof, "If-Unmodified-Since-Version": "0"}, 412
+    )
+    assert stale.headers["last-modified-version"] == str(version)
+    rejected("missingVersion", "PUT", url, proof, 428)
+    rejected("missingCsrf", "DELETE", url, origin, 403)
+    rejected("wrongCsrf", "DELETE", url, {**proof, "X-Xotero-CSRF": "0" * 64}, 403)
+    rejected(
+        "wrongOrigin",
+        "DELETE",
+        url,
+        {**proof, "Origin": "https://third.example.test"},
+        403,
+    )
+    rejected("otherUser", "DELETE", url.replace("/101/", "/202/"), proof, 403)
+    rejected(
+        "groupMember", "DELETE", url.replace("/users/101/", "/groups/909/"), proof, 405
+    )
+    rejected("otherSetting", "PUT", settings + "/other", proof, 405)
+    rejected("bulkWrite", "POST", settings, proof, 405)
+
+    session_key = """
+        select api_key_id from web_sessions
+        where user_id=101 and revoked_at is null order by api_key_id desc limit 1
+    """
+    sql(
+        f"update api_key_user_permissions set write=false where api_key_id=({session_key})"
+    )
+    try:
+        rejected("readOnly", "DELETE", url, proof, 403)
+    finally:
+        sql(
+            f"update api_key_user_permissions set write=true where api_key_id=({session_key})"
+        )
+
+    page.reload()
+    assert_setting(page, version)
+    receipt["assignedAfterReload"] = True
+    assert_fresh_profile(version)
+    receipt["assignedInFreshProfile"] = True
+
+    open_menu(page)
+    deleted_version = write(
+        page.get_by_text("Remove Color", exact=True).filter(visible=True).click,
+        "DELETE",
+    )
+    assert deleted_version > version
+    receipt["deletedVersion"] = deleted_version
+    page.reload()
+    assert_setting(page, None)
+    receipt["removedAfterReload"] = True
+    assert_fresh_profile(None)
+    receipt["removedInFreshProfile"] = True
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
         context = browser.new_context(service_workers="block")
-        check_item_tags(context.new_page(), sys.argv[1])
+        page = context.new_page()
+        if sys.argv[2:] == ["--colors"]:
+            receipt: dict[str, str | int | bool] = {"apiOrigin": sys.argv[1]}
+            try:
+                check_tag_colors(playwright, page, sys.argv[1], receipt)
+            finally:
+                Path("/tmp/web-library-tag-colors.json").write_text(
+                    json.dumps(receipt, indent=2) + "\n"
+                )
+        else:
+            check_item_tags(page, sys.argv[1])
         browser.close()

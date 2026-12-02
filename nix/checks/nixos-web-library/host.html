@@ -42,7 +42,8 @@
         }
         const resource = url.pathname.slice(libraryPath.length);
         if (csrfToken && url.origin === apiOrigin &&
-            ((method === "POST" && [itemsPath, libraryPath + "/collections"].includes(url.pathname)) ||
+            ((["PUT", "DELETE"].includes(method) && url.pathname === libraryPath + "/settings/tagColors") ||
+             (method === "POST" && [itemsPath, libraryPath + "/collections"].includes(url.pathname)) ||
              (method === "PATCH" && url.pathname.startsWith(libraryPath + "/") &&
               /^\/(items|collections)\/[2-9A-NP-Z]{8}$/.test(resource)))) {
           const headers = new Headers(init?.headers);

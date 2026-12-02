@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
-    http::{header, HeaderMap, HeaderName, Method, Uri},
+    extract::{DefaultBodyLimit, Path, Query, RawQuery, Request, State},
+    http::{header, HeaderMap, HeaderName, Method, StatusCode, Uri},
     middleware,
+    response::IntoResponse,
     routing::{delete as route_delete, get, patch, post, put, MethodFilter, MethodRouter},
     Extension, Router,
 };
@@ -261,7 +262,23 @@ pub(crate) fn router(state: AppState) -> Router {
                 .route(
                     "/users/{id}/collections/{key}",
                     single_write(ListKind::Collections, MethodFilter::PATCH)
-                        .route_layer(web_write_auth),
+                        .route_layer(web_write_auth.clone()),
+                )
+                .route(
+                    "/users/{id}/settings/{key}",
+                    put(setting_write)
+                        .delete(setting_delete)
+                        .route_layer(web_write_auth)
+                        .route_layer(middleware::from_fn(
+                            |Path((_id, key)): Path<(String, String)>,
+                             request: Request,
+                             next: middleware::Next| async move {
+                                if key != "tagColors" {
+                                    return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                                }
+                                next.run(request).await
+                            },
+                        )),
                 )
                 .fallback(web_session::not_found),
         )
@@ -271,7 +288,14 @@ pub(crate) fn router(state: AppState) -> Router {
     let web_routes = web_session::browser_routes(
         web_routes,
         &state,
-        &[Method::GET, Method::HEAD, Method::POST, Method::PATCH],
+        &[
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PATCH,
+            Method::PUT,
+            Method::DELETE,
+        ],
         false,
     )
     .with_state(web_state);
@@ -511,6 +535,8 @@ mod body_tests {
         for path in [
             "/xotero/web/config",
             "/xotero/web/api/users/1/items",
+            "/xotero/web/api/users/1/settings/tagColors",
+            "/xotero/web/api/users/1/settings/other",
             "/xotero/web/api/users/1/publications/items/top?start=0&limit=25&sort=title",
             "/xotero/web/api/users/1/publications/items/tags",
             "/xotero/web/api/users/1/items/WEBBOOK2/children",
@@ -536,6 +562,12 @@ mod body_tests {
             ("/xotero/web/session", "POST", true),
             ("/xotero/web/session/logout", "POST", false),
             ("/xotero/web/api/users/1/items/WEBBOOK2", "PATCH", false),
+            ("/xotero/web/api/users/1/settings/tagColors", "PUT", false),
+            (
+                "/xotero/web/api/users/1/settings/tagColors",
+                "DELETE",
+                false,
+            ),
         ] {
             let request = Request::builder()
                 .method("OPTIONS")
@@ -552,7 +584,10 @@ mod body_tests {
             assert_eq!(headers["access-control-allow-credentials"], "true");
             let methods = headers["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|m| m.trim() == method));
-            assert!(!methods.contains("DELETE"));
+            if !path.starts_with(WEB_API_PREFIX) {
+                assert!(!methods.contains("DELETE"));
+                assert!(!methods.contains("PUT"));
+            }
             let allowed = headers["access-control-allow-headers"].to_str().unwrap();
             assert!(allowed.contains("x-xotero-csrf"));
             assert_eq!(allowed.contains("authorization"), login);
@@ -762,6 +797,26 @@ mod body_tests {
             (
                 "PATCH",
                 "/xotero/web/api/groups/1/items",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/tagColors",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/users/1/settings/tagColors",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/other",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/settings/tagColors",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
