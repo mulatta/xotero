@@ -357,6 +357,7 @@ pub async fn query_items(
     library_id: LibraryId,
     q: &ItemQuery,
     include_notes: bool,
+    children: Option<(&str, &'static [&'static str])>,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
@@ -371,7 +372,16 @@ pub async fn query_items(
                 sql.push(q.listing.order_by(q.listing.sort.order_expr()));
             }
         },
-        |sql| push_item_filters(sql, library_id, q, include_notes),
+        |sql| {
+            push_item_filters(sql, library_id, q, include_notes);
+            if let Some((parent, types)) = children {
+                sql.push(" and data->>'parentItem' = ")
+                    .push_bind(parent.to_owned())
+                    .push(" and item_type = any(")
+                    .push_bind(types)
+                    .push(")");
+            }
+        },
     )
     .await
 }

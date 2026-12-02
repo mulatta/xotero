@@ -26,8 +26,8 @@ use crate::handlers::metadata::{
     new_item, schema, stamp_schema_version,
 };
 use crate::handlers::objects::{
-    collection_items, collection_items_top, delete, items_get, items_top, items_trash, read,
-    read_one, write, write_one,
+    collection_items, collection_items_top, delete, item_children, items_get, items_top,
+    items_trash, read, read_one, write, write_one,
 };
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
@@ -92,6 +92,10 @@ fn read_routes() -> Router<AppState> {
                 object(ListKind::Searches),
             )
             .route(&format!("{library}/items/{{key}}"), object(ListKind::Items))
+            .route(
+                &format!("{library}/items/{{key}}/children"),
+                get(item_children),
+            )
             .route(&format!("{library}/collections"), objects("collection"))
             .route(
                 &format!("{library}/collections/{{key}}/items"),
@@ -494,6 +498,8 @@ mod body_tests {
         for path in [
             "/xotero/web/config",
             "/xotero/web/api/users/1/items",
+            "/xotero/web/api/users/1/items/WEBBOOK2/children",
+            "/xotero/web/api/groups/1/items/WEBBOOK2/children",
             "/xotero/web/api/itemTypes",
             "/xotero/web/api/groups/1/fulltext/index",
         ] {

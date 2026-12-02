@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -28,6 +29,17 @@ def seed_links(payload: bytes) -> None:
                 values (808, 88, 101, 'Origin links');
             insert into group_memberships (group_id, user_id, role)
                 values (808, 101, 'owner');
+            insert into object (library_id, kind, key, version, data)
+                select library_id, 'item', 'WEBBQQK2', 0, jsonb_build_object(
+                    'key', 'WEBBQQK2', 'itemType', 'book', 'version', 0)
+                from personal_libraries where user_id = 101;
+            insert into object (library_id, kind, key, version, data)
+                select library_id, 'item', child.key, 0, jsonb_build_object(
+                    'key', child.key, 'itemType', 'note', 'parentItem', 'WEBBQQK2',
+                    'note', child.key, 'version', 0)
+                from personal_libraries
+                cross join (values ('WEBCHLD2'), ('WEBCHLD3')) child(key)
+                where user_id = 101;
             insert into file (library_id, item_key, md5, blob_md5, filename,
                               filesize, mtime, version, blob_key)
                 select library_id, 'WEBFULL2', '{digest}', '{digest}', 'sample.pdf',
@@ -109,6 +121,26 @@ def check_links(api_origin: str) -> None:
         )
         assert api == api_origin + "/xotero/web/api/"
         credentials = config["credentials"]
+        children = api + "users/101/items/WEBBQQK2/children"
+        with page.expect_response(
+            lambda response: (
+                response.url.startswith(children + "?")
+                and response.request.method == "GET"
+            )
+        ) as first:
+            first_page = web_get(
+                page, children + "?limit=1&sort=title&direction=asc", credentials
+            )
+        assert first.value.header_value("Total-Results") == "2"
+        next_link = re.search(
+            r'<([^>]+)>; rel="next"', first.value.header_value("Link") or ""
+        )
+        assert next_link and next_link[1].split("?")[0] == children
+        second_page = web_get(page, next_link[1], credentials)
+        assert [item["key"] for item in first_page + second_page] == [
+            "WEBCHLD2",
+            "WEBCHLD3",
+        ]
         schema = web_get(page, api + "schema", credentials)
         assert (
             str(schema["version"])

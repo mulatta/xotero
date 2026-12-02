@@ -22,6 +22,32 @@ use crate::{envelope, query, store, AppState};
 
 use store::{SingleObjectMutation, SingleObjectWrite};
 
+enum ListingFailure {
+    Database(sqlx::Error),
+    Missing,
+    AttachmentType,
+}
+
+impl From<sqlx::Error> for ListingFailure {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl IntoResponse for ListingFailure {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Database(error) => server_error("listing", error),
+            Self::Missing => (StatusCode::NOT_FOUND, "Not found").into_response(),
+            Self::AttachmentType => (
+                StatusCode::BAD_REQUEST,
+                "/children can only be called on PDF, EPUB, and snapshot attachments",
+            )
+                .into_response(),
+        }
+    }
+}
+
 pub(crate) async fn write_one(
     state: &AppState,
     context: &crate::domain::RequestContext,
@@ -203,10 +229,10 @@ pub(crate) async fn read(
         &query_params,
         &listing,
         list_kind,
-        async |conn| store::query_named(conn, request_library(), kind, &listing, name_q).await,
+        async |conn| Ok(store::query_named(conn, request_library(), kind, &listing, name_q).await?),
     )
     .await
-    .unwrap_or_else(|error| server_error("listing", error))
+    .unwrap_or_else(IntoResponse::into_response)
 }
 
 /// 400 for a listing request that `query` rejected.
@@ -234,8 +260,10 @@ async fn listing_response(
     params: &query::Params,
     listing: &query::Listing,
     kind: query::ListKind,
-    fetch: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<(Vec<store::ListedObject>, i64)>,
-) -> sqlx::Result<Response> {
+    fetch: impl AsyncFnOnce(
+        &mut PgConnection,
+    ) -> Result<(Vec<store::ListedObject>, i64), ListingFailure>,
+) -> Result<Response, ListingFailure> {
     let mut tx = store::listing_snapshot(&state.pool).await?;
     let (objects, total) = fetch(&mut tx).await?;
     let version = store::current_version(&mut *tx, request_library()).await?;
@@ -351,6 +379,7 @@ async fn item_listing(
     path: &str,
     params: &query::Params,
     q: &query::ItemQuery,
+    parent: Option<&str>,
 ) -> Response {
     listing_response(
         state,
@@ -359,11 +388,67 @@ async fn item_listing(
         &q.listing,
         query::ListKind::Items,
         async |conn| {
-            store::query_items(conn, request_library(), q, request_permissions().notes).await
+            let library = request_library();
+            let notes = request_permissions().notes;
+            let children = if let Some(key) = parent {
+                let Some(parent) = store::ListedObject::by_key(
+                    conn,
+                    library,
+                    query::ListKind::Items,
+                    key,
+                    notes,
+                    true,
+                )
+                .await?
+                else {
+                    return Err(ListingFailure::Missing);
+                };
+                let data = parent.data.unwrap_or_default();
+                Some((key, child_types(&data)?))
+            } else {
+                None
+            };
+            Ok(store::query_items(conn, library, q, notes, children).await?)
         },
     )
     .await
-    .unwrap_or_else(|error| server_error("listing", error))
+    .unwrap_or_else(IntoResponse::into_response)
+}
+
+fn child_types(data: &Value) -> Result<&'static [&'static str], ListingFailure> {
+    match data["itemType"].as_str() {
+        Some("attachment") => {
+            if data["linkMode"] == "linked_url"
+                || !matches!(
+                    data["contentType"].as_str(),
+                    Some("application/pdf" | "application/epub+zip" | "text/html")
+                )
+            {
+                return Err(ListingFailure::AttachmentType);
+            }
+            Ok(&["annotation"])
+        }
+        Some("note") => Ok(&["attachment"]),
+        Some("annotation") => Ok(&[]),
+        _ => Ok(&["note", "attachment"]),
+    }
+}
+
+pub(crate) async fn item_children(
+    State(state): State<AppState>,
+    uri: Uri,
+    Path((_id, key)): Path<(String, String)>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if !valid_object_key(&key) {
+        return ListingFailure::Missing.into_response();
+    }
+    let params = query::Params::parse(raw.as_deref());
+    let q = match query::ItemQuery::from_params(&params) {
+        Ok(q) => q,
+        Err(query::Unsupported) => return reject(&state).await,
+    };
+    item_listing(&state, uri.path(), &params, &q, Some(&key)).await
 }
 
 /// `GET /users/<id>/items`: item listings and selected-key queries.
@@ -377,7 +462,7 @@ pub(crate) async fn items_get(
         Ok(q) => q,
         Err(query::Unsupported) => return reject(&state).await,
     };
-    item_listing(&state, uri.path(), &params, &q).await
+    item_listing(&state, uri.path(), &params, &q, None).await
 }
 
 /// `GET /users/<id>/items/top`: top-level items (no `parentItem`).
@@ -413,7 +498,7 @@ pub(crate) async fn items_top(
         return batch_read(&state, "item", keys, request_permissions().notes).await;
     }
     q.top = true;
-    item_listing(&state, uri.path(), &params, &q).await
+    item_listing(&state, uri.path(), &params, &q, None).await
 }
 
 /// `GET /users/<id>/items/trash`: only trashed items (`data.deleted`).
@@ -428,7 +513,7 @@ pub(crate) async fn items_trash(
         Err(query::Unsupported) => return reject(&state).await,
     };
     q.trash = query::TrashFilter::Only;
-    item_listing(&state, uri.path(), &params, &q).await
+    item_listing(&state, uri.path(), &params, &q, None).await
 }
 
 /// `GET /users/<id>/collections/<key>/items`: items in the given collection.
@@ -444,7 +529,7 @@ pub(crate) async fn collection_items(
         Err(query::Unsupported) => return reject(&state).await,
     };
     q.collection = Some(key);
-    item_listing(&state, uri.path(), &params, &q).await
+    item_listing(&state, uri.path(), &params, &q, None).await
 }
 
 /// `GET /users/<id>/collections/<key>/items/top`: top-level items in the
@@ -463,7 +548,7 @@ pub(crate) async fn collection_items_top(
     };
     q.collection = Some(key);
     q.top = true;
-    item_listing(&state, uri.path(), &params, &q).await
+    item_listing(&state, uri.path(), &params, &q, None).await
 }
 
 /// Both POST and PATCH create-or-update with merge semantics (see `store::write`):

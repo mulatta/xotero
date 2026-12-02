@@ -1879,6 +1879,7 @@ listing_sets = (
             "items",
             "items-top",
             "items-trash",
+            "item-children",
             "collection-items",
             "collection-items-top",
         )
@@ -5829,6 +5830,58 @@ with subtest("scoped tags count matching visible items"):
         "whole character": 1
     }
     assert facet_rows("/users/101", "items/tags", itemQ="🌻한")[1] == []
+
+with subtest("item children follow parent type, library and note permissions"):
+    facet_write("/users/101", 101, "items", [
+        {"key": "CHPDF222", "itemType": "attachment", "parentItem": "SELAAA22",
+         "contentType": "application/pdf", "linkMode": "imported_file"},
+        {"key": "CHANN222", "itemType": "annotation", "parentItem": "CHPDF222",
+         "annotationType": "highlight"},
+        {"key": "CHIMG222", "itemType": "attachment", "parentItem": "SELNTE22",
+         "contentType": "image/png", "linkMode": "embedded_image"},
+        {"key": "CHURL222", "itemType": "attachment", "contentType": "application/pdf",
+         "linkMode": "linked_url"},
+        {"key": "CHEPB222", "itemType": "attachment", "contentType": "application/epub+zip",
+         "linkMode": "linked_file"},
+        {"key": "CHHTM222", "itemType": "attachment", "contentType": "text/html",
+         "linkMode": "imported_url"},
+    ])
+
+    psql("""insert into object (library_id, kind, key, version, data) values
+        (101, 'item', 'CHSTRAY2', 1, '{"itemType":"annotation","parentItem":"SELAAA22"}'),
+        (101, 'item', 'CHQRPH22', 1, '{"itemType":"note","parentItem":"CHMISS22"}')""")
+
+    def children(parent_key, request_auth=listing_auth, **params):
+        url = f"{base}/users/101/items/{parent_key}/children?{urlencode(params)}"
+        return listing_get(url, request_auth)
+
+    for parent_key, request_auth, expected_child_keys in (
+        ("SELAAA22", listing_auth, ["CHPDF222", "SELNTE22"]),
+        ("SELAAA22", restricted_auth, ["CHPDF222"]),
+        ("SELNTE22", listing_auth, ["CHIMG222"]),
+        ("CHPDF222", restricted_auth, ["CHANN222"]),
+        ("CHANN222", listing_auth, []),
+        ("CHEPB222", listing_auth, []),
+        ("CHHTM222", listing_auth, []),
+    ):
+        status, headers, body = children(parent_key, request_auth)
+        assert status == 200 and headers["total-results"] == str(len(expected_child_keys)), (parent_key, status, headers)
+        assert sorted(listing_keys("json", body)) == expected_child_keys, (parent_key, body)
+    status, headers, body = listing_get(f"{base}/groups/303/items/SELAAA22/children")
+    assert status == 200 and headers["total-results"] == "1", (status, headers, body)
+    assert listing_keys("json", body) == ["SELNTE22"], body
+    assert children("CHIMG222")[0] == 400
+    assert children("CHURL222")[0] == 400
+    assert children("SELNTE22", restricted_auth)[0] == 404
+    assert children("CHMISS22")[0] == 404
+    assert listing_get(f"{base}/groups/303/items/CHPDF222/children")[0] == 404
+
+    status, headers, body = children("SELAAA22", format="keys", limit=1, start=2)
+    assert status == 200 and headers["total-results"] == "2" and body == "\n", (status, headers, body)
+    assert f"{base}/users/101/items/SELAAA22/children?" in headers["link"], headers
+    status, headers, body = children("SELAAA22", format="versions", itemKey="SELNTE22,CHANN222")
+    assert status == 200 and headers["total-results"] == "1", (status, headers, body)
+    assert listing_keys("versions", body) == ["SELNTE22"], body
 
 with subtest("tag page size does not add PostgreSQL queries per tag"):
     tag_cost_probe = r"""
