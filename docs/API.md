@@ -368,7 +368,8 @@ then replay each Task 22a fixture and page every listing to its end. See
 list examples.
 
 Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
-`/items/trash`, `/collections/<key>/items`, `/collections/<key>/items/top`,
+`/items/trash`, `/items/<key>/children`, `/collections/<key>/items`,
+`/collections/<key>/items/top`,
 `/collections`, `/searches`.
 
 - `format` is `json` (default), `keys` or `versions`. Any other value,
@@ -437,7 +438,15 @@ Item listings and item-scoped tag listings use the same case-insensitive search.
 `qmode=everything` also searches stored full text.
 
 Item listings include `/items/top` for items without a parent and `/items/trash`
-for trashed items. Collection listings use `/collections/<key>/items` and
+for trashed items. `/items/<key>/children` lists direct children. Regular items
+can have child notes and attachments. Notes can have child attachments. PDF,
+EPUB and HTML attachments can have child annotations. A linked URL or an
+attachment with an unsupported content type returns 400. A missing parent
+returns 404. A key without note access also receives 404 for a note parent,
+matching xotero's single-item read. Upstream allows that key to list the
+note's attachments.
+
+Collection listings use `/collections/<key>/items` and
 `/collections/<key>/items/top`. These routes accept the item search, filter,
 sort and pagination parameters. The top listing also supports `format=versions`
 and `itemKey`.
