@@ -103,6 +103,12 @@ Under the same personal library path, the client uses
 Updating an existing setting requires a version and returns 428 when it is
 missing or 412 when it is stale. DELETE ignores the version header.
 Other setting keys and group setting writes return 405 at the gateway.
+
+A signed-in group editor can update one item with
+`PATCH /xotero/web/api/groups/<id>/items/<key>` and the current item version.
+The server checks the live session, group membership, editing policy, and
+write grant in the transaction that saves the edit. A missing group item
+returns 404, including when the client supplies version zero.
 See `global.web.config` and
 `global.web.gateway` in the contract inventory.
 
