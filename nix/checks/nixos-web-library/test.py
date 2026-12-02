@@ -74,7 +74,7 @@ sql = f"""
 machine.succeed(
     f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sql)}"
 )
-machine.succeed("install -d -m 750 -g nginx /run/web-library-tls")
+machine.succeed("install -d -m 751 -g nginx /run/web-library-tls")
 machine.succeed(
     "openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 "
     "-subj '/CN=Web Library test CA' -addext basicConstraints=critical,CA:TRUE "
@@ -338,3 +338,27 @@ with subtest("A reader assigns and removes a personal tag color"):
     print(output, flush=True)
     machine.copy_from_machine("/tmp/web-library-tag-colors.json")
     assert status == 0, status
+
+with subtest("Private group item titles respect group membership and grants"):
+    edit_sql = """
+        insert into users (id, username, display_name)
+            values (303, 'group-viewer', 'Group Viewer');
+        insert into library (id, kind) values (103, 'personal');
+        insert into personal_libraries (user_id, library_id)
+            values (303, 103);
+        insert into external_identities (issuer, subject, user_id)
+            values ('https://id.example.test', 'group-viewer', 303);
+        update groups set library_editing = 'members' where id = 909;
+        insert into group_memberships (group_id, user_id, role)
+            values (909, 101, 'member'), (910, 303, 'member');
+        insert into object (library_id, kind, key, version, data)
+            values (100, 'item', 'GRPBQQK2', 0, '{"key":"GRPBQQK2","version":0,
+                     "itemType":"book","title":"Read-only book","creators":[]}');
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(edit_sql)}"
+    )
+    machine.succeed(
+        f"cd /etc/xotero-test && sudo -u xotero python -m group_navigation {shlex.quote(api_origin)} --edit"
+    )
+    machine.copy_from_machine("/tmp/web-library-group-edit.json")

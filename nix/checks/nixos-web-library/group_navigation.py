@@ -1,11 +1,23 @@
 import json
+import os
 import sys
 import tempfile
+from hashlib import sha256
 from pathlib import Path
+from time import monotonic, sleep
 from urllib.parse import parse_qs, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser, web_get
-from playwright.sync_api import Page, Response, expect, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    Locator,
+    Page,
+    Response,
+    Route,
+    expect,
+    sync_playwright,
+)
+from psycopg import Connection, connect
 
 
 def check_navigation(page: Page, api_origin: str) -> None:
@@ -218,12 +230,239 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     personal_access()
 
 
+def check_group_edit(browser: Browser, api_origin: str) -> None:
+    api = api_origin + "/xotero/web/api"
+    editable_item = api + "/groups/909/items/GRPBQQK2"
+    readonly_item = api + "/groups/910/items/GRPBQQK2"
+
+    def sign_in(actor: str, user_id: int) -> Page:
+        page = browser.new_context(service_workers="block").new_page()
+
+        def login(route: Route) -> None:
+            request = route.request
+            if request.method == "POST":
+                route.continue_(
+                    headers=request.headers
+                    | {"authorization": f"Bearer fixture-{actor}-auth"}
+                )
+            else:
+                route.continue_()
+
+        page.route(api_origin + "/xotero/web/session", login)
+        page.goto(UI_ORIGIN)
+        page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
+        with page.expect_response(
+            lambda r: r.url == api_origin + "/xotero/web/config" and r.ok
+        ) as config:
+            page.get_by_role("button", name="Sign in").click()
+        assert config.value.json()["userID"] == user_id
+        page.unroute(api_origin + "/xotero/web/session")
+        return page
+
+    def open_book(page: Page, group_id: int, title: str) -> Locator:
+        tree = page.get_by_role("navigation", name="collection tree")
+        tree.locator(f'[role="treeitem"][data-key="g{group_id}"]').click()
+        row = page.locator('[role="row"][data-key="GRPBQQK2"]')
+        row.get_by_text(title, exact=True).click()
+        field = page.locator('[data-key="title"]')
+        expect(field.get_by_text(title, exact=True)).to_be_visible()
+        return field
+
+    def fresh_item(page: Page, url: str):
+        return page.evaluate(
+            """async url => {
+                const response = await fetch(url, {credentials: "include", cache: "no-store"});
+                if (!response.ok) throw new Error(String(response.status));
+                return response.json();
+            }""",
+            url,
+        )
+
+    def save_title(page: Page, field: Locator, title: str, version: int) -> int:
+        field.locator(".editable").click()
+        editor = field.get_by_role("textbox")
+        editor.fill(title)
+        with page.expect_response(
+            lambda r: (
+                r.url.partition("?")[0] == editable_item and r.request.method == "PATCH"
+            )
+        ) as saved:
+            editor.press("Enter")
+        response = saved.value
+        assert response.status == 204, (response.status, response.text())
+        assert response.request.header_value("if-unmodified-since-version") == str(
+            version
+        )
+        payload = response.request.post_data_json
+        assert isinstance(payload, dict) and payload["title"] == title
+        assert response.headers["cache-control"] == "no-store"
+        expect(field.get_by_text(title, exact=True)).to_be_visible()
+        assert int(response.headers["last-modified-version"]) == version + 1
+        return version + 1
+
+    def start_patch(
+        page: Page,
+        url: str,
+        version: int,
+        method: str = "PATCH",
+        csrf: str | None = None,
+    ) -> None:
+        page.evaluate(
+            """({url, version, method, csrf}) => {
+                window.groupEditResponse = fetch(new Request(url, {
+                    method,
+                    credentials: "include",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "If-Unmodified-Since-Version": String(version),
+                        "X-Xotero-CSRF": csrf ?? sessionStorage.getItem("csrfToken")
+                    },
+                    body: JSON.stringify({title: "Unexpected write"})
+                })).then(response => response.status);
+            }""",
+            {"url": url, "version": version, "method": method, "csrf": csrf},
+        )
+
+    def patch_status(page: Page) -> int:
+        return page.evaluate("window.groupEditResponse")
+
+    def snapshot(conn: Connection):
+        rows = conn.execute(
+            """select library.id, object.key, library.version, object.version, data
+               from library join object on object.library_id = library.id
+               where library.id in (99, 100) and object.kind = 'item'"""
+        ).fetchall()
+        return {
+            (lib, key): (version, item_version, data)
+            for lib, key, version, item_version, data in rows
+        }
+
+    editor = sign_in("reader", 101)
+    owner = sign_in("owner", 202)
+    viewer = sign_in("viewer", 303)
+    owner_title = "Owner revision"
+    editor_title = "Editor revision"
+    with connect("dbname=xotero host=/run/postgresql", autocommit=True) as db:
+        owner_version = save_title(
+            owner, open_book(owner, 909, "Shared reading"), owner_title, 0
+        )
+        owner_edit = fresh_item(editor, editable_item)
+        assert (owner_edit["data"]["title"], owner_edit["version"]) == (
+            owner_title,
+            owner_version,
+        )
+
+        editor_version = save_title(
+            editor, open_book(editor, 909, owner_title), editor_title, owner_version
+        )
+        final = fresh_item(owner, editable_item)
+        assert (final["data"]["title"], final["version"]) == (
+            editor_title,
+            editor_version,
+        )
+        stored = snapshot(db)
+        assert stored[99, "GRPBQQK2"] == (editor_version, editor_version, final["data"])
+
+        expect(
+            open_book(viewer, 910, "Read-only book").locator(".editable.disabled")
+        ).to_be_visible()
+        readonly = fresh_item(viewer, readonly_item)
+        start_patch(viewer, readonly_item, readonly["version"])
+        assert patch_status(viewer) == 403
+
+        token = next(
+            cookie["value"]
+            for cookie in editor.context.cookies([api_origin])
+            if cookie["name"] == "__Host-xotero-session"
+        )
+        key_row = db.execute(
+            "select api_key_id from web_sessions where token_hash=%s and user_id=101",
+            (sha256(token.encode()).digest(),),
+        ).fetchone()
+        assert key_row is not None
+        (key,) = key_row
+        db.execute(
+            "update api_key_all_groups_permissions set write=false where api_key_id=%s",
+            (key,),
+        )
+        assert fresh_item(editor, editable_item) == final
+        start_patch(editor, editable_item, editor_version)
+        assert patch_status(editor) == 403
+        db.execute(
+            "update api_key_all_groups_permissions set write=true where api_key_id=%s",
+            (key,),
+        )
+
+        start_patch(owner, editable_item, editor_version, csrf="0" * 64)
+        assert patch_status(owner) == 403
+        start_patch(owner, editable_item, owner_version)
+        assert patch_status(owner) == 412
+        start_patch(owner, editable_item, editor_version, method="POST")
+        assert patch_status(owner) == 405
+        start_patch(owner, editable_item.replace("GRPBQQK2", "MISSING2"), 0)
+        assert patch_status(owner) == 404
+        assert snapshot(db) == stored
+
+        with connect("dbname=xotero host=/run/postgresql") as blocker:
+            blocker.execute("select id from library where id=99 for update")
+            start_patch(editor, editable_item, editor_version)
+            deadline = monotonic() + 10
+            while True:
+                blocked = db.execute(
+                    """select exists(select 1 from pg_stat_activity
+                       where %s = any(pg_blocking_pids(pid)))""",
+                    (blocker.info.backend_pid,),
+                ).fetchone()
+                if blocked == (True,):
+                    break
+                assert monotonic() < deadline, (
+                    "PATCH did not reach the write transaction"
+                )
+                sleep(0.05)
+            blocker.execute(
+                "delete from group_memberships where group_id=909 and user_id=101"
+            )
+        assert patch_status(editor) == 403
+        start_patch(editor, editable_item, editor_version)
+        assert patch_status(editor) == 403
+        assert fresh_item(owner, editable_item) == final
+        assert snapshot(db) == stored
+
+    Path("/tmp/web-library-group-edit.json").write_text(
+        json.dumps(
+            {
+                "apiOrigin": api_origin,
+                "ownerVersion": owner_version,
+                "editorVersion": editor_version,
+                "storedTitle": editor_title,
+                "readOnlyPatch": 403,
+                "readGrantOnlyPatch": 403,
+                "invalidCsrfPatch": 403,
+                "stalePatch": 412,
+                "singleItemPost": 405,
+                "missingItemPatch": 404,
+                "inFlightRevocation": 403,
+                "afterRevocation": 403,
+                "databaseUnchangedByDenials": True,
+            }
+        )
+        + "\n"
+    )
+
+
 if __name__ == "__main__":
+    editing = sys.argv[2:] == ["--edit"]
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        if editing:
+            os.environ["XDG_CACHE_HOME"] = data
+            os.environ["XDG_CONFIG_HOME"] = data
         browser = launch_browser(playwright, data)
-        context = browser.new_context(service_workers="block")
-        member = context.new_page()
-        check_navigation(member, sys.argv[1])
-        owner = browser.new_context(service_workers="block")
-        check_member_removal(member, owner.new_page(), sys.argv[1])
+        if editing:
+            check_group_edit(browser, sys.argv[1])
+        else:
+            context = browser.new_context(service_workers="block")
+            member = context.new_page()
+            check_navigation(member, sys.argv[1])
+            owner = browser.new_context(service_workers="block")
+            check_member_removal(member, owner.new_page(), sys.argv[1])
         browser.close()

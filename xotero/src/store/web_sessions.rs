@@ -10,11 +10,11 @@ pub use super::audit::WebSessionAction;
 pub async fn authenticate_web_read<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     proof: Arc<WebSessionProof>,
-) -> sqlx::Result<Option<RequestContext>> {
+) -> sqlx::Result<Option<(RequestContext, bool)>> {
     let row = sqlx::query(
         "select s.user_id, s.library_id, u.username, u.display_name, k.id as api_key_id, \
                 k.token_hash, p.library, p.notes, p.files, \
-                (p.write and s.csrf_hash=$4) is true as write \
+                p.write, (s.csrf_hash=$4) is true as csrf_valid \
          from web_sessions s \
          join api_keys k on k.id=s.api_key_id and k.user_id=s.user_id \
          join api_key_user_permissions p on p.api_key_id=k.id \
@@ -37,17 +37,21 @@ pub async fn authenticate_web_read<'e>(
             .ok_or_else(|| sqlx::Error::Protocol("invalid web session key ID".into()))?;
         let key_digest = <Vec<u8>>::try_into(row.get("token_hash"))
             .map_err(|_| sqlx::Error::Protocol("invalid web session key digest".into()))?;
-        Ok(RequestContext {
-            credential: RequestCredential::WebSession { proof, key_digest },
-            principal,
-            permissions: Permissions {
-                library: row.get("library"),
-                notes: row.get("notes"),
-                files: row.get("files"),
-                write: row.get("write"),
+        let csrf_valid = row.get::<bool, _>("csrf_valid");
+        Ok((
+            RequestContext {
+                credential: RequestCredential::WebSession { proof, key_digest },
+                principal,
+                permissions: Permissions {
+                    library: row.get("library"),
+                    notes: row.get("notes"),
+                    files: row.get("files"),
+                    write: csrf_valid && row.get::<bool, _>("write"),
+                },
+                api_key_id: Some(api_key_id),
             },
-            api_key_id: Some(api_key_id),
-        })
+            csrf_valid,
+        ))
     })
     .transpose()
 }

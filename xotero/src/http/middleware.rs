@@ -274,7 +274,7 @@ pub(crate) async fn web_read(
         Err(status) => return status.into_response(),
     };
     let context = match store::authenticate_web_read(&state.pool, proof).await {
-        Ok(Some(context)) => context,
+        Ok(Some((context, _))) => context,
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return web_session::failure(),
     };
@@ -309,7 +309,8 @@ pub(crate) async fn web_write(
         Err(status) => return status.into_response(),
     };
     let context = match store::authenticate_web_read(&state.pool, proof).await {
-        Ok(Some(context)) => context,
+        Ok(Some((context, true))) => context,
+        Ok(Some((_, false))) => return StatusCode::FORBIDDEN.into_response(),
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return web_session::failure(),
     };

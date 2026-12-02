@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
-use crate::domain::{LibraryAccess, LibraryId};
+use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
 use crate::envelope::{AttachmentFile, Children, Library, LibraryKind};
 use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilter};
 
@@ -813,6 +813,15 @@ pub async fn write_one(
     };
     let library_id = access.library_id;
     let current = ListedObject::by_key(&mut tx, library_id, kind, key, true, true).await?;
+    if access.group_id.is_some()
+        && matches!(
+            &proof.context.credential,
+            RequestCredential::WebSession { .. }
+        )
+        && current.is_none()
+    {
+        return Ok(Missing);
+    }
     let current_version = current.as_ref().map(|object| object.version);
     let existing = current.and_then(|object| object.data);
     let is_item = kind == ListKind::Items;

@@ -30,17 +30,14 @@ pub(super) async fn lock_mutation_authority(
             let Some(csrf) = &session.csrf else {
                 return Ok(None);
             };
-            if access.group_id.is_some()
-                || access.library_id != original.principal.library_id
-                || session.origin != proof.config.web_origin
-            {
+            if session.origin != proof.config.web_origin {
                 return Ok(None);
             }
             let Some(candidate) = SessionCandidate::discover(conn, session).await? else {
                 return Ok(None);
             };
             if candidate.user() != original.principal.user_id.get()
-                || candidate.library() != access.library_id.get()
+                || candidate.library() != original.principal.library_id.get()
                 || Some(candidate.key) != original.api_key_id.map(|key| key.get())
             {
                 return Ok(None);

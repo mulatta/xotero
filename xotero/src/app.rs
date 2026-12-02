@@ -260,6 +260,11 @@ pub(crate) fn router(state: AppState) -> Router {
                         .route_layer(web_write_auth.clone()),
                 )
                 .route(
+                    "/groups/{id}/items/{key}",
+                    single_write(ListKind::Items, MethodFilter::PATCH)
+                        .route_layer(web_write_auth.clone()),
+                )
+                .route(
                     "/users/{id}/collections/{key}",
                     single_write(ListKind::Collections, MethodFilter::PATCH)
                         .route_layer(web_write_auth.clone()),
@@ -568,6 +573,7 @@ mod body_tests {
                 "DELETE",
                 false,
             ),
+            ("/xotero/web/api/groups/1/items/WEBBOOK2", "PATCH", false),
         ] {
             let request = Request::builder()
                 .method("OPTIONS")
@@ -746,7 +752,7 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn browser_gateway_requires_session_for_personal_writes() {
+    async fn browser_gateway_limits_session_writes() {
         let router = test_router();
         for (method, path, status) in [
             (
@@ -783,6 +789,21 @@ mod body_tests {
                 "PATCH",
                 "/xotero/web/api/users/1/collections/WEBCLL01",
                 StatusCode::FORBIDDEN,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/groups/1/items/WEBBOOK2",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/groups/1/items/WEBBOOK2",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/items/WEBBOOK2",
+                StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
                 "PATCH",

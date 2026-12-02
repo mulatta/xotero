@@ -119,11 +119,14 @@ testPkgs.testers.runNixOSTest {
           default "";
           "Bearer fixture-reader-auth" reader;
           include /run/web-library-tls/*.map;
+          "Bearer fixture-owner-auth" group-owner;
+          "Bearer fixture-viewer-auth" group-viewer;
         }
         map $oidc_subject $oidc_issuer {
           default "";
           reader https://id.example.test;
           group-owner https://id.example.test;
+          group-viewer https://id.example.test;
         }
         map "$http_cookie:$http_authorization:$http_x_xotero_csrf:$http_zotero_api_key" $fixture_credentials {
           ":::" absent;
@@ -236,7 +239,10 @@ testPkgs.testers.runNixOSTest {
       testPkgs.nss.tools
       testPkgs.openssl
       testPkgs.postgresql
-      (testPkgs.python3.withPackages (ps: [ ps.playwright ]))
+      (testPkgs.python3.withPackages (ps: [
+        ps.playwright
+        ps.psycopg
+      ]))
     ];
   };
 
