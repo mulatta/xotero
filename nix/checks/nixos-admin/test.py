@@ -410,8 +410,8 @@ try:
     assert sql(upgrade18,snapshot18)==saved18
     assert sql(upgrade18,"select version,checksum from _sqlx_migrations where version<=18 order by version")==checksums18
     assert sql(upgrade18,"select policy_limited from api_key_group_permissions")==[(False,)]
-    assert sql(upgrade18,"select max(version) from _sqlx_migrations")==[(22,)]
-    print("CHECKPOINT16_UPGRADE "+json.dumps({"from":18,"to":22,"preserved_keys":2,
+    assert sql(upgrade18,"select max(version) from _sqlx_migrations")==[(23,)]
+    print("CHECKPOINT16_UPGRADE "+json.dumps({"from":18,"to":23,"preserved_keys":2,
         "preserved_sessions":1,"preserved_personal_permissions":2,
         "preserved_all_group_permissions":1,"preserved_explicit_permissions":1,
         "legacy_explicit_policy_limited":False,"checksums_preserved":True}),flush=True)
@@ -446,13 +446,16 @@ try:
     start(upgrade19)
     for table in tables19:
         value="to_jsonb(t)-'subject_group_id'" if table=="audit_events" else "to_jsonb(t)"
+        if table=="pending_uploads":
+            value="to_jsonb(t)-'web_session_hash'"
         old_rows=" where id<="+str(last_audit19) if table=="audit_events" else ""
         assert sql(upgrade19,"select jsonb_agg("+value+" order by ("+value+")::text) from "+table+" t"+old_rows)==saved19[table],table
+    assert sql(upgrade19,"select count(*) from pending_uploads where web_session_hash is not null")==[(0,)]
     assert sql(upgrade19,"select subject_group_id from audit_events where id<=%s",(last_audit19,))==[(None,)]
     assert sql(upgrade19,"select policy_limited from api_key_group_permissions")==[(True,)]
     assert sql(upgrade19,"select version,checksum from _sqlx_migrations where version<=19 order by version")==checksums19
     assert sql(upgrade19,"select nextval(pg_get_serial_sequence('groups','id'))")==[(1901,)]
-    print("CHECKPOINT17_UPGRADE "+json.dumps({"from":19,"to":22,"all_old_fields_preserved":True,
+    print("CHECKPOINT17_UPGRADE "+json.dumps({"from":19,"to":23,"all_old_fields_preserved":True,
         "pending_uploaded_receipt_preserved":True,"sequence_high_water_preserved":True,
         "new_audit_subject_default":None,"checksums_preserved":True}),flush=True)
     upgrade20=database("transitions_upgrade20")
@@ -478,11 +481,12 @@ try:
     checksums20=sql(upgrade20,"select version,checksum from _sqlx_migrations order by version")
     start(upgrade20)
     for table in tables20:
+        value="to_jsonb(t)-'web_session_hash'" if table=="pending_uploads" else "to_jsonb(t)"
         old_rows=" where id<="+str(last_audit20) if table=="audit_events" else ""
-        assert sql(upgrade20,"select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text) from "+table+" t"+old_rows)==saved20[table],table
+        assert sql(upgrade20,"select jsonb_agg("+value+" order by ("+value+")::text) from "+table+" t"+old_rows)==saved20[table],table
     assert sql(upgrade20,"select version,checksum from _sqlx_migrations where version<=20 order by version")==checksums20
-    assert sql(upgrade20,"select max(version) from _sqlx_migrations")==[(22,)]
-    print("CHECKPOINT18_UPGRADE "+json.dumps({"from":20,"to":22,"all_populated_rows_preserved":True,
+    assert sql(upgrade20,"select max(version) from _sqlx_migrations")==[(23,)]
+    print("CHECKPOINT18_UPGRADE "+json.dumps({"from":20,"to":23,"all_populated_rows_preserved":True,
         "checksums_preserved":True,"owner_fk_and_unique_index_unchanged":True}),flush=True)
     print("CHECKPOINT13_BOOTSTRAP " + json.dumps(receipts, sort_keys=True), flush=True)
 finally:
@@ -724,7 +728,7 @@ try:
     print("CHECKPOINT14_PROXY "+json.dumps({"port":proxy.server_port,"backend":8189}),flush=True)
     assert sql(v16_snapshot)==preserved
     assert sql("select version,checksum from _sqlx_migrations where version<=16 order by version")==v16_checksums
-    assert sql("select max(version) from _sqlx_migrations")==[(22,)]
+    assert sql("select max(version) from _sqlx_migrations")==[(23,)]
     assert request("GET","/keys/current",extra=[("Zotero-API-Key",preserved_key)])[0]==200
     receipts["populated_v16_authority_audit_key_upgrade_preserved"]=True
     sql("insert into users(id,username,display_name) values(202,'second','Second'),(303,'disabled','Disabled')")
@@ -2026,7 +2030,8 @@ try:
         (web_owner,web_owner_csrf,origin,item_version,403),
     ]:
         assert web_edit("PATCH",item_path,patch,cookies,token,site,extra)[0]==status
-    assert web_edit("POST","/users/202/items/WEBREAD2/file",{},extra=item_version)[0]==405
+    file_status,_,_=web_edit("POST","/users/202/items/WEBREAD2/file",{},extra=item_version)
+    assert file_status==415,file_status
     assert web_edit("DELETE",item_path,{},extra=item_version)[0]==405
     assert web_edit("POST",f"/groups/{gid}/items",[])[0]==405
     status,body,_=web_read(read_item_path)

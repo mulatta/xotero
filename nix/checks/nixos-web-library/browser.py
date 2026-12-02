@@ -1,13 +1,16 @@
+import base64
+import hashlib
 import json
 import re
 import subprocess
 import sys
 import tempfile
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, sleep
 from typing import TypedDict
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from origin_links import launch_browser
 from playwright.sync_api import (
@@ -28,6 +31,9 @@ session_path = "/xotero/web/session"
 library_path = "/xotero/web/api/users/101"
 private_list_paths = {library_path + "/items", library_path + "/items/top"}
 items_path = library_path + "/items"
+storage_origin = "http://127.0.0.1:9000"
+storage_post_url = storage_origin + "/zotero"
+private_headers = {"authorization", "cookie", "zotero-api-key", "x-xotero-csrf"}
 template_path = "/xotero/web/api/items/new"
 
 
@@ -49,6 +55,7 @@ search: dict[str, list[str] | str] = {}
 fulltext: dict[str, list[str] | int | str | None] = {}
 trash_keys: dict[str, list[str]] = {}
 routing: dict[str, int | str | None] = {}
+upload_receipt: dict[str, int | str] = {}
 
 
 def record(response: Response) -> None:
@@ -85,6 +92,221 @@ def matches_search(response: Response, term: str, mode: str) -> bool:
         and query.get("qmode") == [mode]
         and query.get("format", ["json"]) == ["json"]
     )
+
+
+def post_file(page: Page, path: str, form: dict, csrf: str | None) -> dict:
+    return page.evaluate(
+        """async ({url, body, csrf}) => {
+            const headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "If-None-Match": "*",
+            };
+            if (csrf !== null) headers["X-Xotero-CSRF"] = csrf;
+            const response = await fetch(new Request(url, {
+                method: "POST", credentials: "include", headers, body,
+            }));
+            return {status: response.status, body: await response.text()};
+        }""",
+        {"url": api_origin + path, "body": urlencode(form), "csrf": csrf},
+    )
+
+
+def signed_post(page: Page, policy: dict, payload: bytes, prefix: str | None = None):
+    return page.request.post(
+        policy["url"],
+        headers={"Content-Type": policy["contentType"], "Origin": ui_origin},
+        data=(prefix or policy["prefix"]).encode()
+        + payload
+        + policy["suffix"].encode(),
+        max_redirects=0,
+    )
+
+
+def file_view(page: Page, file_path: str) -> dict:
+    return page.evaluate(
+        """async url => {
+            const response = await fetch(url, {credentials: "include", cache: "no-store"});
+            return {status: response.status, body: await response.text()};
+        }""",
+        api_origin + file_path + "/view/url",
+    )
+
+
+def assert_uploaded_bytes(page: Page, file_path: str, expected: bytes) -> None:
+    view = file_view(page, file_path)
+    assert view["status"] == 200, view["status"]
+    url = view["body"]
+    assert urlsplit(url).netloc == urlsplit(storage_origin).netloc
+    downloaded = page.request.get(url, max_redirects=0)
+    assert downloaded.status == 200, downloaded.status
+    assert downloaded.body() == expected
+
+
+def upload_native_file(page: Page) -> None:
+    payload = b"w9\x00\x80\xff\n"
+    filename = "w9.bin"
+    before = len(network)
+    page.get_by_title("New Item", exact=True).click()
+    expect(page.get_by_text("Upload File", exact=True)).to_be_visible()
+    with (
+        page.expect_response(
+            lambda r: (
+                r.url.split("?", 1)[0] == api_origin + template_path
+                and parse_qs(urlsplit(r.url).query).get("linkMode") == ["imported_file"]
+            )
+        ) as template,
+        page.expect_response(
+            lambda r: (
+                r.url.split("?", 1)[0] == api_origin + items_path
+                and r.request.method == "POST"
+            )
+        ) as created,
+        page.expect_response(
+            lambda r: (
+                r.url.startswith(api_origin + items_path + "/")
+                and r.url.endswith("/file")
+                and r.request.method == "POST"
+                and (r.request.post_data or "").startswith("md5=")
+            )
+        ) as approved,
+        page.expect_response(
+            lambda r: r.url == storage_post_url and r.request.method == "POST"
+        ) as stored,
+        page.expect_response(
+            lambda r: (
+                r.url.startswith(api_origin + items_path + "/")
+                and r.url.endswith("/file")
+                and r.request.method == "POST"
+                and (r.request.post_data or "").startswith("upload=")
+            )
+        ) as registered,
+    ):
+        page.locator(".btn-file input[type=file][data-no-toggle]").set_input_files(
+            {
+                "name": filename,
+                "mimeType": "application/octet-stream",
+                "buffer": payload,
+            }
+        )
+    assert template.value.status == 200
+    assert created.value.status == 200
+    batch = created.value.json()
+    assert set(batch["successful"]) == {"0"} and not batch["failed"], batch
+    item = batch["successful"]["0"]
+    assert item["data"]["filename"] == filename
+    assert not item["data"].get("parentItem")
+    key = item["key"]
+    file_path = f"{items_path}/{key}/file"
+    assert approved.value.status == 200
+    assert approved.value.url == registered.value.url == api_origin + file_path
+    approval_form = parse_qs(approved.value.request.post_data or "")
+    assert set(approval_form) == {"md5", "filename", "filesize", "mtime"}
+    assert approval_form["md5"] == [
+        hashlib.md5(payload, usedforsecurity=False).hexdigest()
+    ]
+    assert approval_form["filename"] == [filename]
+    assert approval_form["filesize"] == [str(len(payload))]
+    policy = approved.value.json()
+    assert parse_qs(registered.value.request.post_data or "") == {
+        "upload": [policy["uploadKey"]]
+    }
+    assert stored.value.status == 201
+    assert registered.value.status == 204
+    assert registered.value.headers["last-modified-version"].isdigit()
+    for response in (approved.value, registered.value):
+        headers = response.request.all_headers()
+        assert {"cookie", "x-xotero-csrf"} <= headers.keys()
+        assert {"authorization", "zotero-api-key"}.isdisjoint(headers)
+    assert private_headers.isdisjoint(stored.value.request.all_headers())
+    assert stored.value.headers["access-control-allow-origin"] == ui_origin
+    writes = [
+        (entry["origin"], entry["path"], entry["status"])
+        for entry in network[before:]
+        if entry["method"] == "POST"
+    ]
+    assert writes == [
+        (api_origin, items_path, 200),
+        (api_origin, file_path, 200),
+        (storage_origin, "/zotero", 201),
+        (api_origin, file_path, 204),
+    ], writes
+    assert_uploaded_bytes(page, file_path, payload)
+    replay = signed_post(page, policy, b"x" * len(payload))
+    assert replay.status == 201, replay.status
+    assert_uploaded_bytes(page, file_path, payload)
+    upload_receipt.update(
+        key=key,
+        storage=stored.value.status,
+        registration=registered.value.status,
+        version=int(registered.value.headers["last-modified-version"]),
+    )
+
+
+def prepare_revoked_upload(page: Page, csrf: str) -> tuple[str, str]:
+    response = page.request.post(
+        api_origin + items_path,
+        headers={"Origin": ui_origin, "X-Xotero-CSRF": csrf},
+        data=[
+            {
+                "itemType": "attachment",
+                "linkMode": "imported_file",
+                "title": "Unregistered browser attachment",
+                "filename": "unregistered.bin",
+                "contentType": "application/octet-stream",
+            }
+        ],
+    )
+    assert response.status == 200, response.status
+    key = response.json()["successful"]["0"]["key"]
+    path = f"{items_path}/{key}/file"
+    payload = b"hello"
+    form = {
+        "md5": hashlib.md5(payload, usedforsecurity=False).hexdigest(),
+        "filename": "unregistered.bin",
+        "filesize": len(payload),
+        "mtime": 1,
+    }
+    assert post_file(page, path, form, None)["status"] == 403
+    oversized = post_file(page, path, {**form, "filesize": 256 * 1024 * 1024 + 1}, csrf)
+    assert oversized["status"] == 413, oversized["status"]
+
+    def approve() -> dict:
+        response = post_file(page, path, form, csrf)
+        assert response["status"] == 200, response["status"]
+        policy = json.loads(response["body"])
+        assert policy["url"] == storage_post_url
+        return policy
+
+    policy = approve()
+    match = re.search(r'name="Policy"\r\n\r\n([^\r\n]+)', policy["prefix"])
+    assert match is not None
+    document = json.loads(base64.b64decode(match[1]))
+    expires = datetime.fromisoformat(document["expiration"])
+    assert 0 < (expires - datetime.now(UTC)).total_seconds() <= 300
+    key_condition = next(
+        cond["key"]
+        for cond in document["conditions"]
+        if isinstance(cond, dict) and "key" in cond
+    )
+    assert ["content-length-range", len(payload), len(payload)] in document[
+        "conditions"
+    ]
+    switched_key = policy["prefix"].replace(
+        f'name="key"\r\n\r\n{key_condition}\r\n',
+        f'name="key"\r\n\r\n{key_condition}.other\r\n',
+    )
+    assert switched_key != policy["prefix"]
+    assert 400 <= signed_post(page, policy, payload, switched_key).status < 500
+    assert 400 <= signed_post(page, policy, payload + b"!").status < 500
+    assert signed_post(page, policy, b"wrong").status == 201
+    assert post_file(page, path, {"upload": policy["uploadKey"]}, csrf)["status"] == 400
+    assert file_view(page, path)["status"] == 404
+
+    policy = approve()
+    assert signed_post(page, policy, payload).status == 201
+    assert file_view(page, path)["status"] == 404
+    upload_receipt["unregisteredKey"] = key
+    return path, policy["uploadKey"]
 
 
 def try_patch(
@@ -234,14 +456,11 @@ try:
         def check_destination(request: Request) -> None:
             if urlsplit(request.url).scheme not in {"http", "https"}:
                 return
-            if signed_url and request.url == signed_url:
+            if (signed_url and request.url == signed_url) or (
+                request.method == "POST" and request.url == storage_post_url
+            ):
                 headers = request.all_headers()
-                assert {
-                    "authorization",
-                    "cookie",
-                    "zotero-api-key",
-                    "x-xotero-csrf",
-                }.isdisjoint(headers)
+                assert private_headers.isdisjoint(headers)
                 return
             if request.url.startswith((ui_origin + "/", api_origin + "/")):
                 return
@@ -1070,6 +1289,10 @@ try:
             "If-Unmodified-Since-Version": str(version),
         }
         assert try_patch(page, wrong_library, proof, {"title": "Denied"}) == 403
+        root.click()
+        upload_native_file(page)
+        revoked_file_path, revoked_upload = prepare_revoked_upload(page, csrf)
+
         saved_cookies = context.storage_state()
         with page.expect_response(
             lambda response: response.url == api_origin + session_path + "/logout"
@@ -1098,6 +1321,11 @@ try:
             stale_page, key_path, proof, {"title": "Logged out"}
         )
         assert edit["afterLogout"] == 401
+        revoked_registration = post_file(
+            stale_page, revoked_file_path, {"upload": revoked_upload}, csrf
+        )
+        assert revoked_registration["status"] == 401, revoked_registration["status"]
+        upload_receipt["afterLogout"] = revoked_registration["status"]
         assert (
             try_patch(
                 stale_page, collection_path, collection_proof, {"name": "Logged out"}
@@ -1114,6 +1342,13 @@ try:
         expect(page.get_by_title("New Item", exact=True)).to_be_visible()
         csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
         assert isinstance(csrf, str) and csrf
+        assert (
+            post_file(page, revoked_file_path, {"upload": revoked_upload}, csrf)[
+                "status"
+            ]
+            == 403
+        )
+        assert file_view(page, revoked_file_path)["status"] == 404
         proof["X-Xotero-CSRF"] = csrf
         subprocess.run(
             [
@@ -1145,8 +1380,11 @@ try:
         for entry in network:
             if entry["path"].startswith("/xotero/web/"):
                 assert entry["origin"] == api_origin, entry
-            elif entry["origin"] == "http://127.0.0.1:9000":
-                assert entry["path"] == "/zotero/notes.txt", entry
+            elif entry["origin"] == storage_origin:
+                assert (entry["method"], entry["path"]) in {
+                    ("GET", "/zotero/notes.txt"),
+                    ("POST", "/zotero"),
+                }, entry
             elif entry["origin"] != third_origin:
                 assert entry["origin"] == ui_origin, entry
         browser.close()
@@ -1156,6 +1394,7 @@ finally:
         "external": external,
         "pageErrors": page_errors,
         "edit": edit,
+        "upload": upload_receipt,
         "collection": collection,
         "search": search,
         "fulltext": fulltext,

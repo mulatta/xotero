@@ -274,6 +274,7 @@ pub struct PendingUpload {
     pub group_id: Option<GroupId>,
     pub authorizer_key_hash: Vec<u8>,
     pub bootstrap_user_id: Option<UserId>,
+    pub web_session_hash: Option<Vec<u8>>,
     pub item_key: String,
     pub expected_md5: Option<String>,
     pub blob_key: String,
@@ -284,6 +285,10 @@ pub struct PendingUpload {
     pub mtime: i64,
     pub compressed: bool,
     pub state: PendingUploadState,
+}
+
+fn browser_staging_key(blob_key: &str) -> String {
+    format!("{blob_key}.post")
 }
 
 struct UploadAuthority {
@@ -365,6 +370,12 @@ impl UploadAuthority {
 }
 
 impl PendingUpload {
+    pub(crate) fn browser_staging_key(&self) -> Option<String> {
+        self.web_session_hash
+            .as_ref()
+            .map(|_| browser_staging_key(&self.blob_key))
+    }
+
     pub(crate) async fn authorized(&self, pool: &PgPool, config: &Config) -> sqlx::Result<bool> {
         let mut conn = pool.acquire().await?;
         let Some(authority) = UploadAuthority::resolve(
@@ -407,7 +418,7 @@ async fn lock_file_authorities(
     };
     let (caller_hash, session) = match &context.credential {
         RequestCredential::ApiKey(token) => (Sha256::digest(token.as_bytes()).into(), None),
-        RequestCredential::WebSession { proof, key_digest } if !scope.write => {
+        RequestCredential::WebSession { proof, key_digest } => {
             let Some(candidate) =
                 super::web_sessions::SessionCandidate::discover(conn, proof).await?
             else {
@@ -421,8 +432,13 @@ async fn lock_file_authorities(
             }
             (*key_digest, Some((proof, candidate)))
         }
-        RequestCredential::WebSession { .. } => return Ok(None),
     };
+    if let Some(upload) = upload {
+        let session_hash = session.as_ref().map(|(proof, _)| proof.token.as_slice());
+        if upload.web_session_hash.as_deref() != session_hash {
+            return Ok(None);
+        }
+    }
     let mut credentials = vec![(
         caller_hash.as_slice(),
         context
@@ -592,7 +608,15 @@ async fn lock_file_authorities(
         }
     }
     if let Some((proof, candidate)) = session {
-        if !candidate.valid_read(conn, proof).await? {
+        let valid = if scope.write {
+            let Some(csrf) = &proof.csrf else {
+                return Ok(None);
+            };
+            candidate.valid_item_write(conn, proof, csrf).await?
+        } else {
+            candidate.valid_read(conn, proof).await?
+        };
+        if !valid {
             return Ok(None);
         }
     }
@@ -735,7 +759,7 @@ pub(super) async fn remove_file_reference(
 const PENDING_UPLOAD_COLUMNS: &str = "\
     library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
     item_key, expected_md5, blob_key, md5, upload_md5, filename, filesize, \
-    mtime, compressed, state";
+    mtime, compressed, state, web_session_hash";
 
 fn pending_upload_from_row(row: PgRow) -> PendingUpload {
     let bootstrap_user_id = row
@@ -749,6 +773,7 @@ fn pending_upload_from_row(row: PgRow) -> PendingUpload {
             .map(|id| GroupId::new(id).expect("pending upload group IDs are positive")),
         authorizer_key_hash: row.get("authorizer_key_hash"),
         bootstrap_user_id,
+        web_session_hash: row.get("web_session_hash"),
         item_key: row.get("item_key"),
         expected_md5: row.get("expected_md5"),
         blob_key: row.get("blob_key"),
@@ -778,9 +803,9 @@ pub async fn create_pending_upload(
         "insert into pending_uploads ( \
              token_hash, library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
              item_key, expected_md5, blob_key, md5, upload_md5, filename, \
-             filesize, mtime, compressed, state \
+             filesize, mtime, compressed, web_session_hash, state \
          ) values ( \
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
              'authorized' \
          )",
     )
@@ -798,6 +823,7 @@ pub async fn create_pending_upload(
     .bind(upload.filesize)
     .bind(upload.mtime)
     .bind(upload.compressed)
+    .bind(&upload.web_session_hash)
     .execute(pool)
     .await?;
     Ok(())
@@ -914,6 +940,7 @@ pub async fn reset_interrupted_pending_uploads(pool: &PgPool) -> sqlx::Result<()
 pub struct PendingUploadGarbage {
     pub token_hash: Vec<u8>,
     pub blob_key: String,
+    pub staging_key: Option<String>,
 }
 
 pub async fn pending_upload_cleanup_cutoff(pool: &PgPool) -> sqlx::Result<String> {
@@ -935,6 +962,8 @@ pub async fn claim_pending_upload_garbage(
              select token_hash from pending_uploads \
              where created_at <= $2::text::timestamptz \
                and (gc_attempted_at is null or gc_attempted_at < $2::text::timestamptz) \
+               and (web_session_hash is null or expires_at <= $2::text::timestamptz \
+                    or expires_at = 'infinity'::timestamptz) \
                and ((state = 'discarded' and (expires_at <> 'infinity'::timestamptz \
                     or gc_attempted_at is null \
                     or gc_attempted_at < $2::text::timestamptz - interval '1 minute')) \
@@ -948,7 +977,7 @@ pub async fn claim_pending_upload_garbage(
          update pending_uploads p set state = 'deleting', \
              gc_attempted_at = greatest(p.gc_attempted_at, clock_timestamp(), $2::text::timestamptz) \
          from candidates c where p.token_hash = c.token_hash \
-         returning p.token_hash, p.blob_key",
+         returning p.token_hash, p.blob_key, p.web_session_hash is not null as browser",
     )
     .bind(limit)
     .bind(cutoff)
@@ -956,9 +985,15 @@ pub async fn claim_pending_upload_garbage(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|row| PendingUploadGarbage {
-            token_hash: row.get("token_hash"),
-            blob_key: row.get("blob_key"),
+        .map(|row| {
+            let blob_key: String = row.get("blob_key");
+            PendingUploadGarbage {
+                token_hash: row.get("token_hash"),
+                staging_key: row
+                    .get::<bool, _>("browser")
+                    .then(|| browser_staging_key(&blob_key)),
+                blob_key,
+            }
         })
         .collect())
 }
@@ -1148,6 +1183,10 @@ pub async fn register_file(
     if let Some(old_blob) = old_blob {
         blobs.push(old_blob);
     }
+    let staging_key = upload.browser_staging_key();
+    if let Some(key) = &staging_key {
+        blobs.push(key);
+    }
     lock_blob_keys(&mut tx, &blobs).await?;
     // Fresh post-lock state forbids publication after a GC claim, including a
     // failed deletion or crash between remote success and tombstone persistence.
@@ -1207,6 +1246,16 @@ pub async fn register_file(
     .bind(&upload.filename)
     .execute(&mut *tx)
     .await?;
+    if let Some(staging_key) = staging_key {
+        sqlx::query(
+            "insert into blob_retirements (blob_key, not_before) \
+             select $2, expires_at from pending_uploads where token_hash = $1",
+        )
+        .bind(token_hash)
+        .bind(staging_key)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query("delete from pending_uploads where token_hash = $1")
         .bind(token_hash)
         .execute(&mut *tx)

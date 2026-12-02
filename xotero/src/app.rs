@@ -270,6 +270,10 @@ pub(crate) fn router(state: AppState) -> Router {
                         .route_layer(web_write_auth.clone()),
                 )
                 .route(
+                    "/users/{id}/items/{key}/file",
+                    post(file_post).route_layer(web_write_auth.clone()),
+                )
+                .route(
                     "/users/{id}/settings/{key}",
                     put(setting_write)
                         .delete(setting_delete)
@@ -485,6 +489,16 @@ mod body_tests {
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
             exporter: None,
         }
+    }
+
+    #[tokio::test]
+    async fn web_file_post_requires_session() {
+        let request = Request::post("/xotero/web/api/users/1/items/WEBATT22/file")
+            .header("origin", "https://library.example.test")
+            .body(Body::empty())
+            .unwrap();
+        let response = test_router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

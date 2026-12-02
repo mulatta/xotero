@@ -18,8 +18,8 @@ cors = {
     "CORSRules": [
         {
             "AllowedOrigins": ["https://library.example.test"],
-            "AllowedMethods": ["GET"],
-            "AllowedHeaders": ["Range"],
+            "AllowedMethods": ["GET", "POST"],
+            "AllowedHeaders": ["Range", "Content-Type"],
             "ExposeHeaders": ["Content-Range"],
         }
     ]
@@ -120,7 +120,7 @@ with subtest("Web Library negotiates a personal stream subscription"):
     )
 
 status, output = machine.execute(
-    f"cd /etc/xotero-test && python -m browser {shlex.quote(title)} {shlex.quote(term)} {shlex.quote(api_origin)}"
+    f"cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem python -m browser {shlex.quote(title)} {shlex.quote(term)} {shlex.quote(api_origin)}"
 )
 print(output, flush=True)
 machine.copy_from_machine("/tmp/web-library-network.json")
@@ -132,6 +132,13 @@ report = json.loads(machine.succeed("cat /tmp/web-library-network.json"))
 edit = report["edit"]
 key = edit["key"]
 assert re.fullmatch(r"[2-9A-NP-Z]{8}", key)
+upload = report["upload"]
+uploaded_key = upload["key"]
+unregistered_key = upload["unregisteredKey"]
+assert re.fullmatch(r"[2-9A-NP-Z]{8}", uploaded_key)
+assert re.fullmatch(r"[2-9A-NP-Z]{8}", unregistered_key)
+assert upload["storage"] == 201 and upload["registration"] == 204
+assert upload["afterLogout"] == 401
 if api_origin != "https://library.example.test":
     with subtest("Chromium preflights reach the API"):
         requests = machine.succeed("cat /var/log/nginx/web-preflight.log").splitlines()
@@ -139,6 +146,7 @@ if api_origin != "https://library.example.test":
         for method, path in [
             ("POST", "/xotero/web/session"),
             ("POST", "/xotero/web/api/users/101/items"),
+            ("POST", f"/xotero/web/api/users/101/items/{uploaded_key}/file"),
             ("PATCH", f"/xotero/web/api/users/101/items/{key}"),
         ]:
             assert any(
@@ -168,9 +176,25 @@ assert (
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored)}"
     ).strip()
-    == "5|1"
+    == "7|1"
 )
 
+
+with subtest("Only the verified browser attachment has a registered file"):
+    stored_file = f"""
+        select item_key, filename, filesize, file.version, object.version
+        from file join personal_libraries using (library_id)
+        join object using (library_id)
+        where user_id = 101 and object.kind = 'item' and object.key = item_key
+          and item_key in ('{uploaded_key}', '{unregistered_key}')
+    """
+    version = int(upload["version"])
+    assert (
+        machine.succeed(
+            f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored_file)}"
+        ).strip()
+        == f"{uploaded_key}|w9.bin|6|{version}|{version}"
+    )
 
 with subtest(
     "Moving a renamed collection persists its parent and advances the library version"
@@ -182,7 +206,7 @@ with subtest(
     stored_collection = f"""
         select count(*), count(*) filter (
             where key = '{collection_key}' and object.version = {int(collection["version"])}
-              and library.version = object.version
+              and library.version > object.version
               and data->>'parentCollection' = 'WEBCLL23'
               and data->>'name' = '{title} collection renamed'
         )
