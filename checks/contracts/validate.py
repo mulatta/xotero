@@ -19,6 +19,7 @@ ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 SUBTEST_HEADER = r'with subtest\(\s*"{}"\s*\):'
 PROOF_UNITS = {
+    "nix/checks/nixos-exports/default.nix": SUBTEST_HEADER,
     "nix/checks/nixos-sync/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-key-auth/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-admin/test.py": r'receipts\["{}"\] *=(?!=)',
