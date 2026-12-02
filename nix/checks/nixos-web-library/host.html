@@ -42,12 +42,21 @@
         }
         const resource = url.pathname.slice(libraryPath.length);
         if (csrfToken && url.origin === apiOrigin &&
-            ((method === "POST" && [itemsPath, libraryPath + "/collections"].includes(url.pathname)) ||
+            ((method === "POST" && ([itemsPath, libraryPath + "/collections"].includes(url.pathname) ||
+              (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)))) ||
              (method === "PATCH" && url.pathname.startsWith(libraryPath + "/") &&
               /^\/(items|collections)\/[2-9A-NP-Z]{8}$/.test(resource)))) {
           const headers = new Headers(init?.headers);
           headers.set("X-Xotero-CSRF", csrfToken);
           return apiFetch(url.pathname + url.search, { ...init, headers });
+        }
+        if (method === "POST" && init?.body instanceof ArrayBuffer) {
+          const headers = new Headers();
+          const contentType = new Headers(init.headers).get("Content-Type");
+          if (contentType) {
+            headers.set("Content-Type", contentType);
+          }
+          return send(input, { ...init, headers, credentials: "omit", redirect: "error" });
         }
         return send(input, init);
       };
@@ -106,7 +115,7 @@
               isExternal: false,
               isPublic: false,
               isReadOnly: !csrfToken,
-              isFileUploadAllowed: false,
+              isFileUploadAllowed: Boolean(csrfToken),
             }],
           },
           streamingApiUrl: "",

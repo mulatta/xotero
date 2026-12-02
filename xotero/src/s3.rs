@@ -1,11 +1,5 @@
 //! S3-compatible object storage for attachment bytes (Cloudflare R2 in
 //! production, RustFS in the integration test).
-//!
-//! Local disk is not used. Uploads are streamed *through* this server: the
-//! client POSTs the bytes here, the server verifies the md5, then PUTs the
-//! object to the bucket. Downloads are served by redirecting the client to a
-//! short-lived pre-signed GET URL, so the bytes are read straight from the
-//! bucket and the read path never passes back through this server.
 
 use std::collections::HashMap;
 
@@ -59,6 +53,56 @@ impl Storage {
             bucket,
             presign_ttl: cfg.presign_ttl,
         })
+    }
+
+    pub async fn signed_upload(
+        &self,
+        key: &str,
+        size: u32,
+        boundary: &str,
+    ) -> Result<serde_json::Value, S3Error> {
+        use s3::post_policy::{PostPolicyField as Field, PostPolicyValue as Value};
+        use std::fmt::Write;
+
+        let policy = s3::PostPolicy::new(300)
+            .condition(Field::Key, Value::Exact(key.into()))?
+            .condition(Field::ContentLengthRange, Value::Range(size, size))?
+            .condition(Field::SuccessActionStatus, Value::Exact("201".into()))?;
+        let post = self.bucket.presign_post(policy).await?;
+        let mut prefix = String::new();
+        for (name, value) in post.fields {
+            write!(
+                prefix,
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .expect("writing to a string");
+        }
+        write!(
+            prefix,
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"attachment\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .expect("writing to a string");
+        Ok(serde_json::json!({
+            "url": post.url,
+            "contentType": format!("multipart/form-data; boundary={boundary}"),
+            "prefix": prefix,
+            "suffix": format!("\r\n--{boundary}--\r\n"),
+        }))
+    }
+
+    pub async fn copy_upload(&self, source: &str, destination: &str) -> Result<bool, S3Error> {
+        match self
+            .bucket
+            .copy_object_internal(source, destination)
+            .await?
+        {
+            200 => Ok(true),
+            404 => Ok(false),
+            status => Err(S3Error::HttpFailWithBody(
+                status,
+                "copy upload failed".into(),
+            )),
+        }
     }
 
     /// Store the object, failing on a non-success status from the backend.
@@ -168,7 +212,7 @@ impl Storage {
                 if status != 404 {
                     return Err(S3Error::HttpFailWithBody(
                         status,
-                        "legacy object verification failed".into(),
+                        "object verification failed".into(),
                     ));
                 }
                 // Error documents have a separate fixed cap. Never turn a
@@ -217,7 +261,7 @@ impl Storage {
         tokio::time::timeout(timeout, verify).await.map_err(|_| {
             S3Error::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                "legacy object verification timed out",
+                "object verification timed out",
             ))
         })?
     }

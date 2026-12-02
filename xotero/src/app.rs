@@ -259,7 +259,11 @@ pub(crate) fn router(state: AppState) -> Router {
                 .route(
                     "/users/{id}/collections/{key}",
                     single_write(ListKind::Collections, MethodFilter::PATCH)
-                        .route_layer(web_write_auth),
+                        .route_layer(web_write_auth.clone()),
+                )
+                .route(
+                    "/users/{id}/items/{key}/file",
+                    post(file_post).route_layer(web_write_auth),
                 )
                 .fallback(web_session::not_found),
         )
@@ -433,6 +437,16 @@ mod body_tests {
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
         })
+    }
+
+    #[tokio::test]
+    async fn web_file_post_requires_session() {
+        let request = Request::post("/xotero/web/api/users/1/items/WEBATT22/file")
+            .header("origin", "https://library.example.test")
+            .body(Body::empty())
+            .unwrap();
+        let response = test_router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
