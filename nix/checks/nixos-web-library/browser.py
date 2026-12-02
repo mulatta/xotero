@@ -686,7 +686,7 @@ try:
         root = library.get_by_role("treeitem", name="Web page one", exact=True)
         nested = library.get_by_role("treeitem", name="Web page two", exact=True)
         for node, collection_key, item_key in (
-            (root, "WEBCLL01", "WEBBOOK2"),
+            (root, "WEBCLL23", "WEBBOOK2"),
             (nested, "WEBCLL02", "WEBFULL2"),
         ):
             node.click()
@@ -717,7 +717,7 @@ try:
             expect(node).to_have_attribute("aria-selected", "true")
             expect(rows).to_have_count(1)
             expect(rows).to_have_attribute("data-key", item_key)
-            if collection_key == "WEBCLL01":
+            if collection_key == "WEBCLL23":
                 root_url = collection_url
                 root.press("ArrowRight")
                 expect(nested).to_be_visible()
@@ -889,6 +889,58 @@ try:
             )
             == 1
         )
+
+        parent_key = "WEBCLL23"
+        parent = tree.locator(f'[data-collection-key="{parent_key}"]')
+        expect(node).to_have_attribute("aria-level", "2")
+        move_start = len(network)
+        node.hover()
+        node.get_by_title("More", exact=True).click()
+        page.get_by_text("Move Collection", exact=True).filter(visible=True).click()
+        picker = page.get_by_role("dialog", name="Select Collection")
+        picker_library = picker.locator('[role="treeitem"][aria-level="1"]')
+        if picker_library.get_attribute("aria-expanded") == "false":
+            picker_library.get_by_title("Expand", exact=True).click()
+        picker.locator(f'[data-collection-key="{parent_key}"]').click()
+        with page.expect_response(
+            lambda r: (
+                r.url.split("?", 1)[0] == collection_url and r.request.method == "PATCH"
+            )
+        ) as move:
+            picker.get_by_role("button", name="Move", exact=True).click()
+        assert move.value.status == 204, move.value.status
+        assert move.value.request.post_data_json == {"parentCollection": parent_key}
+        move_headers = move.value.request.all_headers()
+        assert int(move_headers["if-unmodified-since-version"]) == renamed_version
+        assert move_headers["x-xotero-csrf"] == csrf
+        assert "__Host-xotero-session=" in move_headers["cookie"]
+        moved_version = int(move.value.headers["last-modified-version"])
+        assert moved_version == renamed_version + 1
+        expect(picker).to_have_count(0)
+
+        def assert_moved() -> None:
+            expect(parent).to_be_visible()
+            if parent.get_attribute("aria-expanded") == "false":
+                parent.get_by_title("Expand", exact=True).click()
+            expect(parent).to_have_attribute("aria-expanded", "true")
+            children = tree.locator(f'[id="{parent.get_attribute("aria-owns")}"]')
+            moved = children.get_by_role("treeitem", name=renamed, exact=True)
+            expect(moved).to_have_attribute("data-collection-key", collection_key)
+            expect(moved).to_have_attribute("aria-level", "3")
+            expect(node).to_have_count(1)
+
+        assert_moved()
+        page.reload()
+        assert_moved()
+        mutations = [
+            (entry["method"], entry["path"])
+            for entry in network[move_start:]
+            if entry["method"] in {"POST", "PUT", "PATCH", "DELETE"}
+            and 200 <= entry["status"] < 300
+        ]
+        assert mutations == [("PATCH", collection_path)], mutations
+        collection.update(version=moved_version, parent=parent_key)
+        collection_proof["If-Unmodified-Since-Version"] = str(moved_version)
 
         for target, headers in [
             (collections_url, {}),

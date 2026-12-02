@@ -41,7 +41,7 @@ sql = f"""
     select library_id, 'item', 'WEBBOOK2', 0,
            jsonb_build_object('key', 'WEBBOOK2', 'version', 0, 'itemType', 'book',
                               'title', '{title}', 'inPublications', true, 'creators', jsonb_build_array(),
-                              'collections', jsonb_build_array('WEBCLL01'),
+                              'collections', jsonb_build_array('WEBCLL23'),
                               'tags', jsonb_build_array(jsonb_build_object('tag', 'Manuscripts')))
     from personal_libraries where user_id = 101;
     insert into object (library_id, kind, key, version, data)
@@ -56,8 +56,8 @@ sql = f"""
            jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name,
                               'parentCollection', fixture.parent)
     from personal_libraries
-    cross join (values ('WEBCLL01', 'Web page one', 'false'::jsonb),
-                       ('WEBCLL02', 'Web page two', '"WEBCLL01"'::jsonb)) fixture(key, name, parent)
+    cross join (values ('WEBCLL23', 'Web page one', 'false'::jsonb),
+                       ('WEBCLL02', 'Web page two', '"WEBCLL23"'::jsonb)) fixture(key, name, parent)
     where user_id = 101;
     insert into object (library_id, kind, key, version, data)
     select library_id, 'item', 'WEBATT22', 0,
@@ -151,17 +151,23 @@ assert (
 )
 
 
-with subtest("Renaming a personal collection persists its name and version"):
+with subtest(
+    "Moving a renamed collection persists its parent and advances the library version"
+):
     collection = report["collection"]
     collection_key = collection["key"]
     assert re.fullmatch(r"[2-9A-NP-Z]{8}", collection_key)
+    assert collection["parent"] == "WEBCLL23"
     stored_collection = f"""
         select count(*), count(*) filter (
-            where key = '{collection_key}' and version = {int(collection["version"])}
+            where key = '{collection_key}' and object.version = {int(collection["version"])}
+              and library.version = object.version
+              and data->>'parentCollection' = 'WEBCLL23'
               and data->>'name' = '{title} collection renamed'
         )
         from object join personal_libraries using (library_id)
-        where user_id = 101 and kind = 'collection'
+        join library on library.id = object.library_id
+        where personal_libraries.user_id = 101 and object.kind = 'collection'
     """
     assert (
         machine.succeed(
