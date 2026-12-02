@@ -2,11 +2,13 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 
 let
   cfg = config.services.xotero;
+  translationPort = 1969;
 
   credName = name: "key-${name}";
   # XOTERO_KEYS: "<role>:%d/<cred>" entries; %d is the systemd credentials dir.
@@ -17,6 +19,7 @@ in
 {
   options.services.xotero = {
     enable = lib.mkEnableOption "self-hosted Zotero sync server";
+    translationServer.enable = lib.mkEnableOption "local Zotero item exports";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -256,7 +259,12 @@ in
     systemd.services.xotero = {
       description = "Self-hosted Zotero sync server";
       wantedBy = [ "multi-user.target" ];
-      after = [ "network.target" ] ++ lib.optional cfg.createLocalDatabase "postgresql.service";
+      after = [
+        "network.target"
+      ]
+      ++ lib.optional cfg.createLocalDatabase "postgresql.service"
+      ++ lib.optional cfg.translationServer.enable "xotero-translation.service";
+      wants = lib.optional cfg.translationServer.enable "xotero-translation.service";
       requires = lib.optional cfg.createLocalDatabase "postgresql.service";
 
       environment = {
@@ -289,6 +297,9 @@ in
       }
       // lib.optionalAttrs (cfg.keys != { }) {
         XOTERO_KEYS = keyManifest;
+      }
+      // lib.optionalAttrs cfg.translationServer.enable {
+        XOTERO_TRANSLATION_ADDR = "127.0.0.1:${toString translationPort}";
       };
 
       serviceConfig = {
@@ -312,6 +323,29 @@ in
         PrivateTmp = true;
         PrivateDevices = true;
         NoNewPrivileges = true;
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+          "AF_UNIX"
+        ];
+      };
+    };
+
+    systemd.services.xotero-translation = lib.mkIf cfg.translationServer.enable {
+      description = "Local Zotero item translation engine";
+      environment = {
+        DEBUG_LEVEL = "0";
+        NODE_CONFIG = builtins.toJSON {
+          host = "127.0.0.1";
+          port = translationPort;
+        };
+      };
+      serviceConfig = {
+        ExecStart = utils.escapeSystemdExecArg (lib.getExe pkgs.translation-server);
+        Restart = "on-failure";
+        DynamicUser = true;
+        IPAddressDeny = "any";
+        IPAddressAllow = "127.0.0.1/32";
         RestrictAddressFamilies = [
           "AF_INET"
           "AF_INET6"

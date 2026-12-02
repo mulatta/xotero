@@ -4,6 +4,8 @@
 //! [`Listing`] or [`ItemQuery`] without touching the database — so the filter/sort/paginate
 //! semantics can be unit-tested. `store::query_items` turns the result into SQL.
 
+use crate::handlers::exports::ExportFormat;
+
 /// Multi-valued query parameters. axum's `Query<HashMap>` collapses repeated
 /// keys, but Zotero's `tag` filter repeats the key to mean AND, so we keep every
 /// occurrence and decode percent-escapes once.
@@ -83,8 +85,6 @@ impl QMode {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unsupported;
 
-/// Response format of a listing. atom, bib and the export formats are not
-/// served, so they parse to `Unsupported` rather than falling back to JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Json,
@@ -283,6 +283,7 @@ impl Direction {
 #[derive(Debug)]
 pub struct Listing {
     pub format: Format,
+    pub export: Option<ExportFormat>,
     pub sort: Sort,
     pub direction: Direction,
     /// Page size; 0 means unlimited.
@@ -293,7 +294,16 @@ pub struct Listing {
 
 impl Listing {
     pub fn parse(params: &Params, kind: ListKind) -> Result<Self, Unsupported> {
-        let format = Format::parse(params.get("format"))?;
+        let requested = params.get("format");
+        let export = requested.and_then(ExportFormat::parse);
+        let format = if export.is_some() {
+            if kind != ListKind::Items || params.get("url").is_some() {
+                return Err(Unsupported);
+            }
+            Format::Json
+        } else {
+            Format::parse(requested)?
+        };
 
         // Upstream moves `sort=asc|desc` to the direction of the default sort.
         let raw_sort = params.get("sort");
@@ -339,6 +349,7 @@ impl Listing {
 
         Ok(Listing {
             format,
+            export,
             sort,
             direction,
             limit,
@@ -352,7 +363,9 @@ impl Listing {
     /// (such as `key`) are dropped.
     pub fn link_params(&self, params: &Params) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
-        if self.format != Format::Json {
+        if let Some(export) = self.export {
+            out.push(("format".into(), export.name.into()));
+        } else if self.format != Format::Json {
             out.push(("format".into(), self.format.name().into()));
         }
         if self.sort != Sort::DateModified {
@@ -920,7 +933,6 @@ mod tests {
             "format=bogus",
             "format=atom",
             "format=bib",
-            "format=ris",
             "sort=bogus",
             "sort=numItems",
             "sort=itemKeyList",
@@ -931,6 +943,23 @@ mod tests {
         }
         assert!(listing("sort=creator", ListKind::Collections).is_err());
         assert!(listing("sort=publisher", ListKind::Searches).is_err());
+    }
+
+    #[test]
+    fn item_export_uses_the_listing_window_and_rejects_remote_input() {
+        let params = Params::parse(Some("format=bibtex&start=10&limit=200"));
+        let export = Listing::parse(&params, ListKind::Items).unwrap();
+        assert_eq!((export.start, export.limit), (10, 100));
+        assert_eq!(
+            export.link_params(&params),
+            pairs(&[("format", "bibtex"), ("limit", "100")])
+        );
+        assert!(Listing::parse(&params, ListKind::Collections).is_err());
+        assert!(listing(
+            "format=bibtex&url=https%3A%2F%2Fexample.test",
+            ListKind::Items
+        )
+        .is_err());
     }
 
     #[test]

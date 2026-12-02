@@ -142,6 +142,10 @@ async fn main() {
     .expect("bootstrap identity");
     let state = AppState {
         uploads: Arc::new(tokio::sync::Semaphore::new(config.upload_concurrency)),
+        exporter: config
+            .translation_addr
+            .map(crate::handlers::exports::Exporter::new)
+            .map(Arc::new),
         config,
         pool,
         storage,

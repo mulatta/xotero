@@ -46,6 +46,7 @@ pub(crate) struct AppState {
     pub(crate) pool: PgPool,
     pub(crate) storage: Arc<s3::Storage>,
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
+    pub(crate) exporter: Option<Arc<crate::handlers::exports::Exporter>>,
 }
 
 fn read_routes() -> Router<AppState> {
@@ -443,6 +444,7 @@ mod body_tests {
             upload_parts: 2,
             upload_max_bytes: 256 * 1024 * 1024,
             upload_timeout: Duration::from_secs(300),
+            translation_addr: None,
         };
         AppState {
             config: Arc::new(config),
@@ -451,6 +453,7 @@ mod body_tests {
                 .unwrap(),
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
+            exporter: None,
         }
     }
 

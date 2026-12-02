@@ -53,6 +53,7 @@ testPkgs.testers.runNixOSTest {
     services.xotero = {
       enable = true;
       publicUrl = "https://${apiHost}";
+      translationServer.enable = true;
       bootstrapUserId = 101;
       bootstrapUsername = "reader";
       bootstrapDisplayName = "Reader";
@@ -183,6 +184,7 @@ testPkgs.testers.runNixOSTest {
     systemd.services.nginx.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.after = [ "rustfs.service" ];
 
+    environment.etc."xotero-test/selected_exports.py".source = ./selected_exports.py;
     environment.etc."xotero-test/browser.py".source = ./browser.py;
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;

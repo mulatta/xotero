@@ -80,6 +80,7 @@ buildNpmPackage {
   postPatch = ''
     echo '${inventory.lock_sha256}  package-lock.json' | sha256sum -c -
     ${sourceChecks}
+    substituteInPlace src/server.js --replace-fail "jsonLimit: '5mb'" "jsonLimit: '32mb'"
     ${lib.concatStringsSep "\n" (
       lib.mapAttrsToList (path: src: ''
         rm -rf ${path}

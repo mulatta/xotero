@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 
 use hmac::digest::CtOutput;
 use sha2::{Digest, Sha256};
@@ -29,6 +30,7 @@ pub(crate) struct Config {
     pub(crate) database_url: String,
     pub(crate) s3: s3::Config,
     pub(crate) upload_concurrency: usize,
+    pub(crate) translation_addr: Option<SocketAddr>,
     pub(crate) upload_parts: usize,
     pub(crate) upload_max_bytes: u64,
     pub(crate) upload_timeout: std::time::Duration,
@@ -71,6 +73,13 @@ impl Config {
             Err(std::env::VarError::NotPresent) => api_origin.clone(),
             Err(_) => panic!("invalid XOTERO_WEB_LIBRARY_ORIGIN"),
         };
+        let translation_addr = match std::env::var("XOTERO_TRANSLATION_ADDR") {
+            Ok(value) => {
+                Some(translation_address(&value).unwrap_or_else(|error| panic!("{error}")))
+            }
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => panic!("invalid XOTERO_TRANSLATION_ADDR"),
+        };
         Self {
             keys,
             login_kdf_key: load_login_kdf_key(),
@@ -86,6 +95,7 @@ impl Config {
             },
             library_id,
             public_url,
+            translation_addr,
             api_origin,
             web_origin,
             bind,
@@ -102,6 +112,14 @@ impl Config {
             )),
         }
     }
+}
+
+fn translation_address(value: &str) -> Result<SocketAddr, &'static str> {
+    value
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|address| address.ip().is_loopback() && address.port() != 0)
+        .ok_or("XOTERO_TRANSLATION_ADDR must be a loopback socket address")
 }
 
 fn web_library_origin(value: &str, api_origin: &str) -> Result<String, &'static str> {
@@ -363,6 +381,22 @@ mod tests {
             assert!(web_library_origin(url, api).is_err(), "{url}");
         }
         assert!(web_library_origin("https://ui.example.test", "http://api.example.test").is_err());
+    }
+
+    #[test]
+    fn translation_only_accepts_loopback_socket_addresses() {
+        for value in ["127.0.0.1:1969", "[::1]:1969"] {
+            assert!(translation_address(value).is_ok(), "{value}");
+        }
+        for value in [
+            "127.0.0.1:0",
+            "http://127.0.0.1:1969",
+            "localhost:1969",
+            "192.0.2.1:1969",
+            "0.0.0.0:1969",
+        ] {
+            assert!(translation_address(value).is_err(), "{value}");
+        }
     }
 
     #[test]

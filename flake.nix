@@ -83,6 +83,7 @@
         # nixosTest needs a linux VM, so wire it only on linux systems.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           nixos-admin = import ./nix/checks/nixos-admin { inherit pkgs self; };
+          nixos-exports = import ./nix/checks/nixos-exports { inherit pkgs self; };
           nixos-key-auth = import ./nix/checks/nixos-key-auth { inherit pkgs self; };
           nixos-operations = import ./nix/checks/nixos-operations { inherit pkgs self; };
           nixos-sync = import ./nix/checks/nixos-sync { inherit pkgs self; };

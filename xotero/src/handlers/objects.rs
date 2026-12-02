@@ -275,6 +275,17 @@ async fn listing_response(
         &mut PgConnection,
     ) -> Result<(Vec<store::ListedObject>, i64), ListingFailure>,
 ) -> Result<Response, ListingFailure> {
+    let export = if let Some(format) = listing.export {
+        let Some(exporter) = &state.exporter else {
+            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        };
+        let Ok(permit) = exporter.slots.try_acquire() else {
+            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        };
+        Some((format, exporter, permit))
+    } else {
+        None
+    };
     let mut tx = store::listing_snapshot(&state.pool).await?;
     let (objects, total) = fetch(&mut tx).await?;
     let version = store::current_version(&mut *tx, request_library()).await?;
@@ -287,7 +298,7 @@ async fn listing_response(
     }
     let response = match listing.format {
         query::Format::Json => {
-            let values = envelopes(
+            let mut values = envelopes(
                 &mut tx,
                 &state.config.public_url,
                 kind,
@@ -295,6 +306,27 @@ async fn listing_response(
                 publications,
             )
             .await?;
+            if let Some((format, exporter, _permit)) = export {
+                tx.commit().await?;
+                for value in &mut values {
+                    let uri = value["links"]["self"]["href"].take();
+                    let Value::Object(mut data) = value["data"].take() else {
+                        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+                    };
+                    data.insert("uri".into(), uri);
+                    for field in ["creators", "tags"] {
+                        data.entry(field)
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                    }
+                    data.swap_remove("notes");
+                    data.swap_remove("attachments");
+                    if !request_permissions().notes {
+                        data.swap_remove("note");
+                    }
+                    *value = Value::Object(data);
+                }
+                return Ok(exporter.response(format, headers, &values).await);
+            }
             (headers, Json(values)).into_response()
         }
         // Zotero's `getKeys()` splits the body on '\n'; upstream ends it with one.
@@ -513,6 +545,7 @@ pub(crate) async fn items_top(
     };
     let batch_keys = q.item_keys.as_ref().filter(|_| {
         q.listing.format == query::Format::Json
+            && q.listing.export.is_none()
             && [
                 "q",
                 "qmode",

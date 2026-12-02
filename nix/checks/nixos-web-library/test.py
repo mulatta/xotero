@@ -206,17 +206,20 @@ with subtest("A reader opens the selected book's attachments in five fresh profi
         select library_id, 'item', fixture.key, 0,
                jsonb_strip_nulls(jsonb_build_object(
                    'key', fixture.key, 'version', 0, 'itemType', fixture.item_type,
-                   'title', fixture.title, 'parentItem', fixture.parent,
+                   'title', fixture.title, 'parentItem', fixture.parent, 'date', fixture.year,
+                   'creators', case when fixture.author is not null then jsonb_build_array(
+                       jsonb_build_object('creatorType', 'author', 'firstName', 'Alex',
+                                          'lastName', fixture.author)) end,
                    'linkMode', case when fixture.parent is not null then 'linked_url' end,
                    'url', case when fixture.parent is not null then 'https://example.test/' end
                ))
         from personal_libraries
         cross join (values
-            ('PARENT22', 'book', 'First source', null),
-            ('PARENT33', 'book', 'Second source', null),
-            ('ATTACH22', 'attachment', 'First source appendix', 'PARENT22'),
-            ('ATTACH33', 'attachment', 'Second source appendix', 'PARENT33')
-        ) fixture(key, item_type, title, parent)
+            ('PARENT22', 'book', 'First source', null, 'Reed', '1994'),
+            ('PARENT33', 'book', 'Second source', null, 'Shaw', '2007'),
+            ('ATTACH22', 'attachment', 'First source appendix', 'PARENT22', null, null),
+            ('ATTACH33', 'attachment', 'Second source appendix', 'PARENT33', null, null)
+        ) fixture(key, item_type, title, parent, author, year)
         where user_id = 101
     """
     machine.succeed(
@@ -232,6 +235,11 @@ with subtest("A reader opens the selected book's attachments in five fresh profi
         if status:
             failed_profiles.append(profile)
     assert not failed_profiles, failed_profiles
+
+with subtest("A reader downloads two selected books in three formats"):
+    machine.wait_for_unit("xotero-translation.service")
+    machine.wait_for_open_port(1969)
+    print(machine.succeed(f"cd /etc/xotero-test && python -m selected_exports {shlex.quote(api_origin)}"))
 
 with subtest("A member opens a group and loses access when its owner removes them"):
     machine.succeed("printf 'group notes' | aws s3 cp - s3://zotero/group-notes.txt")
