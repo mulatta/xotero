@@ -17,6 +17,7 @@ from xml.etree import ElementTree
 
 TOKEN = "export-fixture-key"
 NO_NOTES = "export-without-notes"
+UNAVAILABLE_TOKEN = "fixture-alice-key"
 SELECTION = {"itemKey": "BQQK2222", "includeTrashed": 1}
 
 
@@ -62,11 +63,13 @@ def sql(statement):
     ).strip()
 
 
-def create(path, entries):
-    status, headers, body = request(f"{path}?format=versions&since=0")
+def create(path, entries, *, token=TOKEN):
+    status, headers, body = request(f"{path}?format=versions&since=0", token=token)
     assert status == 200, (path, status, body)
     version = headers["last-modified-version"]
-    status, headers, body = request(path, method="POST", data=entries, version=version)
+    status, headers, body = request(
+        path, token=token, method="POST", data=entries, version=version
+    )
     assert status == 200, (path, status, body)
     written = int(headers["last-modified-version"])
     assert written > int(version), (path, version, written)
@@ -86,20 +89,37 @@ def create(path, entries):
 def seed():
     digest = hashlib.sha256(TOKEN.encode()).hexdigest()
     restricted = hashlib.sha256(NO_NOTES.encode()).hexdigest()
+    unavailable = hashlib.sha256(UNAVAILABLE_TOKEN.encode()).hexdigest()
     sql(f"""
-        insert into library (id, version, kind) values (304, 0, 'group');
+        insert into users (id, username, display_name) values (101, 'alice', 'Alice');
+        insert into library (id, version, kind) values (101, 0, 'personal'), (304, 0, 'group');
+        insert into personal_libraries (user_id, library_id) values (101, 101);
         insert into groups (id, library_id, owner_user_id, name)
         values (303, 304, 1, 'Export group');
-        insert into group_memberships (group_id, user_id, role) values (303, 1, 'owner');
+        insert into group_memberships (group_id, user_id, role)
+        values (303, 1, 'owner'), (303, 101, 'member');
         insert into api_keys (id, user_id, name, token_hash) values
         (7101, 1, 'export', decode('{digest}', 'hex')),
-        (7102, 1, 'no notes', decode('{restricted}', 'hex'));
+        (7102, 1, 'no notes', decode('{restricted}', 'hex')),
+        (7103, 101, 'unavailable export', decode('{unavailable}', 'hex'));
         insert into api_key_user_permissions (api_key_id, library, notes, write, files)
-        values (7101, true, true, true, false), (7102, true, false, false, false);
+        values (7101, true, true, true, false), (7102, true, false, false, false),
+               (7103, true, false, true, false);
         insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
-        values (7101, 1, 303, true, true);
+        values (7101, 1, 303, true, true), (7103, 101, 303, true, false);
     """)
 
+    create(
+        "/users/101/items",
+        [
+            {
+                "key": "BQQK2222",
+                "itemType": "book",
+                "title": "Export unavailable fixture",
+            }
+        ],
+        token=UNAVAILABLE_TOKEN,
+    )
     for scope, title in (
         ("/users/1", "Personal Selected"),
         ("/groups/303", "Group Selected"),
@@ -489,11 +509,38 @@ def verify_limits():
             server.join()
 
 
+def verify_unavailable(personal_fixtures, group_fixtures):
+    failures = []
+    for scope, fixtures in (
+        ("personal", personal_fixtures),
+        ("private-group", group_fixtures),
+    ):
+        contract = f"{scope}.failure.export-unavailable"
+        fixture = next(case for case in fixtures if case["contract"] == contract)
+        req, expected = fixture["request"], fixture["response"]
+        path = f"{req['path']}?{urlencode(req['query'])}"
+        status, headers, body = request(
+            path, token=req["headers"]["Zotero-API-Key"], method=req["method"]
+        )
+        mime = headers.get("content-type")
+        try:
+            assert status == expected["status"]
+            assert mime == expected["headers"]["Content-Type"]
+            assert json.loads(body) == expected["body"]
+        except (AssertionError, ValueError):
+            failures.append((contract, path, expected, (status, mime, body)))
+        else:
+            print(contract)
+
+    assert selected_get("json", **SELECTION)[0] == 200
+    assert not failures, failures
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "offline":
-        status, _, body = selected_get("bibtex", **SELECTION)
-        assert status == 503, (status, body)
-        assert selected_get("json", **SELECTION)[0] == 200
+        verify_unavailable(
+            *(json.loads(Path(path).read_text()) for path in sys.argv[2:])
+        )
     elif sys.argv[1] == "limits":
         verify_limits()
     else:

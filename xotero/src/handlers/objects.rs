@@ -10,7 +10,7 @@ use axum::{
 use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
 
-use crate::error::{server_error, unsupported};
+use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
     conflict, csv_of, current_headers, header_value, json_version, link_header,
@@ -155,7 +155,7 @@ pub(crate) async fn read_one(
 ) -> Response {
     let params = query::Params::parse(raw);
     if !matches!(params.get("format"), None | Some("json")) {
-        return unsupported(HeaderMap::new());
+        return listing_error(StatusCode::BAD_REQUEST, HeaderMap::new());
     }
     let not_found = || (StatusCode::NOT_FOUND, "Not found").into_response();
     if !valid_object_key(key) {
@@ -246,7 +246,7 @@ pub(crate) async fn read(
 /// 400 for a listing request that `query` rejected.
 async fn reject(state: &AppState) -> Response {
     match current_headers(state).await {
-        Ok(headers) => unsupported(headers),
+        Ok(headers) => listing_error(StatusCode::BAD_REQUEST, headers),
         Err(error) => server_error("unsupported version", error),
     }
 }
@@ -284,10 +284,16 @@ async fn listing_response(
 ) -> Result<Response, ListingFailure> {
     let export = if let Some(format) = listing.export {
         let Some(exporter) = &state.exporter else {
-            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+            return Ok(listing_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                HeaderMap::new(),
+            ));
         };
         let Ok(permit) = exporter.slots.try_acquire() else {
-            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+            return Ok(listing_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                HeaderMap::new(),
+            ));
         };
         Some((format, exporter, permit))
     } else {
@@ -320,7 +326,10 @@ async fn listing_response(
                 tx.commit().await?;
                 for value in &mut values {
                     let Value::Object(mut data) = value["data"].take() else {
-                        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+                        return Ok(listing_error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            HeaderMap::new(),
+                        ));
                     };
                     for field in ["creators", "tags"] {
                         data.entry(field)

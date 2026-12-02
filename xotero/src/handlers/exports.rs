@@ -9,6 +9,8 @@ use axum::{
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
+use crate::error::listing_error;
+
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -90,7 +92,7 @@ impl Exporter {
         }
 
         let Some(body) = self.translate(format, input.0).await else {
-            return (StatusCode::SERVICE_UNAVAILABLE, headers).into_response();
+            return listing_error(StatusCode::SERVICE_UNAVAILABLE, headers);
         };
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(format.mime));
         headers.insert(

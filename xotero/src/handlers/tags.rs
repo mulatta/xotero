@@ -8,7 +8,7 @@ use axum::{
     Extension, Json,
 };
 
-use crate::error::{server_error, unsupported};
+use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
     conflict, current_headers, header_value, link_header, precondition, version_headers,
@@ -27,7 +27,7 @@ pub(crate) fn tags_route(scope: TagScope) -> MethodRouter<AppState> {
                 Ok(q) => q,
                 Err(_) => {
                     return match current_headers(&state).await {
-                        Ok(headers) => unsupported(headers),
+                        Ok(headers) => listing_error(StatusCode::BAD_REQUEST, headers),
                         Err(error) => server_error("tags version", error),
                     }
                 }

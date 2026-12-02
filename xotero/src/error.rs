@@ -10,15 +10,13 @@ pub(crate) fn server_error(context: &str, error: sqlx::Error) -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
-/// A listing request with a format, sort, direction or `since` xotero does not
-/// serve. `headers` carries the library's `Last-Modified-Version`.
-pub(crate) fn unsupported(mut headers: HeaderMap) -> Response {
+pub(crate) fn listing_error(status: StatusCode, mut headers: HeaderMap) -> Response {
     headers.insert(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static("application/json"),
     );
     (
-        StatusCode::BAD_REQUEST,
+        status,
         headers,
         r#"{"error":"Unsupported API combination"}"#,
     )

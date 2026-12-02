@@ -6,6 +6,7 @@
 
 let
   testPkgs = pkgs.extend self.overlays.default;
+  unavailableCheck = "python3 ${./test.py} offline ${../../../checks/contracts/data/personal.json} ${../../../checks/contracts/data/private-group.json}";
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-exports";
@@ -87,7 +88,8 @@ testPkgs.testers.runNixOSTest {
   + ''
     with subtest("upstream outage returns 503"):
         machine.succeed("systemctl stop xotero-translation.service")
-        machine.succeed("python3 ${./test.py} offline")
+        outage_status, outage_output = machine.execute("${unavailableCheck} 2>&1")
+        print(outage_output)
     with subtest("translation request and response limits"):
         print(machine.succeed("python3 ${./test.py} limits", timeout=90))
     with subtest("disabled export returns 503"):
@@ -98,6 +100,10 @@ testPkgs.testers.runNixOSTest {
             "systemctl daemon-reload && systemctl restart xotero.service"
         )
         machine.wait_for_open_port(8189)
-        machine.succeed("python3 ${./test.py} offline")
+        machine.wait_for_open_port(1969)
+        disabled_status, disabled_output = machine.execute("${unavailableCheck} 2>&1")
+        print(disabled_output)
+    with subtest("unavailable exports match personal and private group fixtures"):
+        assert outage_status == disabled_status == 0, (outage_output, disabled_output)
   '';
 }
