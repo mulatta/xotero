@@ -237,7 +237,7 @@ impl Sort {
         Some(match self {
             Sort::DateModified | Sort::ServerDateModified => "data->>'dateModified'",
             Sort::DateAdded | Sort::AddedBy => "data->>'dateAdded'",
-            Sort::Title => "data->>'title'",
+            Sort::Title => "sort_title",
             Sort::Creator => "sort_creator",
             Sort::Date => "date_year",
             Sort::ItemType => "item_type",
@@ -1083,7 +1083,7 @@ mod tests {
         // Empty-first sorts: empties are the lowest values.
         assert_eq!(
             order("sort=title"),
-            "nullif(data->>'title', '') asc nulls first, version asc, key asc"
+            "nullif(sort_title, '') asc nulls first, version asc, key asc"
         );
         assert_eq!(
             order("sort=date"),

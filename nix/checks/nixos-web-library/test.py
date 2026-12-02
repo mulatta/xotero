@@ -277,12 +277,15 @@ with subtest("A reader opens a member group, reloads it, and goes back"):
 with subtest("A reader adds and removes a tag on a personal item"):
     machine.succeed(f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}")
 
-with subtest("Creator sorting survives reloading the collection"):
+with subtest("Title sort order across pages and creator sort order after reload"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)
-        select library_id, 'collection', 'SRTCQ222', 0,
-               '{"key":"SRTCQ222","version":0,"name":"Sort fixtures"}'
-        from personal_libraries where user_id = 101;
+        select library_id, 'collection', fixture.key, 0,
+               jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name)
+        from personal_libraries
+        cross join (values ('SRTCQ222', 'Sort fixtures'), ('TTLCQ222', 'Title sort fixtures'))
+            fixture(key, name)
+        where user_id = 101;
         insert into object (library_id, kind, key, version, data)
         select library_id, 'item', fixture.key, 0, jsonb_build_object(
             'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
@@ -293,6 +296,20 @@ with subtest("Creator sorting survives reloading the collection"):
             ('SRTBK444', 'Third', '[{"creatorType":"editor","lastName":"Zulu"},
                                     {"creatorType":"author","lastName":"Able"}]'::jsonb)
         ) fixture(key, title, creators)
+        where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0, jsonb_build_object(
+            'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+            'collections', jsonb_build_array('TTLCQ222'))
+        from personal_libraries cross join (values
+            ('TTLBBK22', ''),
+            ('TTLBBK23', 'A Yarrow'),
+            ('TTLBBK24', 'An Ash'),
+            ('TTLBBK25', 'Cedar'),
+            ('TTLBBK26', 'The Alder'),
+            ('TTLBBK27', '“Willow”'),
+            ('TTLBBK28', 'Yew')
+        ) fixture(key, title)
         where user_id = 101
     """
     machine.succeed(

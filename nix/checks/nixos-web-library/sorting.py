@@ -2,8 +2,8 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import UI_ORIGIN, launch_browser
-from playwright.sync_api import Response, expect, sync_playwright
+from origin_links import UI_ORIGIN, launch_browser, web_get
+from playwright.sync_api import Page, Response, expect, sync_playwright
 
 api_origin = sys.argv[1]
 listing = api_origin + "/xotero/web/api/users/101/collections/SRTCQ222/items/top"
@@ -17,11 +17,57 @@ def collection_listing(response: Response) -> bool:
     )
 
 
+def check_title_sort(page: Page) -> None:
+    endpoint = api_origin + "/xotero/web/api/users/101/collections/TTLCQ222/items/top"
+    ascending = [
+        "TTLBBK22",
+        "TTLBBK23",
+        "TTLBBK24",
+        "TTLBBK25",
+        "TTLBBK26",
+        "TTLBBK27",
+        "TTLBBK28",
+    ]
+
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "GET"
+            and response.url.partition("?")[0] == endpoint
+        )
+    ) as opened:
+        page.get_by_role("treeitem", name="Title sort fixtures", exact=True).click()
+
+    response = opened.value
+    assert response.ok, (response.url, response.status)
+    query = parse_qs(urlsplit(response.url).query)
+    assert query["sort"] == ["title"] and query["direction"] == ["asc"], query
+    actual = [item["key"] for item in response.json()]
+    assert actual == ascending, (response.url, actual, ascending)
+    rows = page.locator('.items-table[role="grid"] [role="row"][data-key]')
+    expect(rows).to_have_count(len(ascending))
+    for row, key in enumerate(ascending):
+        expect(rows.nth(row)).to_have_attribute("data-key", key)
+    expect(rows.nth(5)).to_contain_text("“Willow”")
+
+    limit = 6
+    for direction, keys in (("asc", ascending), ("desc", ascending[::-1])):
+        for start in (0, limit):
+            url = f"{endpoint}?sort=title&direction={direction}&start={start}&limit={limit}"
+            items = web_get(page, url, "include")
+            actual = [item["key"] for item in items]
+            assert actual == keys[start : start + limit], (
+                url,
+                actual,
+                keys[start : start + limit],
+            )
+
+
 with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     browser = launch_browser(playwright, data)
     page = browser.new_page(service_workers="block")
     page.goto(UI_ORIGIN)
     page.get_by_role("button", name="Sign in").click()
+    check_title_sort(page)
     with page.expect_response(collection_listing) as opened:
         page.get_by_role("treeitem", name="Sort fixtures", exact=True).click()
 
