@@ -10,16 +10,19 @@ use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilte
 
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
-fn object_json(row: PgRow) -> Value {
+fn object_json(row: PgRow, kind: &str) -> Value {
     let version = row.get("version");
     serde_json::json!({
         "key": row.get::<String, _>("key"),
         "version": version,
-        "data": read_data(row.get("data"), version),
+        "data": read_data(kind, row.get("data"), version),
     })
 }
 
-fn read_data(mut data: Value, version: i64) -> Value {
+fn read_data(kind: &str, mut data: Value, version: i64) -> Value {
+    if kind == "collection" && data.is_object() && data["parentCollection"].is_null() {
+        data["parentCollection"] = Value::Bool(false);
+    }
     if let Some(stored_version) = data.get_mut("version") {
         *stored_version = Value::from(version);
     }
@@ -132,7 +135,7 @@ pub async fn objects(
     let version = super::current_version(&mut *tx, library_id).await?;
     tx.commit().await?;
     Ok((
-        Value::Array(rows.into_iter().map(object_json).collect()),
+        Value::Array(rows.into_iter().map(|row| object_json(row, kind)).collect()),
         version,
     ))
 }
@@ -301,7 +304,7 @@ impl ListedObject {
                 version,
                 data: row
                     .get::<Option<Value>, _>("data")
-                    .map(|data| read_data(data, version)),
+                    .map(|data| read_data(kind, data, version)),
             }
         }))
     }
@@ -312,6 +315,7 @@ impl ListedObject {
 /// `start` runs past the end (a window count would vanish with the rows).
 async fn fetch_page(
     conn: &mut PgConnection,
+    kind: &str,
     listing: &Listing,
     order: impl FnOnce(&mut QueryBuilder<Postgres>),
     filters: impl Fn(&mut QueryBuilder<Postgres>),
@@ -344,7 +348,7 @@ async fn fetch_page(
             ListedObject {
                 key: row.get("key"),
                 version,
-                data: with_data.then(|| read_data(row.get("data"), version)),
+                data: with_data.then(|| read_data(kind, row.get("data"), version)),
             }
         })
         .collect();
@@ -361,6 +365,7 @@ pub async fn query_items(
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
+        "item",
         &q.listing,
         |sql| {
             if let (Sort::ItemKeyList, Some(keys)) = (q.listing.sort, &q.item_keys) {
@@ -397,6 +402,7 @@ pub async fn query_named(
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
+        kind,
         listing,
         |sql| {
             sql.push(listing.order_by(listing.sort.named_order_expr()));
@@ -676,7 +682,7 @@ pub async fn write(
         results.push(BatchOutcome::Changed {
             key,
             version,
-            data: order_fields(object),
+            data: read_data(kind, object, version),
         });
     }
     if version != current {
@@ -1003,4 +1009,24 @@ async fn delete_object(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_data;
+    use serde_json::json;
+
+    #[test]
+    fn collection_data_identifies_root_and_nested_collections() {
+        for data in [
+            json!({"name": "Root"}),
+            json!({"name": "Root", "parentCollection": null}),
+        ] {
+            assert_eq!(read_data("collection", data, 1)["parentCollection"], false);
+        }
+        let nested = json!({"name": "Child", "parentCollection": "PARENT22"});
+        assert_eq!(read_data("collection", nested.clone(), 1), nested);
+        let item = json!({"itemType": "book"});
+        assert_eq!(read_data("item", item.clone(), 1), item);
+    }
 }

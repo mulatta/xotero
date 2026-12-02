@@ -44,6 +44,7 @@ external: list[str] = []
 performance: dict[str, dict[str, float] | int] = {}
 page_errors: list[str] = []
 edit: dict[str, int | str] = {}
+collection: dict[str, int | str] = {}
 search: dict[str, list[str] | str] = {}
 fulltext: dict[str, list[str] | int | str | None] = {}
 routing: dict[str, int | str | None] = {}
@@ -695,6 +696,52 @@ try:
             assert denied == "TypeError", denied
             third.close()
 
+        collections_url = api_origin + library_path + "/collections"
+        tree = library.get_by_role("navigation", name="collection tree")
+        root = tree.get_by_title("My Library", exact=True)
+        root.hover()
+        tree.get_by_title("Add Collection", exact=True).click()
+        collection_name = title + " collection"
+        name_field = tree.get_by_role("textbox", name="New Collection")
+        name_field.fill(collection_name)
+        with page.expect_response(
+            lambda r: (
+                r.url.split("?", 1)[0] == collections_url and r.request.method == "POST"
+            )
+        ) as collection_create:
+            name_field.press("Enter")
+        assert collection_create.value.status == 200, collection_create.value.status
+        batch = collection_create.value.json()
+        assert set(batch["successful"]) == {"0"} and not batch["failed"], batch
+        created_collection = batch["successful"]["0"]
+        collection_key = created_collection["key"]
+        assert re.fullmatch(r"[2-9A-NP-Z]{8}", collection_key)
+        assert created_collection["data"]["name"] == collection_name
+        assert batch["success"]["0"] == collection_key
+        assert created_collection["data"]["parentCollection"] is False
+        node = tree.locator(f'[data-collection-key="{collection_key}"]')
+        expect(node.get_by_text(collection_name, exact=True)).to_be_visible()
+        page.reload()
+        expect(node.get_by_text(collection_name, exact=True)).to_be_visible()
+        collection.update(key=collection_key, version=created_collection["version"])
+
+        for target, headers in [
+            (collections_url, {}),
+            (
+                collections_url.replace("/users/101/", "/users/202/"),
+                {"X-Xotero-CSRF": csrf},
+            ),
+        ]:
+            denied_create = page.evaluate(
+                """async ({target, headers}) => (await fetch(new Request(target, {
+                    method: "POST", credentials: "include",
+                    headers: {...headers, "Content-Type": "application/json"},
+                    body: JSON.stringify([{name: "Denied collection"}])
+                }))).status""",
+                {"target": target, "headers": headers},
+            )
+            assert denied_create == 403, denied_create
+
         wrong_library = key_path.replace("/users/101/", "/users/202/")
         proof = {
             "X-Xotero-CSRF": csrf,
@@ -774,6 +821,7 @@ finally:
         "external": external,
         "pageErrors": page_errors,
         "edit": edit,
+        "collection": collection,
         "search": search,
         "fulltext": fulltext,
         "routing": routing,

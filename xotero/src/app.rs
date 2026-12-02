@@ -6,7 +6,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
     http::{HeaderMap, Method, Uri},
     middleware,
-    routing::{delete as route_delete, get, patch, post, put, MethodFilter},
+    routing::{delete as route_delete, get, patch, post, put, MethodFilter, MethodRouter},
     Extension, Router,
 };
 use sqlx::PgPool;
@@ -35,7 +35,7 @@ use crate::handlers::settings::{
 };
 use crate::handlers::tags::{tags_delete, tags_route};
 use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
-use crate::http::middleware::{log_and_auth, not_found, web_item_write, web_read, MAX_BODY};
+use crate::http::middleware::{log_and_auth, not_found, web_read, web_write, MAX_BODY};
 use crate::query::{ListKind, TagScope};
 use crate::s3;
 
@@ -146,25 +146,19 @@ fn read_routes() -> Router<AppState> {
     routes
 }
 
+fn batch_write(kind: &'static str, methods: MethodFilter) -> MethodRouter<AppState> {
+    axum::routing::on(
+        methods,
+        move |State(state): State<AppState>,
+              Extension(context): Extension<crate::domain::RequestContext>,
+              headers: HeaderMap,
+              body: Bytes| async move { write(&state, &context, kind, headers, body).await },
+    )
+}
+
 fn write_routes() -> Router<AppState> {
     let objects = |kind: &'static str| {
-        post(
-            move |State(state): State<AppState>,
-                  Extension(context): Extension<crate::domain::RequestContext>,
-                  headers: HeaderMap,
-                  body: Bytes| async move {
-                write(&state, &context, kind, headers, body).await
-            },
-        )
-        .patch(
-            move |State(state): State<AppState>,
-                  Extension(context): Extension<crate::domain::RequestContext>,
-                  headers: HeaderMap,
-                  body: Bytes| async move {
-                write(&state, &context, kind, headers, body).await
-            },
-        )
-        .delete(
+        batch_write(kind, MethodFilter::POST.or(MethodFilter::PATCH)).delete(
             move |State(state): State<AppState>,
                   Extension(context): Extension<crate::domain::RequestContext>,
                   headers: HeaderMap,
@@ -223,21 +217,12 @@ fn write_routes() -> Router<AppState> {
     routes
 }
 
-async fn post_items(
-    State(state): State<AppState>,
-    Extension(context): Extension<crate::domain::RequestContext>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> axum::response::Response {
-    write(&state, &context, "item", headers, body).await
-}
-
 pub(crate) fn router(state: AppState) -> Router {
     let mut web_state = state.clone();
     Arc::make_mut(&mut web_state.config).public_url =
         format!("{}{WEB_API_PREFIX}", state.config.api_origin);
     let web_auth = middleware::from_fn_with_state(web_state.clone(), web_read);
-    let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_item_write);
+    let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_write);
     let web_routes = Router::new()
         .route(WEB_CONFIG_PATH, get(web_session::config))
         .route_layer(web_auth.clone())
@@ -247,7 +232,12 @@ pub(crate) fn router(state: AppState) -> Router {
                 .route_layer(web_auth)
                 .route(
                     "/users/{id}/items",
-                    post(post_items).route_layer(web_write_auth.clone()),
+                    batch_write("item", MethodFilter::POST).route_layer(web_write_auth.clone()),
+                )
+                .route(
+                    "/users/{id}/collections",
+                    batch_write("collection", MethodFilter::POST)
+                        .route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/users/{id}/items/{key}",
@@ -596,7 +586,7 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn browser_gateway_requires_session_for_item_writes() {
+    async fn browser_gateway_requires_session_for_personal_writes() {
         let router = test_router();
         for (method, path, status) in [
             (
@@ -613,6 +603,21 @@ mod body_tests {
                 "POST",
                 "/xotero/web/api/users/1/items",
                 StatusCode::FORBIDDEN,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/users/1/collections",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/users/1/collections",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/groups/1/collections",
+                StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
                 "PATCH",

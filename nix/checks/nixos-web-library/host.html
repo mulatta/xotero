@@ -28,7 +28,8 @@
 
     function configureLibraryFetch(userID, csrfToken) {
       const apiPath = "/xotero/web/api";
-      const itemsPath = apiPath + "/users/" + userID + "/items";
+      const libraryPath = apiPath + "/users/" + userID;
+      const itemsPath = libraryPath + "/items";
       window.fetch = (input, init) => {
         if (typeof input !== "string") {
           return send(input, init);
@@ -41,7 +42,7 @@
         }
         const itemKey = url.pathname.slice(itemsPath.length + 1);
         if (csrfToken && url.origin === apiOrigin &&
-            ((method === "POST" && url.pathname === itemsPath) ||
+            ((method === "POST" && [itemsPath, libraryPath + "/collections"].includes(url.pathname)) ||
              (method === "PATCH" && url.pathname.startsWith(itemsPath + "/") &&
               /^[2-9A-NP-Z]{8}$/.test(itemKey)))) {
           const headers = new Headers(init?.headers);

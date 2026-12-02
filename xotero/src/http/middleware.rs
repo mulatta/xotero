@@ -297,13 +297,13 @@ pub(crate) async fn web_read(
     }
 }
 
-pub(crate) async fn web_item_write(
+pub(crate) async fn web_write(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
     let (mut parts, body) = request.into_parts();
-    tracing::info!(method = %parts.method, path = parts.uri.path(), "web item write");
+    tracing::info!(method = %parts.method, path = parts.uri.path(), "web write");
     let proof = match web_session::session_proof(&parts.headers, &state.config.web_origin, true) {
         Ok(proof) => Arc::new(proof),
         Err(status) => return status.into_response(),

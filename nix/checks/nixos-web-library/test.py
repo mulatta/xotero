@@ -146,6 +146,25 @@ assert (
 )
 
 
+with subtest("Personal collection creation persists one row"):
+    collection = report["collection"]
+    collection_key = collection["key"]
+    assert re.fullmatch(r"[2-9A-NP-Z]{8}", collection_key)
+    stored_collection = f"""
+        select count(*), count(*) filter (
+            where key = '{collection_key}' and version = {int(collection["version"])}
+              and data->>'name' = '{title} collection'
+        )
+        from object join personal_libraries using (library_id)
+        where user_id = 101 and kind = 'collection'
+    """
+    assert (
+        machine.succeed(
+            f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored_collection)}"
+        ).strip()
+        == "3|1"
+    )
+
 search = report["search"]
 assert search["matchingKeys"] == [key], search
 assert search["selectedKey"] == key, search

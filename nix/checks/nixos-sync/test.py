@@ -3144,7 +3144,12 @@ for prefix, library in (("/users/101", 101), ("/groups/303", 303)):
         assert removed in data(path)[1]
 
         fresh = changed(path, "PUT", patched, {k: v for k, v in seed.items() if k != removed})
-        assert fresh == patched + 1 and removed not in data(path)[1]
+        assert fresh == patched + 1
+        replaced = data(path)[1]
+        if kind == "collection":
+            assert replaced["parentCollection"] is False, replaced
+        else:
+            assert removed not in replaced, replaced
         assert json.loads(request(f"{listing}?format=versions&since={patched}")[2]) == {
             "UWRITE22": fresh
         }
