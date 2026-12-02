@@ -89,11 +89,13 @@ authenticate data requests.
 The session gateway at `/xotero/web/api/…` supports GET and HEAD subject to
 the user's library permissions. Under `/xotero/web/api/users/<id>`, a signed-in
 user can create personal items with `POST /items`, edit one with
-`PATCH /items/<key>`, and create personal collections with `POST /collections`.
+`PATCH /items/<key>`, create personal collections with `POST /collections`, and rename a collection
+with `PATCH /collections/<key>`.
 Root collections carry `data.parentCollection: false` in write and read
 responses. Each mutation requires the session cookie, exact Origin and
-session CSRF token. PATCH uses the current item
-version. The server checks the live session again inside the write transaction.
+session CSRF token. For a rename, the client sends the new `name` in the
+body and the current collection version in `If-Unmodified-Since-Version`.
+An older version receives 412. Item edits use the current item version. The server checks the live session again inside the write transaction.
 See `global.web.config` and
 `global.web.gateway` in the contract inventory.
 

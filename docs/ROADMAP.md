@@ -320,7 +320,7 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - Verify that every required asset loads from the test deployment at its pin.
 - [ ] 30. Connect external Web Library through a session-bound gateway
   - The session gateway supports library reads, personal item creation and
-    editing, and personal collection creation. Verify other write operations as their browser flows land.
+    editing, and personal collection creation and renaming. Verify other write operations as their browser flows land.
   - The optional trusted HTTPS UI origin applies to web session and gateway
     requests. The Chromium checks exercise cookie use, preflights and editing
     in both deployment modes.
