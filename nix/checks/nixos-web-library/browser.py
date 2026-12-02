@@ -51,6 +51,7 @@ performance: dict[str, dict[str, float] | int] = {}
 page_errors: list[str] = []
 edit: dict[str, int | str] = {}
 collection: dict[str, int | str] = {}
+subcollection: dict[str, int | str] = {}
 search: dict[str, list[str] | str] = {}
 fulltext: dict[str, list[str] | int | str | None] = {}
 trash_keys: dict[str, list[str]] = {}
@@ -1242,20 +1243,20 @@ try:
         assert moved_version == renamed_version + 1
         expect(picker).to_have_count(0)
 
-        def assert_moved() -> None:
+        def assert_nested(name: str, key: str) -> None:
             expect(parent).to_be_visible()
             if parent.get_attribute("aria-expanded") == "false":
                 parent.get_by_title("Expand", exact=True).click()
             expect(parent).to_have_attribute("aria-expanded", "true")
             children = tree.locator(f'[id="{parent.get_attribute("aria-owns")}"]')
-            moved = children.get_by_role("treeitem", name=renamed, exact=True)
-            expect(moved).to_have_attribute("data-collection-key", collection_key)
-            expect(moved).to_have_attribute("aria-level", "3")
-            expect(node).to_have_count(1)
+            nested = children.get_by_role("treeitem", name=name, exact=True)
+            expect(nested).to_have_attribute("data-collection-key", key)
+            expect(nested).to_have_attribute("aria-level", "3")
+            expect(tree.locator(f'[data-collection-key="{key}"]')).to_have_count(1)
 
-        assert_moved()
+        assert_nested(renamed, collection_key)
         page.reload()
-        assert_moved()
+        assert_nested(renamed, collection_key)
         mutations = [
             (entry["method"], entry["path"])
             for entry in network[move_start:]
@@ -1265,6 +1266,50 @@ try:
         assert mutations == [("PATCH", collection_path)], mutations
         collection.update(version=moved_version, parent=parent_key)
         collection_proof["If-Unmodified-Since-Version"] = str(moved_version)
+
+        subcollection_start = len(network)
+        parent.hover()
+        parent.get_by_title("More", exact=True).click()
+        page.get_by_text("New Subcollection", exact=True).filter(visible=True).click()
+        subcollection_name = title + " subcollection"
+        name_field = tree.get_by_role("textbox", name="New Collection")
+        name_field.fill(subcollection_name)
+        with page.expect_response(
+            lambda r: (
+                r.url.split("?", 1)[0] == collections_url and r.request.method == "POST"
+            )
+        ) as subcollection_create:
+            name_field.press("Enter")
+        result = subcollection_create.value
+        subcollection["status"] = result.status
+        assert result.status == 200, result.status
+        assert result.request.post_data_json == [
+            {"name": subcollection_name, "parentCollection": parent_key}
+        ]
+        batch = result.json()
+        assert batch["successful"].keys() == {"0"} and not batch["failed"], batch
+        created_subcollection = batch["successful"]["0"]
+        subcollection_key = created_subcollection["key"]
+        subcollection_version = created_subcollection["version"]
+        assert re.fullmatch(r"[2-9A-NP-Z]{8}", subcollection_key)
+        assert batch["success"] == {"0": subcollection_key}
+        assert created_subcollection["data"]["name"] == subcollection_name
+        assert created_subcollection["data"]["parentCollection"] == parent_key
+        assert subcollection_version == moved_version + 1
+        subcollection.update(
+            key=subcollection_key, version=subcollection_version, parent=parent_key
+        )
+        assert_nested(subcollection_name, subcollection_key)
+        page.reload()
+        assert_nested(subcollection_name, subcollection_key)
+        subcollection["nameAfterReload"] = subcollection_name
+        mutations = [
+            (entry["method"], entry["path"])
+            for entry in network[subcollection_start:]
+            if entry["method"] in {"POST", "PUT", "PATCH", "DELETE"}
+            and 200 <= entry["status"] < 300
+        ]
+        assert mutations == [("POST", library_path + "/collections")], mutations
 
         for target, headers in [
             (collections_url, {}),
@@ -1396,6 +1441,7 @@ finally:
         "edit": edit,
         "upload": upload_receipt,
         "collection": collection,
+        "subcollection": subcollection,
         "search": search,
         "fulltext": fulltext,
         "trashKeys": trash_keys,

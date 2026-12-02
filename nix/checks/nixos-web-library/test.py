@@ -196,19 +196,27 @@ with subtest("Only the verified browser attachment has a registered file"):
         == f"{uploaded_key}|w9.bin|6|{version}|{version}"
     )
 
-with subtest(
-    "Moving a renamed collection persists its parent and advances the library version"
-):
+with subtest("Moving and creating collections under a parent persist both writes"):
     collection = report["collection"]
+    subcollection = report["subcollection"]
     collection_key = collection["key"]
+    subcollection_key = subcollection["key"]
     assert re.fullmatch(r"[2-9A-NP-Z]{8}", collection_key)
+    assert re.fullmatch(r"[2-9A-NP-Z]{8}", subcollection_key)
     assert collection["parent"] == "WEBCLL23"
+    assert subcollection["parent"] == "WEBCLL23"
+    assert subcollection["nameAfterReload"] == title + " subcollection"
     stored_collection = f"""
         select count(*), count(*) filter (
             where key = '{collection_key}' and object.version = {int(collection["version"])}
               and library.version > object.version
               and data->>'parentCollection' = 'WEBCLL23'
               and data->>'name' = '{title} collection renamed'
+        ), count(*) filter (
+            where key = '{subcollection_key}' and object.version = {int(subcollection["version"])}
+              and library.version > object.version
+              and data->>'parentCollection' = 'WEBCLL23'
+              and data->>'name' = '{title} subcollection'
         )
         from object join personal_libraries using (library_id)
         join library on library.id = object.library_id
@@ -218,7 +226,7 @@ with subtest(
         machine.succeed(
             f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c {shlex.quote(stored_collection)}"
         ).strip()
-        == "3|1"
+        == "4|1|1"
     )
 
 search = report["search"]
