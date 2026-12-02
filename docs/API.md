@@ -90,7 +90,9 @@ The session gateway at `/xotero/web/api/…` supports GET and HEAD subject to
 the user's library permissions. Under `/xotero/web/api/users/<id>`, a signed-in
 user can create personal items with `POST /items`, edit one with
 `PATCH /items/<key>`, create personal collections with `POST /collections`, and rename a collection
-with `PATCH /collections/<key>`.
+with `PATCH /collections/<key>`. A personal item can be removed with
+`DELETE /items/<key>` and its current version in `If-Unmodified-Since-Version`.
+The Web Library uses this route to remove the parent item when the user undoes PDF metadata retrieval.
 Root collections carry `data.parentCollection: false` in write and read
 responses. Each mutation requires the session cookie, exact Origin and
 session CSRF token. For a rename, the client sends the new `name` in the
