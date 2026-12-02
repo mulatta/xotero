@@ -51,6 +51,7 @@ let
         mkdir "$out"
         mv web-library-v${version}/static "$out/"
         mkdir "$out/csl"
+        cp ${./style-catalog.json} "$out/csl/catalog.json"
         for style in ${./csl}/*.csl; do
           cp "$style" "$out/csl/$(basename "$style" .csl)"
         done
@@ -347,6 +348,7 @@ testPkgs.testers.runNixOSTest {
       mode = "0400";
     };
     environment.etc."xotero-test/file_import.py".source = ./file_import.py;
+    environment.etc."xotero-test/style_installer.py".source = ./style_installer.py;
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;

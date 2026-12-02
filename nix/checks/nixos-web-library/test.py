@@ -619,3 +619,6 @@ with subtest("File import saves a translated RIS book and reports invalid input"
         "translation.example.test POST /import 200 absent",
     ], received
     assert machine.succeed(import_query).strip() == f"{count + 1}|1"
+
+with subtest("Citation style installation survives reloading"):
+    machine.succeed("cd /etc/xotero-test && python -m style_installer")
