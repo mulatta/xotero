@@ -164,3 +164,36 @@ if api_origin != "https://library.example.test":
         machine.succeed(
             f"python /etc/xotero-test/origin_links.py {shlex.quote(api_origin)}"
         )
+
+with subtest("A reader opens the selected book's attachments in five fresh profiles"):
+    child_sql = """
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'key', fixture.key, 'version', 0, 'itemType', fixture.item_type,
+                   'title', fixture.title, 'parentItem', fixture.parent,
+                   'linkMode', case when fixture.parent is not null then 'linked_url' end,
+                   'url', case when fixture.parent is not null then 'https://example.test/' end
+               ))
+        from personal_libraries
+        cross join (values
+            ('PARENT22', 'book', 'First source', null),
+            ('PARENT33', 'book', 'Second source', null),
+            ('ATTACH22', 'attachment', 'First source appendix', 'PARENT22'),
+            ('ATTACH33', 'attachment', 'Second source appendix', 'PARENT33')
+        ) fixture(key, item_type, title, parent)
+        where user_id = 101
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(child_sql)}"
+    )
+    failed_profiles = []
+    for profile in range(1, 6):
+        status, output = machine.execute(
+            f"cd /etc/xotero-test && python -m browser --children {profile} {shlex.quote(api_origin)}"
+        )
+        print(output, flush=True)
+        machine.copy_from_machine(f"/tmp/web-library-children-{profile}.json")
+        if status:
+            failed_profiles.append(profile)
+    assert not failed_profiles, failed_profiles
