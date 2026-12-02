@@ -314,11 +314,8 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     checks HTTP status, MIME type, attachment name, and exported fixture
     titles for all 16 formats. It exercises selected items, collection top
     items, and library top items in personal and private group libraries.
-  - `upstream outage returns 503` and `disabled export returns 503` check
-    a personal BibTeX request with `includeTrashed=1`. The two
-    `failure.export-unavailable` inventory contracts still need verification
-    of the specified queries and JSON error responses. The offline subtests
-    use only a personal library.
+  - The VM also checks both libraries' 503 status, JSON media type, and error
+    body when the translator is stopped and when exports are disabled.
 - [ ] 29. Pin the external Web Library assets used for compatibility
   - Record the upstream build and asset revisions in the inventory. The
     deployer or browser fixture supplies the build, including its reader,
