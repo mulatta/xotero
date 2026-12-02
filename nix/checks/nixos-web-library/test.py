@@ -338,6 +338,28 @@ with subtest("A reader moves a personal item to Trash and restores it"):
     machine.copy_from_machine("/tmp/web-library-item-trash.json")
     assert status == 0, output
 
+with subtest("A reader creates and edits a personal note in the Web Library editor"):
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m personal_notes {shlex.quote(api_origin)}"
+    )
+    notes_report = "/tmp/web-library-personal-notes.json"
+    machine.copy_from_machine(notes_report)
+    assert status == 0, output
+    note = json.loads(machine.succeed(f"cat {notes_report}"))
+    stored_note = """
+        select jsonb_build_array(key, object.version, data->>'note')
+        from object join personal_libraries using (library_id)
+        where user_id = 101 and kind = 'item' and data->>'itemType' = 'note'
+          and data->>'parentItem' is null
+    """
+    saved_note = machine.succeed(
+        f"sudo -u xotero psql -XAt -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(stored_note)}"
+    )
+    final_save = note["saves"][-1]
+    assert [json.loads(line) for line in saved_note.splitlines()] == [
+        [note["key"], final_save["version"], final_save["html"]]
+    ], saved_note
+
 with subtest("Creator sorting and virtual list selection survive reloading"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)

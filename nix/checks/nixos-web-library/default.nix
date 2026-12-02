@@ -311,6 +311,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
+    environment.etc."xotero-test/personal_notes.py".source = ./personal_notes.py;
     environment.etc."xotero-test/sorting.py".source = ./sorting.py;
     environment.etc."xotero-test/streaming.py".source = ./streaming.py;
     environment.systemPackages = [
