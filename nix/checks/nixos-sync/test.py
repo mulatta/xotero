@@ -499,6 +499,11 @@ with subtest("attachment data is emitted with linkMode first"):
     ).strip()
     assert first_key == "linkMode", first_key
 
+with subtest("personal attachment metadata has no enclosure before file registration"):
+    attachment = f"{base}/users/1/items/ATTACH22"
+    item = json.loads(machine.succeed(f"curl -sf {attachment} {auth}"))
+    assert "enclosure" not in item["links"], item["links"]
+
 with subtest("an attachment file uploads to S3 and downloads via a presigned URL"):
     # md5 of "hello"; the upload endpoint verifies the bytes against it.
     md5 = "5d41402abc4b2a76b9719d911017c592"
@@ -515,6 +520,8 @@ with subtest("an attachment file uploads to S3 and downloads via a presigned URL
     machine.succeed(
         f"printf hello | curl -sf -X POST {base}/uploads/{token} --data-binary @-"
     )
+    item = json.loads(machine.succeed(f"curl -sf {attachment} {auth}"))
+    assert "enclosure" not in item["links"], item["links"]
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items/ATTACH22/file {auth} "
         f"-H 'If-None-Match: *' -d 'upload={token}'"
@@ -537,6 +544,43 @@ with subtest("an attachment file uploads to S3 and downloads via a presigned URL
     machine.succeed(
         "grep -Eiq '^content-type: application/pdf[[:space:]]*$' /tmp/pdf-object-hdr"
     )
+
+with subtest("registered personal attachments expose enclosures with file access"):
+    listing = f"{base}/users/1/items?itemKey=ATTACH22"
+    expected = {
+        "href": f"{attachment}/file",
+        "title": "t.pdf",
+        "length": 5,
+        "type": "application/pdf",
+    }
+    item = json.loads(machine.succeed(f"curl -sf {attachment} {auth}"))
+    page = json.loads(machine.succeed(f"curl -sf '{listing}' {auth}"))
+    assert item["links"]["enclosure"] == expected, item["links"]
+    assert [entry["links"]["enclosure"] for entry in page] == [expected], page
+    batch = json.loads(
+        machine.succeed(f"curl -sf '{base}/users/1/items/top?itemKey=ATTACH22' {auth}")
+    )
+    assert [entry["links"]["enclosure"] for entry in batch] == [expected], batch
+    assert set(batch[0]) == {"key", "version", "data", "links"}, batch
+
+    metadata_key = "attachment-metadata-only"
+    metadata_auth = f"-H 'Zotero-API-Key: {metadata_key}' -H 'Zotero-API-Version: 3'"
+    key_hash = hashlib.sha256(metadata_key.encode()).hexdigest()
+    psql(
+        f"""with reader as (
+                insert into api_keys (user_id, name, token_hash)
+                values (1, 'Attachment metadata reader', decode('{key_hash}', 'hex'))
+                returning id
+            )
+            insert into api_key_user_permissions (api_key_id, library, files)
+            select id, true, false from reader"""
+    )
+    assert http_code(f"{attachment}/file {metadata_auth}") == "403"
+    item = json.loads(machine.succeed(f"curl -sf {attachment} {metadata_auth}"))
+    page = json.loads(machine.succeed(f"curl -sf '{listing}' {metadata_auth}"))
+    assert item["key"] == "ATTACH22" and "enclosure" not in item["links"], item
+    assert [entry["key"] for entry in page] == ["ATTACH22"], page
+    assert "enclosure" not in page[0]["links"], page
 
 with subtest("browser attachment URL authorizes direct RustFS range reads"):
     file_path = f"{base}/users/1/items/ATTACH22/file"
@@ -704,6 +748,11 @@ with subtest(
     assert machine.succeed("unzip -p /tmp/downloaded.zip zipped.txt").strip() == (
         "compressed hello"
     )
+    item = json.loads(machine.succeed(f"curl -sf {base}/users/1/items/ZIPATT22 {auth}"))
+    assert item["links"]["enclosure"] == {
+        "href": f"{base}/users/1/items/ZIPATT22/file",
+        "type": "text/plain",
+    }, item["links"]
     machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=ZIPATT22&format=json' {auth} "
         f'| jq -e \'.[0].data.md5 == "{original_md5}" '
@@ -3578,12 +3627,21 @@ with subtest("revoking a group grant stops new browser attachment URLs"):
         "/tmp/group-object-hdr"
     )
     assert machine.succeed(group_download) == "hello"
+    group_item = f"{group_items}/GRPFILE2"
+    item = json.loads(machine.succeed(f"curl -sf {group_item} {listing_auth}"))
+    assert "enclosure" not in item["links"], item["links"]
+    page = json.loads(
+        machine.succeed(f"curl -sf '{group_items}?itemKey=GRPFILE2' {listing_auth}")
+    )
+    assert [entry["key"] for entry in page] == ["GRPFILE2"], page
+    assert "enclosure" not in page[0]["links"], page
     group_grant = "where api_key_id = 7101 and group_id = 303"
     psql(f"update api_key_group_permissions set library = false, write = false {group_grant}")
     try:
         assert http_code(f"{group_view} {listing_auth}") == "403"
         assert http_code(f"-I {group_view} {listing_auth}") == "403"
         assert http_code(f"{group_file} {listing_auth}") == "403"
+        assert http_code(f"{group_item} {listing_auth}") == "403"
         assert machine.succeed(group_download) == "hello"
     finally:
         psql(f"update api_key_group_permissions set library = true, write = true {group_grant}")

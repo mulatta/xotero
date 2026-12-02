@@ -711,7 +711,10 @@ try:
                 document = page.reload()
             assert fetched.value.status == 200
             assert fetched.value.header_value("total-results") == "1"
-            assert [item["key"] for item in fetched.value.json()] == [item_key]
+            entries = fetched.value.json()
+            assert [item["key"] for item in entries] == [item_key]
+            if item_key == "WEBFULL2":
+                assert "enclosure" not in entries[0]["links"], entries[0]["links"]
             assert document is not None and document.ok, page.url
             expect(page).to_have_url(collection_url)
             expect(node).to_have_attribute("aria-selected", "true")
@@ -727,6 +730,50 @@ try:
         expect(root).to_have_attribute("aria-selected", "true")
         expect(rows).to_have_count(1)
         expect(rows).to_have_attribute("data-key", "WEBBOOK2")
+
+        with page.expect_response(
+            lambda r: (
+                r.request.method == "GET"
+                and r.url.startswith(api_origin + "/")
+                and urlsplit(r.url).path in private_list_paths
+            )
+        ) as fetched:
+            document = page.goto(library_url)
+        assert document is not None and document.ok
+        assert fetched.value.status == 200
+        attachment = next(
+            item for item in fetched.value.json() if item["key"] == "WEBATT22"
+        )
+        file_url = api_origin + items_path + "/WEBATT22/file"
+        assert attachment["links"]["enclosure"] == {
+            "href": file_url,
+            "title": "notes.txt",
+            "length": 5,
+            "type": "text/plain",
+        }, attachment["links"]
+        attachment_row = library.locator('[role="row"][data-key="WEBATT22"]')
+        with page.expect_response(
+            lambda r: (
+                r.request.method == "GET"
+                and r.url.split("?", 1)[0] == file_url + "/view/url"
+            )
+        ) as view:
+            attachment_row.get_by_text("Browser attachment", exact=True).click()
+        assert view.value.status == 200
+        assert view.value.header_value("cache-control") == "no-store"
+        signed_url = view.value.text()
+        download = page.get_by_role("button", name="Download Attachment", exact=True)
+        expect(download).to_have_attribute(
+            "href", re.compile(r"^http://127\.0\.0\.1:9000/zotero/notes\.txt\?")
+        )
+        with context.expect_event(
+            "response",
+            predicate=lambda r: r.request.method == "GET" and r.url == signed_url,
+        ) as downloaded:
+            download.click()
+        assert downloaded.value.status == 200
+        assert downloaded.value.body() == b"notes"
+        downloaded.value.frame.page.close()
 
         view_path = library_path + "/items/WEBATT22/file/view/url"
         signed_url = page.evaluate(
@@ -746,7 +793,7 @@ try:
         ranged = page.evaluate(
             """async url => {
                 const res = await fetch(url, {
-                    credentials: 'omit', headers: { Range: 'bytes=1-3' }
+                    credentials: 'omit', cache: 'no-store', headers: { Range: 'bytes=1-3' }
                 });
                 return [res.status, res.headers.get('Content-Range'), await res.text()];
             }""",

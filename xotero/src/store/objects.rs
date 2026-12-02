@@ -5,7 +5,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use crate::domain::{LibraryAccess, LibraryId};
-use crate::envelope::{Children, Library, LibraryKind};
+use crate::envelope::{AttachmentFile, Children, Library, LibraryKind};
 use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilter};
 
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
@@ -119,10 +119,11 @@ pub async fn listing_snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static
 
 pub async fn objects(
     pool: &PgPool,
-    library_id: LibraryId,
+    access: LibraryAccess,
     kind: &str,
     keys: &[String],
     include_notes: bool,
+    base: &str,
 ) -> sqlx::Result<(Value, i64)> {
     let mut tx = listing_snapshot(pool).await?;
     let rows = sqlx::query(
@@ -130,18 +131,35 @@ pub async fn objects(
          where library_id = $1 and kind = $2 and key = any($3) \
          and ($4 or kind <> 'item' or item_type is distinct from 'note')",
     )
-    .bind(library_id.get())
+    .bind(access.library_id.get())
     .bind(kind)
     .bind(keys)
     .bind(include_notes)
     .fetch_all(&mut *tx)
     .await?;
-    let version = super::current_version(&mut *tx, library_id).await?;
+    let mut objects: Vec<_> = rows.into_iter().map(|row| object_json(row, kind)).collect();
+    if kind == "item" {
+        let files = ListedObject::attachment_files(
+            &mut tx,
+            access,
+            objects
+                .iter()
+                .filter_map(|item| Some((item["key"].as_str()?, &item["data"]))),
+        )
+        .await?;
+        if !files.is_empty() {
+            let library = library_envelope(&mut tx, access.library_id).await?;
+            for item in &mut objects {
+                let key = item["key"].as_str().expect("object key is a string");
+                if let Some(file) = files.get(key) {
+                    file.insert_enclosure(&library, base, item);
+                }
+            }
+        }
+    }
+    let version = super::current_version(&mut *tx, access.library_id).await?;
     tx.commit().await?;
-    Ok((
-        Value::Array(rows.into_iter().map(|row| object_json(row, kind)).collect()),
-        version,
-    ))
+    Ok((Value::Array(objects), version))
 }
 
 /// Escape LIKE/ILIKE wildcards so a search term matches literally; the `escape
@@ -314,6 +332,44 @@ impl ListedObject {
                     .map(|data| read_data(kind, data, version)),
             }
         }))
+    }
+
+    pub async fn attachment_files<'a>(
+        conn: &mut PgConnection,
+        access: LibraryAccess,
+        items: impl Iterator<Item = (&'a str, &'a Value)>,
+    ) -> sqlx::Result<HashMap<String, AttachmentFile>> {
+        if access.group_id.is_some() || !access.permissions.files {
+            return Ok(HashMap::new());
+        }
+        let keys: Vec<_> = items
+            .filter(|(_, data)| is_stored_file_attachment(data))
+            .map(|(key, _)| key)
+            .collect();
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(
+            "select item_key, filename, filesize, compressed from file \
+             where library_id = $1 and item_key = any($2)",
+        )
+        .bind(access.library_id.get())
+        .bind(keys)
+        .fetch_all(conn)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get("item_key"),
+                    AttachmentFile {
+                        filename: row.get("filename"),
+                        filesize: row.get("filesize"),
+                        compressed: row.get("compressed"),
+                    },
+                )
+            })
+            .collect())
     }
 }
 
