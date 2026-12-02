@@ -26,6 +26,13 @@ let
     sslCertificate = "/run/web-library-tls/host.pem";
     sslCertificateKey = "/run/web-library-tls/host-key.pem";
   };
+  citationAssetProxy = {
+    proxyPass = "http://127.0.0.1:8090";
+    extraConfig = ''
+      add_header Access-Control-Allow-Origin https://${host};
+      proxy_set_header Cookie "";
+    '';
+  };
   version = "1.8.3";
   release = testPkgs.fetchurl {
     url = "https://github.com/zotero/web-library/releases/download/v${version}/web-library-v${version}.zip";
@@ -40,9 +47,14 @@ let
         unzip -q ${release}
         mkdir "$out"
         mv web-library-v${version}/static "$out/"
+        mkdir "$out/csl"
+        for style in ${./csl}/*.csl; do
+          cp "$style" "$out/csl/$(basename "$style" .csl)"
+        done
         substitute ${./host.html} "$out/index.html" \
           --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
-          --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}'
+          --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}' \
+          --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}'
       '';
 in
 testPkgs.testers.runNixOSTest {
@@ -58,10 +70,10 @@ testPkgs.testers.runNixOSTest {
       host
       "translation.example.test"
       "eutils.ncbi.nlm.nih.gov"
+      thirdHost
     ]
     ++ testPkgs.lib.optionals crossOrigin [
       apiHost
-      thirdHost
     ];
 
     services.xotero = {
@@ -167,6 +179,7 @@ testPkgs.testers.runNixOSTest {
           ":::" absent;
           default present;
         }
+        log_format web_public_request '$host $request_method $uri $fixture_credentials';
         log_format identifier '$host $request_method $uri $upstream_status $fixture_credentials';
         log_format pubmed '$request_method $uri $arg_db $arg_retmode $arg_id $status';
       ''
@@ -175,7 +188,6 @@ testPkgs.testers.runNixOSTest {
           default 0;
           OPTIONS 1;
         }
-        log_format web_public_request '$host $request_method $uri $fixture_credentials';
         log_format web_preflight '$http_origin $http_access_control_request_method $uri $status';
       '';
       virtualHosts = testPkgs.lib.mkMerge [
@@ -251,6 +263,12 @@ testPkgs.testers.runNixOSTest {
           };
         }
         {
+          ${thirdHost} = tls // {
+            extraConfig = credentialReport;
+            locations."/csl/" = citationAssetProxy;
+            locations."= /static/web-library/js/citeproc.js" = citationAssetProxy;
+            locations."/static/web-library/locales/" = citationAssetProxy;
+          };
           ${host} = tls // {
             locations."/static/" = {
               proxyPass = "http://127.0.0.1:8090";
@@ -273,8 +291,7 @@ testPkgs.testers.runNixOSTest {
             extraConfig = "access_log /var/log/nginx/web-preflight.log web_preflight if=$fixture_preflight;";
             locations."/".return = "404";
           };
-          ${thirdHost} = tls // {
-            extraConfig = credentialReport;
+          ${thirdHost} = {
             locations."= /probe".return = "204";
             locations."= /".extraConfig = ''
               default_type text/html;
@@ -289,6 +306,7 @@ testPkgs.testers.runNixOSTest {
 
     environment.etc."xotero-test/selected_exports.py".source = ./selected_exports.py;
     environment.etc."xotero-test/browser.py".source = ./browser.py;
+    environment.etc."xotero-test/citation_clipboard.py".source = ./citation_clipboard.py;
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;

@@ -392,3 +392,45 @@ with subtest("Private group item titles respect group membership and grants"):
         f"cd /etc/xotero-test && sudo -u xotero python -m group_navigation {shlex.quote(api_origin)} --edit"
     )
     machine.copy_from_machine("/tmp/web-library-group-edit.json")
+
+with subtest("Chromium copies two CSL styles as text and HTML"):
+    citation_sql = """
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0, jsonb_build_object(
+            'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+            'date', fixture.year, 'publisher', fixture.publisher,
+            'creators', (
+                select jsonb_agg(jsonb_build_object(
+                    'creatorType', 'author', 'firstName', split_part(name, ' ', 1),
+                    'lastName', split_part(name, ' ', 2)
+                ) order by position)
+                from unnest(fixture.authors) with ordinality as author(name, position)
+            )
+        )
+        from personal_libraries
+        cross join (values
+            ('CITEAAA2', 'First Source', '2018', 'North Press', array['Alice Adams']),
+            ('CITEBBB2', 'Second Source', '2022', 'South Press',
+                array['Ben Baker', 'Cara Clark', 'Dan Davis']),
+            ('CITECCC2', 'Excluded Source', '2024', 'West Press', array['Eve Ellis'])
+        ) fixture(key, title, year, publisher, authors)
+        where user_id = 101
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(citation_sql)}"
+    )
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m citation_clipboard {shlex.quote(api_origin)}"
+    )
+    print(output, flush=True)
+    assert status == 0, output
+    machine.copy_from_machine("/tmp/web-library-citation-clipboard.json")
+    receipt = json.loads(machine.succeed("cat /tmp/web-library-citation-clipboard.json"))
+    requests = machine.succeed("cat /var/log/nginx/web-public-requests.log").splitlines()
+    for path in receipt["assets"]:
+        received = [
+            line.split()[-1]
+            for line in requests
+            if line.split()[:3] == ["third.example.test", "GET", path]
+        ]
+        assert received and set(received) == {"absent"}, (path, received)
