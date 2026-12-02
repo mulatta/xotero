@@ -95,6 +95,25 @@ def check_paging(page: Page) -> None:
     expect(selected).to_have_attribute("aria-selected", "true")
     expect(selected).to_have_attribute("aria-rowindex", str(boundary + 1))
 
+    previous = table.locator(f'[role="row"][data-key="{keys[boundary - 1]}"]')
+    previous.click(modifiers=["Control"])
+    selected_rows = body.locator('[role="row"][data-key][aria-selected="true"]')
+    expect(selected_rows).to_have_count(2)
+    selected_keys = {key, keys[boundary - 1]}
+    path = urlsplit(page.url).path.split("/")
+    assert set(path[path.index("items") + 1].split(",")) == selected_keys, path
+    with page.expect_response(
+        lambda response: listing_format(response, "keys")
+    ) as reopened:
+        document = page.reload()
+    assert document is not None and document.ok
+    assert reopened.value.text().splitlines() == keys
+    expect(selected_rows).to_have_count(2)
+    assert (
+        set(selected_rows.evaluate_all("rows => rows.map(row => row.dataset.key)"))
+        == selected_keys
+    )
+
 
 with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     browser = launch_browser(playwright, data)
