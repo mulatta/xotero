@@ -187,6 +187,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/origin_links.py".source = ./origin_links.py;
+    environment.etc."xotero-test/pdf_reader.py".source = ./pdf_reader.py;
     environment.etc."xotero-test/sorting.py".source = ./sorting.py;
     environment.systemPackages = [
       testPkgs.chromium

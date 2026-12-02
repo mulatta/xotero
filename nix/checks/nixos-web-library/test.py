@@ -299,3 +299,9 @@ with subtest("Creator sorting survives reloading the collection"):
     machine.succeed(
         f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
     )
+
+with subtest("The Zotero Reader renders an authorized PDF and its stored annotation"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m pdf_reader {shlex.quote(api_origin)}"
+    )
+    machine.copy_from_machine("/tmp/web-library-pdf-reader.json")
