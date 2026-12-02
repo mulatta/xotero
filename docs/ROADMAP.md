@@ -439,10 +439,10 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   responses so handlers cannot silently omit contract details.
 - [ ] Inventory API-version, schema-version, content-negotiation, conditional
   request, pagination, and output-format edge cases. Plan Task 22.
-- [ ] Match dataserver sort keys. Title sort uses `data->>'title'` instead of
-  `sortTitle`, and `parsedDate` is a reduced port of
-  `Zotero_Date::strToDate`. Verify the full page order with the Task 22b item
-  listing fixtures.
+- [ ] Match dataserver display-title and date sorting. Title keys use the
+  `title` field. Alternate title fields, standalone note titles, and generated
+  titles for letters and interviews still need coverage. Date sorting uses
+  the extracted year. Verify full page order with the Task 22b fixtures.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
 
