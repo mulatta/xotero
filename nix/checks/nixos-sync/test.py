@@ -1911,11 +1911,10 @@ listing_sets = (
 )
 
 
-def check_listing_fixtures(scope, prefix, library_id):
+def check_listing_fixtures(scope, suffixes):
     with open(f"{contract_data}/{scope}.json") as fixture_file:
         fixtures = {e["contract"]: e for e in json.load(fixture_file)}
-    seed_historical_listing(library_id)
-    for suffix in listing_sets:
+    for suffix in suffixes:
         cid = f"{scope}.{suffix}"
         entry = fixtures[cid]
         request, expected = entry["request"], entry["response"]
@@ -1966,10 +1965,25 @@ def check_listing_fixtures(scope, prefix, library_id):
 
 
 with subtest("personal listings match the 22a fixtures"):
-    check_listing_fixtures("personal", "/users/101", 101)
+    seed_historical_listing(101)
+    check_listing_fixtures("personal", listing_sets)
 
 with subtest("private-group listings match the 22a fixtures"):
-    check_listing_fixtures("private-group", "/groups/303", 303)
+    seed_historical_listing(303)
+    check_listing_fixtures("private-group", listing_sets)
+
+with subtest("personal My Publications listing fixtures"):
+    psql(
+        """update object set data = data || '{"inPublications":true}'::jsonb
+           where library_id = 101 and kind = 'item' and key = 'BQQK2222'"""
+    )
+    check_listing_fixtures("personal", [
+        "publications-top.json", "publications-top.keys", "tags.publications",
+    ])
+    psql(
+        """update object set data = data - 'inPublications'
+           where library_id = 101 and kind = 'item' and key = 'BQQK2222'"""
+    )
 
 with subtest("personal and private-group item listings respect trash filters"):
     all_keys = {
@@ -5842,7 +5856,6 @@ with subtest("scoped tags count matching visible items"):
                 tag=shared,
             )[1]
         ) == {shared: 3}
-        assert listing_get(f"{base}{prefix}/publications/items/tags")[0] == 404
 
     assert facet_counts(
         facet_rows(
@@ -5892,6 +5905,47 @@ with subtest("scoped tags count matching visible items"):
         "whole character": 1
     }
     assert facet_rows("/users/101", "items/tags", itemQ="🌻한")[1] == []
+
+with subtest("personal publication membership, pages and note permissions"):
+    psql(
+        """update object set data = data || '{"inPublications":true}'::jsonb
+           where library_id = 101 and kind = 'item'
+             and key in ('R2BKAA22', 'R2NTE222', 'R2DEL222', 'R2EXTS22')"""
+    )
+    prefix = "/users/101"
+    path = "publications/items"
+    params = {"q": "Facet", "includeTrashed": 1}
+    _, rows = facet_rows(prefix, f"{path}/top", **params)
+    assert [r["key"] for r in rows] == ["R2BKAA22"]
+    assert rows[0]["meta"]["numChildren"] == 1
+    _, rows = facet_rows(prefix, f"{path}/top", restricted_auth, **params)
+    assert [r["key"] for r in rows] == ["R2BKAA22"]
+    assert rows[0]["meta"]["numChildren"] == 0
+    assert facet_counts(facet_rows(prefix, f"{path}/tags", itemQ="Facet note")[1]) == {
+        shared: 1, "r2 child": 1,
+    }
+    assert facet_rows(prefix, f"{path}/tags", restricted_auth, itemQ="Facet note")[1] == []
+    for fmt in ["json", "keys"]:
+        url = f"{base}{prefix}/{path}/top?" + urlencode({
+            "format": fmt, "sort": "title", "direction": "asc", "limit": 1, "tag": shared,
+        })
+        for index, key in enumerate(["R2EXTS22", "R2BKAA22"]):
+            status, headers, body = listing_get(url)
+            assert status == 200 and headers["total-results"] == "2", (status, headers, body)
+            assert listing_keys(fmt, body) == [key], body
+            next_urls = [
+                part.split(">")[0].lstrip(" <") for part in headers.get("link", "").split(",")
+                if 'rel="next"' in part
+            ]
+            if index == 0:
+                [url] = next_urls
+            else:
+                assert next_urls == []
+    assert listing_get(f"{base}{prefix}/{path}/top?format=versions")[0] == 400
+    for suffix in ["top", "tags"]:
+        assert listing_get(f"{base}/groups/303/{path}/{suffix}")[0] == 404
+        assert listing_get(f"{base}/users/101/{path}/{suffix}", auth)[0] == 403
+
 
 with subtest("item children follow parent type, library and note permissions"):
     facet_write("/users/101", 101, "items", [

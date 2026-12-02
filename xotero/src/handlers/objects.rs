@@ -183,7 +183,7 @@ pub(crate) async fn read_one(
                 (headers, ()).into_response()
             } else {
                 let mut values =
-                    envelopes(&mut tx, &state.config.public_url, kind, vec![object]).await?;
+                    envelopes(&mut tx, &state.config.public_url, kind, vec![object], false).await?;
                 let value = values.pop().expect("one envelope for one object");
                 (headers, Json(value)).into_response()
             }
@@ -229,6 +229,7 @@ pub(crate) async fn read(
         &query_params,
         &listing,
         list_kind,
+        false,
         async |conn| Ok(store::query_named(conn, request_library(), kind, &listing, name_q).await?),
     )
     .await
@@ -260,6 +261,7 @@ async fn listing_response(
     params: &query::Params,
     listing: &query::Listing,
     kind: query::ListKind,
+    publications: bool,
     fetch: impl AsyncFnOnce(
         &mut PgConnection,
     ) -> Result<(Vec<store::ListedObject>, i64), ListingFailure>,
@@ -276,7 +278,14 @@ async fn listing_response(
     }
     let response = match listing.format {
         query::Format::Json => {
-            let values = envelopes(&mut tx, &state.config.public_url, kind, objects).await?;
+            let values = envelopes(
+                &mut tx,
+                &state.config.public_url,
+                kind,
+                objects,
+                publications,
+            )
+            .await?;
             (headers, Json(values)).into_response()
         }
         // Zotero's `getKeys()` splits the body on '\n'; upstream ends it with one.
@@ -312,6 +321,7 @@ async fn envelopes(
     base: &str,
     kind: query::ListKind,
     objects: Vec<store::ListedObject>,
+    publications: bool,
 ) -> sqlx::Result<Vec<Value>> {
     if objects.is_empty() {
         return Ok(Vec::new());
@@ -320,7 +330,8 @@ async fn envelopes(
     let keys: Vec<String> = objects.iter().map(|object| object.key.clone()).collect();
     Ok(match kind {
         query::ListKind::Items => {
-            let children = store::child_counts(conn, request_library(), &keys).await?;
+            let children =
+                store::child_counts(conn, request_library(), &keys, publications).await?;
             let notes = request_permissions().notes;
             objects
                 .into_iter()
@@ -330,7 +341,7 @@ async fn envelopes(
                         .get("itemType")
                         .and_then(Value::as_str)
                         .and_then(|t| SCHEMA.primary_creator_type(t));
-                    envelope::item(
+                    let mut value = envelope::item(
                         &library,
                         base,
                         item.version,
@@ -338,7 +349,11 @@ async fn envelopes(
                         children.get(&item.key).copied().unwrap_or_default(),
                         notes,
                         primary,
-                    )
+                    );
+                    if publications {
+                        envelope::publication(&mut value, &library, base);
+                    }
+                    value
                 })
                 .collect()
         }
@@ -387,6 +402,7 @@ async fn item_listing(
         params,
         &q.listing,
         query::ListKind::Items,
+        q.publications,
         async |conn| {
             let library = request_library();
             let notes = request_permissions().notes;
@@ -498,6 +514,21 @@ pub(crate) async fn items_top(
         return batch_read(&state, "item", keys, request_permissions().notes).await;
     }
     q.top = true;
+    item_listing(&state, uri.path(), &params, &q, None).await
+}
+
+pub(crate) async fn publications_top(
+    State(state): State<AppState>,
+    uri: Uri,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let params = query::Params::parse(raw.as_deref());
+    let mut q = match query::ItemQuery::from_params(&params) {
+        Ok(q) if q.listing.format != query::Format::Versions => q,
+        _ => return reject(&state).await,
+    };
+    q.top = true;
+    q.publications = true;
     item_listing(&state, uri.path(), &params, &q, None).await
 }
 

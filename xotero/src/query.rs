@@ -474,6 +474,7 @@ pub struct ItemQuery {
     pub listing: Listing,
     pub trash: TrashFilter,
     pub top: bool,
+    pub publications: bool,
     pub collection: Option<String>,
 }
 
@@ -513,6 +514,7 @@ impl ItemQuery {
             listing,
             trash,
             top: false,
+            publications: false,
             collection: None,
         })
     }
@@ -520,6 +522,7 @@ impl ItemQuery {
 
 #[derive(Clone, Copy)]
 pub enum TagScope {
+    Publications,
     Library,
     Items,
     Top,
@@ -661,6 +664,7 @@ impl TagQuery {
                         .collect(),
                 );
                 let mut items = ItemQuery::from_params(&item_params)?;
+                items.publications = matches!(scope, TagScope::Publications);
                 items.top = matches!(scope, TagScope::Top | TagScope::CollectionTop);
                 if matches!(scope, TagScope::Trash) {
                     items.trash = TrashFilter::Only;

@@ -179,14 +179,17 @@ pub(super) fn push_item_filters(
         sql.push(" and item_type is distinct from 'note'");
     }
 
-    match q.trash {
-        TrashFilter::Exclude => {
+    match (q.publications, &q.trash) {
+        (true, _) => {
+            sql.push(" and not deleted and data->'inPublications' = 'true'::jsonb");
+        }
+        (false, TrashFilter::Exclude) => {
             sql.push(" and not deleted");
         }
-        TrashFilter::Only => {
+        (false, TrashFilter::Only) => {
             sql.push(" and deleted");
         }
-        TrashFilter::Include => {}
+        (false, TrashFilter::Include) => {}
     }
 
     if let Some(term) = &q.q {
@@ -494,16 +497,19 @@ pub async fn child_counts(
     conn: &mut PgConnection,
     library_id: LibraryId,
     parents: &[String],
+    publications: bool,
 ) -> sqlx::Result<HashMap<String, Children>> {
     let rows = sqlx::query(
         "select data->>'parentItem' as parent, item_type, count(*) as n from object \
          where library_id = $1 and kind = 'item' and not deleted \
          and item_type in ('note', 'attachment', 'annotation') \
          and data->>'parentItem' = any($2) \
+         and (not $3 or data->'inPublications' = 'true'::jsonb) \
          group by 1, 2",
     )
     .bind(library_id.get())
     .bind(parents)
+    .bind(publications)
     .fetch_all(conn)
     .await?;
     let mut counts: HashMap<String, Children> = HashMap::new();

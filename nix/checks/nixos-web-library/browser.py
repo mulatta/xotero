@@ -594,6 +594,56 @@ try:
         expect(rows).to_have_count(4)
         assert rows.evaluate_all(row_keys) == initial_keys
 
+        publications = library.get_by_role(
+            "treeitem", name="My Publications", exact=True
+        )
+        publication_path = api_origin + library_path + "/publications/items"
+        publication_url = ""
+        for step in ("navigate", "reload"):
+            with (
+                page.expect_response(
+                    lambda response: (
+                        response.url.split("?", 1)[0] == publication_path + "/top"
+                        and response.request.method == "GET"
+                        and parse_qs(urlsplit(response.url).query).get(
+                            "format", ["json"]
+                        )
+                        == ["json"]
+                    )
+                ) as fetched,
+                page.expect_response(
+                    lambda response: (
+                        response.url.split("?", 1)[0] == publication_path + "/tags"
+                        and response.request.method == "GET"
+                    )
+                ) as facets,
+            ):
+                if step == "navigate":
+                    publications.click()
+                else:
+                    document = page.reload()
+                    assert document is not None and document.ok
+            listing_response = fetched.value
+            assert listing_response.ok, (listing_response.url, listing_response.status)
+            assert listing_response.header_value("total-results") == "1"
+            assert [item["key"] for item in listing_response.json()] == ["WEBBOOK2"]
+            assert facets.value.ok, (facets.value.url, facets.value.status)
+            assert [tag["tag"] for tag in facets.value.json()] == ["Manuscripts"]
+            if step == "navigate":
+                assert urlsplit(page.url).path.split("/")[1:3] == [
+                    "reader",
+                    "publications",
+                ]
+                publication_url = page.url
+            else:
+                expect(page).to_have_url(publication_url)
+            expect(publications).to_have_attribute("aria-selected", "true")
+            expect(rows).to_have_count(1)
+            expect(rows.get_by_text(title, exact=True)).to_be_visible()
+            expect(rows).to_have_attribute("data-key", "WEBBOOK2")
+            routing[f"publications_{step}"] = rows.get_attribute("data-key")
+            expect(library.locator('[data-tag="Manuscripts"]')).to_be_visible()
+
         root = library.get_by_role("treeitem", name="Web page one", exact=True)
         nested = library.get_by_role("treeitem", name="Web page two", exact=True)
         for node, collection_key, item_key in (

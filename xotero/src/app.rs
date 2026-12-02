@@ -27,7 +27,7 @@ use crate::handlers::metadata::{
 };
 use crate::handlers::objects::{
     collection_items, collection_items_top, delete, item_children, items_get, items_top,
-    items_trash, read, read_one, write, write_one,
+    items_trash, publications_top, read, read_one, write, write_one,
 };
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
@@ -76,6 +76,11 @@ fn read_routes() -> Router<AppState> {
         .route("/itemTypeFields", get(item_type_fields))
         .route("/itemTypeCreatorTypes", get(item_type_creator_types))
         .route("/items/new", get(new_item))
+        .route("/users/{id}/publications/items/top", get(publications_top))
+        .route(
+            "/users/{id}/publications/items/tags",
+            tags_route(TagScope::Publications),
+        )
         .route("/users/{id}/groups", get(groups))
         .route("/groups/{id}", get(group_get).head(group_get));
     for scope in ["users", "groups"] {
@@ -483,6 +488,8 @@ mod body_tests {
         for path in [
             "/xotero/web/config",
             "/xotero/web/api/users/1/items",
+            "/xotero/web/api/users/1/publications/items/top?start=0&limit=25&sort=title",
+            "/xotero/web/api/users/1/publications/items/tags",
             "/xotero/web/api/users/1/items/WEBBOOK2/children",
             "/xotero/web/api/groups/1/items/WEBBOOK2/children",
             "/xotero/web/api/itemTypes",

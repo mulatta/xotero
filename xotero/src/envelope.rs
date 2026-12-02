@@ -107,6 +107,28 @@ pub fn item(
     })
 }
 
+pub fn publication(value: &mut Value, library: &Library, base: &str) {
+    let data = value["data"]
+        .as_object_mut()
+        .expect("a listed publication has object data");
+    for field in [
+        "deleted",
+        "inPublications",
+        "tags",
+        "collections",
+        "relations",
+        "dateAdded",
+        "dateModified",
+    ] {
+        data.shift_remove(field);
+    }
+    value["links"] = Value::Object(object_links(
+        &library.objects_url(base, "publications/items"),
+        &value["data"],
+        Some("parentItem"),
+    ));
+}
+
 /// `links.self`, plus `links.up` when `parent_field` names a parent key.
 fn object_links(url: &str, data: &Value, parent_field: Option<&str>) -> Map<String, Value> {
     let mut links = Map::new();
@@ -483,6 +505,30 @@ mod tests {
             })
         );
         assert_eq!(value["meta"], json!({}));
+    }
+
+    #[test]
+    fn publication_exposes_bibliographic_fields_and_scoped_links() {
+        let library = alice();
+        let data = json!({
+            "key": "BQQK2222", "itemType": "book", "title": "Article",
+            "inPublications": true, "deleted": false, "collections": ["CQLL2222"],
+            "tags": [], "relations": {}, "dateAdded": "2020", "dateModified": "2021",
+        });
+        let mut value = item(&library, "B", 18, data, Children::default(), true, None);
+        publication(&mut value, &library, "B");
+        assert_eq!(
+            value["data"],
+            json!({
+                "key": "BQQK2222", "itemType": "book", "title": "Article",
+            })
+        );
+        assert_eq!(
+            value["links"],
+            json!({
+                "self": {"href": "B/users/101/publications/items/BQQK2222", "type": "application/json"}
+            })
+        );
     }
 
     #[test]
