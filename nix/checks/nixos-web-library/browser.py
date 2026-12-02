@@ -97,20 +97,29 @@ def matches_search(response: Response, term: str, mode: str) -> bool:
     )
 
 
-def post_file(page: Page, path: str, form: dict, csrf: str | None) -> dict:
+def post_file(
+    page: Page, path: str, form: dict, csrf: str | None, if_match: str | None = None
+) -> dict:
     return page.evaluate(
-        """async ({url, body, csrf}) => {
-            const headers = {
-                "Content-Type": "application/x-www-form-urlencoded",
-                "If-None-Match": "*",
-            };
+        """async ({url, body, csrf, ifMatch}) => {
+            const headers = {"Content-Type": "application/x-www-form-urlencoded"};
+            if (ifMatch === null) headers["If-None-Match"] = "*";
+            else headers["If-Match"] = ifMatch;
             if (csrf !== null) headers["X-Xotero-CSRF"] = csrf;
             const response = await fetch(new Request(url, {
                 method: "POST", credentials: "include", headers, body,
             }));
-            return {status: response.status, body: await response.text()};
+            return {
+                status: response.status, body: await response.text(),
+                version: response.headers.get("Last-Modified-Version"),
+            };
         }""",
-        {"url": api_origin + path, "body": urlencode(form), "csrf": csrf},
+        {
+            "url": api_origin + path,
+            "body": urlencode(form),
+            "csrf": csrf,
+            "ifMatch": if_match,
+        },
     )
 
 
@@ -135,7 +144,7 @@ def file_view(page: Page, file_path: str) -> dict:
     )
 
 
-def assert_uploaded_bytes(page: Page, file_path: str, expected: bytes) -> None:
+def assert_uploaded_bytes(page: Page, file_path: str, expected: bytes) -> str:
     view = file_view(page, file_path)
     assert view["status"] == 200, view["status"]
     url = view["body"]
@@ -143,9 +152,10 @@ def assert_uploaded_bytes(page: Page, file_path: str, expected: bytes) -> None:
     downloaded = page.request.get(url, max_redirects=0)
     assert downloaded.status == 200, downloaded.status
     assert downloaded.body() == expected
+    return urlsplit(url).path
 
 
-def upload_native_file(page: Page) -> None:
+def upload_native_file(page: Page, csrf: str) -> None:
     payload = b"w9\x00\x80\xff\n"
     filename = "w9.bin"
     before = len(network)
@@ -233,16 +243,66 @@ def upload_native_file(page: Page) -> None:
         (storage_origin, "/zotero", 201),
         (api_origin, file_path, 204),
     ], writes
-    assert_uploaded_bytes(page, file_path, payload)
+    blob_path = assert_uploaded_bytes(page, file_path, payload)
     replay = signed_post(page, policy, b"x" * len(payload))
     assert replay.status == 201, replay.status
-    assert_uploaded_bytes(page, file_path, payload)
+    assert assert_uploaded_bytes(page, file_path, payload) == blob_path
     upload_receipt.update(
         key=key,
         storage=stored.value.status,
         registration=registered.value.status,
         version=int(registered.value.headers["last-modified-version"]),
     )
+
+    md5 = approval_form["md5"][0]
+    mtime = int(approval_form["mtime"][0])
+    renamed_filename = "w9 renamed.bin"
+    form = {
+        "md5": md5,
+        "filename": renamed_filename,
+        "filesize": len(payload),
+        "mtime": mtime + 1,
+    }
+    before = len(network)
+    assert post_file(page, file_path, form, None, md5)["status"] == 403
+    renamed = post_file(page, file_path, form, csrf, md5)
+    assert renamed["status"] == 200, renamed
+    assert json.loads(renamed["body"]) == {"exists": 1}
+    version = int(renamed["version"])
+    assert version == int(upload_receipt["version"]) + 1
+    wrong_filename = {**form, "filename": "unwanted.bin"}
+    stale_md5 = "0" * 32
+    stale = post_file(
+        page, file_path, {**wrong_filename, "md5": stale_md5}, csrf, stale_md5
+    )
+    assert stale["status"] == 412, stale
+    assert stale["version"] == str(version)
+    wrong_size = post_file(
+        page, file_path, {**wrong_filename, "filesize": len(payload) - 1}, csrf, md5
+    )
+    assert wrong_size["status"] == 400, wrong_size
+    repeated = post_file(page, file_path, {**form, "mtime": mtime + 2}, csrf, md5)
+    assert repeated == renamed, repeated
+    assert all(
+        entry["origin"] != storage_origin or entry["method"] != "POST"
+        for entry in network[before:]
+    )
+    document = page.reload()
+    assert document is not None and document.ok
+    [saved] = page.evaluate(
+        """async path => {
+            const response = await fetch(path, {cache: "no-store", credentials: "include"});
+            if (!response.ok) throw new Error(String(response.status));
+            return response.json();
+        }""",
+        f"{api_origin}{items_path}?itemKey={key}",
+    )
+    assert saved["data"]["filename"] == renamed_filename, saved
+    assert saved["data"]["md5"] == md5
+    assert saved["data"]["mtime"] == mtime + 1
+    assert saved["version"] == version == saved["data"]["version"]
+    assert assert_uploaded_bytes(page, file_path, payload) == blob_path
+    upload_receipt["renamedVersion"] = version
 
 
 def prepare_revoked_upload(page: Page, csrf: str) -> tuple[str, str]:
@@ -1391,7 +1451,7 @@ try:
         }
         assert try_patch(page, wrong_library, proof, {"title": "Denied"}) == 403
         root.click()
-        upload_native_file(page)
+        upload_native_file(page, csrf)
         revoked_file_path, revoked_upload = prepare_revoked_upload(page, csrf)
 
         saved_cookies = context.storage_state()
