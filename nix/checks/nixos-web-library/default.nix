@@ -208,6 +208,10 @@ testPkgs.testers.runNixOSTest {
           "translation.example.test" = tls // {
             extraConfig = "access_log /var/log/nginx/identifier.log identifier;";
             locations."= /search".proxyPass = "http://127.0.0.1:1971";
+            locations."= /import" = {
+              proxyPass = "http://127.0.0.1:1971";
+              extraConfig = "access_log /var/log/nginx/file-import.log identifier;";
+            };
             locations."/".return = "404";
           };
           "eutils.ncbi.nlm.nih.gov" = tls // {
@@ -332,6 +336,7 @@ testPkgs.testers.runNixOSTest {
       source = appKeyFile;
       mode = "0400";
     };
+    environment.etc."xotero-test/file_import.py".source = ./file_import.py;
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;

@@ -570,3 +570,30 @@ with subtest("Chromium copies two CSL styles as text and HTML"):
             if line.split()[:3] == ["third.example.test", "GET", path]
         ]
         assert received and set(received) == {"absent"}, (path, received)
+
+with subtest("File import saves a translated RIS book and reports invalid input"):
+    stored_import = """
+        select count(*), count(*) filter (
+            where data->>'title' = 'Local RIS import book' and item_type = 'book'
+              and version > 0 and not deleted
+        )
+        from object join personal_libraries using (library_id)
+        where user_id = 101 and kind = 'item'
+    """
+    import_query = (
+        "sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c "
+        + shlex.quote(stored_import)
+    )
+    count, imported = map(int, machine.succeed(import_query).strip().split("|"))
+    assert imported == 0
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m file_import {shlex.quote(api_origin)}"
+    )
+    received = machine.succeed("cat /var/log/nginx/file-import.log").splitlines()
+    machine.copy_from_machine("/var/log/nginx/file-import.log")
+    assert status == 0, (output, received)
+    assert received == [
+        "translation.example.test POST /import 500 absent",
+        "translation.example.test POST /import 200 absent",
+    ], received
+    assert machine.succeed(import_query).strip() == f"{count + 1}|1"
