@@ -146,14 +146,14 @@ assert (
 )
 
 
-with subtest("Personal collection creation persists one row"):
+with subtest("Renaming a personal collection persists its name and version"):
     collection = report["collection"]
     collection_key = collection["key"]
     assert re.fullmatch(r"[2-9A-NP-Z]{8}", collection_key)
     stored_collection = f"""
         select count(*), count(*) filter (
             where key = '{collection_key}' and version = {int(collection["version"])}
-              and data->>'name' = '{title} collection'
+              and data->>'name' = '{title} collection renamed'
         )
         from object join personal_libraries using (library_id)
         where user_id = 101 and kind = 'collection'

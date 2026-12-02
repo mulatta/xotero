@@ -86,14 +86,16 @@ def matches_search(response: Response, term: str, mode: str) -> bool:
     )
 
 
-def try_patch(page: Page, path: str, headers: dict[str, str], title: str) -> int:
+def try_patch(
+    page: Page, path: str, headers: dict[str, str], fields: dict[str, str]
+) -> int:
     return page.evaluate(
-        """async ({path, headers, title}) => (await fetch(path, {
+        """async ({path, headers, fields}) => (await fetch(new Request(path, {
             method: "PATCH", credentials: "include",
             headers: {...headers, "Content-Type": "application/json"},
-            body: JSON.stringify({title}),
-        })).status""",
-        {"path": api_origin + path, "headers": headers, "title": title},
+            body: JSON.stringify(fields),
+        }))).status""",
+        {"path": api_origin + path, "headers": headers, "fields": fields},
     )
 
 
@@ -723,7 +725,81 @@ try:
         expect(node.get_by_text(collection_name, exact=True)).to_be_visible()
         page.reload()
         expect(node.get_by_text(collection_name, exact=True)).to_be_visible()
-        collection.update(key=collection_key, version=created_collection["version"])
+        collection_path = f"{library_path}/collections/{collection_key}"
+        collection_url = api_origin + collection_path
+        original_version = created_collection["version"]
+        renamed = collection_name + " renamed"
+        node.get_by_text(collection_name, exact=True).dblclick()
+        rename_field = node.get_by_role("textbox", name="Rename Collection")
+        rename_field.fill(renamed)
+        with page.expect_response(
+            lambda r: (
+                r.url.split("?", 1)[0] == collection_url and r.request.method == "PATCH"
+            )
+        ) as rename:
+            rename_field.press("Enter")
+        assert rename.value.status == 204, rename.value.status
+        assert rename.value.request.post_data_json == {"name": renamed}
+        rename_headers = rename.value.request.all_headers()
+        assert int(rename_headers["if-unmodified-since-version"]) == original_version
+        assert rename_headers["x-xotero-csrf"] == csrf
+        assert "__Host-xotero-session=" in rename_headers["cookie"]
+        assert {"authorization", "zotero-api-key"}.isdisjoint(rename_headers)
+        renamed_version = int(rename.value.headers["last-modified-version"])
+        assert renamed_version == original_version + 1
+        collection.update(key=collection_key, version=renamed_version)
+
+        def assert_renamed() -> None:
+            expect(node.get_by_text(renamed, exact=True)).to_be_visible()
+            saved = page.evaluate(
+                """async url => {
+                    const r = await fetch(url, {cache: "no-store", credentials: "include"});
+                    if (!r.ok) throw new Error(String(r.status));
+                    return r.json();
+                }""",
+                collection_url,
+            )
+            assert saved["key"] == collection_key
+            assert saved["data"]["name"] == renamed
+            assert saved["version"] == renamed_version
+
+        assert_renamed()
+        collection_proof = {
+            "X-Xotero-CSRF": csrf,
+            "If-Unmodified-Since-Version": str(renamed_version),
+        }
+        for path, headers, status in [
+            (
+                collection_path,
+                {"If-Unmodified-Since-Version": str(renamed_version)},
+                403,
+            ),
+            (
+                collection_path.replace("/users/101/", "/users/202/"),
+                collection_proof,
+                403,
+            ),
+            (
+                collection_path,
+                {
+                    **collection_proof,
+                    "If-Unmodified-Since-Version": str(original_version),
+                },
+                412,
+            ),
+        ]:
+            assert try_patch(page, path, headers, {"name": "Rejected rename"}) == status
+        page.reload()
+        assert_renamed()
+        assert (
+            sum(
+                entry["path"] == collection_path
+                and entry["method"] == "PATCH"
+                and 200 <= entry["status"] < 300
+                for entry in network
+            )
+            == 1
+        )
 
         for target, headers in [
             (collections_url, {}),
@@ -747,7 +823,7 @@ try:
             "X-Xotero-CSRF": csrf,
             "If-Unmodified-Since-Version": str(version),
         }
-        assert try_patch(page, wrong_library, proof, "Denied") == 403
+        assert try_patch(page, wrong_library, proof, {"title": "Denied"}) == 403
         saved_cookies = context.storage_state()
         with page.expect_response(
             lambda response: response.url == api_origin + session_path + "/logout"
@@ -772,8 +848,16 @@ try:
         stale_page = stale.new_page()
         stale_page.goto(ui_origin + "/")
         expect(stale_page.get_by_role("button", name="Sign in")).to_be_visible()
-        edit["afterLogout"] = try_patch(stale_page, key_path, proof, "Logged out")
+        edit["afterLogout"] = try_patch(
+            stale_page, key_path, proof, {"title": "Logged out"}
+        )
         assert edit["afterLogout"] == 401
+        assert (
+            try_patch(
+                stale_page, collection_path, collection_proof, {"name": "Logged out"}
+            )
+            == 401
+        )
         stale.close()
 
         with page.expect_response(
@@ -803,8 +887,13 @@ try:
             ],
             check=True,
         )
-        edit["afterRevocation"] = try_patch(page, key_path, proof, "Revoked")
+        edit["afterRevocation"] = try_patch(page, key_path, proof, {"title": "Revoked"})
         assert edit["afterRevocation"] == 401
+        collection_proof["X-Xotero-CSRF"] = csrf
+        assert (
+            try_patch(page, collection_path, collection_proof, {"name": "Revoked"})
+            == 401
+        )
         assert not page_errors, page_errors
         assert not external, external
         for entry in network:

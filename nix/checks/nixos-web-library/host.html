@@ -40,11 +40,11 @@
             url.pathname === "/items/new") {
           return apiFetch(apiPath + url.pathname + url.search, init);
         }
-        const itemKey = url.pathname.slice(itemsPath.length + 1);
+        const resource = url.pathname.slice(libraryPath.length);
         if (csrfToken && url.origin === apiOrigin &&
             ((method === "POST" && [itemsPath, libraryPath + "/collections"].includes(url.pathname)) ||
-             (method === "PATCH" && url.pathname.startsWith(itemsPath + "/") &&
-              /^[2-9A-NP-Z]{8}$/.test(itemKey)))) {
+             (method === "PATCH" && url.pathname.startsWith(libraryPath + "/") &&
+              /^\/(items|collections)\/[2-9A-NP-Z]{8}$/.test(resource)))) {
           const headers = new Headers(init?.headers);
           headers.set("X-Xotero-CSRF", csrfToken);
           return apiFetch(url.pathname + url.search, { ...init, headers });

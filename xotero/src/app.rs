@@ -156,6 +156,20 @@ fn batch_write(kind: &'static str, methods: MethodFilter) -> MethodRouter<AppSta
     )
 }
 
+fn single_write(kind: ListKind, methods: MethodFilter) -> MethodRouter<AppState> {
+    axum::routing::on(
+        methods,
+        move |State(state): State<AppState>,
+              Extension(context): Extension<crate::domain::RequestContext>,
+              Path((_id, key)): Path<(String, String)>,
+              method: Method,
+              headers: HeaderMap,
+              body: Bytes| async move {
+            write_one(&state, &context, kind, &key, method, &headers, &body).await
+        },
+    )
+}
+
 fn write_routes() -> Router<AppState> {
     let objects = |kind: &'static str| {
         batch_write(kind, MethodFilter::POST.or(MethodFilter::PATCH)).delete(
@@ -168,18 +182,11 @@ fn write_routes() -> Router<AppState> {
         )
     };
     let object = |kind| {
-        axum::routing::on(
+        single_write(
+            kind,
             MethodFilter::PUT
                 .or(MethodFilter::PATCH)
                 .or(MethodFilter::DELETE),
-            move |State(state): State<AppState>,
-                  Extension(context): Extension<crate::domain::RequestContext>,
-                  Path((_id, key)): Path<(String, String)>,
-                  method: Method,
-                  headers: HeaderMap,
-                  body: Bytes| async move {
-                write_one(&state, &context, kind, &key, method, &headers, &body).await
-            },
         )
     };
     let mut routes = Router::new().route("/uploads/{key}", post(upload_put));
@@ -241,25 +248,13 @@ pub(crate) fn router(state: AppState) -> Router {
                 )
                 .route(
                     "/users/{id}/items/{key}",
-                    patch(
-                        |State(state): State<AppState>,
-                         Path((_id, key)): Path<(String, String)>,
-                         Extension(context): Extension<crate::domain::RequestContext>,
-                         headers: HeaderMap,
-                         body: Bytes| async move {
-                            write_one(
-                                &state,
-                                &context,
-                                ListKind::Items,
-                                &key,
-                                Method::PATCH,
-                                &headers,
-                                &body,
-                            )
-                            .await
-                        },
-                    )
-                    .route_layer(web_write_auth),
+                    single_write(ListKind::Items, MethodFilter::PATCH)
+                        .route_layer(web_write_auth.clone()),
+                )
+                .route(
+                    "/users/{id}/collections/{key}",
+                    single_write(ListKind::Collections, MethodFilter::PATCH)
+                        .route_layer(web_write_auth),
                 )
                 .fallback(web_session::not_found),
         )
@@ -613,6 +608,21 @@ mod body_tests {
                 "POST",
                 "/xotero/web/api/users/1/collections",
                 StatusCode::FORBIDDEN,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/users/1/collections/WEBCLL01",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/users/1/collections/WEBCLL01",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/groups/1/collections/WEBCLL01",
+                StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
                 "POST",
