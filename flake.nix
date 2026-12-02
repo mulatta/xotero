@@ -102,6 +102,7 @@
           default = pkgs.mkShell {
             # The server embeds the pinned schema at compile time.
             XOTERO_SCHEMA = "${pkgs.callPackage ./nix/packages/zotero-schema { }}/schema.json";
+            XOTERO_XDELTA3 = "${pkgs.xdelta}/bin/xdelta3";
             packages = [
               pkgs.cargo
               pkgs.rustc

@@ -203,6 +203,7 @@ pub async fn reconcile_legacy_blobs(
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
 pub struct FileMeta {
     pub md5: String,
     pub blob_md5: String,
@@ -211,6 +212,7 @@ pub struct FileMeta {
     pub compressed: bool,
     pub blob_key: String,
     pub content_type: Option<String>,
+    pub filename: Option<String>,
 }
 
 /// Client-visible metadata and immutable object pointer for an attachment file.
@@ -221,7 +223,7 @@ pub async fn file_meta<'e>(
 ) -> sqlx::Result<Option<FileMeta>> {
     let row = sqlx::query(
         "select f.md5, f.blob_md5, f.mtime, f.filesize, f.compressed, f.blob_key, \
-                o.data->>'contentType' as content_type \
+                o.data->>'contentType' as content_type, o.data->>'filename' as filename \
          from file f \
          join object o on o.library_id = f.library_id \
              and o.kind = 'item' \
@@ -242,6 +244,7 @@ pub async fn file_meta<'e>(
         compressed: r.get("compressed"),
         blob_key: r.get("blob_key"),
         content_type: r.get("content_type"),
+        filename: r.get("filename"),
     }))
 }
 
@@ -1023,6 +1026,15 @@ pub enum FileRegistrationOutcome {
     InvalidItem,
     InvalidUpload,
     Denied,
+    TimedOut,
+}
+
+pub enum FileRegistration<'a> {
+    Uploaded,
+    PdfDelta {
+        source: &'a FileMeta,
+        deadline: tokio::time::Instant,
+    },
 }
 
 impl FileRegistrationOutcome {
@@ -1188,9 +1200,45 @@ pub async fn register_file(
     access: LibraryAccess,
     context: &RequestContext,
     config: &Config,
+    registration: FileRegistration<'_>,
+) -> sqlx::Result<FileRegistrationOutcome> {
+    let prepare = async {
+        let mut tx = pool.begin().await?;
+        let outcome = prepare_file_registration(
+            &mut tx,
+            token_hash,
+            item_key,
+            access,
+            context,
+            config,
+            &registration,
+        )
+        .await?;
+        Ok::<_, sqlx::Error>((tx, outcome))
+    };
+    let (tx, outcome) = match registration {
+        FileRegistration::Uploaded => prepare.await?,
+        FileRegistration::PdfDelta { deadline, .. } => {
+            match tokio::time::timeout_at(deadline, prepare).await {
+                Ok(result) if tokio::time::Instant::now() < deadline => result?,
+                _ => return Ok(FileRegistrationOutcome::TimedOut),
+            }
+        }
+    };
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+async fn prepare_file_registration(
+    tx: &mut sqlx::PgConnection,
+    token_hash: &[u8],
+    item_key: &str,
+    access: LibraryAccess,
+    context: &RequestContext,
+    config: &Config,
+    registration: &FileRegistration<'_>,
 ) -> sqlx::Result<FileRegistrationOutcome> {
     let library_id = access.library_id;
-    let mut tx = pool.begin().await?;
     let query = format!(
         "select {PENDING_UPLOAD_COLUMNS}, expires_at > now() as valid \
          from pending_uploads where token_hash = $1 for update"
@@ -1209,10 +1257,13 @@ pub async fn register_file(
             .bind(token_hash)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
         return Ok(FileRegistrationOutcome::InvalidUpload);
     }
-    if upload.state != PendingUploadState::Uploaded
+    let expected_state = match registration {
+        FileRegistration::Uploaded => PendingUploadState::Uploaded,
+        FileRegistration::PdfDelta { .. } => PendingUploadState::Uploading,
+    };
+    if upload.state != expected_state
         || upload.library_id != library_id
         || upload.group_id != access.group_id
         || upload.item_key != item_key
@@ -1221,7 +1272,7 @@ pub async fn register_file(
     }
 
     let Some(current_version) =
-        lock_file_authorities(&mut tx, access, context, Some(&upload), true, config).await?
+        lock_file_authorities(&mut *tx, access, context, Some(&upload), true, config).await?
     else {
         return Ok(FileRegistrationOutcome::Denied);
     };
@@ -1241,8 +1292,12 @@ pub async fn register_file(
             .bind(token_hash)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
         return Ok(FileRegistrationOutcome::InvalidItem);
+    }
+    if let FileRegistration::PdfDelta { source, .. } = registration {
+        if file_meta(&mut *tx, library_id, item_key).await?.as_ref() != Some(*source) {
+            return Ok(FileRegistrationOutcome::Conflict(current_version));
+        }
     }
     let current =
         sqlx::query("select md5, blob_key from file where library_id = $1 and item_key = $2")
@@ -1262,7 +1317,6 @@ pub async fn register_file(
             .bind(token_hash)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
         return Ok(FileRegistrationOutcome::Conflict(current_version));
     }
     let mut blobs = vec![upload.blob_key.as_str()];
@@ -1273,7 +1327,7 @@ pub async fn register_file(
     if let Some(key) = &staging_key {
         blobs.push(key);
     }
-    lock_blob_keys(&mut tx, &blobs).await?;
+    lock_blob_keys(&mut *tx, &blobs).await?;
     // Fresh post-lock state forbids publication after a GC claim, including a
     // failed deletion or crash between remote success and tombstone persistence.
     let blocked: bool = sqlx::query_scalar(
@@ -1286,8 +1340,19 @@ pub async fn register_file(
     if blocked {
         return Ok(FileRegistrationOutcome::InvalidUpload);
     }
+    if matches!(registration, FileRegistration::PdfDelta { .. }) {
+        let still_valid: bool = sqlx::query_scalar(
+            "select expires_at > clock_timestamp() from pending_uploads where token_hash = $1",
+        )
+        .bind(token_hash)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !still_valid {
+            return Ok(FileRegistrationOutcome::InvalidUpload);
+        }
+    }
     if let Some(old_blob) = old_blob.filter(|key| *key != upload.blob_key) {
-        retire_blob(&mut tx, old_blob).await?;
+        retire_blob(&mut *tx, old_blob).await?;
     }
     let version = current_version + 1;
     sqlx::query(
@@ -1312,7 +1377,7 @@ pub async fn register_file(
     .execute(&mut *tx)
     .await?;
     stamp_attachment_file(
-        &mut tx,
+        tx,
         library_id,
         item_key,
         version,
@@ -1335,7 +1400,6 @@ pub async fn register_file(
         .bind(token_hash)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
     Ok(FileRegistrationOutcome::Done(version))
 }
 

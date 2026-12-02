@@ -1,13 +1,20 @@
 use std::collections::HashMap;
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::process::Stdio;
 
 use axum::{
-    extract::{Form, Path, Request, State},
+    extract::{Form, Path, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
+use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::{timeout_at, Instant};
 
 use crate::domain::{LibraryId, RequestContext, RequestCredential};
 use crate::error::{s3_error, server_error};
@@ -15,6 +22,9 @@ use crate::http::access::{request_access, request_library};
 use crate::http::headers::{conflict, current_headers, header_value, version_headers};
 use crate::http::validation::valid_key;
 use crate::{store, upload_token, AppState};
+
+const MAX_PDF_DELTA_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PDF_BYTES: u64 = 32 * 1024 * 1024;
 
 fn upload_storage_key(library_id: LibraryId, upload_token: &str) -> String {
     format!("libraries/{}/uploads/{upload_token}", library_id.get())
@@ -92,6 +102,7 @@ pub(crate) async fn file_post(
             access,
             &context,
             &state.config,
+            store::FileRegistration::Uploaded,
         )
         .await;
         return match outcome {
@@ -111,6 +122,9 @@ pub(crate) async fn file_post(
             }
             Ok(store::FileRegistrationOutcome::Denied) => {
                 (StatusCode::FORBIDDEN, "upload access revoked").into_response()
+            }
+            Ok(store::FileRegistrationOutcome::TimedOut) => {
+                StatusCode::REQUEST_TIMEOUT.into_response()
             }
             Err(error) => server_error("register file", error),
         };
@@ -211,6 +225,9 @@ pub(crate) async fn file_post(
                     StatusCode::BAD_REQUEST.into_response()
                 }
                 Ok(store::FileRegistrationOutcome::Denied) => StatusCode::FORBIDDEN.into_response(),
+                Ok(store::FileRegistrationOutcome::TimedOut) => {
+                    StatusCode::REQUEST_TIMEOUT.into_response()
+                }
                 Err(error) => server_error("rename registered file", error),
             };
         }
@@ -318,6 +335,446 @@ pub(crate) async fn file_post(
         "suffix": "",
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FilePatch {
+    upload: String,
+    algorithm: String,
+}
+
+pub(crate) async fn file_patch(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    Path((_id, key)): Path<(String, String)>,
+    Query(patch): Query<FilePatch>,
+    request: Request,
+) -> Response {
+    let access = request_access();
+    let RequestCredential::WebSession { proof, .. } = &context.credential else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if access.group_id.is_some() || !access.file_write || proof.csrf.is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !valid_key(&key)
+        || patch.algorithm != "xdelta"
+        || patch.upload.len() != 32
+        || !patch.upload.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let (parts, body) = request.into_parts();
+    if parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| {
+            !value
+                .as_bytes()
+                .eq_ignore_ascii_case(b"application/octet-stream")
+        })
+        || parts
+            .headers
+            .get(header::CONTENT_ENCODING)
+            .is_some_and(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let Some(if_match) = parts
+        .headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return StatusCode::PRECONDITION_REQUIRED.into_response();
+    };
+    let token_hash = key_hash(&patch.upload);
+    let upload = match store::pending_upload(&state.pool, &token_hash).await {
+        Ok(Some(upload)) => upload,
+        Ok(None) => return (StatusCode::BAD_REQUEST, "no pending upload").into_response(),
+        Err(error) => return server_error("pending delta lookup", error),
+    };
+    if upload.library_id != access.library_id
+        || upload.group_id.is_some()
+        || upload.web_session_hash.as_deref() != Some(proof.token.as_slice())
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if upload.item_key != key
+        || upload.state != store::PendingUploadState::Authorized
+        || upload.compressed
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(expected_md5) = &upload.expected_md5 else {
+        return StatusCode::PRECONDITION_REQUIRED.into_response();
+    };
+    let source = match store::file_meta(&state.pool, access.library_id, &key).await {
+        Ok(Some(source))
+            if source.md5.eq_ignore_ascii_case(if_match)
+                && expected_md5.eq_ignore_ascii_case(if_match) =>
+        {
+            source
+        }
+        Ok(_) => {
+            return match current_headers(&state).await {
+                Ok(headers) => (StatusCode::PRECONDITION_FAILED, headers).into_response(),
+                Err(error) => server_error("delta base version", error),
+            }
+        }
+        Err(error) => return server_error("delta base lookup", error),
+    };
+    if source.compressed
+        || source.content_type.as_deref() != Some("application/pdf")
+        || source.filename.as_deref() != Some(upload.filename.as_str())
+        || !source.blob_md5.eq_ignore_ascii_case(&source.md5)
+    {
+        return (
+            StatusCode::CONFLICT,
+            "delta requires the existing uncompressed PDF",
+        )
+            .into_response();
+    }
+    let limit = MAX_PDF_BYTES.min(state.config.upload_max_bytes);
+    let (Ok(source_size), Ok(target_size)) = (
+        u64::try_from(source.filesize),
+        u64::try_from(upload.filesize),
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if source_size > limit || target_size > limit {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let deadline = Instant::now() + state.config.upload_timeout;
+    let permit = match timeout_at(deadline, state.uploads.clone().acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+    let patch = match timeout_at(
+        deadline,
+        crate::http::middleware::buffered_body(
+            body,
+            &parts.headers,
+            MAX_PDF_DELTA_BYTES.min(limit as usize),
+        ),
+    )
+    .await
+    {
+        Ok(Ok(patch)) => patch,
+        Ok(Err(status)) => return status.into_response(),
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+    if !bounded_delta(&patch, source_size as usize, target_size as usize) {
+        return (StatusCode::BAD_REQUEST, "invalid xdelta window").into_response();
+    }
+    let modified = match timeout_at(
+        deadline,
+        decode_pdf_delta(
+            &state,
+            &source,
+            &patch,
+            source_size,
+            target_size,
+            &upload.md5,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(response)) => return *response,
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+    let task = tokio::spawn(async move {
+        let _permit = permit;
+        match store::claim_pending_upload(&state.pool, &token_hash).await {
+            Ok(true) => {}
+            Ok(false) => return StatusCode::CONFLICT.into_response(),
+            Err(error) => return server_error("claim delta upload", error),
+        }
+        let result = timeout_at(deadline, async {
+            state
+                .storage
+                .put(
+                    &upload.blob_key,
+                    &mut io::Cursor::new(modified),
+                    "application/pdf",
+                    state.config.upload_parts,
+                )
+                .await?;
+            state
+                .storage
+                .verify_object(
+                    &upload.blob_key,
+                    target_size,
+                    &upload.md5,
+                    state.config.upload_timeout,
+                )
+                .await
+        })
+        .await;
+        let (response, uncertain) = match result {
+            Ok(Ok(true)) => match store::register_file(
+                &state.pool,
+                &token_hash,
+                &key,
+                access,
+                &context,
+                &state.config,
+                store::FileRegistration::PdfDelta {
+                    source: &source,
+                    deadline,
+                },
+            )
+            .await
+            {
+                Ok(store::FileRegistrationOutcome::Done(version)) => {
+                    return (StatusCode::NO_CONTENT, version_headers(version)).into_response();
+                }
+                Ok(store::FileRegistrationOutcome::Conflict(version)) => (conflict(version), false),
+                Ok(store::FileRegistrationOutcome::Denied) => {
+                    (StatusCode::FORBIDDEN.into_response(), false)
+                }
+                Ok(store::FileRegistrationOutcome::TimedOut) => {
+                    (StatusCode::REQUEST_TIMEOUT.into_response(), false)
+                }
+                Ok(_) => (StatusCode::CONFLICT.into_response(), false),
+                Err(error) => return server_error("register PDF delta", error),
+            },
+            Ok(Ok(false)) => (StatusCode::BAD_GATEWAY.into_response(), false),
+            Ok(Err(error)) => (s3_error("store PDF delta", error), true),
+            Err(_) => (StatusCode::REQUEST_TIMEOUT.into_response(), true),
+        };
+        if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, uncertain).await
+        {
+            tracing::warn!(%error, "discard failed PDF delta");
+        }
+        response
+    });
+    match task.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, "PDF delta supervisor");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+struct DeltaSource(PathBuf);
+
+impl DeltaSource {
+    fn create() -> io::Result<(Self, tokio::fs::File)> {
+        let name =
+            upload_token().ok_or_else(|| io::Error::other("cannot create delta source name"))?;
+        let path = std::env::temp_dir().join(format!("xotero-pdf-{name}"));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        Ok((Self(path), tokio::fs::File::from_std(file)))
+    }
+}
+
+impl Drop for DeltaSource {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn delta_io_error(operation: &str, error: io::Error) -> Box<Response> {
+    tracing::error!(%error, operation, "PDF delta");
+    StatusCode::INTERNAL_SERVER_ERROR.into_response().into()
+}
+
+async fn decode_pdf_delta(
+    state: &AppState,
+    source: &store::FileMeta,
+    patch: &[u8],
+    source_size: u64,
+    target_size: u64,
+    target_md5: &str,
+) -> Result<Vec<u8>, Box<Response>> {
+    let (path, mut file) =
+        DeltaSource::create().map_err(|error| delta_io_error("create source", error))?;
+    let verified = state
+        .storage
+        .copy_verified_object(
+            &source.blob_key,
+            source_size,
+            &source.blob_md5,
+            state.config.upload_timeout,
+            &mut file,
+        )
+        .await
+        .map_err(|error| s3_error("read PDF delta source", error))?;
+    if !verified {
+        return Err((
+            StatusCode::CONFLICT,
+            "stored PDF does not match its metadata",
+        )
+            .into_response()
+            .into());
+    }
+    file.flush()
+        .await
+        .map_err(|error| delta_io_error("flush source", error))?;
+    drop(file);
+    apply_pdf_delta(&path, patch, target_size, target_md5).await
+}
+
+async fn apply_pdf_delta(
+    source: &DeltaSource,
+    patch: &[u8],
+    target_size: u64,
+    target_md5: &str,
+) -> Result<Vec<u8>, Box<Response>> {
+    let mut child =
+        tokio::process::Command::new(option_env!("XOTERO_XDELTA3").unwrap_or("xdelta3"))
+            .args(["-d", "-c", "-D", "-R", "-s"])
+            .arg(&source.0)
+            .env_remove("XDELTA")
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| delta_io_error("start xdelta3", error))?;
+    let mut stdin = child.stdin.take().expect("piped delta input");
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("piped delta output")
+        .take(target_size + 1);
+    let mut decoded = Vec::with_capacity(target_size as usize + 1);
+    let write = async move { stdin.write_all(patch).await };
+    let read = async {
+        stdout.read_to_end(&mut decoded).await?;
+        if decoded.len() as u64 > target_size {
+            return Err(io::Error::other("xdelta output exceeds authorized size"));
+        }
+        Ok(())
+    };
+    let invalid = || Box::new((StatusCode::BAD_REQUEST, "invalid xdelta").into_response());
+    tokio::try_join!(write, read).map_err(|_| invalid())?;
+    if !child
+        .wait()
+        .await
+        .map_err(|error| delta_io_error("wait for xdelta3", error))?
+        .success()
+    {
+        return Err(invalid());
+    }
+    if decoded.len() as u64 != target_size
+        || !decoded.starts_with(b"%PDF-")
+        || !format!("{:x}", md5::Md5::digest(&decoded)).eq_ignore_ascii_case(target_md5)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "patched PDF does not match authorized bytes",
+        )
+            .into_response()
+            .into());
+    }
+    Ok(decoded)
+}
+
+fn delta_int(bytes: &mut &[u8]) -> Option<usize> {
+    let mut value = 0usize;
+    for _ in 0..4 {
+        let (&byte, rest) = bytes.split_first()?;
+        *bytes = rest;
+        value = (value << 7) | usize::from(byte & 127);
+        if byte & 128 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn bounded_delta(patch: &[u8], source_size: usize, target_size: usize) -> bool {
+    let parse = || {
+        let mut windows = patch.strip_prefix(&[0xd6, 0xc3, 0xc4, 0, 0])?;
+        let mut decoded = 0usize;
+        while let Some((&flags, rest)) = windows.split_first() {
+            windows = rest;
+            let source_limit = match flags & !4 {
+                0 => None,
+                1 => Some(source_size),
+                2 => Some(decoded),
+                _ => return None,
+            };
+            if let Some(limit) = source_limit {
+                let len = delta_int(&mut windows)?;
+                let offset = delta_int(&mut windows)?;
+                if offset + len > limit {
+                    return None;
+                }
+            }
+            let window_len = delta_int(&mut windows)?;
+            let (mut window, rest) = windows.split_at_checked(window_len)?;
+            windows = rest;
+            let len = delta_int(&mut window)?;
+            if len == 0 || len > target_size - decoded {
+                return None;
+            }
+            window = window.strip_prefix(&[0])?;
+            let sections =
+                delta_int(&mut window)? + delta_int(&mut window)? + delta_int(&mut window)?;
+            let checksum = if flags & 4 == 0 { 0 } else { 4 };
+            if sections + checksum != window.len() {
+                return None;
+            }
+            decoded += len;
+        }
+        Some(decoded == target_size && decoded != 0)
+    };
+    parse().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::*;
+
+    const OLD: &[u8] = b"%PDF-1.3\n";
+    const NEW: &[u8] = b"%PDF-1.4\n";
+    const DELTA: [u8; 19] = [
+        0xd6, 0xc3, 0xc4, 0, 0, 1, 9, 0, 10, 9, 0, 2, 2, 1, b'4', b'\n', 23, 3, 0,
+    ];
+
+    #[test]
+    fn rejects_windows_outside_authorized_sizes() {
+        assert!(bounded_delta(&DELTA, OLD.len(), NEW.len()));
+        assert!(!bounded_delta(&DELTA, OLD.len() - 1, NEW.len()));
+        assert!(!bounded_delta(&DELTA, OLD.len(), NEW.len() - 1));
+        assert!(!bounded_delta(
+            &DELTA[..DELTA.len() - 1],
+            OLD.len(),
+            NEW.len()
+        ));
+        let mut bad_sections = DELTA;
+        bad_sections[11] = 100;
+        assert!(!bounded_delta(&bad_sections, OLD.len(), NEW.len()));
+    }
+
+    #[tokio::test]
+    async fn decodes_pdf_delta_and_rejects_unverified_bytes() {
+        let (source, mut file) = DeltaSource::create().unwrap();
+        file.write_all(OLD).await.unwrap();
+        file.flush().await.unwrap();
+        drop(file);
+        let new_hash = format!("{:x}", md5::Md5::digest(NEW));
+        let old_hash = format!("{:x}", md5::Md5::digest(OLD));
+        assert_eq!(
+            apply_pdf_delta(&source, &DELTA, NEW.len() as u64, &new_hash)
+                .await
+                .unwrap(),
+            NEW
+        );
+        let wrong_hash = apply_pdf_delta(&source, &DELTA, NEW.len() as u64, &old_hash)
+            .await
+            .unwrap_err();
+        assert_eq!(wrong_hash.status(), StatusCode::CONFLICT);
+    }
 }
 
 async fn seal_browser_upload(

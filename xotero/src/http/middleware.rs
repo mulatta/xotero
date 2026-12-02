@@ -318,18 +318,19 @@ pub(crate) async fn web_write(
         Ok(_) => return StatusCode::FORBIDDEN.into_response(),
         Err(error) => return error.into_response(),
     };
-    let bytes = match buffered_body(body, &parts.headers, MAX_BODY).await {
-        Ok(bytes) => bytes,
-        Err(status) => return status.into_response(),
+    let body = if parts.method == Method::PATCH && is_attachment_permission_path(parts.uri.path()) {
+        body
+    } else {
+        let bytes = match buffered_body(body, &parts.headers, MAX_BODY).await {
+            Ok(bytes) => bytes,
+            Err(status) => return status.into_response(),
+        };
+        parts.headers.remove("content-encoding");
+        parts.headers.remove("content-length");
+        Body::from(bytes)
     };
-    parts.headers.remove("content-encoding");
-    parts.headers.remove("content-length");
     parts.extensions.insert(context);
-    request_access_scope(
-        access,
-        next.run(Request::from_parts(parts, Body::from(bytes))),
-    )
-    .await
+    request_access_scope(access, next.run(Request::from_parts(parts, body))).await
 }
 
 /// Decode gzip write bodies, log safe routing metadata, and reject anything

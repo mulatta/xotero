@@ -45,7 +45,8 @@
             ((method === "POST" && ([itemsPath, libraryPath + "/collections"].includes(url.pathname) ||
               (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)))) ||
              (method === "PATCH" && url.pathname.startsWith(libraryPath + "/") &&
-              /^\/(items|collections)\/[2-9A-NP-Z]{8}$/.test(resource)))) {
+              (/^\/(items|collections)\/[2-9A-NP-Z]{8}$/.test(resource) ||
+               /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource))))) {
           const headers = new Headers(init?.headers);
           headers.set("X-Xotero-CSRF", csrfToken);
           return apiFetch(url.pathname + url.search, { ...init, headers });

@@ -202,8 +202,20 @@ impl Storage {
         md5: &str,
         timeout: std::time::Duration,
     ) -> Result<bool, S3Error> {
+        self.copy_verified_object(key, size, md5, timeout, &mut tokio::io::sink())
+            .await
+    }
+
+    pub async fn copy_verified_object(
+        &self,
+        key: &str,
+        size: u64,
+        md5: &str,
+        timeout: std::time::Duration,
+        target: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
+    ) -> Result<bool, S3Error> {
         use md5::{Digest, Md5};
-        use tokio::io::AsyncReadExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let verify = async {
             let mut response = self.bucket.get_object_stream(key).await?;
@@ -256,6 +268,7 @@ impl Storage {
                     return Ok(false);
                 }
                 hash.update(&buffer[..read]);
+                target.write_all(&buffer[..read]).await?;
             }
         };
         tokio::time::timeout(timeout, verify).await.map_err(|_| {

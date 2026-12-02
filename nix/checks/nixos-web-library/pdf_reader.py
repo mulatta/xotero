@@ -245,11 +245,51 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
                 else None
             ),
         )
+        rejected = popup.evaluate(
+            """async ({fileURL, viewURL, credentials, digest, filename}) => {
+                const authorize = async () => {
+                    const response = await fetch(fileURL, {
+                        method: "POST", credentials,
+                        headers: {"Content-Type": "application/x-www-form-urlencoded", "If-Match": digest},
+                        body: new URLSearchParams({md5: "0".repeat(32), filename, filesize: "9", mtime: "1"}),
+                    });
+                    if (!response.ok) throw new Error("delta authorization: " + response.status);
+                    return (await response.json()).uploadKey;
+                };
+                const token = await authorize();
+                const endpoint = fileURL + "?algorithm=xdelta&upload=" + token;
+                const send = (hash, bytes) => fetch(endpoint, {
+                    method: "PATCH", credentials, headers: {"If-Match": hash},
+                    body: Uint8Array.from(bytes).buffer,
+                });
+                const malformed = await send(digest, [1, 2, 3]);
+                const wrongHash = await send(digest, [
+                    214, 195, 196, 0, 0, 0, 15, 9, 0, 9, 1, 0,
+                    37, 80, 68, 70, 45, 102, 97, 107, 101, 10,
+                ]);
+                const stale = await send("0".repeat(32), [1, 2, 3]);
+                const signed = await fetch(viewURL, {credentials, redirect: "error"});
+                const stored = await fetch(await signed.text(), {
+                    credentials: "omit", cache: "no-store", redirect: "error",
+                });
+                return [malformed.status, wrongHash.status, stale.status, Array.from(new Uint8Array(await stored.arrayBuffer()))];
+            }""",
+            {
+                "fileURL": file_url,
+                "viewURL": view_url,
+                "credentials": credentials,
+                "digest": digest,
+                "filename": FILENAME,
+            },
+        )
+        assert rejected[:3] == [400, 409, 412], rejected[:3]
+        assert bytes(rejected[3]) == pdf
         with (
             popup.expect_response(
                 lambda r: matches(r, UI_ORIGIN + "/static/web-library/xdelta3.wasm")
             ) as wasm,
             popup.expect_response(lambda r: matches(r, file_url, "POST")) as authorize,
+            popup.expect_response(lambda r: matches(r, file_url, "PATCH")) as save,
         ):
             rotate.click()
         assert wasm.value.ok
@@ -258,35 +298,96 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         form = parse_qs(authorize.value.request.post_data or "")
         assert form["filename"] == [FILENAME], form
         assert form["md5"] != [digest], form
-        rotation_status = authorize.value.status
-        assert rotation_status == 405, rotation_status
-        assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
-        error = popup.locator(".messages .message.error").get_by_text(
-            "Received error from Zotero server.", exact=False
+        assert authorize.value.status == 200
+        assert authorize.value.request.header_value("content-type") == (
+            "application/x-www-form-urlencoded"
         )
-        expect(error).to_be_visible()
+        assert set(form) == {"filename", "md5", "filesize", "mtime"}, form
+        assert save.value.status == 204, save.value.status
+        assert save.value.request.header_value("content-type") is None
+        assert save.value.request.header_value("if-match") == digest
+        assert save.value.request.header_value("x-xotero-csrf")
+        assert parse_qs(urlsplit(save.value.url).query) == {
+            "algorithm": ["xdelta"],
+            "upload": [authorize.value.json()["uploadKey"]],
+        }
+        version = int(save.value.header_value("last-modified-version") or "0")
+        assert version > listed_pdf["version"]
+        assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
 
-        with popup.expect_response(lambda r: matches(r, STORAGE_URL)) as reopened:
+        with popup.expect_response(lambda r: matches(r, view_url)) as new_url:
             popup.reload()
-        assert reopened.value.status == 200, reopened.value.status
-        assert reopened.value.body() == pdf
-        assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0])
+        assert new_url.value.status == 200
+        replacement_url = new_url.value.text()
+        assert urlsplit(replacement_url).path != urlsplit(STORAGE_URL).path
+        saved = popup.evaluate(
+            """async url => {
+                const response = await fetch(url, {credentials: "omit", cache: "no-store", redirect: "error"});
+                return [response.status, Array.from(new Uint8Array(await response.arrayBuffer()))];
+            }""",
+            replacement_url,
+        )
+        assert saved[0] == 200
+        new_pdf = bytes(saved[1])
+        assert new_pdf != pdf
+        new_digest = hashlib.md5(new_pdf, usedforsecurity=False).hexdigest()
+        assert new_digest == form["md5"][0]
+        assert len(new_pdf) == int(form["filesize"][0])
+        stored_item = popup.evaluate(
+            """async ({url, credentials}) => (await fetch(url, {credentials})).json()""",
+            {"url": attachment, "credentials": credentials},
+        )
+        assert stored_item["version"] == version
+        assert stored_item["data"]["md5"] == new_digest
+        assert stored_item["data"]["filename"] == FILENAME
+        assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
         expect(annotation.get_by_text(ANNOTATION, exact=True)).to_be_visible()
         reader.get_by_role("tab", name="Show Thumbnails").click()
         thumbnails.locator('[data-page-index="1"]').click()
         assert_page(viewer, 2, SECOND_PAGE, [0, 0, 255])
+        revoked = popup.evaluate(
+            """async ({fileURL, credentials, digest, filename}) => {
+                const response = await fetch(fileURL, {
+                    method: "POST", credentials,
+                    headers: {"Content-Type": "application/x-www-form-urlencoded", "If-Match": digest},
+                    body: new URLSearchParams({md5: "0".repeat(32), filename, filesize: "9", mtime: "1"}),
+                });
+                if (!response.ok) throw new Error("delta authorization: " + response.status);
+                const {uploadKey} = await response.json();
+                const logout = new URL("/xotero/web/session/logout", fileURL);
+                const ended = await fetch(logout, {
+                    method: "POST", credentials, headers: {"X-Xotero-CSRF": sessionStorage.getItem("csrfToken")},
+                });
+                const patch = await fetch(fileURL + "?algorithm=xdelta&upload=" + uploadKey, {
+                    method: "PATCH", credentials, headers: {"If-Match": digest},
+                    body: Uint8Array.of(1, 2, 3).buffer,
+                });
+                return [ended.status, patch.status];
+            }""",
+            {
+                "fileURL": file_url,
+                "credentials": credentials,
+                "digest": new_digest,
+                "filename": FILENAME,
+            },
+        )
+        assert revoked == [204, 401], revoked
+        receipt = {
+            "apiOrigin": api_origin,
+            "pdfStatus": response.status,
+            "rangeStatus": range_read[0],
+            "contentRange": range_read[1],
+            "pages": [FIRST_PAGE, SECOND_PAGE],
+            "annotation": ANNOTATION,
+            "rotationDegrees": 90,
+            "rotationAuthorizationStatus": authorize.value.status,
+            "rotationPatchStatus": save.value.status,
+            "rotationVersion": version,
+            "rotatedBytesAfterReload": True,
+            "negativeStatuses": [*rejected[:3], revoked[1]],
+        }
         browser.close()
-    return {
-        "apiOrigin": api_origin,
-        "pdfStatus": response.status,
-        "rangeStatus": range_read[0],
-        "contentRange": range_read[1],
-        "pages": [FIRST_PAGE, SECOND_PAGE],
-        "annotation": ANNOTATION,
-        "rotationDegrees": 90,
-        "rotationAuthorizationStatus": rotation_status,
-        "originalBytesAfterReload": True,
-    }
+    return receipt
 
 
 if __name__ == "__main__":
