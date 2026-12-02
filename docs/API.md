@@ -354,6 +354,17 @@ size and MD5, and rechecks file write access and the original precondition.
 Registration returns 204 with `Last-Modified-Version`. Logging out before
 registration makes the session request return 401.
 
+To save an edit to an existing uncompressed personal PDF, authorize the new
+size and MD5 with the same filename. Use the current file MD5 as `If-Match`
+for both authorization and the subsequent
+`PATCH /xotero/web/api/users/<id>/items/<key>/file?upload=<uploadKey>&algorithm=xdelta`.
+Send the binary patch with the authorizing session and CSRF token. The body
+can have no Content-Type or use `application/octet-stream`. The patch limit is
+8 MiB. The existing and reconstructed PDFs each have a 32 MiB limit. The
+configured upload size limit also applies to all three. A successful PATCH
+registers the reconstructed PDF and returns 204 with `Last-Modified-Version`.
+A missing file precondition returns 428, and a stale MD5 returns 412.
+
 `GET <prefix>/items/<key>/file` returns `302` with `Location`,
 `Zotero-File-MD5`, `Zotero-File-Modification-Time`, and
 `Zotero-File-Compressed` set to `Yes` or `No`. Fetch the bytes from the
