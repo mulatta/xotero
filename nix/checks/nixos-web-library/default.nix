@@ -325,6 +325,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/browser.py".source = ./browser.py;
     environment.etc."xotero-test/citation_clipboard.py".source = ./citation_clipboard.py;
     environment.etc."xotero-test/edit_conflict.py".source = ./edit_conflict.py;
+    environment.etc."xotero-test/collection_membership.py".source = ./collection_membership.py;
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;

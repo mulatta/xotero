@@ -242,6 +242,13 @@ with subtest("Web Library finds an attachment by its indexed text"):
     assert fulltext["apiStatus"] == 200, fulltext
     assert fulltext["apiContent"] == content, fulltext
 
+with subtest("A reader adds and removes a personal item from a collection"):
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m collection_membership {shlex.quote(api_origin)}"
+    )
+    machine.copy_from_machine("/tmp/web-library-collection-membership.json")
+    assert status == 0, output
+
 if api_origin != "https://library.example.test":
     with subtest("Schema, group, and attachment links use the configured API"):
         machine.succeed(
