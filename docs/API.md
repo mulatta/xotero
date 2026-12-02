@@ -91,6 +91,11 @@ the user's library permissions. Under `/xotero/web/api/users/<id>`, a signed-in
 user can create personal items with `POST /items`, edit one with
 `PATCH /items/<key>`, create personal collections with `POST /collections`, and rename a collection
 with `PATCH /collections/<key>`.
+The personal gateway also accepts `DELETE /items?itemKey=<keys>` with the
+observed library version in `If-Unmodified-Since-Version`. The Web Library
+host takes this version from the trash listing for its Delete Permanently
+action. A stale version returns 412. A successful deletion returns 204 and
+records the removed keys in the deletion feed.
 Root collections carry `data.parentCollection: false` in write and read
 responses. Each mutation requires the session cookie, exact Origin and
 session CSRF token. For a rename, the client sends the new `name` in the
