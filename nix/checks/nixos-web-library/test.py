@@ -304,7 +304,7 @@ with subtest("Creator sorting survives reloading the collection"):
     )
 
 
-with subtest("Configured PDF recognition through the native Web Library UI"):
+with subtest("PDF recognition renames the attachment and undo restores the original file"):
     machine.wait_for_unit("web-library-recognizer.service")
     machine.wait_for_open_port(8091)
     status, output = machine.execute(

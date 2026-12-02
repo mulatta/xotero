@@ -3,10 +3,10 @@ import json
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from item_tags import sql
-from origin_links import UI_ORIGIN, launch_browser
+from origin_links import UI_ORIGIN, launch_browser, web_get
 from playwright.sync_api import Page, Request, Response, Route, expect, sync_playwright
 
 RECOGNIZER = "https://recognizer.example.test/fixture/recognize"
@@ -77,6 +77,45 @@ def snapshot() -> str:
     """)
 
 
+def check_renamed_file(
+    page: Page,
+    item_url: str,
+    pdf: bytes,
+    before: dict,
+    stored: dict,
+    response: Response,
+    filename: str,
+) -> dict:
+    key = item_url.rsplit("/", 1)[1]
+    child = next(o["data"] for o in stored["items"] if o["key"] == key)
+    original = next(f for f in before["files"] if f["item_key"] == key)
+    form = parse_qs(response.request.post_data or "")
+    assert response.json() == {"exists": 1}
+    assert form["filename"] == [filename] and form["md5"] == [original["md5"]], form
+    assert form["filesize"] == [str(len(pdf))], form
+    assert child["filename"] == filename and child["md5"] == original["md5"], child
+    assert child["mtime"] == int(form["mtime"][0]), child
+    expected = original | {
+        "filename": filename,
+        "mtime": child["mtime"],
+        "version": child["version"],
+    }
+    assert stored["files"] == [
+        expected if f["item_key"] == key else f for f in before["files"]
+    ]
+    url = web_get(page, item_url + "/file/view/url", "include", json_body=False)
+    content = page.evaluate(
+        """async url => {
+        const response = await fetch(url, {credentials: "omit"});
+        if (!response.ok) throw new Error("Download " + response.status);
+        return Array.from(new Uint8Array(await response.arrayBuffer()));
+    }""",
+        url,
+    )
+    assert bytes(content) == pdf
+    return child
+
+
 def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
     items = api_origin + "/xotero/web/api/users/101/items"
     denied: list[str] = []
@@ -138,7 +177,11 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
             "aria-valuenow", "100"
         )
         result_row = dialog.get_by_role("row", name=filename, exact=True)
-        expect(result_row.get_by_text("Error", exact=True)).to_be_visible()
+        if expected_status == 503:
+            expect(result_row.get_by_text("Error", exact=True)).to_be_visible()
+        else:
+            expect(result_row.get_by_role("status", name="Completed")).to_be_visible()
+            expect(result_row.get_by_text(TITLE, exact=True)).to_be_visible()
         writes = [
             (r.method, r.url.partition("?")[0])
             for r in requests
@@ -190,10 +233,16 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         assert creation["successful"]["0"]["data"]["tags"] == []
         parent_key = creation["successful"]["0"]["key"]
         print(f"Created parent {parent_key}", flush=True)
-        assert writes == [("POST", items), ("PATCH", f"{items}/{key}")], writes
+        item_url = f"{items}/{key}"
+        assert writes == [
+            ("POST", items),
+            ("PATCH", item_url),
+            ("POST", item_url + "/file"),
+        ], writes
         assert writes_seen == [
             ("POST", items, 200),
-            ("PATCH", f"{items}/{key}", 204),
+            ("PATCH", item_url, 204),
+            ("POST", item_url + "/file", 200),
         ], writes_seen
         stored = json.loads(snapshot())
         parents = [
@@ -209,21 +258,62 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         assert parent["creators"] == [
             {"creatorType": "author", "firstName": "Ada", "lastName": "Moss"}
         ], parent
-        child = next(o["data"] for o in stored["items"] if o["key"] == key)
-        assert child["parentItem"] == parent_key, child
-        assert child["title"] == "PDF" and child["filename"] == filename, child
         previous = json.loads(before)
+        renamed = TITLE + ".pdf"
+        child = check_renamed_file(
+            page, item_url, pdf, previous, stored, write_responses[-1], renamed
+        )
+        assert child["parentItem"] == parent_key and child["title"] == "PDF", child
         assert [o for o in stored["items"] if o["key"] not in {parent_key, key}] == [
             o for o in previous["items"] if o["key"] != key
         ]
-        assert stored["files"] == previous["files"]
+
+        dialog.get_by_title("Close Dialog").click()
+        parent_row = page.locator(f'[role="row"][data-key="{parent_key}"]')
+        parent_row.get_by_text(TITLE, exact=True).click()
+        toolbar = page.get_by_role("toolbar", name="items toolbar")
+        toolbar.get_by_role("button", name="More", exact=True).click()
+        responses.clear()
+        with page.expect_response(
+            lambda r, url=items + "/" + parent_key: (
+                r.request.method == "DELETE" and r.url.partition("?")[0] == url
+            )
+        ) as removed:
+            page.get_by_role("menuitem", name="Undo Retrieve Metadata").click()
+        assert removed.value.status == 204, (removed.value.status, removed.value.text())
+        restored_row = page.locator(f'[role="row"][data-key="{key}"]')
+        expect(restored_row.get_by_text(filename, exact=True)).to_be_visible()
+        expect(parent_row).to_have_count(0)
+        writes_after_undo = [
+            r
+            for r in responses
+            if r.url.startswith(items)
+            and r.request.method in {"POST", "PATCH", "DELETE", "PUT"}
+        ]
+        assert [
+            (r.request.method, r.url.partition("?")[0], r.status)
+            for r in writes_after_undo
+        ] == [
+            ("PATCH", item_url, 204),
+            ("POST", item_url + "/file", 200),
+            ("DELETE", items + "/" + parent_key, 204),
+        ]
+        restored = json.loads(snapshot())
+        assert [o for o in restored["items"] if o["key"] != key] == [
+            o for o in previous["items"] if o["key"] != key
+        ]
+        child = check_renamed_file(
+            page, item_url, pdf, previous, restored, writes_after_undo[1], filename
+        )
+        assert not child.get("parentItem") and child["title"] == filename, child
+        assert child["collections"] == [], child
+        page.reload()
+        expect(restored_row.get_by_text(filename, exact=True)).to_be_visible()
+        expect(parent_row).to_have_count(0)
         print(
-            "Parent and attachment link persisted; UI Error on automatic rename",
+            "Recognized and renamed PDF, undo restored standalone attachment after reload",
             flush=True,
         )
-        dialog.get_by_title("Close Dialog").click()
-        page.reload()
-        expect(page.get_by_role("row").filter(has_text=TITLE)).to_be_visible()
     assert not denied, denied
 
 

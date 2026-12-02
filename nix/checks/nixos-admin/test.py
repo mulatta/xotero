@@ -2030,9 +2030,10 @@ try:
         (web_owner,web_owner_csrf,origin,item_version,403),
     ]:
         assert web_edit("PATCH",item_path,patch,cookies,token,site,extra)[0]==status
+        assert web_edit("DELETE",item_path,{},cookies,token,site,extra)[0]==status
     file_status,_,_=web_edit("POST","/users/202/items/WEBREAD2/file",{},extra=item_version)
     assert file_status==415,file_status
-    assert web_edit("DELETE",item_path,{},extra=item_version)[0]==405
+    assert web_edit("DELETE",item_path,{})[0]==428
     assert web_edit("POST",f"/groups/{gid}/items",[])[0]==405
     status,body,_=web_read(read_item_path)
     assert status==200 and json.loads(body)[0]["version"]==0
@@ -2043,6 +2044,8 @@ try:
     assert status==200 and updated["data"]["title"]==patch["title"]
     assert updated["version"]==int(headers["Last-Modified-Version"])
     assert web_edit("PATCH",item_path,{"title":"Stale"},extra=item_version)[0]==412
+    assert web_edit("DELETE",item_path,{},extra=item_version)[0]==412
+    assert json.loads(web_read(read_item_path)[1])[0]==updated
     assert json.loads(web_read("/users/101/items?itemKey=WEBREAD2",web_owner)[1])[0]["data"]["title"]=="Reader 101"
     web_receipts["web_session_item_write"]=True
 

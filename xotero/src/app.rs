@@ -253,8 +253,11 @@ pub(crate) fn router(state: AppState) -> Router {
                 )
                 .route(
                     "/users/{id}/items/{key}",
-                    single_write(ListKind::Items, MethodFilter::PATCH)
-                        .route_layer(web_write_auth.clone()),
+                    single_write(
+                        ListKind::Items,
+                        MethodFilter::PATCH.or(MethodFilter::DELETE),
+                    )
+                    .route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/users/{id}/collections/{key}",
@@ -273,7 +276,13 @@ pub(crate) fn router(state: AppState) -> Router {
     let web_routes = web_session::browser_routes(
         web_routes,
         &state,
-        &[Method::GET, Method::HEAD, Method::POST, Method::PATCH],
+        &[
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+        ],
         false,
     )
     .with_state(web_state);
@@ -527,6 +536,7 @@ mod body_tests {
             ("/xotero/web/session", "POST", true),
             ("/xotero/web/session/logout", "POST", false),
             ("/xotero/web/api/users/1/items/WEBBOOK2", "PATCH", false),
+            ("/xotero/web/api/users/1/items/WEBBOOK2", "DELETE", false),
         ] {
             let request = Request::builder()
                 .method("OPTIONS")
@@ -543,7 +553,10 @@ mod body_tests {
             assert_eq!(headers["access-control-allow-credentials"], "true");
             let methods = headers["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|m| m.trim() == method));
-            assert!(!methods.contains("DELETE"));
+            assert_eq!(
+                methods.contains("DELETE"),
+                path.starts_with("/xotero/web/api/")
+            );
             let allowed = headers["access-control-allow-headers"].to_str().unwrap();
             assert!(allowed.contains("x-xotero-csrf"));
             assert_eq!(allowed.contains("authorization"), login);
