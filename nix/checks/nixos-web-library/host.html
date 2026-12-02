@@ -16,6 +16,8 @@
   </script>
   <script type="module">
     const apiOrigin = "@apiOrigin@" || location.origin;
+    const streamMode = new URLSearchParams(location.search).get("stream");
+    const streamEndpoint = "@streamEndpoint@";
     const credentials = apiOrigin === location.origin ? "same-origin" : "include";
     const send = window.fetch.bind(window);
     const sessionPath = "/xotero/web/session";
@@ -118,7 +120,8 @@
               isFileUploadAllowed: Boolean(csrfToken),
             }],
           },
-          streamingApiUrl: "",
+          streamingApiUrl: streamMode === "personal" ? streamEndpoint :
+            streamMode === "baseline" ? streamEndpoint + "-baseline" : "",
         });
       signOut.hidden = false;
       const bundle = document.createElement("script");
