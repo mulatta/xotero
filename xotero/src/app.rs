@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use tower_http::cors::CorsLayer;
 
 use crate::config::Config;
-use crate::handlers::files::{file_get, file_post, file_view_url, upload_put};
+use crate::handlers::files::{file_get, file_patch, file_post, file_view_url, upload_put};
 use crate::handlers::fulltext::{
     fulltext_index, fulltext_item, fulltext_item_put, fulltext_versions, fulltext_write,
 };
@@ -271,7 +271,9 @@ pub(crate) fn router(state: AppState) -> Router {
                 )
                 .route(
                     "/users/{id}/items/{key}/file",
-                    post(file_post).route_layer(web_write_auth.clone()),
+                    post(file_post)
+                        .patch(file_patch)
+                        .route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/users/{id}/settings/{key}",
@@ -497,6 +499,18 @@ mod body_tests {
             .header("origin", "https://library.example.test")
             .body(Body::empty())
             .unwrap();
+        let response = test_router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn web_file_patch_requires_session() {
+        let request = Request::patch(
+            "/xotero/web/api/users/1/items/WEBATT22/file?upload=fixture&algorithm=xdelta",
+        )
+        .header("origin", "https://library.example.test")
+        .body(Body::empty())
+        .unwrap();
         let response = test_router().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }

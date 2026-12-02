@@ -50,7 +50,7 @@
                (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)))) ||
              (method === "PATCH" &&
               ((url.pathname.startsWith(libraryPath + "/") &&
-                /^\/(items|collections)\/[2-9A-NP-Z]{8}$/.test(resource)) ||
+                /^\/(items\/[2-9A-NP-Z]{8}(\/file)?|collections\/[2-9A-NP-Z]{8})$/.test(resource)) ||
                groupItemPath.test(url.pathname))))) {
           const headers = new Headers(init?.headers);
           headers.set("X-Xotero-CSRF", csrfToken);

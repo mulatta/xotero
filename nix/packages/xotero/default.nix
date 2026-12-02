@@ -2,6 +2,7 @@
   lib,
   rustPlatform,
   cacert,
+  xdelta,
   zotero-schema,
 }:
 
@@ -16,6 +17,7 @@ rustPlatform.buildRustPackage {
 
   # Embedded at compile time so the served schema always matches the binary.
   XOTERO_SCHEMA = "${zotero-schema}/schema.json";
+  XOTERO_XDELTA3 = "${xdelta}/bin/xdelta3";
 
   preCheck = ''
     export SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt
