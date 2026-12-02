@@ -249,3 +249,6 @@ with subtest("A reader opens a member group, reloads it, and goes back"):
         f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/group_navigation.py {shlex.quote(api_origin)}"
     )
     machine.copy_from_machine("/tmp/web-library-group-navigation.json")
+
+with subtest("A reader adds and removes a tag on a personal item"):
+    machine.succeed(f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}")
