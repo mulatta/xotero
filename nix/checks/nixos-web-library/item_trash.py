@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from item_tags import sql
 from origin_links import UI_ORIGIN, launch_browser
@@ -49,34 +50,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
             deleted,
         ), data
 
-    page.on("response", record)
-    page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
-    expect(book.get_by_text(TITLE, exact=True)).to_be_visible()
-    expect(personal).to_have_attribute("aria-selected", "true")
-
-    for action, deleted in (("Move To Trash", 1), ("Restore to Library", 0)):
-        book.get_by_text(TITLE, exact=True).click()
-        expect(book).to_have_attribute("aria-selected", "true")
-        with page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.partition("?")[0] == items
-        ) as saved:
-            page.get_by_title(action, exact=True).click()
-        response = saved.value
-        assert response.status == 200, (response.status, response.text())
-        assert response.request.post_data_json == [{"key": KEY, "deleted": deleted}]
-        old_version = response.request.header_value("if-unmodified-since-version")
-        assert old_version == str(version), old_version
-        previous_version = version
-        version += 1
-        assert response.header_value("last-modified-version") == str(version)
-        result = response.json()
-        assert result["success"] == {"0": KEY}, result
-        assert result["failed"] == result["unchanged"] == {}, result
-        assert set(result["successful"]) == {"0"}, result
-        check_book(result["successful"]["0"], version, deleted)
-        expect(book).to_have_count(0)
-
+    def reload_listings(version: int, deleted: int | None) -> dict[str, list[str]]:
         listings = {}
         for node, route, endpoint, control in (
             (personal, "library", "top", "WEBBOOK2"),
@@ -99,7 +73,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
             expect(node).to_have_attribute("aria-selected", "true")
             expect(rows.and_(page.locator(f'[data-key="{control}"]'))).to_be_visible()
             matches = [item for item in listing.json() if item["key"] == KEY]
-            if bool(deleted) == (route == "trash"):
+            if deleted is not None and bool(deleted) == (route == "trash"):
                 [item] = matches
                 check_book(item, version, deleted)
                 expect(book.get_by_text(TITLE, exact=True)).to_be_visible()
@@ -107,6 +81,43 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
                 assert matches == [], matches
                 expect(book).to_have_count(0)
             listings[route] = [item["key"] for item in matches]
+        return listings
+
+    page.on("response", record)
+    page.goto(UI_ORIGIN)
+    page.get_by_role("button", name="Sign in").click()
+    expect(book.get_by_text(TITLE, exact=True)).to_be_visible()
+    expect(personal).to_have_attribute("aria-selected", "true")
+
+    for action, deleted in (
+        ("Move To Trash", 1),
+        ("Restore to Library", 0),
+        ("Move To Trash", 1),
+    ):
+        if deleted:
+            personal.click()
+        book.get_by_text(TITLE, exact=True).click()
+        expect(book).to_have_attribute("aria-selected", "true")
+        with page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.partition("?")[0] == items
+        ) as saved:
+            page.get_by_title(action, exact=True).click()
+        response = saved.value
+        assert response.status == 200, (response.status, response.text())
+        assert response.request.post_data_json == [{"key": KEY, "deleted": deleted}]
+        old_version = response.request.header_value("if-unmodified-since-version")
+        assert old_version == str(version), old_version
+        previous_version = version
+        version += 1
+        assert response.header_value("last-modified-version") == str(version)
+        result = response.json()
+        assert result["success"] == {"0": KEY}, result
+        assert result["failed"] == result["unchanged"] == {}, result
+        assert set(result["successful"]) == {"0"}, result
+        check_book(result["successful"]["0"], version, deleted)
+        expect(book).to_have_count(0)
+
+        listings = reload_listings(version, deleted)
 
         page.wait_for_load_state("networkidle")
         assert writes == [response], [
@@ -149,6 +160,157 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
             }
         )
 
+    other_rows_query = f"""
+        select kind, key, version, deleted from object
+        join personal_libraries using (library_id)
+        where user_id = 101 and (kind, key) <> ('item', '{KEY}') order by kind, key
+    """
+    before = sql(other_rows_query)
+    item_state_query = f"""
+        select jsonb_build_array(to_jsonb(o), l.version, to_jsonb(d))
+        from personal_libraries p join library l on l.id = p.library_id
+        join object o on o.library_id = l.id and o.kind = 'item' and o.key = '{KEY}'
+        left join deletion d on d.library_id = l.id and d.kind = o.kind and d.key = o.key
+        where p.user_id = 101
+    """
+    before_delete = sql(item_state_query)
+    item, library_version, tombstone = json.loads(before_delete)
+    assert item["deleted"] and item["version"] == library_version == version
+    assert tombstone is None
+    csrf = page.evaluate('sessionStorage.getItem("csrfToken")')
+    denied_writes = {}
+    for trial, expected_version, token, expected_status in (
+        ("staleDelete", version - 1, csrf, 412),
+        ("wrongCsrfDelete", version, "incorrect-csrf", 403),
+    ):
+        status, current = page.evaluate(
+            """async ([url, version, csrf]) => {
+                const response = await fetch(new Request(url, {
+                    method: "DELETE", credentials: "include",
+                    headers: {"If-Unmodified-Since-Version": String(version), "X-Xotero-CSRF": csrf},
+                }));
+                return [response.status, response.headers.get("Last-Modified-Version")];
+            }""",
+            [f"{items}?format=json&itemKey={KEY}", expected_version, token],
+        )
+        assert status == expected_status, (trial, status)
+        if status == 412:
+            assert current == str(version), current
+        assert sql(item_state_query) == before_delete, trial
+        denied_writes[trial] = status
+    book.get_by_text(TITLE, exact=True).click()
+    expect(book).to_have_attribute("aria-selected", "true")
+    with page.expect_response(lambda r: r.request.method == "DELETE") as removed:
+        page.get_by_title("Delete Permanently", exact=True).click()
+    response = removed.value
+    request = response.request
+    location = urlsplit(request.url)
+    query = parse_qs(location.query)
+    assert request.url.partition("?")[0] == items and query == {
+        "format": ["json"],
+        "itemKey": [KEY],
+    }, request.url
+    assert request.post_data is None
+    old_version = request.header_value("if-unmodified-since-version")
+    print(
+        "Native DELETE",
+        location.path,
+        query,
+        "version",
+        old_version,
+        "status",
+        response.status,
+        flush=True,
+    )
+    assert response.status == 204
+    assert old_version == str(version), old_version
+    assert request.header_value("x-xotero-csrf")
+    assert "__Host-xotero-session=" in (request.header_value("cookie") or "")
+    version += 1
+    assert response.header_value("last-modified-version") == str(version)
+    expect(book).to_have_count(0)
+    listings = reload_listings(version, None)
+    read_status = page.evaluate(
+        """async url => (await fetch(url, {cache: "no-store", credentials: "include"})).status""",
+        f"{items}/{KEY}",
+    )
+    assert read_status == 404, read_status
+    tombstones = page.evaluate(
+        """async url => {
+        const response = await fetch(url, {cache: "no-store", credentials: "include"});
+        if (!response.ok) throw new Error(String(response.status));
+        return response.json();
+    }""",
+        api + f"users/101/deleted?since={version - 1}",
+    )
+    assert tombstones["items"] == [KEY], tombstones
+    assert writes == [response]
+    page.context.clear_cookies()
+    denied = page.evaluate(
+        """async ([url, version]) => (await fetch(url, {
+        method: "DELETE", credentials: "include",
+        headers: {"If-Unmodified-Since-Version": String(version)}
+    })).status""",
+        [items + "?itemKey=WEBTRSH2", version],
+    )
+    assert denied == 401, denied
+    assert sql(other_rows_query) == before
+    stored = sql(f"""
+        select l.version, d.version, count(o.key) from personal_libraries p
+        join library l on l.id = p.library_id
+        join deletion d on d.library_id = l.id and d.kind = 'item' and d.key = '{KEY}'
+        left join object o on o.library_id = l.id and o.kind = d.kind and o.key = d.key
+        where p.user_id = 101 group by l.version, d.version
+    """)
+    assert stored == f"{version}|{version}|0", stored
+    receipt.append(
+        {
+            "action": "Delete Permanently",
+            "method": request.method,
+            "query": query,
+            "status": response.status,
+            "newVersion": version,
+            "keysAfterReload": listings,
+            "freshGet": read_status,
+            "tombstones": tombstones["items"],
+            "anonymousDelete": denied,
+            **denied_writes,
+        }
+    )
+
+
+def check_consecutive_deletes(page: Page, api_origin: str) -> None:
+    sql("""
+        insert into object (library_id, kind, key, version, data)
+        select id, 'item', item_key, version, jsonb_build_object(
+            'key', item_key, 'version', version, 'itemType', 'book',
+            'title', item_key, 'deleted', 1)
+        from library join personal_libraries on library_id = id
+        cross join (values ('TWQDEL22'), ('TWQDEL23')) as fixture(item_key)
+        where user_id = 101
+    """)
+    items = api_origin + "/xotero/web/api/users/101/items"
+    page.goto(UI_ORIGIN)
+    page.get_by_role("button", name="Sign in").click()
+    with page.expect_response(
+        lambda r: r.url.partition("?")[0] == items + "/trash"
+    ) as listing:
+        page.get_by_role("treeitem", name="Trash", exact=True).click()
+    version = int(listing.value.headers["last-modified-version"])
+    for key in ("TWQDEL22", "TWQDEL23"):
+        row = page.locator(f'[role="row"][data-key="{key}"]')
+        row.click()
+        with page.expect_response(lambda r: r.request.method == "DELETE") as removed:
+            page.get_by_title("Delete Permanently", exact=True).click()
+        response = removed.value
+        assert response.request.header_value("if-unmodified-since-version") == str(
+            version
+        )
+        assert response.status == 204, (key, response.status)
+        version += 1
+        assert response.header_value("last-modified-version") == str(version)
+        expect(row).to_have_count(0)
+
 
 if __name__ == "__main__":
     receipt: list[dict] = []
@@ -157,6 +319,7 @@ if __name__ == "__main__":
             browser = launch_browser(playwright, data)
             context = browser.new_context(service_workers="block")
             check_item_trash(context.new_page(), sys.argv[1], receipt)
+            check_consecutive_deletes(browser.new_page(), sys.argv[1])
             browser.close()
     finally:
         Path("/tmp/web-library-item-trash.json").write_text(

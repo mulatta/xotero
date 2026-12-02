@@ -30,6 +30,15 @@
       const apiPath = "/xotero/web/api";
       const libraryPath = apiPath + "/users/" + userID;
       const itemsPath = libraryPath + "/items";
+      let libraryVersion;
+      function rememberVersion(response) {
+        const version = response.headers.get("Last-Modified-Version");
+        if (response.ok && version !== null && /^\d+$/.test(version) &&
+            (libraryVersion === undefined || BigInt(version) > BigInt(libraryVersion))) {
+          libraryVersion = version;
+        }
+        return response;
+      }
       window.fetch = (input, init) => {
         if (typeof input !== "string") {
           return send(input, init);
@@ -40,14 +49,22 @@
             url.pathname === "/items/new") {
           return apiFetch(apiPath + url.pathname + url.search, init);
         }
+        if (method === "GET" && url.origin === apiOrigin && url.pathname === itemsPath + "/trash") {
+          return send(input, init).then(rememberVersion);
+        }
+        const deleteItems = method === "DELETE" && url.pathname === itemsPath &&
+          url.searchParams.has("itemKey");
         const resource = url.pathname.slice(libraryPath.length);
         if (csrfToken && url.origin === apiOrigin &&
-            ((method === "POST" && [itemsPath, libraryPath + "/collections"].includes(url.pathname)) ||
+            (deleteItems || (method === "POST" && [itemsPath, libraryPath + "/collections"].includes(url.pathname)) ||
              (method === "PATCH" && url.pathname.startsWith(libraryPath + "/") &&
               /^\/(items|collections)\/[2-9A-NP-Z]{8}$/.test(resource)))) {
           const headers = new Headers(init?.headers);
+          if (deleteItems && libraryVersion && !headers.has("If-Unmodified-Since-Version")) {
+            headers.set("If-Unmodified-Since-Version", libraryVersion);
+          }
           headers.set("X-Xotero-CSRF", csrfToken);
-          return apiFetch(url.pathname + url.search, { ...init, headers });
+          return apiFetch(url.pathname + url.search, { ...init, headers }).then(rememberVersion);
         }
         return send(input, init);
       };
