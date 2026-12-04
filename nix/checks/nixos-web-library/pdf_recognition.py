@@ -190,10 +190,15 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         assert creation["successful"]["0"]["data"]["tags"] == []
         parent_key = creation["successful"]["0"]["key"]
         print(f"Created parent {parent_key}", flush=True)
-        assert writes == [("POST", items), ("PATCH", f"{items}/{key}")], writes
+        assert writes == [
+            ("POST", items),
+            ("PATCH", f"{items}/{key}"),
+            ("POST", f"{items}/{key}/file"),
+        ], writes
         assert writes_seen == [
             ("POST", items, 200),
             ("PATCH", f"{items}/{key}", 204),
+            ("POST", f"{items}/{key}/file", 200),
         ], writes_seen
         stored = json.loads(snapshot())
         parents = [
