@@ -396,8 +396,14 @@ with subtest("Private group item titles respect group membership and grants"):
 with subtest("Chromium copies two CSL styles as text and HTML"):
     citation_sql = """
         insert into object (library_id, kind, key, version, data)
+        select library_id, 'collection', 'CITECQ22', 0,
+            '{"key":"CITECQ22","version":0,"name":"Citation fixtures","parentCollection":false}'::jsonb
+        from personal_libraries where user_id = 101;
+
+        insert into object (library_id, kind, key, version, data)
         select library_id, 'item', fixture.key, 0, jsonb_build_object(
             'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+            'collections', jsonb_build_array('CITECQ22'),
             'date', fixture.year, 'publisher', fixture.publisher,
             'creators', (
                 select jsonb_agg(jsonb_build_object(

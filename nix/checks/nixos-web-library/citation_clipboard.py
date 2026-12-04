@@ -115,6 +115,7 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
             "sessionCookie": True,
         }
 
+        page.get_by_role("treeitem", name="Citation fixtures", exact=True).click()
         first = page.locator('[role="row"][data-key="CITEAAA2"]')
         second = page.locator('[role="row"][data-key="CITEBBB2"]')
         excluded = page.locator('[role="row"][data-key="CITECCC2"]')
