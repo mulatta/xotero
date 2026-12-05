@@ -447,7 +447,7 @@ if sys.argv[1] == "--children":
 
 title = sys.argv[1]
 indexed_term = sys.argv[2]
-content = sys.argv[4]
+content = sys.argv[3]
 edited_title = title + " edited"
 
 try:

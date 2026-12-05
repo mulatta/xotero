@@ -118,7 +118,7 @@ with subtest("Web Library negotiates a personal stream subscription"):
 
 status, output = machine.execute(
     "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
-    + shlex.join(["python", "-m", "browser", title, term, api_origin, content])
+    + shlex.join(["python", "-m", "browser", title, term, content, api_origin])
 )
 print(output, flush=True)
 machine.copy_from_machine("/tmp/web-library-network.json")
