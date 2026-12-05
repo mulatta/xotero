@@ -351,7 +351,8 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         payload = response.request.post_data_json
         assert isinstance(payload, dict) and payload["title"] == title
         assert response.headers["cache-control"] == "no-store"
-        expect(field.get_by_text(title, exact=True)).to_be_visible()
+        row = page.locator('[role="row"][data-key="GRPBQQK2"]')
+        expect(row.get_by_text(title, exact=True)).to_be_visible()
         assert int(response.headers["last-modified-version"]) == version + 1
         return version + 1
 

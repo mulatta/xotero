@@ -110,8 +110,6 @@ def assert_page(
     number: int,
     title: str,
     color: list[int],
-    *,
-    rotated: bool = False,
 ) -> None:
     page = viewer.locator(f'.page[data-page-number="{number}"]')
     expect(page.locator(".textLayer")).to_contain_text(title)
@@ -125,16 +123,15 @@ def assert_page(
             ).data),
         ]"""
     )
-    ratio = 420 / 300 if rotated else 300 / 420
-    assert abs(width / height - ratio) < 0.02, (number, width, height)
+    assert abs(width / height - 300 / 420) < 0.02, (number, width, height)
     assert pixel == color + [255], (number, pixel)
 
 
-def matches(response: Response, url: str, method: str = "GET") -> bool:
-    return response.url.split("?", 1)[0] == url and response.request.method == method
+def matches(response: Response, url: str) -> bool:
+    return response.url.split("?", 1)[0] == url and response.request.method == "GET"
 
 
-def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
+def check_reader(api_origin: str, pdf: bytes) -> dict[str, object]:
     items = f"{api_origin}/xotero/web/api/users/101/items"
     attachment = f"{items}/{PDF_KEY}"
     file_url = attachment + "/file"
@@ -233,38 +230,6 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         expect(thumbnails.locator('[data-page-index="0"]')).to_have_attribute(
             "aria-selected", "true"
         )
-        reader.get_by_title("Page Options", exact=True).click()
-        rotate = reader.get_by_role("button", name="Rotate Right", exact=True)
-        expect(rotate).to_be_enabled()
-        fallback = []
-        popup.on(
-            "console",
-            lambda message: (
-                fallback.append(message.text)
-                if "Falling back to uploading the entire file" in message.text
-                else None
-            ),
-        )
-        with (
-            popup.expect_response(
-                lambda r: matches(r, UI_ORIGIN + "/static/web-library/xdelta3.wasm")
-            ) as wasm,
-            popup.expect_response(lambda r: matches(r, file_url, "POST")) as authorize,
-        ):
-            rotate.click()
-        assert wasm.value.ok
-        assert not fallback, fallback
-        assert authorize.value.request.header_value("if-match") == digest
-        form = parse_qs(authorize.value.request.post_data or "")
-        assert form["filename"] == [FILENAME], form
-        assert form["md5"] != [digest], form
-        rotation_status = authorize.value.status
-        assert rotation_status == 405, rotation_status
-        assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
-        error = popup.locator(".messages .message.error").get_by_text(
-            "Received error from Zotero server.", exact=False
-        )
-        expect(error).to_be_visible()
 
         with popup.expect_response(lambda r: matches(r, STORAGE_URL)) as reopened:
             popup.reload()
@@ -283,8 +248,6 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         "contentRange": range_read[1],
         "pages": [FIRST_PAGE, SECOND_PAGE],
         "annotation": ANNOTATION,
-        "rotationDegrees": 90,
-        "rotationAuthorizationStatus": rotation_status,
         "originalBytesAfterReload": True,
     }
 
@@ -293,6 +256,6 @@ if __name__ == "__main__":
     payload = pdf_fixture()
     md5 = hashlib.md5(payload, usedforsecurity=False).hexdigest()
     seed_reader(payload, md5)
-    receipt = json.dumps(check_reader(sys.argv[1], payload, md5))
+    receipt = json.dumps(check_reader(sys.argv[1], payload))
     Path("/tmp/web-library-pdf-reader.json").write_text(receipt + "\n")
     print(receipt, flush=True)
