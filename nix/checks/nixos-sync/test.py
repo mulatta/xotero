@@ -713,8 +713,9 @@ with subtest(
     restart_xotero()
     machine.succeed(
         "cp /tmp/ZIPATT22.zip /tmp/corrupt.zip "
-        "&& printf X | dd of=/tmp/corrupt.zip bs=1 seek=10 conv=notrunc"
+        "&& printf X | dd of=/tmp/corrupt.zip bs=1 conv=notrunc"
     )
+    machine.fail("cmp -s /tmp/ZIPATT22.zip /tmp/corrupt.zip")
     machine.succeed(
         f"curl -s -X POST {base}/uploads/{zip_token} "
         "--data-binary @/tmp/corrupt.zip -o /dev/null -w '%{http_code}' "
