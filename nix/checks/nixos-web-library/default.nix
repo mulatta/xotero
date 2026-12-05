@@ -11,6 +11,7 @@ let
   recognizerHost = "recognizer.example.test";
   thirdHost = "third.example.test";
   userId = 101;
+  redisPort = 6379;
   streamPath = "/xotero/web/stream";
   streamServer = testPkgs.callPackage ../../packages/stream-server { };
   streamProxy = ''
@@ -91,6 +92,10 @@ testPkgs.testers.runNixOSTest {
       bootstrapOidcSubject = "reader";
       keys.app.file = appKeyFile;
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
+      personalStreamPublisher = {
+        enable = true;
+        inherit redisPort;
+      };
       s3 = {
         presignTtl = 4;
         region = "us-east-1";
@@ -116,8 +121,10 @@ testPkgs.testers.runNixOSTest {
 
     services.redis.servers.stream = {
       enable = true;
-      port = 6379;
+      port = redisPort;
     };
+
+    systemd.services.xotero-stream-publisher.after = [ "redis-stream.service" ];
 
     systemd.services.web-library-stream = {
       wantedBy = [ "multi-user.target" ];
@@ -126,8 +133,9 @@ testPkgs.testers.runNixOSTest {
       environment.NODE_CONFIG = builtins.toJSON {
         httpPort = 8091;
         apiURL = "http://127.0.0.1:8189/";
+        sessionAccessURL = "http://127.0.0.1:8189/xotero/web/api/";
         logLevel = "info";
-        redis.url = "redis://127.0.0.1:6379";
+        redis.url = "redis://127.0.0.1:${toString redisPort}";
       };
       serviceConfig = {
         DynamicUser = true;
@@ -234,6 +242,8 @@ testPkgs.testers.runNixOSTest {
               proxyWebsockets = true;
               extraConfig = streamProxy + ''
                 proxy_set_header X-Xotero-Stream-Topic /users/${toString userId};
+                proxy_set_header Cookie $http_cookie;
+                proxy_set_header Origin $http_origin;
               '';
             };
             locations."= ${streamPath}-baseline" = {
