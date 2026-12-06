@@ -72,7 +72,8 @@
             headers.set("If-Unmodified-Since-Version", libraryVersion);
           }
           headers.set("X-Xotero-CSRF", csrfToken);
-          return apiFetch(url.pathname + url.search, { ...init, headers }).then(rememberVersion);
+          const response = apiFetch(url.pathname + url.search, { ...init, headers });
+          return url.pathname.startsWith(libraryPath + "/") ? response.then(rememberVersion) : response;
         }
         if (method === "POST" && init?.body instanceof ArrayBuffer) {
           const headers = new Headers();

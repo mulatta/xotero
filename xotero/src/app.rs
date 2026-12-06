@@ -616,7 +616,10 @@ mod body_tests {
                 .uri(path)
                 .header("origin", origin)
                 .header("access-control-request-method", method)
-                .header("access-control-request-headers", "x-xotero-csrf")
+                .header(
+                    "access-control-request-headers",
+                    "x-xotero-csrf, if-unmodified-since-version",
+                )
                 .body(Body::empty())
                 .unwrap();
             let response = router.clone().oneshot(request).await.unwrap();
@@ -627,14 +630,14 @@ mod body_tests {
             let methods = headers["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|m| m.trim() == method));
             if !path.starts_with(WEB_API_PREFIX) {
-                assert_eq!(
-                    methods.contains("DELETE"),
-                    path.starts_with("/xotero/web/api/")
-                );
+                assert!(!methods.contains("DELETE"));
                 assert!(!methods.contains("PUT"));
             }
             let allowed = headers["access-control-allow-headers"].to_str().unwrap();
             assert!(allowed.contains("x-xotero-csrf"));
+            assert!(allowed
+                .split(',')
+                .any(|header| header.trim() == "if-unmodified-since-version"));
             assert_eq!(allowed.contains("authorization"), login);
             assert!(!allowed.contains("x-xotero-oidc"));
             let vary = headers["vary"].to_str().unwrap();

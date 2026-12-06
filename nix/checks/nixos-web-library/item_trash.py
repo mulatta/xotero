@@ -297,6 +297,29 @@ def check_consecutive_deletes(page: Page, api_origin: str) -> None:
     ) as listing:
         page.get_by_role("treeitem", name="Trash", exact=True).click()
     version = int(listing.value.headers["last-modified-version"])
+    group_item = api_origin + "/xotero/web/api/groups/909/items/GRPBQQK2"
+    group_version = str(version + 100)
+    page.route(
+        group_item,
+        lambda route: route.fulfill(
+            status=204,
+            headers={
+                "Access-Control-Allow-Origin": UI_ORIGIN,
+                "Access-Control-Allow-Credentials": "true",
+                "Access-Control-Expose-Headers": "Last-Modified-Version",
+                "Last-Modified-Version": group_version,
+            },
+        ),
+    )
+    version_after_group_edit = page.evaluate(
+        """async url => {
+            const response = await fetch(url, {method: "PATCH"});
+            return [response.status, response.headers.get("Last-Modified-Version")];
+        }""",
+        group_item,
+    )
+    assert version_after_group_edit == [204, group_version], version_after_group_edit
+    page.unroute(group_item)
     for key in ("TWQDEL22", "TWQDEL23"):
         row = page.locator(f'[role="row"][data-key="{key}"]')
         row.click()
