@@ -414,6 +414,26 @@ with subtest("The Zotero Reader renders an authorized PDF and its stored annotat
     )
     machine.copy_from_machine("/tmp/web-library-pdf-reader.json")
 
+with subtest("Web Library refreshes after a committed personal item edit"):
+    machine.wait_for_unit("redis-stream.service")
+    machine.wait_for_unit("xotero-stream-publisher.service")
+    machine.wait_for_unit("web-library-stream.service")
+    machine.wait_for_open_port(8091)
+    print(
+        machine.succeed(
+            "cd /etc/xotero-test && python -m streaming "
+            + shlex.join([api_origin, key, search["titleAfterReload"]])
+        ),
+        flush=True,
+    )
+    machine.succeed(
+        "journalctl -u web-library-stream.service --no-pager "
+        "| grep -F \"4400 - 'subscriptions' array is empty\""
+    )
+    machine.wait_until_succeeds(
+        "test \"$(redis-cli --raw PUBSUB NUMSUB /users/101 | tail -n1)\" = 0"
+    )
+
 with subtest("Creator sorting and virtual list selection survive reloading"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)
@@ -452,27 +472,6 @@ with subtest("Creator sorting and virtual list selection survive reloading"):
     )
     machine.succeed(
         f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
-    )
-
-
-with subtest("Web Library refreshes after a committed personal item edit"):
-    machine.wait_for_unit("redis-stream.service")
-    machine.wait_for_unit("xotero-stream-publisher.service")
-    machine.wait_for_unit("web-library-stream.service")
-    machine.wait_for_open_port(8091)
-    print(
-        machine.succeed(
-            "cd /etc/xotero-test && python -m streaming "
-            + shlex.join([api_origin, key, search["titleAfterReload"]])
-        ),
-        flush=True,
-    )
-    machine.succeed(
-        "journalctl -u web-library-stream.service --no-pager "
-        "| grep -F \"4400 - 'subscriptions' array is empty\""
-    )
-    machine.wait_until_succeeds(
-        "test \"$(redis-cli --raw PUBSUB NUMSUB /users/101 | tail -n1)\" = 0"
     )
 
 with subtest(
