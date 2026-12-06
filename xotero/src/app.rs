@@ -634,10 +634,7 @@ mod body_tests {
             let methods = headers["access-control-allow-methods"].to_str().unwrap();
             assert!(methods.split(',').any(|m| m.trim() == method));
             if !path.starts_with(WEB_API_PREFIX) {
-                assert_eq!(
-                    methods.contains("DELETE"),
-                    path.starts_with("/xotero/web/api/")
-                );
+                assert!(!methods.contains("DELETE"));
                 assert!(!methods.contains("PUT"));
             }
             let allowed = headers["access-control-allow-headers"].to_str().unwrap();
