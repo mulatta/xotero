@@ -308,7 +308,8 @@ pub(crate) fn router(state: AppState) -> Router {
             Method::POST,
             Method::PATCH,
             Method::PUT,
-            Method::DELETE,],
+            Method::DELETE,
+        ],
         false,
     )
     .with_state(web_state);
