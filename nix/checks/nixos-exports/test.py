@@ -242,14 +242,6 @@ def selected_get(fmt, scope="/users/1", **query):
 
 def verify(inventory):
     seed()
-    status, headers, body = selected_get("bibtex", **SELECTION)
-    assert status == 200, (status, body)
-    assert headers["content-type"] == "application/x-bibtex", headers
-    assert titles("bibtex", body) == ["Personal Selected"], body
-    assert re.search(rb"@book\{lovelace[^,]*1843", body, re.IGNORECASE), body
-    assert re.search(rb"author\s*=\s*\{Lovelace, Ada\}", body, re.IGNORECASE), body
-    assert re.search(rb"year\s*=\s*\{1843\}", body, re.IGNORECASE), body
-    print("BibTeX book, citation key, author and year")
 
     cases = sorted(
         (case for case in inventory["contracts"] if ".export." in case["id"]),
@@ -272,6 +264,15 @@ def verify(inventory):
             actual = titles(fmt, body)
             assert set(actual) == set(expected), actual
             assert b"Private Note Sentinel" not in body
+            if case["id"] == "personal.export.selected.bibtex":
+                assert actual == ["Personal Selected"], body
+                assert re.search(rb"@book\{lovelace[^,]*1843", body, re.IGNORECASE), (
+                    body
+                )
+                assert re.search(
+                    rb"author\s*=\s*\{Lovelace, Ada\}", body, re.IGNORECASE
+                ), body
+                assert re.search(rb"year\s*=\s*\{1843\}", body, re.IGNORECASE), body
             if fmt == "ris":
                 assert b"TY  - BOOK" in body and b"AU  - Lovelace, Ada" in body, body
                 assert re.search(rb"(?m)^PY  - 1843", body), body
