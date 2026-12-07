@@ -56,13 +56,12 @@ def check_conflict(a: Page, b: Page, api_origin: str, version: int) -> None:
             if response.url.startswith(api) and response.request.method != "OPTIONS"
         )
 
-    stream = f"wss://{urlsplit(api_origin).netloc}/xotero/web/stream"
     try:
         a.on("response", lambda response: traffic["A"].append(response))
         b.on("response", lambda response: traffic["B"].append(response))
         cookies = set()
         for page in (a, b):
-            page.route_web_socket(stream, lambda route: route.close())
+            page.add_init_script("sessionStorage.setItem('disableStreaming', 'true')")
             page.goto(UI_ORIGIN)
             with page.expect_response(lambda r: matches(r, "GET", listing)) as loaded:
                 page.get_by_role("button", name="Sign in").click()
