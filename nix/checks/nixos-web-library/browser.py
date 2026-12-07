@@ -469,6 +469,7 @@ try:
         assert configured == {
             "userID": 101,
             "apiKey": "",
+            "streamingApiUrl": "wss://" + urlsplit(api_origin).netloc + "/xotero/web/stream",
             "apiConfig": {
                 "apiAuthorityPart": urlsplit(api_origin).netloc,
                 "apiScheme": "https",

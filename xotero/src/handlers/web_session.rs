@@ -243,8 +243,14 @@ pub(crate) async fn config(
         .api_origin
         .split_once("://")
         .expect("configured web origin includes a scheme");
+    let streaming_url = match (state.config.streaming, scheme) {
+        (true, "https") => format!("wss://{authority}{}", crate::stream::PATH),
+        (true, "http") => format!("ws://{authority}{}", crate::stream::PATH),
+        _ => String::new(),
+    };
     Json(serde_json::json!({
         "userID": context.principal.user_id.get(),
+        "streamingApiUrl": streaming_url,
         "apiKey": "",
         "apiConfig": {
             "apiAuthorityPart": authority,

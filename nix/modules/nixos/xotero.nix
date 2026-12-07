@@ -16,6 +16,21 @@ let
   );
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule [
+      "services"
+      "xotero"
+      "personalStreamPublisher"
+      "enable"
+    ] "Use services.xotero.streaming.enable and proxy /xotero/web/stream to xotero.")
+    (lib.mkRemovedOptionModule [
+      "services"
+      "xotero"
+      "personalStreamPublisher"
+      "redisPort"
+    ] "The native stream uses PostgreSQL. Remove the setting and use services.xotero.streaming.enable.")
+  ];
+
   options.services.xotero = {
     enable = lib.mkEnableOption "self-hosted Zotero sync server";
     translationServer.enable = lib.mkEnableOption "local Zotero item exports";
@@ -222,16 +237,6 @@ in
     };
 
     streaming.enable = lib.mkEnableOption "personal item notifications over WebSocket";
-
-    personalStreamPublisher = {
-      enable = lib.mkEnableOption "the PostgreSQL to Redis relay for personal item notices";
-
-      redisPort = lib.mkOption {
-        type = lib.types.port;
-        default = 6379;
-        description = "Local Redis port shared with the streaming server. Notices use unprefixed channels.";
-      };
-    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -266,37 +271,6 @@ in
       group = cfg.user;
     };
     users.groups.${cfg.user} = { };
-
-    systemd.services.xotero-stream-publisher = lib.mkIf cfg.personalStreamPublisher.enable {
-      description = "xotero personal item notification relay";
-      wantedBy = [ "multi-user.target" ];
-      wants = [ "xotero.service" ];
-      after = [ "xotero.service" ];
-      environment = {
-        XOTERO_DATABASE_URL = cfg.database;
-        XOTERO_STREAM_REDIS_PORT = toString cfg.personalStreamPublisher.redisPort;
-      };
-      serviceConfig = {
-        Type = "notify";
-        ExecStart = "${
-          pkgs.callPackage ../../packages/stream-server/publisher.nix { }
-        }/bin/xotero-stream-publisher";
-        User = cfg.user;
-        Group = cfg.user;
-        Restart = "on-failure";
-        RestartSec = "2s";
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        NoNewPrivileges = true;
-        RestrictAddressFamilies = [
-          "AF_INET"
-          "AF_INET6"
-          "AF_UNIX"
-        ];
-      };
-    };
 
     systemd.services.xotero = {
       description = "Self-hosted Zotero sync server";

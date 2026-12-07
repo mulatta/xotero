@@ -468,37 +468,31 @@ with subtest("The Zotero Reader renders an authorized PDF and its stored annotat
     )
     machine.copy_from_machine("/tmp/web-library-pdf-reader.json")
 
-with subtest("Web Library refreshes after a committed personal item edit"):
-    machine.wait_for_unit("redis-stream.service")
-    machine.wait_for_unit("xotero-stream-publisher.service")
-    machine.wait_for_unit("web-library-stream.service")
-    machine.wait_for_open_port(8091)
-    print(
-        machine.succeed(
-            "cd /etc/xotero-test && python -m streaming "
-            + shlex.join([api_origin, key, search["titleAfterReload"]])
-        ),
-        flush=True,
-    )
-    machine.succeed(
-        "journalctl -u web-library-stream.service --no-pager "
-        "| grep -F \"4400 - 'subscriptions' array is empty\""
-    )
-    machine.wait_until_succeeds(
-        "test \"$(redis-cli --raw PUBSUB NUMSUB /users/101 | tail -n1)\" = 0"
-    )
-
 with subtest("Native Web Library streaming recovers from a listener disconnect"):
-    machine.succeed(
-        "systemctl stop xotero-stream-publisher.service web-library-stream.service redis-stream.service"
-    )
-    for unit in ("xotero-stream-publisher", "web-library-stream", "redis-stream"):
-        machine.fail(f"systemctl is-active --quiet {unit}.service")
     machine.succeed(
         "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
         "python -m native_stream "
-        + shlex.join([api_origin, key, search["titleAfterReload"]])
+        + shlex.join([api_origin, key, search["titleAfterReload"], "/xotero/web/stream"])
     )
+
+with subtest("Disabled streaming opens no WebSocket"):
+    override = "/run/systemd/system/xotero.service.d/no-stream.conf"
+    machine.succeed(
+        "install -d /run/systemd/system/xotero.service.d && "
+        "printf '[Service]\nEnvironment=XOTERO_STREAMING=false\n' > "
+        + override
+        + " && systemctl daemon-reload && systemctl restart xotero.service"
+    )
+    try:
+        machine.wait_for_open_port(8189)
+        machine.succeed(
+            "cd /etc/xotero-test && python -m native_stream --disabled "
+            + shlex.join([api_origin, search["titleAfterReload"]])
+        )
+    finally:
+        machine.succeed(
+            "rm " + override + " && systemctl daemon-reload && systemctl restart xotero.service"
+        )
 
 with subtest("Title and creator sorting and virtual list selection survive reloading"):
     sorting_sql = """

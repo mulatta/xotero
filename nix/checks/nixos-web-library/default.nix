@@ -12,17 +12,7 @@ let
   recognizerHost = "recognizer.example.test";
   thirdHost = "third.example.test";
   userId = 101;
-  redisPort = 6379;
   streamPath = "/xotero/web/stream";
-  streamServer = testPkgs.callPackage ../../packages/stream-server { };
-  streamProxy = ''
-    if ($http_origin != "https://${host}") { return 403; }
-    if ($args != "") { return 400; }
-    auth_request /_stream_personal_access;
-    proxy_pass_request_headers off;
-    proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
-    proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
-  '';
   appKeyFile = testPkgs.writeText "xotero-app-key" "testtoken";
   credentialReport = "access_log /var/log/nginx/web-public-requests.log web_public_request;";
   tls = {
@@ -41,7 +31,6 @@ let
   indexFile = testPkgs.runCommand "web-library-test-index.html" { } ''
     substitute ${./host.html} "$out" \
       --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
-      --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}' \
       --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}' \
       --replace-fail '@recognizerOrigin@' 'https://${recognizerHost}'
   '';
@@ -89,10 +78,6 @@ testPkgs.testers.runNixOSTest {
       keys.app.file = appKeyFile;
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
       streaming.enable = true;
-      personalStreamPublisher = {
-        enable = true;
-        inherit redisPort;
-      };
       s3 = {
         presignTtl = 4;
         region = "us-east-1";
@@ -109,32 +94,6 @@ testPkgs.testers.runNixOSTest {
       inherit inputs;
       pkgs = testPkgs;
       environmentFileName = "web-test-rustfs.env";
-    };
-
-    services.redis.servers.stream = {
-      enable = true;
-      port = redisPort;
-    };
-
-    systemd.services.xotero-stream-publisher.after = [ "redis-stream.service" ];
-
-    systemd.services.web-library-stream = {
-      wantedBy = [ "multi-user.target" ];
-      after = [ "redis-stream.service" ];
-      requires = [ "redis-stream.service" ];
-      environment.NODE_CONFIG = builtins.toJSON {
-        httpPort = 8091;
-        apiURL = "http://127.0.0.1:8189/";
-        sessionAccessURL = "http://127.0.0.1:8189/xotero/web/api/";
-        logLevel = "info";
-        redis.url = "redis://127.0.0.1:${toString redisPort}";
-      };
-      serviceConfig = {
-        DynamicUser = true;
-        ExecStart = testPkgs.lib.getExe streamServer;
-        IPAddressDeny = "any";
-        IPAddressAllow = "localhost";
-      };
     };
 
     systemd.services.web-library-recognizer = {
@@ -257,34 +216,8 @@ testPkgs.testers.runNixOSTest {
           };
           ${apiHost} = {
             locations."= ${streamPath}" = {
-              proxyPass = "http://127.0.0.1:8091/";
+              proxyPass = "http://127.0.0.1:8189";
               proxyWebsockets = true;
-              extraConfig = streamProxy + ''
-                proxy_set_header X-Xotero-Stream-Topic /users/${toString userId};
-                proxy_set_header Cookie $http_cookie;
-                proxy_set_header Origin $http_origin;
-              '';
-            };
-            locations."= ${streamPath}-native" = {
-              proxyPass = "http://127.0.0.1:8189${streamPath}";
-              proxyWebsockets = true;
-            };
-            locations."= ${streamPath}-baseline" = {
-              proxyPass = "http://127.0.0.1:8091/";
-              proxyWebsockets = true;
-              extraConfig = streamProxy;
-            };
-            locations."= /_stream_personal_access" = {
-              proxyPass = "http://127.0.0.1:8189/xotero/web/api/users/${toString userId}/items?limit=1";
-              extraConfig = ''
-                internal;
-                proxy_method GET;
-                proxy_pass_request_body off;
-                proxy_pass_request_headers off;
-                proxy_set_header Content-Length "";
-                proxy_set_header Cookie $http_cookie;
-                proxy_set_header Origin $http_origin;
-              '';
             };
             locations."= /xotero/web/session" = {
               proxyPass = "http://127.0.0.1:8189";

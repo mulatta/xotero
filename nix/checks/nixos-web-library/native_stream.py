@@ -147,7 +147,7 @@ def check_delta(response: Response, item_key: str, title: str, version: int) -> 
 
 
 def check_native_stream(
-    api_origin: str, item_key: str, title: str, path: str = "/xotero/web/stream-native"
+    api_origin: str, item_key: str, title: str, path: str = "/xotero/web/stream"
 ) -> None:
     endpoint = f"wss://{api_origin.removeprefix('https://')}{path}"
     api = api_origin + "/xotero/web/api"
@@ -179,7 +179,7 @@ def check_native_stream(
 
         observer.on("websocket", attach)
         with observer.expect_websocket() as connection:
-            observer.goto(f"{UI_ORIGIN}/?stream=native")
+            observer.goto(UI_ORIGIN)
         socket = connection.value
         assert socket.url == endpoint, socket.url
         snapshot = update(TOPIC, initial)
@@ -303,5 +303,28 @@ def check_native_stream(
         browser.close()
 
 
+def check_disabled(api_origin: str, title: str) -> None:
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        page = browser.new_context(service_workers="block").new_page()
+        sockets: list[str] = []
+        page.on("websocket", lambda socket: sockets.append(socket.url))
+        page.goto(UI_ORIGIN)
+        with page.expect_response(
+            lambda response: (
+                response.url == api_origin + "/xotero/web/config" and response.ok
+            )
+        ) as config:
+            page.get_by_role("button", name="Sign in").click()
+        assert config.value.json()["streamingApiUrl"] == ""
+        expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+        expect(page.get_by_text(title, exact=True)).to_be_visible()
+        assert not sockets, sockets
+        browser.close()
+
+
 if __name__ == "__main__":
-    check_native_stream(*sys.argv[1:])
+    if sys.argv[1] == "--disabled":
+        check_disabled(sys.argv[2], sys.argv[3])
+    else:
+        check_native_stream(*sys.argv[1:])
