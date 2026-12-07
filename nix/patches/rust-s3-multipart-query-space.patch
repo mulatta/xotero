@@ -1,0 +1,16 @@
+diff --git a/src/request/request_trait.rs b/src/request/request_trait.rs
+index fe4d5fc..1593bbc 100644
+--- a/src/request/request_trait.rs
++++ b/src/request/request_trait.rs
+@@ -905,6 +905,11 @@ pub trait Request {
+                 if let Some(max_uploads) = max_uploads {
+                     query_pairs.append_pair("max-uploads", max_uploads.to_string().as_str());
+                 }
++                let url = query_pairs.finish();
++                if let Some(query) = url.query() {
++                    let query = query.replace('+', "%20");
++                    url.set_query(Some(&query));
++                }
+             }
+             Command::PutObjectTagging { .. }
+             | Command::GetObjectTagging
