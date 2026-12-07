@@ -1,10 +1,11 @@
-{ pkgs, self }:
+{ inputs, pkgs }:
 
 # Headless VM running only the xotero server + postgres (no Zotero / no desktop);
 # the test driver exercises the sync API directly over HTTP. The overlay is
 # applied to the host pkgs (the VM inherits it read-only) rather than set on the
 # node, which runNixOSTest forbids.
 let
+  inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
 in
 testPkgs.testers.runNixOSTest {
@@ -44,7 +45,7 @@ testPkgs.testers.runNixOSTest {
     # Share the pinned provider compatibility correction across service checks.
     services.rustfs = {
       enable = true;
-      package = import ../rustfs.nix { pkgs = testPkgs; };
+      package = import ../rustfs.nix { inherit inputs pkgs; };
       environmentFile = toString (
         testPkgs.writeText "rustfs-secrets.env" ''
           RUSTFS_ACCESS_KEY=rustfsadmin

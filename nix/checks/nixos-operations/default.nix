@@ -1,6 +1,7 @@
-{ pkgs, self }:
+{ inputs, pkgs }:
 
 let
+  inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
   v13Migrations = import ../v13-migrations.nix { pkgs = testPkgs; };
 in
@@ -32,7 +33,7 @@ testPkgs.testers.runNixOSTest {
 
     services.rustfs = {
       enable = true;
-      package = import ../rustfs.nix { pkgs = testPkgs; };
+      package = import ../rustfs.nix { inherit inputs pkgs; };
       environmentFile = toString (
         testPkgs.writeText "rustfs-secrets.env" ''
           RUSTFS_ACCESS_KEY=rustfsadmin
@@ -83,7 +84,7 @@ testPkgs.testers.runNixOSTest {
     networking.firewall.allowedTCPPorts = [ 9000 ];
     services.rustfs = {
       enable = true;
-      package = import ../rustfs.nix { pkgs = testPkgs; };
+      package = import ../rustfs.nix { inherit inputs pkgs; };
       environmentFile = toString (
         testPkgs.writeText "restore-rustfs-secrets.env" ''
           RUSTFS_ACCESS_KEY=restore-access

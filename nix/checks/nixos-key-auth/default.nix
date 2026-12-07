@@ -1,6 +1,7 @@
-{ pkgs, self }:
+{ inputs, pkgs }:
 
 let
+  inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
   legacyMigrations = testPkgs.linkFarm "xotero-v7-migrations" (
     map
@@ -52,7 +53,7 @@ testPkgs.testers.runNixOSTest {
 
     services.rustfs = {
       enable = true;
-      package = import ../rustfs.nix { pkgs = testPkgs; };
+      package = import ../rustfs.nix { inherit inputs pkgs; };
       environmentFile = toString (
         testPkgs.writeText "rustfs-secrets.env" ''
           RUSTFS_ACCESS_KEY=rustfsadmin

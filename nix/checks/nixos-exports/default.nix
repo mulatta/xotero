@@ -1,10 +1,11 @@
 {
+  inputs,
   pkgs,
-  self,
   baselinePackage ? null,
 }:
 
 let
+  inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
   unavailableCheck = "python3 ${./test.py} offline ${../../../checks/contracts/data/personal.json} ${../../../checks/contracts/data/private-group.json}";
 in
@@ -37,7 +38,7 @@ testPkgs.testers.runNixOSTest {
 
       services.rustfs = {
         enable = true;
-        package = import ../rustfs.nix { pkgs = testPkgs; };
+        package = import ../rustfs.nix { inherit inputs pkgs; };
         environmentFile = toString (
           testPkgs.writeText "rustfs-secrets.env" ''
             RUSTFS_ACCESS_KEY=rustfsadmin

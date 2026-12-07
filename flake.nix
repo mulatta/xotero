@@ -4,6 +4,8 @@
   inputs = {
     # keep-sorted start
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rustfs.inputs.nixpkgs.follows = "nixpkgs";
+    rustfs.url = "github:rustfs/rustfs";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     treefmt-nix.url = "github:numtide/treefmt-nix";
     # keep-sorted end
@@ -14,7 +16,8 @@
       self,
       nixpkgs,
       treefmt-nix,
-    }:
+      ...
+    }@inputs:
     let
       systems = [
         "x86_64-linux"
@@ -82,14 +85,14 @@
         }
         # nixosTest needs a linux VM, so wire it only on linux systems.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          nixos-admin = import ./nix/checks/nixos-admin { inherit pkgs self; };
-          nixos-exports = import ./nix/checks/nixos-exports { inherit pkgs self; };
-          nixos-key-auth = import ./nix/checks/nixos-key-auth { inherit pkgs self; };
-          nixos-operations = import ./nix/checks/nixos-operations { inherit pkgs self; };
-          nixos-sync = import ./nix/checks/nixos-sync { inherit pkgs self; };
-          nixos-web-library = import ./nix/checks/nixos-web-library { inherit pkgs self; };
+          nixos-admin = import ./nix/checks/nixos-admin { inherit inputs pkgs; };
+          nixos-exports = import ./nix/checks/nixos-exports { inherit inputs pkgs; };
+          nixos-key-auth = import ./nix/checks/nixos-key-auth { inherit inputs pkgs; };
+          nixos-operations = import ./nix/checks/nixos-operations { inherit inputs pkgs; };
+          nixos-sync = import ./nix/checks/nixos-sync { inherit inputs pkgs; };
+          nixos-web-library = import ./nix/checks/nixos-web-library { inherit inputs pkgs; };
           nixos-web-library-cross-origin = import ./nix/checks/nixos-web-library {
-            inherit pkgs self;
+            inherit inputs pkgs;
             crossOrigin = true;
           };
         }

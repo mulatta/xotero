@@ -19,7 +19,50 @@
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
+        "rustfs": "rustfs",
         "treefmt-nix": "treefmt-nix"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "rustfs",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796466421,
+        "narHash": "sha256-INKS/ZtvjXLYYer6IiYuZWTOlThOO5mYU5YprZkA4jc=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "3c1261f35bbe790053bfd44c4878ff968f70842e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "rustfs": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "rust-overlay": "rust-overlay"
+      },
+      "locked": {
+        "lastModified": 1796627802,
+        "narHash": "sha256-DyVDstjFUZSdeIMPv2oGQ+zRhSgLXfRnRwz+E7xwlpQ=",
+        "owner": "rustfs",
+        "repo": "rustfs",
+        "rev": "8bca554a3ffd842911ba0db1299803d9a63908fc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rustfs",
+        "repo": "rustfs",
+        "type": "github"
       }
     },
     "treefmt-nix": {

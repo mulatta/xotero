@@ -1,10 +1,11 @@
 {
+  inputs,
   pkgs,
-  self,
   crossOrigin ? false,
 }:
 
 let
+  inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
   host = "library.example.test";
   apiHost = if crossOrigin then "api.example.test" else host;
@@ -114,7 +115,7 @@ testPkgs.testers.runNixOSTest {
 
     services.rustfs = {
       enable = true;
-      package = import ../rustfs.nix { pkgs = testPkgs; };
+      package = import ../rustfs.nix { inherit inputs pkgs; };
       environmentFile = toString (
         testPkgs.writeText "web-test-rustfs.env" ''
           RUSTFS_ACCESS_KEY=rustfsadmin
