@@ -285,9 +285,9 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - Reads and conditional updates are merged. Complete the six partial GET, PUT and DELETE
     contracts for the personal and private-group scopes. Prove the missing
     setting, stale version and private-group admin-only denial cases.
-    Replay the settings list and bulk POST and DELETE for both scopes.
-    The bulk-write fixtures allow an omitted version header. The server
-    currently requires it and returns `428` when it is missing.
+    Replay the settings list and bulk POST and DELETE fixtures for both scopes.
+    The sync and key-auth VMs exercise bulk writes with omitted, stale, and
+    malformed version headers.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync .#checks.x86_64-linux.nixos-key-auth -L`.
 - [x] 26. Add browser attachment URL and ranged read contracts
   - [Attachments](API.md#attachments) describes the signed GET and the

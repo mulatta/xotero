@@ -240,6 +240,11 @@ object with a chosen key, use version zero. Omitting both the key and version
 lets the server assign a key. An empty batch returns `200` and the current
 library version.
 
+Bulk settings POST and DELETE accept an optional `If-Unmodified-Since-Version`
+header. A supplied version must match the current library version. A mismatch
+returns `412`, and a malformed header returns `400`. A successful write returns
+`Last-Modified-Version` with the resulting library version.
+
 An HTTP 200 object batch reports an outcome for each submitted index.
 `successful` contains the saved object and `success` repeats its key for older
 clients. `unchanged` contains keys. Each `failed` entry contains a code and a
