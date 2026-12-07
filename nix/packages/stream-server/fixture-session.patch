@@ -56,7 +56,7 @@
  		log.info("Listening on port " + config.get('httpPort'));
 --- a/connections.js
 +++ b/connections.js
-@@ -311,13 +311,15 @@
+@@ -311,13 +311,14 @@
  			topicSubscriptions[topic].push(subscription);
  			
 -			if (!keySubscriptions[apiKey]) {
@@ -72,7 +72,6 @@
 +				if (!keySubscriptions[apiKey]) {
 +					keySubscriptions[apiKey] = [];
 +				}
-+				// Subscribe to redis channel if this apiKey is new
 +				if (keySubscriptions[apiKey].length == 0) {
 +					this.addKeyMapping(apiKeyID, apiKey);
 +					redis.subscribe((config.get('redis').prefix || '') + 'api-key:' + apiKeyID, this.handleNotification.bind(this));
@@ -81,7 +80,7 @@
 +			}
  			
  			numSubscriptions++;
-@@ -356,5 +358,5 @@
+@@ -356,5 +357,5 @@
  			}
  			
 -			for (let i = 0; i < keySubscriptions[apiKey].length; i++) {

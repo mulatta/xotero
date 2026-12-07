@@ -7,10 +7,6 @@ use crate::domain::LibraryId;
 
 use super::{guarded_version, no_change, version_map, Outcome};
 
-/// `{itemKey: version}` for full-text content changed after `since`. The version
-/// is the row's own (the library version at which it last changed), so it equals
-/// the per-item download's `Last-Modified-Version` and the client skips
-/// re-downloading content it already holds.
 pub async fn fulltext_versions(
     pool: &PgPool,
     library_id: LibraryId,
@@ -28,7 +24,6 @@ pub async fn fulltext_versions(
     Ok(version_map(rows, "item_key"))
 }
 
-/// Full-text content for one item as `(row_version, {content, indexedChars, …})`.
 pub async fn fulltext_item(
     pool: &PgPool,
     library_id: LibraryId,

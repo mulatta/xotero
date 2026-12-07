@@ -21,7 +21,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
 
   nativeBuildInputs = [ jq ];
 
-  # Fail the build rather than ship a file the server cannot parse.
   installPhase = ''
     runHook preInstall
     jq -e '.version | numbers' schema.json > /dev/null

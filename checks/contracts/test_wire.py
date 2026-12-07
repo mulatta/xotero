@@ -1,5 +1,3 @@
-"""Exercise wire invariants independently of the copied coverage floor."""
-
 import json
 
 import pytest
@@ -10,7 +8,6 @@ from wire import validate_wire
 
 
 def write_case(scope="personal"):
-    """Build expected output from submitted data, not the shipped response."""
     source = next(
         c
         for c in json.loads((DATA / "web-api.json").read_text())["contracts"]
@@ -73,7 +70,6 @@ def write_case(scope="personal"):
     ],
 )
 def test_forbidden_object_key_rejected(scope, forbidden, location):
-    # Given a coherent write, change one key-bearing position independently.
     contract, original = write_case(scope)
     raw = original.model_dump()
     bad_key = forbidden + "BCD2222"
@@ -120,7 +116,6 @@ def test_forbidden_object_key_rejected(scope, forbidden, location):
                 "settings": [],
             }
     altered = Fixture.model_validate(raw)
-    # When the real fixture boundary sees it, without floor comparison.
     with pytest.raises(ContractError):
         validate_fixture(contract, altered)
 
@@ -131,7 +126,6 @@ def test_forbidden_object_key_rejected(scope, forbidden, location):
     ["key", "title", "version", "note", "annotation", "trash", "index", "overlap"],
 )
 def test_successful_write_must_match_submitted_object(scope, change):
-    # Given a coherent successful write and one contradicted result fact.
     contract, original = write_case(scope)
     raw = original.model_dump()
     submitted = raw["request"]["body"][0]
@@ -165,7 +159,6 @@ def test_successful_write_must_match_submitted_object(scope, change):
                 "code": 400,
             }
     altered = Fixture.model_validate(raw)
-    # When the same boundary sees it, response agreement alone is insufficient.
     with pytest.raises(ContractError):
         validate_fixture(contract, altered)
 
@@ -216,7 +209,6 @@ def test_empty_bulk_write_has_no_wire_outcomes():
 @pytest.mark.parametrize("scope", ["personal", "private-group"])
 @pytest.mark.parametrize("family", ["collections", "searches"])
 def test_keys_format_rejects_json_mime_even_when_contract_agrees(scope, family):
-    # Given a keys fixture whose contract and response both advertise wrong MIME.
     contract, original = write_case(scope)
     path = original.request.path.rsplit("/", 1)[0] + "/" + family
     headers = {"Content-Type": "application/json"}
@@ -233,7 +225,6 @@ def test_keys_format_rejects_json_mime_even_when_contract_agrees(scope, family):
     raw = original.model_dump()
     raw["request"].update(method="GET", path=path, format="keys", body=None)
     raw["response"].update(headers=headers, body="ABCD2222\n")
-    # When the boundary checks wire semantics independently of copied values.
     with pytest.raises(ContractError):
         validate_fixture(contract, Fixture.model_validate(raw))
 

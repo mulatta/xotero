@@ -4,8 +4,6 @@ use sqlx::{PgPool, Row};
 
 use crate::domain::LibraryId;
 
-/// `{<key_col>: version}` map from version-listing rows (the `format=versions`
-/// shape shared by objects, top items and full-text).
 pub(crate) fn version_map(rows: Vec<PgRow>, key_col: &str) -> Value {
     let mut map = Map::new();
     for row in rows {
@@ -25,7 +23,6 @@ pub async fn current_version<'e>(
     Ok(row.get("version"))
 }
 
-/// Deleted object keys after `since`, grouped by kind for the /deleted endpoint.
 pub async fn deleted(pool: &PgPool, library_id: LibraryId, since: i64) -> sqlx::Result<Value> {
     let rows = sqlx::query("select kind, key from deletion where library_id = $1 and version > $2")
         .bind(library_id.get())

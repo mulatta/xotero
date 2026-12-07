@@ -1,6 +1,5 @@
 { pkgs }:
 
-# Reuse the package's vendored dependencies so lints run offline in the sandbox.
 (pkgs.callPackage ../packages/xotero {
   zotero-schema = pkgs.callPackage ../packages/zotero-schema { };
 }).overrideAttrs

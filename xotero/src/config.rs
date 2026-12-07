@@ -9,9 +9,7 @@ use crate::s3;
 
 #[derive(Clone)]
 pub(crate) struct Config {
-    /// Static recovery token digests only, loaded from secret files at boot.
     pub(crate) keys: HashMap<[u8; 32], Permissions>,
-    /// Dedicated stable secret for restart-safe browser login key derivation.
     pub(crate) login_kdf_key: Vec<u8>,
     pub(crate) user_id: UserId,
     pub(crate) username: String,
@@ -276,8 +274,6 @@ fn load_keys_from(
         }
         Ok(token.to_owned())
     };
-    // The removed single-key sources fail startup so a deployment that still sets
-    // them notices instead of silently losing its recovery credential.
     if env("XOTERO_API_KEY_FILE").is_some() || env("XOTERO_API_KEY").is_some() {
         return Err("XOTERO_API_KEY_FILE and XOTERO_API_KEY are removed; use XOTERO_KEYS");
     }
@@ -354,8 +350,6 @@ fn load_s3() -> s3::Config {
         path_style: std::env::var("XOTERO_S3_PATH_STYLE")
             .map(|v| v != "false")
             .unwrap_or(true),
-        // Short by default: the client follows the download redirect right away,
-        // so the URL needn't stay valid long (it is an unauthenticated capability).
         presign_ttl: std::env::var("XOTERO_S3_PRESIGN_TTL")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -509,9 +503,7 @@ mod tests {
             "XOTERO_UPLOAD_TIMEOUT",
         ] {
             for value in ["0", "-1", "", "invalid", "18446744073709551616"] {
-                // Given invalid selected limits, when parsing in isolation.
                 let result = key_loader_child(Some((name, value.as_ref())));
-                // Then no default or unlimited setting may replace them.
                 assert!(!result.status.success(), "{name} accepted {value:?}");
             }
             assert!(key_loader_child(Some((name, "1".as_ref())))
@@ -522,17 +514,13 @@ mod tests {
 
     #[test]
     fn absent_recovery_sources_do_not_create_a_key() {
-        // Given no credential source, when loading in an isolated process.
         let result = key_loader_child(None);
-        // Then no implicit key exists.
         assert!(result.status.success(), "implicit recovery key remains");
     }
 
     #[test]
     fn explicit_empty_manifest_is_rejected() {
-        // Given an explicitly empty manifest, when loading it.
         let result = key_loader_child(Some(("XOTERO_KEYS", std::ffi::OsStr::new(""))));
-        // Then it cannot silently become an empty or development credential.
         assert!(!result.status.success(), "empty manifest accepted");
     }
 
@@ -548,9 +536,7 @@ mod tests {
             "rw:/dev/null",
             "MANIFEST_SECRET_MARKER_83",
         ] {
-            // Given an untrusted manifest, when parsing it.
             let result = key_loader_child(Some(("XOTERO_KEYS", manifest.as_ref())));
-            // Then startup rejects it without copying untrusted input to stderr.
             assert!(!result.status.success(), "invalid manifest accepted");
             assert!(!String::from_utf8_lossy(&result.stderr).contains("MANIFEST_SECRET_MARKER_83"));
         }
@@ -560,9 +546,7 @@ mod tests {
     #[test]
     fn non_unicode_manifest_is_rejected() {
         use std::os::unix::ffi::OsStrExt;
-        // Given non-Unicode environment bytes, when loading the manifest.
         let result = key_loader_child(Some(("XOTERO_KEYS", std::ffi::OsStr::from_bytes(b"\xff"))));
-        // Then invalid bytes cannot become a credential.
         assert!(!result.status.success(), "manifest ignored invalid Unicode");
     }
 
@@ -593,9 +577,7 @@ mod tests {
 
     #[test]
     fn file_tokens_retain_only_digests_and_exact_permissions() {
-        // Given separate rw/ro files, when loading with a repeated rw token.
         let keys = parse(Some("rw:rw,ro:ro,rw:same"), None, None).unwrap();
-        // Then only two SHA-256 digests with their original scopes remain.
         assert_eq!(keys.len(), 2);
         for (token, write) in [
             ("RECOVERY_RW_MARKER_417", true),
@@ -621,9 +603,7 @@ mod tests {
     #[test]
     fn duplicate_role_conflicts_fail_in_both_orders() {
         for manifest in ["rw:rw,ro:same", "ro:same,rw:rw"] {
-            // Given one digest with opposing roles, when parsing either order.
             let result = parse(Some(manifest), None, None);
-            // Then neither last-wins nor role widening is permitted.
             assert!(result.is_err());
         }
     }
@@ -636,9 +616,7 @@ mod tests {
             (Some("ro:ro"), Some("rw"), None),
             (Some("ro:ro"), None, Some("token")),
         ] {
-            // Given a removed source, even beside a valid manifest.
             let result = parse(manifest, file, token);
-            // Then startup fails instead of ignoring the configured credential.
             assert!(result.is_err());
         }
     }

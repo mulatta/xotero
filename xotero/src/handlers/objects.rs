@@ -259,7 +259,6 @@ pub(crate) async fn read(
     .unwrap_or_else(IntoResponse::into_response)
 }
 
-/// 400 for a listing request that `query` rejected.
 async fn reject(state: &AppState) -> Response {
     match current_headers(state).await {
         Ok(headers) => listing_error(StatusCode::BAD_REQUEST, headers),
@@ -388,7 +387,6 @@ async fn listing_response(
     Ok(response)
 }
 
-/// Wrap a JSON page in the envelope for its kind.
 async fn envelopes(
     conn: &mut PgConnection,
     base: &str,
@@ -477,7 +475,6 @@ async fn envelopes(
     })
 }
 
-/// Run an item listing and answer it.
 async fn item_listing(
     state: &AppState,
     path: &str,
@@ -556,7 +553,6 @@ pub(crate) async fn item_children(
     item_listing(&state, uri.path(), &params, &q, Some(&key)).await
 }
 
-/// `GET /users/<id>/items`: item listings and selected-key queries.
 pub(crate) async fn items_get(
     State(state): State<AppState>,
     uri: Uri,
@@ -570,7 +566,6 @@ pub(crate) async fn items_get(
     item_listing(&state, uri.path(), &params, &q, None).await
 }
 
-/// `GET /users/<id>/items/top`: top-level items (no `parentItem`).
 pub(crate) async fn items_top(
     State(state): State<AppState>,
     uri: Uri,
@@ -622,7 +617,6 @@ pub(crate) async fn publications_top(
     item_listing(&state, uri.path(), &params, &q, None).await
 }
 
-/// `GET /users/<id>/items/trash`: only trashed items (`data.deleted`).
 pub(crate) async fn items_trash(
     State(state): State<AppState>,
     uri: Uri,
@@ -637,7 +631,6 @@ pub(crate) async fn items_trash(
     item_listing(&state, uri.path(), &params, &q, None).await
 }
 
-/// `GET /users/<id>/collections/<key>/items`: items in the given collection.
 pub(crate) async fn collection_items(
     State(state): State<AppState>,
     uri: Uri,

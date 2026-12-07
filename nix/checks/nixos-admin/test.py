@@ -1,5 +1,3 @@
-"""Instance bootstrap and reusable authority core against real PostgreSQL."""
-
 import shlex
 
 machine.wait_for_unit("postgresql.service")
@@ -239,8 +237,6 @@ try:
                 (user, change, "https://id.example.test", subject or ("owner" if user == 101 else "second"),
                  101, uuid.uuid4())).fetchone()[0]
 
-    # Hold sentinel, arm worker connections, observe exact database lock waits,
-    # then release. No head starts or wall-clock sleeps establish contention.
     for changes in [("revoke-admin","revoke-admin"), ("disable-user","revoke-admin"),
                     ("unlink-identity","disable-user")]:
         sql(race, "update users set disabled_at=null returning id")
@@ -291,7 +287,6 @@ try:
     assert transition(survivor, "revoke-admin", "last-role") == "conflict"
     assert transition(101, "disable-user", "already-disabled") in ("noop","conflict")
     assert sql(race, "select count(*) from audit_events where outcome='denied'")[0][0] >= 3
-    # Unexpected audit failure rolls back the authority mutation as well.
     sql(race,"update users set disabled_at=null returning id")
     sql(race,"insert into instance_admins(user_id) values(101),(202) on conflict do nothing returning user_id")
     before=sql(race,"select count(*) from audit_events")
@@ -319,8 +314,6 @@ try:
     sql(race,"update users set disabled_at=null where id=202 returning id")
     receipts["unreachable_roles_not_counted"] = True
 
-    # Real HTTP enrollment versus production unlink/disable, in BOTH lock orders.
-    # Secondary identity makes unlink a legal operation without lockout.
     sql(race,"""insert into external_identities(issuer,subject,user_id)
         values('https://id.example.test','backup',101) returning user_id""")
     server=start(race,keep_running=True)
@@ -344,7 +337,6 @@ try:
                         assert pending.result(timeout=20)==403
                     assert sql(race,"select count(*) from api_keys")[0][0]==keys_before
                 else:
-                    # DDL has no result rows, unlike fixture SQL helpers.
                     with connect(race,autocommit=True) as ddl:
                         ddl.execute("""create or replace function checkpoint13_key_gate() returns trigger
                             language plpgsql as $$begin perform pg_advisory_xact_lock(772213);
@@ -758,8 +750,6 @@ try:
         assert request("POST","/xotero/web/session",jar,csrf,user=user,
             extra=[("X-Xotero-OIDC-Issuer","https://id.example.test"),
                    ("X-Xotero-OIDC-Subject","owner")])[0]==403
-    # Overwriting spoofed claims with a different authenticated identity must
-    # select that user's exact personal library, never caller's claimed owner.
     status,body,headers=request("POST","/xotero/web/session",jar,csrf,user="second",
         extra=[("X-Xotero-OIDC-Issuer","forged"),("X-Xotero-OIDC-Subject","owner")])
     assert status==200 and json.loads(body)["userID"]==202,(status,body)
@@ -825,8 +815,6 @@ try:
             outcomes=[rotating_future.result()[0],logout_future.result()]
     assert sorted(outcomes) in ([200,403],[204,403]),outcomes
     receipts["logout_rotation_single_winner"]=True
-    # An unfinished body must not postpone boundary rejection. Direct backend
-    # probes test parsing only; arbitrary local processes are trusted here.
     for extras in (
         [("Content-Length","1048576")],
         [("Origin",origin),("Origin",origin),("Content-Length","1048576")],
@@ -843,8 +831,6 @@ try:
             assert response.status==403,response.status
             response.read()
     receipts["prebody_singleton_boundary"]=True
-    # Both operations must encounter their live expiry/revocation/identity
-    # after an observed authority-row wait, not transaction-start now().
     for mutation in ("expiry","key","disabled","mapping"):
         jar,csrf=login()
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
@@ -905,8 +891,6 @@ try:
             assert future.result(timeout=25)[0]==403
     assert sql("select count(*) from api_keys")[0][0]==before
     receipts["rotation_revoked_credential_after_discovery_no_mint"]=True
-    # Failed session insert cannot leave an orphan credential or consume the
-    # challenge. A failed revoke must preserve both session and credential.
     with connect(autocommit=True) as ddl:
         ddl.execute("""create function checkpoint14_fail() returns trigger language plpgsql as
             $$begin raise exception 'fixture constraint failure'; end$$""")
@@ -965,7 +949,6 @@ try:
             blocker.commit()
             assert future.result(timeout=25)[0]==200
     receipts["live_cookie_required_expiry_after_wait_relogin"]=True
-    # UUIDs are generated server-side and correlate exact safe durable events.
     jar,csrf=challenge()
     baseline=sql("select coalesce(max(id),0) from audit_events")[0][0]
     assert request("POST","/xotero/web/session",jar,csrf,user="unknown")[0]==403
@@ -1000,7 +983,6 @@ try:
     assert len({row[4] for row in events})==len(events)
     secrets.append("private-audit-failure-must-not-log")
     receipts["uuid_bound_safe_audit_atomic_failure"]=True
-    # Given a live mapped instance-admin session, provision through supported API.
     jar,csrf=login()
     status,body,headers=request("POST","/xotero/admin/users",jar,csrf,body={
         "username":"provisioned","displayName":"Provisioned",
@@ -1020,7 +1002,6 @@ try:
     extra_identity={"issuer":"https://id.example.test","subject":"second-exact-identity"}
     ordinary,ordinary_csrf=login(user="provisioned",user_id=target)
 
-    # Given an ordinary mapped session, issue a named, explicitly narrowed key.
     key_scope={"user":{"library":True,"notes":False,"write":False,"files":False},
                "groups":{"all":{"library":False,"write":False},"individual":[]}}
     status,body,headers=request("POST","/xotero/me/keys",ordinary,ordinary_csrf,
@@ -1035,7 +1016,6 @@ try:
                 cookies=ordinary,token=ordinary_csrf):
         headers=[] if credential is None else [("Zotero-API-Key",credential)]
         if method=="POST" and path=="/groups/707/items":
-            # These empty-batch permission probes preserve seeded version zero.
             headers.append(("If-Unmodified-Since-Version","0"))
         return request(method,path,cookies if credential is None else None,
             token if credential is None else None,body=payload,
@@ -1091,7 +1071,6 @@ try:
     assert key_api("GET","/keys/current",credential=managed_key["token"])[0]==403
     key_receipts["supported_named_narrowed_issue_metadata_cross_user_readonly_self_revoke"]=True
 
-    # Group policy is a fixture until checkpoints 17/18; issuance is always HTTP.
     sql("insert into library(id,version,kind) values(77,0,'group')")
     with connect() as fixture:
         fixture.execute("""insert into groups(id,library_id,owner_user_id,name)
@@ -1149,7 +1128,6 @@ try:
     assert key_api("POST",payload={"name":"Removed membership","access":individual})[0]==403
     key_receipts["no_omission_wildcard_future_membership_or_policy_escape"]=True
 
-    # Every expected outcome has one secret-free, request-correlated audit.
     correlations=[]
     for method,path,payload,cookies,token,status,outcome in (
         ("GET",target_path+"/keys",None,jar,csrf,200,"success"),
@@ -1182,7 +1160,6 @@ try:
         ddl.execute("drop function checkpoint16_audit_fail()")
     secrets.append("private-key-audit-failure")
     key_receipts["audit_exact_counts_correlation_noop_missing_and_atomic_rollback"]=True
-    # Body stays incomplete: invalid authority must be rejected without a poll.
     for credential,cookies,token,expected in (
         (None,{},None,401),(None,ordinary,"0"*64,403),
         ("fixture-admin-recovery",{},None,403),("unknown-key",{},None,401),
@@ -1203,8 +1180,6 @@ try:
             response.read()
     key_receipts["prebody_session_csrf_recovery_and_invalid_key_denial"]=True
 
-    # Prove live ordinary-session revocation and admin role revalidation after
-    # actual library-row waits. The response cannot borrow the discovered user.
     key_races=[]
     for mutation in ("session","key","mapping","disabled","association","role"):
         race_jar,race_csrf=login(user="provisioned",user_id=target) if mutation!="role" else login()
@@ -1244,12 +1219,8 @@ try:
         sql("update users set disabled_at=null where id=%s",(actor,))
         sql("update external_identities set user_id=%s where subject='provisioned'",(target,))
         sql("insert into instance_admins(user_id) values(101) on conflict do nothing")
-    # Association fixture deliberately turned survivor into an internal key:
-    # metadata/revocation must now hide it, not follow or expose its binding.
     assert key_api("DELETE","/xotero/me/keys/"+str(survivor["id"]))[0]==404
     key_receipts["live_session_key_identity_disable_association_and_admin_role_races"]=key_races
-    # Admission commits while body is withheld. Supported logout then wins
-    # before final issuance authorization, without polling/sleeping in the test.
     race_jar,race_csrf=login(user="provisioned",user_id=target)
     payload=json.dumps({"name":"After logout","access":key_scope}).encode()
     before=sql("select count(*) from api_keys")
@@ -1282,8 +1253,6 @@ try:
     key_receipts["supported_logout_between_admission_and_body"]=True
     print("CHECKPOINT16_KEYS "+json.dumps(key_receipts,sort_keys=True),flush=True)
 
-    # Given a mapped ordinary session, group creation is a supported extension
-    # API rather than an upstream XML mutation or a direct SQL action.
     subprocess.run(["curl","--fail-with-body","--silent","--show-error",
         "--max-time","20","--aws-sigv4","aws:amz:us-east-1:s3",
         "--user","rustfsadmin:rustfsadmin","-X","PUT","http://127.0.0.1:9000/zotero"],
@@ -1307,7 +1276,6 @@ try:
     transition_roles=[]
     transition_races=[]
 
-    # No request body byte is sent for these boundary denials.
     for cookies,token,supplied_origin,expected in (
         ({},None,origin,401),(transition_member,transition_csrf,origin,403),
         (group_owner,group_owner_csrf,None,403),(group_owner,"0"*64,origin,403),
@@ -1361,7 +1329,6 @@ try:
             "audit":events[0],"metadata":sql("select version from groups where id=%s",(transition_gid,))[0][0]})
         return status
 
-    # Strict role and owner input cannot alter membership or metadata.
     for payload in ({"role":{"admin":None}},{"role":{"member":None}},
                     {},{"role":None},{"role":"owner"},{"role":"ADMIN"},
                     {"role":"member","extra":True}):
@@ -1386,7 +1353,6 @@ try:
         transition(method,suffix,payload,transition_member,transition_csrf,expected=403)
         transition(method,suffix,payload,jar,csrf,expected=403)
     transition("PUT","/members/202",{"role":"admin"})
-    # Group administrator metadata authority is not membership authority.
     transition("PUT","/members/101",{"role":"member"},transition_member,transition_csrf,expected=403)
     transition("POST","/owner",{"ownerUserID":202},transition_member,transition_csrf,expected=403)
     transition("DELETE","/members/202",cookies=transition_member,token=transition_csrf,expected=403)
@@ -1407,7 +1373,6 @@ try:
     assert request("GET","/groups/"+str(transition_gid)+"/items",
         extra=[("Zotero-API-Key","fixture-admin-recovery")])[0]==403
 
-    # An audit failure must roll back role and metadata together.
     before=sql("select version from groups where id=%s",(transition_gid,))
     with connect(autocommit=True) as ddl:
         ddl.execute("""create function checkpoint18_audit_fail() returns trigger language plpgsql as
@@ -1422,8 +1387,6 @@ try:
         ddl.execute("drop function checkpoint18_audit_fail()")
     secrets.append("private-transition-audit-failure")
 
-    # Competing transitions observe the exact same group lock; only one stale
-    # precondition can win, and the deferred owner FK holds at commit.
     version=before[0][0]
     race_audit=sql("select coalesce(max(id),0) from audit_events")[0][0]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -1474,8 +1437,6 @@ try:
         transition("POST","/owner",{"ownerUserID":target},jar,csrf,administrative=True)
     transition("PUT","/members/202",{"role":"member"})
 
-    # Target disablement committed while add/transfer awaits the user's positive
-    # SHARE lock wins; no timing or body-admission assumption.
     for method,suffix,payload in (
         ("PUT","/members/202",{"role":"admin"}),("POST","/owner",{"ownerUserID":202}),
     ):
@@ -1492,7 +1453,6 @@ try:
         sql("update users set disabled_at=null where id=202")
         transition_races.append({"race":"target disablement","method":method,"status":409})
 
-    # Removing one group must not revoke personal or other-group authority.
     transition_key=mint(wildcard,cookies=transition_member,token=transition_csrf)
     mixed18=json.loads(json.dumps(empty))
     mixed18["user"]={"library":True,"notes":False,"write":False,"files":False}
@@ -1550,8 +1510,6 @@ try:
         "removed_registration":403,"readded_registration":403,"wildcard_readded":200,
         "explicit_readded":403,"mixed_other_scope":200,"file_rows":0})
 
-    # Exact backend100 proves ordinary key admission happened before supported
-    # removal. The shared MutationProof still denies the withheld write.
     payload=b'[{"key":"STALE822","itemType":"book","title":"Must not persist"}]'
     with socket.create_connection(("127.0.0.1",8189),timeout=20) as stream:
         stream.sendall((
@@ -1577,8 +1535,6 @@ try:
     transition_races.append({"race":"ordinary write admission then supported member removal","admission":100,"status":403})
     transition("PUT","/members/202",{"role":"member"})
 
-    # Revoke the session while the target membership lock is held. Its final
-    # session read must follow that wait, not trust prebody admission.
     race_owner,race_token=login(user="provisioned",user_id=target)
     version=sql("select version from groups where id=%s",(transition_gid,))[0][0]
     payload=b'{"role":"admin"}'
@@ -1611,8 +1567,6 @@ try:
     assert sql("select version from groups where id=%s",(transition_gid,))==[(version,)]
     transition_races.append({"race":"session revoked during postbody membership wait","admission":100,"status":401})
 
-    # Cancel the exact blocked operation, not the service or another test's
-    # connection. A clean retry uses the unchanged metadata precondition.
     version=sql("select version from groups where id=%s",(transition_gid,))[0][0]
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         with connect() as blocker:
@@ -1687,7 +1641,6 @@ try:
     assert sql("select version from library where id=%s",(glib,))==[(0,)]
     group_receipts["supported_create_strict_metadata_versions_no_elevation"]=True
 
-    # Membership changes belong to checkpoint18, so only fixture setup uses SQL.
     sql("insert into group_memberships(group_id,user_id,role) values(%s,202,'member')",(gid,))
     group_member,group_member_csrf=login(user="second",user_id=202)
     assert group_api("GET",cookies=group_member,token=group_member_csrf)[0]==200
@@ -1700,8 +1653,6 @@ try:
     assert group_api("DELETE",cookies=group_member,token=group_member_csrf,version=3)[0]==403
     group_receipts["owner_admin_member_management_matrix"]=True
 
-    # Library-lock observation proves the demotion committed before admission
-    # completes, not merely a serial permission probe.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         with connect() as blocker:
             blocker.execute("select id from library where id=%s for update",(glib,))
@@ -1714,7 +1665,6 @@ try:
     assert sql("select name,version from groups where id=%s",(gid,))==[("Managed private group",3)]
     group_receipts["role_demotion_after_observed_library_wait"]=True
 
-    # A failed audit must roll back both metadata and library allocation.
     with connect(autocommit=True) as ddl:
         ddl.execute("""create function checkpoint17_audit_fail() returns trigger language plpgsql as
             $$begin if new.action::text like 'groups.%' then
@@ -1730,8 +1680,6 @@ try:
         ddl.execute("drop function checkpoint17_audit_fail()")
     secrets.append("private-group-audit-failure")
     group_receipts["audit_failure_rolls_back_metadata_and_allocation"]=True
-    # Allocation skips explicit fixture/configuration IDs without overwriting
-    # their libraries. Metadata administration never grants data access.
     assert group_api("POST","/xotero/admin/groups",{"name":"Missing owner"},jar,csrf)[0]==400
     for owner,status in ((303,409),(999999,404)):
         assert group_api("POST","/xotero/admin/groups",{"name":"Invalid owner","ownerUserID":owner},
@@ -1747,8 +1695,6 @@ try:
     assert group_api("DELETE","/xotero/admin/groups/708",cookies=jar,token=csrf)[0]==204
     group_receipts["admin_create_enabled_owner_collision_safe_allocation"]=True
 
-    # No body is supplied. Authentication, role and cookie-CSRF decisions must
-    # arrive before buffering the declared payload.
     for cookies,token,supplied_origin,expected in (
         ({},None,origin,401),(group_member,group_member_csrf,origin,403),
         (group_owner,group_owner_csrf,None,403),(group_owner,"0"*64,origin,403),
@@ -1769,7 +1715,6 @@ try:
             response.read()
     group_receipts["prebody_session_role_origin_csrf"]=True
 
-    # Commit admission, then demote the group admin while body is withheld.
     sql("update group_memberships set role='admin' where group_id=%s and user_id=202",(gid,))
     payload=json.dumps({"name":"After demotion"}).encode()
     with contextlib.closing(http.client.HTTPConnection("127.0.0.1",8189,timeout=20)) as client:
@@ -1800,7 +1745,6 @@ try:
     assert sql("select name,version from groups where id=%s",(gid,))==[("Managed private group",3)]
     group_receipts["role_demotion_between_admission_and_body"]=True
 
-    # Original group owner/library binding is never followed after a wait.
     sql("insert into library(id,version,kind) values(9090,0,'group')")
     for mutation,expected in (("owner_disabled",409),("library_binding",409),("version",412)):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
@@ -1824,7 +1768,6 @@ try:
     sql("delete from library where id=9090")
     group_receipts["postwait_owner_library_version_original_binding"]=True
 
-    # Owner disabling wins a create race before the positive user lock.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         with connect() as blocker:
             blocker.execute("select id from users where id=202 for update")
@@ -1846,7 +1789,6 @@ try:
     individual_key=mint(individual_scope,cookies=group_member,token=group_member_csrf)
     assert sql("select policy_limited from api_key_group_permissions where api_key_id=%s",
         (individual_key["id"],))==[(True,)]
-    # A mixed explicit grant must survive target deletion for unrelated group707.
     mixed=json.loads(json.dumps(empty))
     mixed["groups"]["individual"]=[{"groupID":gid,"library":True,"write":True},
         {"groupID":707,"library":True,"write":False}]
@@ -1861,9 +1803,7 @@ try:
             response=client.getresponse()
             return response.status,response.read(),dict(response.getheaders())
 
-    # Hyper emits100 only when middleware first polls the body, after its
-    # key/scope admission. Tighten through supported management before sending
-    # bytes; every store family, including no-op paths, must recheck live policy.
+    # Hyper sends 100 Continue when the server first polls the request body.
     status,body,_=group_api("POST","/xotero/groups",{"name":"Policy race group"})
     assert status==201
     policy_group=json.loads(body)
@@ -2149,7 +2089,6 @@ try:
         assert data_call("POST",f"/groups/{gid}/items",b"[]",
             {"Content-Type":"application/json","If-Unmodified-Since-Version":str(before[0][0])},
             credential)[0]==403
-    # New grants remain policy-limited; legacy false retains its established rule.
     sql("update api_key_group_permissions set policy_limited=false where api_key_id=%s",
         (individual_key["id"],))
     assert data_call("POST",f"/groups/{gid}/items",b"[]",
@@ -2160,7 +2099,6 @@ try:
     group_receipts["live_policy_original_authorizer_and_legacy_explicit_semantics"]=True
     assert group_api("PATCH",payload={"libraryEditing":"members","fileEditing":"members"},version=6)[0]==204
 
-    # Preserve another live reference to the registered bytes in unrelated707.
     sql("""insert into object(library_id,kind,key,version,data)
         select 77,kind,'SHARED22',0,data from object where library_id=%s and key='GRUPPF22'""",(glib,))
     sql("""insert into file(library_id,item_key,md5,filename,filesize,mtime,version,blob_key,blob_md5,compressed)
@@ -2171,8 +2109,6 @@ try:
         'blob_key',blob_key,'md5',md5,'upload_md5',upload_md5,'filename',filename,
         'filesize',filesize,'mtime',mtime,'compressed',compressed,'expires_at',expires_at)"""
     receipts_before=sql("select "+receipt_fields+" from pending_uploads where library_id=%s order by token_hash",(glib,))
-    # Deletion owns library before waiting for the observed blob lock. A
-    # registration contender then waits behind deletion, rather than publishing.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         with connect() as blocker:
             blocker.execute("select pg_advisory_xact_lock(1481593922,hashtext(%s))",(registered_blob,))
@@ -2203,8 +2139,6 @@ try:
         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
     assert cleanup.returncode==0,cleanup.stdout
     assert download(signed_url)==(200,b"registered group bytes")
-    # Uncertain receipt recurs, but its exact bytes are removed. It cannot
-    # consume another key, group grant or the still-live registered shared blob.
     assert sql("select state,expires_at='infinity'::timestamptz from pending_uploads where blob_key=%s",
         (uncertain_blob,))==[("discarded",True)]
     sql("""update pending_uploads set created_at=clock_timestamp()-interval '2 hours',
@@ -2276,8 +2210,6 @@ try:
 
     assert admin("PUT",target_path+"/instance-admin",{"enabled":True})[0]==204
     assert admin("GET","/xotero/admin/users",cookies=ordinary,token=ordinary_csrf)[0]==200
-    # An instance role does not confer data access, even when paired with its
-    # owner's real scoped API key. Enrollment is an API action, not SQL minting.
     status,body,headers=request("POST","/keys/sessions",body={})
     assert status==201
     enrollment_token=json.loads(body)["sessionToken"]
@@ -2320,10 +2252,8 @@ try:
     assert admin("PUT",target_path+"/instance-admin",{"enabled":True})[0]==409
     assert admin("POST",target_path+"/identities",identity)[0]==204
     assert admin("PATCH",target_path,{"disabled":False})[0]==204
-    # Re-enabling must not revive a browser session that disabling ended.
     assert session_status(disabled_jar,disabled_csrf)==401
     assert session_revoked(disabled_jar)
-    # Disabling is incident response, so the user's issued keys stay revoked too.
     assert request("GET","/users/"+str(target)+"/items",
         extra=[("Zotero-API-Key",issued_key)])[0]==403
     assert sql("""select count(*) from api_keys
@@ -2336,13 +2266,10 @@ try:
     assert admin("DELETE",target_path+"/identities",identity)[0]==204
     assert admin("POST",target_path+"/identities",identity)[0]==204
     assert admin("DELETE",target_path+"/identities",probe_identity)[0]==204
-    # Relinking must not revive a browser session bound to the unlinked identity.
     assert session_status(unlinked_jar,unlinked_csrf)==401
     assert session_revoked(unlinked_jar)
     admin_receipts["disable_and_unlink_revoke_browser_sessions"]=True
-    # Disabling ended the earlier ordinary session; later checks need a live one.
     ordinary,ordinary_csrf=login(user="provisioned",user_id=target)
-    # SQL creates only the not-yet-supported group lifecycle fixture.
     sql("insert into library(id,version,kind) values(66,0,'group')")
     with connect() as fixture:
         fixture.execute("""insert into groups(id,library_id,owner_user_id,name)
@@ -2355,7 +2282,6 @@ try:
     assert sql("select display_name,disabled_at from users where id=%s",(target,))==[("Renamed",None)]
     admin_receipts["disabled_cleanup_reenable_policy_group_owner_conflict"]=True
 
-    # Given incomplete bodies, boundary denial must arrive before any body byte.
     for cookies,token,supplied_origin,expected in (
         ({},None,origin,401),(ordinary,ordinary_csrf,origin,403),
         (jar,csrf,None,403),(jar,"0"*64,origin,403),(jar,csrf,"null",403),
@@ -2374,8 +2300,6 @@ try:
             response.read()
     admin_receipts["prebody_auth_origin_csrf"]=True
 
-    # A real lock barrier forces discovery before a committed authority change.
-    # These SQL changes model competing revokers; the action under test is HTTP.
     for mutation in ("role","session","key","mapping","disabled","expiry"):
         race_jar,race_csrf=login()
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
@@ -2409,9 +2333,6 @@ try:
     admin_receipts["live_role_session_key_identity_disabled_expiry_after_wait"]=True
 
     jar,csrf=login()
-    # Prove authorization repeats AFTER body arrival, not merely at admission.
-    # Observe the admission connection blocked on the library, then idle after
-    # COMMIT, before an independent operator demotes it through supported API.
     assert admin("PUT",target_path+"/instance-admin",{"enabled":True},jar,csrf)[0]==204
     other_admin,other_csrf=login(user="provisioned",user_id=target)
     payload=json.dumps({"displayName":"Stale after body"}).encode()
@@ -2447,8 +2368,6 @@ try:
     assert admin("PUT",target_path+"/instance-admin",{"enabled":False},jar,csrf)[0]==204
     admin_receipts["supported_demotion_after_admission_before_body_denies"]=True
 
-    # One request UUID, one event per action, and attribution only to a verified
-    # actor. Unknown tokens never borrow an actor ID from claims or the body.
     correlations=[]
     for method,path,payload,cookies,token,status,actor,subject,action,outcome in (
         ("PATCH",target_path,{"unknown":1},jar,csrf,400,101,target,"admin.update-user","denied"),

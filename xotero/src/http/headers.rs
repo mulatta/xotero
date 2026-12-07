@@ -23,11 +23,6 @@ pub(crate) async fn current_headers(state: &AppState) -> sqlx::Result<HeaderMap>
     ))
 }
 
-/// For a since/versions read: the current library version, and whether the
-/// client already holds everything up to it (→ `304 Not Modified`; nothing has a
-/// version greater than `since`). `since == 0` is the initial pull, so never
-/// 304 it. One DB read, so the caller reuses `current` for the response's
-/// `Last-Modified-Version` instead of querying it again.
 pub(crate) async fn since_check(state: &AppState, since: i64) -> sqlx::Result<(i64, bool)> {
     let current = store::current_version(&state.pool, request_library()).await?;
     Ok((current, since > 0 && since >= current))
@@ -43,8 +38,6 @@ pub(crate) fn if_modified_since(headers: &HeaderMap) -> i64 {
         .unwrap_or(0)
 }
 
-/// Build a header value from stored/derived text without panicking on a stray
-/// byte (e.g. a malformed md5); an invalid value is dropped rather than 500ing.
 pub(crate) fn header_value(text: &str) -> axum::http::HeaderValue {
     text.parse()
         .unwrap_or_else(|_| axum::http::HeaderValue::from_static(""))
@@ -98,7 +91,6 @@ pub(crate) fn json_version(value: &Value) -> Result<i64, &'static str> {
         .ok_or("Invalid JSON version")
 }
 
-/// Rejection for a mutating write without a usable version precondition.
 pub(crate) struct PreconditionRequired;
 
 impl IntoResponse for PreconditionRequired {
@@ -229,22 +221,18 @@ mod tests {
 
     #[test]
     fn link_edge_cases() {
-        // An exact multiple of the limit: the last page starts one limit back.
         assert_eq!(
             link_header(BASE, &[], 0, 25, 50).as_deref(),
             Some("<B/users/101/items?start=25>; rel=\"next\", <B/users/101/items?start=25>; rel=\"last\"")
         );
-        // Start past the end: last is total - limit, no next.
         assert_eq!(
             link_header(BASE, &[], 100, 25, 28).as_deref(),
             Some("<B/users/101/items>; rel=\"first\", <B/users/101/items?start=75>; rel=\"prev\", <B/users/101/items?start=3>; rel=\"last\"")
         );
-        // limit 0 past the first row: only first and prev.
         assert_eq!(
             link_header(BASE, &[], 10, 0, 28).as_deref(),
             Some("<B/users/101/items>; rel=\"first\", <B/users/101/items?start=10>; rel=\"prev\"")
         );
-        // start lands between keys alphabetically; spaces encode as `+`.
         assert_eq!(
             link_header(BASE, &params(&[("q", "a b"), ("tag", "x")]), 0, 1, 2).as_deref(),
             Some("<B/users/101/items?q=a+b&start=1&tag=x>; rel=\"next\", <B/users/101/items?q=a+b&start=1&tag=x>; rel=\"last\"")

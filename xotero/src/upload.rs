@@ -180,7 +180,6 @@ mod tests {
 
     #[tokio::test]
     async fn fifth_admission_returns_pending_without_polling_body() {
-        // Given: four actual admissions own every permit.
         let uploads = Arc::new(tokio::sync::Semaphore::new(4));
         let mut permits = Vec::new();
         for _ in 0..4 {
@@ -202,13 +201,11 @@ mod tests {
             reader.read_to_end(&mut result).await.unwrap();
             result
         });
-        // When: completing one actual poll through the production admission.
         std::future::poll_fn(|cx| {
             assert!(fifth.as_mut().poll(cx).is_pending());
             Poll::Ready(())
         })
         .await;
-        // Then: blocked admission has not polled its application body.
         assert_eq!(observed.load(Ordering::SeqCst), 0);
         drop(permits.pop());
         assert_eq!(
@@ -239,8 +236,6 @@ mod tests {
             }
         }
         for sliced in [false, true] {
-            // Given: an adversarial Body frame owns a large backing allocation,
-            // including a short slice which conceals that backing size.
             let dropped = Arc::new(AtomicBool::new(false));
             let bytes = axum::body::Bytes::from_owner(Allocation(
                 vec![b'x'; 16 * 1024 * 1024],
@@ -263,10 +258,8 @@ mod tests {
                 hash,
             )
             .unwrap();
-            // When: requesting the first bounded reader window.
             let mut window = [0; 65536];
             let result = reader.read(&mut window).await;
-            // Then: no external backing survives while SDK could retain reader.
             assert!(dropped.load(Ordering::SeqCst), "external backing retained");
             if sliced {
                 assert_eq!(result.unwrap(), 65536);
@@ -311,7 +304,6 @@ mod tests {
                 0,
             ),
         ] {
-            // Given: real bytes with independently supplied authorization.
             let mut reader = attachment_reader(
                 Body::from("hello"),
                 &HeaderMap::new(),
@@ -320,9 +312,7 @@ mod tests {
                 hash.into(),
             )
             .unwrap();
-            // When: draining through the actual incremental verifier.
             let result = reader.read_to_end(&mut Vec::new()).await;
-            // Then: only exact size/hash succeeds; overflow consumes max+1.
             assert_eq!(result.is_ok(), expected.is_none());
             assert_eq!(reader.error, expected);
             assert_eq!(reader.bytes, advanced);
@@ -346,22 +336,18 @@ mod tests {
             (valid.clone(), 1023, Some(StatusCode::PAYLOAD_TOO_LARGE)),
             (valid, 8, Some(StatusCode::PAYLOAD_TOO_LARGE)),
         ] {
-            // Given: encoded HTTP gzip, independent decoded hash and size.
             let mut headers = HeaderMap::new();
             headers.insert("content-encoding", "gzip".parse().unwrap());
             let mut reader =
                 attachment_reader(Body::from(body), &headers, limit, 1024, hash.clone()).unwrap();
-            // When: consuming through the streaming decoder/verifier.
             let mut output = Vec::new();
             let result = reader.read_to_end(&mut output).await;
-            // Then: corrupt/truncated/trailing data and either overflow fail.
             assert_eq!(result.is_ok(), expected.is_none());
             assert_eq!(reader.error, expected);
             if expected.is_none() {
                 assert_eq!(output, vec![b'x'; 1024]);
             }
         }
-        // Concatenated HTTP members form one attachment and one integrity check.
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(b"hello").unwrap();
         let member = encoder.finish().unwrap();

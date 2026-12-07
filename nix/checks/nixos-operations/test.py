@@ -1,5 +1,3 @@
-"""Operator-facing migration command and unit ordering coverage."""
-
 import base64
 import hashlib
 import io

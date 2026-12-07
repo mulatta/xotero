@@ -38,27 +38,22 @@ pub(crate) async fn schema() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], SCHEMA_JSON).into_response()
 }
 
-/// `GET /itemTypes`
 pub(crate) async fn item_types(Query(params): Params) -> Response {
     reply(Ok(SCHEMA.item_types_list(param(&params, "locale"))))
 }
 
-/// `GET /itemFields`
 pub(crate) async fn item_fields(Query(params): Params) -> Response {
     reply(Ok(SCHEMA.item_fields(param(&params, "locale"))))
 }
 
-/// `GET /creatorFields`
 pub(crate) async fn creator_field_names() -> Response {
     reply(Ok(creator_fields()))
 }
 
-/// `GET /itemTypeFields?itemType=`
 pub(crate) async fn item_type_fields(Query(params): Params) -> Response {
     reply(SCHEMA.item_type_fields(param(&params, "itemType"), param(&params, "locale")))
 }
 
-/// `GET /itemTypeCreatorTypes?itemType=`
 pub(crate) async fn item_type_creator_types(Query(params): Params) -> Response {
     reply(SCHEMA.item_type_creator_types(param(&params, "itemType"), param(&params, "locale")))
 }

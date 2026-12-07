@@ -11,7 +11,6 @@ let
   translationPort = 1969;
 
   credName = name: "key-${name}";
-  # XOTERO_KEYS: "<role>:%d/<cred>" entries; %d is the systemd credentials dir.
   keyManifest = lib.concatStringsSep "," (
     lib.mapAttrsToList (name: k: "${if k.readOnly then "ro" else "rw"}:%d/${credName name}") cfg.keys
   );
@@ -344,8 +343,6 @@ in
       };
 
       serviceConfig = {
-        # Migrations run as their own step so a failed migration stops the
-        # unit before the server listens.
         ExecStartPre = "${lib.getExe cfg.package} migrate";
         ExecStart = lib.getExe cfg.package;
         User = cfg.user;
@@ -357,8 +354,6 @@ in
         ];
         Restart = "on-failure";
 
-        # Hardening: the service keeps no local state — it needs only the PG
-        # socket and outbound network (to the object store).
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;

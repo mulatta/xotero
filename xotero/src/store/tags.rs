@@ -119,12 +119,6 @@ pub async fn tags(
     Ok((tags.0, row.get("total")))
 }
 
-/// Delete tags library-wide: strip each tag from every item that carries it
-/// (bumping those items to the new version) and record the tag in the deletion
-/// log so `/deleted` propagates the removal. A tag has no object of its own, so
-/// an orphaned tag with zero items still needs its deletion-log entry for
-/// clients to purge it — the deletion is recorded regardless of matches.
-/// Returns the new library version or a conflict.
 pub async fn delete_tags(
     pool: &PgPool,
     proof: super::MutationProof<'_>,
@@ -148,8 +142,6 @@ pub async fn delete_tags(
         Outcome::Denied => return Ok(Outcome::Denied),
     };
     for tag in tags {
-        // Drop the matching entry from each item's data.tags array; the
-        // tag_names generated column and its index update automatically.
         sqlx::query(
             "update object set version = $3, data = jsonb_set(data, '{tags}', coalesce((\
                  select jsonb_agg(t) \

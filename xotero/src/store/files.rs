@@ -215,7 +215,6 @@ pub struct FileMeta {
     pub filename: Option<String>,
 }
 
-/// Client-visible metadata and immutable object pointer for an attachment file.
 pub async fn file_meta<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     library_id: LibraryId,
@@ -522,7 +521,6 @@ async fn lock_file_authorities(
         .bind(&users)
         .fetch_all(&mut *conn)
         .await?;
-    // Only the two credential owners need personal ownership mappings.
     let mut owners: Vec<i64> = authorities
         .iter()
         .map(|authority| authority.principal.user_id.get())

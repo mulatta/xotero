@@ -1,5 +1,3 @@
-"""Exercise the shipped CLI, not a second implementation of its rules."""
-
 import copy
 import json
 import shutil
@@ -30,13 +28,10 @@ def invoke(inventory, fixtures, validator=ROOT / "validate.py"):
 
 
 def test_shipped_personal_and_private_group_contracts():
-    # Given the shipped target inventory and realistic request/response fixtures.
     fixtures = [
         DATA / name for name in ("personal.json", "private-group.json", "global.json")
     ]
-    # When the actual public validator CLI runs.
     result = invoke(DATA / "web-api.json", fixtures)
-    # Then structural acceptance is explicit, without claiming server behavior.
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["runtime_verified"] is False
 
@@ -66,7 +61,6 @@ def test_shipped_personal_and_private_group_contracts():
     ],
 )
 def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
-    # Given a complete inventory and fixtures, change exactly one contract fact.
     inventory = json.loads((DATA / "web-api.json").read_text())
     fixtures = {
         name: json.loads((DATA / name).read_text())
@@ -156,9 +150,7 @@ def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
         path = tmp_path / name
         path.write_text(json.dumps(fixture))
         fixture_paths.append(path)
-    # When that altered input crosses the same CLI boundary.
     result = invoke(inventory_path, fixture_paths)
-    # Then exit status, not apparent success text, rejects it.
     assert result.returncode != 0, result.stdout
     assert "accepted" not in result.stdout
 
@@ -168,8 +160,6 @@ def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
     [("searches.list.json", True), ("items.json", False)],
 )
 def test_list_meta_is_optional_only_for_searches(tmp_path, listing, accepted):
-    # Given shipped fixtures whose listing entries drop `meta`; upstream search
-    # JSON has none (dataserver model/Search.inc.php:222-255), items always do.
     names = ("personal.json", "private-group.json", "global.json")
     fixture_paths = []
     for name in names:
@@ -181,9 +171,7 @@ def test_list_meta_is_optional_only_for_searches(tmp_path, listing, accepted):
         path = tmp_path / name
         path.write_text(json.dumps(fixtures))
         fixture_paths.append(path)
-    # When the public validator CLI runs.
     result = invoke(DATA / "web-api.json", fixture_paths)
-    # Then only the search listing may omit the object meta.
     assert (result.returncode == 0) is accepted, result.stderr
 
 

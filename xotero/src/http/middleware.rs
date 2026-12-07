@@ -21,7 +21,6 @@ use crate::http::validation::{
 };
 use crate::{store, AppState};
 
-/// Encoded and decoded attachment/API body bound.
 pub(crate) const MAX_BODY: usize = 256 * 1024 * 1024;
 const MAX_PUBLIC_BODY: usize = 1024 * 1024;
 const INVALID_API_KEY: (StatusCode, &str) = (StatusCode::FORBIDDEN, "invalid API key");
@@ -557,7 +556,6 @@ mod decoding_tests {
 
     #[tokio::test]
     async fn canceled_request_holds_decoder_permit_until_job_exits() {
-        // Observers exist before the decoder can start.
         let semaphore = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&semaphore).acquire_owned().await.unwrap();
         let (started, running) = oneshot::channel();
@@ -574,7 +572,6 @@ mod decoding_tests {
             .unwrap();
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
-        // Cancellation must not free admission while the actual job is held.
         assert!(Arc::clone(&semaphore).try_acquire_owned().is_err());
         release.send(()).unwrap();
         let resumed = tokio::time::timeout(

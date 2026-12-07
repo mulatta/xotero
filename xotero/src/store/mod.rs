@@ -1,10 +1,3 @@
-//! PostgreSQL-backed library storage.
-//!
-//! Objects are stored as opaque jsonb blobs keyed by (kind, key). Every write
-//! bumps the single library version counter inside a transaction and stamps the
-//! affected rows with the new version, so the client's `since` reads and
-//! `If-Unmodified-Since-Version` writes stay coherent.
-
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
 
@@ -121,10 +114,6 @@ pub(crate) async fn migrate(
     sqlx::migrate!("./migrations").run(connection).await
 }
 
-/// A write that changes nothing (empty batch / no matching keys): report the
-/// current version, or a conflict if the client's expectation is already stale,
-/// without bumping the version — a no-op must not churn the counter and make
-/// every other client think the library changed.
 pub(super) async fn no_change(
     conn: &mut sqlx::PgConnection,
     library_id: LibraryId,

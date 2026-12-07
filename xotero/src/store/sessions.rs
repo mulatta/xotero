@@ -26,7 +26,6 @@ pub async fn create_login_session(
     client_type: &str,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
-    // Bound abandoned unauthenticated rows without shortening current sessions.
     sqlx::query(
         "delete from login_sessions \
          where (status = 'pending' and expires_at < now() - interval '1 day') \

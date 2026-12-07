@@ -1,5 +1,3 @@
-"""Validate fixture wire shapes against their selected contract."""
-
 import re
 from typing import assert_never
 
@@ -7,8 +5,6 @@ from models import Contract, Fixture
 from pydantic import JsonValue
 from wire import OBJECT_KEY, ContractError, require, validate_wire
 
-# Task 22a listings whose fixture records the full key order across every page,
-# so the runtime check can page through the live listing and compare.
 LISTING_SEQUENCE = frozenset(
     [
         f"{listing}.{fmt}"
@@ -33,7 +29,6 @@ LISTING_SEQUENCE = frozenset(
 
 
 def check_sequence(contract: Contract, fixture: Fixture) -> None:
-    """Bind the fixture page to its slice of the full listing order."""
     identity = contract.id
     if identity.partition(".")[2] not in LISTING_SEQUENCE:
         return
@@ -60,7 +55,6 @@ def check_sequence(contract: Contract, fixture: Fixture) -> None:
 
 
 def validate_fixture(contract: Contract, fixture: Fixture) -> None:
-    """Reject method, authority, condition, representation and envelope drift."""
     identity = contract.id
     request, response = fixture.request, fixture.response
     validate_wire(contract, fixture)

@@ -62,9 +62,6 @@ fn order_fields(data: Value) -> Value {
     Value::Object(ordered)
 }
 
-/// Generate a fresh Zotero object key (8 chars from the base32 alphabet) for an
-/// object the client posted without one. 32 divides 256, so the byte→alphabet
-/// mapping is unbiased.
 fn generate_key() -> String {
     use std::io::Read;
     const ALPHABET: &[u8] = b"23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
@@ -75,8 +72,6 @@ fn generate_key() -> String {
         .collect()
 }
 
-/// A write either committed at a new version or was rejected because the
-/// client's `If-Unmodified-Since-Version` no longer matches the library.
 pub enum ObjectMutation<T> {
     Done(T),
     Conflict(i64),
@@ -162,19 +157,12 @@ pub async fn objects(
     Ok((Value::Array(objects), version))
 }
 
-/// Escape LIKE/ILIKE wildcards so a search term matches literally; the `escape
-/// '\'` clause in the query below makes `\` the escape character.
 pub(super) fn escape_like(term: &str) -> String {
     term.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
 }
 
-/// Append the shared `library_id … and <filters>` predicate for an item query to
-/// `sql` (binding its parameters). Used by the count, page and key queries so
-/// they always filter identically. Filters compare the generated columns from
-/// migration 0006 (item_type/is_top/deleted/search_text/tag_names/…), so they
-/// are plain indexed comparisons rather than jsonb digging.
 pub(super) fn push_item_filters(
     sql: &mut QueryBuilder<Postgres>,
     library_id: LibraryId,
@@ -281,19 +269,16 @@ pub(super) fn push_item_filters(
         sql.push(" and version > ").push_bind(since);
     }
 
-    // /items/top: only top-level items.
     if q.top {
         sql.push(" and is_top");
     }
 
-    // /collections/<key>/items: items whose collections contain the key.
     if let Some(key) = &q.collection {
         sql.push(" and collection_keys @> ")
             .push_bind(vec![key.clone()]);
     }
 }
 
-/// One row of a listing page. `data` is loaded only for `format=json`.
 pub struct ListedObject {
     pub key: String,
     pub version: i64,
@@ -425,7 +410,6 @@ fn order_by_key_list(sql: &mut QueryBuilder<'_, Postgres>, keys: &[String], dire
         .push(direction.sql());
 }
 
-/// Run an item listing: filter, search, sort and page over the stored items.
 pub async fn query_items(
     conn: &mut PgConnection,
     library_id: LibraryId,
@@ -502,8 +486,6 @@ pub async fn query_named(
     .await
 }
 
-/// `(numCollections, numItems)` for `keys`: direct subcollections, and
-/// non-trashed items filed directly in the collection.
 pub async fn collection_counts(
     conn: &mut PgConnection,
     library_id: LibraryId,
@@ -535,8 +517,6 @@ pub async fn collection_counts(
     Ok(counts)
 }
 
-/// The library an envelope names, looked up once per request: the owning
-/// user (by display name) or the group.
 pub async fn library_envelope(
     conn: &mut PgConnection,
     library_id: LibraryId,
@@ -561,8 +541,6 @@ pub async fn library_envelope(
     })
 }
 
-/// Non-trashed child counts for `parents`, by child kind. Note access is
-/// applied by the envelope, which knows each parent's type.
 pub async fn child_counts(
     conn: &mut PgConnection,
     library_id: LibraryId,
@@ -786,7 +764,6 @@ pub async fn write(
     Ok(ObjectMutation::Done((version, results)))
 }
 
-/// Delete objects of `kind`, recording them in the deletion log.
 pub async fn delete(
     pool: &PgPool,
     proof: super::MutationProof<'_>,

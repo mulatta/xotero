@@ -186,7 +186,6 @@ async fn remove_setting(
     Ok(())
 }
 
-/// Store a `{key: {value}}` settings object.
 pub async fn write_settings(
     pool: &PgPool,
     proof: super::MutationProof<'_>,
@@ -224,8 +223,6 @@ pub async fn write_settings(
     Ok(Outcome::Done(version))
 }
 
-/// Delete the named settings, recording each in the deletion log so `/deleted`
-/// can propagate the removal. Returns the new library version or a conflict.
 pub async fn delete_settings(
     pool: &PgPool,
     proof: super::MutationProof<'_>,

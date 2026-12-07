@@ -1,6 +1,3 @@
-//! Strong identifiers shared by request resolution and persistence.
-
-/// Database identifier for one personal or group library.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LibraryId(i64);
 
@@ -14,7 +11,6 @@ impl LibraryId {
     }
 }
 
-/// Database identifier for one local user.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UserId(i64);
 
@@ -28,7 +24,6 @@ impl UserId {
     }
 }
 
-/// Database identifier for one user-owned API key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ApiKeyId(i64);
 
@@ -42,7 +37,6 @@ impl ApiKeyId {
     }
 }
 
-/// Public identifier for one Zotero group.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GroupId(i64);
 
@@ -56,7 +50,6 @@ impl GroupId {
     }
 }
 
-/// Durable identity and personal-library ownership resolved for one request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Principal {
     pub user_id: UserId,
@@ -65,7 +58,6 @@ pub struct Principal {
     pub library_id: LibraryId,
 }
 
-/// Personal-library capabilities carried by an API key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
@@ -76,7 +68,6 @@ pub struct Permissions {
 }
 
 impl Permissions {
-    /// Static keys remain a recovery path with the legacy broad read scope.
     pub fn recovery(write: bool) -> Self {
         Self {
             library: true,
@@ -87,7 +78,6 @@ impl Permissions {
     }
 }
 
-/// One fully resolved library scope used by data handlers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LibraryAccess {
     pub library_id: LibraryId,
@@ -97,17 +87,11 @@ pub struct LibraryAccess {
     pub file_write: bool,
 }
 
-/// Authentication result inserted into Axum request extensions.
-///
-/// Deliberately lacks `Debug`: an API key credential carries the raw secret Zotero
-/// expects `/keys/current` to echo, and must never enter diagnostic output.
 #[derive(Clone)]
 pub struct RequestContext {
     pub credential: RequestCredential,
     pub principal: Principal,
     pub permissions: Permissions,
-    /// Static recovery keys have no database row and therefore no explicit
-    /// per-group grants; their legacy permissions apply to all current groups.
     pub api_key_id: Option<ApiKeyId>,
 }
 
@@ -120,8 +104,6 @@ pub enum RequestCredential {
     },
 }
 
-/// Presented browser proof, not an authorization cache. Each transaction must
-/// resolve and lock its original binding again. No raw credentials or Debug.
 pub struct WebSessionProof {
     pub token: [u8; 32],
     pub browser: [u8; 32],
@@ -129,8 +111,6 @@ pub struct WebSessionProof {
     pub origin: String,
 }
 
-/// Management accepts either a mapped browser session or an attenuated DB key.
-/// A recovery credential is deliberately not representable here.
 pub enum KeyProof {
     Session(WebSessionProof),
     Database([u8; 32]),
@@ -285,8 +265,6 @@ fn optional_bool<'de, D: serde::Deserializer<'de>>(
     <bool as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
-/// Safe request attribution, never proof of authority. Guard validation alone
-/// fills actor; later transactions still authenticate from the browser proof.
 #[derive(Clone)]
 pub struct AdminAudit {
     pub request_id: String,
@@ -353,8 +331,6 @@ impl GroupRole {
     }
 }
 
-/// Extension metadata only. Ownership and membership transitions have separate
-/// contracts and cannot be smuggled into a metadata patch.
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GroupChanges {

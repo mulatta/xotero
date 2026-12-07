@@ -18,7 +18,6 @@ pub async fn deny_key(
     tx.commit().await
 }
 
-/// Only constructors below can supply live authority and its transaction.
 pub struct KeyGuard<'a> {
     tx: sqlx::Transaction<'a, sqlx::Postgres>,
     audit: AdminAudit,

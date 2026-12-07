@@ -8,8 +8,7 @@
 let
   inventory = (lib.importJSON ../../../checks/contracts/data/web-api.json).sources.EXPORT;
 
-  # The upstream submodules, fetched one by one: translate carries a nested
-  # utilities submodule that the server never loads.
+  # Upstream translate vendors a nested utilities submodule unused by the server.
   gitlinks = {
     "modules/translate" = fetchFromGitHub {
       owner = "zotero";
@@ -75,8 +74,6 @@ buildNpmPackage {
   makeCacheWritable = true;
   dontNpmBuild = true;
 
-  # Fail before anything is installed if a pinned file drifted from the
-  # contract inventory.
   postPatch = ''
     echo '${inventory.lock_sha256}  package-lock.json' | sha256sum -c -
     ${sourceChecks}

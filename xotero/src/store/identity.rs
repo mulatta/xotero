@@ -18,8 +18,6 @@ pub(super) fn principal_from_row(row: &PgRow) -> sqlx::Result<Principal> {
     })
 }
 
-/// Initialize recovery ownership once, or explicitly bootstrap instance
-/// authority once. Completion never depends on continued role/mapping existence.
 pub async fn bootstrap_identity(
     connection: &mut sqlx::PgConnection,
     user_id: UserId,
@@ -220,8 +218,6 @@ async fn bootstrap_setup(
     Ok(())
 }
 
-/// Resolve the bootstrap principal on every static-key request so disabling the
-/// user takes effect immediately.
 pub async fn bootstrap_principal<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     user_id: UserId,
@@ -239,8 +235,6 @@ pub async fn bootstrap_principal<'e>(
     row.as_ref().map(principal_from_row).transpose()
 }
 
-/// Resolve a user-owned key from its SHA-256 digest. No positive result is
-/// cached: revocation and user disablement apply on the next request.
 pub async fn authenticate_api_key<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     token_hash: &[u8],

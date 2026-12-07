@@ -19,7 +19,6 @@ rustPlatform.buildRustPackage {
 
   buildAndTestSubdir = "xotero";
 
-  # Embedded at compile time so the served schema always matches the binary.
   XOTERO_SCHEMA = "${zotero-schema}/schema.json";
   XOTERO_XDELTA3 = "${xdelta}/bin/xdelta3";
 

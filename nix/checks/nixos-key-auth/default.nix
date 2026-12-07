@@ -62,7 +62,6 @@ testPkgs.testers.runNixOSTest {
       );
     };
 
-    # Keep xotero stopped until the test has recreated a populated v7 database.
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.environment = {
       XOTERO_USER_ID = testPkgs.lib.mkForce "101";

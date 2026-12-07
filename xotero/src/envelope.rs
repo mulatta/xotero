@@ -9,12 +9,9 @@ pub enum LibraryKind {
     Group,
 }
 
-/// The library an envelope names: a user's personal library (named after the
-/// user) or a group (named after the group).
 #[derive(Debug, Clone)]
 pub struct Library {
     pub kind: LibraryKind,
-    /// The user id or group id, as in the API path.
     pub id: i64,
     pub name: String,
 }
@@ -30,7 +27,6 @@ impl Library {
         json!({"type": kind, "id": self.id, "name": self.name})
     }
 
-    /// `<base>/users/<id>/<objects>` or `<base>/groups/<id>/<objects>`.
     pub fn objects_url(&self, base: &str, objects: &str) -> String {
         let prefix = match self.kind {
             LibraryKind::User => "users",
@@ -40,7 +36,6 @@ impl Library {
     }
 }
 
-/// Non-trashed children of one item, by kind.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Children {
     pub notes: i64,
@@ -106,7 +101,6 @@ pub fn item(
         "note" => {
             meta.insert("numChildren".into(), children.attachments.into());
         }
-        // Annotations depend on note access.
         "attachment" if field("contentType") == "application/pdf" && can_read_notes => {
             meta.insert("numChildren".into(), children.annotations.into());
         }
@@ -156,7 +150,6 @@ pub fn publication(value: &mut Value, library: &Library, base: &str) {
     ));
 }
 
-/// `links.self`, plus `links.up` when `parent_field` names a parent key.
 fn object_links(url: &str, data: &Value, parent_field: Option<&str>) -> Map<String, Value> {
     let mut links = Map::new();
     let key = data.get("key").and_then(Value::as_str).unwrap_or("");
@@ -275,8 +268,6 @@ fn str_to_date(input: &str) -> (Option<u32>, Option<u32>, Option<u32>) {
         .filter(|w| !w.is_empty())
         .collect();
 
-    // A numeric date is used when all three parts are present or when it is
-    // the whole field.
     let numeric = words.iter().enumerate().find_map(|(i, word)| {
         let parts = numeric_parts(word)?;
         (parts.len() == 3 || (words.len() == 1 && text == *word)).then_some((i, parts))
@@ -411,7 +402,6 @@ mod tests {
             ])),
             "Knuth et al."
         );
-        // Editors stand in when no primary creator exists, then contributors.
         assert_eq!(
             summary(json!([
                 {"creatorType": "contributor", "lastName": "C"},
@@ -419,7 +409,6 @@ mod tests {
             ])),
             "E"
         );
-        // Single-field creators carry `name`.
         assert_eq!(
             summary(json!([{"creatorType": "author", "name": "ACM"}])),
             "ACM"
@@ -582,7 +571,6 @@ mod tests {
             item(&alice(), "B", 1, pdf.clone(), children, true, None)["meta"],
             json!({"numChildren": 4})
         );
-        // Annotations depend on note access.
         assert_eq!(
             item(&alice(), "B", 1, pdf, children, false, None)["meta"],
             json!({})

@@ -146,7 +146,6 @@ mod tests {
 
     #[test]
     fn update_rejects_unknown_duplicate_null_and_wrong_types() {
-        // Given malformed changes, parsing must not silently drop fields.
         for body in [
             r#"{}"#,
             r#"{"unknown":true}"#,
@@ -156,7 +155,6 @@ mod tests {
             r#"{"disabled":true,"disabled":false}"#,
             r#"{"displayName":" "}"#,
         ] {
-            // When the boundary parses the change, then it rejects it.
             assert!(matches!(
                 parse(AdminAction::Update, body.as_bytes()),
                 Err(StatusCode::BAD_REQUEST)
@@ -166,10 +164,8 @@ mod tests {
 
     #[test]
     fn create_preserves_exact_identity_and_requires_mapping() {
-        // Given an explicitly provisioned identity with meaningful whitespace.
         let body =
             br#"{"username":"new","displayName":"New","issuer":" issuer ","subject":"Subject"}"#;
-        // When parsed, then exact claims survive without normalization.
         let store::AdminMutation::Create(input) = parse(AdminAction::Create, body).unwrap() else {
             panic!("wrong mutation");
         };

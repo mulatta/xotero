@@ -1,9 +1,3 @@
-//! Parsing for the item, collection and search listing APIs.
-//!
-//! This module is pure — it turns the request's query string into a
-//! [`Listing`] or [`ItemQuery`] without touching the database — so the filter/sort/paginate
-//! semantics can be unit-tested. `store::query_items` turns the result into SQL.
-
 use crate::handlers::exports::ExportFormat;
 
 /// Multi-valued query parameters. axum's `Query<HashMap>` collapses repeated
@@ -19,7 +13,6 @@ impl Params {
         Params(pairs)
     }
 
-    /// First value for `key`, if present.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.0
             .iter()
@@ -27,7 +20,6 @@ impl Params {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Every value given for `key`, in order.
     pub fn all(&self, key: &str) -> Vec<&str> {
         self.0
             .iter()
@@ -80,8 +72,6 @@ impl QMode {
     }
 }
 
-/// A listing request the server cannot answer. Upstream rejects these with a
-/// specific message; xotero answers every one with the same 400.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unsupported;
 
@@ -127,7 +117,6 @@ impl Format {
     }
 }
 
-/// Which object listing is requested; it decides the accepted sorts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListKind {
     Items,
@@ -135,7 +124,6 @@ pub enum ListKind {
     Searches,
 }
 
-/// Sort key, named after its upstream `sort` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
     DateModified,
@@ -292,15 +280,12 @@ impl Direction {
     }
 }
 
-/// The paging and rendering half of a listing request, shared by items,
-/// collections and searches.
 #[derive(Debug)]
 pub struct Listing {
     pub format: Format,
     pub export: Option<ExportFormat>,
     pub sort: Sort,
     pub direction: Direction,
-    /// Page size; 0 means unlimited.
     pub limit: i64,
     pub start: i64,
     pub since: Option<i64>,
@@ -508,8 +493,6 @@ fn tag_groups(groups: Vec<&str>) -> Vec<TagFilter> {
         .collect()
 }
 
-/// A parsed item listing request: a search term, filters and the shared
-/// listing window. Built from the query string; consumed by `store::query_items`.
 #[derive(Debug)]
 pub struct ItemQuery {
     pub q: Option<String>,
@@ -839,7 +822,6 @@ mod tests {
         assert_eq!(q.trash, TrashFilter::Exclude);
         assert!(q.tags.is_empty());
         assert_eq!(q.item_type, TypeFilter::default());
-        // Convenience-route filters are off until a handler sets them.
         assert!(!q.top);
         assert!(q.collection.is_none());
     }
@@ -878,7 +860,6 @@ mod tests {
 
     #[test]
     fn tags_repeat_for_and_pipe_for_or() {
-        // Two repeated params -> two AND groups; the second has two OR alternatives.
         let q = query("tag=urgent&tag=todo || later");
         assert_eq!(
             q.tags,
@@ -945,7 +926,6 @@ mod tests {
         assert_eq!(query("sort=creator").listing.sort, Sort::Creator);
         assert_eq!(query("direction=asc").listing.direction, Direction::Asc);
         assert_eq!(Sort::Creator.order_expr(), Some("sort_creator"));
-        // date/itemType sort via the generated columns (migration 0006).
         assert_eq!(query("sort=date").listing.sort, Sort::Date);
         assert_eq!(Sort::Date.order_expr(), Some("date_year"));
         assert_eq!(Sort::ItemType.order_expr(), Some("item_type"));
@@ -1055,7 +1035,6 @@ mod tests {
         assert_eq!(dir("sort=date"), Direction::Desc);
         assert_eq!(dir("sort=dateAdded"), Direction::Desc);
         assert_eq!(dir("sort=title&direction=desc"), Direction::Desc);
-        // sort=asc|desc is a direction on the default sort.
         let l = listing("sort=asc", ListKind::Items).unwrap();
         assert_eq!((l.sort, l.direction), (Sort::DateModified, Direction::Asc));
     }
@@ -1098,7 +1077,6 @@ mod tests {
             link_params("sort=title&key=secret"),
             pairs(&[("sort", "title")])
         );
-        // date's default direction is desc, so only the sort survives.
         assert_eq!(
             link_params("sort=date&direction=desc"),
             pairs(&[("sort", "date")])
@@ -1137,7 +1115,6 @@ mod tests {
             let l = listing(raw, ListKind::Items).unwrap();
             l.order_by(l.sort.order_expr())
         };
-        // Empty-first sorts: empties are the lowest values.
         assert_eq!(
             order("sort=title"),
             "nullif(sort_title, '') asc nulls first, version asc, key asc"
@@ -1146,7 +1123,6 @@ mod tests {
             order("sort=date"),
             "nullif(date_year, '') desc nulls last, version desc, key desc"
         );
-        // Other sorts put empties after values ascending, before them descending.
         assert_eq!(
             order("sort=creator"),
             "sort_creator asc nulls last, version asc, key asc"
@@ -1169,7 +1145,6 @@ mod tests {
                 order("sort=title", kind),
                 "nullif(data->>'name', '') asc nulls first, version asc, key asc"
             );
-            // Collection and search JSON has no timestamps.
             assert_eq!(order("", kind), "version desc, key desc");
             assert_eq!(
                 order("sort=dateAdded&direction=asc", kind),

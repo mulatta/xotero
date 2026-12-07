@@ -1,9 +1,3 @@
-//! Self-hosted Zotero Web API v3 sync server.
-//!
-//! Objects are stored as opaque jsonb blobs in PostgreSQL (see `store`); each
-//! write bumps a single library version counter so the client's `since` reads
-//! and `If-Unmodified-Since-Version` writes stay coherent.
-
 mod app;
 mod config;
 mod domain;
@@ -55,8 +49,6 @@ fn parse_command(arguments: &[String]) -> Option<Command> {
     }
 }
 
-// --- library data -----------------------------------------------------------
-
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -83,7 +75,6 @@ async fn main() {
     }
 
     let config = Arc::new(Config::from_env());
-    // Parse the embedded schema before serving so a bad pin fails at startup.
     std::sync::LazyLock::force(&metadata::SCHEMA);
 
     if command == Command::CollectGarbage {

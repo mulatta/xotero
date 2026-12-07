@@ -243,8 +243,6 @@ pub(crate) async fn file_post(
     // md5 hex compares case-insensitively, matching the verification in
     // upload_put (which lowercases) so dedup and replace agree on normalization.
     if if_none_match {
-        // "Only if no file exists." Same md5 → already uploaded (dedup); a
-        // different existing file → conflict.
         if let Some(existing) = &stored_md5 {
             if existing.eq_ignore_ascii_case(&md5) {
                 return match current_headers(&state).await {
@@ -258,7 +256,6 @@ pub(crate) async fn file_post(
             };
         }
     } else if let Some(want) = &if_match {
-        // "Only if the current md5 matches." Otherwise → conflict.
         if !stored_md5
             .as_deref()
             .is_some_and(|m| m.eq_ignore_ascii_case(want))
@@ -270,8 +267,6 @@ pub(crate) async fn file_post(
         }
     }
 
-    // Authorize: persist only the capability digest. Candidate bytes use a
-    // separate random object ID so the database never stores the raw token.
     let Some(token) = upload_token() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };

@@ -1,9 +1,3 @@
-//! Public Zotero mapping data and new-item templates.
-//!
-//! Everything derives from the pinned `schema.json`, embedded at compile time.
-//! Shapes, ordering, fallbacks, and error messages follow dataserver's
-//! `MappingsController`, so clients see what api.zotero.org returns.
-
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -63,7 +57,6 @@ struct Strings {
     creator_types: HashMap<String, String>,
 }
 
-/// A request the mapping endpoints reject with 400 and this message.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Invalid(pub(crate) String);
 
@@ -152,7 +145,6 @@ impl Schema {
         self.item_types.iter().find(|t| t.item_type == name)
     }
 
-    /// The creator type an item type lists first in summaries.
     pub(crate) fn primary_creator_type(&self, item_type: &str) -> Option<&str> {
         self.item_type(item_type)?
             .creator_types

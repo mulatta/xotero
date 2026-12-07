@@ -242,9 +242,6 @@ pub async fn complete_web_login(pool: &PgPool, login: WebLogin<'_>) -> sqlx::Res
             .fetch_optional(&mut *tx)
             .await?;
     }
-    // A challenge can refresh the browser cookie, never the session lifetime.
-    // The browser may therefore retain its binding after dropping an expired
-    // session cookie. Check expiry only after all acquired authority-row waits.
     match (&old, login.previous) {
         (Some(old), previous) => {
             let current = sqlx::query(

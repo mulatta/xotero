@@ -83,7 +83,6 @@
           clippy = import ./nix/checks/clippy.nix { inherit pkgs; };
           formatting = treefmtEval.${system}.config.build.check self;
         }
-        # nixosTest needs a linux VM, so wire it only on linux systems.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           nixos-admin = import ./nix/checks/nixos-admin { inherit inputs pkgs; };
           nixos-exports = import ./nix/checks/nixos-exports { inherit inputs pkgs; };
@@ -104,7 +103,6 @@
         { pkgs, ... }:
         {
           default = pkgs.mkShell {
-            # The server embeds the pinned schema at compile time.
             XOTERO_SCHEMA = "${pkgs.callPackage ./nix/packages/zotero-schema { }}/schema.json";
             XOTERO_XDELTA3 = "${pkgs.xdelta}/bin/xdelta3";
             packages = [

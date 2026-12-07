@@ -1,5 +1,3 @@
-"""Pinned wire invariants that cannot be established by coverage-copy agreement."""
-
 import re
 
 from models import Contract, Fixture
@@ -9,7 +7,7 @@ OBJECT_KEY = re.compile(r"[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}")
 
 
 class ContractError(Exception):
-    """A cross-record invariant failed."""
+    pass
 
 
 def require(condition: bool, detail: str) -> None:
@@ -58,7 +56,6 @@ def check_data(value: JsonValue, identity: str) -> None:
 
 
 def check_write_report(fixture: Fixture) -> None:
-    """Bind every successful report index to its submitted object and changes."""
     identity = fixture.contract
     submitted = fixture.request.body
     report = fixture.response.body
@@ -135,7 +132,6 @@ def check_write_report(fixture: Fixture) -> None:
 
 
 def validate_wire(contract: Contract, fixture: Fixture) -> None:
-    """Check concrete keys, not arbitrary user prose or API credential tokens."""
     identity = contract.id
     request, response = fixture.request, fixture.response
     if contract.format == "keys" and 200 <= response.status < 300:

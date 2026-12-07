@@ -1,9 +1,6 @@
 { inputs, pkgs }:
 
-# Headless VM running only the xotero server + postgres (no Zotero / no desktop);
-# the test driver exercises the sync API directly over HTTP. The overlay is
-# applied to the host pkgs (the VM inherits it read-only) rather than set on the
-# node, which runNixOSTest forbids.
+# runNixOSTest makes the inherited package set read-only on the node.
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
@@ -31,7 +28,6 @@ testPkgs.testers.runNixOSTest {
       bootstrapOidcIssuer = "https://id.example.test";
       bootstrapOidcSubject = "owner-subject";
       loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
-      # Attachment bytes go to the local RustFS standing in for S3/R2.
       s3 = {
         endpoint = "http://127.0.0.1:9000";
         region = "us-east-1";
@@ -41,8 +37,6 @@ testPkgs.testers.runNixOSTest {
       };
     };
 
-    # RustFS: an S3-compatible store for the attachment upload/download paths.
-    # Share the pinned provider compatibility correction across service checks.
     services.rustfs = {
       enable = true;
       package = import ../rustfs.nix { inherit inputs pkgs; };

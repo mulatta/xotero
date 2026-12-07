@@ -1,5 +1,3 @@
-"""DB-backed API-key contract and populated-v7 migration coverage."""
-
 import hashlib
 import json
 import shlex
@@ -91,7 +89,6 @@ def attachment_route_receipt(path, token, method="GET", path_as_is=False):
 
 
 def incomplete_body_status(path, token=None, method="POST", chunked=False):
-    """Keep write side open: final denial must not require body bytes or EOF."""
     script = f"""
 import json
 import socket
@@ -323,7 +320,6 @@ machine.wait_for_unit("rustfs.service")
 machine.succeed("aws s3 mb s3://zotero")
 
 with subtest("checkpoint11 populated v13 shared bare upgrade"):
-    # Independent supported history, real storage and real HTTP downloads.
     upgrade_script = r'''
 import hashlib
 import http.server
@@ -409,7 +405,6 @@ sql(f"""insert into object (library_id,kind,key,version,data)
         insert into file (library_id,item_key,md5,blob_md5,blob_key,filename,filesize,mtime,version,compressed)
         values (22,'CMPRSS22','{digest}','{compressed_hash}','libraries/22/CMPRSS22','shared.bin',{len(compressed_bytes)},1700000000011,11,true)""")
 subprocess.run(["aws", "s3", "cp", "-", "s3://zotero/CMPRSS22"],input=compressed_bytes,check=True)
-# Untouched compressed candidate has distinct logical and byte integrity domains.
 sql("update file set md5 = repeat('a',32), compressed = true where item_key = 'CANDBL22'")
 sql("""insert into setting (library_id,key,version,value) values (22,'historical',13,'{"preserved":true}');
        insert into deletion (library_id,kind,key,version) values (22,'item','DELETED2',12);
@@ -453,7 +448,6 @@ subprocess.run(["sudo", "-u", "postgres", "createdb", "-O", "xotero",
 subprocess.run(["sudo", "-u", "xotero", "env", "DATABASE_URL=" + url,
                 "sqlx", "migrate", "run", "--source", "/etc/xotero-test/current-migrations"], check=True)
 assert sql("select bool_and(not policy_limited) from api_key_group_permissions") == "t"
-# An unrelated bare tombstone cannot invalidate a proven current prefix.
 sql("""insert into blob_retirements (blob_key,not_before,state,deleted_at)
        values ('PREFXK22',clock_timestamp(),'deleted',clock_timestamp())""")
 assert sql("select count(*) from legacy_blob_reconciliation") == "38"
@@ -529,7 +523,6 @@ finally:
     process.terminate()
     process.wait(timeout=10)
     process.stdout.close()
-# Restart is a no-op: no markers remain and no retirement grace is shortened.
 restart_before = sql("select jsonb_agg(b order by blob_key) from blob_retirements b")
 restart = subprocess.Popen(["sudo","-u","xotero","env",
     *[key+"="+value for key,value in environment.items() if key.startswith("XOTERO_")],
@@ -701,7 +694,6 @@ for label in ["wrong-hash", "missing", "wrong-size", "malformed-hash", "negative
           "fault_requests":requests,
           "error":failure_output.strip()}),flush=True)
 
-# Subscribe to exact PostgreSQL lock state before releasing a competing writer.
 database = "checkpoint11_lock_race"
 subprocess.run(["sudo","-u","postgres","createdb","-O","xotero",
                 "-T","checkpoint11_template",database],check=True)
@@ -767,7 +759,6 @@ finally:
     )
     machine.succeed(f"python3 -c {shlex.quote(upgrade_script)}")
 
-# Recreate the exact pre-identity schema and populate every durable data family.
 machine.succeed(
     "sudo -u xotero env "
     "'DATABASE_URL=postgresql://xotero@localhost/xotero?host=/run/postgresql' "
@@ -821,8 +812,6 @@ psql(
        values (1, 'LEGACY22', 'legacy text', 11, 11, 1, 1, 7)"""
 )
 
-# Apply schema before startup so the actual identity sequence can be renamed
-# before bootstrap and provisioning exercise it.
 machine.succeed(
     "sudo -u xotero env "
     "'DATABASE_URL=postgresql://xotero@localhost/xotero?host=/run/postgresql' "
@@ -931,7 +920,6 @@ with subtest("bootstrap OIDC identity remains unique across restarts"):
         == "t"
     )
 
-# Seed two DB-owned keys. Only SHA-256 digests enter PostgreSQL.
 psql(
     """insert into users (id, username, display_name)
        values (202, 'bob', 'Bob')"""
@@ -1237,7 +1225,6 @@ with subtest("current-key introspection returns the authenticated DB owner"):
     )
 
 with subtest("library version lookup failures return 500 without version headers"):
-    # Given: warmed real queries and ordinary service-role column privileges.
     acl_sql = """select json_build_array(
         current_user, (select rolsuper from pg_roles where rolname = current_user),
         (select pg_get_userbyid(relowner) from pg_class where oid = 'library'::regclass),
@@ -1449,7 +1436,6 @@ with subtest("library version lookup failures return 500 without version headers
             assert json.loads(body) == {}
     version_controls("warm")
 
-    # When: deny only library-version SELECT, leaving live authentication intact.
     try:
         print(
             "VERSION-FAULT SQL: BEGIN; REVOKE SELECT ON TABLE public.library FROM xotero; GRANT SELECT (id, kind) ON TABLE public.library TO xotero; COMMIT;"
@@ -1469,7 +1455,6 @@ with subtest("library version lookup failures return 500 without version headers
         print("VERSION-FAULT SQLSTATE receipt: " + denial)
         assert denied != 0 and "42501" in denial, (denied, denial)
         version_controls("fault")
-        # Then: all version-dependent paths fail without a fabricated header.
         for path, _, extra, method, _ in requests:
             version_response(path, 500, "fault", extra, method)
     finally:
@@ -2364,7 +2349,6 @@ with subtest("browser login mints distinct hashed full-access keys for Alice"):
     )
     assert first_api_key_id
 
-    # Approval is a one-way state transition. A replay cannot mint another key.
     assert approve_login_session(first_session) == "409"
     assert (
         int(psql("select count(*) from api_keys where user_id = 101"))
@@ -2439,7 +2423,6 @@ with subtest("browser login mints distinct hashed full-access keys for Alice"):
               }}'"""
         )
 
-    # Recovery remains a configured credential, never a login-minted DB row.
     assert (
         psql(
             f"""select count(*) from api_keys
@@ -2490,7 +2473,6 @@ with tempfile.TemporaryDirectory(prefix="xotero-config-") as directory:
     )]
     cases = [("manifest-" + str(index), {"XOTERO_KEYS": value})
              for index, value in enumerate(manifests)]
-    # Removed single-key sources fail even when their value would be valid.
     cases += [("removed-file", {"XOTERO_API_KEY_FILE": rw}),
               ("removed-token", {"XOTERO_API_KEY": "LOWER_SOURCE_SECRET_MARKER_59"}),
               ("removed-beside-manifest", {"XOTERO_KEYS": f"ro:{ro}",
@@ -2631,7 +2613,6 @@ with subtest("authorization denies incomplete bodies without continuation"):
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         assert incomplete_body_status("/users/202/items", bob_ro, method) == "403"
     assert incomplete_body_status("/uploads/unknown-capability") == "400"
-    # Lookalikes match no route, so the fallback answers without reading a body.
     for path in ("/uploadsuffix/token", "/uploads/token/extra", "/keys/sessionssuffix"):
         assert incomplete_body_status(path) == "404"
     assert body_admission_snapshot() == before
@@ -2999,7 +2980,6 @@ with subtest("gzip admission enforces exact public and authenticated boundaries"
         gzip_body_status("/users/101/items", 256 * 1024 * 1024 + 1, recovery) == "413"
     )
     assert body_admission_snapshot() == before
-    # A valid authorized JSON body padded to the actual API maximum is accepted.
     boundary_before = json.loads(body_admission_snapshot())
     version_before = int(psql("select version from library where id = 1"))
     assert (
@@ -3319,8 +3299,6 @@ with subtest(
             "update users set disabled_at = null where id = 202",
         ),
     ):
-        # Given: a real registered baseline and uploaded replacement authorized
-        # by a different credential from the still-live registering caller.
         item_key = "T6AUTH22"
         path = f"{scope}/items/{item_key}/file"
         psql(
@@ -3342,9 +3320,7 @@ with subtest(
             assert http_code("/keys/current", registrar) == "200"
             assert http_code(path, registrar) == "302"
             before = registration_snapshot(library_id, item_key)
-            # When: original authority is gone but the caller remains allowed.
             status = register_upload(path, registrar, pending)
-            # Then: denial cannot consume the token or mutate pointer/version.
             after = registration_snapshot(library_id, item_key)
             receipt = {
                 "case": label,
@@ -3398,7 +3374,6 @@ with subtest(
 def registration_lock_race(
     path: str, token: str, upload: str, mutation: str, item_lock: str | None = None
 ) -> dict:
-    """Release contenders only after PostgreSQL reports the exact blocking edge."""
     script = f"""
 import json
 import select
@@ -3420,8 +3395,6 @@ def receive(process):
     return line.decode().strip()
 
 def observe(process, blocker, query_fragment):
-    # statement_timeout bounds a broken fixture. Success requires an observed
-    # PostgreSQL lock edge, never elapsed time or a sleep-based head start.
     predicate = ("datname = 'xotero' and pid <> pg_backend_pid() "
                  "and wait_event_type = 'Lock' "
                  f"and {{blocker}} = any(pg_blocking_pids(pid)) "
@@ -3593,7 +3566,6 @@ with subtest(
             assert after == before, receipt
         finally:
             psql(restore)
-        # Denial leaves an intact capability: restored authority can commit once.
         assert register_upload(path, registrar, pending) == "204"
         snapshot = registration_snapshot(library_id, item_key)
         assert register_upload(path, registrar, pending) == "400"

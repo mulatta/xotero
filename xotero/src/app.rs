@@ -556,7 +556,6 @@ mod body_tests {
 
     #[tokio::test]
     async fn missing_key_returns_forbidden_without_polling_incomplete_body() {
-        // Given an incomplete application body that records every poll.
         let polls = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&polls);
         let body = Body::from_stream(stream::poll_fn(move |_| {
@@ -565,13 +564,11 @@ mod body_tests {
         }));
         let request = Request::post("/users/1/items").body(body).unwrap();
 
-        // When no API key was presented.
         let response = tokio::time::timeout(Duration::from_secs(2), test_router().oneshot(request))
             .await
             .expect("authorization waited for incomplete body")
             .unwrap();
 
-        // Then authorization completes without asking the body for bytes.
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(polls.load(Ordering::SeqCst), 0);
     }
@@ -596,7 +593,6 @@ mod body_tests {
             .await
             .expect("lookalike route waited for body")
             .unwrap();
-            // No route matches, so the fallback answers without reading the body.
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
             assert_eq!(polls.load(Ordering::SeqCst), 0, "{path}");
         }

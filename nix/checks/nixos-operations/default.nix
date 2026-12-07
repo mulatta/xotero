@@ -42,7 +42,6 @@ testPkgs.testers.runNixOSTest {
       );
     };
 
-    # The test script orders migrate-only runs, unit starts, and DB rebuilds.
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.serviceConfig.ExecStopPost = toString (
       testPkgs.writeShellScript "report-xotero-exit" ''

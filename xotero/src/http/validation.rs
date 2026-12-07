@@ -63,7 +63,6 @@ pub(crate) fn request_log_path(path: &str) -> &str {
     }
 }
 
-/// Schema mappings and item templates carry no library data and need no key.
 pub(crate) fn is_public_metadata_path(path: &str) -> bool {
     matches!(
         path,

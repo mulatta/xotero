@@ -1,19 +1,10 @@
-//! S3-compatible object storage for attachment bytes (Cloudflare R2 in
-//! production, RustFS in the integration test).
-
 use std::collections::HashMap;
 
 use s3::creds::Credentials;
 use s3::{Bucket, Region};
 
-// Re-exported so the crate's binary (whose own `s3` module shadows the extern
-// crate name) can name the error type as `s3::S3Error`.
 pub use s3::error::S3Error;
 
-/// Connection settings for the bucket. `endpoint`/`region`/`path_style` cover
-/// both R2 (`https://<account>.r2.cloudflarestorage.com`, region `auto`) and a
-/// local RustFS/MinIO (`http://host:9000`), so the test and production paths use
-/// one code path.
 #[derive(Clone)]
 pub struct Config {
     pub endpoint: String,
@@ -22,7 +13,6 @@ pub struct Config {
     pub access_key: String,
     pub secret_key: String,
     pub path_style: bool,
-    /// Lifetime of a pre-signed download URL, in seconds.
     pub presign_ttl: u32,
 }
 
@@ -112,7 +102,6 @@ impl Storage {
         }
     }
 
-    /// Store the object, failing on a non-success status from the backend.
     pub async fn put<R: tokio::io::AsyncRead + Unpin + Send + ?Sized>(
         &self,
         key: &str,
@@ -187,7 +176,6 @@ impl Storage {
         Ok(())
     }
 
-    /// A pre-signed GET URL the client can follow directly to the bucket.
     pub fn presign_ttl(&self) -> u32 {
         self.presign_ttl
     }
@@ -472,7 +460,6 @@ mod tests {
 
     #[tokio::test]
     async fn verification_distinguishes_missing_bytes_from_provider_failures() {
-        // Given: actual SDK requests against deterministic provider responses.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -575,7 +562,6 @@ mod tests {
             presign_ttl: 120,
         })
         .unwrap();
-        // When: each exact object is verified by size and actual body MD5.
         let mut violations = Vec::new();
         for (key, expected) in [
             ("valid", Some(true)),
@@ -611,8 +597,6 @@ mod tests {
                     Duration::from_secs(5),
                 )
                 .await;
-            // Then: only missing objects/completed integrity proofs permit
-            // considering another key. No mutation or enumeration is issued.
             match expected {
                 Some(valid) => {
                     if !matches!(result, Ok(actual) if actual == valid) {
@@ -649,7 +633,6 @@ mod tests {
             (5, "he", false, false),
             (5, "he", true, false),
         ] {
-            // Given: real wire framing, including unfinished response bodies.
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let (sent, received) = tokio::sync::oneshot::channel();
@@ -690,7 +673,6 @@ mod tests {
                 presign_ttl: 120,
             })
             .unwrap();
-            // When: verifying size five without waiting for oversized EOF.
             let verification = storage.verify_object(
                 "wire",
                 5,
@@ -703,8 +685,6 @@ mod tests {
                     .unwrap()
                     .unwrap();
             });
-            // Then: size+1 proves mismatch, but truncated framing and a
-            // response deadline are provider errors, never missing objects.
             if mismatch {
                 assert!(!result.unwrap());
             } else {
@@ -726,7 +706,6 @@ mod tests {
         use md5::{Digest, Md5};
         use std::sync::atomic::AtomicUsize;
 
-        // Given: actual SDK wire requests, with both part completions withheld.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let barrier = Arc::new(tokio::sync::Semaphore::new(0));
@@ -802,7 +781,6 @@ mod tests {
                 .await
         });
 
-        // When: the backend has both requests and neither may complete.
         for _ in 0..2 {
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(10), observed.recv())
@@ -811,15 +789,12 @@ mod tests {
                 Some("part")
             );
         }
-        // Then: SDK has consumed exactly two 8 MiB chunks, not the 32 MiB source.
         assert_eq!(source.load(Ordering::SeqCst), 16 * 1024 * 1024);
         assert!(observed.try_recv().is_err());
         println!("STREAM_BOUND source_bytes={} inflight_parts=2 configured_parts=2 source_total=33554432", source.load(Ordering::SeqCst));
 
-        // When: dropping the actual SDK future while multipart requests are held.
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        // Then: SDK cannot asynchronously abort on drop; durable cleanup must.
         assert!(observed.try_recv().is_err());
         tokio::time::timeout(Duration::from_secs(10), storage.delete("candidate"))
             .await
@@ -837,7 +812,6 @@ mod tests {
 
     #[tokio::test]
     async fn candidate_cleanup_aborts_only_exact_recorded_key() {
-        // Given: a provider returns both an exact candidate and a prefix neighbor.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -872,13 +846,11 @@ mod tests {
         })
         .unwrap();
 
-        // When: durable pending-candidate cleanup runs.
         tokio::time::timeout(Duration::from_secs(10), storage.delete("candidate"))
             .await
             .unwrap()
             .unwrap();
 
-        // Then: exact prefix discovery precedes owned abort and object deletion.
         let events = events.lock().unwrap().clone();
         assert_eq!(events.len(), 3, "{events:?}");
         assert!(events[0].starts_with("GET /zotero/"), "{events:?}");
@@ -906,7 +878,6 @@ mod tests {
             (vec![(200, missing)], Some(0), 1),
             (vec![(200, continued), (200, continued)], Some(0), 2),
         ] {
-            // Given: real SDK parsing of a provider's paginated wire replies.
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let pages = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
@@ -939,12 +910,10 @@ mod tests {
             })
             .unwrap();
 
-            // When: one exact candidate cleanup traverses the response pages.
             let result = tokio::time::timeout(Duration::from_secs(10), storage.delete("candidate"))
                 .await
                 .unwrap();
 
-            // Then: only complete successful discovery permits object deletion.
             match expected_status {
                 None => assert!(result.is_ok(), "{result:?}"),
                 Some(503) => assert!(matches!(result, Err(S3Error::HttpFailWithBody(503, _)))),
@@ -987,8 +956,6 @@ mod tests {
 
     #[tokio::test]
     async fn put_rejects_malformed_successful_multipart_completion() {
-        // Given: a wire-level provider accepts parts but returns truncated XML
-        // instead of a successful multipart completion receipt.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let completed = Arc::new(AtomicBool::new(false));
@@ -1042,7 +1009,6 @@ mod tests {
         })
         .unwrap();
 
-        // When: actual Storage uploads an object above the SDK part threshold.
         let result = tokio::time::timeout(
             Duration::from_secs(30),
             storage.put(
@@ -1055,7 +1021,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Then: HTTP 200 cannot turn malformed completion XML into success.
         servers.abort_all();
         while let Some(result) = servers.join_next().await {
             assert!(result.unwrap_err().is_cancelled());

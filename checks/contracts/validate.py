@@ -2,8 +2,6 @@
 # requires-python = ">=3.12"
 # dependencies = ["pydantic>=2,<3", "typer>=0.12,<1"]
 # ///
-# How to run: python checks/contracts/validate.py --inventory checks/contracts/data/web-api.json
-"""Validate complete selected API targets and fixtures without executing a server."""
 
 import json
 import re
@@ -28,7 +26,6 @@ app = typer.Typer()
 
 
 def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
-    """Check independent coverage floor, provenance and realistic wire shapes."""
     floor = json.loads((DATA / "coverage.json").read_text())
     require(inventory.base == floor["base"], "base revision drift")
     require(
@@ -64,8 +61,6 @@ def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
     require(len(cases) == len(fixtures), "duplicate fixture")
     require(set(cases) == set(contracts), "fixture coverage incomplete")
     for identity, contract in contracts.items():
-        # The coverage floor is separate from caller input. Removing a row, query
-        # variant or security field cannot turn a plausible subset into success.
         expected = floor["contracts"][identity]
         for field in (
             "origin",

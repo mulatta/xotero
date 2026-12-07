@@ -1,7 +1,3 @@
-"""End-to-end coverage of the xotero sync API, driven over HTTP against the
-nixosModule-deployed service. Grouped by flow rather than per endpoint, since
-each run boots a VM."""
-
 import base64
 import hashlib
 import json
@@ -65,7 +61,6 @@ machine.wait_for_open_port(9000)
 machine.wait_for_unit("xotero.service")
 machine.wait_for_open_port(8189)
 
-# Create the attachment bucket in the S3 store before any upload.
 machine.succeed("aws s3 mb s3://zotero")
 
 with subtest("the module deploys a working service backed by postgres"):
@@ -107,8 +102,6 @@ with subtest("login session hands out the key only after authorization"):
     token = machine.succeed("jq -r .sessionToken /tmp/sess").strip()
     login_url = machine.succeed("jq -r .loginURL /tmp/sess").strip()
     assert token and f"session={token}" in login_url, login_url
-    # GET /login renders a consent page only — it does NOT authorize, so a
-    # prefetch or cross-site GET can't silently grant the key.
     machine.succeed(f"curl -sf '{login_url}' | grep -qi 'Authorize'")
     machine.succeed(
         f"curl -sf {base}/keys/sessions/{token} | jq -e '.status == \"pending\"'"
@@ -118,14 +111,12 @@ with subtest("login session hands out the key only after authorization"):
     machine.succeed(
         f"curl -sf {base}/keys/sessions/{token} | jq -e '.status == \"pending\"'"
     )
-    # A cross-site form POST (foreign Origin) is refused even with a valid identity.
     assert (
         http_code(
             f"-X POST {base}/login -H 'Origin: https://evil.example' {oidc} -d 'session={token}'"
         )
         == "403"
     )
-    # Authorization requires both stable OIDC claims and their exact configured pair.
     rejected_identities = (
         "",
         f"-H 'X-Xotero-OIDC-Issuer: {oidc_issuer}'",
@@ -160,7 +151,6 @@ with subtest("login session hands out the key only after authorization"):
             "| jq -e '.status == \"pending\" and .apiKey == null'"
         )
 
-    # The consent POST (Approve) with the exact identity completes the flow.
     machine.succeed(f"curl -sf -X POST {base}/login {oidc} -d 'session={token}'")
     machine.succeed(f"curl -sf {base}/keys/sessions/{token} > /tmp/completed-session")
     login_key = machine.succeed("jq -r .apiKey /tmp/completed-session").strip()
@@ -207,8 +197,8 @@ with subtest("login session hands out the key only after authorization"):
     assert http_code(f"-X DELETE {base}/keys/sessions/{cancel_token}") == "409"
 
 with subtest("the login consent endpoint validates the session token"):
-    assert http_code(f"{base}/login") == "400"  # missing ?session
-    assert http_code(f"{base}/login?session=nope") == "404"  # unknown session
+    assert http_code(f"{base}/login") == "400"
+    assert http_code(f"{base}/login?session=nope") == "404"
     assert http_code(f"-X POST {base}/login {oidc} -d 'session=nope'") == "404"
     assert http_code(f"{base}/keys/sessions/nope") == "404"
 
@@ -226,7 +216,6 @@ def public(path):
 
 
 with subtest("public metadata and templates follow the pinned schema"):
-    # No API key: Web Library reads these before any library is selected.
     status, head = fetch_public("/schema")
     assert status == 200 and "content-type: application/json" in head, (status, head)
     machine.succeed("cmp /tmp/public.b /etc/xotero-test/zotero-schema.json")
@@ -359,7 +348,6 @@ with subtest("public metadata and templates follow the pinned schema"):
     for args in (f"{base}/users/1/items {auth}", f"{base}/users/1/items"):
         head = machine.succeed(f"curl -sS -o /dev/null -D - {args}").lower()
         assert stamp in head, (args, head)
-    # A presented key must be valid even where no key is required.
     for key, expected in (
         ("testtoken", "200"),
         ("readonlytoken", "200"),
@@ -505,9 +493,7 @@ with subtest("personal attachment metadata has no enclosure before file registra
     assert "enclosure" not in item["links"], item["links"]
 
 with subtest("an attachment file uploads to S3 and downloads via a presigned URL"):
-    # md5 of "hello"; the upload endpoint verifies the bytes against it.
     md5 = "5d41402abc4b2a76b9719d911017c592"
-    # Authorization returns an unguessable upload token (not the item key).
     token = machine.succeed(
         f"curl -sf -X POST {base}/users/1/items/ATTACH22/file {auth} "
         f"-H 'If-None-Match: *' "
@@ -515,8 +501,6 @@ with subtest("an attachment file uploads to S3 and downloads via a presigned URL
         f"| jq -r .uploadKey"
     ).strip()
     assert token and token != "ATTACH22", token
-    # Bytes are POSTed to the token URL (xotero verifies them and PUTs to S3);
-    # registration then commits via the token.
     machine.succeed(
         f"printf hello | curl -sf -X POST {base}/uploads/{token} --data-binary @-"
     )
@@ -527,15 +511,11 @@ with subtest("an attachment file uploads to S3 and downloads via a presigned URL
         f"-H 'If-None-Match: *' -d 'upload={token}'"
     )
     assert http_code(f"{base}/users/1/items/ATTACH22/file {auth}") == "302"
-    # The 302 carries the md5/mtime headers and a Location that is a pre-signed
-    # GET URL pointing straight at the S3 store; follow it (no API key) to read
-    # the bytes, the way the stock client downloads from a presigned URL.
     location = machine.succeed(
         f"curl -sf -D /tmp/dlhdr -o /dev/null {base}/users/1/items/ATTACH22/file {auth} "
         f"&& grep -i '^location:' /tmp/dlhdr | tr -d '\\r' | awk '{{print $2}}'"
     ).strip()
     machine.succeed(f"grep -iq 'zotero-file-md5: {md5}' /tmp/dlhdr")
-    # The redirect targets the object store directly, not this server.
     assert location.split("/", 3)[2] == "127.0.0.1:9000", location
     assert (
         machine.succeed(f"curl -sf -D /tmp/pdf-object-hdr {shlex.quote(location)}")
@@ -801,8 +781,6 @@ with subtest("an unregistered replacement cannot change the live attachment"):
         == "t"
     )
 
-    # Streaming interruption can leave multipart state under this exact key.
-    # Restart discards it instead of reusing a candidate with uncertain bytes.
     psql(
         """update pending_uploads set state = 'uploading'
            where library_id = 1 and item_key = 'ATTACH22'"""
@@ -836,12 +814,8 @@ with subtest("an unregistered replacement cannot change the live attachment"):
         http_code(f"-X POST {base}/uploads/{abandoned} --data-binary 'world'") == "409"
     )
 
-    # Uploaded bytes are an immutable candidate. Until registration commits its
-    # DB pointer, readers must still receive the old metadata and old bytes.
     assert_attachment("ATTACH22", old_md5, "hello", "replacement-before-restart")
 
-    # Uploaded candidate also survives restart so desktop can finish registration
-    # without re-uploading bytes.
     restart_xotero()
     assert_attachment("ATTACH22", old_md5, "hello", "replacement-after-restart")
     displaced_blob = psql(
@@ -863,8 +837,6 @@ with subtest("an unregistered replacement cannot change the live attachment"):
         == "0"
     )
     assert_attachment("ATTACH22", world_md5, "world", "replacement-registered")
-    # Then: publishing the replacement durably retires the displaced pointer in
-    # the same transaction, without deleting its still-valid download bytes.
     assert (
         psql(
             f"select state = 'queued' and not_before > clock_timestamp() "
@@ -1012,8 +984,6 @@ with subtest("a file authorization without a precondition header is 428"):
     )
 
 with subtest("uploading bytes that do not match the declared md5 is rejected"):
-    # Verification happens at the upload step now (the bytes go straight to S3),
-    # so a mismatch is refused there rather than at registration.
     version = library_version()
     psql(
         f"""insert into object (library_id, kind, key, version, data)
@@ -1035,8 +1005,6 @@ with subtest("uploading bytes that do not match the declared md5 is rejected"):
     psql("delete from object where library_id = 1 and key = 'BADHASH2'")
 
 with subtest("registering without a prior upload is rejected"):
-    # Authorize but never PUT the bytes, then try to register: the object was
-    # never stored, so registration must refuse rather than commit metadata.
     version = library_version()
     psql(
         f"""insert into object (library_id, kind, key, version, data)
@@ -1060,8 +1028,6 @@ with subtest("registering without a prior upload is rejected"):
     psql("delete from object where library_id = 1 and key = 'NQUPLQAD'")
 
 with subtest("non-alphanumeric keys are rejected from the file endpoint"):
-    # The item key becomes an object key in the bucket and a path component in
-    # URLs, so a key with '.'/'/' (path traversal) must be refused.
     assert (
         http_code(
             f"-X POST {base}/users/1/items/bad..key/file {auth} "
@@ -1071,8 +1037,6 @@ with subtest("non-alphanumeric keys are rejected from the file endpoint"):
     )
 
 with subtest("annotations round-trip as ordinary items"):
-    # Highlights/notes are items (itemType annotation/note), so they sync through
-    # the same opaque object path rather than any dedicated endpoint.
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
@@ -1107,8 +1071,6 @@ with subtest("full-text content uploads, lists versions, and downloads"):
     machine.succeed(
         f"curl -sf '{base}/users/1/fulltext?format=versions&since=0' {auth} | jq -e '.ATTACH22'"
     )
-    # The per-item version must equal the value in the versions map, else the
-    # client re-downloads content it already holds every sync.
     item_v = machine.succeed(
         f"curl -sf -D - -o /dev/null '{base}/users/1/items/ATTACH22/fulltext' {auth} "
         f"| grep -i last-modified-version | tr -d '\\r' | cut -d' ' -f2"
@@ -1156,7 +1118,6 @@ with subtest("a stale full-text write is rejected with 412"):
     )
 
 with subtest("the query API filters, searches, sorts and paginates items"):
-    # Seed a couple of distinct items to query over.
     version = library_version()
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
@@ -1173,28 +1134,22 @@ with subtest("the query API filters, searches, sorts and paginates items"):
             f"curl -sf '{base}/users/1/items?{qs}' {auth} | jq -r '[.[].key]|sort|join(\",\")'"
         ).strip()
 
-    # Title and creator search (titleCreatorYear, the default qmode).
     assert keys("q=borrow") == "QBQQK223", keys("q=borrow")
     assert keys("q=klabnik") == "QBQQK223", keys("q=klabnik")
-    # Type filter, including negation.
     assert "QBQQK223" in keys("itemType=book")
     assert "QART2223" not in keys("itemType=book")
     assert "QART2223" in keys("itemType=-book")
-    # Tags: repeated key is AND, only the book carries both.
     assert keys("tag=rustlang&tag=systems") == "QBQQK223"
     assert keys("tag=rustlang") == "QART2223,QBQQK223"
-    # Full-text only matches under qmode=everything (ATTACH22 holds "hello world").
     assert keys("q=world") == ""
     assert keys("q=world&qmode=everything") == "ATTACH22"
 
 with subtest("the query API reports Total-Results and a next-page Link"):
-    # Header names come back lower-cased over HTTP/1.1, so match case-insensitively.
     headers = machine.succeed(
         f"curl -sf -D - -o /dev/null '{base}/users/1/items?limit=1&sort=title&direction=asc' {auth}"
     ).lower()
     assert "total-results:" in headers, headers
     assert 'rel="next"' in headers, headers
-    # The Link points at the public URL, not the internal bind address.
     assert "localhost:8189" in headers, headers
 
 with subtest("a read-only key can drive the query API"):
@@ -1217,17 +1172,13 @@ with subtest("convenience listings: top, trash, collection items and tags"):
             f"curl -sf '{base}{p}' {auth} | jq -r '[.[].key]|sort|join(\",\")'"
         ).strip()
 
-    # Top excludes children (have parentItem) and trashed items.
     top = path_keys("/users/1/items/top")
     assert "TQPITEM3" in top, top
     assert "CHILDNQ3" not in top, top
     assert "TRASHED3" not in top, top
-    # Trash returns only trashed items.
     trash = path_keys("/users/1/items/trash")
     assert trash == "TRASHED3", trash
-    # Collection membership.
     assert path_keys("/users/1/collections/CQLLXXXX/items") == "TQPITEM3"
-    # Tags lists distinct tags with counts; the trashed item's tag is excluded.
     machine.succeed(
         f"curl -sf {base}/users/1/tags {auth} "
         f"| jq -e '.[] | select(.tag == \"shelf\") | .numItems == 1'"
@@ -1242,8 +1193,6 @@ with subtest("Web Library can load tags for top-level items"):
     )
 
 with subtest("top filtering covers parentItem:false and the versions view"):
-    # A top-level item may carry parentItem:false rather than omitting it; the
-    # /top versions view (the client's parent-first phase) must be top-filtered.
     version = library_version()
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
@@ -1251,13 +1200,10 @@ with subtest("top filtering covers parentItem:false and the versions view"):
         f'-d \'[{{"key":"TQPFALS3","itemType":"book","title":"pf",'
         f'"parentItem":false}}]\' | jq -e .successful'
     )
-    # parentItem:false is treated as top-level.
     top = machine.succeed(
         f"curl -sf '{base}/users/1/items/top' {auth} | jq -r '[.[].key]|join(\"\\n\")'"
     )
     assert "TQPFALS3" in top, top
-    # /items/top?format=versions returns only top-level keys; the child CHILDNQ3
-    # (from the previous subtest) appears in the full versions map but not here.
     top_v = machine.succeed(
         f"curl -sf '{base}/users/1/items/top?format=versions&since=0' {auth} | jq -e 'has(\"CHILDNQ3\")|not'"
     )
@@ -1266,8 +1212,6 @@ with subtest("top filtering covers parentItem:false and the versions view"):
     )
 
 with subtest("malformed (non-array) item data does not 500 the query API"):
-    # data is stored opaquely, so an item can carry a scalar where an array is
-    # expected; jsonb_array_elements must not crash the listing/tag endpoints.
     version = library_version()
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
@@ -1276,13 +1220,10 @@ with subtest("malformed (non-array) item data does not 500 the query API"):
         f'"creators":"notarray","tags":"x","collections":"y"}}]\' | jq -e .successful'
     )
     assert http_code(f"{base}/users/1/tags {auth}") == "200"
-    # q=zzz forces the creators sub-select to run on the malformed row.
     assert http_code(f"'{base}/users/1/items?q=zzz' {auth}") == "200"
     assert http_code(f"'{base}/users/1/items?q=zzz&qmode=everything' {auth}") == "200"
     assert http_code(f"'{base}/users/1/items?tag=zzz' {auth}") == "200"
     assert http_code(f"{base}/users/1/collections/y/items {auth}") == "200"
-    # A tags array whose elements aren't {tag:...} objects must not put a NULL
-    # into tag_names and crash /tags (migration 0007 filters them).
     version = library_version()
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
@@ -1305,7 +1246,6 @@ with subtest("Total-Results stays correct past the last page"):
 
     total = total_results("limit=1")
     assert int(total) > 0, total
-    # A page past the end still reports the true total, not zero.
     assert total_results("limit=1&start=100000") == total, total
 
 with subtest("query API: OR filters, descending sort and includeTrashed"):
@@ -1329,12 +1269,9 @@ with subtest("query API: OR filters, descending sort and includeTrashed"):
             f"curl -sf '{base}/users/1/items?{qs}' {auth} | jq -r '[.[].key]|sort|join(\",\")'"
         ).strip()
 
-    # `||` is OR for both tag and itemType.
     both = kset("tag=aa||bb&itemType=book||journalArticle")
     assert "CQVRA223" in both and "CQVRB223" in both, both
-    # Descending title sort: Bbb before Aaa, trashed Ccc excluded by default.
     assert first("tag=aa||bb&sort=title&direction=desc") == "CQVRB223"
-    # includeTrashed surfaces the trashed item (Ccc sorts first descending).
     assert first("tag=aa&sort=title&direction=desc&includeTrashed=1") == "CQVRT223"
     assert "CQVRT223" not in kset("tag=aa")
 
@@ -1350,8 +1287,6 @@ with subtest("sort=date orders by extracted year, not raw freeform text"):
         f'{{"key":"DATE2NEW","itemType":"book","title":"new","date":"2020-05-01",'
         f'"tags":[{{"tag":"era"}}]}}]\' | jq -e .successful'
     )
-    # Ascending by year: 1850 < 1960 < 2020, despite the leading-character order
-    # ("2020" < "January" < "circa") a naive text sort would give.
     order = machine.succeed(
         f"curl -sf '{base}/users/1/items?tag=era&sort=date&direction=asc' {auth} "
         f"| jq -r '[.[].key]|join(\",\")'"
@@ -1361,7 +1296,6 @@ with subtest("sort=date orders by extracted year, not raw freeform text"):
 with subtest("collection top items are served as a plain-text key list"):
     # The sync client fetches collections/<key>/items/top?format=keys when
     # restoring a deleted collection, parsing the body as newline-split keys.
-    # TQPITEM3 (top, in CQLLXXXX) was created by the convenience-listings subtest.
     body = machine.succeed(
         f"curl -sf '{base}/users/1/collections/CQLLXXXX/items/top?format=keys' {auth}"
     ).strip()
@@ -1369,7 +1303,6 @@ with subtest("collection top items are served as a plain-text key list"):
     headers = machine.succeed(
         f"curl -sf -D - -o /dev/null '{base}/users/1/collections/CQLLXXXX/items/top?format=keys' {auth}"
     ).lower()
-    # Plain text (not JSON) plus a version header for the client's 304 handling.
     assert "content-type: text/plain" in headers, headers
     assert "last-modified-version:" in headers, headers
 
@@ -1388,7 +1321,6 @@ with subtest("a versions read with nothing newer returns 200 + empty map, not 30
     ]:
         assert http_code(f"'{base}/users/1/{path}' {auth}") == "200", path
         machine.succeed(f"curl -sf '{base}/users/1/{path}' {auth} | jq -e '. == {{}}'")
-    # The version header is still present so the client keeps tracking the library version.
     machine.succeed(
         f"curl -sf -D /tmp/empty-versions.headers -o /dev/null "
         f"'{base}/users/1/items?format=versions&since={v}' {auth}"
@@ -1454,7 +1386,6 @@ with subtest("settings round-trip through write, read and delete"):
         f"curl -sf {base}/users/1/settings {auth} "
         f'| jq -e \'.tagColors.value[0].name == "x" and (.tagColors.version | type == "number")\''
     )
-    # A stale settings write is a 412.
     assert (
         http_code(
             f"-X POST {base}/users/1/settings {auth} "
@@ -1462,7 +1393,6 @@ with subtest("settings round-trip through write, read and delete"):
         )
         == "412"
     )
-    # DELETE actually removes the setting (regression: it used to be a no-op).
     machine.succeed(
         f"curl -sf -X DELETE '{base}/users/1/settings?settingKey=tagColors' {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}'"
@@ -1620,8 +1550,6 @@ with subtest("deleted tag feed returns tag names as strings"):
         f'| jq -e \'map(.key) == ["ANNDEL23"] and .[0].data.tags == [] '
         f'and .[0].data.annotationText == "visible"\''
     )
-    # Tag deletion stays library-wide: it mutates book, note, and annotation
-    # tags while keeping those item records visible and preserving other tags.
     book = machine.succeed(
         f"curl -sf '{base}/users/1/items?itemKey=TAGDEL23&format=json' {auth}"
     ).strip()
@@ -1723,7 +1651,6 @@ with subtest("deleted tag feed returns tag names as strings"):
     )
 
 with subtest("a gzip-compressed write body is decoded"):
-    # The real client gzips write bodies; exercise the decompression middleware.
     machine.succeed(
         f'printf \'%s\' \'[{{"key":"GZIP2223","itemType":"book","title":"zipped"}}]\' '
         f"| gzip | curl -sf -X POST {base}/users/1/items {auth} "
@@ -1757,7 +1684,6 @@ with subtest("PATCH merges: a partial update keeps unspecified fields"):
         f'-d \'[{{"key":"MERGEIT2","itemType":"book","title":"orig","tags":[{{"tag":"keep"}}]}}]\' '
         f"| jq -e .successful"
     )
-    # PATCH only the title; itemType and tags must survive.
     machine.succeed(
         f"curl -sf -X PATCH {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
@@ -1779,7 +1705,6 @@ with subtest("POST also merges: a partial upload keeps unspecified fields"):
         f'-d \'[{{"key":"PMERGEAT","itemType":"attachment","linkMode":"imported_file",'
         f'"filename":"f.pdf","contentType":"application/pdf"}}]\' | jq -e .successful'
     )
-    # POST a partial object: only key + a changed field (mimics lastRead sync).
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
         f"-H 'If-Unmodified-Since-Version: {library_version()}' "
@@ -1884,9 +1809,6 @@ with subtest("request journal keeps routing evidence without secrets or content"
         for line in journal_lines
     )
 
-# Task 22a: the personal and private-group libraries are seeded from the
-# shared listing dataset through the real API, then every listing contract in
-# the 22a set is replayed against the fixtures in checks/contracts/data.
 fixture_origin = "https://library.example.test"
 listing_key = "listing-fixture-key"
 listing_auth = f"-H 'Zotero-API-Key: {listing_key}' -H 'Zotero-API-Version: 3'"
@@ -3794,8 +3716,6 @@ with subtest("storage SDK round-trips small and multipart encoded keys"):
         machine.succeed(f"cmp {payload} /tmp/sdk-download")
         print(f"SDK roundtrip {item} size={size} md5={digest} blob={blob}")
         print(upload_response, registration)
-        # Exercise Storage.delete, not the AWS CLI's independent delete implementation.
-        # A new abandoned candidate uses an encoded key and the same payload size.
         cleanup_token = machine.succeed(
             f"curl -sf -X POST {base}/users/1/items/{item}/file {auth} "
             f"-H 'If-Match: {digest}' "
@@ -3825,8 +3745,6 @@ with subtest("storage SDK round-trips small and multipart encoded keys"):
         machine.fail(f"aws s3api head-object --bucket zotero --key '{cleanup_blob}'")
 
 with subtest("provider failures never publish or mark uploads complete"):
-    # Run actual Storage through the live upload/registration handlers. This
-    # provider controls only wire replies that RustFS cannot deliberately emit.
     provider = r"""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -4171,9 +4089,6 @@ try:
         after update of state or delete on pending_uploads
         for each row execute function checkpoint8_state_event()
     ''')
-    # A pass spanning the retry interval must not revisit retained identities.
-    # Hold the 33rd exact delete: the first batch has already committed cleanup.
-    # Advance only this isolated VM's realtime clock, then restore it in finally.
     sql('''
         insert into pending_uploads (
           token_hash, library_id, authorizer_key_hash, bootstrap_user_id,
@@ -4221,8 +4136,6 @@ try:
     version = sql("select version from library where id=1")
     curl("/users/1/items", *auth, "-X", "POST", "-H", "If-Unmodified-Since-Version: " + version,
          "-d", '[{"key":"STREAM22","itemType":"attachment","linkMode":"imported_file"}]')
-    # First four receive 100 only when Hyper's body is polled. Fifth is observed
-    # at an actual Pending acquisition poll, carrying its measured body polls.
     for iteration in range(2):
         sockets = []
         tokens = []
@@ -4268,8 +4181,6 @@ try:
             assert register(token) == "400"
         assert register(fifth_token) == "204"
         current = "5d41402abc4b2a76b9719d911017c592"
-    # A losing claim fails before mutation while another supervisor owns the
-    # same token. Its error cannot compensate the successful owner's transfer.
     token, key = authorize(payload.stat().st_size, digest)
     blocked[key] = threading.Event()
     sql('''
@@ -4340,8 +4251,6 @@ try:
     assert curl("/uploads/" + token, "-X", "POST", "--data-binary", "hello", "-o", "/dev/null", "-w", "%{http_code}") == "201"
     assert register(token) == "204"
     current = "5d41402abc4b2a76b9719d911017c592"
-    # Actual backend has accepted two parts, but their completion responses
-    # cannot reach the SDK until explicit release. No timer releases this gate.
     for mode in ("locked-deadline", "locked-disconnect", "deadline", "disconnect", "restart"):
         configure(10 if mode in ("deadline", "locked-deadline") else 300)
         transfer_payload = disconnect_payload if mode == "disconnect" else payload
@@ -4366,8 +4275,6 @@ try:
             assert sum(row[2] for row in parts) == 16 * 1024 * 1024, parts
             assert sql(f"select state from pending_uploads where blob_key='{key}'") == "uploading"
             if mode.startswith("locked-"):
-                # LISTEN and the exact token row lock precede release of actual
-                # backend part responses, so final Uploaded SQL must wait.
                 holder = psycopg.connect("dbname=xotero user=root host=/run/postgresql")
                 holder.execute("select token_hash from pending_uploads where blob_key=%s for update", (key,))
                 cursor = subprocess.check_output(
@@ -4397,8 +4304,6 @@ try:
                 else:
                     process.terminate()
                     process.communicate(timeout=10)
-                    # The cancellation resolver must itself reach a lock wait
-                    # before fixture unlocks, not race against released marking.
                     while True:
                         assert lock_selector.select(20), "missing cancellation resolver SQL wait"
                         message = journal_message(lock_journal.stdout)
@@ -4414,7 +4319,6 @@ try:
                 print("STREAM_MARK_CANCEL", mode, "state=discarded", flush=True)
             if mode == "disconnect":
                 # Hyper only polls keepalive EOF once the HTTP body is consumed.
-                # Both held parts now cover the complete declared request body.
                 assert sum(row[2] for row in parts) == upload_size
                 print("STREAM_DISCONNECT_BODY", json.dumps({
                     "content_length": upload_size, "held_bytes": sum(row[2] for row in parts),
@@ -4426,8 +4330,6 @@ try:
                 subprocess.run(["systemctl", "stop", "xotero"], check=True)
                 assert sql(f"select state from pending_uploads where blob_key='{key}'") == "uploading"
                 service_ready("start")
-            # Proxy DELETE receipt is not DB completion. Observe committed
-            # deletion for quiescent paths, retained cleanup state otherwise.
             await_state(notifications, key, "deleted" if mode.startswith("locked-") else "cleaned")
             assert ("delete", key, 0) in events, events
             if not mode.startswith("locked-"):
@@ -4477,17 +4379,13 @@ try:
             assert output.rsplit("\n", 1)[-1] == "408", (output, error)
             await_state(notifications, key, "cleaned")
             assert sql(f"select state || ':' || (expires_at='infinity'::timestamptz)::text from pending_uploads where blob_key='{key}'") == "discarded:true"
-            # First pass has completed durably BEFORE late remote side effect.
             late[(phase, key)].set()
             wait_event(lambda rows: any(row[0] == "late-" + phase and row[1] == key for row in rows))
             result = next(row[2] for row in events if row[0] == "late-" + phase and row[1] == key)
             if phase == "initiate":
                 assert result == 200 and len(multipart_ids(key)) == 1
             else:
-                # RustFS abort wins against a Complete not yet forwarded.
                 assert result >= 400, result
-                # Also exercise object reappearance under the uncertain identity;
-                # this is explicit fault injection, not a claimed RustFS race.
                 assert s3("PUT", key, b"late-completion-object")[1] == 200
             configure()
             await_state(notifications, key, "cleaned")
@@ -4508,9 +4406,6 @@ try:
                 client.terminate()
             client.communicate(timeout=10)
     configure()
-    # Exercise accepted maximum over actual pinned Hyper transport, not an
-    # artificial Body segmentation. Sparse fixture and streaming digest avoid
-    # adding a full-file allocation to the test process.
     boundary = root / "boundary"
     with boundary.open("wb") as file:
         file.truncate(256 * 1024 * 1024)
@@ -4577,8 +4472,6 @@ try:
                 "-o", "/dev/null", "-w", "%{http_code}") == "201"
     assert register(fresh_token) == "204"
     print(f"STREAM_APPROVAL approval_seconds={elapsed:.3f} expired_object=404 registration=204", flush=True)
-    # Malformed/size/hash failures cannot publish; small pre-network failures
-    # remain retryable, while fresh authorization remains usable after cleanup.
     for data, size, expected_hash, encoding, expected in (
         (b"hello", 4, current, "identity", "400"),
         (b"hello", 5, "0" * 32, "identity", "400"),
@@ -5104,8 +4997,6 @@ try:
             "statuses": statuses, "edges": edges, "before_version": version,
             "after": state, "winner": winner}), flush=True)
 
-    # The service, including any error compensation, uses the observed S3 relay.
-    # The PostgreSQL relay preserves peer authentication and per-backend sessions.
     import multiprocessing
     import pwd
     pg_directory = root / "pg"
@@ -5134,7 +5025,6 @@ try:
         assert register("ACKLST22", token) == 204
         token, ack_new, digest = candidate("ACKLST22", b"ack-new", digest)
         before = registration_state("ACKLST22")
-        # Positive endpoint control proves the running service traverses relay.
         assert download(signed("ACKLST22")) == (200, b"ack-old")
         assert any(kind == "request-GET" and key == ack_old for kind, key, _ in events)
         with psycopg.connect("dbname=xotero user=root host=/run/postgresql") as holder:
@@ -5178,8 +5068,6 @@ try:
             pg_directory.rmdir()
             print("CHECKPOINT12_RELAY_CLEANUP", relay_process.pid, relay_process.exitcode, flush=True)
 
-    # Given a real registered attachment, partial metadata preserves its pointer
-    # and unknown fields, while explicit conversion retires exactly that pointer.
     print("CHECKPOINT10_BEGIN", flush=True)
     create_item("RTCNVR22")
     token, converted, _ = candidate("RTCNVR22", b"conversion-bytes")
@@ -5223,8 +5111,6 @@ try:
     print("RETIREMENT_CONVERSION", json.dumps({"version": conversion_version,
           "deadline": str(conversion_deadline), "unknown_json": True, "partial_pointer": True}), flush=True)
 
-    # Given duplicate keys, sequential intermediate conversion still removes the
-    # old identity even if the final merged JSON is a stored attachment again.
     create_item("RTDUPL22")
     token, duplicate_blob, _ = candidate("RTDUPL22", b"duplicate-bytes")
     assert register("RTDUPL22", token) == 204
@@ -5241,8 +5127,6 @@ try:
     assert scalar("select state from blob_retirements where blob_key=%s", (duplicate_blob,)) == "queued"
     print("RETIREMENT_DUPLICATE intermediate_conversion=true per_index_preserved=true", flush=True)
 
-    # Given a shared key, first deletion cannot collect live bytes; last deletion
-    # renews grace from its own removal, then once maintenance deletes only once.
     create_item("RTSHRA22")
     create_item("RTSHRB22")
     token, shared_blob, _ = candidate("RTSHRA22", b"shared-removal")
@@ -5269,8 +5153,6 @@ try:
     due(shared_blob)
     gc()
     assert bytes_exist(shared_blob) and download(signed("RTSHRB22")) == (200, b"shared-removal")
-    # Put deadline back at the first promise; no sleep is needed for strict
-    # extension because PostgreSQL clock_timestamp follows the first removal.
     sql("update blob_retirements set not_before=%s where blob_key=%s", (first_deadline, shared_blob))
     last_removal_start = scalar("select extract(epoch from clock_timestamp())")
     remove(["RTSHRB22"])
@@ -5289,8 +5171,6 @@ try:
     print("RETIREMENT_SHARED", json.dumps({"first_deadline": str(first_deadline),
           "last_deadline": str(last_deadline), "first_download": True, "deletes": 1}), flush=True)
 
-    # Given a failure after an earlier removal in the same batch, PostgreSQL
-    # restores both pointers, JSON, version and the earlier retirement upsert.
     for key in ["RTATMA22", "RTATMB22"]:
         create_item(key)
         token, blob, _ = candidate(key, key.encode())
@@ -5335,9 +5215,6 @@ try:
     sql("drop trigger checkpoint10_fail on object; drop function checkpoint10_fail()")
     print("RETIREMENT_CONVERSION_ROLLBACK earlier_removal_restored=true", flush=True)
 
-    # Given two touched pointers in input order opposite their numeric lock IDs,
-    # the complete ordered set precedes any retirement table write. The precise
-    # PostgreSQL lock event is subscribed before triggering the HTTP mutation.
     ordered = sql("select item_key,blob_key,hashtext(blob_key) from file "
                   "where item_key=any(%s) order by hashtext(blob_key)",
                   (["RTATMA22", "RTATMB22"],)).fetchall()
@@ -5367,9 +5244,6 @@ try:
     print("RETIREMENT_BATCH_LOCKS", json.dumps({"numeric_ids": [row[2] for row in ordered],
           "complete_before_queue": True, "fresh_after_wait": True}), flush=True)
 
-    # Given orphan/stale file rows, discovery cannot use the attachment join.
-    # Their removal still renews the shared original blob's grace.
-    # Seed legacy rows without requiring attachment JSON or a live original pointer.
     for key in ["RTARPH22", "RTSTALE2"]:
         sql("insert into file (library_id,item_key,md5,blob_md5,filename,filesize,mtime,version,blob_key) "
             "values (1,%s,%s,%s,'legacy',8,9,%s,%s)",
@@ -5384,8 +5258,6 @@ try:
     print("RETIREMENT_ORPHAN_STALE direct_file_discovery=true removed=true grace_extended=true", flush=True)
     print("CHECKPOINT10_END", flush=True)
 
-    # Given a registered pointer and an issued high-TTL URL, replacement must
-    # atomically enqueue old bytes while a lower-TTL restart preserves promise.
     create_item("GCGRAC22")
     token, old, digest = candidate("GCGRAC22", b"old-grace")
     assert register("GCGRAC22", token) == 204
@@ -5411,8 +5283,6 @@ try:
         "retired_after": str(retired_after), "deadline": str(deadline),
         "old_url_during_grace": 200, "after_explicit_due_gc": "deleted"}), flush=True)
 
-    # Given a rejected pointer mutation, retirement/version/token changes roll
-    # back together; no compensation delete may follow a registration error.
     create_item("GCATAM22")
     token, atomic_old, digest = candidate("GCATAM22", b"atomic-old")
     assert register("GCATAM22", token) == 204
@@ -5436,8 +5306,6 @@ try:
     assert register("GCATAM22", token) == 204
     print("GC_ATOMIC rollback_pointer_version_queue=true successful_retry=204", flush=True)
 
-    # Given a signer blocked on policy after acquiring target SHARE, retirement
-    # waits. Its timestamp must be sampled after that wait, not transaction start.
     token, delayed_new, digest = candidate("GCATAM22", b"delayed-new", hashlib.md5(b"atomic-new").hexdigest())
     with psycopg.connect("dbname=xotero user=root host=/run/postgresql") as holder:
         holder.execute("select singleton from storage_policy for update")
@@ -5456,8 +5324,6 @@ try:
     print("GC_DELAYED_SIGNER", json.dumps({"release": str(release), "deadline": str(deadline),
         "old_url": 200, "target_share_held": True}), flush=True)
 
-    # Given a blob lock wait after authority validation, even that later wait
-    # must precede the retirement clock.
     token, latest, _ = candidate("GCATAM22", b"after-blob-wait", digest)
     with psycopg.connect("dbname=xotero user=root host=/run/postgresql") as holder:
         holder.execute("select pg_advisory_xact_lock(1481593922,hashtext(%s))", (delayed_new,))
@@ -5471,8 +5337,6 @@ try:
     assert deadline >= release + 960
     print("GC_BLOB_WAIT_CLOCK", str(release), str(deadline), flush=True)
 
-    # Given an existing later grace promise, another retirement cannot shorten
-    # it even though the currently configured TTL is smaller.
     create_item("GCMNNN22")
     token, monotonic_old, digest = candidate("GCMNNN22", b"monotonic-old")
     assert register("GCMNNN22", token) == 204
@@ -5486,8 +5350,6 @@ try:
                   (monotonic_old,)) == promised_deadline
     print("GC_MONOTONIC_DEADLINE", str(promised_deadline), "unchanged=true", flush=True)
 
-    # Given revocation committed before the locked recheck, even an already
-    # middleware-authorized signer returns no new URL.
     key = "checkpoint9-read-key"
     key_id = scalar("insert into api_keys (user_id,name,token_hash) values (1,'gc reader',%s) returning id",
                     (hashlib.sha256(key.encode()).digest(),))
@@ -5502,8 +5364,6 @@ try:
             assert status == 403 and "location" not in headers, (status, headers)
     print("GC_SIGNER_REVOKED status=403 location=false", flush=True)
 
-    # Given failure only at signing COMMIT, neither a URL nor an uncommitted
-    # policy promise may escape. Actual SDK signing happens before this fault.
     sql("create function checkpoint9_sign_commit() returns trigger language plpgsql as $$ "
         "begin raise exception 'checkpoint9 signing commit'; end $$; "
         "create constraint trigger checkpoint9_sign_commit after update on storage_policy "
@@ -5513,8 +5373,6 @@ try:
     sql("drop trigger checkpoint9_sign_commit on storage_policy; drop function checkpoint9_sign_commit()")
     print("GC_SIGN_COMMIT_FAILURE status=500 location=false", flush=True)
 
-    # Given GC waiting on a blob, a committed new reference in another library
-    # (without a matching object row) must be visible to its fresh statement.
     shared_library = scalar("insert into library (kind,version) values ('personal',0) returning id")
     due(atomic_old)
     with psycopg.connect("dbname=xotero user=root host=/run/postgresql") as holder:
@@ -5533,8 +5391,6 @@ try:
     sql("delete from file where library_id=%s", (shared_library,))
     sql("delete from library where id=%s", (shared_library,))
 
-    # Given a claim committed while publication waits on its earlier library
-    # lock, publication must reject before any remote response arrives.
     create_item("GCCLAI22")
     token, claimed, _ = candidate("GCCLAI22", b"claim-race")
     queued(claimed)
@@ -5560,8 +5416,6 @@ try:
     assert register("GCCLAI22", token) == 400
     print("GC_CLAIM_PUBLICATION committed_claim_before_delete=true publication=400 tombstone=400", flush=True)
 
-    # Given a backend delete failure, the committed claim survives. Retrying a
-    # claimed key still checks global references before touching remote bytes.
     due(atomic_new)
     failures.add(atomic_new)
     finish(gc_start(), 1)
@@ -5578,8 +5432,6 @@ try:
     assert not bytes_exist(atomic_new) and bytes_exist(latest)
     print("GC_DELETE_RETRY failure=503 claim_retained=true live_reference_skipped=true retry=deleted", flush=True)
 
-    # Given real S3 success whose response cannot reach collector, kill only
-    # that recorded collector PID. Claimed survives crash and retry is safe.
     due(delayed_new)
     after_delete[delayed_new] = threading.Event()
     collector = gc_start()
@@ -5595,8 +5447,6 @@ try:
     assert bytes_exist(latest) and download(signed("GCATAM22")) == (200, b"after-blob-wait")
     print("GC_CRASH_RETRY backend_success_before_kill=true retry=deleted live_bytes=true", flush=True)
 
-    # Given in-flight Uploading ownership, once maintenance never takes the
-    # server startup reset path, even while no registered work remains due.
     create_item("GCUPLD22")
     token, uploading, _ = candidate("GCUPLD22", b"upload-owner")
     sql("update pending_uploads set state='uploading' where blob_key=%s", (uploading,))

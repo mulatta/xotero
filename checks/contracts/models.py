@@ -1,5 +1,3 @@
-"""Strict machine boundary for target contracts, not claims of server support."""
-
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
