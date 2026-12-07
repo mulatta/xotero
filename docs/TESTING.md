@@ -13,6 +13,9 @@ host and the session API.
 Run before every code commit:
 
 - `cargo test`
+  - The Axum router tests compare public metadata lists, mappings, and regular
+    item templates with the pinned schema. They check locale fallback, template
+    key order and defaults, and the status and body of invalid-query responses.
 - `cargo clippy --all-targets --all-features -- -D warnings`, also run by
   `checks.x86_64-linux.clippy`
 - `cargo fmt --check`
@@ -38,8 +41,9 @@ The four server VMs use real PostgreSQL and RustFS.
   - wrong ZIP hash rejection
   - pending upload survival across authorization/upload restarts
   - S3 `application/zip` metadata and compressed response headers
-  - public schema, mapping lists, and every item template against the pinned
-    schema, including locale fallback and 400 errors
+  - deployed schema bytes, JSON content type, and schema version header
+  - representative metadata and template responses, schema version stamps,
+    API-key checks, and unknown routes
 - `checks.x86_64-linux.nixos-key-auth`
   - populated-schema migration through latest version
   - OIDC identity mapping and ownership
