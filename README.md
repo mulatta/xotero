@@ -103,6 +103,13 @@ services.xotero = {
 Attachment upload limits are set with `uploadConcurrency`, `uploadParts`,
 `uploadMaxBytes`, and `uploadTimeout`.
 
+Use the backend listener for the health probes. `GET /health/live` returns
+`204` while the HTTP listener responds. `GET /health/ready` also runs a
+PostgreSQL query and lists at most one key from the configured S3 bucket using
+the server's credentials. It returns `204` when both checks succeed within two
+seconds, or `503` when either fails. Grant `s3:ListBucket` for that bucket to use
+the readiness probe.
+
 ### Web Library deployment
 
 Deploy the UI host and API together or at separate HTTPS origins. Set
