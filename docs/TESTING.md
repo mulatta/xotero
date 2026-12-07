@@ -174,12 +174,15 @@ Structure status:
 - store facade remains in `xotero/src/store/mod.rs`, with each domain in its own
   module.
 
+The standalone Linux release builds the backend, pinned schema, and translation
+engine separately. The operations VM starts the backend and exercises its
+authenticated HTTP service.
+
 ## Remaining release-gate work
 
 - Complete the browser feature inventory and request baselines in Task 39.
 - Add a restore drill with a separate database, bucket, and credentials.
   Verify metadata, full text, original and compressed hashes, and attachment
   bytes through Web login and download. Plan Task 37.
-- Verify the standalone backend release outputs. Plan Task 38.
 - Resolve or expire three legacy pending rows from the failed pre-migration ZIP
   attempts; they cannot register because migration cannot reconstruct ZIP hash.
