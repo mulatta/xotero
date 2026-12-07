@@ -35,9 +35,10 @@ supported routes is in `checks/contracts`.
 
 xotero releases the backend. Pinned upstream
 [Web Library 1.8.3](https://github.com/zotero/web-library) is the only human-facing
-client target. The deployer supplies the UI separately. Chromium verifies
-sign-in, private listing and sign-out with the pinned UI. For direct HTTP
-access, use a user-owned API key.
+client target. The deployer supplies the UI separately. The
+[Web Library support table](docs/TESTING.md#verified-web-library-workflows)
+records workflows verified in both HTTPS deployments. For direct HTTP access,
+use a user-owned API key.
 The browser-approved `/keys/sessions` flow can issue keys. See the
 [authenticated read example](docs/API.md#read-your-personal-library).
 

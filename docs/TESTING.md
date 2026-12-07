@@ -62,28 +62,64 @@ The four server VMs use real PostgreSQL and RustFS.
 
 ### Tier 2. Real browser Web Library
 
-The `nixos-web-library` check signs in, finds a private title, creates a book
-and edits its title in the upstream UI under a shared HTTPS origin. It checks
-the saved title after reload and the version in PostgreSQL, then checks that
-logout and session revocation prevent further edits. The `nixos-web-library-cross-origin` check runs
-the same flow on two HTTPS hosts under one registrable domain. The first
-private listing makes four application requests. Creating a book and saving
-its title makes three. A cold split session allows up to five browser
-preflights for sign-in and listing, and two for creation and editing.
-The API proxy records OPTIONS separately.
-Check that xotero allows the exact UI origin, returns
-`Access-Control-Allow-Credentials: true` and `Vary: Origin`, and issues a
-`SameSite=None; Secure` cookie. Check `SameSite=Lax` for a shared origin.
-Exercise an untrusted origin and verify that it cannot read data, change
-state or receive a session cookie. From the UI origin, read signed storage
-bytes without session credentials, then verify that the URL expires.
-Task 39 covers each active feature in
-personal and private group libraries. Record rendered results, HTTP requests
-and p95 per journey.
+Both browser checks run the pinned Web Library 1.8.3 in Chromium with
+PostgreSQL and RustFS. `nixos-web-library` shares one HTTPS origin between the
+UI and API. `nixos-web-library-cross-origin` uses two HTTPS hosts on the same
+site. The split-origin check inspects preflights and verifies the exact
+`Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials: true`, and
+`Vary: Origin` response headers. It checks that requests to the static UI and
+third host carry no credentials. Both checks verify secure,
+HTTP-only cookies with `SameSite=Lax` for the shared origin and `SameSite=None`
+for the split origin.
 
-Use Tier 1 results to describe backend behavior. Use Tier 2 results to declare
-Web Library compatibility. Operations and release checks in Tasks 33 to 38
-and audits F1 to F4 are required for the production readiness decision.
+The first private listing makes four application requests. Creating a book
+and saving its title makes three. A cold split session allows up to five
+browser preflights for sign-in and listing, and two for creation and editing.
+The API proxy records OPTIONS separately. When changing origin policy, check
+that an untrusted origin cannot read data, change state, or receive a session
+cookie.
+
+#### Verified Web Library workflows
+
+The browser checks passed on both deployments at the
+[verification revision](https://github.com/mulatta/xotero/pull/117/checks).
+Each row describes the scope exercised by the fixture. The
+[API contract inventory](../checks/contracts/data/web-api.json) records
+upstream wire coverage for each case.
+
+| Library and workflow | Verified behavior |
+| --- | --- |
+| Personal sign-in, navigation, and session writes | Open the private list, fetch a template, create a book, edit the title, and read the saved version after reload. Logout and revocation prevent further writes. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
+| Personal search, filters, and selection | Search by title or indexed text. Navigate by tag, Trash, and My Publications. Reopen selected items after reload, including a two-item selection across virtual pages. Verify title and creator sort order. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [sorting and paging](../nix/checks/nixos-web-library/sorting.py) |
+| Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
+| Private group reads and title edits | Open and filter an authorized group. Members can open and download registered attachments. Authorized editors can change an existing item's title. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
+| Personal files | Upload a standalone attachment or attach it to a selected book, and replace a registered file. Reload to check registration and download the original or replacement bytes. Read signed byte ranges and verify URL expiry. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [Add File](../nix/checks/nixos-web-library/parent_attachment.py), [replacement](../nix/checks/nixos-web-library/replace_file.py) |
+| Personal PDF Reader | Open a PDF, render its stored annotation, rotate a page, and reopen the saved PDF. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
+| Personal exports, citations, and styles | Export selected items as BibTeX, RIS, and CSL JSON. Copy MLA and Turabian citations and bibliographies as text and HTML, and install a style from the configured catalog. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
+| Configured services | Add personal items by PMID, DOI, arXiv ID, and ISBN using local metadata fixtures. Import RIS and report invalid input. Recognize a personal PDF, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
+
+Run the two browser checks from the repository root:
+
+```sh
+nix build --no-link -L .#checks.x86_64-linux.nixos-web-library
+nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-cross-origin
+```
+
+### Release verification
+
+Use Tier 1 for backend and wire behavior and Tier 2 for the browser workflows
+above. Task 39 still calls for a complete feature inventory and a request
+count and p95 baseline for each journey. The current browser checks search
+committed full text and read stored annotations. Browser-initiated reindexing
+and annotation creation still need coverage. Group upload and replacement
+have no browser pass in this matrix. Group member self-removal is deferred.
+
+The verification revision passed the four server VMs and the exports VM.
+The operations VM covers fresh and upgraded databases, migration startup
+failure, and a database restore that preserves creator sort order. Production
+readiness still requires Tasks 33 to 38, including recovery with a separate
+database, bucket, and credentials, and audits F1 to F4. See the
+[release plan](ROADMAP.md#wave-f-operations-and-release-gates).
 
 ### Role and isolation coverage
 
@@ -119,10 +155,12 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.clippy`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.nixos-admin`
+- `checks.x86_64-linux.nixos-exports`
 - `checks.x86_64-linux.nixos-key-auth`
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-sync`
 - `checks.x86_64-linux.nixos-web-library`
+- `checks.x86_64-linux.nixos-web-library-cross-origin`
 
 Structure status:
 
@@ -138,7 +176,7 @@ Structure status:
 
 ## Remaining release-gate work
 
-- Extend the browser check to session edits and split deployments in Task 32.
+- Complete the browser feature inventory and request baselines in Task 39.
 - Add a restore drill with a separate database, bucket, and credentials.
   Verify metadata, full text, original and compressed hashes, and attachment
   bytes through Web login and download. Plan Task 37.

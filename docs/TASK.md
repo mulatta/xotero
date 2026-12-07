@@ -31,9 +31,9 @@ against the code when the task starts, and update this file when it changes.
 - API. Continue 22b, the remaining full-text contract cases in 22c, and the
   writes from 23 as their files become available. Only one change at a time
   owns shared routes, contract data, or VM drivers. Complete sort-key parity in 22b.
-- External Web Library. Task 30 provides configuration and session reads.
-  The browser check in 32 already reads the personal list with the pinned
-  assets. Add session writes and the separate UI origin for the edit checks.
+- External Web Library. The pinned UI exercises session edits and separate
+  HTTPS origins in both [browser checks](TESTING.md#tier-2-real-browser-web-library).
+  Complete the remaining feature coverage and request baselines in Task 39.
 - Operations. Continue 33, then 34. Work on 35 and 36 in sequence alongside
   the other lanes.
 

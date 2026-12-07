@@ -19,7 +19,7 @@ have several cases.
 
 Routes described below can work while their upstream contract proof remains
 partial or pending. Runtime proof for the browser workflows is tracked
-separately in [testing](TESTING.md).
+separately in the [verified Web Library workflows](TESTING.md#verified-web-library-workflows).
 
 ## Authentication
 

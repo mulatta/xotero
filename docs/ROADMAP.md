@@ -393,6 +393,8 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 ### Wave G: Web workflows and handoff
 
 - [ ] 39. Exercise the authenticated Web Library workflows
+  - The [browser support table](TESTING.md#verified-web-library-workflows)
+    lists workflows verified on both HTTPS deployments.
   - Inventory the active features of Web Library 1.8.3. Record a browser
     result for each feature in personal and private group libraries wherever
     the UI offers it. Check rendered data against the API response and stored
