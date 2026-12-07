@@ -114,6 +114,12 @@ Updating an existing setting requires a version and returns 428 when it is
 missing or 412 when it is stale. DELETE ignores the version header.
 Other setting keys and group setting writes return 405 at the gateway.
 
+The personal gateway accepts `DELETE /tags?tag=<name>` for sessions with
+library write permission. Send the current library version in
+`If-Unmodified-Since-Version`. A missing version returns 428 and a stale
+version returns 412. A successful deletion returns 204, removes the tag from
+items in the library, and records the tag name in the deletion feed.
+
 A signed-in group editor can update one item with
 `PATCH /xotero/web/api/groups/<id>/items/<key>` and the current item version.
 The server checks the live session, group membership, editing policy, and
