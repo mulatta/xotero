@@ -53,11 +53,11 @@ impl From<crate::s3::S3Error> for LegacyReconciliationError {
 /// errors, or unverifiable bytes. COMMIT errors have unknown outcome; callers
 /// must never compensate by deleting storage objects.
 pub async fn reconcile_legacy_blobs(
-    pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     storage: &crate::s3::Storage,
     timeout: std::time::Duration,
 ) -> Result<(), LegacyReconciliationError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = sqlx::Connection::begin(connection).await?;
     // Only this reconciler writes markers. Serialize passes before acquiring
     // libraries; no operational path ever requests this marker table lock.
     sqlx::query("lock table legacy_blob_reconciliation in share row exclusive mode")
@@ -928,7 +928,9 @@ pub async fn mark_pending_upload_uploaded(
     Ok(changed)
 }
 
-pub async fn reset_interrupted_pending_uploads(pool: &PgPool) -> sqlx::Result<()> {
+pub async fn reset_interrupted_pending_uploads(
+    connection: &mut sqlx::PgConnection,
+) -> sqlx::Result<()> {
     // Infinite expiry is a non-purgeable cleanup identity, never a live token:
     // Discarded/Deleting cannot publish. Remote initiation may finish after a
     // canceled request's first empty listing, so uncertain identities survive.
@@ -937,7 +939,7 @@ pub async fn reset_interrupted_pending_uploads(pool: &PgPool) -> sqlx::Result<()
              gc_attempted_at = null \
          where state = 'uploading' or expires_at = 'infinity'::timestamptz",
     )
-    .execute(pool)
+    .execute(connection)
     .await?;
     Ok(())
 }

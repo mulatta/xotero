@@ -6,7 +6,7 @@
 //! `If-Unmodified-Since-Version` writes stay coherent.
 
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::{Connection, PgConnection, Row};
 
 use crate::domain::LibraryId;
 
@@ -107,14 +107,18 @@ async fn advance_version(
         .await
 }
 
-pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+pub(crate) async fn lock_startup(url: &str) -> sqlx::Result<Option<PgConnection>> {
+    let mut connection = PgConnection::connect(url).await?;
+    let acquired = sqlx::query_scalar::<_, bool>("select pg_try_advisory_lock(1481593923, 1)")
+        .fetch_one(&mut connection)
+        .await?;
+    Ok(acquired.then_some(connection))
 }
 
-pub async fn connect(url: &str) -> sqlx::Result<PgPool> {
-    let pool = PgPool::connect(url).await?;
-    migrate(&pool).await?;
-    Ok(pool)
+pub(crate) async fn migrate(
+    connection: &mut PgConnection,
+) -> Result<(), sqlx::migrate::MigrateError> {
+    sqlx::migrate!("./migrations").run(connection).await
 }
 
 /// A write that changes nothing (empty batch / no matching keys): report the

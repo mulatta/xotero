@@ -160,15 +160,17 @@ try:
     concurrent_db = database("concurrent")
     subprocess.run(["env","DATABASE_URL=postgres://xotero@127.0.0.1/"+concurrent_db,
         "sqlx","migrate","run","--source","/etc/xotero-test/current-migrations"],check=True)
-    with connect(concurrent_db) as blocker, concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+    with connect(concurrent_db) as blocker, concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         blocker.execute("select xotero_lock_instance_authority()")
-        futures=[executor.submit(start,concurrent_db,XOTERO_BIND="127.0.0.1:"+str(port))
-                 for port in (8189,8190)]
+        first = executor.submit(start, concurrent_db)
         wait_edges(concurrent_db,f"""(select count(*) from pg_stat_activity where
-            datname='{concurrent_db}' and {blocker.info.backend_pid}=any(pg_blocking_pids(pid)))=2""")
+            datname='{concurrent_db}' and {blocker.info.backend_pid}=any(pg_blocking_pids(pid)))=1""")
+        duplicate = start(concurrent_db, expect_failure=True, XOTERO_BIND="127.0.0.1:8190")
+        assert duplicate.returncode == 1
+        assert sql(concurrent_db,"select count(*) from audit_events") == [(0,)]
         blocker.commit()
-        for future in futures:
-            future.result(timeout=30)
+        first.result(timeout=30)
+    start(concurrent_db)
     assert reachable(concurrent_db)==1
     assert sql(concurrent_db,"select count(*) from audit_events where action='bootstrap.instance-admin' and outcome='success'")==[(1,)]
     assert sql(concurrent_db,"select count(*) from bootstrap_state where name='instance-admin'")==[(1,)]

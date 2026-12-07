@@ -1,5 +1,5 @@
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 
 use crate::domain::{ApiKeyId, LibraryId, Permissions, Principal, UserId};
 
@@ -21,7 +21,7 @@ pub(super) fn principal_from_row(row: &PgRow) -> sqlx::Result<Principal> {
 /// Initialize recovery ownership once, or explicitly bootstrap instance
 /// authority once. Completion never depends on continued role/mapping existence.
 pub async fn bootstrap_identity(
-    pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     user_id: UserId,
     username: &str,
     display_name: &str,
@@ -31,7 +31,7 @@ pub async fn bootstrap_identity(
 ) -> sqlx::Result<()> {
     use super::audit::{append, AuditOutcome, BootstrapAction};
 
-    let mut tx = pool.begin().await?;
+    let mut tx = sqlx::Connection::begin(connection).await?;
     sqlx::query("select xotero_lock_instance_authority()")
         .fetch_one(&mut *tx)
         .await?;

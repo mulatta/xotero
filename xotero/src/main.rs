@@ -19,6 +19,7 @@ mod upload;
 
 use crate::app::{router, AppState};
 use crate::config::Config;
+use sqlx::Connection;
 use std::{future::IntoFuture, sync::Arc, time::Duration};
 
 use crate::handlers::files::{
@@ -72,14 +73,8 @@ async fn main() {
     if command == Command::Migrate {
         // Schema step only, so operators can run it before the server starts:
         // no listener, bootstrap, blob reconciliation, upload reset, or storage.
-        let pool = match sqlx::PgPool::connect(&config::database_url()).await {
-            Ok(pool) => pool,
-            Err(error) => {
-                tracing::error!(%error, "connect for migrations");
-                std::process::exit(1);
-            }
-        };
-        if let Err(error) = store::migrate(&pool).await {
+        let mut startup = startup_connection(&config::database_url()).await;
+        if let Err(error) = store::migrate(&mut startup).await {
             tracing::error!(%error, "apply migrations");
             std::process::exit(1);
         }
@@ -109,11 +104,13 @@ async fn main() {
         return;
     }
 
-    let pool = store::connect(&config.database_url)
+    let mut startup = startup_connection(&config.database_url).await;
+    store::migrate(&mut startup)
         .await
-        .expect("connect to database");
+        .expect("apply migrations");
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
-    if let Err(error) = store::reconcile_legacy_blobs(&pool, &storage, config.upload_timeout).await
+    if let Err(error) =
+        store::reconcile_legacy_blobs(&mut startup, &storage, config.upload_timeout).await
     {
         tracing::error!(%error, "reconcile legacy blob pointers before serving");
         std::process::exit(1);
@@ -130,7 +127,7 @@ async fn main() {
         _ => panic!("bootstrap OIDC issuer and subject must both be nonempty"),
     };
     store::bootstrap_identity(
-        &pool,
+        &mut startup,
         config.user_id,
         &config.username,
         &config.display_name,
@@ -140,6 +137,24 @@ async fn main() {
     )
     .await
     .expect("bootstrap identity");
+    store::reset_interrupted_pending_uploads(&mut startup)
+        .await
+        .expect("recover interrupted uploads");
+    let pool = sqlx::PgPool::connect(&config.database_url)
+        .await
+        .expect("connect to database");
+    tokio::spawn(async move {
+        loop {
+            if !tokio::time::timeout(Duration::from_secs(5), startup.ping())
+                .await
+                .is_ok_and(|result| result.is_ok())
+            {
+                tracing::error!("lost the PostgreSQL startup lock connection");
+                std::process::exit(1);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
     let state = AppState {
         uploads: Arc::new(tokio::sync::Semaphore::new(config.upload_concurrency)),
         exporter: config
@@ -150,15 +165,15 @@ async fn main() {
         pool,
         storage,
     };
-    store::reset_interrupted_pending_uploads(&state.pool)
-        .await
-        .expect("recover interrupted uploads");
     cleanup_pending_uploads(&state).await;
     tokio::spawn(pending_upload_cleanup_loop(state.clone()));
 
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("register SIGTERM handler");
+    #[cfg(unix)]
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .expect("register SIGINT handler");
     let listener = tokio::net::TcpListener::bind(&state.config.bind)
         .await
         .expect("bind address");
@@ -168,7 +183,7 @@ async fn main() {
         #[cfg(unix)]
         tokio::select! {
             _ = terminate.recv() => {}
-            result = tokio::signal::ctrl_c() => result.expect("receive SIGINT"),
+            _ = interrupt.recv() => {}
         }
         #[cfg(not(unix))]
         tokio::signal::ctrl_c().await.expect("receive SIGINT");
@@ -192,6 +207,16 @@ async fn main() {
             }
         }
     }
+}
+
+async fn startup_connection(url: &str) -> sqlx::PgConnection {
+    match tokio::time::timeout(Duration::from_secs(30), store::lock_startup(url)).await {
+        Ok(Ok(Some(connection))) => return connection,
+        Ok(Ok(None)) => tracing::error!("another xotero server or migration is active"),
+        Ok(Err(error)) => tracing::error!(%error, "acquire PostgreSQL startup lock"),
+        Err(_) => tracing::error!("PostgreSQL startup lock deadline exceeded"),
+    }
+    std::process::exit(1);
 }
 
 #[cfg(test)]

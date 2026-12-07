@@ -46,6 +46,27 @@ def run_with_database_env(variable, *args):
     return machine.execute(f"sudo -u xotero env -i {command} 2>&1")
 
 
+def run_duplicate_server():
+    xotero = machine.succeed("command -v xotero").strip()
+    unit = "xotero-duplicate"
+    properties = machine.succeed("systemctl cat xotero.service").splitlines()
+    keep = ("Environment=", "LoadCredential=", "User=", "Group=")
+    credentials = f"/run/credentials/{unit}.service"
+    settings = [
+        f"--property={line.replace('%d', credentials)}"
+        for line in properties
+        if line.startswith(keep) and "XOTERO_BIND=" not in line
+    ]
+    command = shlex.join(
+        [
+            "systemd-run", "--wait", "--pipe", "--quiet", "--collect",
+            f"--unit={unit}", *settings, "--setenv=XOTERO_BIND=127.0.0.1:8190",
+            "timeout", "8s", xotero,
+        ]
+    )
+    return machine.execute(f"{command} 2>&1")
+
+
 def current_version():
     return int(
         machine.succeed(
@@ -167,6 +188,37 @@ with subtest("unit runs migrate before serving a fresh database"):
         "recovery key must authenticate"
     )
 
+with subtest("active server excludes another server and migration"):
+    psql(
+        """insert into pending_uploads
+           (token_hash, library_id, authorizer_key_hash, item_key, blob_key,
+            md5, upload_md5, filename, filesize, mtime, state)
+           values (decode(repeat('11',32),'hex'), 1, decode(repeat('22',32),'hex'),
+                   'PENDUL22', 'ops-held-upload', repeat('a',32), repeat('a',32),
+                   'pending.pdf', 5, 0,
+                   'uploading')"""
+    )
+    before = identity_snapshot("xotero")
+    pending = "select to_jsonb(p)::text from pending_uploads p"
+    uploads = psql(pending)
+    status, output = run_duplicate_server()
+    assert status == 1, (status, output)
+    assert "another xotero server or migration is active" in output, output
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
+    assert status == 1, (status, output)
+    assert "another xotero server or migration is active" in output, output
+    assert identity_snapshot("xotero") == before
+    assert psql(pending) == uploads
+    assert migration_state() == expected_state
+    assert http_code("/keys/current", recovery) == "200"
+    machine.succeed("systemctl stop xotero.service")
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
+    assert status == 0, (status, output)
+    assert psql(pending) == uploads
+    start_xotero()
+    assert psql("select state from pending_uploads") == "discarded"
+
+
 with subtest("systemd SIGTERM exits cleanly and preserves committed data"):
     psql("create table shutdown_probe (value text); insert into shutdown_probe values ('saved')")
     cursor = journal_cursor()
@@ -176,6 +228,24 @@ with subtest("systemd SIGTERM exits cleanly and preserves committed data"):
     assert_port_closed()
     start_xotero()
     assert psql("select value from shutdown_probe") == "saved"
+    assert http_code("/keys/current", recovery) == "200"
+
+
+with subtest("server exits after losing its startup lock connection"):
+    cursor = journal_cursor()
+    unit_pid = "systemctl show -p MainPID --value xotero.service"
+    previous = machine.succeed(unit_pid).strip()
+    assert previous.isdigit() and previous != "0"
+    assert psql(
+        "select pg_terminate_backend(pid) from pg_locks "
+        "where locktype = 'advisory' and granted and classid = 1481593923 "
+        "and objid = 1 and objsubid = 2"
+    ) == "t"
+    machine.wait_until_succeeds(
+        f"pid=$({unit_pid}); test $pid -gt 0 && test $pid -ne {previous}"
+    )
+    assert "lost the PostgreSQL startup lock connection" in unit_journal(cursor)
+    machine.wait_for_open_port(8189)
     assert http_code("/keys/current", recovery) == "200"
 
 
