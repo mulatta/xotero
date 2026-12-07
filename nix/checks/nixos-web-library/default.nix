@@ -79,6 +79,7 @@ testPkgs.testers.runNixOSTest {
       recognizerHost
       "doi.org"
       "export.arxiv.org"
+      "lx2.loc.gov"
     ]
     ++ testPkgs.lib.optionals crossOrigin [
       apiHost
@@ -206,6 +207,7 @@ testPkgs.testers.runNixOSTest {
         log_format web_public_request '$host $request_method $uri $fixture_credentials';
         log_format identifier '$host $request_method $uri $upstream_status $fixture_credentials';
         log_format identifier_metadata '$host $request_method $uri $fixture_credentials';
+        log_format isbn '$host $request_method $request_uri $status $fixture_credentials';
         log_format pubmed '$request_method $uri $arg_db $arg_retmode $arg_id $status';
       ''
       + testPkgs.lib.optionalString crossOrigin ''
@@ -240,6 +242,19 @@ testPkgs.testers.runNixOSTest {
               default_type application/atom+xml;
               if ($arg_id_list != 2401.00001) { return 404; }
               return 200 '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2401.00001</id><title>Local preprint</title><updated>2024-01-02</updated></entry></feed>';
+            '';
+            locations."/".return = "404";
+          };
+          "lx2.loc.gov" = tls // {
+            extraConfig = "access_log /var/log/nginx/isbn.log isbn;";
+            locations."= /sru/lcdb".extraConfig = ''
+              default_type application/xml;
+              if ($arg_query !~ "^bath[.]ISBN=(\^|%5[Ee])9780000000019$") { return 404; }
+              return 200 '<record xmlns="http://www.loc.gov/MARC21/slim">
+                <leader>00000nam a2200000 a 4500</leader>
+                <datafield tag="020" ind1=" " ind2=" "><subfield code="a">9780000000019</subfield></datafield>
+                <datafield tag="245" ind1="0" ind2="0"><subfield code="a">Local ISBN book</subfield></datafield>
+              </record>';
             '';
             locations."/".return = "404";
           };

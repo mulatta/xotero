@@ -2,6 +2,7 @@ import json
 import re
 import shlex
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 title = f"Private Web Library book {uuid.uuid4().hex}"
 term = "index" + uuid.uuid4().hex
@@ -82,7 +83,7 @@ machine.succeed(
     "-subj /CN=library.example.test "
     "-addext subjectAltName=DNS:library.example.test,DNS:api.example.test,DNS:third.example.test,"
     "DNS:translation.example.test,DNS:eutils.ncbi.nlm.nih.gov,DNS:recognizer.example.test,"
-    "DNS:doi.org,DNS:export.arxiv.org "
+    "DNS:doi.org,DNS:export.arxiv.org,DNS:lx2.loc.gov "
     "-keyout /run/web-library-tls/host-key.pem -out /run/web-library-tls/host.csr"
 )
 machine.succeed(
@@ -529,6 +530,61 @@ with subtest("Add By Identifier saves a DOI article and an arXiv preprint"):
         "doi.org GET /10.1234/local-fixture absent",
         "export.arxiv.org GET /api/query absent",
     ], lookups
+
+with subtest("Add By Identifier saves and reloads a book from an ISBN"):
+    stored_book = """
+        select key, version, item_type
+        from object join personal_libraries using (library_id)
+        where user_id = 101 and kind = 'item' and is_top and not deleted
+          and data->>'ISBN' = '9780000000019'
+          and data->>'title' = 'Local ISBN book'
+    """
+    book_query = (
+        "sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c "
+        + shlex.quote(stored_book)
+    )
+    identifier_log = "/var/log/nginx/identifier.log"
+    before = len(machine.succeed(f"cat {identifier_log}").splitlines())
+    assert not machine.succeed(book_query).strip()
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m browser --isbn {shlex.quote(api_origin)}"
+    )
+    print(output, flush=True)
+    received = machine.succeed(f"cat {identifier_log}").splitlines()[before:]
+    machine.copy_from_machine(identifier_log)
+    stored = machine.succeed(book_query).splitlines()
+    if status != 0:
+        journal = machine.succeed(
+            "journalctl -u identifier-translation.service --no-pager"
+        )
+        print(journal, flush=True)
+        assert not stored, stored
+    assert status == 0, (output, received, stored)
+    assert received == ["translation.example.test POST /search 200 absent"], received
+
+    lookups = machine.succeed("cat /var/log/nginx/isbn.log").splitlines()
+    machine.copy_from_machine("/var/log/nginx/isbn.log")
+    assert len(lookups) == 1, lookups
+    host, method, uri, response_status, credentials = lookups[0].split()
+    assert (host, method, response_status, credentials) == (
+        "lx2.loc.gov",
+        "GET",
+        "200",
+        "absent",
+    ), lookups
+    request = urlsplit(uri)
+    assert request.path == "/sru/lcdb", lookups
+    assert parse_qs(request.query) == {
+        "operation": ["searchRetrieve"],
+        "version": ["1.1"],
+        "query": ["bath.ISBN=^9780000000019"],
+        "maximumRecords": ["1"],
+    }, lookups
+
+    receipt = json.loads(output.splitlines()[-1])
+    assert receipt["apiOrigin"] == api_origin, receipt
+    assert stored == [f"{receipt['key']}|{receipt['version']}|book"], stored
+    print(f"PostgreSQL ISBN book: {stored[0]}", flush=True)
 
 with subtest("A reader assigns and removes a personal tag color"):
     status, output = machine.execute(

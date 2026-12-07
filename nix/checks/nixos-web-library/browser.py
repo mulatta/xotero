@@ -16,6 +16,7 @@ from urllib.request import urlopen
 
 from origin_links import launch_browser
 from playwright.sync_api import (
+    Locator,
     Page,
     Request,
     Response,
@@ -385,12 +386,57 @@ def try_patch(
     )
 
 
-def add_identifier(page: Page, identifier: str, article: str, item_type: str) -> dict:
-    service_url = "https://translation.example.test/search"
+def fill_identifier(page: Page, identifier: str) -> Locator:
     add = page.get_by_role("button", name="Add By Identifier")
     field = page.get_by_role("dialog", name="Add By Identifier").get_by_role("textbox")
     add.click()
     field.fill(identifier)
+    return field
+
+
+def save_isbn(page: Page, isbn: str, fields: dict[str, str]) -> dict:
+    service_url = "https://translation.example.test/search"
+    field = fill_identifier(page, isbn)
+
+    def matches_write(request: Request) -> bool:
+        return (
+            request.method == "POST"
+            and request.url.split("?", 1)[0] == api_origin + items_path
+        )
+
+    with page.expect_response(lambda r: matches_write(r.request)) as write:
+        with page.expect_response(
+            lambda r: r.url == service_url and r.request.method == "POST"
+        ) as lookup:
+            field.press("Enter")
+        assert lookup.value.request.post_data == isbn
+        if lookup.value.status != 200:
+            alert = (
+                "Zotero could not recognize the specified identifier. "
+                "Please verify the identifier and try again."
+            )
+            expect(page.get_by_role("listitem").filter(has_text=alert)).to_be_visible()
+            assert not any(matches_write(request) for request in page.requests())
+            raise AssertionError(
+                f"{lookup.value.url} returned {lookup.value.status}. "
+                f"Visible alert: {alert} No personal item POST."
+            )
+        translated = lookup.value.json()
+        assert len(translated) == 1, translated
+        assert {name: translated[0].get(name) for name in fields} == fields, translated
+
+    assert write.value.ok, write.value.status
+    batch = write.value.json()
+    assert not batch["failed"] and not batch["unchanged"], batch
+    assert set(batch["successful"]) == {"0"}, batch
+    item = batch["successful"]["0"]
+    assert {name: item["data"].get(name) for name in fields} == fields, item
+    return item
+
+
+def add_identifier(page: Page, identifier: str, article: str, item_type: str) -> dict:
+    service_url = "https://translation.example.test/search"
+    field = fill_identifier(page, identifier)
     with (
         page.expect_response(
             lambda r: (
@@ -447,6 +493,50 @@ if sys.argv[1] == "--identifier":
         )
         page.reload()
         add_identifier(page, "12345671", article, "journalArticle")
+        browser.close()
+    sys.exit(0)
+
+
+if sys.argv[1] == "--isbn":
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        page = browser.new_page(service_workers="block")
+        page.goto(ui_origin)
+        page.get_by_role("button", name="Sign in").click()
+
+        isbn = "9780000000019"
+        title = "Local ISBN book"
+        fields = {"itemType": "book", "title": title, "ISBN": isbn}
+        book = save_isbn(page, isbn, fields)
+        key, version = book["key"], book["version"]
+        assert isinstance(key, str) and key, book
+        assert isinstance(version, int) and version > 0, book
+
+        library = page.locator("#zotero-web-library")
+        search_input = library.locator('input.search-input[type="search"]')
+        search_path = f"/reader/search/{quote(title, safe='')}/titleCreatorYear"
+        search_url = re.escape(ui_origin + search_path)
+        with page.expect_response(
+            lambda r: matches_search(r, title, "titleCreatorYear")
+        ) as title_search:
+            search_input.fill(title)
+        assert title_search.value.ok, title_search.value.status
+        expect(page).to_have_url(re.compile(search_url + r"(?:/|$)"))
+        with page.expect_response(
+            lambda r: matches_search(r, title, "titleCreatorYear")
+        ) as reloaded_search:
+            document = page.reload()
+        assert document is not None and document.ok
+        result = reloaded_search.value
+        assert result.ok, (result.url, result.status, result.text())
+        items = result.json()
+        assert len(items) == 1, items
+        saved = items[0]
+        assert saved["key"] == key and saved["version"] == version, saved
+        assert {name: saved["data"].get(name) for name in fields} == fields, saved
+        row = library.locator(f'[role="row"][data-key="{key}"]')
+        expect(row.get_by_text(title, exact=True)).to_be_visible()
+        print(json.dumps({"apiOrigin": api_origin, "key": key, "version": version}))
         browser.close()
     sys.exit(0)
 
