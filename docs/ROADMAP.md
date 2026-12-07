@@ -374,8 +374,7 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     database and copies the backup into a second RustFS instance with its own
     bucket and credentials. It opens a Web session and compares the signed
     original and compressed attachment downloads with the source.
-  - Exercise the recovery workflow in the pinned Web Library and publish the
-    operator procedure.
+  - Exercise the recovery procedure in the pinned Web Library.
 - [x] 38. Verify standalone backend release outputs
   - The Linux backend, pinned schema and optional translation engine build as
     separate outputs. The backend closure installs independently of Web Library
@@ -426,7 +425,7 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 
 ### P1: schema and migrations
 
-- [ ] Document backup-before-upgrade and rollback-by-restore procedures.
+- [x] Document [backup before upgrades and rollback by restore](../README.md#back-up-and-restore).
 - [x] Add an explicit `xotero migrate` operational path. Plan Task 33.
 - [ ] Audit `IF NOT EXISTS` migration statements that can conceal schema drift.
 

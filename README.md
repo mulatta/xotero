@@ -110,6 +110,25 @@ the server's credentials. It returns `204` when both checks succeed within two
 seconds, or `503` when either fails. Grant `s3:ListBucket` for that bucket to use
 the readiness probe.
 
+### Back up and restore
+
+Stop the serving process and pause any scheduled blob collection before
+taking a backup. Keep the database dump and bucket copy from the same
+maintenance window. Back up the deployment configuration and its login
+credential separately in the secret manager.
+
+Create a fresh database owned by the server role and provision a new bucket
+with its own storage credentials. Use `pg_restore --exit-on-error` to restore a
+custom-format PostgreSQL dump and copy the saved objects into the bucket under
+their original keys. Start the intended server release with the restored
+database and bucket. Compare the restored tables and sequences with the
+backup records, then sign in and open a known attachment before switching
+client traffic.
+
+To roll back after a schema upgrade, start the earlier release with the
+database and objects from the pre-upgrade backup. Keep a separate copy of the
+newer data if users wrote to the upgraded instance.
+
 ### Web Library deployment
 
 Deploy the UI host and API together or at separate HTTPS origins. Set
