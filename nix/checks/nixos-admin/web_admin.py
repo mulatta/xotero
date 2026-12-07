@@ -2525,6 +2525,7 @@ try:
         assert json.loads(body) == {
             "userID": user_id,
             "apiKey": "",
+            "streamingApiUrl": "",
             "apiConfig": {
                 "apiAuthorityPart": "library.example.test",
                 "apiScheme": "https",
