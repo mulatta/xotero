@@ -442,12 +442,12 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 
 ### P1: operations
 
-- [ ] Handle `SIGTERM` as a graceful shutdown signal and verify in the NixOS
-  service test. Only `ctrl_c` is handled today. Plan Task 35.
+- [x] Handle `SIGTERM` as a graceful shutdown signal and verify in the NixOS
+  service test. See Task 35 for remaining runtime timeouts.
 - [ ] Add liveness and readiness endpoints with documented PostgreSQL and object
   storage semantics. Plan Task 36.
-- [ ] Configure database pool, request, S3, and shutdown timeouts. Upload
-  timeouts exist. Pool and shutdown timeouts do not. Plan Task 35.
+- [ ] Configure database pool, request, and S3 timeouts. Uploads have a
+  separate timeout and the HTTP shutdown deadline is 20 seconds. Plan Task 35.
 - [ ] Add request concurrency limits. Upload limits exist.
 - [ ] Exercise backup and restore for metadata, full text, and attachment bytes.
   Plan Task 37.

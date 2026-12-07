@@ -147,6 +147,15 @@ startup. Every response carries `Zotero-Schema-Version`.
   rate limit.
 - Serving still applies pending migrations at startup, so a process started
   without the separate step reaches the same schema.
+- Serving and migration acquire the same PostgreSQL advisory lock before
+  applying migrations. The server uses the locked connection for schema
+  changes, identity setup, and interrupted-upload recovery, then holds it
+  while serving. If a check of that connection fails, the process exits.
+  Run one serving process per database and use a direct or session-pooled
+  PostgreSQL connection.
+- SIGINT and SIGTERM close the listener and give active HTTP connections up to
+  20 seconds to finish. The process exits with status 1 if that deadline
+  expires.
 
 ## Not reproduced from upstream
 
