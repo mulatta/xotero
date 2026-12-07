@@ -103,6 +103,29 @@ machine.succeed(
 machine.succeed("systemctl start nginx.service")
 machine.wait_for_open_port(443)
 
+with subtest("HTTPS serves the pinned Web Library assets"):
+    for path, media_types in (
+        ("zotero-web-library.js", ("text/javascript", "application/javascript")),
+        ("zotero-web-library.css", ("text/css",)),
+        ("reader/reader.html", ("text/html",)),
+        ("note-editor/editor.html", ("text/html",)),
+        ("pdf-worker/worker.js", ("text/javascript", "application/javascript")),
+        ("locales/locales-en-US.xml", ("application/xml", "text/xml")),
+        ("fonts/36AC02_5_0.woff2", ("font/woff2",)),
+    ):
+        status, media_type, size = machine.succeed(
+            "curl --fail --silent --show-error --max-time 15 "
+            "--cacert /run/web-library-tls/ca.pem --output /dev/null "
+            "--write-out '%{http_code} %{content_type} %{size_download}' "
+            f"https://library.example.test/static/web-library/{path}"
+        ).split()
+        assert status == "200" and media_type in media_types and int(size) > 0, (
+            path,
+            status,
+            media_type,
+            size,
+        )
+
 status, output = machine.execute(
     "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
     + shlex.join(["python", "-m", "browser", title, term, content, api_origin])
