@@ -290,6 +290,12 @@ with subtest("A reader downloads two selected books in three formats"):
     machine.wait_for_open_port(1969)
     print(machine.succeed(f"cd /etc/xotero-test && python -m selected_exports {shlex.quote(api_origin)}"))
 
+with subtest("Add File attaches the upload to the selected personal book"):
+    machine.succeed(
+        "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+        + shlex.join(["python", "-m", "parent_attachment", api_origin])
+    )
+
 with subtest("A member opens and filters a group before its owner removes them"):
     machine.succeed("printf 'group notes' | aws s3 cp - s3://zotero/group-notes.txt")
     group_sql = """
