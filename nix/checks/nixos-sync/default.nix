@@ -48,6 +48,7 @@ testPkgs.testers.runNixOSTest {
     };
     environment.etc."xotero-checkpoint9-migrations".source = ../../../xotero/migrations;
     environment.etc."xotero-test/blob_retirement.py".source = ./blob_retirement.py;
+    environment.etc."xotero-test/lock_observation.py".source = ./lock_observation.py;
     environment.etc."xotero-test/upload_stream.py".source = ./upload_stream.py;
     environment.etc."xotero-test/zotero-schema.json".source = "${testPkgs.zotero-schema}/schema.json";
 

@@ -2819,12 +2819,13 @@ with subtest("full-text writes preserve tabs and newlines in extracted text"):
 with subtest("full-text PUT waiting behind item deletion cannot restore deleted text"):
     fulltext_delete_probe = '''
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import psycopg
+
+from lock_observation import wait_for_blocker
 
 base, key = sys.argv[1:]
 headers = {"Zotero-API-Key": key, "Zotero-API-Version": "3"}
@@ -2838,21 +2839,6 @@ def request(method, url, extra_headers, data=None):
             return response.status
     except HTTPError as error:
         return error.code
-
-def wait_for_blocker(db, pending, blocker):
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if pending.done():
-            raise AssertionError(("request bypassed PostgreSQL lock", pending.result()))
-        rows = db.execute(
-            "select pid from pg_stat_activity where %s = any(pg_blocking_pids(pid))",
-            (blocker,),
-        ).fetchall()
-        if rows:
-            assert len(rows) == 1, rows
-            return rows[0][0]
-        time.sleep(0.02)
-    raise AssertionError(("request never waited for PostgreSQL lock", blocker))
 
 content_type = {"Content-Type": "application/json"}
 attachment = b'[{"key":"FTRACE22","itemType":"attachment","linkMode":"linked_file"}]'
@@ -2869,10 +2855,10 @@ with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as d
             """)
             deleted = clients.submit(request, "DELETE", f"{items}?itemKey=FTRACE22",
                                      {"If-Unmodified-Since-Version": str(version)})
-            delete_pid = wait_for_blocker(db, deleted, db.info.backend_pid)
+            delete_pid = wait_for_blocker(db, deleted, db.info.backend_pid, refresh_snapshot=False)
             updated = clients.submit(request, "PUT", fulltext, content_type,
                                      b'{"content":"unrelated text"}')
-            wait_for_blocker(db, updated, delete_pid)
+            wait_for_blocker(db, updated, delete_pid, refresh_snapshot=False)
         assert deleted.result() == 204
         assert updated.result() == 404
     assert db.execute("select version from library where id=303").fetchone()[0] == version + 1
@@ -2881,7 +2867,7 @@ assert request("POST", items, {"If-Unmodified-Since-Version": str(version + 1)},
 assert request("GET", fulltext, {}) == 404
 '''
     machine.succeed(
-        "sudo -u xotero python3 -c "
+        "cd /etc/xotero-test && sudo -u xotero python3 -c "
         + shlex.join([fulltext_delete_probe, base, listing_key]),
         timeout=60,
     )
@@ -3304,13 +3290,14 @@ with subtest("hierarchy DELETE enforces grants and cleans descendants in one ver
 import hashlib
 import json
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import psycopg
+
+from lock_observation import wait_for_blocker
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -3391,23 +3378,6 @@ def upload(path, payload, md5=None):
     request("/uploads/" + token, "POST", payload, expected=201)
     return urlencode({"upload": token})
 
-
-def wait_for_blocker(db, future, blocker):
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if future.done():
-            raise AssertionError(("request bypassed PostgreSQL lock", future.result()))
-        db.execute("select pg_stat_clear_snapshot()")
-        rows = db.execute(
-            "select pid from pg_stat_activity where %s = any(pg_blocking_pids(pid))", (blocker,),
-        ).fetchall()
-        if rows:
-            assert len(rows) == 1, rows
-            return rows[0][0]
-        time.sleep(0.02)
-    raise AssertionError(("request never waited for PostgreSQL lock", blocker))
-
-
 write(personal, "items", objects, "testtoken")
 request(personal + "/settings", "POST", {
     "lastPageIndex_u_HATT2222": {"value": 2},
@@ -3464,7 +3434,7 @@ with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as d
         with db.transaction():
             db.execute("select id from library where id=303 for update")
             denied = clients.submit(request, root, "DELETE", version=object_version, expected=403)
-            wait_for_blocker(db, denied, db.info.backend_pid)
+            wait_for_blocker(db, denied, db.info.backend_pid, refresh_snapshot=True)
             db.execute("update groups set file_editing='none' where id=303")
         denied.result()
         request(group + "/items?itemKey=HRT22222,HZNT2222", "DELETE",
@@ -3479,9 +3449,9 @@ with psycopg.connect("dbname=xotero host=/run/postgresql", autocommit=True) as d
                 and key='HATT2222' for update
             """)
             deleted = clients.submit(request, root, "DELETE", version=object_version, expected=204)
-            delete_pid = wait_for_blocker(db, deleted, db.info.backend_pid)
+            delete_pid = wait_for_blocker(db, deleted, db.info.backend_pid, refresh_snapshot=True)
             registration = clients.submit(request, file_url, "POST", replacement, expected=409)
-            wait_for_blocker(db, registration, delete_pid)
+            wait_for_blocker(db, registration, delete_pid, refresh_snapshot=True)
         assert int(deleted.result()[0]["Last-Modified-Version"]) == before + 1
         registration.result()
     assert not db.execute(
@@ -3542,7 +3512,7 @@ for single, prefix in ((True, group), (False, fixture_personal)):
 '''
     try:
         machine.succeed(
-            "sudo -u xotero python3 -c "
+            "cd /etc/xotero-test && sudo -u xotero python3 -c "
             + shlex.join([hierarchy_probe, base, listing_key, notes_writer_token]),
             timeout=120,
         )
