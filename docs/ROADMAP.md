@@ -362,21 +362,20 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 - [x] 33. Add controlled explicit migration command
   - The operations VM covers database-only invocation, repeated migration,
     fresh and v13 startup, and retry exhaustion before the listener opens.
-- [ ] 34. Enforce single active process before startup mutations
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; duplicate start/migrate cannot alter schema, identity or pending state.
+- [x] 34. Enforce single active process before startup mutations
+  - The operations VM rejects duplicate starts and migrations, checks that the
+    active upload and database state survive, and restarts after lock loss.
 - [ ] 35. Drain SIGTERM and bound runtime operations
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; actual systemd SIGTERM reaches clean bounded exit with durable state.
 - [ ] 36. Add precise liveness and readiness
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; dependency transitions yield correct liveness/readiness.
 - [ ] 37. Prove backup, restore and upgrade recovery
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L` restores separate DB/bucket/secret fixture and verifies full logical manifest plus Web login/file retrieval.
-- [ ] 38. Verify standalone backend release outputs
-  - Inspect the flake packages and NixOS module and build the backend release.
-    Check that the release and its runtime closure install without Web Library.
-    Keep the pinned schema and optional translation engine available.
-  - Future release checks should confirm these outputs and formatting. Use
-    `nix eval --json .#packages.x86_64-linux --apply builtins.attrNames` to list
-    the Linux packages.
+- [x] 38. Verify standalone backend release outputs
+  - The Linux backend, pinned schema and optional translation engine build as
+    separate outputs. The checked backend closure contains neither Web Library
+    nor Chromium. The operations VM starts and exercises the standalone
+    backend.
 
 ### Wave G: Web workflows and handoff
 
