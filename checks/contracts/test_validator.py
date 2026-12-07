@@ -46,7 +46,6 @@ def test_shipped_personal_and_private_group_contracts():
         "missing_fixture",
         "wrong_pin",
         "false_proof",
-        "false_receipt",
         "stale_partial",
         "stale_pending",
         "wrong_scope",
@@ -84,15 +83,6 @@ def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
                 "subtest": "imaginary passing test",
                 "reason": "not real",
             }
-        case "false_receipt":
-            proof = next(
-                c["proof"]
-                for c in inventory["contracts"]
-                if c["proof"]["state"] == "partial"
-            )
-            proof.update(
-                file="nix/checks/nixos-admin/test.py", subtest="imaginary_receipt"
-            )
         case "stale_partial" | "stale_pending":
             proof = next(
                 c["proof"]
@@ -173,6 +163,21 @@ def test_list_meta_is_optional_only_for_searches(tmp_path, listing, accepted):
         fixture_paths.append(path)
     result = invoke(DATA / "web-api.json", fixture_paths)
     assert (result.returncode == 0) is accepted, result.stderr
+
+
+def test_admin_proof_requires_receipt(tmp_path):
+    contracts = tmp_path / "checks" / "contracts"
+    shutil.copytree(ROOT, contracts)
+    shutil.copytree(ROOT.parents[1] / "nix" / "checks", tmp_path / "nix" / "checks")
+    script = tmp_path / "nix" / "checks" / "nixos-admin" / "web_admin.py"
+    receipt = 'receipts["supported_admin_user_create"]'
+    source = script.read_text()
+    assert source.count(receipt) == 1
+    script.write_text(source.replace(receipt, 'receipts["renamed_admin_user_create"]'))
+
+    result = invoke(contracts / "data" / "web-api.json", [], contracts / "validate.py")
+    assert result.returncode == 1, result.stdout
+    assert "global.admin.users.create: nonexistent proving subtest" in result.stderr
 
 
 @pytest.mark.parametrize("matches", [True, False])

@@ -41,6 +41,8 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/v19-migrations".source = migrationsThrough "0019";
     environment.etc."xotero-test/v20-migrations".source = migrationsThrough "0020";
     environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
+    environment.etc."xotero-test/instance_admin.py".source = ./instance_admin.py;
+    environment.etc."xotero-test/web_admin.py".source = ./web_admin.py;
     environment.etc."xotero-test/kdf".text = "0123456789abcdef0123456789abcdef";
     environment.etc."xotero-test/recovery-key".text = "fixture-recovery";
     environment.etc."xotero-test/admin-recovery-key".text = "fixture-admin-recovery";
