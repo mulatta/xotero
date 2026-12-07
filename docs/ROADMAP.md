@@ -359,21 +359,9 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 
 ### Wave F: operations and release gates
 
-- [ ] 33. Add controlled explicit migration command
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L` fresh migration and populated v13->current upgrade succeed before serving.
-  - `xotero migrate` applies pending migrations and exits. Serving still
-    applies pending migrations at startup.
-  - The NixOS module runs it as `ExecStartPre`, as single-service nixpkgs
-    modules do.
-  - v13 means migrations 0001 to 0013 applied and populated, as in the
-    existing `nixos-key-auth` upgrade fixture. The upgrade keeps its data.
-  - [x] Command, `ExecStartPre` and the `nixos-operations` check.
-  - [ ] `xotero migrate` reads the full service configuration
-    (`Config::from_env`), so a manual run needs the recovery keys, the login
-    KDF key and S3 credentials. It should need only the database URL.
-  - [ ] With `Restart=on-failure`, a failing `ExecStartPre` restarts the unit
-    until the start limit. Decide whether a migration failure should stop
-    retries, and assert the behavior in `nixos-operations`.
+- [x] 33. Add controlled explicit migration command
+  - The operations VM covers database-only invocation, repeated migration,
+    fresh and v13 startup, and retry exhaustion before the listener opens.
 - [ ] 34. Enforce single active process before startup mutations
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; duplicate start/migrate cannot alter schema, identity or pending state.
 - [ ] 35. Drain SIGTERM and bound runtime operations

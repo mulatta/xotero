@@ -23,8 +23,8 @@ against the code when the task starts, and update this file when it changes.
 - 26 serves short-lived URLs for stored attachments. Chromium reads a
   byte range directly from the bucket and checks that the URL expires.
 - 27 supplies the pinned translation engine.
-- 33 has the migration command, systemd hook, and `nixos-operations` check.
-  Database-only configuration and retry behavior remain open.
+- 33 is verified in `nixos-operations`. The migration command reads only the
+  database URL and systemd applies its start rate limit to failed migrations.
 
 ## Work that can proceed in parallel
 
