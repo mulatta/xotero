@@ -481,9 +481,9 @@ with subtest("Disabled streaming opens no WebSocket"):
         "install -d /run/systemd/system/xotero.service.d && "
         "printf '[Service]\nEnvironment=XOTERO_STREAMING=false\n' > "
         + override
-        + " && systemctl daemon-reload && systemctl restart xotero.service"
     )
     try:
+        machine.succeed("systemctl daemon-reload && systemctl restart xotero.service")
         machine.wait_for_open_port(8189)
         machine.succeed(
             "cd /etc/xotero-test && python -m native_stream --disabled "
@@ -491,8 +491,11 @@ with subtest("Disabled streaming opens no WebSocket"):
         )
     finally:
         machine.succeed(
-            "rm " + override + " && systemctl daemon-reload && systemctl restart xotero.service"
+            "rm "
+            + override
+            + " && systemctl daemon-reload && systemctl restart xotero.service"
         )
+        machine.wait_for_open_port(8189)
 
 with subtest("Title and creator sorting and virtual list selection survive reloading"):
     sorting_sql = """
