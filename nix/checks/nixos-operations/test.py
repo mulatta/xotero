@@ -178,6 +178,33 @@ with subtest("systemd SIGTERM exits cleanly and preserves committed data"):
     assert http_code("/keys/current", recovery) == "200"
 
 
+with subtest("liveness stays up while readiness tracks dependencies"):
+    def probe_status(path):
+        return machine.succeed(
+            f"curl -fsS --max-time 4 -o /dev/null -w '%{{http_code}}' {base}{path} || true"
+        ).strip()
+
+    def expect_probes(readiness):
+        assert probe_status("/health/live") == "204"
+        assert probe_status("/health/ready") == readiness
+
+    expect_probes("204")
+    machine.succeed("systemctl stop rustfs.service")
+    try:
+        expect_probes("503")
+    finally:
+        machine.succeed("systemctl start rustfs.service")
+    machine.wait_for_open_port(9000)
+    expect_probes("204")
+
+    machine.succeed("systemctl freeze postgresql.service")
+    try:
+        expect_probes("503")
+    finally:
+        machine.succeed("systemctl thaw postgresql.service")
+    expect_probes("204")
+
+
 with subtest("unit upgrades a populated v13 database and keeps its rows"):
     machine.succeed("systemctl stop xotero.service")
     recreate_database("xotero")

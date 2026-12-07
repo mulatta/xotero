@@ -55,6 +55,13 @@ impl Storage {
         })
     }
 
+    pub(crate) async fn bucket_accessible(&self) -> bool {
+        self.bucket
+            .list_page(String::new(), None, None, None, Some(1))
+            .await
+            .is_ok_and(|(_, status)| status == 200)
+    }
+
     pub async fn signed_upload(
         &self,
         key: &str,

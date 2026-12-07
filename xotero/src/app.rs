@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
     body::Bytes,
@@ -234,6 +235,24 @@ fn write_routes() -> Router<AppState> {
     routes
 }
 
+async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
+    let ready = tokio::time::timeout(Duration::from_secs(2), async {
+        let (database, storage) = tokio::join!(
+            sqlx::query("SELECT 1").execute(&state.pool),
+            state.storage.bucket_accessible(),
+        );
+        database.is_ok() && storage
+    })
+    .await
+    .unwrap_or(false);
+    let status = if ready {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    ([(header::CACHE_CONTROL, "no-store")], status)
+}
+
 pub(crate) fn router(state: AppState) -> Router {
     let mut web_state = state.clone();
     Arc::make_mut(&mut web_state.config).public_url =
@@ -420,6 +439,16 @@ pub(crate) fn router(state: AppState) -> Router {
         // Route before authenticating, as dataserver does: an unknown path is
         // 404 whatever the key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .route(
+            "/health/live",
+            get(|| async {
+                (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    StatusCode::NO_CONTENT,
+                )
+            }),
+        )
+        .route("/health/ready", get(readiness))
         .merge(web_routes)
         .merge(web_session::browser_routes(
             login,
