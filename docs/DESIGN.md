@@ -157,6 +157,18 @@ startup. Every response carries `Zotero-Schema-Version`.
   20 seconds to finish. The process exits with status 1 if that deadline
   expires.
 
+## Personal item notifications
+
+xotero serves the browser stream on its existing HTTP listener. Committed
+personal item changes notify one PostgreSQL listener. A bounded in-process
+channel wakes browser connections. xotero checks the session and library
+permission before sending the new version.
+
+On subscription, listener recovery, or a lagging connection, xotero reads
+the committed library version. The browser gets the changed records through
+its existing `since` requests. The notification path needs no dedicated
+publisher, Redis instance, or Node server.
+
 ## Not reproduced from upstream
 
 Zotero.org internal administration, billing, MySQL sharding, Redis, Memcached,

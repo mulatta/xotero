@@ -128,6 +128,20 @@ returns 404, including when the client supplies version zero.
 See `global.web.config` and
 `global.web.gateway` in the contract inventory.
 
+### Personal item updates
+
+When enabled, `GET /xotero/web/config` includes the WebSocket address in
+`streamingApiUrl`. A disabled server returns an empty string. The WebSocket
+at `/xotero/web/stream` requires both browser cookies and the configured UI
+Origin. It checks the user’s personal library read permission.
+
+The server sends `connected`. The client sends an empty `createSubscriptions`
+request and receives `subscriptionsCreated` with its personal library topic.
+The server reports the committed version in a `topicUpdated` event. Clients
+use their current version in a `since` read. The server rechecks permission
+before sending an update and closes unauthorized subscriptions with code
+`4403`.
+
 ### Web Library session origins
 
 The Web Library host supplies the public API origin when it boots the client.

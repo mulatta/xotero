@@ -66,6 +66,10 @@ The four server VMs use real PostgreSQL and RustFS.
 
 ### Tier 2. Real browser Web Library
 
+The streaming scenario uses xotero’s native browser WebSocket and real
+PostgreSQL notifications. It checks that a committed edit refreshes a tab
+after listener recovery, with the same socket and without a second write.
+
 Both browser checks run the pinned Web Library 1.8.3 in Chromium with
 PostgreSQL and RustFS. `nixos-web-library` shares one HTTPS origin between the
 UI and API. `nixos-web-library-cross-origin` uses two HTTPS hosts on the same

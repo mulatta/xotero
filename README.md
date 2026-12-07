@@ -138,6 +138,21 @@ proxy verifies OIDC claims. With a live session, users can read their library
 and create and edit personal items. See the
 [session origin contract](docs/API.md#web-library-session-origins).
 
+### Personal item updates
+
+Set `services.xotero.streaming.enable = true` to refresh open Web Library tabs
+after personal item changes. On the API host, forward the WebSocket upgrade at
+`/xotero/web/stream` to xotero. Forward the browser’s Origin and cookies. Pass
+`streamingApiUrl` from `/xotero/web/config` into the Web Library boot settings,
+including the empty string when streaming is disabled.
+
+When upgrading from the separate publisher, replace the
+`services.xotero.personalStreamPublisher` settings with
+`services.xotero.streaming.enable`. Point the WebSocket proxy at xotero. Remove
+the Python publisher, Redis instance, and Node stream server used for this
+route. To roll back, restore the previous software and proxy settings. This
+change adds no database migration.
+
 ## Security
 
 - **Authorize first.** The server authorizes a request before it reads the body.
