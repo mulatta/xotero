@@ -45,6 +45,14 @@ def response_record(response: Response) -> NetworkResponse | None:
     }
 
 
+def is_successful_api_write(response: Response, api_prefix: str) -> bool:
+    return (
+        response.ok
+        and response.url.startswith(api_prefix)
+        and response.request.method in {"POST", "PATCH", "PUT", "DELETE"}
+    )
+
+
 def matches_search(
     response: Response, api_origin: str, items_path: str, term: str, mode: str
 ) -> bool:

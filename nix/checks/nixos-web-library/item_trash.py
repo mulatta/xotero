@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from item_tags import sql
-from origin_links import UI_ORIGIN, launch_browser
+from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
 KEY = "TRSHBK22"
@@ -33,11 +33,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
     writes: list[Response] = []
 
     def record(response: Response) -> None:
-        if (
-            response.ok
-            and response.url.startswith(api)
-            and response.request.method in {"POST", "PATCH", "PUT", "DELETE"}
-        ):
+        if is_successful_api_write(response, api):
             writes.append(response)
 
     def check_book(item: dict, version: int, deleted: int) -> None:

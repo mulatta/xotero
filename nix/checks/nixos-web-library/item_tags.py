@@ -6,7 +6,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from origin_links import UI_ORIGIN, launch_browser
+from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser
 from playwright.sync_api import (
     APIResponse,
     Page,
@@ -54,11 +54,7 @@ def check_item_tags(page: Page, api_origin: str) -> None:
     writes: list[Response] = []
 
     def record(response: Response) -> None:
-        if (
-            response.ok
-            and response.url.startswith(api)
-            and response.request.method in {"POST", "PATCH", "PUT", "DELETE"}
-        ):
+        if is_successful_api_write(response, api):
             writes.append(response)
 
     page.on("response", record)
