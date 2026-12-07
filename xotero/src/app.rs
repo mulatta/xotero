@@ -276,6 +276,10 @@ pub(crate) fn router(state: AppState) -> Router {
                         .route_layer(web_write_auth.clone()),
                 )
                 .route(
+                    "/users/{id}/tags",
+                    route_delete(tags_delete).route_layer(web_write_auth.clone()),
+                )
+                .route(
                     "/users/{id}/items/{key}/file",
                     post(file_post)
                         .patch(file_patch)
@@ -894,7 +898,7 @@ mod body_tests {
             (
                 "DELETE",
                 "/xotero/web/api/users/1/tags",
-                StatusCode::METHOD_NOT_ALLOWED,
+                StatusCode::UNAUTHORIZED,
             ),
             (
                 "PUT",

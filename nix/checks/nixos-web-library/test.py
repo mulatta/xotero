@@ -644,3 +644,8 @@ with subtest("Deleting a collection moves it out of the library tree"):
     machine.succeed(
         f"cd /etc/xotero-test && python -m collection_trash {shlex.quote(api_origin)}"
     )
+
+with subtest("Deleting a personal tag updates its book and note together"):
+    machine.succeed(
+        f"NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)} --delete"
+    )

@@ -273,6 +273,104 @@ def check_tag_colors(
     receipt["removedInFreshProfile"] = True
 
 
+def check_delete_tag(page: Page, api_origin: str) -> None:
+    library = api_origin + "/xotero/web/api/users/101"
+    version = int(
+        sql("""
+        select version from library join personal_libraries on library_id=id where user_id=101
+    """)
+    )
+    sql("""
+        insert into object (library_id,kind,key,version,data)
+        select id,'item',fixture.key,version,jsonb_build_object(
+            'key',fixture.key,'version',version,'itemType',fixture.item_type,
+            fixture.field,'Shared draft',
+            'tags','[{"tag":"Shared draft"},{"tag":"Keep"}]'::jsonb)
+        from library join personal_libraries on library_id=id
+        cross join (values ('TAGITEM2','book','title'),('TAGNQTE2','note','note'))
+            fixture(key,item_type,field)
+        where user_id=101
+    """)
+    page.goto(UI_ORIGIN)
+    page.get_by_role("button", name="Sign in").click()
+    page.get_by_title("Tag Selector Options", exact=True).click()
+    page.get_by_text("Manage Tags", exact=True).filter(visible=True).click()
+    row = page.get_by_role("dialog", name="Manage Tags").locator(
+        'li[data-tag="Shared draft"]'
+    )
+    row.hover()
+    row.get_by_title("More", exact=True).click()
+    endpoint = library + "/tags?tag=Shared%20draft"
+    csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
+    headers = {
+        "Origin": UI_ORIGIN,
+        "X-Xotero-CSRF": csrf,
+        "If-Unmodified-Since-Version": str(version),
+    }
+
+    def stored() -> list[list]:
+        return json.loads(
+            sql("""
+                select jsonb_agg(jsonb_build_array(key,version,data->'tags') order by key)
+                from object join personal_libraries using(library_id)
+                where user_id=101 and kind='item' and key in ('TAGITEM2','TAGNQTE2')
+            """)
+        )
+
+    before = stored()
+    kept_tags = [{"tag": "Keep"}]
+    assert before == [
+        [key, version, [{"tag": "Shared draft"}, *kept_tags]]
+        for key in ("TAGITEM2", "TAGNQTE2")
+    ], before
+    for challenge, status in (
+        ({"If-Unmodified-Since-Version": str(version - 1)}, 412),
+        ({"X-Xotero-CSRF": "incorrect"}, 403),
+    ):
+        response = page.request.delete(endpoint, headers={**headers, **challenge})
+        assert response.status == status, (response.url, response.status)
+        assert stored() == before
+    session_key = int(
+        sql("""
+            select api_key_id from web_sessions
+            where user_id=101 and revoked_at is null and expires_at > clock_timestamp()
+            order by created_at desc, api_key_id desc limit 1
+        """)
+    )
+    grant = (
+        f"api_key_id = (select id from api_keys where id={session_key} and user_id=101)"
+    )
+    sql(f"update api_key_user_permissions set write=false where {grant}")
+    try:
+        assert page.request.delete(endpoint, headers=headers).status == 403
+        assert stored() == before
+    finally:
+        sql(f"update api_key_user_permissions set write=true where {grant}")
+    with page.expect_response(
+        lambda r: (
+            r.request.method == "DELETE"
+            and r.url.partition("?")[0] == library + "/tags"
+        )
+    ) as removed:
+        page.get_by_text("Delete Tag", exact=True).filter(visible=True).click()
+    response = removed.value
+    assert response.status == 204, (response.url, response.status)
+    assert response.request.header_value("if-unmodified-since-version") == str(version)
+    assert response.headers["last-modified-version"] == str(version + 1)
+    expect(row).to_have_count(0)
+    page.reload()
+    expect(page.locator('li[data-tag="Keep"]').first).to_be_visible()
+    expect(page.locator('li[data-tag="Shared draft"]')).to_have_count(0)
+    after = stored()
+    assert after == [
+        [key, version + 1, kept_tags] for key in ("TAGITEM2", "TAGNQTE2")
+    ], after
+    changes = page.request.get(
+        library + f"/deleted?since={version}", headers={"Origin": UI_ORIGIN}
+    )
+    assert changes.ok and changes.json()["tags"] == ["Shared draft"]
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
@@ -286,6 +384,8 @@ if __name__ == "__main__":
                 Path("/tmp/web-library-tag-colors.json").write_text(
                     json.dumps(receipt, indent=2) + "\n"
                 )
+        elif sys.argv[2:] == ["--delete"]:
+            check_delete_tag(page, sys.argv[1])
         else:
             check_item_tags(page, sys.argv[1])
         browser.close()

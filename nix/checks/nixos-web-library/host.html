@@ -61,6 +61,7 @@
         if (csrfToken && url.origin === apiOrigin &&
             (deleteItems ||
              (["PUT", "DELETE"].includes(method) && url.pathname === libraryPath + "/settings/tagColors") ||
+             (method === "DELETE" && url.pathname === libraryPath + "/tags") ||
              (method === "POST" && ([itemsPath, libraryPath + "/collections"].includes(url.pathname) ||
                (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)))) ||
              (method === "DELETE" && url.pathname.startsWith(itemsPath + "/") &&
