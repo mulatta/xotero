@@ -182,7 +182,8 @@ authenticated HTTP service.
 
 - Complete the browser feature inventory and request baselines in Task 39.
 - Exercise the restore drill in the pinned Web Library. The operations VM
-  already checks a separate database, bucket, and credentials, then uses the
-  Web session gateway to verify restored metadata and attachment bytes.
+  restores to a separate database and bucket with separate credentials.
+  API-key reads verify restored metadata. A Web session obtains the signed
+  URLs used to verify attachment bytes.
 - Resolve or expire three legacy pending rows from the failed pre-migration ZIP
   attempts; they cannot register because migration cannot reconstruct ZIP hash.
