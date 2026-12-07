@@ -249,50 +249,63 @@ with subtest("server exits after losing its startup lock connection"):
     assert http_code("/keys/current", recovery) == "200"
 
 
-with subtest("SIGTERM completes a request already inside the server"):
-    barrier = r"""begin;
-    lock table users in access exclusive mode;
-    \! while test ! -f /tmp/release-draining-request; do sleep 0.1; done
-    commit;
-    """
-    machine.succeed(f"printf %s {shlex.quote(barrier)} > /tmp/ops-drain-lock.sql")
-    machine.succeed(
-        "systemd-run --unit=ops-drain-lock --collect -p RuntimeMaxSec=15s "
-        "--setenv=PATH=/run/current-system/sw/bin --uid=xotero "
-        "psql -v ON_ERROR_STOP=1 -d xotero -f /tmp/ops-drain-lock.sql"
+def wait_for_user_lock(mode, granted):
+    condition = shlex.quote(
+        "select exists(select 1 from pg_locks where relation = 'users'::regclass "
+        f"and mode = '{mode}' and granted is {granted})"
     )
-
-    def wait_for_lock(mode, granted):
-        condition = shlex.quote(
-            "select exists(select 1 from pg_locks where relation = 'users'::regclass "
-            f"and mode = '{mode}' and granted is {granted})"
-        )
-        machine.wait_until_succeeds(
-            f"sudo -u xotero psql -At -d xotero -c {condition} | grep -qx t",
-            timeout=timedelta(seconds=7),
-        )
-
-    wait_for_lock("AccessExclusiveLock", "true")
-    pending_request = (
-        f"curl -fsS --max-time 20 {api_headers} -H 'Zotero-API-Key: {recovery}' "
-        f"{base}/keys/current > /tmp/drained-response"
-    )
-    machine.succeed(
-        "systemd-run --unit=ops-drain-request --collect "
-        f"--setenv=PATH=/run/current-system/sw/bin sh -c {shlex.quote(pending_request)}"
-    )
-    try:
-        wait_for_lock("AccessShareLock", "false")
-        machine.succeed("systemctl stop --no-block xotero.service")
-        machine.wait_until_succeeds("! ss -ltnH | grep -q ':8189 '", timeout=timedelta(seconds=5))
-    finally:
-        machine.succeed("touch /tmp/release-draining-request")
     machine.wait_until_succeeds(
-        "jq -e '.userID == 101' /tmp/drained-response", timeout=timedelta(seconds=5)
+        f"sudo -u xotero psql -At -d xotero -c {condition} | grep -qx t",
+        timeout=timedelta(seconds=7),
     )
-    machine.succeed("systemctl stop xotero.service")
-    assert_port_closed()
-    start_xotero()
+
+
+for outcome in ("completed", "expired"):
+    with subtest(f"SIGTERM leaves the waiting HTTP request {outcome}"):
+        release = f"/tmp/release-draining-{outcome}"
+        response = f"/tmp/draining-response-{outcome}"
+        barrier = (
+            "begin;\nlock table users in access exclusive mode;\n"
+            rf"\! while test ! -f {release}; do sleep 0.1; done"
+            "\ncommit;\n"
+        )
+        machine.succeed(f"printf %s {shlex.quote(barrier)} > /tmp/ops-drain-lock.sql")
+        machine.succeed(
+            f"systemd-run --unit=ops-drain-lock-{outcome} --collect -p RuntimeMaxSec=40s "
+            "--setenv=PATH=/run/current-system/sw/bin --uid=xotero "
+            "psql -v ON_ERROR_STOP=1 -d xotero -f /tmp/ops-drain-lock.sql"
+        )
+        wait_for_user_lock("AccessExclusiveLock", "true")
+        pending_request = (
+            f"curl -fsS --max-time 30 {api_headers} -H 'Zotero-API-Key: {recovery}' "
+            f"{base}/keys/current > {response}"
+        )
+        machine.succeed(
+            f"systemd-run --unit=ops-drain-request-{outcome} --collect "
+            f"--setenv=PATH=/run/current-system/sw/bin sh -c {shlex.quote(pending_request)}"
+        )
+        cursor = journal_cursor()
+        try:
+            wait_for_user_lock("AccessShareLock", "false")
+            machine.succeed("systemctl stop --no-block xotero.service")
+            machine.wait_until_succeeds(
+                "! ss -ltnH | grep -q ':8189 '", timeout=timedelta(seconds=5)
+            )
+            if outcome == "expired":
+                machine.succeed("timeout 25s systemctl stop xotero.service")
+                journal = unit_journal(cursor)
+                assert "shutdown timed out while draining HTTP connections" in journal, journal
+                assert "exit-code\nexited\n1\n" in journal, journal
+                machine.succeed(f"test ! -s {response}")
+        finally:
+            machine.succeed(f"touch {release}")
+        if outcome == "completed":
+            machine.wait_until_succeeds(
+                f"jq -e '.userID == 101' {response}", timeout=timedelta(seconds=5)
+            )
+            machine.succeed("systemctl stop xotero.service")
+        assert_port_closed()
+        start_xotero()
 
 
 with subtest("liveness stays up while readiness tracks dependencies"):
