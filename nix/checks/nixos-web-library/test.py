@@ -74,6 +74,7 @@ machine.succeed("install -d -m 751 -g nginx /run/web-library-tls")
 machine.succeed(
     "openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 "
     "-subj '/CN=Web Library test CA' -addext basicConstraints=critical,CA:TRUE "
+    "-addext keyUsage=critical,keyCertSign,cRLSign "
     "-keyout /run/web-library-tls/ca-key.pem -out /run/web-library-tls/ca.pem"
 )
 machine.succeed(

@@ -1,14 +1,60 @@
 import hashlib
 import json
+import ssl
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
+from http.client import HTTPSConnection
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser
-from playwright.sync_api import BrowserContext, Page, WebSocket, expect, sync_playwright
+from playwright.sync_api import (
+    BrowserContext,
+    Page,
+    Request,
+    Response,
+    WebSocket,
+    expect,
+    sync_playwright,
+)
 
 TOPIC = "/users/101"
+SUBSCRIBE = {"action": "createSubscriptions", "subscriptions": []}
+
+
+def upgrade_status(endpoint: str, origin: str, cookies: str = "") -> int:
+    target = urlsplit(endpoint)
+    headers = {
+        "Connection": "Upgrade",
+        "Upgrade": "websocket",
+        "Origin": origin,
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "Sec-WebSocket-Version": "13",
+    }
+    if cookies:
+        headers["Cookie"] = cookies
+    tls = ssl.create_default_context(cafile="/run/web-library-tls/ca.pem")
+    with closing(HTTPSConnection(target.netloc, context=tls, timeout=10)) as connection:
+        connection.request("GET", target.path, headers=headers)
+        with connection.getresponse() as response:
+            return response.status
+
+
+def check_upgrade(
+    endpoint: str, context: BrowserContext, api_origin: str
+) -> dict[str, int]:
+    cookies = "; ".join(
+        f"{cookie['name']}={cookie['value']}" for cookie in context.cookies(api_origin)
+    )
+    accepted = upgrade_status(endpoint, UI_ORIGIN, cookies)
+    assert accepted == 101, accepted
+    no_session = upgrade_status(endpoint, UI_ORIGIN)
+    assert no_session == 401, no_session
+    wrong_origin = upgrade_status(endpoint, "https://third.example.test", cookies)
+    assert wrong_origin == 403, wrong_origin
+    return {"accepted": accepted, "noSession": no_session, "wrongOrigin": wrong_origin}
 
 
 def subscriptions() -> int:
@@ -60,7 +106,7 @@ def observe(
         }, received
         assert not socket.is_closed()
     assert sockets == [socket], sockets
-    assert sent == [{"action": "createSubscriptions", "subscriptions": []}], sent
+    assert sent == [SUBSCRIBE], sent
     return socket, received
 
 
@@ -100,6 +146,33 @@ def rename(page: Page, url: str, version: int, title: str) -> int:
     )
     assert status == 204, status
     return int(library_version)
+
+
+def check_delta(
+    response: Response, item_key: str, version: int, committed_version: int, title: str
+) -> dict[str, object]:
+    assert response.status == 200, response.status
+    query = parse_qs(urlsplit(response.url).query)
+    assert query == {
+        "format": ["json"],
+        "includeTrashed": ["1"],
+        "limit": ["100"],
+        "since": [str(version)],
+        "start": ["0"],
+    }, query
+    headers = response.request.all_headers()
+    assert "__Host-xotero-session=" in headers.get("cookie", "")
+    assert "authorization" not in headers and "zotero-api-key" not in headers
+    assert int(response.headers["last-modified-version"]) == committed_version
+    assert any(
+        row["key"] == item_key and row["data"]["title"] == title
+        for row in response.json()
+    )
+    return {
+        "url": response.url,
+        "method": response.request.method,
+        "status": response.status,
+    }
 
 
 def roll_back_item_update(item_key: str) -> None:
@@ -200,6 +273,7 @@ def check_streaming(api_origin: str, item_key: str, title: str) -> None:
         observer_context = browser.new_context(service_workers="block")
         baseline = observer_context.new_page()
         sign_in(baseline, title)
+        upgrades = check_upgrade(endpoint, observer_context, api_origin)
         _, red = observe(baseline, endpoint + "-baseline", "baseline")
         initial_title = "Personal stream baseline write"
         initial_version = rename(
@@ -227,6 +301,8 @@ def check_streaming(api_origin: str, item_key: str, title: str) -> None:
         updated_title = "Personal stream committed write"
         navigations = []
         personal.on("framenavigated", lambda frame: navigations.append(frame))
+        observer_requests: list[Request] = []
+        personal.on("request", lambda request: observer_requests.append(request))
 
         def is_refresh(response):
             url = urlsplit(response.url)
@@ -239,16 +315,12 @@ def check_streaming(api_origin: str, item_key: str, title: str) -> None:
 
         with personal.expect_response(is_refresh) as refreshed:
             updated_version = rename(writer, item, initial_version, updated_title)
-        assert refreshed.value.ok, refreshed.value.status
-        headers = refreshed.value.request.all_headers()
-        assert "__Host-xotero-session=" in headers.get("cookie", "")
-        assert "authorization" not in headers and "zotero-api-key" not in headers
-        assert int(refreshed.value.headers["last-modified-version"]) == updated_version
-        assert any(
-            row["key"] == item_key and row["data"]["title"] == updated_title
-            for row in refreshed.value.json()
-        )
+            committed_at = monotonic()
         expect(personal.get_by_text(updated_title, exact=True)).to_be_visible()
+        refresh_seconds = monotonic() - committed_at
+        delta = check_delta(
+            refreshed.value, item_key, initial_version, updated_version, updated_title
+        )
         expect(personal.get_by_text(initial_title, exact=True)).to_have_count(0)
         assert not navigations, navigations
         assert green[2:] == [
@@ -281,6 +353,16 @@ def check_streaming(api_origin: str, item_key: str, title: str) -> None:
             json.dumps(
                 {
                     "green": green,
+                    "createSubscriptions": SUBSCRIBE,
+                    "upgradeStatuses": upgrades,
+                    "itemDelta": delta,
+                    "refreshSeconds": refresh_seconds,
+                    "observerDeltas": [
+                        request.url
+                        for request in observer_requests
+                        if request.method == "GET"
+                        and "since" in parse_qs(urlsplit(request.url).query)
+                    ],
                     "since": initial_version,
                     "committedVersion": updated_version,
                     "loggedOutAndExpiredSkippedVersion": rejected_version,
