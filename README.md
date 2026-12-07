@@ -112,18 +112,17 @@ the readiness probe.
 
 ### Back up and restore
 
-Stop the serving process and pause any scheduled blob collection before
-taking a backup. Keep the database dump and bucket copy from the same
+Stop the serving process and pause scheduled blob collection before taking a
+backup. Wait for any running collector to exit. Keep the database dump and bucket copy from the same
 maintenance window. Back up the deployment configuration and its login
 credential separately in the secret manager.
 
 Create a fresh database owned by the server role and provision a new bucket
 with its own storage credentials. Use `pg_restore --exit-on-error` to restore a
 custom-format PostgreSQL dump and copy the saved objects into the bucket under
-their original keys. Start the intended server release with the restored
-database and bucket. Compare the restored tables and sequences with the
-backup records, then sign in and open a known attachment before switching
-client traffic.
+their original keys. Compare the restored tables and sequences with the
+backup records. Start the intended server release with the restored database
+and bucket. Sign in and open a known attachment before switching traffic.
 
 To roll back after a schema upgrade, start the earlier release with the
 database and objects from the pre-upgrade backup. Keep a separate copy of the
