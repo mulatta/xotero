@@ -223,7 +223,8 @@ pub(crate) async fn read(
         Err(query::Unsupported) => return reject(state).await,
     };
     let keys = csv_of(&params, &format!("{kind}Key"));
-    if !keys.is_empty() && listing.format == query::Format::Json {
+    let order_by_keys = listing.sort.key_parameter().is_some();
+    if !keys.is_empty() && listing.format == query::Format::Json && !order_by_keys {
         return batch_read(state, kind, &keys, true).await;
     }
     let name_q = query_params
@@ -237,7 +238,13 @@ pub(crate) async fn read(
         &listing,
         list_kind,
         false,
-        async |conn| Ok(store::query_named(conn, request_library(), kind, &listing, name_q).await?),
+        async |conn| {
+            let selected = order_by_keys.then_some(keys.as_slice());
+            Ok(
+                store::query_named(conn, request_library(), kind, &listing, name_q, selected)
+                    .await?,
+            )
+        },
     )
     .await
     .unwrap_or_else(IntoResponse::into_response)

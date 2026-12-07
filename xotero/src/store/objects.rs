@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
 use crate::envelope::{AttachmentFile, Children, Library, LibraryKind};
-use crate::query::{Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilter};
+use crate::query::{Direction, Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilter};
 
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
@@ -418,6 +418,13 @@ async fn fetch_page(
     Ok((objects, total))
 }
 
+fn order_by_key_list(sql: &mut QueryBuilder<'_, Postgres>, keys: &[String], direction: Direction) {
+    sql.push("array_position(")
+        .push_bind(keys.to_vec())
+        .push(", key) ")
+        .push(direction.sql());
+}
+
 /// Run an item listing: filter, search, sort and page over the stored items.
 pub async fn query_items(
     conn: &mut PgConnection,
@@ -432,10 +439,7 @@ pub async fn query_items(
         &q.listing,
         |sql| {
             if let (Sort::ItemKeyList, Some(keys)) = (q.listing.sort, &q.item_keys) {
-                sql.push("array_position(")
-                    .push_bind(keys.clone())
-                    .push(", key) ")
-                    .push(q.listing.direction.sql());
+                order_by_key_list(sql, keys, q.listing.direction);
             } else {
                 sql.push(q.listing.order_by(q.listing.sort.order_expr()));
             }
@@ -462,19 +466,29 @@ pub async fn query_named(
     kind: &str,
     listing: &Listing,
     name_q: Option<&str>,
+    keys: Option<&[String]>,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
         kind,
         listing,
         |sql| {
-            sql.push(listing.order_by(listing.sort.named_order_expr()));
+            if let Some(keys) = keys {
+                order_by_key_list(sql, keys, listing.direction);
+            } else {
+                sql.push(listing.order_by(listing.sort.named_order_expr()));
+            }
         },
         |sql| {
             sql.push("library_id = ")
                 .push_bind(library_id.get())
                 .push(" and kind = ")
                 .push_bind(kind.to_string());
+            if let Some(keys) = keys {
+                sql.push(" and key = any(")
+                    .push_bind(keys.to_vec())
+                    .push(")");
+            }
             if let Some(since) = listing.since {
                 sql.push(" and version > ").push_bind(since);
             }

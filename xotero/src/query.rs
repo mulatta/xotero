@@ -156,10 +156,12 @@ pub enum Sort {
     AddedBy,
     ServerDateModified,
     ItemKeyList,
+    CollectionKeyList,
+    SearchKeyList,
 }
 
 impl Sort {
-    const ALL: [(&'static str, Sort); 18] = [
+    const ALL: [(&'static str, Sort); 20] = [
         ("dateModified", Sort::DateModified),
         ("dateAdded", Sort::DateAdded),
         ("title", Sort::Title),
@@ -178,6 +180,8 @@ impl Sort {
         ("addedBy", Sort::AddedBy),
         ("serverDateModified", Sort::ServerDateModified),
         ("itemKeyList", Sort::ItemKeyList),
+        ("collectionKeyList", Sort::CollectionKeyList),
+        ("searchKeyList", Sort::SearchKeyList),
     ];
 
     fn parse(value: &str, kind: ListKind) -> Result<Self, Unsupported> {
@@ -186,12 +190,22 @@ impl Sort {
             .find(|(name, _)| *name == value)
             .map(|(_, sort)| *sort)
             .ok_or(Unsupported)?;
-        match kind {
-            ListKind::Items => Ok(sort),
-            ListKind::Collections | ListKind::Searches => match sort {
-                Sort::Title | Sort::DateAdded | Sort::DateModified => Ok(sort),
-                _ => Err(Unsupported),
-            },
+        match (kind, sort) {
+            (ListKind::Collections, Sort::CollectionKeyList)
+            | (ListKind::Searches, Sort::SearchKeyList)
+            | (_, Sort::Title | Sort::DateAdded | Sort::DateModified) => Ok(sort),
+            (_, Sort::CollectionKeyList | Sort::SearchKeyList) => Err(Unsupported),
+            (ListKind::Items, _) => Ok(sort),
+            _ => Err(Unsupported),
+        }
+    }
+
+    pub fn key_parameter(self) -> Option<&'static str> {
+        match self {
+            Sort::ItemKeyList => Some("itemKey"),
+            Sort::CollectionKeyList => Some("collectionKey"),
+            Sort::SearchKeyList => Some("searchKey"),
+            _ => None,
         }
     }
 
@@ -250,7 +264,7 @@ impl Sort {
             Sort::CallNumber => "data->>'callNumber'",
             Sort::Rights => "data->>'rights'",
             Sort::Extra => "data->>'extra'",
-            Sort::ItemKeyList => return None,
+            Sort::ItemKeyList | Sort::CollectionKeyList | Sort::SearchKeyList => return None,
         })
     }
 }
@@ -307,9 +321,15 @@ impl Listing {
 
         // Upstream moves `sort=asc|desc` to the direction of the default sort.
         let raw_sort = params.get("sort");
-        let (sort, sort_direction) = if params.get("order") == Some("itemKeyList") {
+        let key_order = params.get("order").filter(|value| {
+            matches!(
+                *value,
+                "itemKeyList" | "collectionKeyList" | "searchKeyList"
+            )
+        });
+        let (sort, sort_direction) = if let Some(order) = key_order {
             let direction = raw_sort.and_then(|value| Direction::parse(value).ok());
-            (Sort::parse("itemKeyList", kind)?, direction)
+            (Sort::parse(order, kind)?, direction)
         } else {
             match raw_sort {
                 None => (Sort::DateModified, None),
@@ -319,7 +339,11 @@ impl Listing {
                 Some(value) => (Sort::parse(value, kind)?, None),
             }
         };
-        if sort == Sort::ItemKeyList && params.get("itemKey").is_none_or(str::is_empty) {
+        if sort.key_parameter().is_some_and(|key| {
+            params
+                .get(key)
+                .is_none_or(|keys| keys.split(',').all(str::is_empty))
+        }) {
             return Err(Unsupported);
         }
         let direction = match (sort_direction, params.get("direction")) {
@@ -380,8 +404,9 @@ impl Listing {
         if let Some(since) = self.since {
             out.push(("since".into(), since.to_string()));
         }
-        if let Some(keys) = params.get("itemKey") {
-            out.push(("itemKey".into(), keys.into()));
+        let key_parameter = self.sort.key_parameter().unwrap_or("itemKey");
+        if let Some(keys) = params.get(key_parameter) {
+            out.push((key_parameter.into(), keys.into()));
         }
         out.extend(
             params

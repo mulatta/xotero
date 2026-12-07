@@ -5623,6 +5623,54 @@ finally:
         machine.succeed("python3 -u -c " + shlex.quote(retirement_probe), timeout=240)
     )
 
+with subtest("selected collection and search queries preserve the key order"):
+    for prefix in ("/users/101", "/groups/303"):
+        for kind, resource, fixture_keys in (
+            ("collection", "collections", ("SRTCLL22", "SRTCLL23", "SRTCLL24")),
+            ("search", "searches", ("SRTSRC22", "SRTSRC23", "SRTSRC24")),
+        ):
+            url = f"{base}{prefix}/{resource}"
+            rows: list[dict[str, object]] = [
+                {"key": key, "name": f"Ordered {index}", "version": 0}
+                for index, key in enumerate(fixture_keys)
+            ]
+            if kind == "search":
+                for row in rows:
+                    row["conditions"] = []
+            body = shlex.quote(json.dumps(rows))
+            result = machine.succeed(
+                f"curl -fsS -X POST {listing_auth} --data-binary {body} {url}"
+            )
+            assert len(json.loads(result)["successful"]) == len(fixture_keys), result
+
+            selected = f"{fixture_keys[2]},ABSENT22,{fixture_keys[0]},{fixture_keys[2]}"
+            selection = f"{kind}Key={selected}"
+            status, headers, body = listing_get(
+                f"{url}?{selection}&sort={kind}KeyList&limit=1"
+            )
+            assert status == 200, (url, status, body)
+            assert headers["total-results"] == "2", headers
+            assert [item["key"] for item in json.loads(body)] == [fixture_keys[2]], body
+            next_page = next(
+                part.split(">")[0].lstrip(" <")
+                for part in headers["link"].split(", <")
+                if 'rel="next"' in part
+            )
+            status, _, body = listing_get(next_page)
+            assert status == 200 and [item["key"] for item in json.loads(body)] == [
+                fixture_keys[0]
+            ]
+            status, headers, body = listing_get(
+                f"{url}?{selection}&order={kind}KeyList&sort=desc&format=keys"
+            )
+            assert status == 200 and body.splitlines() == [
+                fixture_keys[0],
+                fixture_keys[2],
+            ], body
+            assert headers["total-results"] == "2", headers
+            assert listing_get(f"{url}?sort={kind}KeyList")[0] == 400
+
+
 with subtest("selected item queries intersect filters and preserve page ordering"):
     for prefix, library_id in (("/users/101", 101), ("/groups/303", 303)):
         rows = [
