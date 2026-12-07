@@ -23,19 +23,24 @@ against the code when the task starts, and update this file when it changes.
 - 26 serves short-lived URLs for stored attachments. Chromium reads a
   byte range directly from the bucket and checks that the URL expires.
 - 27 supplies the pinned translation engine.
-- 33 is verified in `nixos-operations`. The migration command reads only the
-  database URL and systemd applies its start rate limit to failed migrations.
+- 33, 34, and 36 are verified in `nixos-operations`. The VM covers the
+  database-only migration command, systemd retry limits, single-server
+  startup, and readiness during dependency outages.
 
 ## Work that can proceed in parallel
 
 - API. Continue 22b, the remaining full-text contract cases in 22c, and the
   writes from 23 as their files become available. Only one change at a time
-  owns shared routes, contract data, or VM drivers. Complete sort-key parity in 22b.
+  owns shared routes, contract data, or VM drivers. Record the verified
+  key-list sorts in the Task 22b inventory.
 - External Web Library. The pinned UI exercises session edits and separate
   HTTPS origins in both [browser checks](TESTING.md#tier-2-real-browser-web-library).
   Complete the remaining feature coverage and request baselines in Task 39.
-- Operations. Continue 33, then 34. Work on 35 and 36 in sequence alongside
-  the other lanes.
+- Operations. Finish the runtime limits in 35 and open a restored attachment
+  through the pinned Web Library for 37.
+- Release. Keep the support inventory and the tested workflow table current
+  as each check passes. Run Task 40 and the final audits after the browser
+  and operations checks meet the release criteria.
 
 ## Dependencies
 

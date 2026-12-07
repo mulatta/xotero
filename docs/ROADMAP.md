@@ -261,11 +261,11 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - [ ] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
     `itemKey`, `includeTrashed`, `annotationType`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs. Also
-    accept the `itemKeyList`, `collectionKeyList` and `searchKeyList` sorts
-    that 22a rejects with 400, and prove with fixtures that `format=versions`
-    omits trashed items unless `includeTrashed` is set. Verify tag deletion
-    fixtures for both libraries. Task 19 exercises the personal route with
-    the `tags` parameter.
+    record proof for the `itemKeyList`, `collectionKeyList`, and
+    `searchKeyList` sorts already exercised by `nixos-sync` in both scopes.
+    Record proof that `format=versions` omits trashed items unless
+    `includeTrashed` is set. Verify tag deletion fixtures for both libraries.
+    Task 19 exercises the personal route with the `tags` parameter.
   - [ ] 22c. Preserve the verified group JSON, versions, paging and membership
     behavior. The full-text index and per-item PUT are implemented. Finish
     the partial version-list, per-item and bulk-write contract cases.
@@ -366,9 +366,15 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - The operations VM rejects duplicate starts and migrations, checks that the
     active upload and database state survive, and restarts after lock loss.
 - [ ] 35. Drain SIGTERM and bound runtime operations
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; actual systemd SIGTERM reaches clean bounded exit with durable state.
-- [ ] 36. Add precise liveness and readiness
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; dependency transitions yield correct liveness/readiness.
+  - The operations VM checks systemd SIGTERM, preservation of committed
+    state, completion of an in-flight request, and exit when the drain
+    deadline expires.
+  - Finish the database pool, HTTP, and object storage limits and verify how
+    requests behave when they reach those limits.
+- [x] 36. Add precise liveness and readiness
+  - The operations VM checks that `/health/live` stays up and
+    `/health/ready` returns 503 when either PostgreSQL or RustFS is
+    unavailable. Readiness returns 204 after the dependency recovers.
 - [ ] 37. Prove backup, restore and upgrade recovery
   - The operations VM restores all fixture tables and sequences to a separate
     database and copies the backup into a second RustFS instance with its own
@@ -446,13 +452,13 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 
 - [x] Handle `SIGTERM` as a graceful shutdown signal and verify in the NixOS
   service test. See Task 35 for remaining runtime timeouts.
-- [ ] Add liveness and readiness endpoints with documented PostgreSQL and object
-  storage semantics. Plan Task 36.
+- [x] Add liveness and readiness endpoints with documented PostgreSQL and object
+  storage semantics. See Task 36.
 - [ ] Configure database pool, request, and S3 timeouts. Uploads have a
   separate timeout and the HTTP shutdown deadline is 20 seconds. Plan Task 35.
 - [ ] Add request concurrency limits. Upload limits exist.
-- [ ] Exercise backup and restore for metadata, full text, and attachment bytes.
-  Plan Task 37.
+- [ ] Open a restored attachment in the pinned Web Library. See Task 37 for
+  the database and bucket checks already in the operations VM.
 - [ ] Bound retention of pending uploads with an unknown remote outcome. Each
   interrupted upload keeps a row forever, and cleanup retries its object
   deletion every minute. The bound must outlast any late remote write.

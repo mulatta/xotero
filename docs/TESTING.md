@@ -114,11 +114,13 @@ committed full text and read stored annotations. Browser-initiated reindexing
 and annotation creation still need coverage. Group upload and replacement
 have no browser pass in this matrix. Group member self-removal is deferred.
 
-The verification revision passed the four server VMs and the exports VM.
-The operations VM covers fresh and upgraded databases, migration startup
-failure, and a database restore that preserves creator sort order. Production
-readiness still requires Tasks 33 to 38, including recovery with a separate
-database, bucket, and credentials, and audits F1 to F4. See the
+The operations VM covers fresh and upgraded databases, failed migration
+retries, single-server startup, SIGTERM and its drain deadline, and health
+checks during dependency outages. It restores a separate database and
+RustFS bucket, checks the restored metadata, and downloads attachments
+through a Web session. Task 37 still requires opening a restored attachment
+in the pinned Web Library. Production readiness also requires the remaining
+runtime limits and audits F1 to F4. See the
 [release plan](ROADMAP.md#wave-f-operations-and-release-gates).
 
 ### Role and isolation coverage

@@ -162,9 +162,13 @@ Implemented and covered by NixOS VM tests:
 - personal and private group libraries with role-based access
 - the read and query API, including search, filters, sorting, and pagination
 
-Remaining work includes external Web Library compatibility, full public API
-coverage, health endpoints, graceful shutdown, and backup and restore
-drills. A future [MCP adapter](docs/ROADMAP.md#mcp-integration) will use the same
+The operations VM also checks database-only migration, single-server
+startup, SIGTERM with requests in flight, health probes, and recovery in a
+separate database and bucket. The recovery check in the pinned Web Library
+is still open. See the [browser workflows](docs/TESTING.md#verified-web-library-workflows)
+for tested features and the [roadmap](docs/ROADMAP.md#current-work) for
+remaining API, browser, and release work.
+A future [MCP adapter](docs/ROADMAP.md#mcp-integration) will use the same
 public HTTP API with user-owned keys.
 
 ## Development
