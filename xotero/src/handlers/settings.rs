@@ -12,8 +12,8 @@ use serde_json::{json, Map, Value};
 use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
-    conflict, csv_of, current_headers, if_modified_since, precondition, since_check, since_of,
-    version_headers,
+    conflict, csv_of, current_headers, if_modified_since, optional_version_header, since_check,
+    since_of, version_headers,
 };
 use crate::store::{SettingEdit, SettingEditResult};
 use crate::{store, AppState};
@@ -180,9 +180,9 @@ pub(crate) async fn settings_write(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let expected = match precondition(&headers) {
-        Ok(v) => v,
-        Err(rejection) => return rejection.into_response(),
+    let expected = match optional_version_header(&headers) {
+        Ok(version) => version,
+        Err(message) => return setting_error(StatusCode::BAD_REQUEST, message),
     };
     let value: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     match store::write_settings(
@@ -193,7 +193,7 @@ pub(crate) async fn settings_write(
             config: &state.config,
         },
         value,
-        Some(expected),
+        expected,
     )
     .await
     {
@@ -216,9 +216,9 @@ pub(crate) async fn settings_delete(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let expected = match precondition(&headers) {
-        Ok(v) => v,
-        Err(rejection) => return rejection.into_response(),
+    let expected = match optional_version_header(&headers) {
+        Ok(version) => version,
+        Err(message) => return setting_error(StatusCode::BAD_REQUEST, message),
     };
     let keys = csv_of(&params, "settingKey");
     match store::delete_settings(
@@ -229,7 +229,7 @@ pub(crate) async fn settings_delete(
             config: &state.config,
         },
         &keys,
-        Some(expected),
+        expected,
     )
     .await
     {

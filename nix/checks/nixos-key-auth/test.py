@@ -2205,6 +2205,50 @@ with subtest("group files revalidate policy and grants across upload steps"):
     assert http_code("/groups/303/items/XLDATT22/file", bob) == "404"
     psql("delete from api_keys where id = 1008")
 
+with subtest("private-group bulk settings accept an omitted version guard"):
+    group_settings_path = "/groups/303/settings"
+    delete_group_setting = f"{group_settings_path}?settingKey=bulkSetting"
+
+    def group_settings_version():
+        headers = machine.succeed(
+            f"curl -sf -D - -o /dev/null {api_headers} "
+            f"-H 'Zotero-API-Key: {alice}' {base}{group_settings_path}"
+        )
+        return int(response_header(headers, "Last-Modified-Version"))
+
+    before_group_write = group_settings_version()
+    group_write_status = http_code(
+        group_settings_path,
+        alice,
+        method="POST",
+        body='{"bulkSetting":{"value":"saved"}}',
+    )
+    assert group_write_status == "204", ("unguarded POST", group_write_status)
+    group_bulk_version = group_settings_version()
+    assert group_bulk_version == before_group_write + 1
+    group_settings = get_json(group_settings_path, alice)
+    assert group_settings["bulkSetting"] == {
+        "value": "saved",
+        "version": group_bulk_version,
+    }
+    for guard, expected_status in ((before_group_write, "412"), ("invalid", "400")):
+        for method, path, body in (
+            ("POST", group_settings_path, '{"bulkSetting":{"value":"rejected"}}'),
+            ("DELETE", delete_group_setting, None),
+        ):
+            status = http_code(path, alice, method=method, body=body, version=guard)
+            assert status == expected_status, (method, guard, status)
+            assert group_settings_version() == group_bulk_version
+            assert get_json(group_settings_path, alice) == group_settings
+    group_delete_status = http_code(delete_group_setting, alice, method="DELETE")
+    assert group_delete_status == "204", ("unguarded DELETE", group_delete_status)
+    assert group_settings_version() == group_bulk_version + 1
+    assert "bulkSetting" not in get_json(group_settings_path, alice)
+    deleted_group_settings = get_json(
+        f"/groups/303/deleted?since={group_bulk_version}", alice
+    )
+    assert deleted_group_settings["settings"] == ["bulkSetting"]
+
 with subtest("static recovery key remains bound to the bootstrap user"):
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {recovery}' {base}/keys/current |

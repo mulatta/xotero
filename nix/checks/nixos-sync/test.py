@@ -1474,6 +1474,47 @@ with subtest("settings round-trip through write, read and delete"):
         f"curl -sf '{base}/users/1/deleted?since=0' {auth} | jq -e '.settings | index(\"tagColors\")'"
     )
 
+with subtest("personal bulk settings accept an omitted version guard"):
+    personal_settings_url = f"{base}/users/1/settings"
+    delete_bulk_setting = f"-X DELETE '{personal_settings_url}?settingKey=bulkSetting'"
+    before_bulk_write = int(library_version())
+    bulk_write_status = http_code(
+        f"-X POST {personal_settings_url} {auth} "
+        """-d '{"bulkSetting":{"value":"saved"}}'"""
+    )
+    assert bulk_write_status == "204", ("unguarded POST", bulk_write_status)
+    bulk_version = int(library_version())
+    assert bulk_version == before_bulk_write + 1
+    bulk_settings = json.loads(
+        machine.succeed(f"curl -sf {personal_settings_url} {auth}")
+    )
+    assert bulk_settings["bulkSetting"] == {"value": "saved", "version": bulk_version}
+    replace_bulk_setting = (
+        f"-X POST {personal_settings_url} "
+        """-d '{"bulkSetting":{"value":"rejected"}}'"""
+    )
+    for guard, expected_status in ((before_bulk_write, "412"), ("invalid", "400")):
+        header = f"-H 'If-Unmodified-Since-Version: {guard}'"
+        for request in (replace_bulk_setting, delete_bulk_setting):
+            status = http_code(f"{request} {auth} {header}")
+            assert status == expected_status, (request, guard, status)
+            assert int(library_version()) == bulk_version
+            assert (
+                json.loads(machine.succeed(f"curl -sf {personal_settings_url} {auth}"))
+                == bulk_settings
+            )
+    bulk_delete_status = http_code(f"{delete_bulk_setting} {auth}")
+    assert bulk_delete_status == "204", ("unguarded DELETE", bulk_delete_status)
+    assert int(library_version()) == bulk_version + 1
+    assert "bulkSetting" not in json.loads(
+        machine.succeed(f"curl -sf {personal_settings_url} {auth}")
+    )
+    deleted_settings_url = f"{base}/users/1/deleted?since={bulk_version}"
+    deleted_settings = json.loads(
+        machine.succeed(f"curl -sf '{deleted_settings_url}' {auth}")
+    )
+    assert deleted_settings["settings"] == ["bulkSetting"]
+
 with subtest("deleted tag feed returns tag names as strings"):
     creation = machine.succeed(
         f"curl -sS -w '\\nTASK19_HTTP_STATUS=%{{http_code}}' "
