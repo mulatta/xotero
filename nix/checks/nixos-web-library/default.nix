@@ -37,31 +37,20 @@ let
       proxy_set_header Cookie "";
     '';
   };
-  version = "1.8.3";
-  release = testPkgs.fetchurl {
-    url = "https://github.com/zotero/web-library/releases/download/v${version}/web-library-v${version}.zip";
-    hash = "sha256-TVt9+bq6tF1NpRnBlDs8mViFEfljJo7JsInswmuhUFA=";
-  };
-  webAssets =
-    testPkgs.runCommand "web-library-v${version}-test-host"
-      {
-        nativeBuildInputs = [ testPkgs.unzip ];
-      }
-      ''
-        unzip -q ${release}
-        mkdir "$out"
-        mv web-library-v${version}/static "$out/"
-        mkdir "$out/csl"
-        cp ${./style-catalog.json} "$out/csl/catalog.json"
-        for style in ${./csl}/*.csl; do
-          cp "$style" "$out/csl/$(basename "$style" .csl)"
-        done
-        substitute ${./host.html} "$out/index.html" \
-          --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
-          --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}' \
-          --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}' \
-          --replace-fail '@recognizerOrigin@' 'https://${recognizerHost}'
-      '';
+  webAssets = testPkgs.runCommand "web-library-test-host" { } ''
+    mkdir "$out"
+    ln -s ${testPkgs.web-library}/share/web-library/static "$out/static"
+    mkdir "$out/csl"
+    cp ${./style-catalog.json} "$out/csl/catalog.json"
+    for style in ${./csl}/*.csl; do
+      cp "$style" "$out/csl/$(basename "$style" .csl)"
+    done
+    substitute ${./host.html} "$out/index.html" \
+      --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
+      --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}' \
+      --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}' \
+      --replace-fail '@recognizerOrigin@' 'https://${recognizerHost}'
+  '';
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-web-library${testPkgs.lib.optionalString crossOrigin "-cross-origin"}";

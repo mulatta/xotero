@@ -5,9 +5,10 @@
   jq,
 }:
 
-# zotero-schema publishes no releases, so the pin follows a Web Library
-# release: serve the exact schema commit that release vendors as its
-# modules/zotero-schema submodule, which is what that client expects.
+let
+  inherit ((lib.importJSON ../../../checks/contracts/data/web-api.json).sources) WEB;
+in
+
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "zotero-schema";
   version = "0-unstable-web-library-${finalAttrs.passthru.webLibraryVersion}";
@@ -15,7 +16,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   src = fetchFromGitHub {
     owner = "zotero";
     repo = "zotero-schema";
-    rev = "b86c79b56479cadac3288e1f122cf34ef04e8809";
+    rev = WEB.gitlinks."modules/zotero-schema";
     hash = "sha256-sdFeoorYP8oSP2NRhMijL7gOFgW7RCnSQo+tMHIcNvc=";
   };
 
@@ -28,7 +29,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook postInstall
   '';
 
-  passthru.webLibraryVersion = "1.8.3";
+  passthru.webLibraryVersion = WEB.version;
 
   meta = {
     description = "Zotero data schema pinned to the commit Web Library ${finalAttrs.passthru.webLibraryVersion} vendors";

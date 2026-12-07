@@ -56,6 +56,7 @@
     in
     {
       overlays.default = final: prev: {
+        web-library = prev.callPackage ./nix/packages/web-library { inherit (final) zotero-schema; };
         xotero = prev.callPackage ./nix/packages/xotero { inherit (final) zotero-schema; };
         translation-server = prev.callPackage ./nix/packages/translation-server { };
         zotero-schema = prev.callPackage ./nix/packages/zotero-schema { };
@@ -71,6 +72,7 @@
         in
         {
           inherit zotero-schema;
+          web-library = pkgs.callPackage ./nix/packages/web-library { inherit zotero-schema; };
           translation-server = pkgs.callPackage ./nix/packages/translation-server { };
           xotero = pkgs.callPackage ./nix/packages/xotero { inherit zotero-schema; };
         }
