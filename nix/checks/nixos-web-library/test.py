@@ -316,7 +316,7 @@ with subtest("A reader opens the selected book's attachments in five fresh profi
     failed_profiles = []
     for profile in range(1, 6):
         status, output = machine.execute(
-            f"cd /etc/xotero-test && python -m browser --children {profile} {shlex.quote(api_origin)}"
+            f"cd /etc/xotero-test && python -m attachment_exploration {profile} {shlex.quote(api_origin)}"
         )
         print(output, flush=True)
         machine.copy_from_machine(f"/tmp/web-library-children-{profile}.json")

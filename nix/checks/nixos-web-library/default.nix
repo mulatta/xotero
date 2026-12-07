@@ -350,6 +350,7 @@ testPkgs.testers.runNixOSTest {
     systemd.services.xotero.after = [ "rustfs.service" ];
 
     environment.etc."xotero-test/selected_exports.py".source = ./selected_exports.py;
+    environment.etc."xotero-test/attachment_exploration.py".source = ./attachment_exploration.py;
     environment.etc."xotero-test/browser.py".source = ./browser.py;
     environment.etc."xotero-test/identifiers.py".source = ./identifiers.py;
     environment.etc."xotero-test/citation_clipboard.py".source = ./citation_clipboard.py;
