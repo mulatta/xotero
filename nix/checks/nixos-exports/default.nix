@@ -36,15 +36,9 @@ testPkgs.testers.runNixOSTest {
         };
       };
 
-      services.rustfs = {
-        enable = true;
-        package = import ../rustfs.nix { inherit inputs pkgs; };
-        environmentFile = toString (
-          testPkgs.writeText "rustfs-secrets.env" ''
-            RUSTFS_ACCESS_KEY=rustfsadmin
-            RUSTFS_SECRET_KEY=rustfsadmin
-          ''
-        );
+      services.rustfs = import ../rustfs.nix {
+        inherit inputs;
+        pkgs = testPkgs;
       };
 
       environment.systemPackages = [

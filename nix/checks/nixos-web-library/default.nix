@@ -104,15 +104,10 @@ testPkgs.testers.runNixOSTest {
       webLibraryOrigin = "https://${host}";
     };
 
-    services.rustfs = {
-      enable = true;
-      package = import ../rustfs.nix { inherit inputs pkgs; };
-      environmentFile = toString (
-        testPkgs.writeText "web-test-rustfs.env" ''
-          RUSTFS_ACCESS_KEY=rustfsadmin
-          RUSTFS_SECRET_KEY=rustfsadmin
-        ''
-      );
+    services.rustfs = import ../rustfs.nix {
+      inherit inputs;
+      pkgs = testPkgs;
+      environmentFileName = "web-test-rustfs.env";
     };
 
     services.redis.servers.stream = {

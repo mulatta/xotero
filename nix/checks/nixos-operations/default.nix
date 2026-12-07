@@ -31,15 +31,9 @@ testPkgs.testers.runNixOSTest {
       };
     };
 
-    services.rustfs = {
-      enable = true;
-      package = import ../rustfs.nix { inherit inputs pkgs; };
-      environmentFile = toString (
-        testPkgs.writeText "rustfs-secrets.env" ''
-          RUSTFS_ACCESS_KEY=rustfsadmin
-          RUSTFS_SECRET_KEY=rustfsadmin
-        ''
-      );
+    services.rustfs = import ../rustfs.nix {
+      inherit inputs;
+      pkgs = testPkgs;
     };
 
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
@@ -81,15 +75,12 @@ testPkgs.testers.runNixOSTest {
 
   nodes.restore = {
     networking.firewall.allowedTCPPorts = [ 9000 ];
-    services.rustfs = {
-      enable = true;
-      package = import ../rustfs.nix { inherit inputs pkgs; };
-      environmentFile = toString (
-        testPkgs.writeText "restore-rustfs-secrets.env" ''
-          RUSTFS_ACCESS_KEY=restore-access
-          RUSTFS_SECRET_KEY=restore-secret
-        ''
-      );
+    services.rustfs = import ../rustfs.nix {
+      inherit inputs;
+      pkgs = testPkgs;
+      environmentFileName = "restore-rustfs-secrets.env";
+      accessKey = "restore-access";
+      secretKey = "restore-secret";
     };
   };
 

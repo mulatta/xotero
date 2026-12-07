@@ -25,15 +25,10 @@ testPkgs.testers.runNixOSTest {
     services.postgresql.authentication = testPkgs.lib.mkAfter ''
       host all all 127.0.0.1/32 trust
     '';
-    services.rustfs = {
-      enable = true;
-      package = import ../rustfs.nix { inherit inputs pkgs; };
-      environmentFile = toString (
-        testPkgs.writeText "admin-rustfs.env" ''
-          RUSTFS_ACCESS_KEY=rustfsadmin
-          RUSTFS_SECRET_KEY=rustfsadmin
-        ''
-      );
+    services.rustfs = import ../rustfs.nix {
+      inherit inputs;
+      pkgs = testPkgs;
+      environmentFileName = "admin-rustfs.env";
     };
     environment.etc."xotero-test/v15-migrations".source = migrationsThrough "0015";
     environment.etc."xotero-test/v16-migrations".source = migrationsThrough "0016";
