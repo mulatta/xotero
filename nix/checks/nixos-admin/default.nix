@@ -3,25 +3,7 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
-  migrationsThrough =
-    version:
-    testPkgs.linkFarm "xotero-${version}-migrations" (
-      map
-        (name: {
-          inherit name;
-          path = ../../../xotero/migrations + "/${name}";
-        })
-        (
-          builtins.filter (name: builtins.substring 0 4 name <= version) (
-            builtins.attrNames (builtins.readDir ../../../xotero/migrations)
-          )
-        )
-    );
-  v15Migrations = migrationsThrough "0015";
-  v16Migrations = migrationsThrough "0016";
-  v18Migrations = migrationsThrough "0018";
-  v19Migrations = migrationsThrough "0019";
-  v20Migrations = migrationsThrough "0020";
+  migrationsThrough = import ../migrations-through.nix { pkgs = testPkgs; };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-admin";
@@ -53,11 +35,11 @@ testPkgs.testers.runNixOSTest {
         ''
       );
     };
-    environment.etc."xotero-test/v15-migrations".source = v15Migrations;
-    environment.etc."xotero-test/v16-migrations".source = v16Migrations;
-    environment.etc."xotero-test/v18-migrations".source = v18Migrations;
-    environment.etc."xotero-test/v19-migrations".source = v19Migrations;
-    environment.etc."xotero-test/v20-migrations".source = v20Migrations;
+    environment.etc."xotero-test/v15-migrations".source = migrationsThrough "0015";
+    environment.etc."xotero-test/v16-migrations".source = migrationsThrough "0016";
+    environment.etc."xotero-test/v18-migrations".source = migrationsThrough "0018";
+    environment.etc."xotero-test/v19-migrations".source = migrationsThrough "0019";
+    environment.etc."xotero-test/v20-migrations".source = migrationsThrough "0020";
     environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
     environment.etc."xotero-test/kdf".text = "0123456789abcdef0123456789abcdef";
     environment.etc."xotero-test/recovery-key".text = "fixture-recovery";
