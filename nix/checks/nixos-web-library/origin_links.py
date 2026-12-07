@@ -7,12 +7,57 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import TypedDict
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import Browser, Page, Playwright, expect, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    Page,
+    Playwright,
+    Response,
+    expect,
+    sync_playwright,
+)
 
 UI_ORIGIN = "https://library.example.test"
 BLOB_KEY = "origin-links/WEBFULL2"
+
+
+class NetworkResponse(TypedDict):
+    method: str
+    origin: str
+    path: str
+    resource: str
+    status: int
+
+
+def response_record(response: Response) -> NetworkResponse | None:
+    request = response.request
+    url = urlsplit(request.url)
+    if url.scheme not in {"http", "https"}:
+        return None
+    return {
+        "method": request.method,
+        "origin": f"{url.scheme}://{url.netloc}",
+        "path": url.path,
+        "resource": request.resource_type,
+        "status": response.status,
+    }
+
+
+def matches_search(
+    response: Response, api_origin: str, items_path: str, term: str, mode: str
+) -> bool:
+    url = urlsplit(response.url)
+    query = parse_qs(url.query)
+    return (
+        response.url.startswith(api_origin + "/")
+        and response.request.method == "GET"
+        and url.path == items_path + "/top"
+        and query.get("q") == [term]
+        and query.get("qmode") == [mode]
+        and query.get("format", ["json"]) == ["json"]
+    )
 
 
 def seed_links(payload: bytes) -> None:

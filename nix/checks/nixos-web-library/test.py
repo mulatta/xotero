@@ -550,7 +550,7 @@ with subtest(
     machine.succeed("systemctl start identifier-translation.service")
     machine.wait_for_open_port(1971)
     status, output = machine.execute(
-        f"cd /etc/xotero-test && python -m browser --identifier {shlex.quote(api_origin)}"
+        f"cd /etc/xotero-test && python -m identifiers --identifier {shlex.quote(api_origin)}"
     )
     machine.copy_from_machine("/var/log/nginx/identifier.log")
     machine.copy_from_machine("/var/log/nginx/pubmed.log")
@@ -568,7 +568,7 @@ with subtest(
 
 with subtest("Add By Identifier saves a DOI article and an arXiv preprint"):
     machine.succeed(
-        f"cd /etc/xotero-test && python -m browser --doi-arxiv {shlex.quote(api_origin)}"
+        f"cd /etc/xotero-test && python -m identifiers --doi-arxiv {shlex.quote(api_origin)}"
     )
     lookups = machine.succeed("cat /var/log/nginx/identifier-metadata.log").splitlines()
     assert lookups == [
@@ -592,7 +592,7 @@ with subtest("Add By Identifier saves and reloads a book from an ISBN"):
     before = len(machine.succeed(f"cat {identifier_log}").splitlines())
     assert not machine.succeed(book_query).strip()
     status, output = machine.execute(
-        f"cd /etc/xotero-test && python -m browser --isbn {shlex.quote(api_origin)}"
+        f"cd /etc/xotero-test && python -m identifiers --isbn {shlex.quote(api_origin)}"
     )
     print(output, flush=True)
     received = machine.succeed(f"cat {identifier_log}").splitlines()[before:]
