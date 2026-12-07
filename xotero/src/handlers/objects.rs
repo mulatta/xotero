@@ -859,6 +859,17 @@ mod tests {
     }
 
     #[test]
+    fn batch_payload_rejects_malformed_top_level_keys() {
+        for key in ["HASOABC2", "HAS0ABC2", "SHORTKY", "TOOLONGKY", "lowercs2"] {
+            let failure = batch_object(json!({"key": key, "itemType": "book"}))
+                .err()
+                .unwrap_or_else(|| panic!("accepted malformed key {key}"));
+            assert_eq!(failure.code, 400);
+            assert_eq!(failure.key.as_deref(), Some(key));
+        }
+    }
+
+    #[test]
     fn batch_report_uses_original_indices() {
         let data = json!({"key": "FRESH222", "version": 13, "title": "Spring"});
         let changed = store::BatchOutcome::Changed {
