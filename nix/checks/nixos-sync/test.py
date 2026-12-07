@@ -3425,6 +3425,13 @@ for k in objects:
     request(personal + "/items/" + k, token="testtoken")
 
 write(group, "items", objects)
+write(fixture_personal, "items", {name: objects[name] for name in ("HRT22222", "HZNT2222")})
+fixture_root = fixture_personal + "/items/HRT22222"
+fixture_version = int(request(fixture_root)[0]["Last-Modified-Version"])
+request(fixture_root, "DELETE", version=fixture_version, expected=204)
+request(fixture_personal + "/items/HZNT2222", expected=404)
+assert sorted(feed(fixture_personal, fixture_version)["items"]) == ["HRT22222", "HZNT2222"]
+request(group + "/items/HZNT2222")
 write(fixture_personal, "items", {"HRT22222": objects["HRT22222"]})
 root = group + "/items/HRT22222"
 attachment = group + "/items/HATT2222"
@@ -4061,25 +4068,6 @@ with subtest("selected item queries intersect filters and preserve page ordering
             f"{base}/groups/303/items?format={fmt}&itemKey=SELAAA22",
             restricted_auth,
         )[0] == 403
-
-with subtest("deleting a parent reports its children in the same library deletion feed"):
-    for prefix in ("/users/101", "/groups/303"):
-        for key, data in (
-            ("PARENT22", {"itemType": "book", "title": "Parent"}),
-            ("CHILD222", {"itemType": "note", "parentItem": "PARENT22", "note": "Child"}),
-        ):
-            url = f"{base}{prefix}/items/{key}"
-            payload = shlex.quote(json.dumps(data))
-            assert http_code(f"-X PUT {url} {listing_auth} -H 'If-Unmodified-Since-Version: 0' -d {payload}") == "204"
-    parent = f"{base}/users/101/items/PARENT22"
-    status, headers, _ = listing_get(parent)
-    assert status == 200
-    version = int(headers["last-modified-version"])
-    assert http_code(f"-X DELETE {parent} {listing_auth} -H 'If-Unmodified-Since-Version: {version}'") == "204"
-    assert listing_get(f"{base}/users/101/items/CHILD222")[0] == 404
-    status, _, body = listing_get(f"{base}/users/101/deleted?since={version}")
-    assert status == 200 and {"PARENT22", "CHILD222"} <= set(json.loads(body)["items"])
-    assert listing_get(f"{base}/groups/303/items/CHILD222")[0] == 200
 
 with subtest("scoped tags count matching visible items"):
     shared = "r2 shared"
