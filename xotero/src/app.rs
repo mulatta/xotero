@@ -1282,42 +1282,71 @@ mod body_tests {
         }
     }
 
+    fn gzip_login_request(body: impl Into<Body>) -> Request<Body> {
+        Request::post("/login")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("content-encoding", "gzip")
+            .body(body.into())
+            .unwrap()
+    }
+
+    fn gzip_login_form(decoded_size: usize) -> Vec<u8> {
+        let mut form = b"padding=".to_vec();
+        form.resize(decoded_size, b'x');
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&form).unwrap();
+        encoder.finish().unwrap()
+    }
+
     #[tokio::test]
     async fn corrupt_gzip_is_bad_request_instead_of_raw_fallback() {
-        let request = Request::post("/login")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("content-encoding", "gzip")
-            .body(Body::from("not gzip"))
+        let response = test_router()
+            .oneshot(gzip_login_request("not gzip"))
+            .await
             .unwrap();
-        let response = test_router().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
-    async fn truncated_gzip_is_bad_request_instead_of_raw_fallback() {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(b"padding=data").unwrap();
-        let mut gzip = encoder.finish().unwrap();
-        gzip.truncate(gzip.len() - 4);
-        let request = Request::post("/login")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("content-encoding", "gzip")
-            .body(Body::from(gzip))
+    async fn public_login_gzip_accepts_decoded_limit_and_rejects_extra_byte() {
+        let router = test_router();
+        let response = router
+            .clone()
+            .oneshot(gzip_login_request(gzip_login_form(1024 * 1024)))
+            .await
             .unwrap();
-        let response = test_router().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(body, "missing verified OIDC identity");
 
-    #[tokio::test]
-    async fn public_gzip_decoded_limit_plus_one_is_rejected() {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&vec![b'x'; 1024 * 1024 + 1]).unwrap();
-        let request = Request::get("/login")
-            .header("content-encoding", "gzip")
-            .body(Body::from(encoder.finish().unwrap()))
+        let response = router
+            .oneshot(gzip_login_request(gzip_login_form(1024 * 1024 + 1)))
+            .await
             .unwrap();
-        let response = test_router().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn public_login_gzip_validates_trailer_at_decoded_limit() {
+        let mut truncated = gzip_login_form(1024 * 1024);
+        let mut bad_crc = truncated.clone();
+        let crc = bad_crc.len() - 8;
+        bad_crc[crc] ^= 1;
+        truncated.truncate(truncated.len() - 4);
+
+        let router = test_router();
+        let truncated_response = router
+            .clone()
+            .oneshot(gzip_login_request(truncated))
+            .await
+            .unwrap();
+        let bad_crc_response = router.oneshot(gzip_login_request(bad_crc)).await.unwrap();
+        assert_eq!(
+            (truncated_response.status(), bad_crc_response.status()),
+            (StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST)
+        );
     }
 
     #[tokio::test]

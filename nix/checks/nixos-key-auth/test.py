@@ -126,19 +126,18 @@ def body_admission_snapshot():
     )
 
 
-def gzip_body_status(path, size, token=None, corruption="", version=None):
+def gzip_body_status(path, size, token, corruption="", version=None):
     script = f"""
 import http.client
 import json
 import zlib
-prefix = b"padding=" if {path!r} == "/login" else b'[{{"key":"BNDRY222","itemType":"book"}}]'
-padding = b"x" if {path!r} == "/login" else b" "
+prefix = b'[{{"key":"BNDRY222","itemType":"book"}}]'
 compressor = zlib.compressobj(wbits=31)
 chunks = [compressor.compress(prefix)]
 remaining = {size} - len(prefix)
 while remaining:
     count = min(remaining, 65536)
-    chunks.append(compressor.compress(padding * count))
+    chunks.append(compressor.compress(b" " * count))
     remaining -= count
 chunks.append(compressor.flush())
 payload = b"".join(chunks)
@@ -146,10 +145,11 @@ if {corruption!r} == "truncated":
     payload = payload[:-4]
 if {corruption!r} == "crc":
     payload = payload[:-8] + bytes([payload[-8] ^ 1]) + payload[-7:]
-headers = {{"Content-Encoding": "gzip", "Content-Type": "application/x-www-form-urlencoded"
-           if {path!r} == "/login" else "application/json"}}
-if {token!r} is not None:
-    headers["Zotero-API-Key"] = {token!r}
+headers = {{
+    "Content-Encoding": "gzip",
+    "Content-Type": "application/json",
+    "Zotero-API-Key": {token!r},
+}}
 if {version!r} is not None:
     headers["If-Unmodified-Since-Version"] = str({version!r})
 connection = http.client.HTTPConnection("127.0.0.1", 8189, timeout=30)
@@ -2502,10 +2502,7 @@ with subtest("revocation takes effect on the next request"):
 
 with subtest("gzip admission enforces exact public and authenticated boundaries"):
     before = body_admission_snapshot()
-    assert gzip_body_status("/login", 1024 * 1024) == "403"
-    assert gzip_body_status("/login", 1024 * 1024 + 1) == "413"
     for corruption in ("truncated", "crc"):
-        assert gzip_body_status("/login", 1024 * 1024, corruption=corruption) == "400"
         assert gzip_body_status("/users/101/items", 64, recovery, corruption) == "400"
     assert (
         gzip_body_status("/users/101/items", 256 * 1024 * 1024 + 1, recovery) == "413"
