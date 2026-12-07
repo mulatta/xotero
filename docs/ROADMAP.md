@@ -370,12 +370,16 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 - [ ] 36. Add precise liveness and readiness
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L`; dependency transitions yield correct liveness/readiness.
 - [ ] 37. Prove backup, restore and upgrade recovery
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-operations -L` restores separate DB/bucket/secret fixture and verifies full logical manifest plus Web login/file retrieval.
+  - The operations VM restores all fixture tables and sequences to a separate
+    database and copies the backup into a second RustFS instance with its own
+    bucket and credentials. It opens a Web session and compares the signed
+    original and compressed attachment downloads with the source.
+  - Exercise the recovery workflow in the pinned Web Library and publish the
+    operator procedure.
 - [x] 38. Verify standalone backend release outputs
   - The Linux backend, pinned schema and optional translation engine build as
-    separate outputs. The checked backend closure contains neither Web Library
-    nor Chromium. The operations VM starts and exercises the standalone
-    backend.
+    separate outputs. The backend closure installs independently of Web Library
+    and Chromium. The operations VM starts and exercises the standalone backend.
 
 ### Wave G: Web workflows and handoff
 
