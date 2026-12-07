@@ -532,6 +532,290 @@ mod body_tests {
         }
     }
 
+    mod public_metadata {
+        use std::collections::BTreeSet;
+
+        use axum::body::{to_bytes, Body};
+        use axum::http::{header, Request, StatusCode};
+        use axum::response::Response;
+        use axum::Router;
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        use super::test_router;
+        use crate::metadata::SCHEMA_JSON;
+
+        async fn get(router: &Router, path: &str) -> Response {
+            router
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+        }
+
+        async fn get_json(router: &Router, path: &str) -> Value {
+            let response = get(router, path).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "application/json",
+                "{path}"
+            );
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice(&body).unwrap_or_else(|error| panic!("{path}: {error}"))
+        }
+
+        fn column<'a>(rows: &'a [Value], key: &str) -> Vec<&'a str> {
+            rows.iter().map(|row| row[key].as_str().unwrap()).collect()
+        }
+
+        fn assert_template(actual: &Value, expected: &Value, case: &str) {
+            assert_eq!(
+                actual.as_object().unwrap().iter().collect::<Vec<_>>(),
+                expected.as_object().unwrap().iter().collect::<Vec<_>>(),
+                "{case}"
+            );
+        }
+
+        #[tokio::test]
+        async fn global_lists_follow_the_pinned_schema() {
+            let router = test_router();
+            let schema: Value = serde_json::from_slice(SCHEMA_JSON).unwrap();
+            let item_types = schema["itemTypes"].as_array().unwrap();
+
+            let body = get_json(&router, "/itemTypes?locale=fr").await;
+            let listed = body.as_array().unwrap();
+            let expected_types: BTreeSet<_> = column(item_types, "itemType")
+                .into_iter()
+                .filter(|name| !matches!(*name, "attachment" | "annotation"))
+                .collect();
+            assert_eq!(listed.len(), expected_types.len());
+            assert_eq!(
+                column(listed, "itemType")
+                    .into_iter()
+                    .collect::<BTreeSet<_>>(),
+                expected_types
+            );
+            assert!(column(listed, "localized").is_sorted());
+            assert!(listed.contains(&json!({
+                "itemType": "book",
+                "localized": schema["locales"]["fr-FR"]["itemTypes"]["book"],
+            })));
+
+            let fallback = get_json(&router, "/itemTypes?locale=xx-YY").await;
+            assert!(fallback.as_array().unwrap().contains(&json!({
+                "itemType": "book", "localized": "Book",
+            })));
+
+            let body = get_json(&router, "/itemFields").await;
+            let fields = body.as_array().unwrap();
+            let used: BTreeSet<_> = item_types
+                .iter()
+                .flat_map(|item_type| column(item_type["fields"].as_array().unwrap(), "field"))
+                .collect();
+            assert_eq!(fields.len(), used.len());
+            assert_eq!(
+                column(fields, "field").into_iter().collect::<BTreeSet<_>>(),
+                used
+            );
+            assert!(fields.contains(&json!({"field": "title", "localized": "Title"})));
+
+            assert_eq!(
+                get_json(&router, "/creatorFields?locale=fr-FR").await,
+                json!([
+                    {"field": "firstName", "localized": "First"},
+                    {"field": "lastName", "localized": "Last"},
+                    {"field": "name", "localized": "Name"},
+                ])
+            );
+            assert_eq!(
+                get_json(&router, "/itemTypeCreatorTypes?itemType=note").await,
+                json!([])
+            );
+        }
+
+        #[tokio::test]
+        async fn regular_templates_and_mappings_follow_each_schema_type() {
+            let router = test_router();
+            let schema: Value = serde_json::from_slice(SCHEMA_JSON).unwrap();
+            let french = &schema["locales"]["fr-FR"]["creatorTypes"];
+
+            for item_type in schema["itemTypes"].as_array().unwrap() {
+                let name = item_type["itemType"].as_str().unwrap();
+                if matches!(name, "note" | "attachment" | "annotation") {
+                    continue;
+                }
+                let fields = column(item_type["fields"].as_array().unwrap(), "field");
+                let creator_types = item_type["creatorTypes"].as_array().unwrap();
+                let primary = creator_types
+                    .iter()
+                    .find(|creator| creator["primary"] == true)
+                    .unwrap()["creatorType"]
+                    .as_str()
+                    .unwrap();
+
+                let template = get_json(&router, &format!("/items/new?itemType={name}")).await;
+                let mut keys = vec!["itemType", fields[0], "creators"];
+                keys.extend_from_slice(&fields[1..]);
+                keys.extend(["tags", "collections", "relations"]);
+                let actual_keys: Vec<_> = template
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                assert_eq!(actual_keys, keys, "{name}");
+                assert_eq!(template["itemType"], name);
+                assert_eq!(
+                    template["creators"],
+                    json!([{"creatorType": primary, "firstName": "", "lastName": ""}]),
+                    "{name}"
+                );
+                for field in &fields {
+                    assert_eq!(template[field], "", "{name}.{field}");
+                }
+                assert_eq!(template["tags"], json!([]), "{name}");
+                assert_eq!(template["collections"], json!([]), "{name}");
+                assert_eq!(template["relations"], json!({}), "{name}");
+
+                let mapping = get_json(&router, &format!("/itemTypeFields?itemType={name}")).await;
+                assert_eq!(
+                    column(mapping.as_array().unwrap(), "field"),
+                    fields,
+                    "{name}"
+                );
+
+                let path = format!("/itemTypeCreatorTypes?itemType={name}&locale=fr-FR");
+                let mapping = get_json(&router, &path).await;
+                let creators = mapping.as_array().unwrap();
+                assert_eq!(creators[0]["creatorType"], primary, "{name}");
+                assert_eq!(creators.len(), creator_types.len(), "{name}");
+                assert_eq!(
+                    column(creators, "creatorType")
+                        .into_iter()
+                        .collect::<BTreeSet<_>>(),
+                    column(creator_types, "creatorType").into_iter().collect(),
+                    "{name}"
+                );
+                assert!(column(&creators[1..], "localized").is_sorted(), "{name}");
+                for creator in creators {
+                    let creator_type = creator["creatorType"].as_str().unwrap();
+                    let localized = french[creator_type].as_str().unwrap_or(creator_type);
+                    assert_eq!(creator["localized"], localized, "{name}.{creator_type}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn note_and_attachment_templates_have_ordered_defaults() {
+            let router = test_router();
+            assert_template(
+                &get_json(&router, "/items/new?itemType=note").await,
+                &json!({"itemType": "note", "note": "", "tags": [], "collections": [], "relations": {}}),
+                "note",
+            );
+
+            let imported = json!({"filename": "", "md5": null, "mtime": null});
+            for (mode, extra) in [
+                ("imported_file", imported.clone()),
+                ("imported_url", imported),
+                ("linked_file", json!({"path": ""})),
+                ("linked_url", json!({})),
+            ] {
+                let mut expected = json!({
+                    "itemType": "attachment", "linkMode": mode, "title": "", "accessDate": "",
+                    "note": "", "tags": [], "collections": [], "relations": {},
+                    "contentType": "", "charset": "",
+                });
+                let fields = expected.as_object_mut().unwrap();
+                if matches!(mode, "imported_url" | "linked_url") {
+                    fields.shift_insert(4, "url".into(), json!(""));
+                }
+                fields.extend(extra.as_object().unwrap().clone());
+
+                let path = format!("/items/new?itemType=attachment&linkMode={mode}");
+                assert_template(&get_json(&router, &path).await, &expected, mode);
+            }
+
+            let path = "/items/new?itemType=attachment&linkMode=embedded_image";
+            assert_template(
+                &get_json(&router, path).await,
+                &json!({
+                    "itemType": "attachment", "linkMode": "embedded_image", "parentItem": "",
+                    "contentType": "", "filename": "", "md5": null, "mtime": null,
+                }),
+                "embedded_image",
+            );
+        }
+
+        #[tokio::test]
+        async fn annotation_templates_have_ordered_defaults() {
+            let router = test_router();
+            for kind in ["highlight", "note", "image", "ink", "underline", "text"] {
+                let position = match kind {
+                    "ink" => json!({"pageIndex": 0, "paths": [], "width": 2}),
+                    "image" => json!({"pageIndex": 0, "rects": [], "width": 0, "height": 0}),
+                    _ => json!({"pageIndex": 0, "rects": []}),
+                };
+                let mut expected = json!({
+                    "itemType": "annotation", "parentItem": "", "annotationType": kind,
+                    "annotationComment": "", "annotationColor": "", "annotationPageLabel": "",
+                    "annotationSortIndex": "00000|000000|00000", "annotationPosition": position,
+                    "tags": [],
+                });
+                if matches!(kind, "highlight" | "underline") {
+                    expected.as_object_mut().unwrap().shift_insert(
+                        3,
+                        "annotationText".into(),
+                        json!(""),
+                    );
+                }
+
+                let path = format!("/items/new?itemType=annotation&annotationType={kind}");
+                assert_template(&get_json(&router, &path).await, &expected, kind);
+            }
+        }
+
+        #[tokio::test]
+        async fn invalid_queries_return_bad_request_with_the_message() {
+            let router = test_router();
+            for (path, message) in [
+                ("/items/new", "'itemType' not provided"),
+                ("/items/new?itemType=nope", "Invalid item type 'nope'"),
+                (
+                    "/items/new?itemType=attachment",
+                    "linkMode required for itemType=attachment",
+                ),
+                (
+                    "/items/new?itemType=attachment&linkMode=nope",
+                    "Invalid linkMode 'nope'",
+                ),
+                (
+                    "/items/new?itemType=annotation",
+                    "annotationType required for itemType=annotation",
+                ),
+                (
+                    "/items/new?itemType=annotation&annotationType=nope",
+                    "Invalid annotationType 'nope'",
+                ),
+                ("/itemTypeFields", "'itemType' not provided"),
+                (
+                    "/itemTypeFields?itemType=annotation",
+                    "Invalid item type 'annotation'",
+                ),
+                (
+                    "/itemTypeCreatorTypes?itemType=nope",
+                    "Invalid item type 'nope'",
+                ),
+            ] {
+                let response = get(&router, path).await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+                let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                assert_eq!(body, message, "{path}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn web_file_post_requires_session() {
         let request = Request::post("/xotero/web/api/users/1/items/WEBATT22/file")
