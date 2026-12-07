@@ -887,18 +887,34 @@ try:
         expect(committed_title).to_be_visible()
         assert page.url == item_url
         page.wait_for_load_state("networkidle")
-        [saved] = page.evaluate(
-            """async path => {
-                const response = await fetch(path, {cache: "no-store", credentials: "include"});
-                if (!response.ok) throw new Error(String(response.status));
-                return response.json();
-            }""",
-            f"{api_origin}{items_path}?itemKey={key}",
-        )
+        saved_url = f"{api_origin}{items_path}?itemKey={key}"
+        before = page.request.get(saved_url, headers={"Origin": ui_origin})
+        assert before.status == 200, before.status
+        [saved] = before.json()
         assert saved["key"] == key and saved["data"]["title"] == edited_title
         assert saved["version"] == version
-        page.screenshot(path="/tmp/web-library.png")
+        assert before.headers["last-modified-version"] == str(version)
         edit.update(key=key, createdVersion=book["version"], editedVersion=version)
+
+        denied = page.request.patch(
+            api_origin + key_path,
+            headers={
+                "Origin": third_origin,
+                "X-Xotero-CSRF": csrf,
+                "If-Unmodified-Since-Version": str(version),
+            },
+            data={"title": "Untrusted origin edit"},
+            max_redirects=0,
+        )
+        edit["untrustedOriginStatus"] = denied.status
+        assert denied.status == 403, denied.status
+        after = page.request.get(saved_url, headers={"Origin": ui_origin})
+        assert after.status == 200, after.status
+        assert after.headers["last-modified-version"] == str(version)
+        [unchanged] = after.json()
+        assert unchanged["key"] == key and unchanged["version"] == version
+        assert unchanged["data"] == saved["data"]
+        page.screenshot(path="/tmp/web-library.png")
 
         search_input = library.locator('input.search-input[type="search"]')
         with page.expect_response(
