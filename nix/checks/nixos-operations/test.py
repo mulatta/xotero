@@ -245,20 +245,20 @@ with subtest("creator sorting pages upgraded items and survives a database resto
     assert psql(rows, "restored_library") == psql(rows)
 
 
-with subtest("failed migration stops the unit before it listens"):
+with subtest("failed migrations retry up to the start limit without listening"):
     machine.succeed("systemctl stop xotero.service")
     psql("update _sqlx_migrations set checksum = '\\x00'::bytea where version = 1")
+    burst = int(
+        machine.succeed("systemctl show -p StartLimitBurst --value xotero.service")
+    )
+    assert burst > 1
     cursor = journal_cursor()
     machine.fail("systemctl start xotero.service")
-    machine.succeed("systemctl stop xotero.service")
-    journal = unit_journal(cursor)
-    for expected in (
-        "apply migrations",
-        "Control process exited, code=exited, status=1",
-        "Failed with result 'exit-code'",
-    ):
-        assert expected in journal, f"journal must contain {expected!r}:\n{journal}"
-    assert "xotero listening" not in journal, (
-        f"server must not listen after a failed migrate:\n{journal}"
+    machine.wait_until_succeeds(
+        "test $(systemctl show -p Result --value xotero.service) = start-limit-hit"
     )
+    journal = unit_journal(cursor)
+    assert journal.count("apply migrations") == burst, journal
+    assert journal.count("Control process exited, code=exited, status=1") == burst, journal
+    assert "xotero listening" not in journal, journal
     assert_port_closed()
