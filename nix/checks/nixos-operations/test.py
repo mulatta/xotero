@@ -38,25 +38,11 @@ def sqlx_migrate(database, source):
     )
 
 
-def service_properties():
-    unit = machine.succeed("systemctl cat xotero.service")
-    keep = ("Environment=", "LoadCredential=", "User=", "Group=")
-    return [line for line in unit.splitlines() if line.startswith(keep)]
-
-
-def run_with_service_env(*args):
-    # Transient units do not expand %d in Environment=, so point it at the
-    # probe unit's own credentials directory.
-    unit = "xotero-migrate-probe"
-    credentials = f"/run/credentials/{unit}.service"
-    properties = " ".join(
-        f"-p {shlex.quote(p.replace('%d', credentials))}" for p in service_properties()
-    )
-    command = " ".join(shlex.quote(a) for a in args)
-    return machine.execute(
-        f"systemd-run --unit={unit} --wait --pipe --quiet --collect "
-        f"{properties} xotero {command} 2>&1"
-    )
+def run_with_database_env(variable, *args):
+    xotero = machine.succeed("command -v xotero").strip()
+    url = "postgresql://xotero@localhost/xotero?host=/run/postgresql"
+    command = shlex.join([f"{variable}={url}", xotero, *args])
+    return machine.execute(f"sudo -u xotero env -i {command} 2>&1")
 
 
 def current_version():
@@ -135,7 +121,7 @@ with subtest("xotero migrate applies the current schema without serving"):
     assert psql("select to_regclass('_sqlx_migrations') is null") == "t", (
         "fresh database must have no migration history"
     )
-    status, output = run_with_service_env("migrate")
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
     assert status == 0, f"first migrate must exit 0, got {status}:\n{output}"
     assert migration_state() == expected_state, (
         f"migrate must record versions 1..{latest} as successful, got {migration_state()}"
@@ -151,7 +137,7 @@ with subtest("xotero migrate applies the current schema without serving"):
         f"{migrated} != {reference}"
     )
 
-    status, output = run_with_service_env("migrate")
+    status, output = run_with_database_env("DATABASE_URL", "migrate")
     assert status == 0, (
         f"second migrate must be a no-op exiting 0, got {status}:\n{output}"
     )
@@ -159,7 +145,7 @@ with subtest("xotero migrate applies the current schema without serving"):
     assert identity_snapshot("xotero") == reference, "second migrate must not bootstrap"
     assert_port_closed()
 
-    status, output = run_with_service_env("bogus")
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", "bogus")
     assert status == 2, f"unknown subcommand must exit 2, got {status}:\n{output}"
     assert "migrate" in output, f"usage must list migrate:\n{output}"
     assert "maintenance gc --once" in output, (

@@ -69,14 +69,10 @@ async fn main() {
         tracing::error!("usage: xotero [migrate | maintenance gc --once]");
         std::process::exit(2);
     };
-    let config = Arc::new(Config::from_env());
-    // Parse the embedded schema before serving so a bad pin fails at startup.
-    std::sync::LazyLock::force(&metadata::SCHEMA);
-
     if command == Command::Migrate {
         // Schema step only, so operators can run it before the server starts:
         // no listener, bootstrap, blob reconciliation, upload reset, or storage.
-        let pool = match sqlx::PgPool::connect(&config.database_url).await {
+        let pool = match sqlx::PgPool::connect(&config::database_url()).await {
             Ok(pool) => pool,
             Err(error) => {
                 tracing::error!(%error, "connect for migrations");
@@ -90,6 +86,10 @@ async fn main() {
         tracing::info!("migrations applied");
         return;
     }
+
+    let config = Arc::new(Config::from_env());
+    // Parse the embedded schema before serving so a bad pin fails at startup.
+    std::sync::LazyLock::force(&metadata::SCHEMA);
 
     if command == Command::CollectGarbage {
         // Maintenance runs beside the serving process: never migrate/bootstrap,

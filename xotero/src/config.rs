@@ -101,9 +101,7 @@ impl Config {
             api_origin,
             web_origin,
             bind,
-            database_url: std::env::var("XOTERO_DATABASE_URL")
-                .or_else(|_| std::env::var("DATABASE_URL"))
-                .unwrap_or_else(|_| "postgres://localhost/xotero".into()),
+            database_url: database_url(),
             s3: load_s3(),
             upload_concurrency: positive_env("XOTERO_UPLOAD_CONCURRENCY", 4),
             upload_parts: positive_env("XOTERO_UPLOAD_PARTS", 2),
@@ -114,6 +112,12 @@ impl Config {
             )),
         }
     }
+}
+
+pub(crate) fn database_url() -> String {
+    std::env::var("XOTERO_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .unwrap_or_else(|_| "postgres://localhost/xotero".into())
 }
 
 fn translation_address(value: &str) -> Result<SocketAddr, &'static str> {
