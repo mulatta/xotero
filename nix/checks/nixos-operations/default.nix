@@ -43,6 +43,8 @@ testPkgs.testers.runNixOSTest {
 
     # The test script orders migrate-only runs, unit starts, and DB rebuilds.
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
+    systemd.services.xotero.serviceConfig.ExecStopPost =
+      "${testPkgs.coreutils}/bin/printenv SERVICE_RESULT EXIT_CODE EXIT_STATUS";
     systemd.services.xotero.environment = {
       XOTERO_USER_ID = testPkgs.lib.mkForce "101";
       XOTERO_USERNAME = testPkgs.lib.mkForce "alice";

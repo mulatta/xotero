@@ -166,6 +166,18 @@ with subtest("unit runs migrate before serving a fresh database"):
         "recovery key must authenticate"
     )
 
+with subtest("systemd SIGTERM exits cleanly and preserves committed data"):
+    psql("create table shutdown_probe (value text); insert into shutdown_probe values ('saved')")
+    cursor = journal_cursor()
+    machine.succeed("timeout 25s systemctl stop xotero.service")
+    journal = unit_journal(cursor)
+    assert "success\nexited\n0\n" in journal, journal
+    assert_port_closed()
+    start_xotero()
+    assert psql("select value from shutdown_probe") == "saved"
+    assert http_code("/keys/current", recovery) == "200"
+
+
 with subtest("unit upgrades a populated v13 database and keeps its rows"):
     machine.succeed("systemctl stop xotero.service")
     recreate_database("xotero")

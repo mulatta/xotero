@@ -19,7 +19,7 @@ mod upload;
 
 use crate::app::{router, AppState};
 use crate::config::Config;
-use std::sync::Arc;
+use std::{future::IntoFuture, sync::Arc, time::Duration};
 
 use crate::handlers::files::{
     cleanup_pending_uploads, cleanup_retired_blobs, pending_upload_cleanup_loop,
@@ -156,16 +156,42 @@ async fn main() {
     cleanup_pending_uploads(&state).await;
     tokio::spawn(pending_upload_cleanup_loop(state.clone()));
 
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("register SIGTERM handler");
     let listener = tokio::net::TcpListener::bind(&state.config.bind)
         .await
         .expect("bind address");
     tracing::info!(bind = %state.config.bind, "xotero listening");
-    axum::serve(listener, router(state))
+
+    let shutdown = async {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = terminate.recv() => {}
+            result = tokio::signal::ctrl_c() => result.expect("receive SIGINT"),
+        }
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await.expect("receive SIGINT");
+    };
+    let (drain, draining) = tokio::sync::oneshot::channel();
+    let mut server = std::pin::pin!(axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+            let _ = draining.await;
         })
-        .await
-        .expect("server run");
+        .into_future());
+    tokio::select! {
+        result = &mut server => result.expect("server run"),
+        () = shutdown => {
+            let _ = drain.send(());
+            match tokio::time::timeout(Duration::from_secs(20), &mut server).await {
+                Ok(result) => result.expect("server run"),
+                Err(_) => {
+                    tracing::error!("shutdown timed out while draining HTTP connections");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
