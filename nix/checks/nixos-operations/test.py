@@ -1,13 +1,23 @@
 """Operator-facing migration command and unit ordering coverage."""
 
+import base64
 import hashlib
+import io
 import json
 import shlex
+import zipfile
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 base = "http://localhost:8189"
 recovery = "recoverytoken"
 historical = "HistoricalOps23456789Ab"
+attachment = b"%PDF-1.4\nFixture attachment\n"
+archive_content = b"Preserved compressed attachment\n"
+archive_stream = io.BytesIO()
+with zipfile.ZipFile(archive_stream, "w") as archive:
+    archive.writestr(zipfile.ZipInfo("preserved.txt"), archive_content)
+archive_bytes = archive_stream.getvalue()
 api_headers = "-H 'Zotero-API-Version: 3' -H 'Zotero-Schema-Version: 42'"
 identity_tables = [
     "users",
@@ -101,6 +111,29 @@ def identity_snapshot(database):
     }
 
 
+def database_manifest(database):
+    tables = psql(
+        "select tablename from pg_catalog.pg_tables where schemaname = 'public' "
+        "order by tablename",
+        database,
+    ).splitlines()
+    data = {}
+    for table in tables:
+        identifier = '"' + table.replace('"', '""') + '"'
+        data[table] = psql(
+            f"select count(*) || ':' || encode(sha256(convert_to(coalesce("
+            f"string_agg(to_jsonb(r)::text, chr(10) order by to_jsonb(r)::text), ''), "
+            f"'UTF8')), 'hex') from {identifier} r",
+            database,
+        )
+    sequences = psql(
+        "select sequencename || ':' || coalesce(last_value::text, 'unused') "
+        "from pg_sequences where schemaname = 'public' order by sequencename",
+        database,
+    ).splitlines()
+    return data, sequences
+
+
 def assert_port_closed():
     listeners = machine.succeed("ss -ltnH")
     assert ":8189 " not in listeners, f"nothing may listen on 8189:\n{listeners}"
@@ -122,6 +155,58 @@ def get_json(path, token):
     body, _, status = raw.rpartition("\n")
     assert status == "200", f"GET {path} must return 200, got {status}: {body}"
     return json.loads(body)
+
+
+def signed_attachment(
+    bucket, headers, prefix="/users/101", item="ATTACH22", content=attachment
+):
+    url = machine.succeed(
+        f"curl -fsS --max-time 10 {api_headers} {headers} "
+        f"{base}{prefix}/items/{item}/file/view/url"
+    ).strip()
+    target = urlsplit(url)
+    endpoint = "restore:9000" if bucket == "restored-library" else "127.0.0.1:9000"
+    assert target.netloc == endpoint, target.netloc
+    assert target.path == f"/{bucket}/{item}", target.path
+    digest = machine.succeed(
+        f"curl -fsS --max-time 10 {shlex.quote(url)} -o /tmp/restored-attachment "
+        "&& sha256sum /tmp/restored-attachment"
+    ).split()[0]
+    assert digest == hashlib.sha256(content).hexdigest(), digest
+
+
+def verify_restored_session():
+    session = f"{base}/xotero/web/session"
+    cookies = "-b /tmp/restored-cookies -c /tmp/restored-cookies"
+    headers = f"-H 'Origin: {base}'"
+    challenge = json.loads(
+        machine.succeed(f"curl -fsS --max-time 10 {cookies} {headers} {session}")
+    )["csrfToken"]
+    login = json.loads(
+        machine.succeed(
+            f"curl -fsS --max-time 10 -X POST {cookies} {headers} "
+            "-H 'X-Xotero-OIDC-Issuer: https://id.example.test' "
+            "-H 'X-Xotero-OIDC-Subject: alice-subject' "
+            f"-H {shlex.quote(f'X-Xotero-CSRF: {challenge}')} {session}"
+        )
+    )
+    assert login["userID"] == 101
+    signed_attachment(
+        "restored-library", f"{cookies} {headers}", "/xotero/web/api/users/101"
+    )
+    signed_attachment(
+        "restored-library",
+        f"{cookies} {headers}",
+        "/xotero/web/api/users/101",
+        "OPSZIP22",
+        archive_bytes,
+    )
+    digest = machine.succeed(
+        "unzip -p /tmp/restored-attachment preserved.txt > /tmp/expanded-attachment "
+        "&& sha256sum /tmp/expanded-attachment"
+    ).split()[0]
+    assert digest == hashlib.sha256(archive_content).hexdigest(), digest
+    machine.succeed("rm /tmp/restored-cookies")
 
 
 def journal_cursor():
@@ -360,6 +445,8 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
     psql(
         """insert into users (id, username, display_name) values (101, 'alice', 'Alice');
            insert into personal_libraries (user_id, library_id) values (101, 1);
+           insert into external_identities (user_id, issuer, subject)
+           values (101, 'https://id.example.test', 'alice-subject');
            update library set version = 12 where id = 1;"""
     )
     psql(
@@ -385,6 +472,17 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
             indexed_pages, total_pages, version)
            values (1, 'ATTACH22', 'preserved fulltext', 18, 18, 1, 1, 11);"""
     )
+    md5 = hashlib.md5(attachment).hexdigest()
+    psql(
+        "insert into file (library_id, item_key, md5, blob_md5, filename, "
+        "filesize, mtime, version, blob_key) "
+        f"values (1, 'ATTACH22', '{md5}', '{md5}', "
+        f"'preserved.pdf', {len(attachment)}, 1700000000000, 11, 'ATTACH22')"
+    )
+    machine.succeed(
+        f"printf %s {shlex.quote(attachment.decode())} > /tmp/preserved.pdf"
+    )
+    machine.succeed("aws s3 cp /tmp/preserved.pdf s3://zotero/ATTACH22")
     start_xotero()
     assert migration_state() == expected_state, "v13 upgrade must reach current schema"
     items = get_json("/users/101/items?itemKey=QPSITEM2", historical)
@@ -395,12 +493,13 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
     assert settings["tagColors"]["value"] == [{"name": "kept", "color": "#ff0000"}], (
         f"v13 setting must survive the upgrade: {settings}"
     )
+    signed_attachment("zotero", f"-H 'Zotero-API-Key: {historical}'")
     fulltext = get_json("/users/101/items/ATTACH22/fulltext", historical)
     assert fulltext["content"] == "preserved fulltext", (
         f"v13 fulltext survives: {fulltext}"
     )
 
-with subtest("creator sorting pages upgraded items and survives a database restore"):
+with subtest("creator sorting pages upgraded items"):
     keys = ["QPSITEM2", "BKSECND2", "ATTACH22"]
     for direction, order in (("asc", keys), ("desc", keys[::-1])):
         for start in (0, 2):
@@ -409,13 +508,79 @@ with subtest("creator sorting pages upgraded items and survives a database resto
                 historical,
             )
             assert [item["key"] for item in page] == order[start : start + 2], page
+
+
+with subtest("restored database and bucket serve registered attachment bytes"):
+    manifest_paths = (
+        "/users/101/items?sort=creator&direction=asc",
+        "/users/101/settings",
+        "/users/101/items/ATTACH22/fulltext",
+    )
+    md5 = hashlib.md5(archive_content).hexdigest()
+    blob_md5 = hashlib.md5(archive_bytes).hexdigest()
+    psql(
+        """insert into object (library_id, kind, key, version, data)
+           values (1, 'item', 'OPSZIP22', 12, '{"key":"OPSZIP22","version":12,
+           "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}');"""
+        "insert into file (library_id, item_key, md5, blob_md5, filename, "
+        "filesize, mtime, version, blob_key, compressed) "
+        f"values (1, 'OPSZIP22', '{md5}', '{blob_md5}', 'preserved.txt', "
+        f"{len(archive_bytes)}, 1700000000000, 12, 'OPSZIP22', true);"
+    )
+    encoded = base64.b64encode(archive_bytes).decode()
+    machine.succeed(
+        f"printf %s {shlex.quote(encoded)} | base64 -d > /tmp/preserved.zip"
+    )
+    machine.succeed("aws s3 cp /tmp/preserved.zip s3://zotero/OPSZIP22")
+    manifest = {path: get_json(path, historical) for path in manifest_paths}
+    machine.succeed("systemctl stop xotero.service")
     recreate_database("restored_library")
     machine.succeed("sudo -u xotero pg_dump -Fc xotero > /tmp/library.dump")
     machine.succeed(
         "sudo -u xotero pg_restore --exit-on-error -d restored_library /tmp/library.dump"
     )
-    rows = "select key, data, sort_creator from object order by key"
-    assert psql(rows, "restored_library") == psql(rows)
+    machine.succeed("aws s3 sync s3://zotero /tmp/library-blobs")
+    restore.wait_for_unit("rustfs.service")
+    machine.wait_until_succeeds("curl -s --max-time 2 -o /dev/null http://restore:9000")
+    machine.fail("aws --endpoint-url http://restore:9000 s3 ls")
+    restore_aws = "env AWS_CONFIG_FILE=/etc/xotero-test/restore-aws-config aws"
+    machine.succeed(f"{restore_aws} s3 mb s3://restored-library")
+    machine.succeed(f"{restore_aws} s3 sync /tmp/library-blobs s3://restored-library")
+    original_tables, original_sequences = database_manifest("xotero")
+    restored_tables, restored_sequences = database_manifest("restored_library")
+    assert restored_tables == original_tables, (
+        set(original_tables) ^ set(restored_tables),
+        [
+            name
+            for name in original_tables
+            if original_tables[name] != restored_tables.get(name)
+        ],
+    )
+    assert restored_sequences == original_sequences
+
+    drop_in = "/run/systemd/system/xotero.service.d/restore.conf"
+    machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
+    restored_environment = (
+        "[Service]\n"
+        "Environment=XOTERO_DATABASE_URL=postgresql://xotero@localhost/restored_library"
+        "?host=/run/postgresql\n"
+        "Environment=XOTERO_S3_BUCKET=restored-library\n"
+        "Environment=XOTERO_S3_ENDPOINT=http://restore:9000\n"
+        "LoadCredential=restore-s3-access:/etc/xotero-test/restore-s3-access\n"
+        "LoadCredential=restore-s3-secret:/etc/xotero-test/restore-s3-secret\n"
+        "Environment=XOTERO_S3_ACCESS_KEY_FILE=%d/restore-s3-access\n"
+        "Environment=XOTERO_S3_SECRET_KEY_FILE=%d/restore-s3-secret\n"
+    )
+    machine.succeed(f"printf %s {shlex.quote(restored_environment)} > {drop_in}")
+    machine.succeed("systemctl daemon-reload")
+    start_xotero()
+    assert migration_state("restored_library") == expected_state
+    assert {path: get_json(path, historical) for path in manifest_paths} == manifest
+    verify_restored_session()
+
+    machine.succeed("systemctl stop xotero.service")
+    machine.succeed(f"rm {drop_in}")
+    machine.succeed("systemctl daemon-reload")
 
 
 with subtest("failed migrations retry up to the start limit without listening"):

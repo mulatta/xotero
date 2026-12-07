@@ -54,6 +54,19 @@ testPkgs.testers.runNixOSTest {
       XOTERO_DISPLAY_NAME = testPkgs.lib.mkForce "Alice";
     };
 
+    environment.etc."xotero-test/restore-aws-config".text = ''
+      [default]
+      endpoint_url = http://restore:9000
+      region = us-east-1
+      aws_access_key_id = restore-access
+      aws_secret_access_key = restore-secret
+      request_checksum_calculation = when_required
+      response_checksum_validation = when_required
+      s3 =
+        addressing_style = path
+    '';
+    environment.etc."xotero-test/restore-s3-access".text = "restore-access";
+    environment.etc."xotero-test/restore-s3-secret".text = "restore-secret";
     environment.etc."xotero-test/v13-migrations".source = v13Migrations;
     environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
     environment.systemPackages = [
@@ -61,8 +74,23 @@ testPkgs.testers.runNixOSTest {
       testPkgs.jq
       testPkgs.postgresql
       testPkgs.sqlx-cli
+      testPkgs.unzip
       testPkgs.xotero
     ];
+  };
+
+  nodes.restore = {
+    networking.firewall.allowedTCPPorts = [ 9000 ];
+    services.rustfs = {
+      enable = true;
+      package = import ../rustfs.nix { pkgs = testPkgs; };
+      environmentFile = toString (
+        testPkgs.writeText "restore-rustfs-secrets.env" ''
+          RUSTFS_ACCESS_KEY=restore-access
+          RUSTFS_SECRET_KEY=restore-secret
+        ''
+      );
+    };
   };
 
   testScript = builtins.readFile ./test.py;
