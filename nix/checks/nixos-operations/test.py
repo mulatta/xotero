@@ -59,9 +59,17 @@ def run_duplicate_server():
     ]
     command = shlex.join(
         [
-            "systemd-run", "--wait", "--pipe", "--quiet", "--collect",
-            f"--unit={unit}", *settings, "--setenv=XOTERO_BIND=127.0.0.1:8190",
-            "timeout", "8s", xotero,
+            "systemd-run",
+            "--wait",
+            "--pipe",
+            "--quiet",
+            "--collect",
+            f"--unit={unit}",
+            *settings,
+            "--setenv=XOTERO_BIND=127.0.0.1:8190",
+            "timeout",
+            "8s",
+            xotero,
         ]
     )
     return machine.execute(f"{command} 2>&1")
@@ -220,7 +228,9 @@ with subtest("active server excludes another server and migration"):
 
 
 with subtest("systemd SIGTERM exits cleanly and preserves committed data"):
-    psql("create table shutdown_probe (value text); insert into shutdown_probe values ('saved')")
+    psql(
+        "create table shutdown_probe (value text); insert into shutdown_probe values ('saved')"
+    )
     cursor = journal_cursor()
     machine.succeed("timeout 25s systemctl stop xotero.service")
     journal = unit_journal(cursor)
@@ -236,11 +246,14 @@ with subtest("server exits after losing its startup lock connection"):
     unit_pid = "systemctl show -p MainPID --value xotero.service"
     previous = machine.succeed(unit_pid).strip()
     assert previous.isdigit() and previous != "0"
-    assert psql(
-        "select pg_terminate_backend(pid) from pg_locks "
-        "where locktype = 'advisory' and granted and classid = 1481593923 "
-        "and objid = 1 and objsubid = 2"
-    ) == "t"
+    assert (
+        psql(
+            "select pg_terminate_backend(pid) from pg_locks "
+            "where locktype = 'advisory' and granted and classid = 1481593923 "
+            "and objid = 1 and objsubid = 2"
+        )
+        == "t"
+    )
     machine.wait_until_succeeds(
         f"pid=$({unit_pid}); test $pid -gt 0 && test $pid -ne {previous}"
     )
@@ -294,7 +307,9 @@ for outcome in ("completed", "expired"):
             if outcome == "expired":
                 machine.succeed("timeout 25s systemctl stop xotero.service")
                 journal = unit_journal(cursor)
-                assert "shutdown timed out while draining HTTP connections" in journal, journal
+                assert (
+                    "shutdown timed out while draining HTTP connections" in journal
+                ), journal
                 assert "exit-code\nexited\n1\n" in journal, journal
                 machine.succeed(f"test ! -s {response}")
         finally:
@@ -309,6 +324,7 @@ for outcome in ("completed", "expired"):
 
 
 with subtest("liveness stays up while readiness tracks dependencies"):
+
     def probe_status(path):
         return machine.succeed(
             f"curl -fsS --max-time 4 -o /dev/null -w '%{{http_code}}' {base}{path} || true"
@@ -416,6 +432,8 @@ with subtest("failed migrations retry up to the start limit without listening"):
     )
     journal = unit_journal(cursor)
     assert journal.count("apply migrations") == burst, journal
-    assert journal.count("Control process exited, code=exited, status=1") == burst, journal
+    assert journal.count("Control process exited, code=exited, status=1") == burst, (
+        journal
+    )
     assert "xotero listening" not in journal, journal
     assert_port_closed()
