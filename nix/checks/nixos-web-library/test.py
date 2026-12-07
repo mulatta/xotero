@@ -12,8 +12,6 @@ start_all()
 machine.wait_for_unit("rustfs.service")
 machine.wait_for_unit("xotero.service")
 machine.wait_for_open_port(8189)
-machine.wait_for_unit("web-library-static.service")
-machine.wait_for_open_port(8090)
 
 cors = {
     "CORSRules": [
@@ -102,6 +100,24 @@ machine.succeed(
 )
 machine.succeed("systemctl start nginx.service")
 machine.wait_for_open_port(443)
+
+with subtest("Web Library serves the configured page at root and browser routes"):
+    for route in ("/", "/groups/909/items"):
+        page = machine.succeed(
+            "curl --fail --silent --show-error --max-time 15 "
+            "--cacert /run/web-library-tls/ca.pem "
+            f"https://library.example.test{route}"
+        )
+        assert '<button id="sign-in"' in page, route
+        assert 'id="zotero-web-library-config"' in page, route
+
+    status = machine.succeed(
+        "curl --silent --show-error --max-time 15 "
+        "--cacert /run/web-library-tls/ca.pem --output /dev/null "
+        "--write-out '%{http_code}' "
+        "https://library.example.test/static/web-library/missing.js"
+    )
+    assert status == "404", status
 
 with subtest("HTTPS serves the pinned Web Library assets"):
     for path, media_types in (

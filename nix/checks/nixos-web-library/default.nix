@@ -30,22 +30,16 @@ let
     sslCertificate = "/run/web-library-tls/host.pem";
     sslCertificateKey = "/run/web-library-tls/host-key.pem";
   };
-  citationAssetProxy = {
-    proxyPass = "http://127.0.0.1:8090";
-    extraConfig = ''
-      add_header Access-Control-Allow-Origin https://${host};
-      proxy_set_header Cookie "";
-    '';
-  };
-  webAssets = testPkgs.runCommand "web-library-test-host" { } ''
-    mkdir "$out"
+  citationAssets = testPkgs.runCommand "web-library-test-citation-assets" { } ''
+    mkdir -p "$out/csl"
     ln -s ${testPkgs.web-library}/share/web-library/static "$out/static"
-    mkdir "$out/csl"
-    cp ${./style-catalog.json} "$out/csl/catalog.json"
+    ln -s ${./style-catalog.json} "$out/csl/catalog.json"
     for style in ${./csl}/*.csl; do
-      cp "$style" "$out/csl/$(basename "$style" .csl)"
+      ln -s "$style" "$out/csl/$(basename "$style" .csl)"
     done
-    substitute ${./host.html} "$out/index.html" \
+  '';
+  indexFile = testPkgs.runCommand "web-library-test-index.html" { } ''
+    substitute ${./host.html} "$out" \
       --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
       --replace-fail '@streamEndpoint@' 'wss://${apiHost}${streamPath}' \
       --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}' \
@@ -57,6 +51,7 @@ testPkgs.testers.runNixOSTest {
 
   nodes.machine = {
     imports = [
+      self.nixosModules.web-library
       self.nixosModules.xotero
       (import ../aws-client.nix { pkgs = testPkgs; })
     ];
@@ -74,6 +69,13 @@ testPkgs.testers.runNixOSTest {
     ++ testPkgs.lib.optionals crossOrigin [
       apiHost
     ];
+
+    services.web-library = {
+      enable = true;
+      package = testPkgs.web-library;
+      hostName = host;
+      inherit indexFile;
+    };
 
     services.xotero = {
       enable = true;
@@ -139,14 +141,6 @@ testPkgs.testers.runNixOSTest {
       };
     };
 
-    systemd.services.web-library-static = {
-      wantedBy = [ "multi-user.target" ];
-      serviceConfig = {
-        DynamicUser = true;
-        ExecStart = "${testPkgs.python3}/bin/python -m http.server --bind 127.0.0.1 --directory ${webAssets} 8090";
-      };
-    };
-
     systemd.services.web-library-recognizer = {
       wantedBy = [ "multi-user.target" ];
       serviceConfig = {
@@ -194,7 +188,10 @@ testPkgs.testers.runNixOSTest {
           ":::" absent;
           default present;
         }
-        log_format web_public_request '$host $request_method $uri $fixture_credentials';
+        map $request_uri $web_public_path {
+          ~^([^?]+) $1;
+        }
+        log_format web_public_request '$host $request_method $web_public_path $fixture_credentials';
         log_format identifier '$host $request_method $uri $upstream_status $fixture_credentials';
         log_format identifier_metadata '$host $request_method $uri $fixture_credentials';
         log_format isbn '$host $request_method $request_uri $status $fixture_credentials';
@@ -317,24 +314,17 @@ testPkgs.testers.runNixOSTest {
         }
         {
           ${thirdHost} = tls // {
-            extraConfig = credentialReport;
-            locations."/csl/" = citationAssetProxy;
-            locations."= /static/web-library/js/citeproc.js" = citationAssetProxy;
-            locations."/static/web-library/locales/" = citationAssetProxy;
+            root = citationAssets;
+            extraConfig = ''
+              ${credentialReport}
+              add_header Access-Control-Allow-Origin https://${host};
+            '';
+            locations."/csl/".tryFiles = "$uri =404";
+            locations."= /static/web-library/js/citeproc.js".tryFiles = "$uri =404";
+            locations."/static/web-library/locales/".tryFiles = "$uri =404";
+            locations."/".return = "404";
           };
-          ${host} = tls // {
-            locations."/static/" = {
-              proxyPass = "http://127.0.0.1:8090";
-              extraConfig = "proxy_set_header Cookie \"\";";
-            };
-            locations."= /reader".extraConfig = "rewrite ^ / last;";
-            locations."/reader/".extraConfig = "rewrite ^ / last;";
-            locations."/groups/".extraConfig = "rewrite ^ / last;";
-            locations."/" = {
-              proxyPass = "http://127.0.0.1:8090/index.html";
-              extraConfig = "proxy_set_header Cookie \"\";";
-            };
-          };
+          ${host} = tls;
         }
         {
           ${recognizerHost} = tls // {

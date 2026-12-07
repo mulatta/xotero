@@ -62,6 +62,7 @@
         zotero-schema = prev.callPackage ./nix/packages/zotero-schema { };
       };
 
+      nixosModules.web-library = ./nix/modules/nixos/web-library.nix;
       nixosModules.xotero = ./nix/modules/nixos/xotero.nix;
       nixosModules.default = ./nix/modules/nixos/xotero.nix;
 
