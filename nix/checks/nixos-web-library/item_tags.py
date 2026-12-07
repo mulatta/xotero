@@ -1,11 +1,11 @@
 import json
 import re
-import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from guest_sql import sql
 from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser
 from playwright.sync_api import (
     APIResponse,
@@ -18,24 +18,6 @@ from playwright.sync_api import (
 
 KEY = "TAGBQQK2"
 TAG = "To review"
-
-
-def sql(query: str) -> str:
-    return subprocess.check_output(
-        [
-            "sudo",
-            "-u",
-            "xotero",
-            "psql",
-            "-XqAt",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-d",
-            "xotero",
-        ],
-        input=query,
-        text=True,
-    ).strip()
 
 
 def check_item_tags(page: Page, api_origin: str) -> None:

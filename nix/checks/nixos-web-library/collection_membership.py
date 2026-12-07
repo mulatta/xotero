@@ -1,9 +1,9 @@
 import json
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from guest_sql import sql
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import Page, Request, expect, sync_playwright
 
@@ -11,24 +11,6 @@ ITEM = "MEMBK222"
 REMAINING_ITEM = "MEMBK333"
 SOURCE = "WEBCLL23"
 TARGET = "MEMBER22"
-
-
-def sql(query: str) -> str:
-    return subprocess.check_output(
-        [
-            "sudo",
-            "-u",
-            "xotero",
-            "psql",
-            "-XqAt",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-d",
-            "xotero",
-        ],
-        input=query,
-        text=True,
-    ).strip()
 
 
 def stored_item() -> dict[str, object]:

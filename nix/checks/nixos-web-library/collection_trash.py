@@ -2,7 +2,7 @@ import json
 import sys
 import tempfile
 
-from item_tags import sql
+from guest_sql import sql
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import expect, sync_playwright
 

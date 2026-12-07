@@ -363,6 +363,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/file_import.py".source = ./file_import.py;
     environment.etc."xotero-test/style_installer.py".source = ./style_installer.py;
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
+    environment.etc."xotero-test/guest_sql.py".source = ./guest_sql.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;
     environment.etc."xotero-test/collection_trash.py".source = ./collection_trash.py;
