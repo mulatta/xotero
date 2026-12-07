@@ -25,11 +25,7 @@ oidc_bob = (
 )
 
 
-def psql(sql):
-    escaped = sql.replace("'", "'\"'\"'")
-    return machine.succeed(
-        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c '{escaped}'"
-    ).strip()
+psql, restart_xotero = bind_xotero_helpers(machine)
 
 
 def http_code(path, token=None, method="GET", body=None, version=None):
@@ -169,13 +165,6 @@ finally:
     result = machine.succeed(f"python3 -c {shlex.quote(script)}")
     print(f"gzip-body {path}: {result.strip()}")
     return str(json.loads(result)["status"])
-
-
-def restart_xotero():
-    machine.succeed("systemctl reset-failed xotero.service")
-    machine.succeed("systemctl restart xotero.service")
-    machine.wait_for_unit("xotero.service")
-    machine.wait_for_open_port(8189)
 
 
 def get_json(path, token):

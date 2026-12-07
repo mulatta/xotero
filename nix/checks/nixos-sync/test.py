@@ -20,11 +20,7 @@ def http_code(args):
     return machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' {args}").strip()
 
 
-def psql(sql):
-    escaped = sql.replace("'", "'\"'\"'")
-    return machine.succeed(
-        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -At -d xotero -c '{escaped}'"
-    ).strip()
+psql, restart_xotero = bind_xotero_helpers(machine)
 
 
 def library_version():
@@ -32,13 +28,6 @@ def library_version():
         f"curl -sf -D - -o /dev/null '{base}/users/1/items?format=versions&since=0' {auth} "
         f"| grep -i last-modified-version | tr -d '\\r' | cut -d' ' -f2"
     ).strip()
-
-
-def restart_xotero():
-    machine.succeed("systemctl reset-failed xotero.service")
-    machine.succeed("systemctl restart xotero.service")
-    machine.wait_for_unit("xotero.service")
-    machine.wait_for_open_port(8189)
 
 
 def assert_attachment(item_key, expected_md5, expected_body, scratch):

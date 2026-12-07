@@ -73,5 +73,7 @@ testPkgs.testers.runNixOSTest {
     pinned_schema = "${testPkgs.zotero-schema}/schema.json"
     bulk_outcomes = "${./bulk-outcomes.json}"
   ''
+  + builtins.readFile ../vm_driver.py
+  + "\n\n"
   + builtins.readFile ./test.py;
 }

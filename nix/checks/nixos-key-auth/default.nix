@@ -91,5 +91,7 @@ testPkgs.testers.runNixOSTest {
   testScript = ''
     group_fixtures = "${../../../checks/contracts/data/global.json}"
   ''
+  + builtins.readFile ../vm_driver.py
+  + "\n\n"
   + builtins.readFile ./test.py;
 }
