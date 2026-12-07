@@ -222,8 +222,17 @@ pub(crate) async fn read(
         Ok(listing) => listing,
         Err(query::Unsupported) => return reject(state).await,
     };
-    let keys = csv_of(&params, &format!("{kind}Key"));
     let order_by_keys = listing.sort.key_parameter().is_some();
+    let keys = match listing.sort.key_parameter() {
+        Some(key) => query_params
+            .get(key)
+            .unwrap_or_default()
+            .split(',')
+            .filter(|key| !key.is_empty())
+            .map(String::from)
+            .collect(),
+        None => csv_of(&params, &format!("{kind}Key")),
+    };
     if !keys.is_empty() && listing.format == query::Format::Json && !order_by_keys {
         return batch_read(state, kind, &keys, true).await;
     }

@@ -5646,7 +5646,7 @@ with subtest("selected collection and search queries preserve the key order"):
             selected = f"{fixture_keys[2]},ABSENT22,{fixture_keys[0]},{fixture_keys[2]}"
             selection = f"{kind}Key={selected}"
             status, headers, body = listing_get(
-                f"{url}?{selection}&sort={kind}KeyList&limit=1"
+                f"{url}?{selection}&{kind}Key={fixture_keys[1]}&sort={kind}KeyList&limit=1"
             )
             assert status == 200, (url, status, body)
             assert headers["total-results"] == "2", headers
@@ -5656,6 +5656,7 @@ with subtest("selected collection and search queries preserve the key order"):
                 for part in headers["link"].split(", <")
                 if 'rel="next"' in part
             )
+            assert parse_qs(urlsplit(next_page).query)[f"{kind}Key"] == [selected]
             status, _, body = listing_get(next_page)
             assert status == 200 and [item["key"] for item in json.loads(body)] == [
                 fixture_keys[0]

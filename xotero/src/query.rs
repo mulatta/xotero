@@ -416,6 +416,9 @@ impl Listing {
                 .map(|value| ("tag".into(), value.into())),
         );
         for (name, default) in FILTER_DEFAULTS {
+            if name == key_parameter {
+                continue;
+            }
             let values = params.all(name);
             if values.is_empty() {
                 continue;
