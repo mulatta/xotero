@@ -480,6 +480,10 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   on `/items`. Upstream Zotero drops the key filter when no valid keys remain
   and lists items subject to the other filters and a page size of 100.
   For `sort=itemKeyList`, xotero returns `400` if no valid keys remain.
+- Use `sort=collectionKeyList` with `collectionKey` and `sort=searchKeyList`
+  with `searchKey` to follow the supplied key order. The listing applies
+  `direction`, `start`, and `limit` after matching existing keys. Omit the key
+  parameter or supply an empty list and the request returns `400`.
 - `json` entries are dataserver envelopes:
   - item: `{key, version, library, links, meta, data}`. `links.self`, and
     `links.up` for a child. `meta` holds `creatorSummary` and `parsedDate` for
