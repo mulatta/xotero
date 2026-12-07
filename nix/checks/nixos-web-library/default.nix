@@ -88,6 +88,7 @@ testPkgs.testers.runNixOSTest {
       bootstrapOidcSubject = "reader";
       keys.app.file = appKeyFile;
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
+      streaming.enable = true;
       personalStreamPublisher = {
         enable = true;
         inherit redisPort;
@@ -264,6 +265,10 @@ testPkgs.testers.runNixOSTest {
                 proxy_set_header Origin $http_origin;
               '';
             };
+            locations."= ${streamPath}-native" = {
+              proxyPass = "http://127.0.0.1:8189${streamPath}";
+              proxyWebsockets = true;
+            };
             locations."= ${streamPath}-baseline" = {
               proxyPass = "http://127.0.0.1:8091/";
               proxyWebsockets = true;
@@ -375,6 +380,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/replace_file.py".source = ./replace_file.py;
     environment.etc."xotero-test/sorting.py".source = ./sorting.py;
     environment.etc."xotero-test/streaming.py".source = ./streaming.py;
+    environment.etc."xotero-test/native_stream.py".source = ./native_stream.py;
     environment.systemPackages = [
       testPkgs.chromium
       testPkgs.nss.tools

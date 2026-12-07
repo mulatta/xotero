@@ -199,6 +199,16 @@ impl IntoResponse for LibraryAccessError {
     }
 }
 
+pub(crate) fn personal_library_access(context: &RequestContext) -> Option<LibraryAccess> {
+    context.permissions.library.then_some(LibraryAccess {
+        library_id: context.principal.library_id,
+        group_id: None,
+        permissions: context.permissions,
+        is_admin: true,
+        file_write: context.permissions.write && context.permissions.files,
+    })
+}
+
 async fn library_access(
     state: &AppState,
     path: &str,
@@ -236,16 +246,10 @@ async fn library_access(
             Err(error) => return Err(LibraryAccessError::Database(error)),
         }
     } else if path != "/keys/current" && !is_group_discovery {
-        if !context.permissions.library {
-            return Err(LibraryAccessError::Denied("library access denied"));
-        }
-        Some(LibraryAccess {
-            library_id: context.principal.library_id,
-            group_id: None,
-            permissions: context.permissions,
-            is_admin: true,
-            file_write: context.permissions.write && context.permissions.files,
-        })
+        Some(
+            personal_library_access(context)
+                .ok_or(LibraryAccessError::Denied("library access denied"))?,
+        )
     } else {
         None
     };

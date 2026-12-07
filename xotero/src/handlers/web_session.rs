@@ -23,7 +23,7 @@ pub(crate) const WEB_CONFIG_PATH: &str = "/xotero/web/config";
 const BROWSER: &str = "__Host-xotero-browser";
 const SESSION: &str = "__Host-xotero-session";
 
-pub(super) fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok().filter(|v| !v.is_empty())?;
     values.next().is_none().then_some(value)

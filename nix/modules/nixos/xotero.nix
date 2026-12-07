@@ -221,6 +221,8 @@ in
       description = "Provision the database/role on the local PostgreSQL.";
     };
 
+    streaming.enable = lib.mkEnableOption "personal item notifications over WebSocket";
+
     personalStreamPublisher = {
       enable = lib.mkEnableOption "the PostgreSQL to Redis relay for personal item notices";
 
@@ -309,6 +311,7 @@ in
 
       environment = {
         XOTERO_BIND = cfg.bind;
+        XOTERO_STREAMING = lib.boolToString cfg.streaming.enable;
         XOTERO_PUBLIC_URL = cfg.publicUrl;
         XOTERO_DATABASE_URL = cfg.database;
         XOTERO_USER_ID = toString cfg.bootstrapUserId;

@@ -46,6 +46,7 @@ use crate::s3;
 pub(crate) struct AppState {
     pub(crate) config: Arc<Config>,
     pub(crate) pool: PgPool,
+    pub(crate) stream: Option<Arc<crate::stream::Stream>>,
     pub(crate) storage: Arc<s3::Storage>,
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
     pub(crate) exporter: Option<Arc<crate::handlers::exports::Exporter>>,
@@ -350,6 +351,11 @@ pub(crate) fn router(state: AppState) -> Router {
     let logout = Router::new()
         .route("/xotero/web/session/logout", post(web_session::logout))
         .route_layer(session_auth);
+    let stream_routes = if state.stream.is_some() {
+        Router::new().route(crate::stream::PATH, get(crate::stream::upgrade))
+    } else {
+        Router::new()
+    };
     let group_read = web_session::group_management_cors(
         get(crate::handlers::groups::manage),
         &state,
@@ -450,6 +456,7 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/health/ready", get(readiness))
         .merge(web_routes)
+        .merge(stream_routes)
         .merge(web_session::browser_routes(
             login,
             &state,
@@ -520,9 +527,11 @@ mod body_tests {
             upload_max_bytes: 256 * 1024 * 1024,
             upload_timeout: Duration::from_secs(300),
             translation_addr: None,
+            streaming: false,
         };
         AppState {
             config: Arc::new(config),
+            stream: None,
             pool: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/test")
                 .unwrap(),

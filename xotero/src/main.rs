@@ -9,6 +9,7 @@ mod metadata;
 mod query;
 mod s3;
 mod store;
+mod stream;
 mod upload;
 
 use crate::app::{router, AppState};
@@ -146,7 +147,13 @@ async fn main() {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
+    let stream = config.streaming.then(|| {
+        let stream = Arc::new(stream::Stream::new());
+        stream.start(config.database_url.clone());
+        stream
+    });
     let state = AppState {
+        stream: stream.clone(),
         uploads: Arc::new(tokio::sync::Semaphore::new(config.upload_concurrency)),
         exporter: config
             .translation_addr
@@ -189,7 +196,13 @@ async fn main() {
         result = &mut server => result.expect("server run"),
         () = shutdown => {
             let _ = drain.send(());
-            match tokio::time::timeout(Duration::from_secs(20), &mut server).await {
+            let drain_stream = async {
+                if let Some(stream) = stream {
+                    stream.shutdown().await;
+                }
+            };
+            let drain_all = async { tokio::join!(server, drain_stream).0 };
+            match tokio::time::timeout(Duration::from_secs(20), drain_all).await {
                 Ok(result) => result.expect("server run"),
                 Err(_) => {
                     tracing::error!("shutdown timed out while draining HTTP connections");

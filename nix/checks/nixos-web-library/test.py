@@ -488,6 +488,18 @@ with subtest("Web Library refreshes after a committed personal item edit"):
         "test \"$(redis-cli --raw PUBSUB NUMSUB /users/101 | tail -n1)\" = 0"
     )
 
+with subtest("Native Web Library streaming recovers from a listener disconnect"):
+    machine.succeed(
+        "systemctl stop xotero-stream-publisher.service web-library-stream.service redis-stream.service"
+    )
+    for unit in ("xotero-stream-publisher", "web-library-stream", "redis-stream"):
+        machine.fail(f"systemctl is-active --quiet {unit}.service")
+    machine.succeed(
+        "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+        "python -m native_stream "
+        + shlex.join([api_origin, key, search["titleAfterReload"]])
+    )
+
 with subtest("Title and creator sorting and virtual list selection survive reloading"):
     sorting_sql = """
         insert into object (library_id, kind, key, version, data)
