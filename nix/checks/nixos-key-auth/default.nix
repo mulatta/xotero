@@ -56,6 +56,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/migrations".source = migrationsThrough "0007";
     environment.etc."xotero-test/v13-migrations".source = migrationsThrough "0013";
     environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
+    environment.etc."xotero-test/v13_upgrade.py".source = ./v13_upgrade.py;
     environment.systemPackages = [
       testPkgs.curl
       testPkgs.jq
