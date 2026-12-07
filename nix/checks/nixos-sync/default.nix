@@ -75,5 +75,6 @@ testPkgs.testers.runNixOSTest {
   ''
   + builtins.readFile ../vm_driver.py
   + "\n\n"
+  + builtins.readFile ../bulk_settings.py
   + builtins.readFile ./test.py;
 }
