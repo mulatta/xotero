@@ -2425,9 +2425,10 @@ with subtest(
         assert (status, modified) == (200, version), (path, status, modified, body)
         assert json.loads(body) == {"value": value, "version": version}
 
-    status, modified, body = setting_request(f"{group}/missing")
-    assert (status, modified) == (404, None)
-    assert "error" in json.loads(body)
+    for path in (personal, group):
+        status, modified, body = setting_request(f"{path}/missing")
+        assert (status, modified) == (404, None), (path, status, modified, body)
+        assert "error" in json.loads(body), body
     assert setting_request(group_setting, "PUT", {"value": []})[:2] == (428, None)
     assert setting_request(
         group_setting, "PUT", {"value": group_colors, "version": None}
@@ -2547,6 +2548,17 @@ with subtest(
     status, _, body = setting_request(f"/groups/303/deleted?since={library + 1}")
     assert status == 200 and json.loads(body)["settings"] == [], (status, body)
 
+    status, modified, body = setting_request(
+        personal_setting, "PUT", {"value": []}, personal_version - 1
+    )
+    assert (status, modified) == (412, personal_version), (status, modified, body)
+    assert "error" in json.loads(body), body
+    status, modified, body = setting_request(personal_setting)
+    assert (status, modified, json.loads(body)) == (
+        200,
+        personal_version,
+        {"value": personal_colors, "version": personal_version},
+    )
     assert setting_request(
         personal_setting, "PUT", {"value": []}, personal_version
     ) == (204, personal_version + 1, "")
