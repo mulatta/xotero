@@ -146,9 +146,8 @@ def check_delta(response: Response, item_key: str, title: str, version: int) -> 
     )
 
 
-def check_native_stream(
-    api_origin: str, item_key: str, title: str, path: str = "/xotero/web/stream"
-) -> None:
+def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
+    path = "/xotero/web/stream"
     endpoint = f"wss://{api_origin.removeprefix('https://')}{path}"
     api = api_origin + "/xotero/web/api"
     items = f"{api}{TOPIC}/items"

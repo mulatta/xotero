@@ -393,12 +393,17 @@ try:
                 return
             external.append(request.url.partition("?")[0])
 
-        def reject_websocket(route: WebSocketRoute) -> None:
-            external.append(route.url)
-            route.close()
+        stream_url = f"wss://{urlsplit(api_origin).netloc}/xotero/web/stream"
+
+        def guard_websocket(route: WebSocketRoute) -> None:
+            if route.url == stream_url:
+                route.connect_to_server()
+            else:
+                external.append(route.url)
+                route.close()
 
         context.on("request", check_destination)
-        context.route_web_socket("**/*", reject_websocket)
+        context.route_web_socket("**/*", guard_websocket)
         page = context.new_page()
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         document = page.goto(ui_origin + "/")
@@ -469,7 +474,7 @@ try:
         assert configured == {
             "userID": 101,
             "apiKey": "",
-            "streamingApiUrl": "wss://" + urlsplit(api_origin).netloc + "/xotero/web/stream",
+            "streamingApiUrl": stream_url,
             "apiConfig": {
                 "apiAuthorityPart": urlsplit(api_origin).netloc,
                 "apiScheme": "https",
@@ -1352,7 +1357,7 @@ try:
         )
         stale.on("response", record)
         stale.on("request", check_destination)
-        stale.route_web_socket("**/*", reject_websocket)
+        stale.route_web_socket("**/*", guard_websocket)
         stale_page = stale.new_page()
         stale_page.goto(ui_origin + "/")
         expect(stale_page.get_by_role("button", name="Sign in")).to_be_visible()
