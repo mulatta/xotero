@@ -198,7 +198,7 @@ XOTERO_S3_ACCESS_KEY='...' XOTERO_S3_SECRET_KEY='...' \
 XOTERO_BOOTSTRAP_OIDC_ISSUER='https://id.example.org' \
 XOTERO_BOOTSTRAP_OIDC_SUBJECT='dev-user' \
 XOTERO_LOGIN_KDF_KEY_FILE='./login-kdf' \
-  result/bin/xotero
+  result/bin/xotero serve
 ```
 
 Configuration uses environment variables. The main groups are `XOTERO_BIND`,
