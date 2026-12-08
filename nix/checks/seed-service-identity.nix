@@ -17,6 +17,7 @@ let
   seed = pkgs.writeText "xotero-fixture-identity.sql" ''
     insert into users (id, username, display_name)
         values (${toString userId}, ${sqlString username}, ${sqlString displayName});
+    insert into library (kind) values ('personal');
     insert into personal_libraries (user_id, library_id) values (${toString userId}, 1);
     insert into external_identities (issuer, subject, user_id)
         values ('https://id.example.test', ${sqlString subject}, ${toString userId});

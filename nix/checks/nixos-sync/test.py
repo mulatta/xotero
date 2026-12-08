@@ -4440,63 +4440,17 @@ with subtest(
         "stream-unrelated-pointer",
     )
 
-with subtest(
-    "retirement migration preserves populated shared pointers and pending uploads"
-):
-    machine.succeed("sudo -u postgres createdb checkpoint9_upgrade")
-    try:
-        machine.succeed(
-            "for migration in /etc/xotero-checkpoint9-migrations/00{0,1}*.sql; do "
-            'case "$migration" in */0014*) continue;; esac; '
-            'sudo -u postgres psql -v ON_ERROR_STOP=1 -d checkpoint9_upgrade -f "$migration"; done'
+with subtest("the current schema enforces blob retirement and storage policy constraints"):
+    for invalid in (
+        "insert into storage_policy values (false,0)",
+        "update storage_policy set max_issued_presign_ttl=-1",
+        "insert into blob_retirements (blob_key,not_before) values ('',now())",
+        "insert into blob_retirements (blob_key,not_before,state) values ('x',now(),'deleted')",
+    ):
+        machine.fail(
+            "sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c "
+            + shlex.quote(invalid)
         )
-        seed = """
-            insert into library (id, kind, version) values (2, 'personal', 17);
-            insert into file (library_id, item_key, md5, blob_md5, filename,
-                              filesize, mtime, version, blob_key)
-            values (1, 'UPGRADE2', 'original', 'bytes', 'first', 5, 9, 11, 'shared'),
-                   (2, 'UPGRADE3', 'original', 'bytes', 'second', 5, 9, 17, 'shared');
-            insert into pending_uploads (token_hash, library_id, authorizer_key_hash,
-                        item_key, blob_key, md5, upload_md5, filename, filesize, mtime, state)
-            values (decode(repeat('11',32),'hex'),1,decode(repeat('22',32),'hex'),
-                    'UPGRADE4','pending','original','bytes','pending',5,9,'uploaded');
-        """
-        machine.succeed(
-            "sudo -u postgres psql -v ON_ERROR_STOP=1 -d checkpoint9_upgrade -c "
-            + shlex.quote(seed)
-        )
-        before = machine.succeed(
-            "sudo -u postgres psql -At -d checkpoint9_upgrade -c "
-            + shlex.quote(
-                "select json_agg(f order by library_id)::text from file f; "
-                "select row_to_json(p)::text from pending_uploads p"
-            )
-        )
-        machine.succeed(
-            "sudo -u postgres psql -v ON_ERROR_STOP=1 -d checkpoint9_upgrade "
-            "-f /etc/xotero-checkpoint9-migrations/0014_blob_retirement.sql"
-        )
-        after = machine.succeed(
-            "sudo -u postgres psql -At -d checkpoint9_upgrade -c "
-            + shlex.quote(
-                "select json_agg(f order by library_id)::text from file f; "
-                "select row_to_json(p)::text from pending_uploads p"
-            )
-        )
-        assert before == after, (before, after)
-        for invalid in (
-            "insert into storage_policy values (false,0)",
-            "update storage_policy set max_issued_presign_ttl=-1",
-            "insert into blob_retirements (blob_key,not_before) values ('',now())",
-            "insert into blob_retirements (blob_key,not_before,state) values ('x',now(),'deleted')",
-        ):
-            machine.fail(
-                "sudo -u postgres psql -v ON_ERROR_STOP=1 -d checkpoint9_upgrade -c "
-                + shlex.quote(invalid)
-            )
-        print("RETIREMENT_UPGRADE shared_file_rows=2 pending_uploaded=1 unchanged=true")
-    finally:
-        machine.succeed("sudo -u postgres dropdb checkpoint9_upgrade")
 
 with subtest(
     "registered blob retirement observes grace locks claims and durable retry"

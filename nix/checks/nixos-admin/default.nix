@@ -3,7 +3,6 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
-  migrationsThrough = import ../migrations-through.nix { pkgs = testPkgs; };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-admin";
@@ -28,12 +27,6 @@ testPkgs.testers.runNixOSTest {
       pkgs = testPkgs;
       environmentFileName = "admin-rustfs.env";
     };
-    environment.etc."xotero-test/v15-migrations".source = migrationsThrough "0015";
-    environment.etc."xotero-test/v16-migrations".source = migrationsThrough "0016";
-    environment.etc."xotero-test/v18-migrations".source = migrationsThrough "0018";
-    environment.etc."xotero-test/v19-migrations".source = migrationsThrough "0019";
-    environment.etc."xotero-test/v20-migrations".source = migrationsThrough "0020";
-    environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
     environment.etc."xotero-test/instance_admin.py".source = ./instance_admin.py;
     environment.etc."xotero-test/web_admin.py".source = ./web_admin.py;
     environment.etc."xotero-test/kdf".text = "0123456789abcdef0123456789abcdef";
@@ -41,7 +34,6 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/admin-recovery-key".text = "fixture-admin-recovery";
     environment.systemPackages = [
       testPkgs.xotero
-      testPkgs.sqlx-cli
       testPkgs.postgresql
       testPkgs.chromium
       testPkgs.openssl

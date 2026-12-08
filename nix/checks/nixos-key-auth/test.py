@@ -308,151 +308,39 @@ machine.wait_for_unit("postgresql.service")
 machine.wait_for_unit("rustfs.service")
 machine.succeed("aws s3 mb s3://zotero")
 
-with subtest("checkpoint11 populated v13 shared bare upgrade"):
-    machine.succeed(
-        "printf 0123456789abcdef0123456789abcdef > /etc/xotero-test/checkpoint11-kdf"
-    )
-    machine.succeed("python3 /etc/xotero-test/v13_upgrade.py")
-
-machine.succeed(
+database_env = (
     "sudo -u xotero env "
-    "'DATABASE_URL=postgresql://xotero@localhost/xotero?host=/run/postgresql' "
-    "sqlx migrate run --source /etc/xotero-test/migrations"
+    "'XOTERO_DATABASE_URL=postgresql://xotero@localhost/xotero?host=/run/postgresql' "
 )
-assert (
-    psql("select string_agg(version::text, ',' order by version) from _sqlx_migrations")
-    == "1,2,3,4,5,6,7"
+machine.succeed(f"{database_env}xotero migrate")
+psql("alter table users alter column id restart with 101")
+machine.succeed(
+    f"{database_env}xotero init --username alice --display-name Alice "
+    "--oidc-issuer https://id.example.test --oidc-subject alice-subject"
 )
 psql("update library set version = 7 where id = 1")
 psql(
     """insert into object (library_id, kind, key, version, data)
-       values (1, 'item', 'LEGACY22', 7,
-               '{"key":"LEGACY22","version":7,"itemType":"attachment",
-                 "linkMode":"imported_file","filename":"legacy.pdf",
-                 "contentType":"application/pdf","title":"preserved"}')"""
-)
-psql(
-    """insert into setting (library_id, key, version, value)
-       values (1, 'legacySetting', 7, '{"enabled":true}')"""
-)
-psql(
-    """insert into deletion (library_id, kind, key, version)
-       values (1, 'item', 'DELETED2', 6)"""
-)
-psql(
-    """insert into file
-       (library_id, item_key, md5, filename, filesize, mtime, version)
-       values (1, 'LEGACY22', '5d41402abc4b2a76b9719d911017c592',
-               'legacy.pdf', 5, 1700000000000, 7)"""
-)
-psql("insert into library (id, version) values (22, 0)")
-psql(
-    """insert into object (library_id, kind, key, version, data)
-       values (22, 'item', 'OLDLIB22', 0,
-               '{"key":"OLDLIB22","version":0,"itemType":"attachment",
-                 "linkMode":"imported_file","filename":"old.pdf",
-                 "contentType":"application/pdf"}')"""
-)
-psql(
-    """insert into file
-       (library_id, item_key, md5, filename, filesize, mtime, version)
-       values (22, 'OLDLIB22', '27b525e7d8fdb7db5b821c3a0bf7c60e',
-               'old.pdf', 5, 1700000000001, 0)"""
-)
-machine.succeed("printf old22 | aws s3 cp - s3://zotero/libraries/22/OLDLIB22")
-psql(
-    """insert into fulltext
-       (library_id, item_key, content, indexed_chars, total_chars,
-        indexed_pages, total_pages, version)
-       values (1, 'LEGACY22', 'legacy text', 11, 11, 1, 1, 7)"""
-)
-
-machine.succeed(
-    "sudo -u xotero env "
-    "'DATABASE_URL=postgresql://xotero@localhost/xotero?host=/run/postgresql' "
-    "sqlx migrate run --source /etc/xotero-test/current-migrations"
+       values (1, 'item', 'CHKATT22', 7,
+               '{"key":"CHKATT22","version":7,"itemType":"attachment",
+                 "linkMode":"imported_file","filename":"fixture.pdf",
+                 "contentType":"application/pdf","title":"Alice attachment"}');
+       insert into file
+       (library_id, item_key, md5, blob_md5, blob_key, filename, filesize, mtime, version)
+       values (1, 'CHKATT22', '5d41402abc4b2a76b9719d911017c592',
+               '5d41402abc4b2a76b9719d911017c592',
+               'libraries/1/uploads/11111111111111111111111111111111',
+               'fixture.pdf', 5, 1700000000000, 7);
+       insert into library (id, version, kind) values (22, 0, 'personal');"""
 )
 machine.succeed(
-    "sudo -u postgres psql -v ON_ERROR_STOP=1 -d xotero "
-    "-c 'alter sequence users_id_seq rename to users_id_checkpoint20'"
+    "printf hello | aws s3 cp - s3://zotero/libraries/1/uploads/11111111111111111111111111111111"
 )
-psql("alter table users alter column id restart with 101")
-machine.succeed(
-    "sudo -u xotero env "
-    "'XOTERO_DATABASE_URL=postgresql://xotero@localhost/xotero?host=/run/postgresql' "
-    "xotero init --username alice --display-name Alice "
-    "--oidc-issuer https://id.example.test --oidc-subject alice-subject"
-)
-psql("update personal_libraries set library_id=1 where user_id=101")
 machine.start_job("xotero.service")
 machine.wait_for_unit("xotero.service")
 machine.wait_for_open_port(8189)
 
-with subtest("populated v7 data survives the identity migration"):
-    migration_files = machine.succeed(
-        "ls -1 /etc/xotero-test/current-migrations"
-    ).splitlines()
-    expected_versions = sorted(
-        int(name.split("_", 1)[0]) for name in migration_files if name.endswith(".sql")
-    )
-    assert (
-        psql(
-            "select string_agg(version::text, ',' order by version) from _sqlx_migrations"
-        )
-        == ",".join(map(str, expected_versions))
-    )
-    assert psql("select count(*) from pending_uploads") == "0"
-    assert psql("select bool_and(not compressed) from file") == "t"
-    assert psql("select bool_and(blob_md5 = md5) from file") == "t"
-    assert psql("select (id, version) = (1, 7) from library where id = 1") == "t"
-    assert (
-        psql(
-            """select library_id = 1 and kind = 'item' and version = 7
-                      and data = '{"key":"LEGACY22","version":7,
-                        "itemType":"attachment","linkMode":"imported_file",
-                        "filename":"legacy.pdf","contentType":"application/pdf",
-                        "title":"preserved"}'::jsonb
-               from object where key = 'LEGACY22'"""
-        )
-        == "t"
-    )
-    assert (
-        psql(
-            """select library_id = 1 and version = 7
-                      and value = '{"enabled":true}'::jsonb
-               from setting where key = 'legacySetting'"""
-        )
-        == "t"
-    )
-    assert (
-        psql(
-            """select library_id = 1 and kind = 'item' and version = 6
-               from deletion where key = 'DELETED2'"""
-        )
-        == "t"
-    )
-    assert (
-        psql(
-            """select library_id = 1
-                      and md5 = '5d41402abc4b2a76b9719d911017c592'
-                      and filename = 'legacy.pdf' and filesize = 5
-                      and mtime = 1700000000000 and version = 7
-                      and blob_key = 'LEGACY22'
-               from file where item_key = 'LEGACY22'"""
-        )
-        == "t"
-    )
-    assert (
-        psql(
-            """select library_id = 1 and content = 'legacy text'
-                      and indexed_chars = 11 and total_chars = 11
-                      and indexed_pages = 1 and total_pages = 1 and version = 7
-               from fulltext where item_key = 'LEGACY22'"""
-        )
-        == "t"
-    )
-
-with subtest("bootstrap identity owns the legacy personal library"):
+with subtest("the first administrator owns the allocated personal library"):
     assert psql("select username from users where id = 101") == "alice"
     assert psql("select display_name from users where id = 101") == "Alice"
     assert psql("select library_id from personal_libraries where user_id = 101") == "1"
@@ -473,10 +361,6 @@ with subtest("bootstrap identity owns the legacy personal library"):
         )
         == "t"
     )
-    assert psql("select pg_get_serial_sequence('users', 'id')") == (
-        "public.users_id_checkpoint20"
-    )
-    assert psql("select last_value from users_id_checkpoint20") == "101"
 
 with subtest("bootstrap OIDC identity remains unique across restarts"):
     restart_xotero()
@@ -545,8 +429,8 @@ psql(
 )
 psql(
     """insert into object (library_id, kind, key, version, data)
-       values (22, 'item', 'LEGACY22', 3,
-               '{"key":"LEGACY22","version":3,"itemType":"book",
+       values (22, 'item', 'CHKATT22', 3,
+               '{"key":"CHKATT22","version":3,"itemType":"book",
                  "title":"Bob private item",
                  "collections":["COLL2222"],
                  "tags":[{"tag":"shared-tag"},{"tag":"book-only"}]}'),
@@ -617,7 +501,7 @@ psql(
 )
 psql("update api_keys set revoked_at = now() where id = 1003")
 
-with subtest("file permissions cover legacy and percent-decoded route keys"):
+with subtest("file permissions cover current and percent-decoded route keys"):
     snapshot_before = body_admission_snapshot()
     assert (
         psql(
@@ -631,14 +515,11 @@ with subtest("file permissions cover legacy and percent-decoded route keys"):
            where api_key_id in (1001, 1002)"""
     )
     try:
-        legacy_status, legacy_headers = attachment_route_receipt(
-            "/users/202/items/OLDLIB22/file", bob
-        )
         plain_status, plain_headers = attachment_route_receipt(
-            "/users/101/items/LEGACY22/file", alice
+            "/users/101/items/CHKATT22/file", alice
         )
         encoded_status, encoded_headers = attachment_route_receipt(
-            "/users/101/items/%4CEGACY22/file", alice, path_as_is=True
+            "/users/101/items/%43HKATT22/file", alice, path_as_is=True
         )
     finally:
         psql(
@@ -653,10 +534,6 @@ with subtest("file permissions cover legacy and percent-decoded route keys"):
         == "t"
     )
     assert body_admission_snapshot() == snapshot_before
-    print("ATTACHMENT-ROUTE legacy-path fixture restored; snapshots unchanged")
-
-    assert legacy_status == 403, ("legacy key file read", legacy_status)
-    assert not any(line.lower().startswith("location:") for line in legacy_headers)
     assert plain_status == 403, ("plain valid key file read", plain_status)
     assert not any(line.lower().startswith("location:") for line in plain_headers)
     assert encoded_status == 403, ("encoded valid key file read", encoded_status)
@@ -689,12 +566,12 @@ with subtest("attachment permission routes require exact paths and scoped grants
                 )
 
         allowed_status, allowed_headers = attachment_route_receipt(
-            "/users/101/items/LEGACY22/file", alice
+            "/users/101/items/CHKATT22/file", alice
         )
         assert allowed_status == 302
         assert any(line.lower().startswith("location:") for line in allowed_headers)
         url_status, url_headers = attachment_route_receipt(
-            "/users/101/items/LEGACY22/file/view/url", alice
+            "/users/101/items/CHKATT22/file/view/url", alice
         )
         assert url_status == 200
         assert "cache-control: no-store" in [line.lower() for line in url_headers]
@@ -702,26 +579,6 @@ with subtest("attachment permission routes require exact paths and scoped grants
         psql("update api_key_user_permissions set files = true where api_key_id = 1002")
     assert body_admission_snapshot() == snapshot_before
     print("ATTACHMENT-ROUTE storage-and-version-snapshot=unchanged")
-
-with subtest("non-default legacy attachment path survives the blob-key migration"):
-    assert (
-        psql(
-            "select blob_key from file where library_id = 22 and item_key = 'OLDLIB22'"
-        )
-        == "libraries/22/OLDLIB22"
-    )
-    old_location = machine.succeed(
-        f"curl -sf -D /tmp/old-library-file -o /dev/null "
-        f"{base}/users/202/items/OLDLIB22/file {api_headers} "
-        f"-H 'Zotero-API-Key: {bob_full}' "
-        "&& grep -i '^location:' /tmp/old-library-file | tr -d '\\r' | awk '{print $2}'"
-    ).strip()
-    machine.succeed(
-        "grep -iq 'zotero-file-md5: 27b525e7d8fdb7db5b821c3a0bf7c60e' "
-        "/tmp/old-library-file"
-    )
-    assert machine.succeed(f"curl -sf '{old_location}'").strip() == "old22"
-    psql("delete from object where library_id = 22 and key = 'OLDLIB22'")
 
 with subtest("bearer credentials use the same managed key and library grants"):
     items_url = f"{base}/users/101/items?format=versions"
@@ -878,7 +735,7 @@ with subtest("library version lookup failures return 500 without version headers
 
     requests = []
     for scope, library_id, item_key in (
-        ("/users/101", 1, "LEGACY22"),
+        ("/users/101", 1, "CHKATT22"),
         ("/groups/303", 33, "GRPBKK22"),
     ):
         current = int(psql(f"select version from library where id = {library_id}"))
@@ -948,7 +805,7 @@ with subtest("library version lookup failures return 500 without version headers
                     f" -H 'Content-Type: application/json' --data {shlex.quote(body)}"
                 )
             requests.append((f"{scope}/{endpoint}", status, extra, method, current))
-    file_form = "filename=legacy.pdf&filesize=5&mtime=1700000000000&md5="
+    file_form = "filename=fixture.pdf&filesize=5&mtime=1700000000000&md5="
     for precondition, md5, status in (
         ("If-None-Match: *", "5d41402abc4b2a76b9719d911017c592", 200),
         ("If-None-Match: *", "00000000000000000000000000000000", 412),
@@ -960,7 +817,7 @@ with subtest("library version lookup failures return 500 without version headers
     ):
         requests.append(
             (
-                "/users/101/items/LEGACY22/file",
+                "/users/101/items/CHKATT22/file",
                 status,
                 f"-H '{precondition}' --data '{file_form}{md5}'",
                 "POST",
@@ -2263,13 +2120,13 @@ with subtest("DB permissions allow full keys and gate read-only mutations"):
     current = psql("select version from library where id = 22")
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob_ro}' \
-        '{base}/users/202/items?itemKey=LEGACY22&format=json' |
+        '{base}/users/202/items?itemKey=CHKATT22&format=json' |
         jq -e 'length == 1 and .[0].data.title == "Bob private item"'"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {alice}' \
-        '{base}/users/101/items?itemKey=LEGACY22&format=json' |
-        jq -e 'length == 1 and .[0].data.title == "preserved"'"""
+        '{base}/users/101/items?itemKey=CHKATT22&format=json' |
+        jq -e 'length == 1 and .[0].data.title == "Alice attachment"'"""
     )
     assert http_code("/users/202/items?format=versions&since=0", alice) == "403"
     assert http_code("/users/101/items?format=versions&since=0", bob_ro) == "403"
@@ -2290,7 +2147,7 @@ with subtest("notes permission filters notes without hiding library or annotatio
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob_full}' \
         '{base}/users/202/items?format=versions&since=0&includeTrashed=1' |
         jq -e '. == {{
-          "LEGACY22":3,
+          "CHKATT22":3,
           "PRIVANN2":3,
           "PRIVATCH":3,
           "PRIVNTE2":3,
@@ -2302,7 +2159,7 @@ with subtest("notes permission filters notes without hiding library or annotatio
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/items?format=versions&since=0&includeTrashed=1' |
         jq -e '. == {{
-          "LEGACY22":3,
+          "CHKATT22":3,
           "PRIVANN2":3,
           "PRIVATCH":3,
           "TRSHANN2":3
@@ -2310,10 +2167,10 @@ with subtest("notes permission filters notes without hiding library or annotatio
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
-        '{base}/users/202/items?itemKey=LEGACY22,PRIVNTE2,PRIVATCH,PRIVANN2' |
+        '{base}/users/202/items?itemKey=CHKATT22,PRIVNTE2,PRIVATCH,PRIVANN2' |
         jq -e '
           map(.key) | sort
-          == ["LEGACY22","PRIVANN2","PRIVATCH"]
+          == ["CHKATT22","PRIVANN2","PRIVATCH"]
         '"""
     )
     machine.succeed(
@@ -2330,26 +2187,26 @@ with subtest("notes permission filters notes without hiding library or annotatio
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/items?format=keys' |
         sort |
-        diff -u - <(printf '%s\\n' LEGACY22 PRIVANN2 PRIVATCH | sort)"""
+        diff -u - <(printf '%s\\n' CHKATT22 PRIVANN2 PRIVATCH | sort)"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/items/top?format=versions&since=0' |
-        jq -e '. == {{"LEGACY22":3,"PRIVATCH":3}}'"""
+        jq -e '. == {{"CHKATT22":3,"PRIVATCH":3}}'"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/items/top' |
         jq -e '
           map(.key) | sort
-          == ["LEGACY22","PRIVATCH"]
+          == ["CHKATT22","PRIVATCH"]
         '"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/items/top?format=keys' |
         sort |
-        diff -u - <(printf '%s\\n' LEGACY22 PRIVATCH | sort)"""
+        diff -u - <(printf '%s\\n' CHKATT22 PRIVATCH | sort)"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
@@ -2366,28 +2223,28 @@ with subtest("notes permission filters notes without hiding library or annotatio
         '{base}/users/202/collections/COLL2222/items' |
         jq -e '
           map(.key) | sort
-          == ["LEGACY22","PRIVATCH"]
+          == ["CHKATT22","PRIVATCH"]
         '"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/collections/COLL2222/items?format=keys' |
         sort |
-        diff -u - <(printf '%s\\n' LEGACY22 PRIVATCH | sort)"""
+        diff -u - <(printf '%s\\n' CHKATT22 PRIVATCH | sort)"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/collections/COLL2222/items/top' |
         jq -e '
           map(.key) | sort
-          == ["LEGACY22","PRIVATCH"]
+          == ["CHKATT22","PRIVATCH"]
         '"""
     )
     machine.succeed(
         f"""curl -sf {api_headers} -H 'Zotero-API-Key: {bob}' \
         '{base}/users/202/collections/COLL2222/items/top?format=keys' |
         sort |
-        diff -u - <(printf '%s\\n' LEGACY22 PRIVATCH | sort)"""
+        diff -u - <(printf '%s\\n' CHKATT22 PRIVATCH | sort)"""
     )
     library_tags = get_json("/users/202/tags", bob)
     expected_counts = [
@@ -2512,7 +2369,7 @@ with subtest("same attachment key stays isolated across personal libraries"):
     )
     assert bob_blob_key.startswith("libraries/22/uploads/"), bob_blob_key
     assert bob_blob_key != psql(
-        "select blob_key from file where library_id = 1 and item_key = 'LEGACY22'"
+        "select blob_key from file where library_id = 1 and item_key = 'CHKATT22'"
     )
     bob_location = machine.succeed(
         f"curl -sf -D /tmp/bob-file -o /dev/null {base}/users/202/items/SHARED22/file "

@@ -526,13 +526,7 @@ impl GroupGuard<'_> {
                 for key in file_keys {
                     super::files::remove_file_reference(&mut self.tx, library, key).await?;
                 }
-                for table in [
-                    "fulltext",
-                    "object",
-                    "setting",
-                    "deletion",
-                    "legacy_blob_reconciliation",
-                ] {
+                for table in ["fulltext", "object", "setting", "deletion"] {
                     sqlx::query(&format!("delete from {table} where library_id=$1"))
                         .bind(library.get())
                         .execute(&mut *self.tx)

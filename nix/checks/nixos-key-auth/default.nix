@@ -3,7 +3,6 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
-  migrationsThrough = import ../migrations-through.nix { pkgs = testPkgs; };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-key-auth";
@@ -41,16 +40,11 @@ testPkgs.testers.runNixOSTest {
 
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
 
-    environment.etc."xotero-test/migrations".source = migrationsThrough "0007";
-    environment.etc."xotero-test/v13-migrations".source = migrationsThrough "0013";
-    environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
-    environment.etc."xotero-test/v13_upgrade.py".source = ./v13_upgrade.py;
     environment.systemPackages = [
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql
       testPkgs.python3
-      testPkgs.sqlx-cli
       testPkgs.xotero
     ];
   };
