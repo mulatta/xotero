@@ -232,6 +232,13 @@ machine.succeed("aws s3 mb s3://zotero")
 latest = current_version()
 expected_state = f"{latest}|t|{latest}"
 
+with subtest("M03 compares schema application, readiness, and restart S3 traffic"):
+    status, report = machine.execute(
+        "python3 /etc/xotero-test/m03-benchmark.py 2>&1", timeout=timedelta(minutes=10)
+    )
+    print(report)
+    assert status == 0, "M03 comparison failed"
+
 with subtest("xotero requires an explicit command"):
     binary = shlex.quote(machine.succeed("command -v xotero").strip())
     status, output = machine.execute(f"env -i {binary} 2>&1")

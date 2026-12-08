@@ -3,6 +3,12 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  candidateRev = "15d1da5c496edbc48d38b6abb323287503be0792";
+  candidateSource = builtins.fetchTarball {
+    url = "https://codeload.github.com/mulatta/xotero/tar.gz/${candidateRev}";
+    sha256 = "sha256-rM+yhuJBrZ24W5MXHU7dSxf3GSzPxEI6jaYWqv58yIY=";
+  };
+  candidate = testPkgs.callPackage (candidateSource + "/nix/packages/xotero") { };
   migrationsThrough = import ../migrations-through.nix { pkgs = testPkgs; };
 in
 testPkgs.testers.runNixOSTest {
@@ -35,6 +41,8 @@ testPkgs.testers.runNixOSTest {
       pkgs = testPkgs;
     };
 
+    services.postgresql.settings.log_line_prefix = "%d ";
+
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.serviceConfig.ExecStopPost = toString (
       testPkgs.writeShellScript "report-xotero-exit" ''
@@ -57,12 +65,30 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/restore-s3-secret".text = "restore-secret";
     environment.etc."xotero-test/v13-migrations".source = migrationsThrough "0013";
     environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
+    environment.etc."xotero-test/m03-benchmark.py".source = ./m03-benchmark.py;
+    environment.etc."xotero-test/m03-packages.json".text = builtins.toJSON {
+      baseline = {
+        revision = "6f09e5168cb310418a4a87fd3343bb23def99899";
+        executable = testPkgs.lib.getExe testPkgs.xotero;
+        migrations = testPkgs.lib.range 1 26;
+      };
+      candidate = {
+        revision = candidateRev;
+        executable = testPkgs.lib.getExe candidate;
+        migrations = [ 27 ];
+      };
+      nixpkgs = inputs.nixpkgs.rev;
+      rustfs = inputs.rustfs.rev;
+    };
     environment.systemPackages = [
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql
+      testPkgs.python3
       testPkgs.sqlx-cli
+      testPkgs.tcpdump
       testPkgs.unzip
+      testPkgs.wireshark-cli
       testPkgs.xotero
     ];
   };
