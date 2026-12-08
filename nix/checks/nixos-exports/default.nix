@@ -11,8 +11,6 @@ let
     inherit inputs;
     pkgs = testPkgs;
   };
-  libraryFixtures = "${../../../contracts/data/personal.json} ${../../../contracts/data/private-group.json}";
-  unavailableCheck = "python3 ${./test.py} offline ${libraryFixtures}";
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-exports";
@@ -63,47 +61,10 @@ testPkgs.testers.runNixOSTest {
     };
 
   testScript = ''
-    machine.start()
-    machine.wait_for_unit("rustfs.service")
-    machine.wait_for_unit("xotero-translation.service")
-    machine.wait_for_unit("xotero.service")
-    machine.wait_for_open_port(1969)
-    machine.wait_for_open_port(8189)
-    unit = machine.succeed("systemctl cat xotero-translation").splitlines()
-    assert "IPAddressAllow=127.0.0.1/32" in unit and "IPAddressDeny=any" in unit
-    with subtest("BibTeX and all other pinned translators export authorized items"):
-        print(machine.succeed("python3 ${./test.py} ${../../../contracts/data/web-api.json}"))
-    with subtest("remote export refusal and local BibTeX record latency"):
-        print(machine.succeed("python3 ${./.}/bench.py ${libraryFixtures}", timeout=120))
+    exports = "${./.}"
+    web_api = "${../../../contracts/data/web-api.json}"
+    library_fixtures = "${../../../contracts/data/personal.json} ${../../../contracts/data/private-group.json}"
+    baseline = ${if baselinePackage != null then "True" else "False"}
   ''
-  + pkgs.lib.optionalString (baselinePackage != null) ''
-    with subtest("release export latency stays within budget"):
-        machine.succeed("systemctl start xotero-baseline.service")
-        machine.wait_for_open_port(8190)
-        print(machine.succeed("uptime && nproc && python3 ${./.}/bench.py"))
-        machine.succeed("systemctl stop xotero-baseline.service")
-  ''
-  + ''
-    with subtest("upstream outage returns 503"):
-        machine.succeed("systemctl stop xotero-translation.service")
-        outage_status, outage_output = machine.execute("${unavailableCheck} 2>&1")
-        print(outage_output)
-    with subtest("remote export URLs are refused before translation"):
-        print(machine.succeed("python3 ${./test.py} remote-url ${libraryFixtures}"))
-    with subtest("translation request and response limits"):
-        print(machine.succeed("python3 ${./test.py} limits", timeout=90))
-    with subtest("disabled export returns 503"):
-        machine.succeed(
-            "mkdir -p /run/systemd/system/xotero.service.d && "
-            "printf '[Service]\\nUnsetEnvironment=XOTERO_TRANSLATION_ADDR\\n' "
-            "> /run/systemd/system/xotero.service.d/disable-export.conf && "
-            "systemctl daemon-reload && systemctl restart xotero.service"
-        )
-        machine.wait_for_open_port(8189)
-        machine.wait_for_open_port(1969)
-        disabled_status, disabled_output = machine.execute("${unavailableCheck} 2>&1")
-        print(disabled_output)
-    with subtest("unavailable exports match personal and private group fixtures"):
-        assert outage_status == disabled_status == 0, (outage_output, disabled_output)
-  '';
+  + builtins.readFile ./driver.py;
 }

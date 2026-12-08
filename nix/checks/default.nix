@@ -24,7 +24,7 @@
           fileset = pkgs.lib.fileset.unions [
             ../../contracts
             ./nixos-admin/web_admin.py
-            ./nixos-exports/default.nix
+            ./nixos-exports/driver.py
             ./nixos-key-auth/test.py
             ./nixos-sync/test.py
             ./nixos-web-library/test.py
