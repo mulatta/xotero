@@ -5173,8 +5173,7 @@ finally:
     print(machine.succeed("python3 -u -c " + shlex.quote(tag_cost_probe), timeout=60))
 
 
-with subtest("single-object conditional read and write baseline records p95 and statement counts"):
-    single_object_probe = r"""
+api_baseline_guest_helpers = r"""
 import json
 import math
 import os
@@ -5185,14 +5184,6 @@ from urllib.request import Request, urlopen
 
 origin = "http://localhost:8189"
 headers = {"Zotero-API-Key": "listing-fixture-key", "Zotero-API-Version": "3"}
-scopes = (("personal", "/users/101", 101, "APERF222"),
-          ("private-group", "/groups/303", 303, "APERF223"))
-shapes = [(name, prefix, library_id, key, operation)
-          for name, prefix, library_id, key in scopes
-          for operation in ("get", "patch")]
-states = {}
-samples = {(name, operation): [] for name, prefix, library_id, key, operation in shapes}
-patch_counts = {name: 0 for name, prefix, library_id, key in scopes}
 
 
 def timed_request(request):
@@ -5203,6 +5194,34 @@ def timed_request(request):
         body = response.read()
     elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
     return status, last_modified, body, elapsed_ms
+
+
+def set_statement_logging(enabled):
+    sql = ("alter system set log_statement = 'all'" if enabled
+           else "alter system reset log_statement")
+    for statement in (sql, "select pg_reload_conf()"):
+        subprocess.run(["sudo", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1",
+                        "-Atc", statement], check=True, stdout=subprocess.DEVNULL)
+
+
+def journal(*args):
+    subprocess.run(["journalctl", "--sync"], check=True)
+    return subprocess.check_output(["journalctl", "-u", "postgresql", "-o", "cat",
+                                    *args], text=True)
+"""
+
+
+with subtest("single-object conditional read and write baseline records p95 and statement counts"):
+    single_object_probe = api_baseline_guest_helpers + r"""
+
+scopes = (("personal", "/users/101", 101, "APERF222"),
+          ("private-group", "/groups/303", 303, "APERF223"))
+shapes = [(name, prefix, library_id, key, operation)
+          for name, prefix, library_id, key in scopes
+          for operation in ("get", "patch")]
+states = {}
+samples = {(name, operation): [] for name, prefix, library_id, key, operation in shapes}
+patch_counts = {name: 0 for name, prefix, library_id, key in scopes}
 
 
 def get_object(name, prefix, key, state):
@@ -5239,20 +5258,6 @@ def fetch(shape):
     if operation == "get":
         return get_object(name, prefix, key, states[name])
     return patch_object(name, prefix, key, states[name])
-
-
-def set_statement_logging(enabled):
-    sql = ("alter system set log_statement = 'all'" if enabled
-           else "alter system reset log_statement")
-    for statement in (sql, "select pg_reload_conf()"):
-        subprocess.run(["sudo", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1",
-                        "-Atc", statement], check=True, stdout=subprocess.DEVNULL)
-
-
-def journal(*args):
-    subprocess.run(["journalctl", "--sync"], check=True)
-    return subprocess.check_output(["journalctl", "-u", "postgresql", "-o", "cat",
-                                    *args], text=True)
 
 
 build_id = subprocess.check_output(
@@ -5343,3 +5348,124 @@ finally:
                        stdout=subprocess.DEVNULL)
 """
     print(machine.succeed("python3 -u -c " + shlex.quote(single_object_probe), timeout=180))
+
+
+with subtest("bulk settings write baseline records p95 and statement counts"):
+    bulk_settings_probe = api_baseline_guest_helpers + r"""
+
+scopes = (("personal", "/users/101", 101), ("private-group", "/groups/303", 303))
+keys = ("a06BulkSettingA", "a06BulkSettingB")
+sql_keys = ", ".join(f"'{key}'" for key in keys)
+warmups, sample_count = 5, 30
+samples = {name: [] for name, _, _ in scopes}
+versions = {}
+original_versions = {}
+request_counts = {name: 0 for name, _, _ in scopes}
+
+
+def psql(query):
+    return subprocess.check_output(
+        ["sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-At",
+         "-d", "xotero", "-c", query],
+        text=True,
+    ).strip()
+
+
+def payload_for(sequence):
+    return {key: {"value": f"{key}-{sequence:02d}"} for key in keys}
+
+
+def post_settings(name, prefix):
+    before = versions[name]
+    request_counts[name] += 1
+    request = Request(
+        f"{origin}{prefix}/settings",
+        data=json.dumps(payload_for(request_counts[name])).encode(),
+        headers={**headers, "Content-Type": "application/json",
+                 "If-Unmodified-Since-Version": str(before)},
+        method="POST",
+    )
+    status, last_modified, body, elapsed_ms = timed_request(request)
+    assert (status, last_modified, body) == (204, str(before + 1), b""), (
+        name, before, status, last_modified, body
+    )
+    versions[name] = before + 1
+    return elapsed_ms
+
+
+print("A06_BULK_SETTINGS_ENV", json.dumps({
+    "cpu_count": os.cpu_count(), "load_average": os.getloadavg(),
+    "warmups": warmups, "samples": sample_count,
+}, sort_keys=True), flush=True)
+
+try:
+    for name, _, library_id in scopes:
+        version = int(psql(f"select version from library where id = {library_id}"))
+        seed = payload_for(0)
+        rows = ", ".join(
+            f"({library_id}, '{key}', {version}, '{json.dumps(seed[key]['value'])}')"
+            for key in keys
+        )
+        psql(f"insert into setting (library_id, key, version, value) values {rows}")
+        original_versions[library_id] = version
+        versions[name] = version
+
+    for _ in range(warmups):
+        for name, prefix, _ in scopes:
+            post_settings(name, prefix)
+    for _ in range(sample_count):
+        for name, prefix, _ in scopes:
+            samples[name].append(post_settings(name, prefix))
+
+    set_statement_logging(True)
+    try:
+        statement_counts = {}
+        for name, prefix, _ in scopes:
+            cursor = journal("-n", "1", "--show-cursor").rsplit("-- cursor: ", 1)[1].strip()
+            post_settings(name, prefix)
+            lines = journal("--after-cursor", cursor).splitlines()
+            statements = [line for line in lines
+                          if re.search(r"LOG:\s+(?:execute .*:|statement:)", line)]
+            assert statements, (name, lines)
+            statement_counts[name] = len(statements)
+    finally:
+        set_statement_logging(False)
+
+    for name, _, library_id in scopes:
+        version = versions[name]
+        stored = json.loads(psql(
+            f'''select jsonb_build_object('library', l.version,
+                'settings', (select jsonb_object_agg(s.key,
+                    jsonb_build_object('value', s.value, 'version', s.version))
+                    from setting s where s.library_id = l.id and s.key in ({sql_keys})),
+                'deleted', (select count(*) from deletion d
+                    where d.library_id = l.id and d.kind = 'setting' and d.key in ({sql_keys})))
+                from library l where l.id = {library_id}'''
+        ))
+        assert request_counts[name] == warmups + sample_count + 1, (name, request_counts[name])
+        assert version == original_versions[library_id] + request_counts[name], (name, version)
+        expected = {
+            "library": version,
+            "settings": {key: entry | {"version": version}
+                         for key, entry in payload_for(request_counts[name]).items()},
+            "deleted": 0,
+        }
+        assert stored == expected, (name, stored)
+        times = sorted(samples[name])
+        assert len(times) == sample_count, (name, len(times))
+        p95 = times[math.ceil(0.95 * len(times)) - 1]
+        print("A06_BULK_SETTINGS", name, "sample_requests", len(times),
+              "settings_per_request", len(keys), "http_p95_ms", round(p95, 3),
+              "http_min_ms", round(times[0], 3), "http_max_ms", round(times[-1], 3),
+              "postgres_statements", statement_counts[name], "written_version", version,
+              flush=True)
+finally:
+    for library_id, version in original_versions.items():
+        psql(f'''begin;
+            delete from setting where library_id = {library_id} and key in ({sql_keys});
+            delete from deletion where library_id = {library_id}
+              and kind = 'setting' and key in ({sql_keys});
+            update library set version = {version} where id = {library_id};
+            commit;''')
+"""
+    print(machine.succeed("python3 -u -c " + shlex.quote(bulk_settings_probe), timeout=180))
