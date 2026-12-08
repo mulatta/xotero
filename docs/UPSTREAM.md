@@ -61,3 +61,17 @@ deletes with an empty `204` and the version header in both library scopes.
 The extra JSON response header in the fixtures is a xotero contract-inventory
 defect. A fixture correction should retain the empty response, version,
 and persistence checks.
+
+
+### Linked URL full-text sync
+
+At the pinned dataserver revision, the [batch writer](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/FullText.inc.php#L125-L147)
+passes attachment entries to the [indexer](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/FullText.inc.php#L33-L44),
+which accepts linked URLs. The [version listing](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/FullText.inc.php#L225-L246)
+returns stored versions. The [item endpoint](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/FullTextController.php#L121-L135)
+rejects linked URLs with `404` on GET and PUT.
+
+A local xotero run reproduced the same sequence. A linked URL appeared in
+the versions map after a successful batch write, and item GET and PUT
+returned `404`. xotero keeps this contract. The dataserver finding comes
+from source inspection. Hosted Zotero behavior remains unverified.

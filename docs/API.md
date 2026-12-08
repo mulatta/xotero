@@ -333,7 +333,8 @@ row, including when the submitted text matches the stored text.
 Send a JSON array of up to 10 entries. Each entry has an attachment `key` and
 can include `content` and the counters. The server accepts linked URL attachments
 in the batch and includes their full-text versions in the versions map. The item
-GET and PUT return `404` for those attachments.
+GET and PUT return `404` for those attachments. A version entry for a linked
+URL therefore does not guarantee that the item endpoint can return its text.
 
 Set `If-Unmodified-Since-Version` to the current library version. A missing or
 unparseable header returns `428`. A version mismatch returns `412` with the
