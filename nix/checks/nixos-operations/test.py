@@ -268,6 +268,30 @@ with subtest("xotero migrate applies the current schema without serving"):
     assert identity_snapshot("xotero") == reference, "second migrate must not bootstrap"
     assert_port_closed()
 
+    machine.succeed(
+        "sudo -u xotero pg_dump --schema-only --no-owner --no-privileges "
+        "--exclude-table=public._sqlx_migrations migration_reference "
+        "> /tmp/xotero-schema-reference.sql"
+    )
+    ledger = psql(
+        "select version, encode(checksum, 'hex') from _sqlx_migrations order by version",
+        "migration_reference",
+    )
+    seeds = psql(
+        """select jsonb_build_object(
+            'library', (select jsonb_agg(to_jsonb(l) order by id) from library l),
+            'storage_policy', (select jsonb_agg(to_jsonb(p)) from storage_policy p)
+        )""",
+        "migration_reference",
+    )
+    for name, content in (
+        ("xotero-schema-reference-ledger.txt", ledger),
+        ("xotero-schema-reference-seeds.json", seeds),
+    ):
+        machine.succeed(f"printf '%s\n' {shlex.quote(content)} > /tmp/{name}")
+        machine.copy_from_machine(f"/tmp/{name}")
+    machine.copy_from_machine("/tmp/xotero-schema-reference.sql")
+
     recreate_database("legacy_database_url")
     run_with_database_env("DATABASE_URL", "migrate", database="legacy_database_url")
     assert psql(
