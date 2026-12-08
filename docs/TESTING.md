@@ -51,18 +51,18 @@ The four server VMs use real PostgreSQL and RustFS.
   - personal/group authorization and role boundaries
   - restart and startup-failure behavior
 - `checks.x86_64-linux.nixos-admin`
-  - instance authority, one-shot bootstrap, and audit
+  - instance authority, one-time administrator registration and audit
   - web sessions and CSRF
   - user, identity, key, group, membership, and ownership administration
 - `checks.x86_64-linux.nixos-operations`
   - `xotero migrate` on a fresh database: current schema, no listener, no
     identity rows beyond the migrations' own, idempotent rerun, and usage exit 2 for unknown arguments
-  - fresh database through the unit: `ExecStartPre` migrates, then an
-    authenticated request succeeds
-  - populated v13 database, from the fixture shared with `nixos-key-auth`:
-    the unit upgrades to current and the old item, setting, and full text read
-    back through the API
-  - failed migration: the unit fails in `ExecStartPre` and nothing listens
+  - an uninitialized database keeps the listener closed; database-only
+    `xotero init` registers one administrator and supports retry after rollback
+  - a populated v13 fixture preserves its items, settings, and full text after
+    migration and serving
+  - a failed migration leaves the listener closed and observes the configured
+    service start limit
 
 ### Tier 2. Real browser Web Library
 

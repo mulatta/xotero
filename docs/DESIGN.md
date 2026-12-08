@@ -59,7 +59,9 @@ Three paths issue or carry credentials:
   approval, the server issues a user-owned API key derived with
   `loginKdfKeyFile`.
 
-Instance administrators are explicit records, and bootstrap runs once.
+`xotero init` registers the first instance administrator. It assigns the local
+user and personal library IDs and commits the OIDC link, role, audit record,
+and setup marker together.
 
 Each request rechecks the live user and identity state. Disabling a user also
 revokes every key the user owns and their web sessions, and unlinking an
@@ -143,14 +145,13 @@ startup. Every response carries `Zotero-Schema-Version`.
   exits. It reads `XOTERO_DATABASE_URL` and defaults to
   `postgres://localhost/xotero`. A failed migration exits 1. Unknown arguments
   print the usage and exit 2.
-- The NixOS module runs `xotero migrate` as `ExecStartPre`. A failed attempt
-  keeps the listener closed, and systemd retries under its configured start
-  rate limit.
-- Serving still applies pending migrations at startup, so a process started
-  without the separate step reaches the same schema.
-- Serving and migration acquire the same PostgreSQL advisory lock before
-  applying migrations. The server uses the locked connection for schema
-  changes, identity setup, and interrupted-upload recovery, then holds it
+- The NixOS module runs `xotero serve`. A missing setup marker keeps the
+  listener closed and prevents automatic restarts. An initialized database
+  applies pending schema migrations before startup. A failed migration
+  keeps the listener closed and follows systemd's configured restart limit.
+- Setup, serving, and migration acquire the same PostgreSQL advisory lock.
+  The server uses the locked connection for schema changes and interrupted
+  upload recovery, then holds it
   while serving. If a check of that connection fails, the process exits.
   Run one serving process per database and use a direct or session-pooled
   PostgreSQL connection.

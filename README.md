@@ -78,13 +78,6 @@ services.xotero = {
   bind = "127.0.0.1:8189";
   publicUrl = "https://zotero.example.org";   # no trailing slash
 
-  # The first user. This runs once, and later starts never repair the mapping.
-  bootstrapUserId = 1;
-  bootstrapUsername = "alice";
-  bootstrapDisplayName = "Alice";
-  bootstrapOidcIssuer = "https://id.example.org";
-  bootstrapOidcSubject = "248289761001";
-
   # At least 32 bytes. Replicas must share this value.
   loginKdfKeyFile = config.sops.secrets."xotero/login-kdf".path;
 
@@ -95,10 +88,53 @@ services.xotero = {
     secretKeyFile = config.sops.secrets."xotero/s3-secret".path;
   };
 
-  # Optional recovery credentials. Users get their own database keys.
-  keys.recovery.file = config.sops.secrets."xotero/recovery-key".path;
 };
 ```
+
+### Register the first administrator
+
+Prepare a database owned by the service user. Run the following with the
+`xotero` binary from the configured package. Use the issuer and subject that
+your trusted reverse proxy sends for the administrator.
+
+```sh
+sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
+  xotero init --oidc-issuer 'https://id.example.org' --oidc-subject '248289761001' \
+  --username alice --display-name Alice
+sudo systemctl start xotero.service
+```
+
+`init` applies the schema and registers the first administrator in one account
+transaction. It prints the allocated user ID. Run it once per database. The
+service exits with status 78 if the database has no completed registration.
+With the service stopped, a repeat `init` exits with status 78 and leaves the
+original account intact. A database restored from an initialized backup can
+start directly. A development database without a completed registration
+still needs `init`. Use a username and OIDC identity that are not already
+registered. Existing users keep their personal libraries and permissions.
+
+For an external PostgreSQL instance, use a PostgreSQL password file in a
+one-shot unit. SQLx requires that the group and other users have no access
+to the password file. The unit copies the systemd credential to a private
+runtime directory, which systemd removes when the unit exits. Replace the
+binary path with the configured package's binary.
+
+```sh
+sudo systemd-run --wait --pipe --collect --uid=xotero --unit=xotero-init \
+  --property=LoadCredential=pgpass:/run/secrets/xotero/postgres-pgpass \
+  --property=RuntimeDirectory=xotero-init --property=RuntimeDirectoryMode=0700 \
+  --expand-environment=no \
+  --setenv='XOTERO_DATABASE_URL=postgres://xotero@db.example.org/xotero' \
+  /bin/sh -ec 'umask 077; export PGPASSFILE="$RUNTIME_DIRECTORY/pgpass"
+    /run/current-system/sw/bin/cat "$CREDENTIALS_DIRECTORY/pgpass" > "$PGPASSFILE"
+    exec "$@"' sh \
+  /path/to/xotero/bin/xotero init --oidc-issuer 'https://id.example.org' \
+  --oidc-subject '248289761001' --username alice --display-name Alice
+```
+
+If you use recovery keys, set `services.xotero.recoveryUserId` to the existing
+database user the keys should authorize. Set each key's secret file under
+`services.xotero.keys`.
 
 Attachment upload limits are set with `uploadConcurrency`, `uploadParts`,
 `uploadMaxBytes`, and `uploadTimeout`.
@@ -189,21 +225,20 @@ cargo test
 nix build .#xotero
 ```
 
-Run against a local database and an S3-compatible store (e.g. RustFS on `:9000`):
+Register the first administrator with `result/bin/xotero init` as above. Then
+run against that database and an S3-compatible store (for example, RustFS on
+`:9000`):
 
 ```sh
 XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
 XOTERO_S3_ENDPOINT='http://127.0.0.1:9000' XOTERO_S3_BUCKET='zotero' \
 XOTERO_S3_ACCESS_KEY='...' XOTERO_S3_SECRET_KEY='...' \
-XOTERO_BOOTSTRAP_OIDC_ISSUER='https://id.example.org' \
-XOTERO_BOOTSTRAP_OIDC_SUBJECT='dev-user' \
 XOTERO_LOGIN_KDF_KEY_FILE='./login-kdf' \
   result/bin/xotero serve
 ```
 
 Configuration uses environment variables. The main groups are `XOTERO_BIND`,
-`XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`, `XOTERO_BOOTSTRAP_*`,
-`XOTERO_UPLOAD_*`, `XOTERO_USER_ID`, `XOTERO_USERNAME`, `XOTERO_DISPLAY_NAME`,
+`XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`, `XOTERO_UPLOAD_*`,
 `XOTERO_LOGIN_KDF_KEY_FILE`, and `XOTERO_KEYS`. If you configure recovery
 keys, set `XOTERO_RECOVERY_USER_ID` to the existing database user they should
 authorize. On NixOS, set `services.xotero.recoveryUserId`.
