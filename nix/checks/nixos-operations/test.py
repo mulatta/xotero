@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import shlex
 import zipfile
 from datetime import timedelta
@@ -404,6 +405,115 @@ for outcome in ("completed", "expired"):
             machine.succeed("systemctl stop xotero.service")
         assert_port_closed()
         start_xotero()
+
+
+with subtest("ordinary authenticated reads record serial and concurrent latency"):
+    path = "/keys/current"
+    url = base + path
+    key_before = get_json(path, recovery)
+    assert (key_before["userID"], key_before["username"]) == (101, "alice")
+    library_before = psql("select version from library where id = 1")
+    saved_before = psql("select value from shutdown_probe")
+    pid_command = "systemctl show -p MainPID --value xotero.service"
+    pid_before = machine.succeed(pid_command).strip()
+    assert pid_before.isdigit() and pid_before != "0"
+
+    warmups, sample_count = 5, 30
+    scratch = machine.succeed("mktemp -d /tmp/ops-ordinary.XXXXXX").strip()
+    assert scratch.startswith("/tmp/ops-ordinary."), scratch
+
+    def measure_requests(concurrency, count):
+        outputs = [f"{scratch}/response-{index}.json" for index in range(count)]
+        curl = [
+            "curl",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "10",
+            "--parallel",
+            "--parallel-immediate",
+            "--parallel-max",
+            str(concurrency),
+            "--write-out",
+            "%{filename_effective} %{http_code} %{time_total}\n",
+            *shlex.split(api_headers),
+            "-H",
+            f"Zotero-API-Key: {recovery}",
+        ]
+        commands = ["set -e"]
+        for start in range(0, count, concurrency):
+            wave = curl.copy()
+            for output in outputs[start : start + concurrency]:
+                wave.extend(["--output", output, url])
+            commands.append(shlex.join(wave))
+
+        responses = [
+            line.split() for line in machine.succeed("\n".join(commands)).splitlines()
+        ]
+        assert len(responses) == count, responses
+        assert {output for output, _, _ in responses} == set(outputs), responses
+        assert all(status == "200" for _, status, _ in responses), responses
+        machine.succeed(
+            shlex.join(
+                [
+                    "jq",
+                    "-s",
+                    "-e",
+                    "--argjson",
+                    "expected",
+                    json.dumps(key_before),
+                    "--argjson",
+                    "count",
+                    str(count),
+                    "length == $count and all(.[]; . == $expected)",
+                    *outputs,
+                ]
+            )
+        )
+        return [float(seconds) * 1000 for _, _, seconds in responses]
+
+    try:
+        print(
+            "O01_ORDINARY_ENV",
+            json.dumps(
+                {
+                    "cpu_count": int(machine.succeed("nproc")),
+                    "load_average": machine.succeed("cat /proc/loadavg").split()[:3],
+                    "warmups": warmups,
+                    "samples": sample_count,
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
+        timings = {}
+        for concurrency in (1, 5):
+            measure_requests(concurrency, warmups)
+            timings[concurrency] = sorted(measure_requests(concurrency, sample_count))
+    finally:
+        machine.succeed(shlex.join(["rm", "-r", scratch]))
+
+    machine.wait_for_open_port(8189)
+    assert machine.succeed(pid_command).strip() == pid_before
+    assert get_json(path, recovery) == key_before
+    assert psql("select version from library where id = 1") == library_before
+    assert psql("select value from shutdown_probe") == saved_before
+    for concurrency, times in timings.items():
+        p95 = times[math.ceil(0.95 * len(times)) - 1]
+        print(
+            "O01_ORDINARY",
+            json.dumps(
+                {
+                    "offered_concurrency": concurrency,
+                    "sample_requests": len(times),
+                    "http_p95_ms": round(p95, 3),
+                    "http_min_ms": round(times[0], 3),
+                    "http_max_ms": round(times[-1], 3),
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
 
 
 with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"):
