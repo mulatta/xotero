@@ -468,6 +468,26 @@ with subtest("The Zotero Reader renders an authorized PDF and its stored annotat
     )
     machine.copy_from_machine("/tmp/web-library-pdf-reader.json")
 
+with subtest("The first stream update reaches empty and loading personal libraries"):
+    first_stream_sql = """
+        insert into users (id, username, display_name)
+            values (404, 'first-stream', 'First Stream Reader');
+        insert into library (id, kind) values (104, 'personal');
+        insert into personal_libraries (user_id, library_id) values (404, 104);
+        insert into external_identities (issuer, subject, user_id)
+            values ('https://id.example.test', 'first-stream', 404);
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(first_stream_sql)}"
+    )
+    print(
+        machine.succeed(
+            "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+            + shlex.join(["python", "-m", "first_stream_update", api_origin])
+        ),
+        flush=True,
+    )
+
 with subtest("Native Web Library streaming recovers from a listener disconnect"):
     machine.succeed(
         "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
