@@ -9,14 +9,15 @@ client and dataserver revisions under test.
 | Component | Defect and impact | Evidence and status |
 | --- | --- | --- |
 | Zotero Web Library | The attachment column requests 12 px `document.svg` for generic files and `link.svg` for items whose URL or DOI supplies the action. The two files are missing. The generic attachment cell can appear blank even when the file opens. | Both browser deployments reproduced the document request returning 404 on Web Library 1.8.3. The [1.8.4 column renderer](https://github.com/zotero/web-library/blob/v1.8.4/src/js/component/common/table-cell.jsx#L123-L145) still references the missing assets in the [12 px icon directory](https://github.com/zotero/web-library/tree/v1.8.4/src/static/icons/12/item-type). The missing link asset is confirmed in the source. The latest browser run reproduced the document request only. No matching upstream fix was found. |
-| Zotero dataserver | A literal tag containing a spaced ` || ` reaches the server as ` \|| ` from Web Library. The dataserver avoids splitting it as an OR expression but preserves the escape backslash in the tag name it looks up. A stored tag without that backslash can be missed. | The [pinned parser](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/API.inc.php#L1319-L1356) and the [reviewed default-branch parser](https://github.com/zotero/dataserver/blob/a30cfeee27b28ca450fcfc39ebb9415c972f9329/model/API.inc.php#L1319-L1356) both pass the escaped name to the [tag lookup](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Tags.inc.php#L109-L125). This finding comes from source review. Behavior on the hosted service has not been verified and no matching upstream fix was found. |
+| Zotero dataserver | Web Library escapes the OR delimiter inside a literal tag before sending it. The dataserver avoids splitting it as an OR expression but preserves the escape backslash in the tag name it looks up. A stored tag without that backslash can be missed. | The [pinned parser](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/API.inc.php#L1319-L1356) and the [reviewed default-branch parser](https://github.com/zotero/dataserver/blob/a30cfeee27b28ca450fcfc39ebb9415c972f9329/model/API.inc.php#L1319-L1356) both pass the escaped name to the [tag lookup](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Tags.inc.php#L109-L125). This finding comes from source review. Behavior on the hosted service has not been verified and no matching upstream fix was found. |
 
 ## xotero compatibility findings
 
 ### Literal tag search
 
 The [pinned Web Library](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/common/actions.js#L1-L23)
-escapes a leading hyphen and a spaced OR delimiter inside a selected tag. The
+escapes a leading hyphen and writes a spaced ` || ` inside a tag as ` \|| `.
+The
 pinned client and its API client's URL builder emit
 `tag=%5C-literal%20%5C%7C%7C%20delimiter` for the tag `-literal || delimiter`.
 [xotero's query parser](../xotero/src/query.rs#L474) handles the leading hyphen
