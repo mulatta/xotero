@@ -1859,6 +1859,56 @@ def check_listing_fixtures(scope, suffixes):
             assert 'rel="next"' not in link, (cid, link)
 
 
+with subtest("catalog tag exclusions and item type unions match fixtures"):
+    records = [
+        {
+            "key": "NBKK2222",
+            "version": 17,
+            "itemType": "book",
+            "title": "Systems book",
+            "dateModified": "2025-01-03T00:00:00Z",
+            "tags": [{"tag": "systems", "type": 0}],
+        },
+        {
+            "key": "NJUR2222",
+            "version": 16,
+            "itemType": "journalArticle",
+            "title": "History article",
+            "dateModified": "2025-01-02T00:00:00Z",
+            "tags": [{"tag": "history", "type": 0}],
+        },
+        {
+            "key": "NATCH222",
+            "version": 15,
+            "itemType": "attachment",
+            "linkMode": "linked_file",
+            "title": "Linked attachment",
+            "dateModified": "2025-01-01T00:00:00Z",
+        },
+    ]
+    snapshot = json.dumps(records)
+    original_version = listing_seed["library_version_start"]
+    for scope, library_id in (("personal", 101), ("private-group", 303)):
+        psql(
+            f"""begin;
+                insert into object (library_id, kind, key, version, data)
+                select {library_id}, 'item', row->>'key', (row->>'version')::bigint, row
+                from jsonb_array_elements('{snapshot}') as seed(row);
+                update library set version = 18 where id = {library_id};
+                commit;"""
+        )
+        try:
+            check_listing_fixtures(scope, ("items.tag-negation", "items.types"))
+        finally:
+            psql(
+                f"""begin;
+                    delete from object where library_id = {library_id} and kind = 'item'
+                      and key in ('NBKK2222', 'NJUR2222', 'NATCH222');
+                    update library set version = {original_version} where id = {library_id};
+                    commit;"""
+            )
+
+
 with subtest("personal listings match the 22a fixtures"):
     seed_historical_listing(101)
     check_listing_fixtures("personal", listing_sets)
