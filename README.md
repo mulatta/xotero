@@ -146,13 +146,6 @@ after personal item changes. On the API host, forward the WebSocket upgrade at
 `streamingApiUrl` from `/xotero/web/config` into the Web Library boot settings,
 including the empty string when streaming is disabled.
 
-When upgrading from the separate publisher, replace the
-`services.xotero.personalStreamPublisher` settings with
-`services.xotero.streaming.enable`. Point the WebSocket proxy at xotero. Remove
-the Python publisher, Redis instance, and Node stream server used for this
-route. To roll back, restore the previous software and proxy settings. This
-change adds no database migration.
-
 ## Security
 
 - **Authorize first.** The server authorizes a request before it reads the body.

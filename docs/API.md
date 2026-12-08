@@ -38,7 +38,8 @@ self-service management can issue user-owned keys. Optional recovery keys
 come from the deployment's `XOTERO_KEYS` manifest. Each `ro:<path>` or
 `rw:<path>` entry names a single-line secret file and binds the credential to
 the bootstrap user. The server keeps the recovery credential as a digest.
-`XOTERO_API_KEY` and `XOTERO_API_KEY_FILE` are no longer accepted.
+`XOTERO_API_KEY` and `XOTERO_API_KEY_FILE` are ignored. Configure recovery keys
+with `XOTERO_KEYS`.
 
 | Request | Current response |
 | --- | --- |
