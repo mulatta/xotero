@@ -3,6 +3,11 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  candidateSource = builtins.fetchTarball {
+    url = "https://github.com/mulatta/xotero/archive/a68ebe4ec3ff1fde258a8e9b409f80074e3e7cf7.tar.gz";
+    sha256 = "05flbbpq9pfx0imjy0iqjmx600qbachjaicz4q3cs9zk5jrv5bkb";
+  };
+  candidate = testPkgs.callPackage (candidateSource + "/nix/packages/xotero") { };
   migrationsThrough = import ../migrations-through.nix { pkgs = testPkgs; };
 in
 testPkgs.testers.runNixOSTest {
@@ -63,7 +68,16 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/restore-s3-secret".text = "restore-secret";
     environment.etc."xotero-test/v13-migrations".source = migrationsThrough "0013";
     environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
+    environment.etc."xotero-test/serve-readiness.py".source = ./serve-readiness.py;
+    environment.etc."xotero-test/serve-candidate.conf".text = ''
+      [Service]
+      ExecStartPre=
+      ExecStartPre=${testPkgs.lib.getExe candidate} migrate
+      ExecStart=
+      ExecStart=${testPkgs.lib.getExe candidate} serve
+    '';
     environment.systemPackages = [
+      testPkgs.python3
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql

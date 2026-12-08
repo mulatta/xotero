@@ -385,6 +385,10 @@ with subtest("unit runs migrate before serving a fresh database"):
         "recovery key must authenticate"
     )
 
+with subtest("explicit serve preserves readiness latency"):
+    print(machine.succeed("python3 /etc/xotero-test/serve-readiness.py"))
+    machine.wait_for_open_port(8189)
+
 with subtest("active server excludes another server and migration"):
     psql(
         """insert into pending_uploads
