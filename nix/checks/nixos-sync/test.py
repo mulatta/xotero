@@ -1791,6 +1791,8 @@ listing_sets = (
         "search.get",
         "failure.absent-object",
         "items.selected-details",
+        "items.query-title",
+        "items.tag-or",
         "items.trash-selected",
         "tags.library",
         "tags.items",
