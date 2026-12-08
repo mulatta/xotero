@@ -2051,13 +2051,13 @@ with subtest("personal and private-group item PUT and DELETE success match fixtu
                 )
 
 
-with subtest("personal and private-group collection PUT, PATCH, and DELETE success match fixtures"):
+def check_named_object_writes(kind, original_fields):
     original_version = listing_seed["library_version_start"]
     for scope, library_id in (("personal", 101), ("private-group", 303)):
         with open(f"{contract_data}/{scope}.json") as fixture_file:
             fixtures = {item["contract"]: item for item in json.load(fixture_file)}
         for operation in ("put", "patch", "delete"):
-            entry = fixtures[f"{scope}.collection.{operation}"]
+            entry = fixtures[f"{scope}.{kind}.{operation}"]
             request, expected = entry["request"], entry["response"]
             assert request["method"] == operation.upper() and not request["query"], request
             key = request["path"].rsplit("/", 1)[1]
@@ -2066,15 +2066,13 @@ with subtest("personal and private-group collection PUT, PATCH, and DELETE succe
                 "key": key,
                 "version": version,
                 "name": "Original research",
-                "parentCollection": False,
-                "relations": {"dc:relation": "https://example.org/collection"},
-                "dateModified": "2025-01-01T00:00:00Z",
+                **original_fields,
             }
             seed = json.dumps(seed_data).replace("'", "''")
             psql(
                 f"""begin;
                     insert into object (library_id, kind, key, version, data) values
-                      ({library_id}, 'collection', '{key}', {version}, '{seed}');
+                      ({library_id}, '{kind}', '{key}', {version}, '{seed}');
                     update library set version = 18 where id = {library_id};
                     commit;"""
             )
@@ -2105,9 +2103,9 @@ with subtest("personal and private-group collection PUT, PATCH, and DELETE succe
                         'object_version', o.version, 'data', o.data, 'deleted', d.version)
                         from library l
                         left join object o on o.library_id = l.id
-                          and o.kind = 'collection' and o.key = '{key}'
+                          and o.kind = '{kind}' and o.key = '{key}'
                         left join deletion d on d.library_id = l.id
-                          and d.kind = 'collection' and d.key = '{key}'
+                          and d.kind = '{kind}' and d.key = '{key}'
                         where l.id = {library_id}"""
                 ))
                 new_version = int(expected["headers"]["Last-Modified-Version"])
@@ -2140,12 +2138,25 @@ with subtest("personal and private-group collection PUT, PATCH, and DELETE succe
                 psql(
                     f"""begin;
                         delete from object where library_id = {library_id}
-                          and kind = 'collection' and key = '{key}';
+                          and kind = '{kind}' and key = '{key}';
                         delete from deletion where library_id = {library_id}
-                          and kind = 'collection' and key = '{key}';
+                          and kind = '{kind}' and key = '{key}';
                         update library set version = {original_version} where id = {library_id};
                         commit;"""
                 )
+
+
+with subtest("personal and private-group collection PUT, PATCH, and DELETE success match fixtures"):
+    check_named_object_writes("collection", {
+        "parentCollection": False,
+        "relations": {"dc:relation": "https://example.org/collection"},
+        "dateModified": "2025-01-01T00:00:00Z",
+    })
+
+with subtest("personal and private-group search PUT, PATCH, and DELETE success match fixtures"):
+    check_named_object_writes("search", {
+        "conditions": [{"condition": "tag", "operator": "is", "value": "research"}],
+    })
 
 
 with subtest("personal listings match the 22a fixtures"):
