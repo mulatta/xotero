@@ -11,6 +11,7 @@
   clippy = import ./clippy.nix { inherit pkgs xotero; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+  cross-origin-timing = import ./cross-origin-timing.nix { inherit inputs pkgs; };
   nixos-admin = import ./nixos-admin { inherit inputs pkgs; };
   nixos-exports = import ./nixos-exports { inherit inputs pkgs; };
   nixos-key-auth = import ./nixos-key-auth { inherit inputs pkgs; };

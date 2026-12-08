@@ -1,0 +1,178 @@
+diff --git a/src/js/actions/items-read.js b/src/js/actions/items-read.js
+index 3db24ef..86e72dd 100644
+--- a/src/js/actions/items-read.js
++++ b/src/js/actions/items-read.js
+@@ -5,6 +5,7 @@ import { getItemKeysPath } from '../common/state';
+ import { get, getAbortController, mapRelationsToItemKeys } from '../utils';
+ import columnProperties from '../constants/column-properties';
+ import { connectionIssues, requestTracker, requestWithBackoff } from '.';
++import { replayTopItemsCatchup } from './remote';
+
+ const fetchItems = (
+ 	type,
+@@ -50,7 +51,14 @@ const fetchItems = (
+ }
+
+ const fetchTopItems = (queryOptions, overrides) => {
+-	return fetchItems('TOP_ITEMS', {}, queryOptions, overrides);
++	return async (dispatch, getState) => {
++		const { libraryKey } = overrides?.current ?? getState().current;
++		const outcome = await dispatch(fetchItems('TOP_ITEMS', {}, queryOptions, overrides));
++		if(outcome) {
++			dispatch(replayTopItemsCatchup(libraryKey));
++		}
++		return outcome;
++	};
+ }
+
+ const fetchTrashItems = (queryOptions, overrides) => {
+diff --git a/src/js/actions/remote.js b/src/js/actions/remote.js
+index 6093d9d..70b66ec 100644
+--- a/src/js/actions/remote.js
++++ b/src/js/actions/remote.js
+@@ -1,6 +1,8 @@
+ import {
+ 	BEGIN_CATCHUP,
+ 	COMPLETE_CATCHUP,
++	CLEAR_TOP_ITEMS_CATCHUP,
++	DEFER_TOP_ITEMS_CATCHUP,
+ 	STREAMING_REMOTE_LIBRARY_UPDATE,
+ 	UPDATE_CATCHUP_TARGET,
+ } from '../constants/actions';
+@@ -8,17 +10,39 @@ import { get } from '../utils';
+ import { getLastPageIndexSettingKey } from '../common/item';
+ import { fetchDeletedContentSince, fetchAllCollectionsSince, fetchAllItemsSince, fetchLibrarySettings } from '.';
+
++const replayTopItemsCatchup = libraryKey => (dispatch, getState) => {
++	const sync = get(getState(), ['libraries', libraryKey, 'sync']);
++	if(sync?.isCatchingUp || sync?.initialTopItemsVersion == null || sync.pendingTopItemsVersion == null) {
++		return;
++	}
++	dispatch({ type: CLEAR_TOP_ITEMS_CATCHUP, libraryKey });
++	if(sync.pendingTopItemsVersion > sync.initialTopItemsVersion) {
++		dispatch(remoteLibraryUpdate(libraryKey, sync.pendingTopItemsVersion, sync.initialTopItemsVersion));
++	}
++};
++
+ // Per-library leading-edge + trailing-edge coalesce: the first event starts a
+ // catch-up; overlapping events only bump `pendingTarget`; on completion, one
+ // trailing catch-up fires if the response's `Last-Modified-Version` did not
+ // cover the latest observed target.
+-const remoteLibraryUpdate = (libraryKey, version) => {
++const remoteLibraryUpdate = (libraryKey, version, snapshotVersion) => {
+ 	return async (dispatch, getState) => {
+-		const sync = get(getState(), ['libraries', libraryKey, 'sync']);
+-		if(!sync?.version) {
++		const state = getState();
++		const library = state.libraries[libraryKey];
++		const sync = library?.sync;
++		const isReader = state.current.view === 'reader';
++		const isCurrentTop = !isReader && state.current.libraryKey === libraryKey &&
++			state.current.itemsSource === 'top';
++
++		if(snapshotVersion == null && isCurrentTop && sync?.initialTopItemsVersion == null) {
++			dispatch({ type: DEFER_TOP_ITEMS_CATCHUP, libraryKey, version });
+ 			return;
+ 		}
+-		if(sync.version >= version) {
++		const hasEmptyTopSnapshot = isCurrentTop && sync?.initialTopItemsVersion === 0 &&
++			library?.itemsTop?.keys?.length === 0;
++		const oldVersion = snapshotVersion ?? (hasEmptyTopSnapshot ? 0 : sync?.version);
++		if(oldVersion == null || oldVersion >= version ||
++			(oldVersion === 0 && snapshotVersion == null && !hasEmptyTopSnapshot)) {
+ 			return;
+ 		}
+
+@@ -27,16 +51,12 @@ const remoteLibraryUpdate = (libraryKey, version) => {
+ 			return;
+ 		}
+
+-		const oldVersion = sync.version;
+-		const state = getState();
+-		const isReader = state.current.view === 'reader';
+-
+ 		dispatch({ type: BEGIN_CATCHUP, libraryKey, version });
+ 		dispatch({ type: STREAMING_REMOTE_LIBRARY_UPDATE, libraryKey, version });
+ 		dispatch(fetchLibrarySettings(libraryKey, 'tagColors'));
+
+ 		try {
+-			if(isReader) {
++			if(isReader && snapshotVersion == null) {
+ 				// Reader doesn't render items/collections, only the open attachment's settings.
+ 				// Awaiting the fetches keeps isCatchingUp set so overlapping topic updates
+ 				// coalesce via the same pendingTarget mechanism used by the library branch.
+@@ -60,10 +80,11 @@ const remoteLibraryUpdate = (libraryKey, version) => {
+ 			if(after?.pendingTarget && after.pendingTarget > after.version) {
+ 				dispatch(remoteLibraryUpdate(libraryKey, after.pendingTarget));
+ 			}
++			dispatch(replayTopItemsCatchup(libraryKey));
+ 		}
+ 	}
+ }
+
+ export {
+-	remoteLibraryUpdate
++	remoteLibraryUpdate, replayTopItemsCatchup
+ };
+diff --git a/src/js/constants/actions.js b/src/js/constants/actions.js
+index f84ae97..92a9400 100644
+--- a/src/js/constants/actions.js
++++ b/src/js/constants/actions.js
+@@ -296,6 +296,8 @@ export const TRIGGER_SELECT_MODE = 'TRIGGER_SELECT_MODE';
+ export const TRIGGER_USER_TYPE_CHANGE = 'TRIGGER_USER_TYPE_CHANGE';
+ export const TRIGGER_VIEWPORT_CHANGE = 'TRIGGER_VIEWPORT_CHANGE';
+ export const UPDATE_CATCHUP_TARGET = 'UPDATE_CATCHUP_TARGET';
++export const DEFER_TOP_ITEMS_CATCHUP = 'DEFER_TOP_ITEMS_CATCHUP';
++export const CLEAR_TOP_ITEMS_CATCHUP = 'CLEAR_TOP_ITEMS_CATCHUP';
+ export const UPDATE_ONGOING = 'UPDATE_ONGOING';
+ export const UPDATE_RECOGNIZE_DOCUMENT = 'UPDATE_RECOGNIZE_DOCUMENT';
+ export const BEGIN_FETCH_STYLE = 'BEGIN_FETCH_STYLE';
+diff --git a/src/js/reducers/libraries/sync.js b/src/js/reducers/libraries/sync.js
+index f110347..9a9c05f 100644
+--- a/src/js/reducers/libraries/sync.js
++++ b/src/js/reducers/libraries/sync.js
+@@ -1,12 +1,17 @@
+ import {
+ 	BEGIN_CATCHUP,
+ 	COMPLETE_CATCHUP,
++	CLEAR_TOP_ITEMS_CATCHUP,
++	DEFER_TOP_ITEMS_CATCHUP,
++	RECEIVE_TOP_ITEMS,
+ 	STREAMING_REMOTE_LIBRARY_UPDATE,
+ 	UPDATE_CATCHUP_TARGET,
+ } from '../../constants/actions';
+
+ const defaultState = {
+ 	version: 0,
++	initialTopItemsVersion: null,
++	pendingTopItemsVersion: null,
+ 	isSynced: true,
+ 	requestsPending: 0,
+ 	isCatchingUp: false,
+@@ -20,6 +25,12 @@ const sync = (state = defaultState, action) => {
+ 		newState.requestsPending++;
+ 	} else if(action.type && action.type.startsWith('RECEIVE_')) {
+ 		newState.requestsPending--;
++		if(action.type === RECEIVE_TOP_ITEMS && state.initialTopItemsVersion == null) {
++			const version = action.response?.getVersion();
++			if(Number.isSafeInteger(version)) {
++				newState.initialTopItemsVersion = version;
++			}
++		}
+ 		if('responses' in action && action.responses && action.responses.length) {
+ 			newState.version = (action.responses.reduce((curMax, response) =>
+ 				response.getVersion() > curMax.getVersion() ? response : curMax, action.responses[0])
+@@ -41,6 +52,13 @@ const sync = (state = defaultState, action) => {
+ 		newState.requestsPending--;
+ 	} else if(action.type === STREAMING_REMOTE_LIBRARY_UPDATE) {
+ 		newState.version = Math.max(action.version, state.version);
++		if(state.initialTopItemsVersion === 0) {
++			newState.initialTopItemsVersion = action.version;
++		}
++	} else if(action.type === DEFER_TOP_ITEMS_CATCHUP) {
++		newState.pendingTopItemsVersion = Math.max(state.pendingTopItemsVersion ?? 0, action.version);
++	} else if(action.type === CLEAR_TOP_ITEMS_CATCHUP) {
++		newState.pendingTopItemsVersion = null;
+ 	} else if(action.type === BEGIN_CATCHUP) {
+ 		newState.isCatchingUp = true;
+ 		newState.pendingTarget = null;
