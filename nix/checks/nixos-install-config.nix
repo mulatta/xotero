@@ -1,0 +1,151 @@
+{ inputs, pkgs }:
+
+let
+  inherit (pkgs) lib;
+  inherit (inputs.self.nixosModules) xotero web-library;
+
+  evaluate =
+    modules:
+    (inputs.nixpkgs.lib.nixosSystem {
+      modules = [
+        {
+          nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
+          boot.isContainer = true;
+          system.stateVersion = "26.05";
+        }
+      ]
+      ++ modules;
+    }).config;
+
+  configure =
+    settings: extra:
+    evaluate [
+      xotero
+      {
+        services.xotero = lib.recursiveUpdate {
+          enable = true;
+          package = pkgs.hello;
+          publicUrl = "https://api.example.test";
+          loginKdfKeyFile = "/run/secrets/login";
+          s3 = {
+            endpoint = "https://s3.example.test";
+            accessKeyFile = "/run/secrets/access";
+            secretKeyFile = "/run/secrets/secret";
+          };
+        } settings;
+      }
+      extra
+    ];
+
+  service = cfg: cfg.systemd.services.xotero;
+  env = cfg: (service cfg).environment;
+  failures = cfg: map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
+  rejectsAssertion =
+    setting: cfg: lib.any (lib.hasPrefix "services.xotero.${setting}") (failures cfg);
+  rejectsEnv = name: settings: !(builtins.tryEval (env (configure settings { })).${name}).success;
+
+  hasPeerOwner =
+    name: cfg:
+    cfg.services.postgresql.enable
+    && lib.elem name cfg.services.postgresql.ensureDatabases
+    && lib.any (role: role.name == name && role.ensureDBOwnership) cfg.services.postgresql.ensureUsers
+    && (service cfg).serviceConfig.User == name
+    && lib.elem "postgresql-setup.service" (service cfg).requires
+    && lib.elem "postgresql-setup.service" (service cfg).after;
+
+  disabled = evaluate [ xotero ];
+  local = configure { } { };
+  customUrl = "postgresql:///library?host=%2Frun%2Fpostgresql&application_name=xotero";
+  customSettings = {
+    user = "library";
+    database = customUrl;
+  };
+  custom = configure customSettings { services.postgresql.ensureDatabases = [ "library" ]; };
+  externalUrl = "postgres://operator@db.example.test/library?sslmode=require";
+  external = configure {
+    createLocalDatabase = false;
+    database = externalUrl;
+    user = "operator";
+    publicUrl = "http://api.example.test/path";
+  } { };
+  manualPeer = configure (customSettings // { createLocalDatabase = false; }) { };
+  apiUrl = "HTTPS://API.example.test:443/%3Cbad";
+  uiOrigin = "https://LIBRARY.example.test:443/";
+  split = configure {
+    publicUrl = apiUrl;
+    webLibraryOrigin = uiOrigin;
+    bind = "[::1]:8189";
+    s3.presignTtl = 604800;
+  } { };
+  webOnly = evaluate [
+    web-library
+    {
+      services.web-library = {
+        enable = true;
+        package = pkgs.hello;
+        hostName = "library.example.test";
+        indexFile = pkgs.writeText "index.html" "<title>Test</title>";
+      };
+    }
+  ];
+
+  results = {
+    disabled = !(disabled.systemd.services ? xotero) && !disabled.services.postgresql.enable;
+    defaultLocalPeer =
+      failures local == [ ]
+      && hasPeerOwner "xotero" local
+      && (env local).XOTERO_DATABASE_URL == "postgres:///xotero?host=/run/postgresql"
+      && (env local).XOTERO_BIND == "127.0.0.1:8189";
+    customLocalPeer =
+      failures custom == [ ]
+      && hasPeerOwner "library" custom
+      && (env custom).XOTERO_DATABASE_URL == customUrl;
+    customRoleWithoutDatabase = rejectsAssertion "createLocalDatabase" (configure customSettings { });
+    externalDatabase =
+      failures external == [ ]
+      && !external.services.postgresql.enable
+      && !lib.elem "postgresql-setup.service" (service external).requires
+      && !lib.elem "postgresql-setup.service" (service external).after
+      && (env external).XOTERO_DATABASE_URL == externalUrl
+      && (env external).XOTERO_PUBLIC_URL == "http://api.example.test/path"
+      && !(env external ? XOTERO_WEB_LIBRARY_ORIGIN);
+    manualLocalPeer =
+      failures manualPeer == [ ]
+      && !manualPeer.services.postgresql.enable
+      && (env manualPeer).XOTERO_DATABASE_URL == customUrl;
+    splitHttps =
+      failures split == [ ]
+      && (env split).XOTERO_PUBLIC_URL == apiUrl
+      && (env split).XOTERO_WEB_LIBRARY_ORIGIN == uiOrigin
+      && (env split).XOTERO_BIND == "[::1]:8189"
+      && (env split).XOTERO_S3_PRESIGN_TTL == "604800";
+    splitHttpApi = rejectsAssertion "webLibraryOrigin" (
+      configure {
+        publicUrl = "http://api.example.test";
+        webLibraryOrigin = uiOrigin;
+      } { }
+    );
+    webLibraryOnly =
+      failures webOnly == [ ]
+      && webOnly.services.nginx.virtualHosts ? "library.example.test"
+      && !(webOnly.systemd.services ? xotero)
+      && !webOnly.services.postgresql.enable;
+    malformedLoopback = rejectsEnv "XOTERO_BIND" { bind = "127.invalid:8189"; };
+    nonLoopback = rejectsEnv "XOTERO_BIND" { bind = "[::]:8189"; };
+    publicUrlScheme = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "ftp://api.example.test"; };
+    publicUrlCredentials = rejectsEnv "XOTERO_PUBLIC_URL" {
+      publicUrl = "https://user@api.example.test";
+    };
+    publicUrlRawPath = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "https://api.example.test/<bad"; };
+    webLibraryOriginPath = rejectsEnv "XOTERO_WEB_LIBRARY_ORIGIN" {
+      webLibraryOrigin = "https://library.example.test/path";
+    };
+    zeroTtl = rejectsEnv "XOTERO_S3_PRESIGN_TTL" { s3.presignTtl = 0; };
+    excessiveTtl = rejectsEnv "XOTERO_S3_PRESIGN_TTL" { s3.presignTtl = 604801; };
+  };
+  failed = builtins.attrNames (lib.filterAttrs (_: passed: !passed) results);
+in
+if failed == [ ] then
+  true
+else
+  throw "xotero installation configuration regressions: ${lib.concatStringsSep ", " failed}"

@@ -8,7 +8,96 @@
 
 let
   cfg = config.services.xotero;
+  localDatabaseName = "xotero";
+  localDatabaseUrl = "postgres:///${localDatabaseName}?host=/run/postgresql";
   translationPort = 1969;
+
+  validPort =
+    port:
+    let
+      digits = builtins.match "0*([0-9]{1,5})" port;
+    in
+    digits != null && lib.toIntBase10 (builtins.head digits) <= 65535;
+
+  ipv4Octets =
+    address:
+    let
+      parts = lib.splitString "." address;
+      octets = map lib.toIntBase10 parts;
+    in
+    if
+      builtins.length parts == 4
+      && lib.all (part: builtins.match "(0|[1-9][0-9]{0,2})" part != null) parts
+      && lib.all (octet: octet <= 255) octets
+    then
+      octets
+    else
+      null;
+
+  parseIpv6 =
+    address:
+    let
+      tail = builtins.match "(.*:)([^:]+[.][^:]+)" address;
+      octets = if tail == null then null else ipv4Octets (builtins.elemAt tail 1);
+      hexPair = high: low: lib.toHexString (high * 256 + low);
+      hex =
+        if octets == null then
+          address
+        else
+          let
+            at = builtins.elemAt octets;
+          in
+          "${builtins.head tail}${hexPair (at 0) (at 1)}:${hexPair (at 2) (at 3)}";
+      parsed = builtins.tryEval (lib.network.ipv6.fromString hex).address;
+    in
+    if builtins.match "[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4})+" hex != null && parsed.success then
+      parsed.value
+    else
+      null;
+
+  loopbackSocket =
+    value:
+    let
+      match = builtins.match "([[]([0-9A-Fa-f:.]+)[]]|(127[.][0-9.]+)):([0-9]+)" value;
+      at = builtins.elemAt match;
+    in
+    match != null
+    && validPort (at 3)
+    && (if at 1 != null then parseIpv6 (at 1) == "0:0:0:0:0:0:0:1" else ipv4Octets (at 2) != null);
+
+  validNamedHost =
+    host:
+    let
+      trimmed = builtins.match "(.*[^.])[.]*" host;
+      lastLabel = lib.last (lib.splitString "." (builtins.head trimmed));
+    in
+    trimmed != null
+    && (builtins.match "([0-9]+|0[xX][0-9A-Fa-f]*)" lastLabel == null || ipv4Octets host != null);
+
+  isHttpsUrl = value: lib.hasPrefix "https://" (lib.toLower value);
+
+  httpUrlSuffix =
+    value:
+    let
+      match = builtins.match "([Hh][Tt][Tt][Pp][Ss]?)://([[]([0-9A-Fa-f:.]+)[]]|([A-Za-z0-9_.-]+))(:([0-9]+))?((/[^<>`?#[:space:][:cntrl:]]*)?([?#][^[:space:][:cntrl:]]*)?)" value;
+      at = builtins.elemAt match;
+    in
+    if
+      match != null
+      && (at 5 == null || validPort (at 5))
+      && (if at 2 != null then parseIpv6 (at 2) != null else validNamedHost (at 3))
+    then
+      at 6
+    else
+      null;
+
+  httpsOrigin =
+    value:
+    isHttpsUrl value
+    && lib.elem (httpUrlSuffix value) [
+      ""
+      "/"
+    ];
 
   credName = name: "key-${name}";
   keyManifest = lib.concatStringsSep "," (
@@ -29,27 +118,37 @@ in
 
     user = lib.mkOption {
       type = lib.types.str;
-      default = "xotero";
-      description = "User the service runs as, and the PostgreSQL role (peer auth).";
+      default = localDatabaseName;
+      description = "System user running the service and the peer role created by automatic local PostgreSQL setup.";
     };
 
     bind = lib.mkOption {
-      type = lib.types.str;
+      type = lib.types.addCheck lib.types.str loopbackSocket // {
+        description = "IPv4 or IPv6 loopback socket address";
+      };
       default = "127.0.0.1:8189";
-      description = "Internal listen address; front it with a reverse proxy.";
+      description = "Internal loopback listen address. Front it with a trusted local reverse proxy.";
     };
 
     publicUrl = lib.mkOption {
-      type = lib.types.str;
+      type = lib.types.addCheck lib.types.str (value: httpUrlSuffix value != null) // {
+        description = "absolute HTTP or HTTPS URL with a valid host and optional port, without credentials";
+      };
       example = "https://zotero.example.org";
       description = ''
         Client-facing base URL (the reverse-proxy address). Used for the login,
         upload and download URLs handed to the client. No trailing slash.
+        The Rust server validates the URI and normalizes its origin at startup.
       '';
     };
 
     webLibraryOrigin = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
+      type = lib.types.nullOr (
+        lib.types.addCheck lib.types.str httpsOrigin
+        // {
+          description = "HTTPS origin without credentials, path, query or fragment";
+        }
+      );
       default = null;
       example = "https://library.example.org";
       description = "HTTPS origin of the Web Library UI. Setting this option requires an HTTPS publicUrl. By default the UI uses the origin of publicUrl.";
@@ -57,8 +156,12 @@ in
 
     database = lib.mkOption {
       type = lib.types.str;
-      default = "postgres:///xotero?host=/run/postgresql";
-      description = "PostgreSQL connection URL (defaults to the local peer socket).";
+      default = localDatabaseUrl;
+      description = ''
+        PostgreSQL connection URL. The default connects to the local xotero
+        database over a peer socket. Local PostgreSQL provisioning is controlled
+        separately by createLocalDatabase.
+      '';
     };
 
     loginKdfKeyFile = lib.mkOption {
@@ -123,7 +226,7 @@ in
             description = "Path-style addressing (required by RustFS/MinIO; R2 accepts it).";
           };
           presignTtl = lib.mkOption {
-            type = lib.types.ints.positive;
+            type = lib.types.ints.between 1 604800;
             default = 120;
             description = ''
               Lifetime (seconds) of a pre-signed download URL. Kept short: the
@@ -177,7 +280,13 @@ in
     createLocalDatabase = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Provision the database/role on the local PostgreSQL.";
+      description = ''
+        Provision the xotero database and a peer role named after the service
+        user on local PostgreSQL. A custom user requires a database of the same
+        name in services.postgresql.ensureDatabases. Set database to the
+        connection URL you want the service to use. Disable this option to
+        manage the database and role separately.
+      '';
     };
 
     streaming.enable = lib.mkEnableOption "personal item notifications over WebSocket";
@@ -190,14 +299,18 @@ in
         message = "services.xotero.recoveryUserId is required when recovery keys are configured.";
       }
       {
-        assertion = lib.hasPrefix "127." cfg.bind || lib.hasPrefix "[::1]:" cfg.bind;
-        message = "services.xotero.bind must be loopback so only a trusted local proxy can set OIDC headers.";
+        assertion = cfg.createLocalDatabase -> lib.elem cfg.user config.services.postgresql.ensureDatabases;
+        message = "services.xotero.createLocalDatabase requires a database named ${cfg.user} in services.postgresql.ensureDatabases. Set createLocalDatabase to false for a separately managed database and role.";
+      }
+      {
+        assertion = cfg.webLibraryOrigin != null -> isHttpsUrl cfg.publicUrl;
+        message = "services.xotero.webLibraryOrigin requires an HTTPS services.xotero.publicUrl.";
       }
     ];
 
     services.postgresql = lib.mkIf cfg.createLocalDatabase {
       enable = true;
-      ensureDatabases = [ "xotero" ];
+      ensureDatabases = [ localDatabaseName ];
       ensureUsers = [
         {
           name = cfg.user;

@@ -24,8 +24,9 @@ in
       example = lib.literalExpression ''pkgs.writeText "index.html" (builtins.readFile ./index.html)'';
       description = ''
         Public HTML entry page. The page configures the browser client, including
-        its API URL and any sign-in flow. It can load bundled assets under
-        /static/web-library/. Keep server credentials out of this file.
+        its API URL and any sign-in flow. The API can run on a separate host.
+        The page can load bundled assets under /static/web-library/. Keep server
+        credentials out of this file.
       '';
     };
   };
