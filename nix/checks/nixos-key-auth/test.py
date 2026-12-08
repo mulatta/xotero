@@ -381,11 +381,17 @@ machine.wait_for_unit("xotero.service")
 machine.wait_for_open_port(8189)
 
 with subtest("populated v7 data survives the identity migration"):
+    migration_files = machine.succeed(
+        "ls -1 /etc/xotero-test/current-migrations"
+    ).splitlines()
+    expected_versions = sorted(
+        int(name.split("_", 1)[0]) for name in migration_files if name.endswith(".sql")
+    )
     assert (
         psql(
             "select string_agg(version::text, ',' order by version) from _sqlx_migrations"
         )
-        == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25"
+        == ",".join(map(str, expected_versions))
     )
     assert psql("select count(*) from pending_uploads") == "0"
     assert psql("select bool_and(not compressed) from file") == "t"

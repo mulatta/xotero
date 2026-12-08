@@ -706,13 +706,13 @@ try:
     assert sql(upgrade18, "select policy_limited from api_key_group_permissions") == [
         (False,)
     ]
-    assert sql(upgrade18, "select max(version) from _sqlx_migrations") == [(25,)]
+    assert sql(upgrade18, "select max(version) from _sqlx_migrations") == [(26,)]
     print(
         "CHECKPOINT16_UPGRADE "
         + json.dumps(
             {
                 "from": 18,
-                "to": 25,
+                "to": 26,
                 "preserved_keys": 2,
                 "preserved_sessions": 1,
                 "preserved_personal_permissions": 2,
@@ -851,7 +851,7 @@ try:
         + json.dumps(
             {
                 "from": 19,
-                "to": 25,
+                "to": 26,
                 "all_old_fields_preserved": True,
                 "pending_uploaded_receipt_preserved": True,
                 "sequence_high_water_preserved": True,
@@ -950,13 +950,13 @@ try:
         )
         == checksums20
     )
-    assert sql(upgrade20, "select max(version) from _sqlx_migrations") == [(25,)]
+    assert sql(upgrade20, "select max(version) from _sqlx_migrations") == [(26,)]
     print(
         "CHECKPOINT18_UPGRADE "
         + json.dumps(
             {
                 "from": 20,
-                "to": 25,
+                "to": 26,
                 "all_populated_rows_preserved": True,
                 "checksums_preserved": True,
                 "owner_fk_and_unique_index_unchanged": True,

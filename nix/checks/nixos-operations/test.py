@@ -297,19 +297,52 @@ with subtest("migration distinguishes historical index drift from a DDL error"):
             "title": "Drift witness",
         }
 
+        drop_in = "/run/systemd/system/xotero.service.d/migration-drift.conf"
+        environment = (
+            "[Service]\n"
+            f"Environment=XOTERO_DATABASE_URL=postgresql://xotero@localhost/{database}"
+            "?host=/run/postgresql\n"
+            "Restart=no\n"
+        )
+        machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
+        try:
+            machine.succeed(f"printf %s {shlex.quote(environment)} > {drop_in}")
+            machine.succeed("systemctl daemon-reload")
+            cursor = journal_cursor()
+            machine.fail("systemctl start xotero.service")
+            journal = unit_journal(cursor)
+            assert (
+                "public.object_version_idx must be a valid non-partial B-tree"
+                in journal
+            ), journal
+            assert (
+                "review and correct the index before retrying migration" in journal
+            ), journal
+            assert "xotero listening" not in journal, journal
+            assert_port_closed()
+            assert migration_state(database) == "25|t|25"
+            assert psql(index_sql, database) == drift_index
+            assert psql(witness, database) == initial_data
+        finally:
+            machine.succeed("systemctl reset-failed xotero.service")
+            machine.succeed("systemctl stop xotero.service")
+            machine.succeed(f"rm -f {drop_in}")
+            machine.succeed("systemctl daemon-reload")
+
+        psql(
+            "drop index object_version_idx; create index object_version_idx "
+            "on object (library_id, kind, version) include (key)",
+            database,
+        )
+        repaired_index = psql(index_sql, database)
+        assert repaired_index.endswith("(library_id, kind, version) INCLUDE (key)")
         status, output = run_with_database_env(
             "XOTERO_DATABASE_URL", "migrate", database=database
         )
-        observed_index = psql(index_sql, database)
+        assert status == 0, output
+        assert migration_state(database) == expected_state
+        assert psql(index_sql, database) == repaired_index
         assert psql(witness, database) == initial_data
-        if status == 0:
-            assert migration_state(database) == expected_state
-            assert observed_index in (drift_index, control_index), observed_index
-            outcome = "retained" if observed_index == drift_index else "reconciled"
-        else:
-            assert status == 1 and "apply migrations" in output, output
-            assert observed_index == drift_index, observed_index
-            outcome = "rejected"
 
         recreate_database(database)
         machine.succeed(initialize)
@@ -325,7 +358,8 @@ with subtest("migration distinguishes historical index drift from a DDL error"):
         assert psql(witness, database) == initial_data
         assert_port_closed()
         print(
-            f"O04_MIGRATION_DRIFT clean=canonical index={outcome} missing_column=rejected"
+            "O04_MIGRATION_DRIFT clean=canonical index=rejected "
+            "retry=compatible missing_column=rejected"
         )
     finally:
         machine.succeed(f"sudo -u postgres dropdb --if-exists {database}")

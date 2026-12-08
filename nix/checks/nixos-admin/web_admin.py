@@ -330,7 +330,7 @@ try:
         )
         == v16_checksums
     )
-    assert sql("select max(version) from _sqlx_migrations") == [(25,)]
+    assert sql("select max(version) from _sqlx_migrations") == [(26,)]
     assert (
         request("GET", "/keys/current", extra=[("Zotero-API-Key", preserved_key)])[0]
         == 200
