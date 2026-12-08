@@ -18,6 +18,7 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
+      recoveryUserId = 101;
       keys.recovery.file = testPkgs.writeText "xotero-recovery-key" "recoverytoken";
       bootstrapOidcIssuer = "https://id.example.test";
       bootstrapOidcSubject = "alice-subject";

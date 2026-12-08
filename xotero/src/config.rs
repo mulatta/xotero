@@ -9,7 +9,7 @@ use crate::s3;
 
 #[derive(Clone)]
 pub(crate) struct Config {
-    pub(crate) keys: HashMap<[u8; 32], Permissions>,
+    pub(crate) recovery_keys: Option<RecoveryKeys>,
     pub(crate) login_kdf_key: Vec<u8>,
     pub(crate) user_id: UserId,
     pub(crate) username: String,
@@ -36,17 +36,52 @@ pub(crate) struct Config {
     pub(crate) upload_timeout: std::time::Duration,
 }
 
+#[derive(Clone)]
+pub(crate) struct RecoveryKeys {
+    owner: UserId,
+    keys: HashMap<[u8; 32], Permissions>,
+}
+
+impl RecoveryKeys {
+    fn from_config(
+        keys: HashMap<[u8; 32], Permissions>,
+        owner: Option<&str>,
+    ) -> Result<Option<Self>, &'static str> {
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        let owner = owner
+            .and_then(|id| id.parse().ok())
+            .and_then(UserId::new)
+            .ok_or(
+            "XOTERO_RECOVERY_USER_ID must be a positive user ID when recovery keys are configured",
+        )?;
+        Ok(Some(Self { owner, keys }))
+    }
+}
+
 impl Config {
     pub(crate) fn separate_web_origin(&self) -> bool {
         self.api_origin != self.web_origin
     }
 
     pub(crate) fn recovery_permissions(&self, digest: &[u8]) -> Option<Permissions> {
-        recovery_permissions(&self.keys, digest)
+        self.recovery_grant(digest)
+            .map(|(_, permissions)| permissions)
+    }
+
+    pub(crate) fn recovery_grant(&self, digest: &[u8]) -> Option<(UserId, Permissions)> {
+        let keys = self.recovery_keys.as_ref()?;
+        let permissions = recovery_permissions(&keys.keys, digest)?;
+        Some((keys.owner, permissions))
     }
 
     pub(crate) fn from_env() -> Self {
-        let keys = load_keys();
+        let recovery_keys = RecoveryKeys::from_config(
+            load_keys(),
+            std::env::var("XOTERO_RECOVERY_USER_ID").ok().as_deref(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         let bind = std::env::var("XOTERO_BIND").unwrap_or_else(|_| "127.0.0.1:8189".into());
         let bind_address: std::net::SocketAddr =
             bind.parse().expect("XOTERO_BIND must be a socket address");
@@ -81,7 +116,7 @@ impl Config {
             Err(_) => panic!("invalid XOTERO_TRANSLATION_ADDR"),
         };
         Self {
-            keys,
+            recovery_keys,
             login_kdf_key: load_login_kdf_key(),
             user_id,
             username,
@@ -599,6 +634,21 @@ mod tests {
         for length in [0, 31, 33] {
             assert_eq!(recovery_permissions(&keys, &vec![0; length]), None);
         }
+    }
+
+    #[test]
+    fn configured_recovery_keys_require_an_explicit_owner() {
+        let keys = parse(Some("rw:rw"), None, None).unwrap();
+        for invalid in [None, Some(""), Some("0"), Some("-1"), Some("wrong")] {
+            assert!(RecoveryKeys::from_config(keys.clone(), invalid).is_err());
+        }
+        let recovered = RecoveryKeys::from_config(keys, Some("202"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.owner, UserId::new(202).unwrap());
+        assert!(RecoveryKeys::from_config(HashMap::new(), Some("202"))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

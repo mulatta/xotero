@@ -182,6 +182,12 @@ in
       };
     };
 
+    recoveryUserId = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      description = "Database user whose personal library the configured recovery keys authorize.";
+    };
+
     keys = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {
@@ -226,6 +232,10 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion = cfg.keys == { } || cfg.recoveryUserId != null;
+        message = "services.xotero.recoveryUserId is required when recovery keys are configured.";
+      }
       {
         assertion = cfg.bootstrapOidcIssuer != "";
         message = "services.xotero.bootstrapOidcIssuer must be nonempty.";
@@ -299,6 +309,9 @@ in
       }
       // lib.optionalAttrs (cfg.keys != { }) {
         XOTERO_KEYS = keyManifest;
+      }
+      // lib.optionalAttrs (cfg.recoveryUserId != null) {
+        XOTERO_RECOVERY_USER_ID = toString cfg.recoveryUserId;
       }
       // lib.optionalAttrs cfg.translationServer.enable {
         XOTERO_TRANSLATION_ADDR = "127.0.0.1:${toString translationPort}";

@@ -218,7 +218,7 @@ async fn bootstrap_setup(
     Ok(())
 }
 
-pub async fn bootstrap_principal<'e>(
+pub async fn recovery_principal<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     user_id: UserId,
 ) -> sqlx::Result<Option<Principal>> {

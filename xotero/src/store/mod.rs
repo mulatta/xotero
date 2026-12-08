@@ -36,7 +36,7 @@ pub use groups::{
     active_user_exists, api_key_group_grants, group_for_user, groups_for_user,
     resolve_group_library, GroupGrant, GroupLibraryResolution, GroupMetadata,
 };
-pub use identity::{authenticate_api_key, bootstrap_identity, bootstrap_principal};
+pub use identity::{authenticate_api_key, bootstrap_identity, recovery_principal};
 pub use keys::{admin_key_guard, deny_key, key_guard, ApiKeyTarget};
 pub use mutation_authority::MutationProof;
 pub use objects::{

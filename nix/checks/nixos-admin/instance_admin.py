@@ -227,7 +227,12 @@ try:
     receipts["one_shot"] = True
 
     recovery = database("recovery")
-    start(recovery, opt_in=False, XOTERO_KEYS="rw:/etc/xotero-test/recovery-key")
+    start(
+        recovery,
+        opt_in=False,
+        XOTERO_KEYS="rw:/etc/xotero-test/recovery-key",
+        XOTERO_RECOVERY_USER_ID="101",
+    )
     assert reachable(recovery) == 0
     assert sql(
         recovery, "select count(*) from bootstrap_state where name='instance-admin'"

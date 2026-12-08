@@ -75,6 +75,7 @@ testPkgs.testers.runNixOSTest {
       bootstrapDisplayName = "Reader";
       bootstrapOidcIssuer = "https://id.example.test";
       bootstrapOidcSubject = "reader";
+      recoveryUserId = userId;
       keys.app.file = appKeyFile;
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
       streaming.enable = true;

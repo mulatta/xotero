@@ -289,6 +289,7 @@ try:
         "XOTERO_S3_ACCESS_KEY": "rustfsadmin",
         "XOTERO_S3_SECRET_KEY": "rustfsadmin",
         "XOTERO_KEYS": "rw:/etc/xotero-test/admin-recovery-key",
+        "XOTERO_RECOVERY_USER_ID": "101",
     }
     server = subprocess.Popen(
         ["xotero", "serve"],

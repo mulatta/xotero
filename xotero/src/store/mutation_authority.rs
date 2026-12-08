@@ -182,15 +182,13 @@ pub(super) async fn lock_mutation_authority(
             (principal, permissions)
         }
         None => {
-            if original.principal.user_id != proof.config.user_id {
-                return Ok(None);
-            }
-            let Some(permissions) = proof.config.recovery_permissions(hash.as_slice()) else {
+            let Some((owner, permissions)) = proof.config.recovery_grant(hash.as_slice()) else {
                 return Ok(None);
             };
-            let Some(principal) =
-                super::bootstrap_principal(&mut *conn, proof.config.user_id).await?
-            else {
+            if original.principal.user_id != owner {
+                return Ok(None);
+            }
+            let Some(principal) = super::recovery_principal(&mut *conn, owner).await? else {
                 return Ok(None);
             };
             (principal, permissions)

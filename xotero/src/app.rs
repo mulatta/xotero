@@ -510,7 +510,7 @@ mod body_tests {
         let config = Config {
             api_origin: api_origin.into(),
             web_origin: "https://library.example.test".into(),
-            keys: HashMap::new(),
+            recovery_keys: None,
             login_kdf_key: vec![0; 32],
             user_id: crate::domain::UserId::new(1).unwrap(),
             username: "test".into(),

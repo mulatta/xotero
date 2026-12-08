@@ -2681,6 +2681,7 @@ with subtest("explicit recovery roles and pending digest authorization survive r
         for mode, setting in (
             ("removed", "UnsetEnvironment=XOTERO_KEYS"),
             ("restricted", "Environment=XOTERO_KEYS=ro:%d/key-recovery"),
+            ("reassigned", "Environment=XOTERO_RECOVERY_USER_ID=202"),
         ):
             machine.succeed(
                 f"printf '%s\\n' '[Service]' {shlex.quote(setting)} > {override} && "

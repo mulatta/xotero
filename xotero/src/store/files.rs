@@ -316,13 +316,13 @@ impl UploadAuthority {
     ) -> sqlx::Result<Option<Self>> {
         match bootstrap_user_id {
             Some(user_id) => {
-                if user_id != config.user_id {
-                    return Ok(None);
-                }
-                let Some(permissions) = config.recovery_permissions(key_hash) else {
+                let Some((owner, permissions)) = config.recovery_grant(key_hash) else {
                     return Ok(None);
                 };
-                Ok(super::bootstrap_principal(conn, user_id)
+                if user_id != owner {
+                    return Ok(None);
+                }
+                Ok(super::recovery_principal(conn, owner)
                     .await?
                     .map(|principal| Self {
                         api_key_id: None,

@@ -155,22 +155,20 @@ async fn authenticate_request(
     }: PresentedApiKey<'_>,
 ) -> sqlx::Result<Option<RequestContext>> {
     let digest = Sha256::digest(token.as_bytes());
-    let recovery_permissions = if allow_recovery {
-        state.config.recovery_permissions(&digest)
+    let recovery_grant = if allow_recovery {
+        state.config.recovery_grant(&digest)
     } else {
         None
     };
-    if let Some(permissions) = recovery_permissions {
-        return Ok(
-            store::bootstrap_principal(&state.pool, state.config.user_id)
-                .await?
-                .map(|principal| RequestContext {
-                    credential: RequestCredential::ApiKey(token.to_owned()),
-                    principal,
-                    permissions,
-                    api_key_id: None,
-                }),
-        );
+    if let Some((owner, permissions)) = recovery_grant {
+        return Ok(store::recovery_principal(&state.pool, owner)
+            .await?
+            .map(|principal| RequestContext {
+                credential: RequestCredential::ApiKey(token.to_owned()),
+                principal,
+                permissions,
+                api_key_id: None,
+            }));
     }
 
     Ok(store::authenticate_api_key(&state.pool, digest.as_slice())
