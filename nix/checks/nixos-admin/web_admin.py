@@ -278,12 +278,6 @@ try:
         "XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database,
         "XOTERO_BIND": "127.0.0.1:8189",
         "XOTERO_PUBLIC_URL": "https://library.example.test",
-        "XOTERO_USER_ID": "101",
-        "XOTERO_USERNAME": "owner",
-        "XOTERO_DISPLAY_NAME": "Owner",
-        "XOTERO_BOOTSTRAP_OIDC_ISSUER": "https://id.example.test",
-        "XOTERO_BOOTSTRAP_OIDC_SUBJECT": "owner",
-        "XOTERO_BOOTSTRAP_INSTANCE_ADMIN": "true",
         "XOTERO_LOGIN_KDF_KEY_FILE": "/etc/xotero-test/kdf",
         "XOTERO_S3_ENDPOINT": "http://127.0.0.1:9000",
         "XOTERO_S3_ACCESS_KEY": "rustfsadmin",
@@ -3629,11 +3623,18 @@ try:
     environment = environment | {
         "XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database,
         "XOTERO_BIND": "127.0.0.1:8189",
-        "XOTERO_USER_ID": "101",
-        "XOTERO_USERNAME": "owner",
-        "XOTERO_DISPLAY_NAME": "Owner",
-        "XOTERO_BOOTSTRAP_INSTANCE_ADMIN": "true",
     }
+    environment.pop("XOTERO_KEYS", None)
+    environment.pop("XOTERO_RECOVERY_USER_ID", None)
+    subprocess.run(
+        [
+            "xotero", "init", "--username", "owner", "--display-name", "Owner",
+            "--oidc-issuer", "https://id.example.test", "--oidc-subject", "owner",
+        ],
+        env=environment,
+        check=True,
+    )
+    initial_admin = deleted_highwater + 1
     server_output = bytearray()
     server = subprocess.Popen(
         ["xotero", "serve"],
@@ -3657,9 +3658,9 @@ try:
         ("public.users_id_checkpoint20",)
     ]
     assert sequence_sql("select last_value from users_id_checkpoint20") == [
-        (deleted_highwater,)
+        (initial_admin,)
     ]
-    assert sequence_sql("select id from users") == [(101,)]
+    assert sequence_sql("select id from users") == [(initial_admin,)]
     assert sequence_sql(
         "select count(*) from bootstrap_state where name in ('identity','instance-admin')"
     ) == [(2,)]
@@ -3667,7 +3668,7 @@ try:
         "select count(*) from audit_events where action='bootstrap.instance-admin' and outcome='success'"
     ) == [(1,)]
 
-    sequence_jar, sequence_csrf = login()
+    sequence_jar, sequence_csrf = login(user_id=initial_admin)
     sequence_status, sequence_body, _ = request(
         "POST",
         "/xotero/admin/users",
@@ -3695,7 +3696,7 @@ try:
     assert logout(sequence_jar, sequence_csrf) == 204
     admin_receipts["renamed_sequence_real_bootstrap_preserves_deleted_highwater"] = {
         "deleted_generated_id": deleted_highwater,
-        "bootstrap_id": 101,
+        "bootstrap_id": initial_admin,
         "next_supported_admin_id": generated_after_bootstrap,
     }
     server.send_signal(signal.SIGINT)

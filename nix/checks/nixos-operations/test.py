@@ -312,37 +312,16 @@ with subtest("migration distinguishes historical index drift from a DDL error"):
             "title": "Drift witness",
         }
 
-        drop_in = "/run/systemd/system/xotero.service.d/migration-drift.conf"
-        environment = (
-            "[Service]\n"
-            f"Environment=XOTERO_DATABASE_URL=postgresql://xotero@localhost/{database}"
-            "?host=/run/postgresql\n"
-            "Restart=no\n"
+        status, output = run_with_database_env(
+            "XOTERO_DATABASE_URL", "migrate", database=database
         )
-        machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
-        try:
-            machine.succeed(f"printf %s {shlex.quote(environment)} > {drop_in}")
-            machine.succeed("systemctl daemon-reload")
-            cursor = journal_cursor()
-            machine.fail("systemctl start xotero.service")
-            journal = unit_journal(cursor)
-            assert (
-                "public.object_version_idx must be a valid non-partial B-tree"
-                in journal
-            ), journal
-            assert (
-                "review and correct the index before retrying migration" in journal
-            ), journal
-            assert "xotero listening" not in journal, journal
-            assert_port_closed()
-            assert migration_state(database) == "25|t|25"
-            assert psql(index_sql, database) == drift_index
-            assert psql(witness, database) == initial_data
-        finally:
-            machine.succeed("systemctl reset-failed xotero.service")
-            machine.succeed("systemctl stop xotero.service")
-            machine.succeed(f"rm -f {drop_in}")
-            machine.succeed("systemctl daemon-reload")
+        assert status == 1, output
+        assert "public.object_version_idx must be a valid non-partial B-tree" in output
+        assert "review and correct the index before retrying migration" in output
+        assert migration_state(database).startswith("25|"), migration_state(database)
+        assert psql(index_sql, database) == drift_index
+        assert psql(witness, database) == initial_data
+        assert_port_closed()
 
         psql(
             "drop index object_version_idx; create index object_version_idx "
@@ -380,21 +359,134 @@ with subtest("migration distinguishes historical index drift from a DDL error"):
         machine.succeed(f"sudo -u postgres dropdb --if-exists {database}")
 
 
-with subtest("unit runs migrate before serving a fresh database"):
+with subtest("first administrator is registered separately before serving"):
     recreate_database("xotero")
+    machine.succeed("systemctl start --no-block xotero.service")
+    machine.wait_until_succeeds(
+        "test $(systemctl show -p ExecMainStatus --value xotero.service) = 78"
+    )
+    assert machine.succeed(
+        "systemctl show -p NRestarts --value xotero.service"
+    ).strip() == "0"
+    assert psql("select to_regclass('_sqlx_migrations') is null") == "t"
+    assert_port_closed()
+
+    arguments = (
+        "init", "--username", "alice", "--display-name", "Alice",
+        "--oidc-issuer", "https://id.example.test", "--oidc-subject", "alice-subject",
+    )
+    recreate_database("failed_install")
+    status, output = run_with_database_env(
+        "XOTERO_DATABASE_URL", "migrate", database="failed_install"
+    )
+    assert status == 0, output
+    psql(
+        """create function reject_init_audit() returns trigger language plpgsql as $$
+           begin raise exception 'fixture-private-identity'; end $$;
+           create trigger reject_init_audit before insert on audit_events
+           for each row execute function reject_init_audit();""",
+        "failed_install",
+    )
+    before_failure = identity_snapshot("failed_install")
+    status, output = run_with_database_env(
+        "XOTERO_DATABASE_URL", *arguments, database="failed_install"
+    )
+    assert status == 1 and "write administrator registration" in output, (status, output)
+    assert "fixture-private-identity" not in output
+    assert identity_snapshot("failed_install") == before_failure
+    psql("drop trigger reject_init_audit on audit_events", "failed_install")
+    status, output = run_with_database_env(
+        "XOTERO_DATABASE_URL", *arguments, database="failed_install"
+    )
+    assert status == 0, output
+    assert psql("select count(*) from instance_admins", "failed_install") == "1"
+
+    recreate_database("first_install")
+    status, output = run_with_database_env(
+        "XOTERO_DATABASE_URL", *arguments, database="first_install"
+    )
+    assert status == 0, output
+    assert "First administrator registered as user 1." in output, output
+    assert migration_state("first_install") == expected_state
+    assert psql(
+        "select library_id from personal_libraries where user_id=1", "first_install"
+    ) == "2"
+    assert psql("select count(*) from instance_admins where user_id=1", "first_install") == "1"
+    before = identity_snapshot("first_install")
+    status, output = run_with_database_env(
+        "XOTERO_DATABASE_URL", *arguments, database="first_install"
+    )
+    assert status == 78 and "already registered" in output, (status, output)
+    assert identity_snapshot("first_install") == before
+    assert_port_closed()
+
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
+    assert status == 0, output
+    psql("alter table users alter column id restart with 101")
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", *arguments)
+    assert status == 0, output
+    psql("update personal_libraries set library_id=1 where user_id=101")
+    machine.succeed("systemctl reset-failed xotero.service")
     start_xotero()
     start = machine.succeed("systemctl show -p ExecStart --value xotero.service")
-    assert " serve ;" in start, f"unit must run xotero serve: {start}"
-    pre = machine.succeed("systemctl show -p ExecStartPre --value xotero.service")
-    assert " migrate" in pre and "status=0" in pre, (
-        f"ExecStartPre migrate must exit 0: {pre}"
+    assert " serve ;" in start, start
+    assert not machine.succeed(
+        "systemctl show -p ExecStartPre --value xotero.service"
+    ).strip()
+    assert http_code("/keys/current", recovery) == "200"
+
+
+with subtest("a one-shot install reads only the external database credential"):
+    recreate_database("external_install")
+    credential_file = "/run/xotero-init-pgpass"
+    machine.succeed(
+        "umask 077; printf '%s\n' "
+        "'127.0.0.1:5432:external_install:xotero:fixture-install-password' > "
+        + credential_file
     )
-    assert migration_state() == expected_state, (
-        "fresh unit start must reach current schema"
+    machine.succeed(
+        "sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c "
+        + shlex.quote("alter role xotero password 'fixture-install-password'")
     )
-    assert http_code("/keys/current", recovery) == "200", (
-        "recovery key must authenticate"
-    )
+    try:
+        xotero_binary = machine.succeed("command -v xotero").strip()
+        run_init = [
+            "systemd-run", "--wait", "--pipe", "--collect", "--uid=xotero",
+            "--expand-environment=no",
+            "--setenv=XOTERO_DATABASE_URL=postgres://xotero@127.0.0.1/external_install",
+        ]
+        machine.fail(shlex.join([*run_init, xotero_binary, *arguments]))
+        assert psql(
+            "select to_regclass('_sqlx_migrations') is null", "external_install"
+        ) == "t"
+        machine.succeed(
+            shlex.join(
+                [
+                    *run_init,
+                    "--unit=xotero-init",
+                    "--property=LoadCredential=pgpass:" + credential_file,
+                    "--property=RuntimeDirectory=xotero-init",
+                    "--property=RuntimeDirectoryMode=0700",
+                    "/bin/sh",
+                    "-ec",
+                    'umask 077; export PGPASSFILE="$RUNTIME_DIRECTORY/pgpass"; '
+                    '/run/current-system/sw/bin/cat "$CREDENTIALS_DIRECTORY/pgpass" '
+                    '> "$PGPASSFILE"; exec "$@"',
+                    "sh",
+                    xotero_binary,
+                    *arguments,
+                ]
+            )
+        )
+        assert psql("select count(*) from instance_admins", "external_install") == "1"
+        machine.wait_until_succeeds("test ! -e /run/xotero-init")
+    finally:
+        machine.succeed(
+            "sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c "
+            + shlex.quote("alter role xotero password null")
+        )
+        machine.succeed("rm " + credential_file)
+
 
 with subtest("active server excludes another server and migration"):
     psql(
@@ -892,6 +984,9 @@ with subtest("unit upgrades a populated v13 database and keeps its rows"):
         f"printf %s {shlex.quote(attachment.decode())} > /tmp/preserved.pdf"
     )
     machine.succeed("aws s3 cp /tmp/preserved.pdf s3://zotero/ATTACH22")
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
+    assert status == 0, output
+    psql("insert into bootstrap_state(name) values ('instance-admin')")
     start_xotero()
     assert migration_state() == expected_state, "v13 upgrade must reach current schema"
     items = get_json("/users/101/items?itemKey=QPSITEM2", historical)
@@ -1000,13 +1095,13 @@ with subtest("failed migrations retry up to the start limit without listening"):
     )
     assert burst > 1
     cursor = journal_cursor()
-    machine.fail("systemctl start xotero.service")
+    machine.succeed("systemctl start --no-block xotero.service")
     machine.wait_until_succeeds(
         "test $(systemctl show -p Result --value xotero.service) = start-limit-hit"
     )
     journal = unit_journal(cursor)
     assert journal.count("apply migrations") == burst, journal
-    assert journal.count("Control process exited, code=exited, status=1") == burst, (
+    assert journal.count("Main process exited, code=exited, status=1") == burst, (
         journal
     )
     assert "xotero listening" not in journal, journal

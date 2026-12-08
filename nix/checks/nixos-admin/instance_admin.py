@@ -5,11 +5,12 @@ import json
 import os
 import pathlib
 import selectors
+import shutil
 import signal
 import subprocess
 import tempfile
-import uuid
 import urllib.parse
+import uuid
 
 import psycopg
 
@@ -62,11 +63,41 @@ def database(name, legacy=False):
     return name
 
 
+def migrate(database):
+    subprocess.run(
+        ["xotero", "migrate"],
+        check=True,
+        executable=shutil.which("xotero"),
+        env={"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database},
+    )
+
+
+def init_admin(database, subject="owner"):
+    return subprocess.run(
+        [
+            "xotero", "init", "--username", "owner", "--display-name", "Owner",
+            "--oidc-issuer", "https://id.example.test", "--oidc-subject", subject,
+        ],
+        env={"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database},
+        executable=shutil.which("xotero"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=45,
+    )
+
+
+def prepare_first_admin(database):
+    migrate(database)
+    sql(database, "alter table users alter column id restart with 101")
+    result = init_admin(database)
+    assert result.returncode == 0, result.stdout
+    sql(database, "update personal_libraries set library_id=1 where user_id=101")
+
+
 def start(
     database,
-    opt_in=True,
     expect_failure=False,
-    subject="owner",
     keep_running=False,
     **extra,
 ):
@@ -75,12 +106,6 @@ def start(
         | {
             "XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database,
             "XOTERO_BIND": "127.0.0.1:8189",
-            "XOTERO_USER_ID": "101",
-            "XOTERO_USERNAME": "owner",
-            "XOTERO_DISPLAY_NAME": "Owner",
-            "XOTERO_BOOTSTRAP_OIDC_ISSUER": "https://id.example.test",
-            "XOTERO_BOOTSTRAP_OIDC_SUBJECT": subject,
-            "XOTERO_BOOTSTRAP_INSTANCE_ADMIN": str(opt_in).lower(),
             "XOTERO_LOGIN_KDF_KEY_FILE": "/etc/xotero-test/kdf",
             "XOTERO_S3_ENDPOINT": "http://127.0.0.1:9000",
             "XOTERO_S3_ACCESS_KEY": "rustfsadmin",
@@ -116,7 +141,6 @@ def start(
         + json.dumps(
             {
                 "database": database,
-                "opt_in": opt_in,
                 "failed": expect_failure,
                 "lines": lines,
             }
@@ -197,6 +221,8 @@ def approve(token):
 
 try:
     fresh = database("fresh")
+    assert start(fresh, expect_failure=True).returncode == 78
+    prepare_first_admin(fresh)
     start(fresh)
     assert reachable(fresh) == 1
     assert sql(fresh, "select user_id from instance_admins") == [(101,)]
@@ -215,7 +241,7 @@ try:
     )
     sql(fresh, "delete from instance_admins returning user_id")
     sql(fresh, "delete from external_identities returning user_id")
-    start(fresh, XOTERO_DISPLAY_NAME="Configuration changed")
+    start(fresh)
     assert sql(fresh, "select username, display_name from users where id=101") == [
         ("renamed", "Changed")
     ]
@@ -227,19 +253,18 @@ try:
     receipts["one_shot"] = True
 
     recovery = database("recovery")
+    prepare_first_admin(recovery)
+    sql(recovery, "delete from instance_admins")
     start(
         recovery,
-        opt_in=False,
         XOTERO_KEYS="rw:/etc/xotero-test/recovery-key",
         XOTERO_RECOVERY_USER_ID="101",
     )
     assert reachable(recovery) == 0
-    assert sql(
-        recovery, "select count(*) from bootstrap_state where name='instance-admin'"
-    ) == [(0,)]
-    start(recovery)
-    assert reachable(recovery) == 1
-    receipts["explicit_opt_in"] = True
+    duplicate_init = init_admin(recovery)
+    assert duplicate_init.returncode == 78, duplicate_init.stdout
+    assert reachable(recovery) == 0
+    receipts["explicit_initialization"] = True
 
     concurrent_db = database("concurrent")
     subprocess.run(
@@ -259,19 +284,18 @@ try:
         concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
     ):
         blocker.execute("select xotero_lock_instance_authority()")
-        first = executor.submit(start, concurrent_db)
+        first = executor.submit(init_admin, concurrent_db)
         wait_edges(
             concurrent_db,
             f"""(select count(*) from pg_stat_activity where
             datname='{concurrent_db}' and {blocker.info.backend_pid}=any(pg_blocking_pids(pid)))=1""",
         )
-        duplicate = start(
-            concurrent_db, expect_failure=True, XOTERO_BIND="127.0.0.1:8190"
-        )
-        assert duplicate.returncode == 1
+        duplicate = init_admin(concurrent_db)
+        assert duplicate.returncode == 1, duplicate.stdout
         assert sql(concurrent_db, "select count(*) from audit_events") == [(0,)]
         blocker.commit()
-        first.result(timeout=30)
+        first_result = first.result(timeout=30)
+        assert first_result.returncode == 0, first_result.stdout
     start(concurrent_db)
     assert reachable(concurrent_db) == 1
     assert sql(
@@ -337,7 +361,7 @@ try:
     before = sql(
         upgrade, "select version,checksum from _sqlx_migrations order by version"
     )
-    start(upgrade, opt_in=False)
+    migrate(upgrade)
     assert sql(upgrade, snapshot) == preserved
     assert sql(upgrade, "select sort_title from object order by library_id,key") == [
         ("Private fixture",),
@@ -351,27 +375,22 @@ try:
         )
         == before
     )
-    start(upgrade, expect_failure=True, subject="secret-claim-conflict")
-    assert sql(
-        upgrade, "select count(*) from bootstrap_state where name='instance-admin'"
-    ) == [(0,)]
-    assert sql(upgrade, "select count(*) from instance_admins") == [(0,)]
-    assert sql(
-        upgrade, "select count(*) from external_identities where subject='owner'"
-    ) == [(0,)]
-    assert sql(
-        upgrade,
-        "select outcome from audit_events where action='bootstrap.instance-admin'",
-    ) == [("denied",)]
-    start(upgrade)
+    sql(upgrade, "alter table users alter column id restart with 203")
+    result = init_admin(upgrade, subject="secret-claim-conflict")
+    assert result.returncode == 1, result.stdout
+    assert "first administrator registration failed" in result.stdout
+    assert "secret-claim-conflict" not in result.stdout
     assert sql(upgrade, snapshot) == preserved
-    assert reachable(upgrade) == 1
+    assert sql(upgrade, "select name from bootstrap_state") == [("identity",)]
+    assert sql(upgrade, "select count(*) from instance_admins") == [(0,)]
+    assert sql(upgrade, "select count(*) from audit_events") == [(0,)]
     assert sql(upgrade, "select username,display_name from users where id=101") == [
         ("existing", "Existing")
     ]
     receipts["populated_upgrade_conflict_atomic"] = True
 
     race = database("race")
+    prepare_first_admin(race)
     start(race)
     sql(
         race,

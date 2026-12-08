@@ -31,7 +31,63 @@ pub(crate) fn upload_token() -> Option<String> {
 }
 
 #[derive(Debug, PartialEq)]
+struct InitAdminInput {
+    username: String,
+    display_name: String,
+    issuer: String,
+    subject: String,
+}
+
+impl InitAdminInput {
+    fn parse(arguments: &[OsString]) -> Option<Self> {
+        let mut username = None;
+        let mut display_name = None;
+        let mut issuer = None;
+        let mut subject = None;
+        let (pairs, []) = arguments.as_chunks::<2>() else {
+            return None;
+        };
+        for [flag, value] in pairs {
+            let destination = match flag.to_str()? {
+                "--username" => &mut username,
+                "--display-name" => &mut display_name,
+                "--oidc-issuer" => &mut issuer,
+                "--oidc-subject" => &mut subject,
+                _ => return None,
+            };
+            let value = value.to_str()?;
+            if value.trim().is_empty() || destination.replace(value.to_owned()).is_some() {
+                return None;
+            }
+        }
+        let issuer = issuer?;
+        let subject = subject?;
+        for claim in [&issuer, &subject] {
+            let header = axum::http::HeaderValue::from_str(claim).ok()?;
+            if claim.trim() != claim.as_str() || header.to_str().is_err() {
+                return None;
+            }
+        }
+        let uri = issuer.parse::<axum::http::Uri>().ok()?;
+        if uri.scheme_str() != Some("https")
+            || uri.authority()?.as_str().contains('@')
+            || uri.query().is_some()
+            || issuer.contains(['#', '\0'])
+        {
+            return None;
+        }
+        Some(Self {
+            username: username?,
+            display_name: display_name?,
+            issuer,
+            subject,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 enum Command {
+    Init(InitAdminInput),
     Serve,
     Migrate,
     CollectGarbage,
@@ -39,6 +95,7 @@ enum Command {
 
 fn parse_command(arguments: &[OsString]) -> Option<Command> {
     match arguments {
+        [init, args @ ..] if init == "init" => InitAdminInput::parse(args).map(Command::Init),
         [serve] if serve == "serve" => Some(Command::Serve),
         [migrate] if migrate == "migrate" => Some(Command::Migrate),
         [maintenance, gc, once]
@@ -51,10 +108,15 @@ fn parse_command(arguments: &[OsString]) -> Option<Command> {
 }
 
 fn main() {
-    const USAGE: &str = "Usage: xotero <serve | migrate | maintenance gc --once>";
+    const USAGE: &str = "Usage: xotero <init | serve | migrate | maintenance gc --once>";
+    const INIT_USAGE: &str = "Usage: xotero init --oidc-issuer URL --oidc-subject SUBJECT --username USERNAME --display-name NAME";
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if matches!(arguments.as_slice(), [help] if help == "--help") {
-        println!("{USAGE}");
+        println!("{USAGE}\n{INIT_USAGE}");
+        return;
+    }
+    if matches!(arguments.as_slice(), [init, help] if init == "init" && help == "--help") {
+        println!("{INIT_USAGE}");
         return;
     }
     let Some(command) = parse_command(&arguments) else {
@@ -73,6 +135,45 @@ async fn run(command: Command) {
         )
         .init();
 
+    if let Command::Init(input) = command {
+        let mut startup = startup_connection(&config::database_url()).await;
+        let result = async {
+            if store::administrator_initialized(&mut startup)
+                .await
+                .map_err(|_| "check administrator registration")?
+            {
+                return Ok(None);
+            }
+            store::migrate(&mut startup)
+                .await
+                .map_err(|_| "apply migrations")?;
+            store::initialize_administrator(
+                &mut startup,
+                domain::CreateUser {
+                    username: input.username,
+                    display_name: input.display_name,
+                    issuer: input.issuer,
+                    subject: input.subject,
+                },
+            )
+            .await
+            .map_err(|_| "write administrator registration")
+        }
+        .await;
+        match result {
+            Ok(Some(user)) => println!("First administrator registered as user {}.", user.get()),
+            Ok(None) => {
+                eprintln!("The first administrator is already registered.");
+                std::process::exit(78);
+            }
+            Err(step) => {
+                tracing::error!(step, "first administrator registration failed");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if command == Command::Migrate {
         // Schema step only, so operators can run it before the server starts:
         // no listener, bootstrap, blob reconciliation, upload reset, or storage.
@@ -85,10 +186,8 @@ async fn run(command: Command) {
         return;
     }
 
-    let config = Arc::new(Config::from_env());
-    std::sync::LazyLock::force(&metadata::SCHEMA);
-
     if command == Command::CollectGarbage {
+        let config = Config::from_env();
         // Maintenance runs beside the serving process: never migrate/bootstrap,
         // reset Uploading ownership, spawn cleanup loops, or open a listener.
         let pool = sqlx::PgPool::connect(&config.database_url)
@@ -106,10 +205,24 @@ async fn run(command: Command) {
         return;
     }
 
-    let mut startup = startup_connection(&config.database_url).await;
-    store::migrate(&mut startup)
-        .await
-        .expect("apply migrations");
+    let mut startup = startup_connection(&config::database_url()).await;
+    match store::administrator_initialized(&mut startup).await {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("No administrator has been registered. Run xotero init first.");
+            std::process::exit(78);
+        }
+        Err(_) => {
+            tracing::error!("check administrator registration");
+            std::process::exit(1);
+        }
+    }
+    let config = Arc::new(Config::from_env());
+    std::sync::LazyLock::force(&metadata::SCHEMA);
+    if let Err(error) = store::migrate(&mut startup).await {
+        tracing::error!(%error, "apply migrations");
+        std::process::exit(1);
+    }
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
     if let Err(error) =
         store::reconcile_legacy_blobs(&mut startup, &storage, config.upload_timeout).await
@@ -117,28 +230,6 @@ async fn run(command: Command) {
         tracing::error!(%error, "reconcile legacy blob pointers before serving");
         std::process::exit(1);
     }
-    let bootstrap_oidc_issuer = std::env::var("XOTERO_BOOTSTRAP_OIDC_ISSUER").ok();
-    let bootstrap_oidc_subject = std::env::var("XOTERO_BOOTSTRAP_OIDC_SUBJECT").ok();
-    let external_identity = match (&bootstrap_oidc_issuer, &bootstrap_oidc_subject) {
-        (Some(issuer), Some(subject))
-            if !issuer.trim().is_empty() && !subject.trim().is_empty() =>
-        {
-            Some((issuer.as_str(), subject.as_str()))
-        }
-        (None, None) => None,
-        _ => panic!("bootstrap OIDC issuer and subject must both be nonempty"),
-    };
-    store::bootstrap_identity(
-        &mut startup,
-        config.user_id,
-        &config.username,
-        &config.display_name,
-        config.library_id,
-        config.bootstrap_instance_admin,
-        external_identity,
-    )
-    .await
-    .expect("bootstrap identity");
     store::reset_interrupted_pending_uploads(&mut startup)
         .await
         .expect("recover interrupted uploads");
@@ -240,6 +331,41 @@ mod command_tests {
     fn parse(arguments: &[&str]) -> Option<Command> {
         let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
         parse_command(&arguments)
+    }
+
+    #[test]
+    fn init_requires_one_valid_value_for_each_identity_field() {
+        let valid = [
+            "init",
+            "--username",
+            "reader",
+            "--display-name",
+            "Reader",
+            "--oidc-issuer",
+            "https://id.example.test/realms/xotero",
+            "--oidc-subject",
+            "first-reader",
+        ];
+        assert!(matches!(parse(&valid), Some(Command::Init(_))));
+        assert_eq!(parse(&valid[..valid.len() - 1]), None);
+        for invalid in [
+            "",
+            "https://",
+            "https://id.example.test/?q=x",
+            "not a URL",
+            "https://id.example.test/독자",
+        ] {
+            let mut arguments = valid;
+            arguments[6] = invalid;
+            assert_eq!(parse(&arguments), None);
+        }
+        for invalid in [" reader", "reader ", "reader\n", "reader\r", "독자"] {
+            let mut arguments = valid;
+            arguments[8] = invalid;
+            assert_eq!(parse(&arguments), None);
+        }
+        let duplicate = [valid.as_slice(), &["--username", "another"]].concat();
+        assert_eq!(parse(&duplicate), None);
     }
 
     #[test]

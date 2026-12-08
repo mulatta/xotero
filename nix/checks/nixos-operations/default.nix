@@ -20,8 +20,6 @@ testPkgs.testers.runNixOSTest {
       publicUrl = "http://localhost:8189";
       recoveryUserId = 101;
       keys.recovery.file = testPkgs.writeText "xotero-recovery-key" "recoverytoken";
-      bootstrapOidcIssuer = "https://id.example.test";
-      bootstrapOidcSubject = "alice-subject";
       loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
       s3 = {
         endpoint = "http://127.0.0.1:9000";
@@ -43,11 +41,6 @@ testPkgs.testers.runNixOSTest {
         printf '%s\n' "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS"
       ''
     );
-    systemd.services.xotero.environment = {
-      XOTERO_USER_ID = testPkgs.lib.mkForce "101";
-      XOTERO_USERNAME = testPkgs.lib.mkForce "alice";
-      XOTERO_DISPLAY_NAME = testPkgs.lib.mkForce "Alice";
-    };
 
     environment.etc."xotero-test/restore-aws-config".text = ''
       [default]

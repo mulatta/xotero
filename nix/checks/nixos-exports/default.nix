@@ -18,6 +18,7 @@ testPkgs.testers.runNixOSTest {
     {
       imports = [
         self.nixosModules.xotero
+        (import ../seed-service-identity.nix { })
         (import ../aws-client.nix { pkgs = testPkgs; })
       ];
 
@@ -25,8 +26,6 @@ testPkgs.testers.runNixOSTest {
         enable = true;
         translationServer.enable = true;
         publicUrl = "http://localhost:8189/reference";
-        bootstrapOidcIssuer = "https://id.example.test";
-        bootstrapOidcSubject = "owner-subject";
         loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
         s3 = {
           endpoint = "http://127.0.0.1:9000";

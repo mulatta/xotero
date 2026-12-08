@@ -148,29 +148,8 @@ impl AdminGuard<'_> {
         mutation: AdminMutation,
     ) -> sqlx::Result<(AdminResult, AuditOutcome)> {
         if let AdminMutation::Create(input) = mutation {
-            let library: i64 = sqlx::query_scalar(
-                "insert into library(version,kind) values(0,'personal') returning id",
-            )
-            .fetch_one(&mut *self.tx)
-            .await?;
-            let user: i64 = sqlx::query_scalar(
-                "insert into users(username,display_name) values($1,$2) returning id",
-            )
-            .bind(input.username)
-            .bind(input.display_name)
-            .fetch_one(&mut *self.tx)
-            .await?;
-            sqlx::query("insert into personal_libraries(user_id,library_id) values($1,$2)")
-                .bind(user)
-                .bind(library)
-                .execute(&mut *self.tx)
-                .await?;
-            sqlx::query("insert into external_identities(issuer,subject,user_id) values($1,$2,$3)")
-                .bind(input.issuer)
-                .bind(input.subject)
-                .bind(user)
-                .execute(&mut *self.tx)
-                .await?;
+            let (user, library) =
+                super::identity::create_personal_account(&mut self.tx, input).await?;
             return Ok((
                 AdminResult::Created { user, library },
                 AuditOutcome::Success,

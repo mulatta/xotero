@@ -42,6 +42,12 @@ testPkgs.testers.runNixOSTest {
     imports = [
       self.nixosModules.web-library
       self.nixosModules.xotero
+      (import ../seed-service-identity.nix {
+        inherit userId;
+        username = "reader";
+        displayName = "Reader";
+        subject = "reader";
+      })
       (import ../aws-client.nix { pkgs = testPkgs; })
     ];
     virtualisation.memorySize = 3072;
@@ -70,11 +76,6 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       publicUrl = "https://${apiHost}";
       translationServer.enable = true;
-      bootstrapUserId = userId;
-      bootstrapUsername = "reader";
-      bootstrapDisplayName = "Reader";
-      bootstrapOidcIssuer = "https://id.example.test";
-      bootstrapOidcSubject = "reader";
       recoveryUserId = userId;
       keys.app.file = appKeyFile;
       loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";

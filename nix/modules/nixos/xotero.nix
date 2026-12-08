@@ -39,34 +39,6 @@ in
       description = "Internal listen address; front it with a reverse proxy.";
     };
 
-    bootstrapUserId = lib.mkOption {
-      type = lib.types.ints.positive;
-      default = 1;
-      description = "Stable local user ID owning the legacy personal library.";
-    };
-
-    bootstrapInstanceAdmin = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = ''
-        Explicitly create the first enabled OIDC instance administrator once.
-        Durable completion prevents role or identity repair on later starts,
-        even when this option remains enabled.
-      '';
-    };
-
-    bootstrapUsername = lib.mkOption {
-      type = lib.types.str;
-      default = "xotero";
-      description = "Initial username for the bootstrap personal-library owner.";
-    };
-
-    bootstrapDisplayName = lib.mkOption {
-      type = lib.types.str;
-      default = "xotero";
-      description = "Display name for the bootstrap personal-library owner.";
-    };
-
     publicUrl = lib.mkOption {
       type = lib.types.str;
       example = "https://zotero.example.org";
@@ -87,25 +59,6 @@ in
       type = lib.types.str;
       default = "postgres:///xotero?host=/run/postgresql";
       description = "PostgreSQL connection URL (defaults to the local peer socket).";
-    };
-
-    bootstrapOidcIssuer = lib.mkOption {
-      type = lib.types.str;
-      example = "https://id.example.org";
-      description = ''
-        Stable OIDC issuer for the bootstrap user's external identity. Reverse
-        proxy must overwrite `X-Xotero-OIDC-Issuer` from its verified claim.
-        Used only for initial setup; later starts never repair removed mappings.
-      '';
-    };
-
-    bootstrapOidcSubject = lib.mkOption {
-      type = lib.types.str;
-      example = "248289761001";
-      description = ''
-        Stable OIDC subject for the bootstrap user's external identity. Reverse
-        proxy must overwrite `X-Xotero-OIDC-Subject` from its verified claim.
-      '';
     };
 
     loginKdfKeyFile = lib.mkOption {
@@ -237,14 +190,6 @@ in
         message = "services.xotero.recoveryUserId is required when recovery keys are configured.";
       }
       {
-        assertion = cfg.bootstrapOidcIssuer != "";
-        message = "services.xotero.bootstrapOidcIssuer must be nonempty.";
-      }
-      {
-        assertion = cfg.bootstrapOidcSubject != "";
-        message = "services.xotero.bootstrapOidcSubject must be nonempty.";
-      }
-      {
         assertion = lib.hasPrefix "127." cfg.bind || lib.hasPrefix "[::1]:" cfg.bind;
         message = "services.xotero.bind must be loopback so only a trusted local proxy can set OIDC headers.";
       }
@@ -273,22 +218,16 @@ in
       after = [
         "network.target"
       ]
-      ++ lib.optional cfg.createLocalDatabase "postgresql.service"
+      ++ lib.optional cfg.createLocalDatabase "postgresql-setup.service"
       ++ lib.optional cfg.translationServer.enable "xotero-translation.service";
       wants = lib.optional cfg.translationServer.enable "xotero-translation.service";
-      requires = lib.optional cfg.createLocalDatabase "postgresql.service";
+      requires = lib.optional cfg.createLocalDatabase "postgresql-setup.service";
 
       environment = {
         XOTERO_BIND = cfg.bind;
         XOTERO_STREAMING = lib.boolToString cfg.streaming.enable;
         XOTERO_PUBLIC_URL = cfg.publicUrl;
         XOTERO_DATABASE_URL = cfg.database;
-        XOTERO_USER_ID = toString cfg.bootstrapUserId;
-        XOTERO_USERNAME = cfg.bootstrapUsername;
-        XOTERO_DISPLAY_NAME = cfg.bootstrapDisplayName;
-        XOTERO_BOOTSTRAP_INSTANCE_ADMIN = lib.boolToString cfg.bootstrapInstanceAdmin;
-        XOTERO_BOOTSTRAP_OIDC_ISSUER = cfg.bootstrapOidcIssuer;
-        XOTERO_BOOTSTRAP_OIDC_SUBJECT = cfg.bootstrapOidcSubject;
         XOTERO_S3_ENDPOINT = cfg.s3.endpoint;
         XOTERO_S3_REGION = cfg.s3.region;
         XOTERO_S3_BUCKET = cfg.s3.bucket;
@@ -318,7 +257,6 @@ in
       };
 
       serviceConfig = {
-        ExecStartPre = "${lib.getExe cfg.package} migrate";
         ExecStart = "${utils.escapeSystemdExecArg (lib.getExe cfg.package)} serve";
         User = cfg.user;
         Group = cfg.user;
@@ -328,6 +266,7 @@ in
           "login-kdf-key:${cfg.loginKdfKeyFile}"
         ];
         Restart = "on-failure";
+        RestartPreventExitStatus = [ 78 ];
 
         ProtectSystem = "strict";
         ProtectHome = true;

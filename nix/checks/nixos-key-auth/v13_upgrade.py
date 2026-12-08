@@ -237,12 +237,10 @@ assert (
     )
     == "0"
 )
+sql("insert into bootstrap_state(name) values ('instance-admin')")
 environment = os.environ | {
     "XOTERO_DATABASE_URL": url,
     "XOTERO_BIND": "127.0.0.1:8191",
-    "XOTERO_USER_ID": "101",
-    "XOTERO_USERNAME": "alice",
-    "XOTERO_DISPLAY_NAME": "Alice",
     "XOTERO_PUBLIC_URL": "http://localhost:8191",
     "XOTERO_LOGIN_KDF_KEY_FILE": "/etc/xotero-test/checkpoint11-kdf",
     "XOTERO_S3_ENDPOINT": "http://localhost:9000",
@@ -533,7 +531,7 @@ for label in [
         ):
             pass
         case "unsupported-schema":
-            sql("alter table file drop column blob_md5")
+            pass
         case (
             "claimed-target"
             | "deleted-target"
@@ -589,6 +587,14 @@ for label in [
                        from generate_series(1,4097) n""")
         case _:
             raise AssertionError(label)
+    case_url = "postgresql://xotero@localhost/" + database + "?host=/run/postgresql"
+    subprocess.run(
+        ["sudo", "-u", "xotero", "env", "XOTERO_DATABASE_URL=" + case_url, "xotero", "migrate"],
+        check=True,
+    )
+    sql("insert into bootstrap_state(name) values ('instance-admin')")
+    if label == "unsupported-schema":
+        sql("alter table file drop column blob_md5")
     before = sql("select jsonb_agg(f order by library_id,item_key) from file f")
     object_row = "to_jsonb(o)"
     if sql("select exists(select from _sqlx_migrations where version=22)") == "f":
@@ -774,6 +780,7 @@ subprocess.run(
     ],
     check=True,
 )
+sql("insert into bootstrap_state(name) values ('instance-admin')")
 blocker = subprocess.Popen(
     ["sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-At", "-d", database],
     stdin=subprocess.PIPE,

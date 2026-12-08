@@ -18,204 +18,75 @@ pub(super) fn principal_from_row(row: &PgRow) -> sqlx::Result<Principal> {
     })
 }
 
-pub async fn bootstrap_identity(
+pub(super) async fn create_personal_account(
     connection: &mut sqlx::PgConnection,
-    user_id: UserId,
-    username: &str,
-    display_name: &str,
-    library_id: LibraryId,
-    instance_admin: bool,
-    external_identity: Option<(&str, &str)>,
-) -> sqlx::Result<()> {
-    use super::audit::{append, AuditOutcome, BootstrapAction};
+    input: crate::domain::CreateUser,
+) -> sqlx::Result<(i64, i64)> {
+    let library: i64 =
+        sqlx::query_scalar("insert into library(version,kind) values(0,'personal') returning id")
+            .fetch_one(&mut *connection)
+            .await?;
+    let user: i64 =
+        sqlx::query_scalar("insert into users(username,display_name) values($1,$2) returning id")
+            .bind(input.username)
+            .bind(input.display_name)
+            .fetch_one(&mut *connection)
+            .await?;
+    sqlx::query("insert into personal_libraries(user_id,library_id) values($1,$2)")
+        .bind(user)
+        .bind(library)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("insert into external_identities(issuer,subject,user_id) values($1,$2,$3)")
+        .bind(input.issuer)
+        .bind(input.subject)
+        .bind(user)
+        .execute(&mut *connection)
+        .await?;
+    Ok((user, library))
+}
+
+pub async fn administrator_initialized(connection: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+    let marker_table_exists: bool =
+        sqlx::query_scalar("select to_regclass('bootstrap_state') is not null")
+            .fetch_one(&mut *connection)
+            .await?;
+    if !marker_table_exists {
+        return Ok(false);
+    }
+    sqlx::query_scalar("select exists(select 1 from bootstrap_state where name='instance-admin')")
+        .fetch_one(connection)
+        .await
+}
+
+pub async fn initialize_administrator(
+    connection: &mut sqlx::PgConnection,
+    input: crate::domain::CreateUser,
+) -> sqlx::Result<Option<UserId>> {
+    use super::audit::append_initial_administrator;
 
     let mut tx = sqlx::Connection::begin(connection).await?;
     sqlx::query("select xotero_lock_instance_authority()")
         .fetch_one(&mut *tx)
         .await?;
-    let (marker, action) = if instance_admin {
-        ("instance-admin", BootstrapAction::InstanceAdmin)
-    } else {
-        ("identity", BootstrapAction::Identity)
-    };
-    let complete: bool =
-        sqlx::query_scalar("select exists(select 1 from bootstrap_state where name=$1)")
-            .bind(marker)
-            .fetch_one(&mut *tx)
-            .await?;
-    if complete {
-        append(&mut tx, user_id, &action, AuditOutcome::Noop).await?;
-        return tx.commit().await;
+    if administrator_initialized(&mut tx).await? {
+        return Ok(None);
     }
-    // Expected denials roll back just the proposed setup. Audit is deliberately
-    // outside that savepoint and is committed even though startup fails closed.
-    sqlx::query("savepoint bootstrap_setup")
+    let (id, _) = create_personal_account(&mut tx, input).await?;
+    let user_id =
+        UserId::new(id).ok_or_else(|| sqlx::Error::Protocol("invalid generated user ID".into()))?;
+    sqlx::query("insert into instance_admins(user_id) values($1)")
+        .bind(user_id.get())
         .execute(&mut *tx)
         .await?;
-    let setup = bootstrap_setup(
-        &mut tx,
-        user_id,
-        username,
-        display_name,
-        library_id,
-        instance_admin,
-        external_identity,
-    )
-    .await;
-    match setup {
-        Ok(()) => {
-            sqlx::query("insert into bootstrap_state(name) values($1) on conflict do nothing")
-                .bind("identity")
-                .execute(&mut *tx)
-                .await?;
-            if instance_admin {
-                sqlx::query("insert into bootstrap_state(name) values('instance-admin')")
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            append(&mut tx, user_id, &action, AuditOutcome::Success).await?;
-            tx.commit().await
-        }
-        Err(_) => {
-            sqlx::query("rollback to savepoint bootstrap_setup")
-                .execute(&mut *tx)
-                .await?;
-            append(&mut tx, user_id, &action, AuditOutcome::Denied).await?;
-            tx.commit().await?;
-            // SQL errors can include failing row values, including OIDC claims.
-            // Only the sanitized outcome crosses the startup/logging boundary.
-            Err(sqlx::Error::Protocol("bootstrap setup denied".into()))
-        }
-    }
-}
-
-async fn bootstrap_setup(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    user_id: UserId,
-    username: &str,
-    display_name: &str,
-    library_id: LibraryId,
-    instance_admin: bool,
-    external_identity: Option<(&str, &str)>,
-) -> sqlx::Result<()> {
-    let initialized: bool =
-        sqlx::query_scalar("select exists(select 1 from bootstrap_state where name='identity')")
-            .fetch_one(&mut **tx)
-            .await?;
-    let library_kind: String =
-        sqlx::query_scalar("select kind from library where id = $1 for share")
-            .bind(library_id.get())
-            .fetch_one(&mut **tx)
-            .await?;
-    if library_kind != "personal" {
-        return Err(sqlx::Error::Protocol("bootstrap ownership conflict".into()));
-    }
-    if !initialized {
-        sqlx::query(
-            "insert into users (id, username, display_name) values ($1, $2, $3) \
-             on conflict (id) do nothing",
-        )
-        .bind(user_id.get())
-        .bind(username)
-        .bind(display_name)
-        .execute(&mut **tx)
-        .await?;
-    }
-    let disabled: bool =
-        sqlx::query_scalar("select disabled_at is not null from users where id=$1 for update")
-            .bind(user_id.get())
-            .fetch_one(&mut **tx)
-            .await?;
-    if instance_admin && disabled {
-        return Err(sqlx::Error::Protocol("bootstrap user unavailable".into()));
-    }
-    if instance_admin {
-        sqlx::query("insert into instance_admins(user_id) values($1) on conflict do nothing")
-            .bind(user_id.get())
-            .execute(&mut **tx)
-            .await?;
-    }
-    if !initialized {
-        sqlx::query(
-            "insert into personal_libraries (user_id, library_id) values ($1, $2) \
-             on conflict (user_id) do nothing",
-        )
-        .bind(user_id.get())
-        .bind(library_id.get())
-        .execute(&mut **tx)
-        .await?;
-    }
-    let mapped_library_id: i64 =
-        sqlx::query("select library_id from personal_libraries where user_id = $1 for update")
-            .bind(user_id.get())
-            .fetch_one(&mut **tx)
-            .await?
-            .get("library_id");
-    if mapped_library_id != library_id.get() {
-        return Err(sqlx::Error::Protocol("bootstrap ownership conflict".into()));
-    }
-    match external_identity {
-        Some((issuer, subject)) => {
-            sqlx::query(
-                "insert into external_identities(issuer,subject,user_id) values($1,$2,$3) \
-                 on conflict(issuer,subject) do nothing",
-            )
-            .bind(issuer)
-            .bind(subject)
-            .bind(user_id.get())
-            .execute(&mut **tx)
-            .await?;
-            let mapped: i64 = sqlx::query_scalar(
-                "select user_id from external_identities where issuer=$1 and subject=$2 for update",
-            )
-            .bind(issuer)
-            .bind(subject)
-            .fetch_one(&mut **tx)
-            .await?;
-            if mapped != user_id.get() {
-                return Err(sqlx::Error::Protocol("bootstrap identity conflict".into()));
-            }
-        }
-        None if instance_admin => {
-            return Err(sqlx::Error::Protocol("bootstrap identity required".into()));
-        }
-        None => {}
-    }
-    if instance_admin {
-        let reachable: bool = sqlx::query_scalar(
-            "select exists(select 1 from xotero_reachable_admins() where user_id=$1)",
-        )
-        .bind(user_id.get())
-        .fetch_one(&mut **tx)
-        .await?;
-        if !reachable {
-            return Err(sqlx::Error::Protocol("bootstrap user unavailable".into()));
-        }
-    }
-
-    // Explicit bootstrap IDs do not advance an identity sequence. Never move a
-    // sequence backwards if higher generated IDs were later deleted.
-    let sequence: Option<String> =
-        sqlx::query_scalar("select pg_get_serial_sequence('users', 'id')")
-            .fetch_one(&mut **tx)
-            .await?;
-    let sequence = sequence.ok_or_else(|| {
-        sqlx::Error::Protocol("users identity sequence metadata is missing".into())
-    })?;
     sqlx::query(
-        "select setval( \
-             $1::regclass, \
-             greatest( \
-                 (select coalesce(max(id), 1) from users), \
-                 coalesce(pg_sequence_last_value($1::regclass), 1) \
-             ), \
-             true \
-         )",
+        "insert into bootstrap_state(name) values ('identity'), ('instance-admin') on conflict do nothing",
     )
-    .bind(sequence)
-    .fetch_one(&mut **tx)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    append_initial_administrator(&mut tx, user_id).await?;
+    tx.commit().await?;
+    Ok(Some(user_id))
 }
 
 pub async fn recovery_principal<'e>(

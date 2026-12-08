@@ -3,20 +3,6 @@ use sqlx::{Postgres, Transaction};
 use crate::domain::UserId;
 use crate::domain::{AdminAction, AdminAudit, ApiKeyId, KeyAction};
 
-pub(super) enum BootstrapAction {
-    Identity,
-    InstanceAdmin,
-}
-
-impl BootstrapAction {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Identity => "bootstrap.identity",
-            Self::InstanceAdmin => "bootstrap.instance-admin",
-        }
-    }
-}
-
 pub(super) enum AuditOutcome {
     Success,
     Noop,
@@ -121,13 +107,18 @@ pub(super) async fn append_web(
     append_event(tx, user, user, action, outcome).await
 }
 
-pub(super) async fn append(
+pub(super) async fn append_initial_administrator(
     tx: &mut Transaction<'_, Postgres>,
     subject: UserId,
-    action: &BootstrapAction,
-    outcome: AuditOutcome,
 ) -> sqlx::Result<()> {
-    append_event(tx, None, Some(subject.get()), action.as_str(), outcome).await
+    append_event(
+        tx,
+        None,
+        Some(subject.get()),
+        "bootstrap.instance-admin",
+        AuditOutcome::Success,
+    )
+    .await
 }
 
 async fn append_event(

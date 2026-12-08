@@ -12,8 +12,6 @@ testPkgs.testers.runNixOSTest {
     services.xotero = {
       enable = true;
       publicUrl = "http://localhost:8189";
-      bootstrapOidcIssuer = "https://id.example.test";
-      bootstrapOidcSubject = "owner";
       loginKdfKeyFile = testPkgs.writeText "admin-kdf" "0123456789abcdef0123456789abcdef";
       s3 = {
         endpoint = "http://127.0.0.1:9000";

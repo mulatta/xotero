@@ -4,20 +4,13 @@ use std::net::SocketAddr;
 use hmac::digest::CtOutput;
 use sha2::{Digest, Sha256};
 
-use crate::domain::{LibraryId, Permissions, UserId};
+use crate::domain::{Permissions, UserId};
 use crate::s3;
 
 #[derive(Clone)]
 pub(crate) struct Config {
     pub(crate) recovery_keys: Option<RecoveryKeys>,
     pub(crate) login_kdf_key: Vec<u8>,
-    pub(crate) user_id: UserId,
-    pub(crate) username: String,
-    pub(crate) display_name: String,
-    pub(crate) bootstrap_instance_admin: bool,
-    /// Migration 0001 creates one legacy personal library with ID 1. Keeping its
-    /// scope in application state makes every storage call explicit.
-    pub(crate) library_id: LibraryId,
     pub(crate) bind: String,
     /// Client-facing base URL (e.g. the reverse-proxy address). Used for the
     /// login and upload URLs handed to the client, which must be reachable by it
@@ -89,14 +82,6 @@ impl Config {
             bind_address.ip().is_loopback(),
             "XOTERO_BIND must be loopback so only the trusted local proxy can set OIDC headers"
         );
-        let user_id = std::env::var("XOTERO_USER_ID")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .and_then(UserId::new)
-            .unwrap_or_else(|| UserId::new(1).expect("default user ID is positive"));
-        let username = std::env::var("XOTERO_USERNAME").unwrap_or_else(|_| "xotero".into());
-        let display_name = std::env::var("XOTERO_DISPLAY_NAME").unwrap_or_else(|_| "xotero".into());
-        let library_id = LibraryId::new(1).expect("legacy library ID is positive");
         let public_url =
             std::env::var("XOTERO_PUBLIC_URL").unwrap_or_else(|_| format!("http://{bind}"));
         let api_origin =
@@ -118,17 +103,6 @@ impl Config {
         Self {
             recovery_keys,
             login_kdf_key: load_login_kdf_key(),
-            user_id,
-            username,
-            display_name,
-            bootstrap_instance_admin: match std::env::var("XOTERO_BOOTSTRAP_INSTANCE_ADMIN")
-                .as_deref()
-            {
-                Ok("true") => true,
-                Ok("false") | Err(std::env::VarError::NotPresent) => false,
-                _ => panic!("XOTERO_BOOTSTRAP_INSTANCE_ADMIN must be true or false"),
-            },
-            library_id,
             canonical_public_url: public_url.trim_end_matches('/').to_owned(),
             public_url,
             translation_addr,

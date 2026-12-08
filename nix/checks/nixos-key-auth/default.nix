@@ -24,8 +24,6 @@ testPkgs.testers.runNixOSTest {
         file = testPkgs.writeText "xotero-readonly-recovery-key" "recoveryreadonly";
         readOnly = true;
       };
-      bootstrapOidcIssuer = "https://id.example.test";
-      bootstrapOidcSubject = "alice-subject";
       loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
       s3 = {
         endpoint = "http://127.0.0.1:9000";
@@ -42,11 +40,6 @@ testPkgs.testers.runNixOSTest {
     };
 
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
-    systemd.services.xotero.environment = {
-      XOTERO_USER_ID = testPkgs.lib.mkForce "101";
-      XOTERO_USERNAME = testPkgs.lib.mkForce "alice";
-      XOTERO_DISPLAY_NAME = testPkgs.lib.mkForce "Alice";
-    };
 
     environment.etc."xotero-test/migrations".source = migrationsThrough "0007";
     environment.etc."xotero-test/v13-migrations".source = migrationsThrough "0013";
@@ -63,13 +56,14 @@ testPkgs.testers.runNixOSTest {
   };
 
   nodes.keyless = {
-    imports = [ self.nixosModules.xotero ];
+    imports = [
+      self.nixosModules.xotero
+      (import ../seed-service-identity.nix { subject = "alice-subject"; })
+    ];
     services.xotero = {
       enable = true;
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
-      bootstrapOidcIssuer = "https://id.example.test";
-      bootstrapOidcSubject = "alice-subject";
       loginKdfKeyFile = testPkgs.writeText "xotero-keyless-kdf" "0123456789abcdef0123456789abcdef";
       s3 = {
         endpoint = "http://127.0.0.1:9000";
