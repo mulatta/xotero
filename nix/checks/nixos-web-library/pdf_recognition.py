@@ -11,6 +11,7 @@ from playwright.sync_api import Page, Request, Response, Route, expect, sync_pla
 
 RECOGNIZER = "https://recognizer.example.test/fixture/recognize"
 STORAGE = "http://127.0.0.1:9000"
+PDF_WORKER = UI_ORIGIN + "/static/web-library/pdf-worker/worker.js"
 TITLE = "Recognized fixture article"
 JOURNAL = "Journal of Fixture Studies"
 FIXTURES = (("PDFERR22", "unavailable.pdf", 503), ("PDFREC22", "accepted.pdf", 200))
@@ -120,6 +121,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
     items = api_origin + "/xotero/web/api/users/101/items"
     denied: list[str] = []
     responses: list[Response] = []
+    worker_responses: list[Response] = []
     requests: list[Request] = []
 
     def route_request(route: Route) -> None:
@@ -154,7 +156,12 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
                 f"{response.request.method} {path} HTTP {response.status}", flush=True
             )
 
+    def record_worker(response: Response) -> None:
+        if response.url == PDF_WORKER and response.request.method == "GET":
+            worker_responses.append(response)
+
     page.context.route("http*://**", route_request)
+    page.context.on("response", record_worker)
     page.on("request", lambda request: requests.append(request))
     page.on("response", record)
     page.goto(UI_ORIGIN)
@@ -315,6 +322,17 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
             flush=True,
         )
     assert not denied, denied
+    assert worker_responses, PDF_WORKER
+    worker = worker_responses[0]
+    media_type = (worker.header_value("content-type") or "").split(";", 1)[0]
+    assert worker.status == 200 and media_type in {
+        "text/javascript",
+        "application/javascript",
+    }, (worker.url, worker.status, media_type)
+    print(
+        f"PDF_RECOGNITION_WORKER {urlsplit(worker.url).path} {worker.status} {media_type}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
