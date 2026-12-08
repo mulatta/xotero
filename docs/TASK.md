@@ -31,7 +31,7 @@ against the code when the task starts, and update this file when it changes.
   database-only migration command, systemd retry limits, single-server
   startup, and readiness during dependency outages.
 
-The [contract inventory](../checks/contracts/data/web-api.json) owns the proof
+The [contract inventory](../contracts/data/web-api.json) owns the proof
 state for each API case. The table identifies the next work for each open
 numbered task.
 

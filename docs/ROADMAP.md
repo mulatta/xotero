@@ -92,7 +92,7 @@ public-API-complete release:
 - Remaining public key and permission management behavior
 - Other endpoints confirmed as part of the public Zotero API inventory
 
-The inventory in `checks/contracts`, not this summary, is the authoritative
+The inventory in `contracts`, not this summary, is the authoritative
 checklist.
 
 ### Profile C: xotero ecosystem APIs
@@ -257,7 +257,7 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     and `Last-Modified-Version` match the fixtures exactly, and list bodies
     carry the upstream `library`, `links` and `meta` wrappers. Also add
     `/keys/sessions` and `/login` to the inventory, split contract data into
-    `checks/contracts/data/`, and separate verified behavior from target
+    `contracts/data/`, and separate verified behavior from target
     support in `docs/API.md`.
   - [ ] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
     `itemKey`, `includeTrashed`, `annotationType`), tag listings with

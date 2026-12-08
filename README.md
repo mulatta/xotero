@@ -29,7 +29,7 @@ PostgreSQL and attachment bytes live in S3-compatible storage.
   stream through the server. Downloads redirect to a short-lived pre-signed URL.
 
 The API contract is in [`docs/API.md`](docs/API.md). The executable inventory of
-supported routes is in `checks/contracts`.
+supported routes is in `contracts`.
 
 ## Clients
 

@@ -92,7 +92,7 @@ cookie.
 The browser checks passed on both deployments at the
 [native streaming cutover](https://github.com/mulatta/xotero/pull/155/checks).
 Each row describes the scope exercised by the fixture. The
-[API contract inventory](../checks/contracts/data/web-api.json) records
+[API contract inventory](../contracts/data/web-api.json) records
 upstream wire coverage for each case.
 
 | Library and workflow | Verified behavior |
@@ -166,7 +166,7 @@ same item key in two libraries -> isolated metadata and bytes
 
 ### API contract entries
 
-The [contract inventory](../checks/contracts/data/web-api.json) records source
+The [contract inventory](../contracts/data/web-api.json) records source
 references and proof state for each case. See the
 [API support levels](API.md#support-levels) for the meaning of each state.
 

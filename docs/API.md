@@ -6,7 +6,7 @@ private group libraries. xotero targets Zotero Web API v3. Use the
 
 ## Support levels
 
-The [contract inventory](../checks/contracts/data/web-api.json) records the
+The [contract inventory](../contracts/data/web-api.json) records the
 expected wire shape and the proof state for each case. A single route can
 have several cases.
 
@@ -445,7 +445,7 @@ the browser over HTTPS. The signed URL includes the storage host.
 
 `nixos-sync` subtests `personal listings match the 22a fixtures` and
 `private-group listings match the 22a fixtures` seed
-`checks/contracts/data/listing-seed.json` into a user and a group library,
+`contracts/data/listing-seed.json` into a user and a group library,
 then replay each Task 22a fixture and page every listing to its end. See
 `personal.items.json` and `private-group.items.json` for authenticated item
 list examples.
