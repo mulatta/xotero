@@ -1,0 +1,63 @@
+# Upstream compatibility
+
+Web Library is xotero's supported client. Use the
+[pinned contract sources](../contracts/data/web-api.json) to identify the
+client and dataserver revisions under test.
+
+## Upstream bugs
+
+| Component | Defect and impact | Evidence and status |
+| --- | --- | --- |
+| Zotero Web Library | The attachment column requests 12 px `document.svg` for generic files and `link.svg` for items whose URL or DOI supplies the action. The two files are missing. The generic attachment cell can appear blank even when the file opens. | Both browser deployments reproduced the document request returning 404 on Web Library 1.8.3. The [1.8.4 column renderer](https://github.com/zotero/web-library/blob/v1.8.4/src/js/component/common/table-cell.jsx#L123-L145) still references the missing assets in the [12 px icon directory](https://github.com/zotero/web-library/tree/v1.8.4/src/static/icons/12/item-type). The missing link asset is confirmed in the source. The latest browser run reproduced the document request only. No matching upstream fix was found. |
+| Zotero dataserver | A literal tag containing a spaced ` || ` reaches the server as ` \|| ` from Web Library. The dataserver avoids splitting it as an OR expression but preserves the escape backslash in the tag name it looks up. A stored tag without that backslash can be missed. | The [pinned parser](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/API.inc.php#L1319-L1356) and the [reviewed default-branch parser](https://github.com/zotero/dataserver/blob/a30cfeee27b28ca450fcfc39ebb9415c972f9329/model/API.inc.php#L1319-L1356) both pass the escaped name to the [tag lookup](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Tags.inc.php#L109-L125). This finding comes from source review. Behavior on the hosted service has not been verified and no matching upstream fix was found. |
+
+## xotero compatibility findings
+
+### Literal tag search
+
+The [pinned Web Library](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/common/actions.js#L1-L23)
+escapes a leading hyphen and a spaced OR delimiter inside a selected tag. The
+pinned client and its API client's URL builder emit
+`tag=%5C-literal%20%5C%7C%7C%20delimiter` for the tag `-literal || delimiter`.
+[xotero's query parser](../xotero/src/query.rs#L474) handles the leading hyphen
+but splits the escaped delimiter into separate alternatives. This is a
+xotero parser bug. Cover the literal tag in both item listing and the
+`itemTag` filter for tag listings. Keep ordinary OR, repeated-parameter AND,
+and leading-hyphen negation covered.
+
+### Annotation subtype
+
+The [pinned PDF reader](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/reader.jsx#L508-L515)
+pages through `GET /items/{attachmentKey}/children` and selects annotation
+items in the browser. For a new highlight it can request a blank item from
+`GET /items/new?itemType=annotation&annotationType=highlight`. The subtype in
+that [template request](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/meta.js#L12)
+chooses defaults for a new annotation.
+
+The inventory's library-wide request for
+`/items?itemType=annotation&annotationType=highlight` is a separate proposed
+contract. The [dataserver listing parameters](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/API.inc.php#L92-L109)
+include `itemType`. They have no subtype parameter. The pending xotero
+examples also expect a book in the annotation-only result. Correct the
+inventory's evidence and examples before treating a library-wide subtype
+filter as a compatibility requirement.
+
+### Bulk settings responses
+
+The [pinned dataserver](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/SettingsController.php#L125-L230)
+and the [reviewed default branch](https://github.com/zotero/dataserver/blob/a30cfeee27b28ca450fcfc39ebb9415c972f9329/controllers/SettingsController.php#L125-L230)
+return `204` for successful bulk settings writes and deletes. A
+[2016 revision](https://github.com/zotero/dataserver/blob/ba7c5ee4e5/controllers/SettingsController.php#L116-L145)
+already returned `204` for bulk writes. The [batch delete endpoint](https://github.com/zotero/dataserver/commit/638b1b403bb8d4d69ff27cb43591da7b84481637)
+was added in March 2026 and returned `204` from the start.
+
+The [upstream settings test](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote-php/tests/API/3/SettingsTest.php#L154-L177)
+checks `204` and `Last-Modified-Version` on the write and checks JSON content
+type on the subsequent GET. The
+[response handler](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1227-L1257)
+sets the format's content type for `200` and has no JSON content-type
+requirement for `204`. xotero VM checks observed successful writes and
+deletes with an empty `204` and the version header in both library scopes.
+The extra JSON response header in the fixtures is a xotero contract-inventory
+defect. A fixture correction should retain the empty response, version,
+and persistence checks.

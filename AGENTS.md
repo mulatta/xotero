@@ -15,7 +15,18 @@
 - `docs/ROADMAP.md` holds plans, current work, and technical debt.
 - `docs/TASK.md` holds the order and dependencies of open tasks.
 - `docs/TESTING.md` holds verification tiers.
+- `docs/UPSTREAM.md` tracks upstream bugs and xotero compatibility findings.
 - `docs/adr/` holds the reasons for accepted decisions.
+
+## Upstream compatibility
+
+- Check the pinned dependency and relevant upstream source before assigning a
+  defect. Record upstream bugs in the dedicated section of `docs/UPSTREAM.md`.
+- Record the affected revision, user impact, evidence, and issue or fix link
+  when available. Distinguish source findings from runtime reproductions.
+- Record xotero behavior and fixture defects separately, including any local
+  impact of a related upstream bug. Verify release inclusion before marking
+  a fix available to xotero.
 
 ## Code commit policy
 
