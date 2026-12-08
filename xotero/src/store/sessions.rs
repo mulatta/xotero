@@ -215,15 +215,20 @@ pub async fn complete_login_session(
         "android" => "Zotero for Android",
         _ => "Zotero",
     };
-    let api_key_id: i64 = sqlx::query_scalar(
+    let api_key_id = sqlx::query_scalar::<_, i64>(
         "insert into api_keys (user_id, name, token_hash) \
-         values ($1, $2, $3) returning id",
+         select $1, $2, $3 from login_sessions \
+         where token_hash = $4 and expires_at > clock_timestamp() returning id",
     )
     .bind(user_id.get())
     .bind(key_name)
     .bind(api_key_hash)
-    .fetch_one(&mut *tx)
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
     .await?;
+    let Some(api_key_id) = api_key_id else {
+        return Ok(LoginSessionChange::Expired);
+    };
     sqlx::query(
         "insert into api_key_user_permissions \
          (api_key_id, library, notes, write, files) \

@@ -2114,6 +2114,74 @@ with subtest("expired login sessions are terminal without minting a key"):
         == alice_keys_before_expiry
     )
 
+with subtest("login approval expires while waiting for library authority"):
+    waiting_session = create_login_session()
+    waiting_hash = sha256_hex(waiting_session)
+    keys_before = psql("select count(*) from api_keys where user_id = 101")
+    request = shlex.split(
+        f"curl -sS --max-time 30 -o /dev/null -w '%{{http_code}}' -X POST "
+        f"{base}/login {oidc} -d 'session={waiting_session}'"
+    )
+    deadline_script = f"""
+import select
+import subprocess
+from contextlib import ExitStack
+
+psql = ["sudo", "-u", "xotero", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", "xotero"]
+session = "token_hash = decode('{waiting_hash}', 'hex')"
+
+def query(sql):
+    return subprocess.check_output(psql + ["-c", sql], text=True, timeout=20).strip()
+
+def send(process, sql):
+    process.stdin.write(sql + "\\n")
+    process.stdin.flush()
+
+def receive(process):
+    ready, _, _ = select.select([process.stdout], [], [], 15)
+    assert ready, "database lock statement timed out"
+    line = process.stdout.readline()
+    assert line, process.poll()
+    return line.strip()
+
+with ExitStack() as stack:
+    blocker = stack.enter_context(subprocess.Popen(
+        psql, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1, text=True))
+    stack.callback(blocker.terminate)
+    send(blocker, "begin; select pg_backend_pid() from library where id = "
+         "(select library_id from personal_libraries where user_id = 101) for update;")
+    pid = int(receive(blocker))
+    query("update login_sessions set expires_at = clock_timestamp() + interval '8 seconds' "
+          "where " + session)
+    request = stack.enter_context(subprocess.Popen({request!r}, stdout=subprocess.PIPE, text=True))
+    stack.callback(request.terminate)
+    predicate = (
+        "select 1 from pg_stat_activity, login_sessions "
+        "where " + session + " and xact_start < expires_at "
+        "and " + str(pid) + " = any(pg_blocking_pids(pg_stat_activity.pid)) "
+        "and query like '%from library%for share%'"
+    )
+    query("set statement_timeout = '6s'; do $$ begin loop "
+          "perform pg_stat_clear_snapshot(); exit when exists(" + predicate + "); "
+          "perform pg_sleep(0.02); end loop; end $$")
+    query("select pg_sleep_until(expires_at) from login_sessions where " + session)
+    assert query("select exists(" + predicate + ") and (select expires_at <= clock_timestamp() "
+                 "from login_sessions where " + session + ")") == "t"
+    send(blocker, "commit; select 'released';")
+    assert receive(blocker) == "released"
+    output, _ = request.communicate(timeout=10)
+    assert request.returncode == 0 and output == "410", (request.returncode, output)
+"""
+    machine.succeed(f"python3 -c {shlex.quote(deadline_script)}")
+    assert http_code(f"/keys/sessions/{waiting_session}") == "410"
+    assert psql(
+        f"""select status = 'pending' and user_id is null and api_key_id is null
+                   and completed_at is null
+            from login_sessions where token_hash = decode('{waiting_hash}', 'hex')"""
+    ) == "t"
+    assert psql("select count(*) from api_keys where user_id = 101") == keys_before
+
+
 with subtest("disabled bootstrap user cannot approve a login session"):
     disabled_session = create_login_session()
     disabled_hash = sha256_hex(disabled_session)
