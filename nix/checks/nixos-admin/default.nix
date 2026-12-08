@@ -3,6 +3,10 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  common = import ../common.nix {
+    inherit inputs;
+    pkgs = testPkgs;
+  };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-admin";
@@ -11,25 +15,16 @@ testPkgs.testers.runNixOSTest {
     services.xotero = {
       enable = true;
       publicUrl = "http://localhost:8189";
-      loginKdfKeyFile = testPkgs.writeText "admin-kdf" "0123456789abcdef0123456789abcdef";
-      s3 = {
-        endpoint = "http://127.0.0.1:9000";
-        accessKeyFile = testPkgs.writeText "admin-s3-access" "rustfsadmin";
-        secretKeyFile = testPkgs.writeText "admin-s3-secret" "rustfsadmin";
-      };
+      inherit (common) loginKdfKeyFile s3;
     };
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     services.postgresql.authentication = testPkgs.lib.mkAfter ''
       host all all 127.0.0.1/32 trust
     '';
-    services.rustfs = import ../rustfs.nix {
-      inherit inputs;
-      pkgs = testPkgs;
-      environmentFileName = "admin-rustfs.env";
-    };
+    services.rustfs = common.rustfs { };
     environment.etc."xotero-test/instance_admin.py".source = ./instance_admin.py;
     environment.etc."xotero-test/web_admin.py".source = ./web_admin.py;
-    environment.etc."xotero-test/kdf".text = "0123456789abcdef0123456789abcdef";
+    environment.etc."xotero-test/kdf".text = common.kdfKey;
     environment.etc."xotero-test/recovery-key".text = "fixture-recovery";
     environment.etc."xotero-test/admin-recovery-key".text = "fixture-admin-recovery";
     environment.systemPackages = [
