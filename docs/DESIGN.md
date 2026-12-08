@@ -104,8 +104,7 @@ enforce it:
 
 Bytes live in object storage. `file` rows hold the current pointer, and
 `pending_uploads` holds in-flight upload state in PostgreSQL so restarts do not
-lose it. New blobs use `libraries/<library-id>/uploads/<upload-token>` keys. Blobs
-from the original single-user library keep their legacy bare keys.
+lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
 
 The Web Library sends personal attachment bytes directly to a staging object
 using a signed multipart POST. At registration the server copies that object
@@ -138,21 +137,22 @@ startup. Every response carries `Zotero-Schema-Version`.
 
 ## Migrations
 
-- Every schema change is an ordered migration. Merged migrations are not edited.
-- Tests start from realistic previous schemas and data.
+- `0001_baseline.sql` installs the initial supported schema. Commands check
+  the schema, migration versions, and checksums before writes. Databases from
+  earlier development versions are unsupported, including databases that
+  applied only the former migration 1.
 - Performance normalization happens only from measured query or integrity needs.
-- `xotero migrate` reads the database URL, applies pending migrations, and
-  exits. It reads `XOTERO_DATABASE_URL` and defaults to
-  `postgres://localhost/xotero`. A failed migration exits 1. Unknown arguments
-  print the usage and exit 2.
-- The NixOS module runs `xotero serve`. A missing setup marker keeps the
-  listener closed and prevents automatic restarts. An initialized database
-  applies pending schema migrations before startup. A failed migration
-  keeps the listener closed and follows systemd's configured restart limit.
+- `xotero migrate` applies the baseline to an empty database and exits. It
+  can be rerun on the current schema. It reads `XOTERO_DATABASE_URL` and
+  defaults to `postgres://localhost/xotero`. A failed migration exits 1.
+  Unknown arguments print the usage and exit 2.
+- The NixOS module runs `xotero serve`, which requires the current schema
+  and a registered administrator. Run `xotero init` to prepare an empty
+  database and register the administrator. A missing setup marker keeps the
+  listener closed and prevents automatic restarts.
 - Setup, serving, and migration acquire the same PostgreSQL advisory lock.
-  The server uses the locked connection for schema changes and interrupted
-  upload recovery, then holds it
-  while serving. If a check of that connection fails, the process exits.
+  The server uses the locked connection for interrupted upload recovery and
+  holds it while serving. If a check of that connection fails, the process exits.
   Run one serving process per database and use a direct or session-pooled
   PostgreSQL connection.
 - SIGINT and SIGTERM close the listener and give active HTTP connections up to

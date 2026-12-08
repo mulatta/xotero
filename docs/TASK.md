@@ -50,10 +50,10 @@ numbered task.
 | 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including native personal streaming | Close the journey gaps and collect request and timing baselines. |
 | 40 and F1–F4 | Published support criteria and individual evidence | Complete the compatibility handoff, operations gates, and final audits. |
 
-For the single-user upgrade criterion, the VM checks already cover v7 identity
-migration, v13 populated database startup, and a legacy attachment download.
-Collect the supported schema and storage steps into one reproducible migration
-procedure and exercise it before the alpha gate.
+The pre-alpha installation starts with an empty database and bucket. The
+operations VM checks that earlier development databases are rejected before
+changes and that current-format backups can be restored. The alpha gate still
+requires a reproducible installation and recovery procedure.
 
 ## Work that can proceed in parallel
 

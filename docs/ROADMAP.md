@@ -165,7 +165,8 @@ Exit criteria for alpha:
 - Owner/admin/member behavior matches captured upstream contracts.
 - Metadata, files, full text, conflicts, and deletions pass Web Library E2E tests.
 - Cross-user and cross-library access tests fail closed.
-- A documented migration exists from the single-user schema and storage.
+- A fresh installation and recovery from a current-format backup are documented
+  and verified. Earlier development databases are rejected before changes.
 
 ### Alpha: API stabilization
 
@@ -357,8 +358,9 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 ### Wave F: operations and release gates
 
 - [x] 33. Add controlled explicit migration command
-  - The operations VM covers database-only invocation, repeated migration,
-    fresh and v13 startup, and retry exhaustion before the listener opens.
+  - The operations VM covers database-only invocation, fresh installation,
+    repeated migration, rejection of earlier development databases, and retry
+    exhaustion before the listener opens.
 - [x] 34. Enforce single active process before startup mutations
   - The operations VM rejects duplicate starts and migrations, checks that the
     active upload and database state survive, and restarts after lock loss.
@@ -429,7 +431,7 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 
 ### P1: schema and migrations
 
-- [x] Document [backup before upgrades and rollback by restore](../README.md#back-up-and-restore).
+- [x] Document [backup and restore for the current baseline](../README.md#back-up-and-restore).
 - [x] Add an explicit `xotero migrate` operational path. Plan Task 33.
 - [ ] Audit `IF NOT EXISTS` migration statements that can conceal schema drift.
 
