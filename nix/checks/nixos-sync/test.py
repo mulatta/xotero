@@ -2457,6 +2457,15 @@ with subtest(
         )
         assert status == 200 and body.strip() == "FULTXT22"
 
+        for mode, expected in (("titleCreatorYear", []), ("everything", ["FULTXT22"])):
+            status, headers, body = listing_get(
+                f"{base}{prefix}/items?itemKey=FULTXT22&q=wombat&qmode={mode}&format=json"
+            )
+            assert status == 200, (prefix, mode, status, body)
+            assert headers["last-modified-version"] == str(version + 1), headers
+            assert headers["total-results"] == str(len(expected)), headers
+            assert listing_keys("json", body) == expected, (mode, body)
+
         for key in ("MISS2222", "BQQK2222", "LINK2222"):
             target = f"{base}{prefix}/items/{key}/fulltext"
             assert listing_get(target)[0] == 404, key
@@ -3884,11 +3893,36 @@ with subtest("selected item queries intersect filters and preserve page ordering
                 itemKey=selected, sort="itemKeyList", direction="desc",
                 tag=["selected", "-excluded"],
             )
+            get_selected(
+                fmt, ["SELCCC22"], itemKey=selected, tag=["selected", "excluded"]
+            )
+            get_selected(
+                fmt,
+                ["SELCCC22", "SELAAA22"],
+                itemKey=selected,
+                sort="itemKeyList",
+                tag="excluded || -literal",
+            )
+            get_selected(fmt, [], itemKey=selected, itemType="annotation || note")
+            get_selected(
+                fmt,
+                ["SELNTE22", "SELHIL22"],
+                itemKey="SELNTE22,SELHIL22",
+                itemType="annotation || note",
+                sort="itemKeyList",
+            )
             get_selected(fmt, [], itemKey="SELHIL22", tag="-absent")
             get_selected(fmt, ["SELAAA22"], itemKey=selected, tag=r"\-literal")
             get_selected(fmt, [], itemKey="SELDDD22", includeTrashed=0)
             get_selected(fmt, ["SELDDD22"], itemKey="SELDDD22", includeTrashed=1)
-            get_selected(fmt, ["SELBBB22"], itemKey=selected, q="Beta", tag="-excluded")
+            get_selected(
+                fmt,
+                ["SELBBB22"],
+                itemKey=selected,
+                q="Beta",
+                qmode="titleCreatorYear",
+                tag="-excluded",
+            )
             get_selected(fmt, [], itemKey="invalid", tag="selected")
 
         status, headers, body = listing_get(
@@ -3906,6 +3940,30 @@ with subtest("selected item queries intersect filters and preserve page ordering
         get_selected("keys", ["SELAAA22", "SELBBB22", "SELCCC22"], itemKey=selected, sort="title")
         get_selected("keys", ["SELAAA22", "SELBBB22", "SELCCC22"], itemKey=selected, sort="creator")
         get_selected("keys", ["SELBBB22", "SELCCC22", "SELAAA22"], itemKey=selected, sort="date", direction="asc")
+
+        for sort, expected in (
+            ("title", ["SELAAA22", "SELBBB22", "SELCCC22"]),
+            ("itemKeyList", ["SELCCC22", "SELBBB22", "SELAAA22"]),
+        ):
+            params = urlencode(
+                {"itemKey": selected, "format": "keys", "sort": sort, "limit": 1}
+            )
+            page = f"{base}{prefix}/items?{params}"
+            for index, key in enumerate(expected):
+                status, headers, body = listing_get(page)
+                assert status == 200 and listing_keys("keys", body) == [key], (page, body)
+                assert headers["last-modified-version"] == version, headers
+                assert headers["total-results"] == str(len(expected)), headers
+                links = [
+                    part.split(">")[0].lstrip(" <")
+                    for part in headers.get("link", "").split(", <")
+                    if 'rel="next"' in part
+                ]
+                if index == len(expected) - 1:
+                    assert links == [], links
+                else:
+                    (page,) = links
+                    assert parse_qs(urlsplit(page).query)["itemKey"] == [selected], page
 
         params = urlencode({"itemKey": selected, "format": "keys", "start": 100, "tag": ["selected", "-excluded"]}, doseq=True)
         status, headers, body = listing_get(f"{base}{prefix}/items?{params}")
