@@ -75,6 +75,8 @@ testPkgs.testers.runNixOSTest {
     assert "IPAddressAllow=127.0.0.1/32" in unit and "IPAddressDeny=any" in unit
     with subtest("BibTeX and all other pinned translators export authorized items"):
         print(machine.succeed("python3 ${./test.py} ${../../../contracts/data/web-api.json}"))
+    with subtest("remote export refusal and local BibTeX record latency"):
+        print(machine.succeed("python3 ${./.}/bench.py ${libraryFixtures}", timeout=120))
   ''
   + pkgs.lib.optionalString (baselinePackage != null) ''
     with subtest("release export latency stays within budget"):
