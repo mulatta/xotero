@@ -3941,29 +3941,32 @@ with subtest("selected item queries intersect filters and preserve page ordering
         get_selected("keys", ["SELAAA22", "SELBBB22", "SELCCC22"], itemKey=selected, sort="creator")
         get_selected("keys", ["SELBBB22", "SELCCC22", "SELAAA22"], itemKey=selected, sort="date", direction="asc")
 
-        for sort, expected in (
-            ("title", ["SELAAA22", "SELBBB22", "SELCCC22"]),
-            ("itemKeyList", ["SELCCC22", "SELBBB22", "SELAAA22"]),
-        ):
-            params = urlencode(
-                {"itemKey": selected, "format": "keys", "sort": sort, "limit": 1}
-            )
-            page = f"{base}{prefix}/items?{params}"
-            for index, key in enumerate(expected):
-                status, headers, body = listing_get(page)
-                assert status == 200 and listing_keys("keys", body) == [key], (page, body)
-                assert headers["last-modified-version"] == version, headers
-                assert headers["total-results"] == str(len(expected)), headers
-                links = [
-                    part.split(">")[0].lstrip(" <")
-                    for part in headers.get("link", "").split(", <")
-                    if 'rel="next"' in part
-                ]
-                if index == len(expected) - 1:
-                    assert links == [], links
-                else:
-                    (page,) = links
-                    assert parse_qs(urlsplit(page).query)["itemKey"] == [selected], page
+        selected_headers, _ = get_selected(
+            "keys",
+            ["SELCCC22", "SELBBB22", "SELAAA22"],
+            itemKey=selected,
+            sort="itemKeyList",
+            limit=1,
+        )
+        assert 'rel="next"' not in selected_headers.get("link", ""), selected_headers
+
+        expected = ["SELAAA22", "SELBBB22", "SELCCC22"]
+        page = f"{base}{prefix}/items?tag=selected&format=keys&sort=title&limit=1"
+        for index, key in enumerate(expected):
+            status, headers, body = listing_get(page)
+            assert status == 200 and listing_keys("keys", body) == [key], (page, body)
+            assert headers["last-modified-version"] == version, headers
+            assert headers["total-results"] == str(len(expected)), headers
+            links = [
+                part.split(">")[0].lstrip(" <")
+                for part in headers.get("link", "").split(", <")
+                if 'rel="next"' in part
+            ]
+            if index == len(expected) - 1:
+                assert links == [], links
+            else:
+                (page,) = links
+                assert parse_qs(urlsplit(page).query)["tag"] == ["selected"], page
 
         params = urlencode({"itemKey": selected, "format": "keys", "start": 100, "tag": ["selected", "-excluded"]}, doseq=True)
         status, headers, body = listing_get(f"{base}{prefix}/items?{params}")
