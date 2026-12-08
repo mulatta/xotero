@@ -2013,7 +2013,7 @@ with tempfile.TemporaryDirectory(prefix="xotero-config-") as directory:
     cases += [("unicode-XOTERO_KEYS", {"XOTERO_KEYS": "\udcff"})]
     secrets = list(contents.values()) + [b"MANIFEST_SECRET_MARKER_83"]
     for label, selected in cases:
-        result = subprocess.run([binary], env=valid | selected,
+        result = subprocess.run([binary, "serve"], env=valid | selected,
                                 capture_output=True, timeout=10)
         output = result.stdout + result.stderr
         assert result.returncode != 0, label
@@ -2029,7 +2029,7 @@ with tempfile.TemporaryDirectory(prefix="xotero-config-") as directory:
             del env["XOTERO_LOGIN_KDF_KEY_FILE"]
         else:
             env["XOTERO_LOGIN_KDF_KEY_FILE"] = str(root / name)
-        result = subprocess.run([binary], env=env, capture_output=True, timeout=10)
+        result = subprocess.run([binary, "serve"], env=env, capture_output=True, timeout=10)
         assert result.returncode != 0 and b"connect to database" not in result.stderr
         print("keyless-kdf-rejection " + name + " exit=" + str(result.returncode))
 """
@@ -3279,7 +3279,7 @@ try:
     assert binary
     process = subprocess.Popen(
         ["sudo", "-u", "xotero", "env",
-         *[key + "=" + value for key, value in service_environment.items()], binary],
+         *[key + "=" + value for key, value in service_environment.items()], binary, "serve"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         output, _ = process.communicate(timeout=30)

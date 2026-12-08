@@ -264,6 +264,7 @@ process = subprocess.Popen(
             if key.startswith("XOTERO_")
         ],
         "xotero",
+        "serve",
     ],
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
@@ -438,6 +439,7 @@ restart = subprocess.Popen(
             if key.startswith("XOTERO_")
         ],
         "xotero",
+        "serve",
     ],
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
@@ -676,6 +678,7 @@ for label in [
                     if key.startswith("XOTERO_")
                 ],
                 "xotero",
+                "serve",
             ],
             capture_output=True,
             timeout=30,
@@ -808,6 +811,7 @@ try:
                 if key.startswith("XOTERO_")
             ],
             "xotero",
+            "serve",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

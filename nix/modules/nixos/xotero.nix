@@ -306,7 +306,7 @@ in
 
       serviceConfig = {
         ExecStartPre = "${lib.getExe cfg.package} migrate";
-        ExecStart = lib.getExe cfg.package;
+        ExecStart = "${utils.escapeSystemdExecArg (lib.getExe cfg.package)} serve";
         User = cfg.user;
         Group = cfg.user;
         LoadCredential = (lib.mapAttrsToList (name: k: "${credName name}:${k.file}") cfg.keys) ++ [

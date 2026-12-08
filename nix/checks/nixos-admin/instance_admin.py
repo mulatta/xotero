@@ -90,7 +90,7 @@ def start(
         | extra
     )
     process = subprocess.Popen(
-        ["xotero"],
+        ["xotero", "serve"],
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

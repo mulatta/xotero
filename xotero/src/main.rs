@@ -15,7 +15,7 @@ mod upload;
 use crate::app::{router, AppState};
 use crate::config::Config;
 use sqlx::Connection;
-use std::{future::IntoFuture, sync::Arc, time::Duration};
+use std::{ffi::OsString, future::IntoFuture, sync::Arc, time::Duration};
 
 use crate::handlers::files::{
     cleanup_pending_uploads, cleanup_retired_blobs, pending_upload_cleanup_loop,
@@ -37,9 +37,9 @@ enum Command {
     CollectGarbage,
 }
 
-fn parse_command(arguments: &[String]) -> Option<Command> {
+fn parse_command(arguments: &[OsString]) -> Option<Command> {
     match arguments {
-        [] => Some(Command::Serve),
+        [serve] if serve == "serve" => Some(Command::Serve),
         [migrate] if migrate == "migrate" => Some(Command::Migrate),
         [maintenance, gc, once]
             if maintenance == "maintenance" && gc == "gc" && once == "--once" =>
@@ -50,19 +50,29 @@ fn parse_command(arguments: &[String]) -> Option<Command> {
     }
 }
 
+fn main() {
+    const USAGE: &str = "Usage: xotero <serve | migrate | maintenance gc --once>";
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if matches!(arguments.as_slice(), [help] if help == "--help") {
+        println!("{USAGE}");
+        return;
+    }
+    let Some(command) = parse_command(&arguments) else {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    };
+
+    run(command);
+}
+
 #[tokio::main]
-async fn main() {
+async fn run(command: Command) {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let Some(command) = parse_command(&arguments) else {
-        tracing::error!("usage: xotero [migrate | maintenance gc --once]");
-        std::process::exit(2);
-    };
     if command == Command::Migrate {
         // Schema step only, so operators can run it before the server starts:
         // no listener, bootstrap, blob reconciliation, upload reset, or storage.
@@ -225,16 +235,17 @@ async fn startup_connection(url: &str) -> sqlx::PgConnection {
 
 #[cfg(test)]
 mod command_tests {
-    use super::{parse_command, Command};
+    use super::{parse_command, Command, OsString};
 
     fn parse(arguments: &[&str]) -> Option<Command> {
-        let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
+        let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
         parse_command(&arguments)
     }
 
     #[test]
-    fn no_arguments_serve() {
-        assert_eq!(parse(&[]), Some(Command::Serve));
+    fn serve_requires_an_explicit_command() {
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["serve"]), Some(Command::Serve));
     }
 
     #[test]
@@ -250,10 +261,19 @@ mod command_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_command_is_rejected() {
+        use std::os::unix::ffi::OsStringExt;
+
+        assert_eq!(parse_command(&[OsString::from_vec(vec![0xff])]), None);
+    }
+
     #[test]
     fn unknown_or_partial_commands_are_rejected() {
         for arguments in [
-            &["migrate", "extra"][..],
+            &["serve", "extra"][..],
+            &["migrate", "extra"],
             &["maintenance", "gc"],
             &["bogus"],
             &["--once"],

@@ -79,6 +79,7 @@ def run_duplicate_server():
             "timeout",
             "8s",
             xotero,
+            "serve",
         ]
     )
     return machine.execute(f"{command} 2>&1")
@@ -231,6 +232,14 @@ machine.succeed("aws s3 mb s3://zotero")
 latest = current_version()
 expected_state = f"{latest}|t|{latest}"
 
+with subtest("xotero requires an explicit command"):
+    binary = shlex.quote(machine.succeed("command -v xotero").strip())
+    status, output = machine.execute(f"env -i {binary} 2>&1")
+    assert status == 2 and "serve" in output, (status, output)
+    status, output = machine.execute(f"env -i {binary} --help")
+    assert status == 0 and "serve" in output, (status, output)
+    assert_port_closed()
+
 with subtest("xotero migrate applies the current schema without serving"):
     assert psql("select to_regclass('_sqlx_migrations') is null") == "t", (
         "fresh database must have no migration history"
@@ -374,6 +383,8 @@ with subtest("migration distinguishes historical index drift from a DDL error"):
 with subtest("unit runs migrate before serving a fresh database"):
     recreate_database("xotero")
     start_xotero()
+    start = machine.succeed("systemctl show -p ExecStart --value xotero.service")
+    assert " serve ;" in start, f"unit must run xotero serve: {start}"
     pre = machine.succeed("systemctl show -p ExecStartPre --value xotero.service")
     assert " migrate" in pre and "status=0" in pre, (
         f"ExecStartPre migrate must exit 0: {pre}"

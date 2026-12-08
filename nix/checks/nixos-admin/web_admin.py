@@ -291,7 +291,7 @@ try:
         "XOTERO_KEYS": "rw:/etc/xotero-test/admin-recovery-key",
     }
     server = subprocess.Popen(
-        ["xotero"],
+        ["xotero", "serve"],
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -3635,7 +3635,7 @@ try:
     }
     server_output = bytearray()
     server = subprocess.Popen(
-        ["xotero"],
+        ["xotero", "serve"],
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
