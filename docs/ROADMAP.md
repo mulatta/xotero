@@ -116,8 +116,9 @@ Potential Profile C features:
 
 ### Web Library
 
-The deployer supplies pinned upstream `zotero/web-library` assets from a
-separate host. Support a reverse proxy under one HTTPS origin and independent
+The `web-library` package builds pinned upstream assets from source. The
+`nixosModules.web-library` module hosts the assets and a deployer-supplied
+entry page with Nginx. Support a reverse proxy under one HTTPS origin and independent
 HTTPS origins for the UI and API. The host supplies the API address. The proxy
 verifies OIDC claims, and xotero enforces the session, origin, CSRF and library
 permissions. Verify both deployments in Chromium.
@@ -234,9 +235,9 @@ Exit criteria for 1.0:
 
 ## Current work
 
-Tasks 1 to 21, 22a and 27 are merged. Task 25 serves individual settings.
-Its remaining contract cases are listed under Task 25. Task 33 has
-a migration command and VM coverage. See [task order](TASK.md) for dependencies.
+Tasks 1 through 21, 22a, 26 through 28, 33, 34, 36, and 38 are merged.
+Open tasks include implemented behavior that still needs contract or browser
+proof. See [task order](TASK.md) for dispositions and dependencies.
 
 ### Wave D: browser API semantics
 
@@ -269,23 +270,25 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - [ ] 22c. Preserve the verified group JSON, versions, paging and membership
     behavior. The full-text index and per-item PUT are implemented. Finish
     the partial version-list, per-item and bulk-write contract cases.
-- [ ] 23. Implement single-object conditional CRUD
+- [ ] 23. Finish conditional object write contracts
   - The personal and group routes support conditional PUT, PATCH and DELETE.
     Object batch POST and PATCH now check library and entry versions and
     report mixed outcomes. Complete the remaining partial contract proofs.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L`; pinned
     single-object and mixed bulk write fixtures pass for user and group routes.
-- [ ] 24. Add children, publications and collection hierarchy views
-  - Includes the publications tag listing (`/publications/items/tags`).
+- [ ] 24. Finish children, publications and collection hierarchy contracts
+  - The sync VM exercises children, nested collections, and personal
+    publications. The pinned inventory still needs exact contract evidence,
+    including the publications tag listing (`/publications/items/tags`).
   - Index `data->>'parentItem'` and `data->>'parentCollection'`; 22a counts
     children and subcollections by scanning each listed page.
   - Add group `createdByUser` and `lastModifiedByUser` metadata.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L` checks actual tree/details/publications fixtures.
 - [ ] 25. Complete personal and group settings contracts
-  - Reads and conditional updates are merged. Complete the six partial GET, PUT and DELETE
-    contracts for the personal and private-group scopes. Prove the missing
-    setting, stale version and private-group admin-only denial cases.
-    Replay the settings list and bulk POST and DELETE fixtures for both scopes.
+  - Reads and conditional updates are merged. Complete the partial single
+    GET, PUT, and DELETE cases and bulk POST and DELETE cases. Replay the list
+    responses and prove the remaining missing-setting, stale-version, and
+    private-group denial cases.
     The sync and key-auth VMs exercise bulk writes with omitted, stale, and
     malformed version headers.
   - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync .#checks.x86_64-linux.nixos-key-auth -L`.
@@ -315,12 +318,12 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     items, and library top items in personal and private group libraries.
   - The VM also checks both libraries' 503 status, JSON media type, and error
     body when the translator is stopped and when exports are disabled.
-- [ ] 29. Pin the external Web Library assets used for compatibility
-  - Record the upstream build and asset revisions in the inventory. The
-    deployer or browser fixture supplies the build, including its reader,
-    editor, worker, font, locale, and style dependencies.
-  - Verify that every required asset loads from the test deployment at its pin.
-- [ ] 30. Connect external Web Library through a session-bound gateway
+- [ ] 29. Verify the pinned Web Library asset closure
+  - The source package and the static NixOS module are merged. Both browser
+    checks load representative pinned reader, editor, worker, locale, and
+    font assets. Verify the required assets across their full workflows and
+    reconcile the inventory pins with the built output.
+- [ ] 30. Complete session gateway and proxy proofs
   - The session gateway supports library reads, personal item creation and
     editing, personal collection creation and renaming, and title edits to
     existing items in writable private groups. Verify other writes with their
@@ -342,20 +345,14 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
     template requests to the configured API and adds the CSRF token on writes.
     In split deployments the proxy forwards OPTIONS to xotero. Task 27
     supplies the export engine.
-- [ ] 32. Extend the real browser compatibility check
-  - The pinned 1.8.3 UI already signs in, lists a private item and signs out
-    in Chromium with the UI host and API behind a shared HTTPS origin.
-  - Serve the pinned UI and API at one HTTPS origin and at two configured
-    HTTPS origins. Prove login, private listing, editing and logout. Verify
-    that the browser sends OPTIONS without credentials and the API replies
-    with the exact UI origin, `Access-Control-Allow-Credentials: true` and
-    `Vary: Origin`. Check the cookie attributes in each deployment. Reject
-    an untrusted origin without issuing a cookie or changing data. Verify
-    that a third host receives no credentials. Read signed storage bytes from
-    the UI and verify expiry under Task 26. Record UI results and requests.
-  - Extend the browser check to prove item creation, edit, reload, and session
-    revocation once conditional writes are ready. Verify templates use the same
-    deployment and writes carry the required Origin and CSRF token.
+- [ ] 32. Complete the browser compatibility evidence
+  - Both HTTPS deployments exercise sign-in, private listing, item creation,
+    editing, reload, logout, revocation, and signed attachment reads. The
+    split-origin check inspects preflights and credential destinations.
+    Untrusted-origin writes leave the saved item unchanged. See the
+    [browser support table](TESTING.md#verified-web-library-workflows).
+  - Keep the remaining session, origin, and proxy proof with Task 30.
+    Extend the workflow and request records under Task 39.
 
 ### Wave F: operations and release gates
 
@@ -407,7 +404,8 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
   - Search indexed text, reindex, export items and collections, and generate
     citations and bibliographies with two styles.
   - Exercise configured identifier lookup, recognition and streaming services.
-    Verify error handling, credential scope and destinations. Compare request
+    Native personal streaming uses PostgreSQL and the xotero WebSocket.
+    Verify remaining error handling, credential scope and destinations. Compare request
     counts and p95 for each journey with its baseline before the handoff.
 - [ ] 40. Publish the supported API and verify the release criteria
   - Reconcile the supported contract list with the actual checks and outputs.
@@ -465,10 +463,11 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 
 ### P1: test and quality gates
 
-- [ ] Extend the Chromium private-library read check to editing and separate
-  UI and API origins. See Task 32.
+- [x] Verify private-library editing in Chromium with shared and separate
+  HTTPS origins. See Task 32 for remaining evidence.
 - [ ] Confirm two-user, two-library, same-object-key isolation coverage.
-- [ ] Add backup and restore tests. Plan Task 37.
+- [ ] Complete Task 37 by opening a restored attachment in Web Library. The
+  operations VM already checks separate database and bucket recovery.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
 
@@ -514,5 +513,6 @@ a migration command and VM coverage. See [task order](TASK.md) for dependencies.
 | Reserve gRPC for a future independent native service if justified   | Accepted   | Browser and agent boundaries remain easier to operate over JSON        |
 | Keep WASM out of the pre-alpha server critical path                 | Accepted   | It does not improve database, storage, or process durability           |
 | Keep pure domain logic portable for optional client WASM later      | Accepted   | Complex deterministic logic may eventually be shared with browsers     |
-| Use nixpkgs RustFS for integration tests                            | Accepted   | Removes a duplicate, unchecked package recipe from this repository     |
+| Use nixpkgs RustFS for integration tests                            | Superseded | Upstream RustFS now supplies multipart listing storage classes         |
+| Use the upstream RustFS flake for integration tests                 | Accepted   | It shares the root nixpkgs input and needs no RustFS source patch       |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |

@@ -90,7 +90,7 @@ cookie.
 #### Verified Web Library workflows
 
 The browser checks passed on both deployments at the
-[verification revision](https://github.com/mulatta/xotero/pull/117/checks).
+[native streaming cutover](https://github.com/mulatta/xotero/pull/155/checks).
 Each row describes the scope exercised by the fixture. The
 [API contract inventory](../checks/contracts/data/web-api.json) records
 upstream wire coverage for each case.
@@ -112,6 +112,25 @@ Run the two browser checks from the repository root:
 nix build --no-link -L .#checks.x86_64-linux.nixos-web-library
 nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-cross-origin
 ```
+
+#### Remaining browser journeys
+
+The verified workflows above run on both HTTPS deployments. Split-origin
+preflights and credential destinations have additional checks. For each
+journey below that the pinned client exposes, record the request count and
+p95 time to the visible result on both deployments. Record the API result
+and stored state for writes.
+
+| Journey | Personal library follow-up | Private group and role follow-up |
+| --- | --- | --- |
+| Assets and routing | Verify all required assets beyond the representative files already tested. | Use the same asset checks for group deep links. |
+| Sign-in and sessions | Complete the config and gateway wire cases. | Include group access after a session or role change. |
+| Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
+| Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
+| Attachments and reader | Verify browser annotation creation and reindexing. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
+| Exports and citations | Add collection export evidence where offered. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
+| Lookup and recognition | Check failures, recovery, and destinations for configured services. | Check which configured actions the client offers in a group. |
+| Live refresh | The pinned client may need a reload for the first update in an empty library. Track that client behavior separately. | The current stream covers personal views. |
 
 ### Release verification
 
