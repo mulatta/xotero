@@ -2010,14 +2010,8 @@ with tempfile.TemporaryDirectory(prefix="xotero-config-") as directory:
     )]
     cases = [("manifest-" + str(index), {"XOTERO_KEYS": value})
              for index, value in enumerate(manifests)]
-    cases += [("removed-file", {"XOTERO_API_KEY_FILE": rw}),
-              ("removed-token", {"XOTERO_API_KEY": "LOWER_SOURCE_SECRET_MARKER_59"}),
-              ("removed-beside-manifest", {"XOTERO_KEYS": f"ro:{ro}",
-                                           "XOTERO_API_KEY": "LOWER_SOURCE_SECRET_MARKER_59"})]
     cases += [("unicode-XOTERO_KEYS", {"XOTERO_KEYS": "\udcff"})]
-    secrets = list(contents.values()) + [
-        b"LOWER_SOURCE_SECRET_MARKER_59", b"MANIFEST_SECRET_MARKER_83",
-    ]
+    secrets = list(contents.values()) + [b"MANIFEST_SECRET_MARKER_83"]
     for label, selected in cases:
         result = subprocess.run([binary], env=valid | selected,
                                 capture_output=True, timeout=10)

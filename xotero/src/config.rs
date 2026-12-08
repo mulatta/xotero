@@ -119,9 +119,7 @@ impl Config {
 }
 
 pub(crate) fn database_url() -> String {
-    std::env::var("XOTERO_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .unwrap_or_else(|_| "postgres://localhost/xotero".into())
+    std::env::var("XOTERO_DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/xotero".into())
 }
 
 fn translation_address(value: &str) -> Result<SocketAddr, &'static str> {
@@ -280,9 +278,6 @@ fn load_keys_from(
         }
         Ok(token.to_owned())
     };
-    if env("XOTERO_API_KEY_FILE").is_some() || env("XOTERO_API_KEY").is_some() {
-        return Err("XOTERO_API_KEY_FILE and XOTERO_API_KEY are removed; use XOTERO_KEYS");
-    }
     let mut keys = HashMap::new();
     let mut insert = |token: &str, write| {
         if token.trim().is_empty() {
@@ -615,15 +610,11 @@ mod tests {
     }
 
     #[test]
-    fn removed_single_key_sources_are_rejected() {
-        for (manifest, file, token) in [
-            (None, Some("rw"), None),
-            (None, None, Some("token")),
-            (Some("ro:ro"), Some("rw"), None),
-            (Some("ro:ro"), None, Some("token")),
-        ] {
-            let result = parse(manifest, file, token);
-            assert!(result.is_err());
-        }
+    fn obsolete_key_variables_do_not_supply_or_override_recovery_keys() {
+        assert!(parse(None, Some("rw"), Some("token")).unwrap().is_empty());
+        assert_eq!(
+            parse(Some("ro:ro"), Some("rw"), Some("token")).unwrap(),
+            parse(Some("ro:ro"), None, None).unwrap()
+        );
     }
 }

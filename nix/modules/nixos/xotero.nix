@@ -16,21 +16,6 @@ let
   );
 in
 {
-  imports = [
-    (lib.mkRemovedOptionModule [
-      "services"
-      "xotero"
-      "personalStreamPublisher"
-      "enable"
-    ] "Use services.xotero.streaming.enable and proxy /xotero/web/stream to xotero.")
-    (lib.mkRemovedOptionModule [
-      "services"
-      "xotero"
-      "personalStreamPublisher"
-      "redisPort"
-    ] "The native stream uses PostgreSQL. Remove the setting and use services.xotero.streaming.enable.")
-  ];
-
   options.services.xotero = {
     enable = lib.mkEnableOption "self-hosted Zotero sync server";
     translationServer.enable = lib.mkEnableOption "local Zotero item exports";

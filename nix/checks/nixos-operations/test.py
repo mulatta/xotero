@@ -251,13 +251,19 @@ with subtest("xotero migrate applies the current schema without serving"):
         f"{migrated} != {reference}"
     )
 
-    status, output = run_with_database_env("DATABASE_URL", "migrate")
+    status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
     assert status == 0, (
         f"second migrate must be a no-op exiting 0, got {status}:\n{output}"
     )
     assert migration_state() == expected_state, "second migrate must not change history"
     assert identity_snapshot("xotero") == reference, "second migrate must not bootstrap"
     assert_port_closed()
+
+    recreate_database("legacy_database_url")
+    run_with_database_env("DATABASE_URL", "migrate", database="legacy_database_url")
+    assert psql(
+        "select to_regclass('_sqlx_migrations') is null", "legacy_database_url"
+    ) == "t", "xotero must not use DATABASE_URL as a migration target"
 
     status, output = run_with_database_env("XOTERO_DATABASE_URL", "bogus")
     assert status == 2, f"unknown subcommand must exit 2, got {status}:\n{output}"
