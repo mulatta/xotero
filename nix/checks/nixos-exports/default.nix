@@ -7,6 +7,10 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  common = import ../common.nix {
+    inherit inputs;
+    pkgs = testPkgs;
+  };
   libraryFixtures = "${../../../contracts/data/personal.json} ${../../../contracts/data/private-group.json}";
   unavailableCheck = "python3 ${./test.py} offline ${libraryFixtures}";
 in
@@ -18,28 +22,23 @@ testPkgs.testers.runNixOSTest {
     {
       imports = [
         self.nixosModules.xotero
-        (import ../seed-service-identity.nix { })
-        (import ../aws-client.nix { pkgs = testPkgs; })
+        (common.seedServiceIdentity { })
+        common.awsClient
       ];
 
       services.xotero = {
         enable = true;
         translationServer.enable = true;
         publicUrl = "http://localhost:8189/reference";
-        loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
+        inherit (common) loginKdfKeyFile;
         s3 = {
-          endpoint = "http://127.0.0.1:9000";
+          inherit (common.s3) endpoint accessKeyFile secretKeyFile;
           region = "us-east-1";
           bucket = "zotero";
-          accessKeyFile = testPkgs.writeText "xotero-s3-access" "rustfsadmin";
-          secretKeyFile = testPkgs.writeText "xotero-s3-secret" "rustfsadmin";
         };
       };
 
-      services.rustfs = import ../rustfs.nix {
-        inherit inputs;
-        pkgs = testPkgs;
-      };
+      services.rustfs = common.rustfs { };
 
       networking.hosts."127.0.0.1" = [ "attacker.example" ];
 

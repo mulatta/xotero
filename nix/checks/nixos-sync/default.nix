@@ -4,6 +4,10 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  common = import ../common.nix {
+    inherit inputs;
+    pkgs = testPkgs;
+  };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-sync";
@@ -11,8 +15,8 @@ testPkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [
       self.nixosModules.xotero
-      (import ../seed-service-identity.nix { })
-      (import ../aws-client.nix { pkgs = testPkgs; })
+      (common.seedServiceIdentity { })
+      common.awsClient
     ];
 
     services.xotero = {
@@ -27,20 +31,15 @@ testPkgs.testers.runNixOSTest {
           readOnly = true;
         };
       };
-      loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
+      inherit (common) loginKdfKeyFile;
       s3 = {
-        endpoint = "http://127.0.0.1:9000";
+        inherit (common.s3) endpoint accessKeyFile secretKeyFile;
         region = "us-east-1";
         bucket = "zotero";
-        accessKeyFile = testPkgs.writeText "xotero-s3-access" "rustfsadmin";
-        secretKeyFile = testPkgs.writeText "xotero-s3-secret" "rustfsadmin";
       };
     };
 
-    services.rustfs = import ../rustfs.nix {
-      inherit inputs;
-      pkgs = testPkgs;
-    };
+    services.rustfs = common.rustfs { };
     systemd.services.xotero.after = [ "rustfs.service" ];
     services.postgresql.settings = {
       log_lock_waits = true;

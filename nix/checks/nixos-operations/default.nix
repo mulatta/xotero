@@ -3,6 +3,10 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  common = import ../common.nix {
+    inherit inputs;
+    pkgs = testPkgs;
+  };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-operations";
@@ -10,7 +14,7 @@ testPkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [
       self.nixosModules.xotero
-      (import ../aws-client.nix { pkgs = testPkgs; })
+      common.awsClient
     ];
 
     services.xotero = {
@@ -19,20 +23,15 @@ testPkgs.testers.runNixOSTest {
       publicUrl = "http://localhost:8189";
       recoveryUserId = 101;
       keys.recovery.file = testPkgs.writeText "xotero-recovery-key" "recoverytoken";
-      loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
+      inherit (common) loginKdfKeyFile;
       s3 = {
-        endpoint = "http://127.0.0.1:9000";
+        inherit (common.s3) endpoint accessKeyFile secretKeyFile;
         region = "us-east-1";
         bucket = "zotero";
-        accessKeyFile = testPkgs.writeText "xotero-s3-access" "rustfsadmin";
-        secretKeyFile = testPkgs.writeText "xotero-s3-secret" "rustfsadmin";
       };
     };
 
-    services.rustfs = import ../rustfs.nix {
-      inherit inputs;
-      pkgs = testPkgs;
-    };
+    services.rustfs = common.rustfs { };
 
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.serviceConfig.ExecStopPost = toString (
@@ -41,7 +40,7 @@ testPkgs.testers.runNixOSTest {
       ''
     );
 
-    environment.etc."xotero-test/kdf".text = "0123456789abcdef0123456789abcdef";
+    environment.etc."xotero-test/kdf".text = common.kdfKey;
     environment.etc."xotero-test/restore-aws-config".text = ''
       [default]
       endpoint_url = http://restore:9000
@@ -66,10 +65,7 @@ testPkgs.testers.runNixOSTest {
 
   nodes.restore = {
     networking.firewall.allowedTCPPorts = [ 9000 ];
-    services.rustfs = import ../rustfs.nix {
-      inherit inputs;
-      pkgs = testPkgs;
-      environmentFileName = "restore-rustfs-secrets.env";
+    services.rustfs = common.rustfs {
       accessKey = "restore-access";
       secretKey = "restore-secret";
     };

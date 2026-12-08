@@ -8,6 +8,10 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  common = import ../common.nix {
+    inherit inputs;
+    pkgs = testPkgs;
+  };
   host = "library.example.test";
   apiHost = if crossOrigin then "api.example.test" else host;
   recognizerHost = "recognizer.example.test";
@@ -43,13 +47,13 @@ testPkgs.testers.runNixOSTest {
     imports = [
       self.nixosModules.web-library
       self.nixosModules.xotero
-      (import ../seed-service-identity.nix {
+      (common.seedServiceIdentity {
         inherit userId;
         username = "reader";
         displayName = "Reader";
         subject = "reader";
       })
-      (import ../aws-client.nix { pkgs = testPkgs; })
+      common.awsClient
     ];
     virtualisation.memorySize = 3072;
     networking.hosts."127.0.0.1" = [
@@ -79,25 +83,19 @@ testPkgs.testers.runNixOSTest {
       translationServer.enable = true;
       recoveryUserId = userId;
       keys.app.file = appKeyFile;
-      loginKdfKeyFile = testPkgs.writeText "web-test-kdf" "0123456789abcdef0123456789abcdef";
+      inherit (common) loginKdfKeyFile;
       streaming.enable = true;
       s3 = {
         presignTtl = 4;
         region = "us-east-1";
-        endpoint = "http://127.0.0.1:9000";
-        accessKeyFile = testPkgs.writeText "web-test-s3-access" "rustfsadmin";
-        secretKeyFile = testPkgs.writeText "web-test-s3-secret" "rustfsadmin";
+        inherit (common.s3) endpoint accessKeyFile secretKeyFile;
       };
     }
     // testPkgs.lib.optionalAttrs crossOrigin {
       webLibraryOrigin = "https://${host}";
     };
 
-    services.rustfs = import ../rustfs.nix {
-      inherit inputs;
-      pkgs = testPkgs;
-      environmentFileName = "web-test-rustfs.env";
-    };
+    services.rustfs = common.rustfs { };
 
     systemd.services.web-library-recognizer = {
       wantedBy = [ "multi-user.target" ];

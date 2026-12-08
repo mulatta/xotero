@@ -3,6 +3,10 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  common = import ../common.nix {
+    inherit inputs;
+    pkgs = testPkgs;
+  };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-key-auth";
@@ -10,7 +14,7 @@ testPkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [
       self.nixosModules.xotero
-      (import ../aws-client.nix { pkgs = testPkgs; })
+      common.awsClient
     ];
 
     services.xotero = {
@@ -23,20 +27,15 @@ testPkgs.testers.runNixOSTest {
         file = testPkgs.writeText "xotero-readonly-recovery-key" "recoveryreadonly";
         readOnly = true;
       };
-      loginKdfKeyFile = testPkgs.writeText "xotero-login-kdf-key" "0123456789abcdef0123456789abcdef";
+      inherit (common) loginKdfKeyFile;
       s3 = {
-        endpoint = "http://127.0.0.1:9000";
+        inherit (common.s3) endpoint accessKeyFile secretKeyFile;
         region = "us-east-1";
         bucket = "zotero";
-        accessKeyFile = testPkgs.writeText "xotero-s3-access" "rustfsadmin";
-        secretKeyFile = testPkgs.writeText "xotero-s3-secret" "rustfsadmin";
       };
     };
 
-    services.rustfs = import ../rustfs.nix {
-      inherit inputs;
-      pkgs = testPkgs;
-    };
+    services.rustfs = common.rustfs { };
 
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
 
@@ -52,18 +51,13 @@ testPkgs.testers.runNixOSTest {
   nodes.keyless = {
     imports = [
       self.nixosModules.xotero
-      (import ../seed-service-identity.nix { subject = "alice-subject"; })
+      (common.seedServiceIdentity { subject = "alice-subject"; })
     ];
     services.xotero = {
       enable = true;
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
-      loginKdfKeyFile = testPkgs.writeText "xotero-keyless-kdf" "0123456789abcdef0123456789abcdef";
-      s3 = {
-        endpoint = "http://127.0.0.1:9000";
-        accessKeyFile = testPkgs.writeText "xotero-keyless-s3-access" "rustfsadmin";
-        secretKeyFile = testPkgs.writeText "xotero-keyless-s3-secret" "rustfsadmin";
-      };
+      inherit (common) loginKdfKeyFile s3;
     };
     environment.systemPackages = [
       testPkgs.curl
