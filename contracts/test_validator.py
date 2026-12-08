@@ -166,9 +166,9 @@ def test_list_meta_is_optional_only_for_searches(tmp_path, listing, accepted):
 
 
 def test_admin_proof_requires_receipt(tmp_path):
-    contracts = tmp_path / "checks" / "contracts"
+    contracts = tmp_path / "contracts"
     shutil.copytree(ROOT, contracts)
-    shutil.copytree(ROOT.parents[1] / "nix" / "checks", tmp_path / "nix" / "checks")
+    shutil.copytree(ROOT.parent / "nix" / "checks", tmp_path / "nix" / "checks")
     script = tmp_path / "nix" / "checks" / "nixos-admin" / "web_admin.py"
     receipt = 'receipts["supported_admin_user_create"]'
     source = script.read_text()
@@ -182,11 +182,11 @@ def test_admin_proof_requires_receipt(tmp_path):
 
 @pytest.mark.parametrize("matches", [True, False])
 def test_wrapped_proving_subtest_requires_exact_name(tmp_path, matches):
-    contracts = tmp_path / "checks" / "contracts"
+    contracts = tmp_path / "contracts"
     shutil.copytree(ROOT, contracts)
     inventory_path = contracts / "data" / "web-api.json"
     inventory = json.loads(inventory_path.read_text())
-    shutil.copytree(ROOT.parents[1] / "nix" / "checks", tmp_path / "nix" / "checks")
+    shutil.copytree(ROOT.parent / "nix" / "checks", tmp_path / "nix" / "checks")
     proof = next(
         contract["proof"]
         for contract in inventory["contracts"]

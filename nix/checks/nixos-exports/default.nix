@@ -7,7 +7,7 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
-  unavailableCheck = "python3 ${./test.py} offline ${../../../checks/contracts/data/personal.json} ${../../../checks/contracts/data/private-group.json}";
+  unavailableCheck = "python3 ${./test.py} offline ${../../../contracts/data/personal.json} ${../../../contracts/data/private-group.json}";
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-exports";
@@ -71,7 +71,7 @@ testPkgs.testers.runNixOSTest {
     unit = machine.succeed("systemctl cat xotero-translation").splitlines()
     assert "IPAddressAllow=127.0.0.1/32" in unit and "IPAddressDeny=any" in unit
     with subtest("BibTeX and all other pinned translators export authorized items"):
-        print(machine.succeed("python3 ${./test.py} ${../../../checks/contracts/data/web-api.json}"))
+        print(machine.succeed("python3 ${./test.py} ${../../../contracts/data/web-api.json}"))
   ''
   + pkgs.lib.optionalString (baselinePackage != null) ''
     with subtest("release export latency stays within budget"):

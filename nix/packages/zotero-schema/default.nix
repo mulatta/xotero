@@ -6,7 +6,7 @@
 }:
 
 let
-  inherit ((lib.importJSON ../../../checks/contracts/data/web-api.json).sources) WEB;
+  inherit ((lib.importJSON ../../../contracts/data/web-api.json).sources) WEB;
 in
 
 stdenvNoCC.mkDerivation (finalAttrs: {

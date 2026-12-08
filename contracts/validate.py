@@ -90,7 +90,7 @@ def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
         if proof.state in {"covered", "partial"}:
             if proof.file not in PROOF_UNITS:
                 raise ContractError(f"{identity}: unsupported proof file")
-            source = (ROOT.parent.parent / proof.file).read_text()
+            source = (ROOT.parent / proof.file).read_text()
             unit = PROOF_UNITS[proof.file].format(re.escape(proof.subtest))
             require(
                 re.search(unit, source) is not None,

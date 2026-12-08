@@ -6,7 +6,7 @@
 }:
 
 let
-  inventory = (lib.importJSON ../../../checks/contracts/data/web-api.json).sources.EXPORT;
+  inventory = (lib.importJSON ../../../contracts/data/web-api.json).sources.EXPORT;
 
   # Upstream translate vendors a nested utilities submodule unused by the server.
   gitlinks = {
@@ -52,7 +52,7 @@ assert lib.assertMsg
     && version == inventory.version
     && lib.mapAttrs (_: s: s.rev) gitlinks == inventory.gitlinks
   )
-  "translation-server pin drifted from checks/contracts/data/web-api.json (revision, version or gitlinks differ)";
+  "translation-server pin drifted from contracts/data/web-api.json (revision, version or gitlinks differ)";
 
 buildNpmPackage {
   pname = "translation-server";

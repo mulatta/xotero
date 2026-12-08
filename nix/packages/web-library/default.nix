@@ -11,7 +11,7 @@
 }:
 
 let
-  inherit ((lib.importJSON ../../../checks/contracts/data/web-api.json).sources) WEB;
+  inherit ((lib.importJSON ../../../contracts/data/web-api.json).sources) WEB;
   src = fetchFromGitHub {
     owner = "zotero";
     repo = "web-library";

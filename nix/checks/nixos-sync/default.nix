@@ -64,7 +64,7 @@ testPkgs.testers.runNixOSTest {
   };
 
   testScript = ''
-    contract_data = "${../../../checks/contracts/data}"
+    contract_data = "${../../../contracts/data}"
     pinned_schema = "${testPkgs.zotero-schema}/schema.json"
     bulk_outcomes = "${./bulk-outcomes.json}"
   ''
