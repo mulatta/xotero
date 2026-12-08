@@ -188,6 +188,12 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             context.expect_event(
                 "response", predicate=lambda r: matches(r, READER_ROOT + "reader.css")
             ) as stylesheet,
+            context.expect_event(
+                "response",
+                predicate=lambda r: matches(
+                    r, READER_ROOT + "pdf/build/pdf.worker.mjs"
+                ),
+            ) as pdf_worker,
             library.expect_popup() as opened,
         ):
             title.dblclick()
@@ -195,6 +201,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         for asset, media_types in (
             (script.value, {"application/javascript", "text/javascript"}),
             (stylesheet.value, {"text/css"}),
+            (pdf_worker.value, {"application/javascript", "text/javascript"}),
         ):
             media_type = (asset.header_value("content-type") or "").split(";", 1)[0]
             assert asset.status == 200 and media_type in media_types, (
