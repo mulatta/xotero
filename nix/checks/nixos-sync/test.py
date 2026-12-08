@@ -1867,6 +1867,115 @@ with subtest("private-group listings match the 22a fixtures"):
     seed_historical_listing(303)
     check_listing_fixtures("private-group", listing_sets)
 
+
+with subtest("filtered item listing baseline records p95 and statement counts"):
+    book_rows = [
+        item
+        for write in listing_seed["writes"]
+        if write["path_suffix"] == "/items"
+        for item in write["body"]
+        if item.get("itemType") == "book" and "Book" in item.get("title", "")
+    ]
+    filtered_listing_keys = [
+        item["key"] for item in sorted(book_rows, key=lambda item: item["title"])
+    ]
+    filtered_listing_probe = r"""
+import json
+import math
+import os
+import re
+import subprocess
+import time
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+headers = {"Zotero-API-Key": "listing-fixture-key", "Zotero-API-Version": "3"}
+scopes = (("personal", "/users/101"), ("private-group", "/groups/303"))
+limits = (1, 25)
+shapes = [(name, path, limit) for name, path in scopes for limit in limits]
+expected_keys = EXPECTED_KEYS
+samples = {(name, limit): [] for name, path, limit in shapes}
+
+def fetch(name, path, limit):
+    params = {"q": "Book", "itemType": "book", "sort": "title",
+              "direction": "asc", "limit": limit}
+    request = Request(f"http://localhost:8189{path}/items?{urlencode(params)}",
+                      headers=headers)
+    started = time.perf_counter_ns()
+    with urlopen(request, timeout=10) as response:
+        status = response.status
+        total = response.headers.get("Total-Results")
+        body = response.read()
+    elapsed = (time.perf_counter_ns() - started) / 1_000_000
+    keys = [row["key"] for row in json.loads(body)]
+    assert status == 200 and total == str(len(expected_keys)), (name, limit, status, total)
+    assert keys == expected_keys[:limit], (name, limit, keys, expected_keys[:limit])
+    return elapsed
+
+def set_statement_logging(enabled):
+    setting = "set" if enabled else "reset"
+    for sql in (f"alter system {setting} log_statement = 'all'"
+                if enabled else "alter system reset log_statement",
+                "select pg_reload_conf()"):
+        subprocess.run(["sudo", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1",
+                        "-Atc", sql], check=True, stdout=subprocess.DEVNULL)
+
+def journal(*args):
+    subprocess.run(["journalctl", "--sync"], check=True)
+    return subprocess.check_output(["journalctl", "-u", "postgresql", "-o", "cat",
+                                    *args], text=True)
+
+build_id = subprocess.check_output(
+    ["systemctl", "show", "xotero.service", "--property=ExecStart", "--value"],
+    text=True,
+).strip()
+print("A01_FILTERED_LISTING_ENV", json.dumps({
+    "cpu_count": os.cpu_count(), "load_average": os.getloadavg(),
+    "build_id": build_id, "expected_total": len(expected_keys),
+}, sort_keys=True), flush=True)
+
+for _ in range(5):
+    for shape in shapes:
+        fetch(*shape)
+for _ in range(30):
+    for name, path, limit in shapes:
+        samples[name, limit].append(fetch(name, path, limit))
+
+set_statement_logging(True)
+try:
+    counts = {}
+    for name, path, limit in shapes:
+        cursor = journal("-n", "1", "--show-cursor").rsplit("-- cursor: ", 1)[1].strip()
+        fetch(name, path, limit)
+        lines = journal("--after-cursor", cursor).splitlines()
+        statements = [line for line in lines
+                      if re.search(r"LOG:\s+(?:execute .*:|statement:)", line)]
+        assert statements, (name, limit, lines)
+        counts[name, limit] = len(statements)
+finally:
+    set_statement_logging(False)
+
+for name, path in scopes:
+    assert counts[name, 1] == counts[name, 25], (name, counts[name, 1], counts[name, 25])
+for name, path, limit in shapes:
+    times = sorted(samples[name, limit])
+    assert len(times) == 30, (name, limit, len(times))
+    p95 = times[math.ceil(0.95 * len(times)) - 1]
+    print("A01_FILTERED_LISTING", name, "limit", limit, "samples", len(times),
+          "http_p95_ms", round(p95, 3), "http_min_ms", round(times[0], 3),
+          "http_max_ms", round(times[-1], 3), "postgres_statements",
+          counts[name, limit], flush=True)
+"""
+    filtered_listing_probe = filtered_listing_probe.replace(
+        "EXPECTED_KEYS", repr(filtered_listing_keys)
+    )
+    print(
+        machine.succeed(
+            "python3 -u -c " + shlex.quote(filtered_listing_probe),
+            timeout=180,
+        )
+    )
+
 with subtest("personal My Publications listing fixtures"):
     psql(
         """update object set data = data || '{"inPublications":true}'::jsonb
