@@ -28,6 +28,10 @@ impl Api {
         self.zotero(Method::POST, path)
     }
 
+    pub fn delete(&self, path: &str) -> Request {
+        self.zotero(Method::DELETE, path)
+    }
+
     pub fn url(&self, method: Method, url: &str) -> Request {
         Request(self.http.request(method, url))
     }
