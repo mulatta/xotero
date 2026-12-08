@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import re
 import sys
 import tempfile
 from hashlib import sha256
@@ -28,6 +27,9 @@ def check_navigation(page: Page, api_origin: str) -> None:
     group_root = UI_ORIGIN + "/groups/909/reading_group"
     group_url = group_root + "/library"
     group_items_path = "/groups/909/items/top"
+    bundle_url = UI_ORIGIN + "/static/web-library/zotero-web-library"
+    stylesheet_url = bundle_url + ".css"
+    script_url = bundle_url + ".js"
     tree = page.get_by_role("navigation", name="collection tree")
     personal = tree.locator('[role="treeitem"][data-key="u101"]')
     group = tree.get_by_role("treeitem", name="Reading Group", exact=True)
@@ -59,13 +61,28 @@ def check_navigation(page: Page, api_origin: str) -> None:
 
         return matches
 
-    page.goto(UI_ORIGIN)
+    def asset(url: str):
+        def matches(response: Response) -> bool:
+            return response.url == url and response.request.method == "GET"
+
+        return matches
+
+    def content_type(response: Response) -> str:
+        return response.headers.get("content-type", "").split(";", 1)[0]
+
+    with page.expect_response(asset(stylesheet_url)) as stylesheet:
+        page.goto(UI_ORIGIN)
     page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
     with (
         page.expect_response(get("/users/101/groups")) as discovery,
         page.expect_response(get("/users/101/items/top")) as listing,
+        page.expect_response(asset(script_url)) as script,
     ):
         page.get_by_role("button", name="Sign in").click()
+    assert stylesheet.value.status == script.value.status == 200
+    assert content_type(stylesheet.value) == "text/css"
+    assert content_type(script.value) in {"text/javascript", "application/javascript"}
+
     discovered = discovery.value
     assert discovered.status == 200
     assert parse_qs(urlsplit(discovered.url).query) == {
@@ -109,14 +126,39 @@ def check_navigation(page: Page, api_origin: str) -> None:
         return keys
 
     personal_view()
+    group_reload_assets = []
     for action in ("open", "reload"):
         with page.expect_response(get(group_items_path)) as fetched:
             if action == "open":
                 group.click()
             else:
-                document = page.reload()
+                with (
+                    page.expect_response(asset(stylesheet_url)) as reloaded_stylesheet,
+                    page.expect_response(asset(script_url)) as reloaded_script,
+                ):
+                    document = page.reload()
                 assert document is not None and document.status == 200
                 assert document.url == group_url
+                for current, initial in (
+                    (reloaded_stylesheet.value, stylesheet.value),
+                    (reloaded_script.value, script.value),
+                ):
+                    assert current.status in {200, 304}, (current.url, current.status)
+                    if current.status == 200:
+                        assert content_type(current) == content_type(initial)
+                    group_reload_assets.append(
+                        {
+                            "url": current.url,
+                            "status": current.status,
+                            "contentType": content_type(current),
+                            "initialContentType": content_type(initial),
+                        }
+                    )
+                assert page.evaluate(
+                    """url => [...document.styleSheets]
+                        .some(sheet => sheet.href === url && sheet.cssRules.length > 0)""",
+                    stylesheet_url,
+                )
         response = fetched.value
         assert response.status == 200
         entries = response.json()
@@ -250,6 +292,7 @@ def check_navigation(page: Page, api_origin: str) -> None:
                 "personalListing": listing.value.url,
                 "personalKeys": personal_keys,
                 "groupViews": group_views,
+                "groupReloadAssets": group_reload_assets,
                 "filteredViews": filtered_views,
                 "backUrl": back_url,
                 "backKeys": restored_keys,
