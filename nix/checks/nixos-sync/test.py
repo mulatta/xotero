@@ -4954,3 +4954,175 @@ finally:
     log_statements(False)
 """
     print(machine.succeed("python3 -u -c " + shlex.quote(tag_cost_probe), timeout=60))
+
+
+with subtest("single-object conditional read and write baseline records p95 and statement counts"):
+    single_object_probe = r"""
+import json
+import math
+import os
+import re
+import subprocess
+import time
+from urllib.request import Request, urlopen
+
+origin = "http://localhost:8189"
+headers = {"Zotero-API-Key": "listing-fixture-key", "Zotero-API-Version": "3"}
+scopes = (("personal", "/users/101", 101, "APERF222"),
+          ("private-group", "/groups/303", 303, "APERF223"))
+shapes = [(name, prefix, library_id, key, operation)
+          for name, prefix, library_id, key in scopes
+          for operation in ("get", "patch")]
+states = {}
+samples = {(name, operation): [] for name, prefix, library_id, key, operation in shapes}
+patch_counts = {name: 0 for name, prefix, library_id, key in scopes}
+
+
+def timed_request(request):
+    started = time.perf_counter_ns()
+    with urlopen(request, timeout=10) as response:
+        status = response.status
+        last_modified = response.headers.get("Last-Modified-Version")
+        body = response.read()
+    elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+    return status, last_modified, body, elapsed_ms
+
+
+def get_object(name, prefix, key, state):
+    request = Request(f"{origin}{prefix}/items/{key}", headers=headers)
+    status, last_modified, body, elapsed_ms = timed_request(request)
+    result = json.loads(body)
+    assert status == 200 and last_modified == str(state["version"]), (name, status, last_modified)
+    assert result["key"] == key and result["version"] == state["version"], (name, result)
+    assert result["data"]["title"] == state["title"], (name, result)
+    return elapsed_ms
+
+
+def patch_object(name, prefix, key, state):
+    patch_counts[name] += 1
+    title = f"A03 changing title {name} {patch_counts[name]:03}"
+    payload = json.dumps({"key": key, "version": state["version"], "title": title}).encode()
+    request = Request(
+        f"{origin}{prefix}/items/{key}",
+        data=payload,
+        headers={**headers, "Content-Type": "application/json",
+                 "If-Unmodified-Since-Version": str(state["version"])},
+        method="PATCH",
+    )
+    status, last_modified, body, elapsed_ms = timed_request(request)
+    next_version = state["version"] + 1
+    assert status == 204 and body == b"", (name, status, body)
+    assert last_modified == str(next_version), (name, last_modified, next_version)
+    state.update(version=next_version, title=title)
+    return elapsed_ms
+
+
+def fetch(shape):
+    name, prefix, _, key, operation = shape
+    if operation == "get":
+        return get_object(name, prefix, key, states[name])
+    return patch_object(name, prefix, key, states[name])
+
+
+def set_statement_logging(enabled):
+    sql = ("alter system set log_statement = 'all'" if enabled
+           else "alter system reset log_statement")
+    for statement in (sql, "select pg_reload_conf()"):
+        subprocess.run(["sudo", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1",
+                        "-Atc", statement], check=True, stdout=subprocess.DEVNULL)
+
+
+def journal(*args):
+    subprocess.run(["journalctl", "--sync"], check=True)
+    return subprocess.check_output(["journalctl", "-u", "postgresql", "-o", "cat",
+                                    *args], text=True)
+
+
+build_id = subprocess.check_output(
+    ["systemctl", "show", "xotero.service", "--property=ExecStart", "--value"],
+    text=True,
+).strip()
+print("A03_SINGLE_OBJECT_ENV", json.dumps({
+    "cpu_count": os.cpu_count(), "load_average": os.getloadavg(),
+    "build_id": build_id, "warmups": 5, "samples": 30,
+}, sort_keys=True), flush=True)
+
+original_versions = {}
+try:
+    for name, prefix, library_id, key in scopes:
+        original_version = int(subprocess.check_output(
+            ["sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-At",
+             "-d", "xotero", "-c", f"select version from library where id = {library_id}"],
+            text=True,
+        ).strip())
+        states[name] = {"version": original_version, "title": f"A03 seed {name}"}
+        seed = json.dumps({
+            "key": key, "version": original_version, "itemType": "book",
+            "title": states[name]["title"],
+        }).replace("'", "''")
+        subprocess.run([
+            "sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-d", "xotero",
+            "-c", f"insert into object (library_id, kind, key, version, data) "
+                  f"values ({library_id}, 'item', '{key}', {original_version}, '{seed}')",
+        ], check=True, stdout=subprocess.DEVNULL)
+        original_versions[library_id] = original_version
+
+    for _ in range(5):
+        for shape in shapes:
+            fetch(shape)
+    for _ in range(30):
+        for shape in shapes:
+            samples[shape[0], shape[4]].append(fetch(shape))
+
+    set_statement_logging(True)
+    try:
+        statement_counts = {}
+        for shape in shapes:
+            name, prefix, library_id, key, operation = shape
+            cursor = journal("-n", "1", "--show-cursor").rsplit("-- cursor: ", 1)[1].strip()
+            fetch(shape)
+            lines = journal("--after-cursor", cursor).splitlines()
+            statements = [line for line in lines
+                          if re.search(r"LOG:\s+(?:execute .*:|statement:)", line)]
+            assert statements, (name, operation, lines)
+            statement_counts[name, operation] = len(statements)
+    finally:
+        set_statement_logging(False)
+
+    for name, prefix, library_id, key in scopes:
+        state = states[name]
+        stored = subprocess.check_output([
+            "sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-At",
+            "-d", "xotero", "-c",
+            "select l.version = o.version "
+            "and (o.data->>'version')::bigint = o.version "
+            f"and o.version = {state['version']} "
+            f"and o.data->>'title' = '{state['title']}' "
+            "from library l join object o on o.library_id = l.id "
+            f"where l.id = {library_id} and o.kind = 'item' and o.key = '{key}'",
+        ], text=True).strip()
+        assert stored == "t", (name, state, stored)
+
+    for name, prefix, library_id, key, operation in shapes:
+        times = sorted(samples[name, operation])
+        assert len(times) == 30, (name, operation, len(times))
+        p95 = times[math.ceil(0.95 * len(times)) - 1]
+        print("A03_SINGLE_OBJECT", name, operation, "samples", len(times),
+              "http_p95_ms", round(p95, 3), "http_min_ms", round(times[0], 3),
+              "http_max_ms", round(times[-1], 3), "postgres_statements",
+              statement_counts[name, operation], "written_version", states[name]["version"],
+              flush=True)
+finally:
+    for name, prefix, library_id, key in scopes:
+        if library_id not in original_versions:
+            continue
+        cleanup = "begin; "
+        cleanup += f"delete from object where library_id = {library_id} and kind = 'item' and key = '{key}'; "
+        cleanup += f"delete from deletion where library_id = {library_id} and kind = 'item' and key = '{key}'; "
+        cleanup += f"update library set version = {original_versions[library_id]} where id = {library_id}; "
+        cleanup += "commit"
+        subprocess.run(["sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1",
+                        "-d", "xotero", "-c", cleanup], check=True,
+                       stdout=subprocess.DEVNULL)
+"""
+    print(machine.succeed("python3 -u -c " + shlex.quote(single_object_probe), timeout=180))
