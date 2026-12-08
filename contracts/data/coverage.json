@@ -230,17 +230,18 @@
   ],
   "assets": {
     "reader": "/static/web-library/reader/reader.html",
+    "reader_pdf_worker": "/static/web-library/reader/pdf/build/pdf.worker.mjs",
     "pdf_cmaps": "/static/web-library/reader/pdf/web/cmaps/",
     "pdf_fonts": "/static/web-library/reader/pdf/web/standard_fonts/",
     "worker": "/static/web-library/pdf-worker/worker.js",
     "editor": "/static/web-library/note-editor/editor.html",
     "citeproc": "/static/web-library/js/citeproc.js",
     "locales": "/static/web-library/locales/",
-    "styles": "pinned styles/styles.json required in task29; upstream defaults hosted",
-    "fonts": "scripts/fetch-fonts.mjs hosted 36AC02_5_0.woff/woff2 require content pins in task29",
+    "styles": "Hash-pinned style metadata is bundled at build time; the full style catalog uses the configured URL.",
+    "fonts": "The package installs hash-pinned 36AC02_5_0.woff and 36AC02_5_0.woff2 fonts.",
     "xdelta": "/static/web-library/xdelta3.wasm; personal Web Library PDF delta encoder",
     "web_build": "scripts/build.mjs; force source builds at exact reader/editor/worker gitlinks, no S3 fallback",
-    "citeproc_build": "scripts/prepare-citeproc-js.mjs tracks zotero/master; task29 must replace with locked citeproc or explicit reviewed source revision"
+    "citeproc_build": "The package minifies citeproc from a pinned Zotero revision and verifies the source hash."
   },
   "requirements": {
     "authority": {

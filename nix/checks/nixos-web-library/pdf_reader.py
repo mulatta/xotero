@@ -338,7 +338,13 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             popup.expect_response(lambda r: matches(r, file_url, "PATCH")) as save,
         ):
             rotate.click()
-        assert wasm.value.ok
+        assert wasm.value.status == 200, wasm.value.status
+        wasm_type = (wasm.value.header_value("content-type") or "").split(";", 1)[0]
+        assert wasm_type == "application/wasm", (wasm.value.url, wasm_type)
+        assets[urlsplit(wasm.value.url).path] = {
+            "status": wasm.value.status,
+            "contentType": wasm_type,
+        }
         assert not fallback, fallback
         assert authorize.value.request.header_value("if-match") == digest
         form = parse_qs(authorize.value.request.post_data or "")
