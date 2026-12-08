@@ -18,6 +18,7 @@ pkgs.runCommand "xotero-api-contracts"
         ./nixos-exports/default.nix
         ./nixos-key-auth/test.py
         ./nixos-sync/test.py
+        ./nixos-web-library/test.py
       ];
     };
   }

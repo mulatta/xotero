@@ -20,6 +20,7 @@ PROOF_UNITS = {
     "nix/checks/nixos-exports/default.nix": SUBTEST_HEADER,
     "nix/checks/nixos-sync/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-key-auth/test.py": SUBTEST_HEADER,
+    "nix/checks/nixos-web-library/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-admin/web_admin.py": r'receipts\[\s*"{}"\s*\] *=(?!=)',
 }
 app = typer.Typer()

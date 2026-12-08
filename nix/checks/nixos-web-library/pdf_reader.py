@@ -306,6 +306,23 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         )
         assert rejected[:3] == [400, 409, 412], rejected[:3]
         assert bytes(rejected[3]) == pdf
+        popup.evaluate(
+            """endpoint => {
+                const fetch = window.fetch.bind(window);
+                const bodies = window.rotationPatchBodies = new Map();
+                window.fetch = async (input, init) => {
+                    const response = await fetch(input, init);
+                    const method = init?.method ?? input.method;
+                    if (method?.toUpperCase() === "PATCH" &&
+                        response.url.split("?")[0] === endpoint &&
+                        !bodies.has(response.url)) {
+                        bodies.set(response.url, response.clone().arrayBuffer());
+                    }
+                    return response;
+                };
+            }""",
+            file_url,
+        )
         with (
             popup.expect_response(
                 lambda r: matches(r, UI_ORIGIN + "/static/web-library/xdelta3.wasm")
@@ -325,15 +342,26 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             "application/x-www-form-urlencoded"
         )
         assert set(form) == {"filename", "md5", "filesize", "mtime"}, form
-        assert save.value.status == 204, save.value.status
-        assert save.value.request.header_value("content-type") is None
-        assert save.value.request.header_value("if-match") == digest
-        assert save.value.request.header_value("x-xotero-csrf")
-        assert parse_qs(urlsplit(save.value.url).query) == {
+        patch = save.value
+        assert patch.status == 204, patch.status
+        cache_control = patch.header_value("cache-control")
+        assert cache_control == "no-store", cache_control
+        assert patch.request.header_value("content-type") is None
+        assert patch.request.header_value("if-match") == digest
+        assert patch.request.header_value("x-xotero-csrf")
+        assert parse_qs(urlsplit(patch.url).query) == {
             "algorithm": ["xdelta"],
             "upload": [authorize.value.json()["uploadKey"]],
         }
-        version = int(save.value.header_value("last-modified-version") or "0")
+        popup.wait_for_function(
+            "url => window.rotationPatchBodies.has(url)", arg=patch.url
+        )
+        body_bytes = popup.evaluate(
+            "async url => (await window.rotationPatchBodies.get(url)).byteLength",
+            patch.url,
+        )
+        assert body_bytes == 0, body_bytes
+        version = int(patch.header_value("last-modified-version") or "0")
         assert version > listed_pdf["version"]
         assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
 
@@ -404,7 +432,9 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             "annotation": ANNOTATION,
             "rotationDegrees": 90,
             "rotationAuthorizationStatus": authorize.value.status,
-            "rotationPatchStatus": save.value.status,
+            "rotationPatchStatus": patch.status,
+            "rotationPatchCacheControl": cache_control,
+            "rotationPatchBodyBytes": body_bytes,
             "rotationVersion": version,
             "rotatedBytesAfterReload": True,
             "negativeStatuses": [*rejected[:3], revoked[1]],
