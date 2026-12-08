@@ -1,0 +1,187 @@
+use md5::{Digest, Md5};
+use reqwest::{Method, StatusCode};
+use serde_json::json;
+
+use crate::support::api::Api;
+use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
+use crate::support::server::{KeySpec, Server, ServerConfig, OWNER};
+use crate::support::services::Services;
+
+fn config(key: &ApiToken) -> ServerConfig {
+    ServerConfig::owner_keys(KeySpec::read_write(key), vec![])
+}
+
+async fn round_trip(api: &Api, key: &ApiToken, s3_endpoint: &str, bytes: &[u8]) -> Vec<u8> {
+    let library = Library::User(OWNER);
+    let item = ObjectKey::new("HARNESS2");
+    let created = api
+        .post(&library.path("/items"))
+        .key(key)
+        .unmodified_since(LibraryVersion::new(0))
+        .json(&json!([{
+            "key": item.to_string(),
+            "itemType": "attachment",
+            "linkMode": "imported_file",
+            "filename": "t.txt",
+            "contentType": "text/plain",
+        }]))
+        .send()
+        .await;
+    assert_eq!(
+        created.json()["successful"]["0"]["key"],
+        item.to_string().as_str(),
+        "{created:?}"
+    );
+    let file = library.path(&format!("/items/{item}/file"));
+    let md5 = format!("{:x}", Md5::digest(bytes));
+    let size = bytes.len().to_string();
+    let authorized = api
+        .post(&file)
+        .key(key)
+        .header("If-None-Match", "*")
+        .form(&[
+            ("md5", md5.as_str()),
+            ("filename", "t.txt"),
+            ("filesize", size.as_str()),
+            ("mtime", "1700000000000"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let authorization = authorized.json();
+    let upload_url = authorization["url"].as_str().expect("upload URL");
+    let upload_key = authorization["uploadKey"].as_str().expect("upload key");
+    let uploaded = api
+        .url(Method::POST, upload_url)
+        .body(bytes.to_vec())
+        .send()
+        .await;
+    assert!(uploaded.status.is_success(), "{uploaded:?}");
+    let registered = api
+        .post(&file)
+        .key(key)
+        .header("If-None-Match", "*")
+        .form(&[("upload", upload_key)])
+        .send()
+        .await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    let redirect = api.get(&file).key(key).send().await;
+    assert_eq!(redirect.status, StatusCode::FOUND, "{redirect:?}");
+    assert_eq!(redirect.header("Zotero-File-MD5"), Some(md5.as_str()));
+    let location = redirect.header("Location").expect("signed download URL");
+    assert!(location.starts_with(s3_endpoint), "{location}");
+    let download = api.url(Method::GET, location).send().await;
+    assert_eq!(download.status, StatusCode::OK, "{download:?}");
+    download.body
+}
+
+#[tokio::test]
+async fn servers_on_separate_databases_serve_files_concurrently() {
+    let services = Services::shared().await;
+    let key = ApiToken::new("harnesskey");
+    let (first, second) = tokio::join!(
+        Server::start(services, config(&key)),
+        Server::start(services, config(&key)),
+    );
+    let first = first.expect("first server starts");
+    let second = second.expect("second server starts");
+
+    let (first_api, second_api) = (first.api(), second.api());
+    let (first_bytes, second_bytes) = tokio::join!(
+        round_trip(&first_api, &key, services.s3_endpoint(), b"first server"),
+        round_trip(&second_api, &key, services.s3_endpoint(), b"second server"),
+    );
+    assert_eq!(first_bytes, b"first server");
+    assert_eq!(second_bytes, b"second server");
+
+    let status = first.terminate().await;
+    assert!(status.success(), "{status}");
+    let current = second_api.get("/keys/current").key(&key).send().await;
+    assert_eq!(current.status, StatusCode::OK, "{current:?}");
+}
+
+#[tokio::test]
+async fn server_connects_as_a_database_owner_without_superuser() {
+    let key = ApiToken::new("harnesskey");
+    let server = Server::start(Services::shared().await, config(&key))
+        .await
+        .expect("server starts");
+
+    assert_eq!(
+        server.sql("select rolsuper from pg_roles where rolname = current_user"),
+        "f"
+    );
+    assert_eq!(
+        server.sql(
+            "select pg_get_userbyid(datdba) = current_user \
+             from pg_database where datname = current_database()"
+        ),
+        "t"
+    );
+    assert_eq!(
+        server.sql(
+            "select count(*) > 0 from pg_stat_activity \
+             where datname = current_database() and usename = current_user \
+             and pid <> pg_backend_pid()"
+        ),
+        "t"
+    );
+}
+
+#[tokio::test]
+async fn restart_keeps_the_library_and_applies_new_keys() {
+    let before = ApiToken::new("beforekey");
+    let after = ApiToken::new("afterkey");
+    let server = Server::start(Services::shared().await, config(&before))
+        .await
+        .expect("server starts");
+    let items = Library::User(OWNER).path("/items");
+    let written = server
+        .api()
+        .post(&items)
+        .key(&before)
+        .unmodified_since(LibraryVersion::new(0))
+        .json(&json!([{"key": "RSTRT222", "itemType": "book"}]))
+        .send()
+        .await;
+    assert_eq!(written.status, StatusCode::OK, "{written:?}");
+
+    let server = server
+        .restart(ServerConfig::owner_keys(KeySpec::read_only(&after), vec![]))
+        .await
+        .expect("server restarts");
+    let api = server.api();
+    let refused = api.get("/keys/current").key(&before).send().await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
+    let listed = api
+        .get(&format!("{items}?format=versions&since=0"))
+        .key(&after)
+        .send()
+        .await
+        .json();
+    let keys = listed
+        .as_object()
+        .map(|versions| versions.keys().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(keys, Some(vec!["RSTRT222"]), "{listed}");
+}
+
+#[tokio::test]
+async fn dedicated_services_stop_without_touching_shared_ones() {
+    let key = ApiToken::new("harnesskey");
+    let shared = Services::shared().await;
+    let survivor = Server::start(shared, config(&key))
+        .await
+        .expect("shared server starts");
+    let dedicated = Services::dedicated().await;
+    assert_ne!(dedicated.s3_endpoint(), shared.s3_endpoint());
+    let isolated = Server::start(&dedicated, config(&key))
+        .await
+        .expect("dedicated server starts");
+    let bytes = round_trip(&isolated.api(), &key, dedicated.s3_endpoint(), b"dedicated").await;
+    assert_eq!(bytes, b"dedicated");
+
+    drop(isolated);
+    drop(dedicated);
+    let bytes = round_trip(&survivor.api(), &key, shared.s3_endpoint(), b"shared").await;
+    assert_eq!(bytes, b"shared");
+}

@@ -1,3 +1,4 @@
 [workspace]
-members = ["xotero"]
+members = ["xotero", "integration"]
+default-members = ["xotero"]
 resolver = "2"

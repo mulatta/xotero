@@ -2994,6 +2994,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xotero-integration"
+version = "0.0.0"
+dependencies = [
+ "hmac",
+ "libc",
+ "md-5",
+ "reqwest",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "yoke"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

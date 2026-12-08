@@ -1,0 +1,230 @@
+use std::fmt;
+use std::path::Path;
+use std::process::{Command, ExitStatus};
+use std::time::Duration;
+
+use super::api::Api;
+use super::ids::{ApiToken, UserId};
+use super::process::{NotReady, Probe, Process};
+use super::services::{free_port, Services, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY};
+
+pub const OWNER: UserId = UserId::new(1);
+const OIDC_ISSUER: &str = "https://id.example.test";
+const OIDC_SUBJECT: &str = "owner-subject";
+const LOGIN_KDF_KEY: &str = "0123456789abcdef0123456789abcdef";
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct ServerConfig {
+    pub recovery: Option<Recovery>,
+}
+
+pub struct Recovery {
+    pub owner: UserId,
+    pub keys: NonEmpty<KeySpec>,
+}
+
+pub struct NonEmpty<T> {
+    pub first: T,
+    pub rest: Vec<T>,
+}
+
+pub struct KeySpec {
+    pub access: Access,
+    pub token: ApiToken,
+}
+
+pub enum Access {
+    ReadWrite,
+    ReadOnly,
+}
+
+impl ServerConfig {
+    pub fn owner_keys(first: KeySpec, rest: Vec<KeySpec>) -> Self {
+        Self {
+            recovery: Some(Recovery {
+                owner: OWNER,
+                keys: NonEmpty { first, rest },
+            }),
+        }
+    }
+
+    fn env(&self, services: &Services, tenant: &Tenant, port: u16) -> Vec<(&'static str, String)> {
+        let address = format!("127.0.0.1:{port}");
+        let mut env = vec![
+            ("XOTERO_BIND", address.clone()),
+            ("XOTERO_PUBLIC_URL", format!("http://{address}")),
+            ("XOTERO_DATABASE_URL", services.database_url(tenant)),
+            (
+                "XOTERO_LOGIN_KDF_KEY_FILE",
+                write(&tenant.dir, "login-kdf-key", LOGIN_KDF_KEY),
+            ),
+            ("XOTERO_S3_ENDPOINT", services.s3_endpoint().to_owned()),
+            ("XOTERO_S3_REGION", S3_REGION.to_owned()),
+            ("XOTERO_S3_BUCKET", tenant.name.clone()),
+            ("XOTERO_S3_ACCESS_KEY", S3_ACCESS_KEY.to_owned()),
+            ("XOTERO_S3_SECRET_KEY", S3_SECRET_KEY.to_owned()),
+            ("XOTERO_S3_PATH_STYLE", "true".to_owned()),
+        ];
+        if let Some(recovery) = &self.recovery {
+            let keys = std::iter::once(&recovery.keys.first).chain(&recovery.keys.rest);
+            let manifest = keys
+                .enumerate()
+                .map(|(index, key)| {
+                    let role = match key.access {
+                        Access::ReadWrite => "rw",
+                        Access::ReadOnly => "ro",
+                    };
+                    let path = write(&tenant.dir, &format!("key-{index}"), key.token.as_str());
+                    format!("{role}:{path}")
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            env.push(("XOTERO_KEYS", manifest));
+            env.push(("XOTERO_RECOVERY_USER_ID", recovery.owner.to_string()));
+        }
+        env
+    }
+}
+
+impl KeySpec {
+    pub fn read_write(token: &ApiToken) -> Self {
+        Self {
+            access: Access::ReadWrite,
+            token: token.clone(),
+        }
+    }
+
+    pub fn read_only(token: &ApiToken) -> Self {
+        Self {
+            access: Access::ReadOnly,
+            token: token.clone(),
+        }
+    }
+}
+
+fn write(dir: &Path, name: &str, contents: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    path.display().to_string()
+}
+
+pub enum StartFailure {
+    Exited { status: ExitStatus, log: String },
+    TimedOut { log: String },
+}
+
+impl fmt::Debug for StartFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartFailure::Exited { status, log } => write!(f, "xotero {status}:\n{log}"),
+            StartFailure::TimedOut { log } => write!(f, "xotero not ready in time:\n{log}"),
+        }
+    }
+}
+
+pub struct Server<'s> {
+    services: &'s Services,
+    tenant: Tenant,
+    process: Process,
+    port: u16,
+}
+
+impl<'s> Server<'s> {
+    pub async fn start(services: &'s Services, config: ServerConfig) -> Result<Self, StartFailure> {
+        let tenant = services.tenant().await;
+        let mut init = Process::spawn(
+            xotero(services, &tenant, &config, free_port())
+                .args(["init", "--username", "owner", "--display-name", "Owner"])
+                .args(["--oidc-issuer", OIDC_ISSUER, "--oidc-subject", OIDC_SUBJECT]),
+            &tenant.dir.join("init.log"),
+        );
+        match init.wait(START_TIMEOUT).await {
+            Some(status) if status.success() => {}
+            Some(status) => {
+                return Err(StartFailure::Exited {
+                    status,
+                    log: init.log(),
+                })
+            }
+            None => return Err(StartFailure::TimedOut { log: init.log() }),
+        }
+        Self::serve(services, tenant, config, free_port()).await
+    }
+
+    pub async fn restart(self, config: ServerConfig) -> Result<Self, StartFailure> {
+        let Server {
+            services,
+            tenant,
+            process,
+            port,
+        } = self;
+        process.terminate().await;
+        Self::serve(services, tenant, config, port).await
+    }
+
+    pub async fn terminate(self) -> ExitStatus {
+        self.process.terminate().await
+    }
+
+    pub fn api(&self) -> Api {
+        Api::new(format!("http://127.0.0.1:{}", self.port))
+    }
+
+    pub fn sql(&self, sql: &str) -> String {
+        self.services
+            .psql(&self.tenant.name, &self.tenant.name, sql)
+    }
+
+    async fn serve(
+        services: &'s Services,
+        tenant: Tenant,
+        config: ServerConfig,
+        mut port: u16,
+    ) -> Result<Self, StartFailure> {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let mut process = Process::spawn(
+                xotero(services, &tenant, &config, port).arg("serve"),
+                &tenant.dir.join("serve.log"),
+            );
+            match process
+                .ready(Probe::Log("xotero listening"), START_TIMEOUT)
+                .await
+            {
+                Ok(()) => {
+                    return Ok(Server {
+                        services,
+                        tenant,
+                        process,
+                        port,
+                    })
+                }
+                Err(NotReady::Exited(_))
+                    if attempts < 5 && process.log().contains("Address already in use") =>
+                {
+                    port = free_port();
+                }
+                Err(NotReady::Exited(status)) => {
+                    return Err(StartFailure::Exited {
+                        status,
+                        log: process.log(),
+                    })
+                }
+                Err(NotReady::TimedOut) => {
+                    return Err(StartFailure::TimedOut { log: process.log() })
+                }
+            }
+        }
+    }
+}
+
+fn xotero(services: &Services, tenant: &Tenant, config: &ServerConfig, port: u16) -> Command {
+    let binary = std::env::var_os("XOTERO_BIN").expect("XOTERO_BIN names the xotero binary");
+    let mut command = Command::new(binary);
+    command
+        .env_clear()
+        .env("NO_COLOR", "1")
+        .envs(config.env(services, tenant, port));
+    command
+}

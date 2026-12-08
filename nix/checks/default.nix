@@ -59,6 +59,35 @@
   nixos-install-config =
     assert import ./nixos-operations/install-config.nix { inherit inputs pkgs; };
     pkgs.runCommand "xotero-nixos-install-config" { } "touch $out";
+  integration = pkgs.rustPlatform.buildRustPackage {
+    pname = "xotero-integration";
+    version = "0.0.0";
+    src = pkgs.lib.fileset.toSource {
+      root = ../..;
+      fileset = pkgs.lib.fileset.unions [
+        ../../Cargo.lock
+        ../../Cargo.toml
+        ../../integration
+        ../../xotero/Cargo.toml
+        ../../xotero/src
+      ];
+    };
+    cargoLock.lockFile = ../../Cargo.lock;
+    buildAndTestSubdir = "integration";
+    nativeCheckInputs = [
+      inputs.rustfs.packages.${pkgs.stdenv.hostPlatform.system}.rustfs
+      pkgs.postgresql
+    ];
+    XOTERO_BIN = pkgs.lib.getExe xotero;
+    checkPhase = ''
+      cargoCheckHook 2>&1 | tee test.log
+      sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' test.log > passed.txt
+    '';
+    installPhase = ''
+      mkdir -p "$out"
+      cp passed.txt test.log "$out/"
+    '';
+  };
   nixos-admin = import ./nixos-admin { inherit inputs pkgs; };
   nixos-exports = import ./nixos-exports { inherit inputs pkgs; };
   nixos-key-auth = import ./nixos-key-auth { inherit inputs pkgs; };
