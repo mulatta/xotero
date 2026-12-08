@@ -1909,6 +1909,69 @@ with subtest("catalog tag exclusions and item type unions match fixtures"):
             )
 
 
+with subtest("personal and private-group item PATCH success match fixtures"):
+    original_version = listing_seed["library_version_start"]
+    for scope, library_id in (("personal", 101), ("private-group", 303)):
+        with open(f"{contract_data}/{scope}.json") as fixture_file:
+            entry = next(
+                item for item in json.load(fixture_file)
+                if item["contract"] == f"{scope}.item.patch"
+            )
+        request, expected = entry["request"], entry["response"]
+        assert request["method"] == "PATCH" and not request["query"], request
+        key = request["body"]["key"]
+        version = request["body"]["version"]
+        seed = {"key": key, "version": version, "itemType": "book",
+                "title": "Original research", "date": "2024"}
+        payload = json.dumps(seed).replace("'", "''")
+        psql(
+            f"""begin;
+                insert into object (library_id, kind, key, version, data)
+                values ({library_id}, 'item', '{key}', {version}, '{payload}');
+                update library set version = {version} where id = {library_id};
+                commit;"""
+        )
+        try:
+            extra_headers = " ".join(
+                f"-H {shlex.quote(f'{name}: {value}')}"
+                for name, value in request["headers"].items()
+                if name.lower() not in {"zotero-api-key", "zotero-api-version"}
+            )
+            url = f"{base}{request['path']}"
+            status, headers, body = listing_get(
+                url, f"{listing_auth} -X PATCH {extra_headers} "
+                f"--data-binary {shlex.quote(json.dumps(request['body']))}",
+            )
+            changed_version = expected["headers"]["Last-Modified-Version"]
+            assert status == expected["status"] and body == "" and expected["body"] is None, (
+                scope, status, body
+            )
+            assert headers.get("last-modified-version") == changed_version, (scope, headers)
+            assert headers.get("content-type") == expected["headers"].get("Content-Type"), headers
+            status, headers, body = listing_get(url)
+            patched = seed | {"version": int(changed_version), "title": request["body"]["title"]}
+            assert status == 200 and headers.get("last-modified-version") == changed_version, (
+                scope, status, headers
+            )
+            assert json.loads(body)["data"] == patched, (scope, body)
+            assert psql(
+                f"""select version = {changed_version} and not exists (
+                        select 1 from deletion
+                        where library_id = {library_id} and kind = 'item' and key = '{key}'
+                    ) from library where id = {library_id}"""
+            ) == "t", scope
+        finally:
+            psql(
+                f"""begin;
+                    delete from object where library_id = {library_id}
+                      and kind = 'item' and key = '{key}';
+                    delete from deletion where library_id = {library_id}
+                      and kind = 'item' and key = '{key}';
+                    update library set version = {original_version} where id = {library_id};
+                    commit;"""
+            )
+
+
 with subtest("personal listings match the 22a fixtures"):
     seed_historical_listing(101)
     check_listing_fixtures("personal", listing_sets)
