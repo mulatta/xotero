@@ -1976,6 +1976,45 @@ for name, path, limit in shapes:
         )
     )
 
+with subtest("indexed attachments match the full-text search fixtures"):
+    for scope, prefix, library_id, key in (
+        ("personal", "/users/101", 101, "FTMAT222"),
+        ("private-group", "/groups/303", 303, "FTMAT223"),
+    ):
+        attachment = json.dumps({
+            "key": key,
+            "version": 18,
+            "itemType": "attachment",
+            "linkMode": "linked_file",
+            "title": "Indexed document",
+            "contentType": "text/plain",
+        })
+        psql(
+            f"""insert into object (library_id, kind, key, version, data)
+                values ({library_id}, 'item', '{key}', 18, '{attachment}')"""
+        )
+        try:
+            query = f"{base}{prefix}/items?format=json&q=mathematics&qmode=everything"
+            status, headers, body = listing_get(query)
+            assert status == 200 and json.loads(body) == [], (prefix, status, body)
+            assert headers["total-results"] == "0", headers
+
+            payload = shlex.quote(json.dumps({"content": "notes on mathematics"}))
+            assert http_code(
+                f"-X PUT {base}{prefix}/items/{key}/fulltext {listing_auth} "
+                f"-H 'Content-Type: application/json' --data-binary {payload}"
+            ) == "204"
+            check_listing_fixtures(scope, ["items.query-fulltext"])
+        finally:
+            psql(
+                f"""begin;
+                    delete from fulltext where library_id = {library_id} and item_key = '{key}';
+                    delete from object where library_id = {library_id} and kind = 'item' and key = '{key}';
+                    update library set version = 18 where id = {library_id};
+                    commit;"""
+            )
+
+
 with subtest("personal My Publications listing fixtures"):
     psql(
         """update object set data = data || '{"inPublications":true}'::jsonb
