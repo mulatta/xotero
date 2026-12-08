@@ -10,6 +10,7 @@ from playwright.sync_api import Page, Request, expect, sync_playwright
 ASSET_ORIGIN = "https://third.example.test"
 CSL_PATH = "/csl/"
 STATIC_PATH = "/static/web-library/"
+CITEPROC_PATH = STATIC_PATH + "js/citeproc.js"
 MLA = "modern-language-association"
 TURABIAN = "turabian-notes-bibliography"
 PARENT = "chicago-notes-bibliography-subsequent-author-title-17th-edition"
@@ -167,7 +168,7 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
             if origin == ASSET_ORIGIN:
                 assert (
                     url.path.startswith(CSL_PATH)
-                    or url.path == STATIC_PATH + "js/citeproc.js"
+                    or url.path == CITEPROC_PATH
                     or url.path.startswith(STATIC_PATH + "locales/")
                 ), url.path
                 assert CREDENTIALS.isdisjoint(request.all_headers()), url.path
@@ -184,13 +185,30 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
             CSL_PATH + MLA,
             CSL_PATH + TURABIAN,
             CSL_PATH + PARENT,
-            STATIC_PATH + "js/citeproc.js",
+            CITEPROC_PATH,
             STATIC_PATH + "locales/locales-en-US.xml",
         } <= assets, assets
         for response in responses:
             if response.url.startswith(ASSET_ORIGIN + "/"):
                 assert response.status == 200, (response.url, response.status)
-                receipt["assets"].append(urlsplit(response.url).path)
+                path = urlsplit(response.url).path
+                receipt["assets"].append(path)
+                if path == CITEPROC_PATH:
+                    media_type = (response.header_value("content-type") or "").split(
+                        ";", 1
+                    )[0]
+                    assert media_type in {
+                        "application/javascript",
+                        "text/javascript",
+                    }, (
+                        response.url,
+                        media_type,
+                    )
+                    receipt["citeprocAsset"] = {
+                        "url": response.url,
+                        "status": response.status,
+                        "contentType": media_type,
+                    }
         assert set(receipt["assets"]) == assets
         assert not external, external
         assert not receipt["pageErrors"], receipt["pageErrors"]
