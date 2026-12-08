@@ -48,9 +48,9 @@ def sqlx_migrate(database, source):
     )
 
 
-def run_with_database_env(variable, *args):
+def run_with_database_env(variable, *args, database="xotero"):
     xotero = machine.succeed("command -v xotero").strip()
-    url = "postgresql://xotero@localhost/xotero?host=/run/postgresql"
+    url = f"postgresql://xotero@localhost/{database}?host=/run/postgresql"
     command = shlex.join([f"{variable}={url}", xotero, *args])
     return machine.execute(f"sudo -u xotero env -i {command} 2>&1")
 
@@ -265,6 +265,71 @@ with subtest("xotero migrate applies the current schema without serving"):
     assert "maintenance gc --once" in output, (
         f"usage must list maintenance gc --once:\n{output}"
     )
+
+
+with subtest("migration distinguishes historical index drift from a DDL error"):
+    database = "migration_drift"
+    init_sql = "/etc/xotero-test/current-migrations/0001_init.sql"
+    initialize = (
+        f"sudo -u xotero psql -X -v ON_ERROR_STOP=1 -d {database} -f {init_sql}"
+    )
+    index_sql = "select pg_get_indexdef('public.object_version_idx'::regclass)"
+    control_index = psql(index_sql, "migration_reference")
+    assert control_index.endswith("(library_id, kind, version)"), control_index
+    seed = """insert into object (library_id, kind, key, version, data)
+              values (1, 'item', 'DRIFTBK2', 0, '{"itemType":"book","title":"Drift witness"}')"""
+    witness = "select data from object where library_id=1 and key='DRIFTBK2'"
+    no_history = "select to_regclass('_sqlx_migrations') is null"
+    recreate_database(database)
+    try:
+        machine.succeed(initialize)
+        psql(
+            f"{seed}; drop index object_version_idx; "
+            "create index object_version_idx on object (library_id, key)",
+            database,
+        )
+        assert psql(no_history, database) == "t"
+        drift_index = psql(index_sql, database)
+        assert drift_index.endswith("(library_id, key)"), drift_index
+        initial_data = psql(witness, database)
+        assert json.loads(initial_data) == {
+            "itemType": "book",
+            "title": "Drift witness",
+        }
+
+        status, output = run_with_database_env(
+            "XOTERO_DATABASE_URL", "migrate", database=database
+        )
+        observed_index = psql(index_sql, database)
+        assert psql(witness, database) == initial_data
+        if status == 0:
+            assert migration_state(database) == expected_state
+            assert observed_index in (drift_index, control_index), observed_index
+            outcome = "retained" if observed_index == drift_index else "reconciled"
+        else:
+            assert status == 1 and "apply migrations" in output, output
+            assert observed_index == drift_index, observed_index
+            outcome = "rejected"
+
+        recreate_database(database)
+        machine.succeed(initialize)
+        psql(f"{seed}; alter table object drop column version", database)
+        assert psql(no_history, database) == "t"
+        status, output = run_with_database_env(
+            "XOTERO_DATABASE_URL", "migrate", database=database
+        )
+        assert status == 1, output
+        assert "apply migrations" in output, output
+        assert 'column "version" does not exist' in output, output
+        assert migration_state(database) == "0||0"
+        assert psql(witness, database) == initial_data
+        assert_port_closed()
+        print(
+            f"O04_MIGRATION_DRIFT clean=canonical index={outcome} missing_column=rejected"
+        )
+    finally:
+        machine.succeed(f"sudo -u postgres dropdb --if-exists {database}")
+
 
 with subtest("unit runs migrate before serving a fresh database"):
     recreate_database("xotero")
