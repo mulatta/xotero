@@ -471,6 +471,25 @@ pub struct TagFilter {
     pub negated: bool,
 }
 
+fn tag_names(group: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut name = String::new();
+    let mut parts = group.split("||").peekable();
+    while let Some(part) = parts.next() {
+        if let Some(literal) = part.strip_suffix('\\').filter(|_| parts.peek().is_some()) {
+            name.push_str(literal);
+            name.push_str("||");
+            continue;
+        }
+        name.push_str(part);
+        if !name.trim().is_empty() {
+            names.push(name.trim().to_owned());
+        }
+        name.clear();
+    }
+    names
+}
+
 fn tag_groups(groups: Vec<&str>) -> Vec<TagFilter> {
     groups
         .into_iter()
@@ -482,12 +501,7 @@ fn tag_groups(groups: Vec<&str>) -> Vec<TagFilter> {
             } else {
                 group
             };
-            let names: Vec<_> = group
-                .split("||")
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(String::from)
-                .collect();
+            let names = tag_names(group);
             (!names.is_empty()).then_some(TagFilter { names, negated })
         })
         .collect()
@@ -892,6 +906,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn escaped_tag_delimiters_are_literal_in_items_and_facets() {
+        let literal = "%5C-literal%20%5C%7C%7C%20delimiter";
+        let q = query(&format!("tag={literal}&tag=-one%20||%20two"));
+        assert_eq!(q.tags[0].names, ["-literal || delimiter"]);
+        assert!(!q.tags[0].negated);
+        assert_eq!(q.tags[1].names, ["one", "two"]);
+        assert!(q.tags[1].negated);
+
+        let params = Params::parse(Some(&format!("itemTag={literal}")));
+        let q = TagQuery::parse(&params, TagScope::Top, None).unwrap();
+        let items = q.items.unwrap();
+        assert_eq!(items.tags[0].names, ["-literal || delimiter"]);
+        assert!(!items.tags[0].negated);
     }
 
     #[test]
