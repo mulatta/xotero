@@ -5,6 +5,17 @@
   formatting,
 }:
 
+let
+  contractProofs = [
+    ../../contracts
+    ../../integration/tests
+    ./nixos-admin/web_admin.py
+    ./nixos-exports/driver.py
+    ./nixos-key-auth/test.py
+    ./nixos-sync/test.py
+    ./nixos-web-library/test.py
+  ];
+in
 {
   inherit formatting;
 
@@ -21,14 +32,7 @@
         ];
         src = pkgs.lib.fileset.toSource {
           root = ../..;
-          fileset = pkgs.lib.fileset.unions [
-            ../../contracts
-            ./nixos-admin/web_admin.py
-            ./nixos-exports/driver.py
-            ./nixos-key-auth/test.py
-            ./nixos-sync/test.py
-            ./nixos-web-library/test.py
-          ];
+          fileset = pkgs.lib.fileset.unions contractProofs;
         };
       }
       ''
@@ -64,24 +68,32 @@
     version = "0.0.0";
     src = pkgs.lib.fileset.toSource {
       root = ../..;
-      fileset = pkgs.lib.fileset.unions [
-        ../../Cargo.lock
-        ../../Cargo.toml
-        ../../integration
-        ../../xotero/Cargo.toml
-        ../../xotero/src
-      ];
+      fileset = pkgs.lib.fileset.unions (
+        contractProofs
+        ++ [
+          ../../Cargo.lock
+          ../../Cargo.toml
+          ../../integration
+          ../../xotero/Cargo.toml
+          ../../xotero/src
+        ]
+      );
     };
     cargoLock.lockFile = ../../Cargo.lock;
     buildAndTestSubdir = "integration";
     nativeCheckInputs = [
       inputs.rustfs.packages.${pkgs.stdenv.hostPlatform.system}.rustfs
       pkgs.postgresql
+      (pkgs.python3.withPackages (p: [
+        p.pydantic
+        p.typer
+      ]))
     ];
     XOTERO_BIN = pkgs.lib.getExe xotero;
     checkPhase = ''
       cargoCheckHook 2>&1 | tee test.log
       sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' test.log > passed.txt
+      python contracts/validate.py --passed passed.txt
     '';
     installPhase = ''
       mkdir -p "$out"

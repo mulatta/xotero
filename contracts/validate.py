@@ -16,7 +16,10 @@ from pydantic import TypeAdapter, ValidationError
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 SUBTEST_HEADER = r'with subtest\(\s*"{}"\s*\):'
+RUST_TEST = r"(?m)^\s*#\[tokio::test\]\s*async fn {}\("
+RUST_TESTS = "integration/tests/"
 PROOF_UNITS = {
+    "integration/tests/keys.rs": RUST_TEST,
     "nix/checks/nixos-exports/driver.py": SUBTEST_HEADER,
     "nix/checks/nixos-sync/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-key-auth/test.py": SUBTEST_HEADER,
@@ -26,7 +29,9 @@ PROOF_UNITS = {
 app = typer.Typer()
 
 
-def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
+def validate(
+    inventory: Inventory, fixtures: list[Fixture], passed: set[str] | None = None
+) -> None:
     floor = json.loads((DATA / "coverage.json").read_text())
     require(inventory.base == floor["base"], "base revision drift")
     require(
@@ -97,6 +102,11 @@ def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
                 re.search(unit, source) is not None,
                 f"{identity}: nonexistent proving subtest",
             )
+            if passed is not None and proof.file.startswith(RUST_TESTS):
+                require(
+                    f"{Path(proof.file).stem}::{proof.subtest}" in passed,
+                    f"{identity}: proving test did not pass",
+                )
         covered_subtest = proof.subtest if proof.state == "covered" else None
         require(
             expected["covered_subtest"] == covered_subtest,
@@ -113,6 +123,7 @@ def validate(inventory: Inventory, fixtures: list[Fixture]) -> None:
 def main(
     inventory: Annotated[Path, typer.Option()] = DATA / "web-api.json",
     fixture: Annotated[list[Path] | None, typer.Option()] = None,
+    passed: Annotated[Path | None, typer.Option()] = None,
 ) -> None:
     """Accept a complete inventory and all fixtures, or exit nonzero."""
     paths = (
@@ -129,7 +140,7 @@ def main(
         cases = [
             case for path in paths for case in adapter.validate_json(path.read_text())
         ]
-        validate(target, cases)
+        validate(target, cases, set(passed.read_text().split()) if passed else None)
     except (OSError, ValidationError, ContractError, json.JSONDecodeError) as error:
         typer.echo(f"invalid contracts: {error}", err=True)
         raise typer.Exit(1) from error

@@ -11,7 +11,7 @@ ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 
 
-def invoke(inventory, fixtures, validator=ROOT / "validate.py"):
+def invoke(inventory, fixtures, validator=ROOT / "validate.py", passed=None):
     return subprocess.run(
         [
             sys.executable,
@@ -19,6 +19,7 @@ def invoke(inventory, fixtures, validator=ROOT / "validate.py"):
             "--inventory",
             str(inventory),
             *[part for fixture in fixtures for part in ("--fixture", str(fixture))],
+            *(["--passed", str(passed)] if passed else []),
         ],
         capture_output=True,
         text=True,
@@ -165,10 +166,16 @@ def test_list_meta_is_optional_only_for_searches(tmp_path, listing, accepted):
     assert (result.returncode == 0) is accepted, result.stderr
 
 
-def test_admin_proof_requires_receipt(tmp_path):
+def copy_tree(tmp_path):
     contracts = tmp_path / "contracts"
     shutil.copytree(ROOT, contracts)
-    shutil.copytree(ROOT.parent / "nix" / "checks", tmp_path / "nix" / "checks")
+    for part in (("nix", "checks"), ("integration", "tests")):
+        shutil.copytree(ROOT.parent.joinpath(*part), tmp_path.joinpath(*part))
+    return contracts
+
+
+def test_admin_proof_requires_receipt(tmp_path):
+    contracts = copy_tree(tmp_path)
     script = tmp_path / "nix" / "checks" / "nixos-admin" / "web_admin.py"
     receipt = 'receipts["supported_admin_user_create"]'
     source = script.read_text()
@@ -182,15 +189,13 @@ def test_admin_proof_requires_receipt(tmp_path):
 
 @pytest.mark.parametrize("matches", [True, False])
 def test_wrapped_proving_subtest_requires_exact_name(tmp_path, matches):
-    contracts = tmp_path / "contracts"
-    shutil.copytree(ROOT, contracts)
+    contracts = copy_tree(tmp_path)
     inventory_path = contracts / "data" / "web-api.json"
     inventory = json.loads(inventory_path.read_text())
-    shutil.copytree(ROOT.parent / "nix" / "checks", tmp_path / "nix" / "checks")
     proof = next(
         contract["proof"]
         for contract in inventory["contracts"]
-        if contract["id"] == "global.uploads.bytes"
+        if contract["id"] == "personal.file.patch.pdf"
     )
     driver = tmp_path / proof["file"]
     name = proof["subtest"]
@@ -208,4 +213,74 @@ def test_wrapped_proving_subtest_requires_exact_name(tmp_path, matches):
         assert json.loads(result.stdout)["accepted"] is True
     else:
         assert result.returncode == 1, result.stdout
-        assert "global.uploads.bytes: nonexistent proving subtest" in result.stderr
+        assert "personal.file.patch.pdf: nonexistent proving subtest" in result.stderr
+
+
+RUST_PROOF = "integration/tests/keys.rs"
+RUST_TEST = "#[tokio::test]\nasync fn proves_contract() {}\n"
+
+
+def rust_proof(tmp_path, source, file=RUST_PROOF):
+    contracts = copy_tree(tmp_path)
+    (tmp_path / RUST_PROOF).write_text(source)
+    inventory_path = contracts / "data" / "web-api.json"
+    inventory = json.loads(inventory_path.read_text())
+    contract = next(
+        c for c in inventory["contracts"] if c["proof"]["state"] == "partial"
+    )
+    contract["proof"].update(file=file, subtest="proves_contract")
+    inventory_path.write_text(json.dumps(inventory))
+    return contracts, inventory_path, contract["id"]
+
+
+@pytest.mark.parametrize(
+    ("source", "accepted"),
+    [
+        (RUST_TEST, True),
+        ("#[tokio::test]\n#[ignore]\nasync fn proves_contract() {}\n", False),
+        ("async fn proves_contract() {}\n", False),
+        ("// #[tokio::test] async fn proves_contract() {}\n", False),
+        ("#[tokio::test]\nasync fn proves_contract_too() {}\n", False),
+    ],
+)
+def test_rust_proof_requires_a_tokio_test_of_that_name(tmp_path, source, accepted):
+    contracts, inventory_path, identity = rust_proof(tmp_path, source)
+
+    result = invoke(inventory_path, [], contracts / "validate.py")
+    if accepted:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1, result.stdout
+        assert f"{identity}: nonexistent proving subtest" in result.stderr
+
+
+def test_rust_proof_requires_a_registered_file(tmp_path):
+    contracts, inventory_path, identity = rust_proof(
+        tmp_path, RUST_TEST, "integration/tests/unregistered.rs"
+    )
+    (tmp_path / "integration/tests/unregistered.rs").write_text(RUST_TEST)
+
+    result = invoke(inventory_path, [], contracts / "validate.py")
+    assert result.returncode == 1, result.stdout
+    assert f"{identity}: unsupported proof file" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("passed", "accepted"),
+    [
+        ("harness::other\nkeys::proves_contract\n", True),
+        ("harness::proves_contract\nproves_contract\n", False),
+        ("", False),
+    ],
+)
+def test_rust_proof_requires_its_test_to_pass(tmp_path, passed, accepted):
+    contracts, inventory_path, identity = rust_proof(tmp_path, RUST_TEST)
+    passed_path = tmp_path / "passed.txt"
+    passed_path.write_text(passed)
+
+    result = invoke(inventory_path, [], contracts / "validate.py", passed_path)
+    if accepted:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1, result.stdout
+        assert f"{identity}: proving test did not pass" in result.stderr
