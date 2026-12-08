@@ -132,6 +132,21 @@ and stored state for writes.
 | Lookup and recognition | Check failures, recovery, and destinations for configured services. | Check which configured actions the client offers in a group. |
 | Live refresh | The pinned client may need a reload for the first update in an empty library. Track that client behavior separately. | The current stream covers personal views. |
 
+### Performance comparisons
+
+Compare the candidate with main on the same worker class, deployment
+topology, data fixture, and client version. Warm up with five samples and
+collect at least thirty successful samples for each origin or API request
+shape. Alternate base and candidate runs when possible. Measure p95 to the
+visible result for a browser journey and to the completed HTTP response for
+an API request. Record request counts and relevant SQL statement counts
+alongside latency.
+
+The latency gate fails when candidate p95 increases by more than both 20%
+and 50 ms. An unstable baseline is inconclusive and needs a controlled
+rerun. Review added calls separately, including on paths that pass the
+latency gate.
+
 ### Release verification
 
 Use Tier 1 for backend and wire behavior and Tier 2 for the browser workflows
