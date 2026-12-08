@@ -2159,6 +2159,82 @@ with subtest("personal and private-group search PUT, PATCH, and DELETE success m
     })
 
 
+with subtest("personal and private-group settings read and single writes match fixtures"):
+    original_version = listing_seed["library_version_start"]
+    for scope, library_id in (("personal", 101), ("private-group", 303)):
+        with open(f"{contract_data}/{scope}.json") as fixture_file:
+            fixtures = {item["contract"]: item for item in json.load(fixture_file)}
+        original = fixtures[f"{scope}.setting.get"]["response"]["body"]
+        value = json.dumps(original["value"]).replace("'", "''")
+        version = original["version"]
+        read_version = int(fixtures[f"{scope}.settings.read"]["response"]["headers"]["Last-Modified-Version"])
+        for suffix, method in (
+            ("settings.read", "GET"), ("setting.get", "GET"),
+            ("setting.put", "PUT"), ("setting.delete", "DELETE"),
+        ):
+            cid = f"{scope}.{suffix}"
+            entry = fixtures[cid]
+            request, expected = entry["request"], entry["response"]
+            assert request["method"] == method and not request["query"], request
+            starting_version = read_version if method == "GET" else version
+            psql(
+                f"""begin;
+                    insert into setting (library_id, key, version, value)
+                    values ({library_id}, 'tagColors', {version}, '{value}');
+                    update library set version = {starting_version} where id = {library_id};
+                    commit;"""
+            )
+            try:
+                extra_headers = " ".join(
+                    f"-H {shlex.quote(f'{name}: {header_value}')}"
+                    for name, header_value in request["headers"].items()
+                    if name.lower() not in {"zotero-api-key", "zotero-api-version"}
+                )
+                payload = request["body"]
+                body_arg = (
+                    f"-H 'Content-Type:' --data-binary {shlex.quote(json.dumps(payload))}"
+                    if payload is not None else ""
+                )
+                status, headers, body = listing_get(
+                    f"{base}{request['path']}",
+                    f"{listing_auth} -X {method} {extra_headers} {body_arg}",
+                )
+                assert status == expected["status"], (cid, status, body)
+                for name in ("Content-Type", "Last-Modified-Version"):
+                    assert headers.get(name.lower()) == expected["headers"].get(name), (cid, headers)
+                actual_body = json.loads(body) if body else None
+                assert actual_body == expected["body"], (cid, actual_body)
+                state = json.loads(psql(
+                    f"""select jsonb_build_object('library', l.version,
+                        'version', s.version, 'value', s.value, 'deleted', d.version)
+                        from library l
+                        left join setting s on s.library_id = l.id and s.key = 'tagColors'
+                        left join deletion d on d.library_id = l.id
+                          and d.kind = 'setting' and d.key = 'tagColors'
+                        where l.id = {library_id}"""
+                ))
+                if method == "GET":
+                    target = {"library": read_version, **original, "deleted": None}
+                elif method == "PUT":
+                    written = int(expected["headers"]["Last-Modified-Version"])
+                    target = {"library": written, "version": written,
+                              "value": payload["value"], "deleted": None}
+                else:
+                    deleted = int(expected["headers"]["Last-Modified-Version"])
+                    target = {"library": deleted, "version": None, "value": None,
+                              "deleted": deleted}
+                assert state == target, (cid, state)
+            finally:
+                psql(
+                    f"""begin;
+                        delete from setting where library_id = {library_id} and key = 'tagColors';
+                        delete from deletion where library_id = {library_id}
+                          and kind = 'setting' and key = 'tagColors';
+                        update library set version = {original_version} where id = {library_id};
+                        commit;"""
+                )
+
+
 with subtest("personal listings match the 22a fixtures"):
     seed_historical_listing(101)
     check_listing_fixtures("personal", listing_sets)
