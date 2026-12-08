@@ -1867,6 +1867,27 @@ with subtest("private-group listings match the 22a fixtures"):
     seed_historical_listing(303)
     check_listing_fixtures("private-group", listing_sets)
 
+with subtest("tag-and item listings match the 22a fixtures"):
+    payload = json.dumps({
+        "key": "TAND2222",
+        "version": 18,
+        "itemType": "book",
+        "title": "Both tags",
+        "tags": [{"tag": "systems", "type": 0}, {"tag": "history", "type": 0}],
+    })
+    for scope, library_id in (("personal", 101), ("private-group", 303)):
+        psql(
+            f"""insert into object (library_id, kind, key, version, data)
+                values ({library_id}, 'item', 'TAND2222', 18, '{payload}')"""
+        )
+        try:
+            check_listing_fixtures(scope, ("items.tag-and",))
+        finally:
+            psql(
+                f"""delete from object
+                    where library_id = {library_id} and kind = 'item' and key = 'TAND2222'"""
+            )
+
 
 with subtest("filtered item listing baseline records p95 and statement counts"):
     book_rows = [
