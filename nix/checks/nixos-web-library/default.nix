@@ -7,6 +7,11 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
+  baselineWebLibrary = testPkgs.web-library.overrideAttrs (previous: {
+    patches = builtins.filter (
+      patch: baseNameOf patch != "web-library-first-stream-update.patch"
+    ) previous.patches;
+  });
   host = "library.example.test";
   apiHost = if crossOrigin then "api.example.test" else host;
   recognizerHost = "recognizer.example.test";
@@ -134,12 +139,14 @@ testPkgs.testers.runNixOSTest {
           include /run/web-library-tls/*.map;
           "Bearer fixture-owner-auth" group-owner;
           "Bearer fixture-viewer-auth" group-viewer;
+          "Bearer fixture-first-stream-auth" first-stream;
         }
         map $oidc_subject $oidc_issuer {
           default "";
           reader https://id.example.test;
           group-owner https://id.example.test;
           group-viewer https://id.example.test;
+          first-stream https://id.example.test;
         }
         map "$http_cookie:$http_authorization:$http_x_xotero_csrf:$http_zotero_api_key" $fixture_credentials {
           ":::" absent;
@@ -316,6 +323,9 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/sorting.py".source = ./sorting.py;
     environment.etc."xotero-test/streaming.py".source = ./streaming.py;
     environment.etc."xotero-test/native_stream.py".source = ./native_stream.py;
+    environment.etc."xotero-test/first_stream_update.py".source = ./first_stream_update.py;
+    environment.etc."xotero-test/baseline-web-library.js".source =
+      "${baselineWebLibrary}/share/web-library/static/web-library/zotero-web-library.js";
     environment.systemPackages = [
       testPkgs.chromium
       testPkgs.nss.tools
