@@ -396,6 +396,16 @@ with subtest("unit runs migrate before serving a fresh database"):
         "recovery key must authenticate"
     )
 
+with subtest("measure first administrator installation and ordinary starts"):
+    recreate_database("install_baseline")
+    recreate_database("install_candidate")
+    try:
+        print(machine.succeed("python3 /etc/xotero-test/first-admin-timing.py"))
+        machine.wait_for_open_port(8189)
+    finally:
+        machine.succeed("sudo -u postgres dropdb --if-exists install_baseline")
+        machine.succeed("sudo -u postgres dropdb --if-exists install_candidate")
+
 with subtest("active server excludes another server and migration"):
     psql(
         """insert into pending_uploads
