@@ -41,6 +41,7 @@ sql = f"""
     select library_id, 'item', 'WEBBOOK2', 0,
            jsonb_build_object('key', 'WEBBOOK2', 'version', 0, 'itemType', 'book',
                               'title', '{title}', 'inPublications', true, 'creators', jsonb_build_array(),
+                              'url', 'https://example.test/book',
                               'collections', jsonb_build_array('WEBCLL23'),
                               'tags', jsonb_build_array(jsonb_build_object('tag', 'Manuscripts')))
     from personal_libraries where user_id = 101;

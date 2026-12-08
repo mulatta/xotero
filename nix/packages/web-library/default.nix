@@ -109,6 +109,12 @@ buildNpmPackage {
   ];
 
   postPatch = ''
+    (
+      cd src/static/icons/12/item-type
+      sed 's/attachment-file-/document-/g' attachment-file.svg > document.svg
+      sed 's/attachment-link-/link-/g' attachment-link.svg > link.svg
+    )
+
     echo '${WEB.lock_sha256}  package-lock.json' | sha256sum -c -
   '';
 

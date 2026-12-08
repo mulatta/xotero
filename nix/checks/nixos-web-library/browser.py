@@ -515,6 +515,24 @@ try:
             library_path + "/collections",
         ):
             assert boot_responses[(pathname, 200)], boot_responses
+        for key, name in (("WEBATT22", "document"), ("WEBBOOK2", "link")):
+            path = f"/static/web-library/icons/12/item-type/{name}.svg"
+            assert boot_responses[(path, 200)], boot_responses
+            icon = page.locator(
+                f'[role="row"][data-key="{key}"] .icon-{name}.unfocused-icon[width="12"] use'
+            )
+            expect(icon).to_have_count(1)
+            bounds = icon.evaluate(
+                """node => {
+                    const box = node.getBBox();
+                    return {href: node.href.baseVal, width: box.width, height: box.height};
+                }"""
+            )
+            assert any(
+                bounds["href"].endswith(f"{path}#{name}-{theme}")
+                for theme in ("light", "dark")
+            ), bounds
+            assert bounds["width"] > 0 and bounds["height"] > 0, bounds
         csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
         assert isinstance(csrf, str) and csrf
         assert csrf not in host_config
