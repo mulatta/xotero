@@ -44,13 +44,17 @@
 
 - Do not run `git push` or otherwise update remote Git refs unless the user asks
   for that action in the current request.
-- Rebase each pull request onto current `main` before it enters `gitea-mq`.
-  Check that `git rev-list --merges origin/main..HEAD` is empty. Queue it
-  with `gh pr merge --auto --rebase` to keep new history linear.
-- Land stacked pull requests bottom-up, one at a time.
-- Enable auto-merge on a stacked pull request only after its parent has merged
-  and its base is `main`. Only `main` requires the nixbot checks, so `gitea-mq`
-  would merge into any other base without them.
+- Rebase standalone pull requests onto current `main`. Check that
+  `git rev-list --merges origin/main..HEAD` is empty before queueing them
+  with `gh pr merge --auto --rebase`.
+- For a GitHub stack, confirm that its destination is `main` and that it
+  contains no merge commits. Starting at the lowest unmerged PR, verify each
+  current head, required CI apart from the queue's own check, and operator
+  approvals. Stop at the first PR with an unmet condition.
+- Add the `merge-queue` label only to the highest PR in that verified,
+  contiguous portion of the stack. Let gitea-mq test and land the queued
+  portion against current `main`. Keep the queued branches and bases stable,
+  then confirm that every intended PR merged before extending the queue.
 
 ## Agent coordination
 
