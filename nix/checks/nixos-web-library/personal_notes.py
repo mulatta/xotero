@@ -11,6 +11,7 @@ from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 INITIAL = "Transcribe the first page."
 EDITED = "Transcribe the first page and its margin."
 API_PATH = "/xotero/web/api/"
+FONT_PATH = "/static/web-library/fonts/36AC02_5_0.woff2"
 EDITOR_ROOT = "/static/web-library/note-editor/"
 EDITOR_PATH = EDITOR_ROOT + "editor.html"
 
@@ -26,8 +27,25 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
             and parse_qs(urlsplit(response.url).query).get("itemType") == ["note"]
         )
 
-    page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    with page.expect_response(
+        lambda r: r.request.method == "GET" and r.url == UI_ORIGIN + FONT_PATH
+    ) as font:
+        page.goto(UI_ORIGIN)
+        page.get_by_role("button", name="Sign in").click()
+
+    response = font.value
+    media_type = (response.header_value("content-type") or "").split(";", 1)[0]
+    assert response.status == 200 and media_type == "font/woff2", (
+        response.url,
+        response.status,
+        media_type,
+    )
+    receipt["fontAsset"] = {
+        "url": response.url,
+        "status": response.status,
+        "contentType": media_type,
+    }
+
     button = page.get_by_title("New Standalone Note", exact=True)
     expect(button).to_be_enabled()
     page.wait_for_load_state("networkidle")
