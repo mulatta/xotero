@@ -261,7 +261,7 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     `contracts/data/`, and separate verified behavior from target
     support in `docs/API.md`.
   - [ ] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
-    `itemKey`, `includeTrashed`, `annotationType`), tag listings with
+    `itemKey`, `includeTrashed`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs. Also
     record proof for the `itemKeyList`, `collectionKeyList`, and
     `searchKeyList` sorts already exercised by `nixos-sync` in both scopes.
