@@ -10,7 +10,16 @@ in
 pkgs.runCommand "xotero-api-contracts"
   {
     nativeBuildInputs = [ python ];
-    src = ../..;
+    src = pkgs.lib.fileset.toSource {
+      root = ../..;
+      fileset = pkgs.lib.fileset.unions [
+        ../../checks/contracts
+        ./nixos-admin/web_admin.py
+        ./nixos-exports/default.nix
+        ./nixos-key-auth/test.py
+        ./nixos-sync/test.py
+      ];
+    };
   }
   ''
     cp -r "$src" source

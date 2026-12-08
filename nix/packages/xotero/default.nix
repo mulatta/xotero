@@ -10,7 +10,16 @@ rustPlatform.buildRustPackage {
   pname = "xotero";
   version = "0.1.0";
 
-  src = ../../..;
+  src = lib.fileset.toSource {
+    root = ../../..;
+    fileset = lib.fileset.unions [
+      ../../../Cargo.lock
+      ../../../Cargo.toml
+      ../../../xotero/Cargo.toml
+      ../../../xotero/migrations
+      ../../../xotero/src
+    ];
+  };
   cargoLock.lockFile = ../../../Cargo.lock;
 
   postPatch = ''
