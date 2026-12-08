@@ -278,6 +278,7 @@ def start_xotero():
     machine.wait_for_open_port(8189)
 
 
+keyless.start()
 machine.wait_for_unit("postgresql.service")
 machine.wait_for_unit("rustfs.service")
 machine.succeed("aws s3 mb s3://zotero")
@@ -1276,6 +1277,402 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.succeed("systemctl stop xotero.service")
     machine.succeed(f"rm {drop_in}")
     machine.succeed("systemctl daemon-reload")
+
+
+oidc = (
+    "-H 'X-Xotero-OIDC-Issuer: https://id.example.test' "
+    "-H 'X-Xotero-OIDC-Subject: alice-subject'"
+)
+readonly_recovery = "recoveryreadonly"
+
+
+def restart_xotero():
+    machine.succeed("systemctl reset-failed xotero.service")
+    machine.succeed("systemctl restart xotero.service")
+    machine.wait_for_unit("xotero.service")
+    machine.wait_for_open_port(8189)
+
+
+def create_login_session():
+    return json.loads(
+        machine.succeed(f"curl -fsS -X POST {base}/keys/sessions -d '{{}}'")
+    )
+
+
+def poll_login_session(token):
+    return json.loads(machine.succeed(f"curl -fsS {base}/keys/sessions/{token}"))
+
+
+def approve_login_session(token, *fields):
+    form = " ".join(
+        f"--data-urlencode {shlex.quote(field)}"
+        for field in (f"session={token}", *fields)
+    )
+    return machine.succeed(
+        f"curl -s -o /dev/null -w '%{{http_code}}' -X POST {base}/login {oidc} {form}"
+    ).strip()
+
+
+def issue_login_key():
+    token = create_login_session()["sessionToken"]
+    assert approve_login_session(token) == "200"
+    result = poll_login_session(token)
+    assert result["status"] == "completed" and result["userID"] == 101, result
+    return token, result["apiKey"]
+
+
+def post_items(token, items):
+    version = psql("select version from library where id = 1")
+    result = json.loads(
+        machine.succeed(
+            f"curl -fsS {api_headers} -H 'Zotero-API-Key: {token}' "
+            f"-H 'Content-Type: application/json' "
+            f"-H 'If-Unmodified-Since-Version: {version}' "
+            f"--data {shlex.quote(json.dumps(items))} {base}/users/101/items"
+        )
+    )
+    assert set(result["successful"]) == {str(i) for i in range(len(items))}, result
+
+
+def create_attachment(token, item, filename):
+    post_items(
+        token,
+        [
+            {
+                "key": item,
+                "itemType": "attachment",
+                "linkMode": "imported_file",
+                "filename": filename,
+            }
+        ],
+    )
+
+
+def authorize_upload(token, item, filename, content):
+    parameters = {
+        "md5": hashlib.md5(content).hexdigest(),
+        "filename": filename,
+        "filesize": len(content),
+        "mtime": 1700000000000,
+    }
+    return json.loads(
+        machine.succeed(
+            f"curl -fsS {api_headers} -H 'Zotero-API-Key: {token}' "
+            f"-H 'If-None-Match: *' -d {shlex.quote(urlencode(parameters))} "
+            f"{base}/users/101/items/{item}/file"
+        )
+    )["uploadKey"]
+
+
+def upload_status(token, body):
+    return machine.succeed(
+        f"curl -s -o /dev/null -w '%{{http_code}}' --data-binary {shlex.quote(body)} "
+        f"{base}/uploads/{token}"
+    ).strip()
+
+
+def register_status(token, item, upload):
+    return machine.succeed(
+        f"curl -s -o /dev/null -w '%{{http_code}}' {api_headers} "
+        f"-H 'Zotero-API-Key: {token}' -d 'upload={upload}' "
+        f"{base}/users/101/items/{item}/file"
+    ).strip()
+
+
+def body_admission_snapshot():
+    return psql(
+        """select json_build_array(
+               (select json_agg(l order by id) from library l),
+               (select json_agg(f order by library_id, item_key) from file f),
+               (select count(*) from object),
+               (select json_agg(p order by token_hash) from pending_uploads p)
+           )"""
+    )
+
+
+with subtest("module-configured keys carry their configured permissions"):
+    start_xotero()
+    for token, write, status in (
+        (recovery, True, "200"),
+        (readonly_recovery, False, "403"),
+    ):
+        access = get_json("/keys/current", token)["access"]
+        assert access["groups"] == {"all": {"library": True, "write": write}}, access
+        assert access["user"].get("write", False) == write, access
+        assert (
+            machine.succeed(
+                f"curl -s -o /dev/null -w '%{{http_code}}' {api_headers} "
+                f"-H 'Zotero-API-Key: {token}' -X POST -d '[]' {base}/users/101/items"
+            ).strip()
+            == status
+        )
+
+
+with subtest("unit journal keeps routing evidence without secrets or content"):
+    form_marker = "XOTERO_JOURNAL_FORM_SECRET_9A6C1D"
+    upload_marker = "XOTERO_JOURNAL_UPLOAD_SECRET_7F3C9A"
+    json_marker = "XOTERO_JOURNAL_JSON_SECRET_4D8E2B"
+    cursor = journal_cursor()
+
+    session = create_login_session()
+    session_token = session["sessionToken"]
+    machine.succeed(f"curl -fsS -o /dev/null {shlex.quote(session['loginURL'])}")
+    assert approve_login_session(session_token, f"marker={form_marker}") == "200"
+    completed = poll_login_session(session_token)
+    assert completed["status"] == "completed", completed
+    login_key = completed["apiKey"]
+
+    create_attachment(login_key, "JRNLSEC2", "journal.bin")
+    upload_token = authorize_upload(
+        login_key, "JRNLSEC2", "journal.bin", upload_marker.encode()
+    )
+    assert upload_status(upload_token, upload_marker) == "201"
+    post_items(
+        login_key, [{"key": "LGSEC223", "itemType": "book", "title": json_marker}]
+    )
+
+    machine.succeed("journalctl --sync")
+    journal = machine.succeed("journalctl -u xotero.service -o cat --no-pager")
+    leaked = [
+        label
+        for label, secret in (
+            ("session token", session_token),
+            ("upload token", upload_token),
+            ("login form", form_marker),
+            ("attachment body", upload_marker),
+            ("JSON body", json_marker),
+            ("recovery key", recovery),
+            ("read-only key", readonly_recovery),
+            ("login API key", login_key),
+        )
+        if secret in journal
+    ]
+    assert not leaked, leaked
+    assert not [field for field in ("want_md5", "got_md5") if field in journal]
+    routed = re.sub(r"\x1b\[[0-9;]*m", "", unit_journal(cursor)).splitlines()
+    for method, path in (
+        ("POST", "/users/101/items/JRNLSEC2/file"),
+        ("GET", "/keys/sessions/{token}"),
+        ("POST", "/uploads/{token}"),
+    ):
+        assert any(
+            "request" in line and f"method={method}" in line and f"path={path}" in line
+            for line in routed
+        ), (method, path, routed)
+
+
+with subtest("drop-in key changes reach the deployed unit on restart"):
+    psql(
+        """insert into users (id, username, display_name) values (202, 'bob', 'Bob');
+           with created as (insert into library (kind) values ('personal') returning id)
+           insert into personal_libraries (user_id, library_id) select 202, id from created"""
+    )
+    session_token, login_key = issue_login_key()
+    create_attachment(recovery, "RCVR2222", "recovery.txt")
+    pending = authorize_upload(recovery, "RCVR2222", "recovery.txt", b"hello")
+    override = "/run/systemd/system/xotero.service.d/test-recovery.conf"
+    machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
+    try:
+        for mode, setting, owner, write in (
+            ("removed", "UnsetEnvironment=XOTERO_KEYS", None, None),
+            ("restricted", "Environment=XOTERO_KEYS=ro:%d/key-recovery", 101, False),
+            ("reassigned", "Environment=XOTERO_RECOVERY_USER_ID=202", 202, True),
+        ):
+            machine.succeed(
+                f"printf '%s\\n' '[Service]' {shlex.quote(setting)} > {override} && "
+                "systemctl daemon-reload"
+            )
+            restart_xotero()
+            before = body_admission_snapshot()
+            assert upload_status(pending, "hello") == "403", mode
+            assert body_admission_snapshot() == before, mode
+            if owner is None:
+                assert http_code("/keys/current", recovery) == "403", mode
+            else:
+                key = get_json("/keys/current", recovery)
+                assert key["userID"] == owner, (mode, key)
+                assert key["access"]["user"].get("write", False) == write, (mode, key)
+            assert http_code("/keys/current", login_key) == "200", mode
+            assert poll_login_session(session_token)["apiKey"] == login_key, mode
+            assert http_code("/keys/current", "xotero-dev-key") == "403", mode
+    finally:
+        machine.succeed(f"rm -f {override} && systemctl daemon-reload")
+        restart_xotero()
+    assert upload_status(pending, "hello") == "201"
+    assert register_status(recovery, "RCVR2222", pending) == "204"
+    assert (
+        machine.succeed(
+            f"curl -fsSL {api_headers} -H 'Zotero-API-Key: {recovery}' "
+            f"{base}/users/101/items/RCVR2222/file"
+        )
+        == "hello"
+    )
+
+
+with subtest("login collisions read the KDF key systemd delivers"):
+    kdf_credential = "/run/credentials/xotero.service/login-kdf-key"
+    machine.succeed(f"cmp {kdf_credential} /etc/xotero-test/kdf")
+    collision_session = create_login_session()["sessionToken"]
+    collision_script = f"""
+import hashlib
+import hmac
+import pathlib
+alphabet = b"23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
+kdf = pathlib.Path({kdf_credential!r}).read_bytes().rstrip(b"\\r\\n")
+key = bytearray()
+counter = 0
+while len(key) < 24:
+    digest = hmac.digest(kdf, b"xotero login api key\\0" + {collision_session!r}.encode()
+                         + counter.to_bytes(4, "big"), hashlib.sha256)
+    key.extend(alphabet[byte % len(alphabet)] for byte in digest if byte < 231)
+    counter += 1
+pathlib.Path("/run/xotero-collision").write_bytes(bytes(key[:24]))
+"""
+    machine.succeed(f"python3 -c {shlex.quote(collision_script)}")
+    count = psql("select count(*) from api_keys")
+    override = "/run/systemd/system/xotero.service.d/test-collision.conf"
+    try:
+        machine.succeed(
+            f"printf '%s\\n' '[Service]' "
+            "'LoadCredential=key-collision:/run/xotero-collision' "
+            "'Environment=XOTERO_KEYS=rw:%d/key-collision' "
+            f"> {override} && systemctl daemon-reload"
+        )
+        restart_xotero()
+        assert approve_login_session(collision_session) == "409"
+        assert psql("select count(*) from api_keys") == count
+        assert poll_login_session(collision_session)["status"] == "pending"
+    finally:
+        machine.succeed(
+            f"rm -f {override} /run/xotero-collision && systemctl daemon-reload"
+        )
+        restart_xotero()
+
+
+with subtest("systemd stop of an in-flight upload leaves the row startup discards"):
+    assert (
+        machine.succeed("systemctl show -P KillSignal xotero.service").strip() == "15"
+    )
+    size = 1048576
+    create_attachment(recovery, "STPUPL22", "stopped.bin")
+    stalled = authorize_upload(recovery, "STPUPL22", "stopped.bin", bytes(size))
+    stalled_hash = hashlib.sha256(stalled.encode()).hexdigest()
+    pending_row = (
+        "select state || ' ' || (expires_at = 'infinity') || ' ' "
+        "|| (gc_attempted_at is not null) from pending_uploads "
+        f"where token_hash = decode('{stalled_hash}', 'hex')"
+    )
+    client = f"""
+import socket
+import time
+connection = socket.create_connection(("127.0.0.1", 8189))
+connection.sendall(
+    b"POST /uploads/{stalled} HTTP/1.1\\r\\nHost: localhost:8189\\r\\n"
+    b"Content-Length: {size}\\r\\n\\r\\n" + bytes(4096)
+)
+time.sleep(60)
+"""
+    python = machine.succeed("command -v python3").strip()
+    client_unit = "ops-stalled-upload.service"
+    machine.succeed(
+        shlex.join(
+            [
+                "systemd-run",
+                f"--unit={client_unit}",
+                "--collect",
+                "-p",
+                "RuntimeMaxSec=60s",
+                python,
+                "-c",
+                client,
+            ]
+        )
+    )
+    try:
+        machine.wait_until_succeeds(
+            f"sudo -u xotero psql -At -d xotero -c {shlex.quote(pending_row)} "
+            "| grep -qx 'uploading false false'",
+            timeout=timedelta(seconds=10),
+        )
+        cursor = journal_cursor()
+        machine.succeed("timeout 40s systemctl stop xotero.service")
+        journal = unit_journal(cursor)
+        assert "shutdown timed out while draining HTTP connections" in journal, journal
+        assert "exit-code\nexited\n1\n" in journal, journal
+        assert "timed out. Killing" not in journal, journal
+        assert psql(pending_row) == "uploading false false"
+        assert_port_closed()
+    finally:
+        machine.execute(f"systemctl stop {client_unit}")
+    start_xotero()
+    assert psql(pending_row) == "discarded true true"
+    assert register_status(recovery, "STPUPL22", stalled) == "400"
+
+
+with subtest("keyless OIDC starts without an implicit recovery credential"):
+    keyless.wait_for_unit("xotero.service")
+    keyless.wait_for_open_port(8189)
+    keyless.succeed(
+        "! systemctl show xotero.service -p Environment | grep -q XOTERO_KEYS="
+    )
+    keyless_script = """
+import http.client
+import json
+import pathlib
+import urllib.parse
+
+def request(method, path, body=None, headers=None):
+    connection = http.client.HTTPConnection("localhost", 8189, timeout=10)
+    try:
+        connection.request(method, path, body, headers or {})
+        response = connection.getresponse()
+        data = response.read()
+        return response.status, data
+    finally:
+        connection.close()
+
+for token in ("", "xotero-dev-key", "recoverytoken", "unknown-token"):
+    status, _ = request("GET", "/keys/current", headers={"Zotero-API-Key": token})
+    assert status == 403
+status, data = request("POST", "/keys/sessions")
+assert status == 201
+session = json.loads(data)["sessionToken"]
+status, _ = request("POST", "/login", urllib.parse.urlencode({"session": session}), {
+    "Content-Type": "application/x-www-form-urlencoded",
+    "X-Xotero-OIDC-Issuer": "https://id.example.test",
+    "X-Xotero-OIDC-Subject": "alice-subject",
+})
+assert status == 200
+status, data = request("GET", "/keys/sessions/" + session)
+result = json.loads(data)
+assert status == 200 and result["status"] == "completed" and result["userID"] == 1
+key = result["apiKey"]
+status, data = request("GET", "/keys/current", headers={"Zotero-API-Key": key})
+assert status == 200 and json.loads(data)["userID"] == 1
+pathlib.Path("/run/keyless-replay.json").write_text(json.dumps([session, key]))
+print("keyless login, poll, DB-key authentication and dev-key denial passed")
+"""
+    keyless.succeed(f"python3 -c {shlex.quote(keyless_script)}")
+    keyless.succeed("systemctl restart xotero.service")
+    keyless.wait_for_unit("xotero.service")
+    keyless.wait_for_open_port(8189)
+    replay_script = """
+import http.client
+import json
+import pathlib
+session, expected = json.loads(pathlib.Path("/run/keyless-replay.json").read_text())
+connection = http.client.HTTPConnection("localhost", 8189, timeout=10)
+try:
+    connection.request("GET", "/keys/sessions/" + session)
+    response = connection.getresponse()
+    assert response.status == 200
+    assert json.loads(response.read())["apiKey"] == expected
+finally:
+    connection.close()
+pathlib.Path("/run/keyless-replay.json").unlink()
+print("keyless stable-KDF replay passed")
+"""
+    keyless.succeed(f"python3 -c {shlex.quote(replay_script)}")
 
 
 with subtest("failed migrations retry up to the start limit without listening"):

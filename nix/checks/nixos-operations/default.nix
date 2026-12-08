@@ -23,6 +23,10 @@ testPkgs.testers.runNixOSTest {
       publicUrl = "http://localhost:8189";
       recoveryUserId = 101;
       keys.recovery.file = testPkgs.writeText "xotero-recovery-key" "recoverytoken";
+      keys.readonly = {
+        file = testPkgs.writeText "xotero-readonly-recovery-key" "recoveryreadonly";
+        readOnly = true;
+      };
       inherit (common) loginKdfKeyFile;
       s3 = {
         inherit (common.s3) endpoint accessKeyFile secretKeyFile;
@@ -58,9 +62,24 @@ testPkgs.testers.runNixOSTest {
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql
+      testPkgs.python3
       testPkgs.unzip
       testPkgs.xotero
     ];
+  };
+
+  nodes.keyless = {
+    imports = [
+      self.nixosModules.xotero
+      (common.seedServiceIdentity { subject = "alice-subject"; })
+    ];
+    services.xotero = {
+      enable = true;
+      bind = "127.0.0.1:8189";
+      publicUrl = "http://localhost:8189";
+      inherit (common) loginKdfKeyFile s3;
+    };
+    environment.systemPackages = [ testPkgs.python3 ];
   };
 
   nodes.restore = {
