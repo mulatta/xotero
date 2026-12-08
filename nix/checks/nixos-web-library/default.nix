@@ -2,6 +2,7 @@
   inputs,
   pkgs,
   crossOrigin ? false,
+  fullCoverage ? !crossOrigin,
 }:
 
 let
@@ -331,7 +332,9 @@ testPkgs.testers.runNixOSTest {
     ];
   };
 
-  testScript = builtins.replaceStrings [ "@apiOrigin@" ] [ "https://${apiHost}" ] (
-    builtins.readFile ./test.py
-  );
+  testScript =
+    builtins.replaceStrings
+      [ "@apiOrigin@" "@fullCoverage@" ]
+      [ "https://${apiHost}" (testPkgs.lib.boolToString fullCoverage) ]
+      (builtins.readFile ./test.py);
 }

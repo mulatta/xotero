@@ -8,6 +8,7 @@ title = f"Private Web Library book {uuid.uuid4().hex}"
 term = "index" + uuid.uuid4().hex
 content = f"The manuscript contains {term}."
 api_origin = "@apiOrigin@"
+full_coverage = "@fullCoverage@" == "true"
 start_all()
 machine.wait_for_unit("rustfs.service")
 machine.wait_for_unit("xotero.service")
@@ -120,28 +121,29 @@ with subtest("Web Library serves the configured page at root and browser routes"
     )
     assert status == "404", status
 
-with subtest("HTTPS serves the pinned Web Library assets"):
-    for path, media_types in (
-        ("zotero-web-library.js", ("text/javascript", "application/javascript")),
-        ("zotero-web-library.css", ("text/css",)),
-        ("reader/reader.html", ("text/html",)),
-        ("note-editor/editor.html", ("text/html",)),
-        ("pdf-worker/worker.js", ("text/javascript", "application/javascript")),
-        ("locales/locales-en-US.xml", ("application/xml", "text/xml")),
-        ("fonts/36AC02_5_0.woff2", ("font/woff2",)),
-    ):
-        status, media_type, size = machine.succeed(
-            "curl --fail --silent --show-error --max-time 15 "
-            "--cacert /run/web-library-tls/ca.pem --output /dev/null "
-            "--write-out '%{http_code} %{content_type} %{size_download}' "
-            f"https://library.example.test/static/web-library/{path}"
-        ).split()
-        assert status == "200" and media_type in media_types and int(size) > 0, (
-            path,
-            status,
-            media_type,
-            size,
-        )
+if full_coverage:
+    with subtest("HTTPS serves the pinned Web Library assets"):
+        for path, media_types in (
+            ("zotero-web-library.js", ("text/javascript", "application/javascript")),
+            ("zotero-web-library.css", ("text/css",)),
+            ("reader/reader.html", ("text/html",)),
+            ("note-editor/editor.html", ("text/html",)),
+            ("pdf-worker/worker.js", ("text/javascript", "application/javascript")),
+            ("locales/locales-en-US.xml", ("application/xml", "text/xml")),
+            ("fonts/36AC02_5_0.woff2", ("font/woff2",)),
+        ):
+            status, media_type, size = machine.succeed(
+                "curl --fail --silent --show-error --max-time 15 "
+                "--cacert /run/web-library-tls/ca.pem --output /dev/null "
+                "--write-out '%{http_code} %{content_type} %{size_download}' "
+                f"https://library.example.test/static/web-library/{path}"
+            ).split()
+            assert status == "200" and media_type in media_types and int(size) > 0, (
+                path,
+                status,
+                media_type,
+                size,
+            )
 
 status, output = machine.execute(
     "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
@@ -289,33 +291,35 @@ if api_origin != "https://library.example.test":
             f"python /etc/xotero-test/origin_links.py {shlex.quote(api_origin)}"
         )
 
-with subtest("A reader opens the selected book's attachments in five fresh profiles"):
-    child_sql = """
-        insert into object (library_id, kind, key, version, data)
-        select library_id, 'item', fixture.key, 0,
-               jsonb_strip_nulls(jsonb_build_object(
-                   'key', fixture.key, 'version', 0, 'itemType', fixture.item_type,
-                   'title', fixture.title, 'parentItem', fixture.parent, 'date', fixture.year,
-                   'creators', case when fixture.author is not null then jsonb_build_array(
-                       jsonb_build_object('creatorType', 'author', 'firstName', 'Alex',
-                                          'lastName', fixture.author)) end,
-                   'linkMode', case when fixture.parent is not null then 'linked_url' end,
-                   'url', case when fixture.parent is not null then 'https://example.test/' end
-               ))
-        from personal_libraries
-        cross join (values
-            ('PARENT22', 'book', 'First source', null, 'Reed', '1994'),
-            ('PARENT33', 'book', 'Second source', null, 'Shaw', '2007'),
-            ('ATTACH22', 'attachment', 'First source appendix', 'PARENT22', null, null),
-            ('ATTACH33', 'attachment', 'Second source appendix', 'PARENT33', null, null)
-        ) fixture(key, item_type, title, parent, author, year)
-        where user_id = 101
-    """
-    machine.succeed(
-        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(child_sql)}"
-    )
+attachment_parent_sql = """
+    insert into object (library_id, kind, key, version, data)
+    select library_id, 'item', fixture.key, 0,
+           jsonb_strip_nulls(jsonb_build_object(
+               'key', fixture.key, 'version', 0, 'itemType', fixture.item_type,
+               'title', fixture.title, 'parentItem', fixture.parent, 'date', fixture.year,
+               'creators', case when fixture.author is not null then jsonb_build_array(
+                   jsonb_build_object('creatorType', 'author', 'firstName', 'Alex',
+                                      'lastName', fixture.author)) end,
+               'linkMode', case when fixture.parent is not null then 'linked_url' end,
+               'url', case when fixture.parent is not null then 'https://example.test/' end
+           ))
+    from personal_libraries
+    cross join (values
+        ('PARENT22', 'book', 'First source', null, 'Reed', '1994'),
+        ('PARENT33', 'book', 'Second source', null, 'Shaw', '2007'),
+        ('ATTACH22', 'attachment', 'First source appendix', 'PARENT22', null, null),
+        ('ATTACH33', 'attachment', 'Second source appendix', 'PARENT33', null, null)
+    ) fixture(key, item_type, title, parent, author, year)
+    where user_id = 101
+"""
+machine.succeed(
+    f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(attachment_parent_sql)}"
+)
+
+with subtest("A reader opens the selected book's attachments in fresh profiles"):
     failed_profiles = []
-    for profile in range(1, 6):
+    profiles = range(1, 6) if full_coverage else (1,)
+    for profile in profiles:
         status, output = machine.execute(
             f"cd /etc/xotero-test && python -m attachment_exploration {profile} {shlex.quote(api_origin)}"
         )
@@ -325,10 +329,13 @@ with subtest("A reader opens the selected book's attachments in five fresh profi
             failed_profiles.append(profile)
     assert not failed_profiles, failed_profiles
 
-with subtest("A reader downloads two selected books in three formats"):
+with subtest("A reader exports two books and receives IDs from the configured API"):
     machine.wait_for_unit("xotero-translation.service")
     machine.wait_for_open_port(1969)
-    print(machine.succeed(f"cd /etc/xotero-test && python -m selected_exports {shlex.quote(api_origin)}"))
+    arguments = ["python", "-m", "selected_exports", api_origin]
+    if not full_coverage:
+        arguments.append("--csl-only")
+    print(machine.succeed("cd /etc/xotero-test && " + shlex.join(arguments)))
 
 with subtest("Add File attaches the upload to the selected personal book"):
     machine.succeed(
@@ -517,62 +524,63 @@ with subtest("Disabled streaming opens no WebSocket"):
         )
         machine.wait_for_open_port(8189)
 
-with subtest("Title and creator sorting and virtual list selection survive reloading"):
-    sorting_sql = """
-        insert into object (library_id, kind, key, version, data)
-        select library_id, 'collection', fixture.key, 0,
-               jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name)
-        from personal_libraries
-        cross join (values ('SRTCQ222', 'Sort fixtures'), ('TTLCQ222', 'Title sort fixtures'))
-            fixture(key, name)
-        where user_id = 101;
-        insert into object (library_id, kind, key, version, data)
-        select library_id, 'item', fixture.key, 0, jsonb_build_object(
-            'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
-            'creators', fixture.creators, 'collections', jsonb_build_array('SRTCQ222'))
-        from personal_libraries cross join (values
-            ('SRTBK222', 'First', '[{"creatorType":"author","lastName":"Moss"}]'::jsonb),
-            ('SRTBK333', 'Second', '[]'::jsonb),
-            ('SRTBK444', 'Third', '[{"creatorType":"editor","lastName":"Zulu"},
-                                    {"creatorType":"author","lastName":"Able"}]'::jsonb)
-        ) fixture(key, title, creators)
-        where user_id = 101;
-        insert into object (library_id, kind, key, version, data)
-        select library_id, 'item', fixture.key, 0, jsonb_build_object(
-            'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
-            'collections', jsonb_build_array('TTLCQ222'))
-        from personal_libraries cross join (values
-            ('TTLBBK22', ''),
-            ('TTLBBK23', 'A Yarrow'),
-            ('TTLBBK24', 'An Ash'),
-            ('TTLBBK25', 'Cedar'),
-            ('TTLBBK26', 'The Alder'),
-            ('TTLBBK27', '“Willow”'),
-            ('TTLBBK28', 'Yew')
-        ) fixture(key, title)
-        where user_id = 101;
-        insert into object (library_id, kind, key, version, data)
-        select library_id, 'collection', 'PAGCQQ22', 0,
-               '{"key":"PAGCQQ22","version":0,"name":"Paging fixtures"}'
-        from personal_libraries where user_id = 101;
-        insert into object (library_id, kind, key, version, data)
-        select library_id, 'item', fixture.key, 0,
-               jsonb_build_object('key', fixture.key,
-                   'version', 0, 'itemType', 'book', 'title', 'Paging ' || fixture.number,
-                   'creators', '[]'::jsonb, 'collections', jsonb_build_array('PAGCQQ22'))
-        from personal_libraries cross join (
-            select 'PAGB' || translate(lpad(n::text, 4, '0'), '0123456789', '23456789AB') as key,
-                   lpad(n::text, 4, '0') as number
-            from generate_series(1, 80) as series(n)
-        ) fixture
-        where user_id = 101
-    """
-    machine.succeed(
-        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sorting_sql)}"
-    )
-    machine.succeed(
-        f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
-    )
+if full_coverage:
+    with subtest("Title and creator sorting and virtual list selection survive reloading"):
+        sorting_sql = """
+            insert into object (library_id, kind, key, version, data)
+            select library_id, 'collection', fixture.key, 0,
+                   jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name)
+            from personal_libraries
+            cross join (values ('SRTCQ222', 'Sort fixtures'), ('TTLCQ222', 'Title sort fixtures'))
+                fixture(key, name)
+            where user_id = 101;
+            insert into object (library_id, kind, key, version, data)
+            select library_id, 'item', fixture.key, 0, jsonb_build_object(
+                'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+                'creators', fixture.creators, 'collections', jsonb_build_array('SRTCQ222'))
+            from personal_libraries cross join (values
+                ('SRTBK222', 'First', '[{"creatorType":"author","lastName":"Moss"}]'::jsonb),
+                ('SRTBK333', 'Second', '[]'::jsonb),
+                ('SRTBK444', 'Third', '[{"creatorType":"editor","lastName":"Zulu"},
+                                        {"creatorType":"author","lastName":"Able"}]'::jsonb)
+            ) fixture(key, title, creators)
+            where user_id = 101;
+            insert into object (library_id, kind, key, version, data)
+            select library_id, 'item', fixture.key, 0, jsonb_build_object(
+                'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+                'collections', jsonb_build_array('TTLCQ222'))
+            from personal_libraries cross join (values
+                ('TTLBBK22', ''),
+                ('TTLBBK23', 'A Yarrow'),
+                ('TTLBBK24', 'An Ash'),
+                ('TTLBBK25', 'Cedar'),
+                ('TTLBBK26', 'The Alder'),
+                ('TTLBBK27', '“Willow”'),
+                ('TTLBBK28', 'Yew')
+            ) fixture(key, title)
+            where user_id = 101;
+            insert into object (library_id, kind, key, version, data)
+            select library_id, 'collection', 'PAGCQQ22', 0,
+                   '{"key":"PAGCQQ22","version":0,"name":"Paging fixtures"}'
+            from personal_libraries where user_id = 101;
+            insert into object (library_id, kind, key, version, data)
+            select library_id, 'item', fixture.key, 0,
+                   jsonb_build_object('key', fixture.key,
+                       'version', 0, 'itemType', 'book', 'title', 'Paging ' || fixture.number,
+                       'creators', '[]'::jsonb, 'collections', jsonb_build_array('PAGCQQ22'))
+            from personal_libraries cross join (
+                select 'PAGB' || translate(lpad(n::text, 4, '0'), '0123456789', '23456789AB') as key,
+                       lpad(n::text, 4, '0') as number
+                from generate_series(1, 80) as series(n)
+            ) fixture
+            where user_id = 101
+        """
+        machine.succeed(
+            f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sorting_sql)}"
+        )
+        machine.succeed(
+            f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
+        )
 
 with subtest(
     "Add By Identifier translates a local PubMed record and reports a missing PMID"

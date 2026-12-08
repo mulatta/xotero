@@ -1,6 +1,6 @@
+import argparse
 import json
 import re
-import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -53,7 +53,7 @@ def books(fmt: str, body: bytes) -> list[tuple[str, str, str]]:
     return sorted(result)
 
 
-def main(api_origin: str) -> None:
+def main(api_origin: str, csl_only: bool) -> None:
     expected = [
         ("First source", "Reed, Alex", "1994"),
         ("Second source", "Shaw, Alex", "2007"),
@@ -89,6 +89,8 @@ def main(api_origin: str) -> None:
             ("CSL-JSON", "csljson", "json", "application/json"),
             ("BibTeX", "bibtex", "bib", "application/x-bibtex"),
         ]:
+            if csl_only and fmt != "csljson":
+                continue
             page.get_by_role("button", name="Export", exact=True).click()
             with (
                 page.expect_download() as saved,
@@ -136,4 +138,8 @@ def main(api_origin: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("api_origin")
+    parser.add_argument("--csl-only", action="store_true")
+    args = parser.parse_args()
+    main(args.api_origin, args.csl_only)
