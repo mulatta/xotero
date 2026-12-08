@@ -1917,6 +1917,47 @@ with subtest("private-group listings match the 22a fixtures"):
     seed_historical_listing(303)
     check_listing_fixtures("private-group", listing_sets)
 
+with subtest("single-item PATCH rejections match the 22a fixtures"):
+    def rejection_state(library_id):
+        return json.loads(psql(
+            f"""select jsonb_build_object(
+                    'library', l.version, 'item', o.version, 'data', o.data,
+                    'deleted', coalesce(
+                        (select jsonb_agg(to_jsonb(d) order by d.kind, d.key)
+                         from deletion d where d.library_id = l.id), '[]'::jsonb))
+                from library l join object o on o.library_id = l.id
+                where l.id = {library_id} and o.kind = 'item' and o.key = 'BQQK2222'"""
+        ))
+
+    for scope, library_id in (("personal", 101), ("private-group", 303)):
+        with open(f"{contract_data}/{scope}.json") as fixture_file:
+            fixtures = {item["contract"]: item for item in json.load(fixture_file)}
+        before = rejection_state(library_id)
+        assert before["library"] == before["item"] == 18, (scope, before)
+        for suffix in ("stale-object", "absent-condition", "malformed-object"):
+            cid = f"{scope}.failure.{suffix}"
+            entry = fixtures[cid]
+            request, expected = entry["request"], entry["response"]
+            assert request["method"] == "PATCH" and not request["query"], request
+            extra_headers = " ".join(
+                f"-H {shlex.quote(f'{name}: {value}')}"
+                for name, value in request["headers"].items()
+                if name.lower() not in {"zotero-api-key", "zotero-api-version"}
+            )
+            payload = shlex.quote(json.dumps(request["body"]))
+            status, headers, body = listing_get(
+                f"{base}{request['path']}",
+                f"{listing_auth} -X PATCH {extra_headers} "
+                f"-H 'Content-Type: application/json' --data-binary {payload}",
+            )
+            assert status == expected["status"] and json.loads(body) == expected["body"], (
+                cid, status, body
+            )
+            for name in ("Content-Type", "Last-Modified-Version"):
+                assert headers.get(name.lower()) == expected["headers"].get(name), (cid, headers)
+            assert rejection_state(library_id) == before, cid
+
+
 with subtest("tag-and item listings match the 22a fixtures"):
     payload = json.dumps({
         "key": "TAND2222",
