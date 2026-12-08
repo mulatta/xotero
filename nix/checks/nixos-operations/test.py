@@ -406,6 +406,191 @@ for outcome in ("completed", "expired"):
         start_xotero()
 
 
+with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"):
+    url = f"{base}/keys/current"
+    curl = [
+        "curl",
+        "--silent",
+        "--show-error",
+        *shlex.split(api_headers),
+        "-H",
+        f"Zotero-API-Key: {recovery}",
+    ]
+    healthy = shlex.join(
+        [*curl, "--max-time", "5", "--write-out", "\n%{http_code}", url]
+    )
+
+    def healthy_key():
+        body, _, status = machine.succeed(healthy).rpartition("\n")
+        assert status == "200", status
+        return json.loads(body)
+
+    key_before = healthy_key()
+    assert key_before["userID"] == 101
+    library_before = psql("select version from library where id = 1")
+    saved_before = psql("select value from shutdown_probe")
+    main_pid_before = machine.succeed(
+        "systemctl show -p MainPID --value xotero.service"
+    ).strip()
+    assert main_pid_before.isdigit() and main_pid_before != "0"
+    stop_properties = machine.succeed(
+        "systemctl show -p TimeoutStopUSec -p KillSignal xotero.service"
+    ).splitlines()
+
+    waiter_pids = """
+        select distinct pid from pg_locks
+        where database = (select oid from pg_database where datname = current_database())
+          and relation = 'users'::regclass and mode = 'AccessShareLock' and not granted
+    """
+    occupied = shlex.join(
+        [
+            "sudo",
+            "-u",
+            "xotero",
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-At",
+            "-d",
+            "xotero",
+            "-c",
+            f"select count(*) from ({waiter_pids}) waiting",
+        ]
+    )
+    occupants = f"select coalesce(json_agg(pid order by pid), '[]') from ({waiter_pids}) waiting"
+    scratch = machine.succeed("sudo -u xotero mktemp -d /tmp/ops-pool.XXXXXX").strip()
+    assert scratch.startswith("/tmp/ops-pool."), scratch
+    release = f"{scratch}/release"
+    lock_unit = "ops-pool-lock.service"
+    request_unit = "ops-pool-waiters.service"
+    release_lock = shlex.join(["touch", release])
+    try:
+        barrier = (
+            "begin;\nlock table users in access exclusive mode;\n"
+            rf"\! while test ! -f {shlex.quote(release)}; do sleep 0.1; done"
+            "\ncommit;\n"
+        )
+        lock_file = f"{scratch}/lock.sql"
+        machine.succeed(f"printf %s {shlex.quote(barrier)} > {shlex.quote(lock_file)}")
+        machine.succeed(
+            shlex.join(
+                [
+                    "systemd-run",
+                    f"--unit={lock_unit}",
+                    "--collect",
+                    "-p",
+                    "RuntimeMaxSec=75s",
+                    "--setenv=PATH=/run/current-system/sw/bin",
+                    "--uid=xotero",
+                    "psql",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-d",
+                    "xotero",
+                    "-f",
+                    lock_file,
+                ]
+            )
+        )
+        wait_for_user_lock("AccessExclusiveLock", "true")
+        waiters = [
+            *curl,
+            "--fail",
+            "--max-time",
+            "65",
+            "--parallel",
+            "--parallel-immediate",
+            "--parallel-max",
+            "10",
+        ]
+        for index in range(10):
+            waiters.extend(["--output", f"{scratch}/waiter-{index}.json", url])
+        machine.succeed(
+            shlex.join(
+                [
+                    "systemd-run",
+                    f"--unit={request_unit}",
+                    "--collect",
+                    "-p",
+                    "RuntimeMaxSec=70s",
+                    "--setenv=PATH=/run/current-system/sw/bin",
+                    *waiters,
+                ]
+            )
+        )
+        try:
+            machine.wait_until_succeeds(
+                f"{occupied} | grep -qx 10", timeout=timedelta(seconds=7)
+            )
+            blocked_before = json.loads(psql(occupants))
+            assert len(blocked_before) == 10, blocked_before
+            cursor = journal_cursor()
+            status, elapsed, size = machine.succeed(
+                shlex.join(
+                    [
+                        *curl,
+                        "--max-time",
+                        "45",
+                        "--output",
+                        "/dev/null",
+                        "--write-out",
+                        "%{http_code} %{time_total} %{size_download}",
+                        url,
+                    ]
+                )
+            ).split()
+            assert status == "500" and int(size) == 0, (status, elapsed, size)
+            machine.succeed("journalctl --sync")
+            journal = unit_journal(cursor)
+            assert any(
+                "API key authentication" in line
+                and "pool timed out while waiting for an open connection" in line
+                for line in journal.splitlines()
+            ), journal
+            assert json.loads(psql(occupants)) == blocked_before
+        finally:
+            machine.succeed(release_lock)
+        machine.wait_until_succeeds(
+            "jq -s -e 'length == 10 and all(.[]; .userID == 101)' "
+            + shlex.quote(scratch)
+            + "/waiter-*.json",
+            timeout=timedelta(seconds=10),
+        )
+    finally:
+        machine.succeed(release_lock)
+        machine.execute(
+            shlex.join(["timeout", "12s", "systemctl", "stop", lock_unit, request_unit])
+        )
+        machine.succeed(shlex.join(["rm", "-r", scratch]))
+
+    machine.wait_for_open_port(8189)
+    assert (
+        machine.succeed("systemctl show -p MainPID --value xotero.service").strip()
+        == main_pid_before
+    )
+    assert healthy_key() == key_before
+    assert psql("select version from library where id = 1") == library_before
+    assert psql("select value from shutdown_probe") == saved_before
+    print(
+        "O01_POOL_BASELINE",
+        json.dumps(
+            {
+                "pool_waiters": len(blocked_before),
+                "queued_http_status": int(status),
+                "queued_http_seconds": float(elapsed),
+                "queued_response_bytes": int(size),
+                "resumed_waiters": 10,
+                "recovery_http_status": 200,
+                "same_main_pid": True,
+                "committed_state_preserved": True,
+                "stop_properties": stop_properties,
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
+
+
 with subtest("liveness stays up while readiness tracks dependencies"):
 
     def probe_status(path):
