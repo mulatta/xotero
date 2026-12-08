@@ -2357,14 +2357,8 @@ with subtest("personal and private-group bulk settings record fixture response m
                 )
                 state = setting_state(library_id, "tagColors")
                 assert state == expected_state, (cid, state)
-                print(
-                    "A06_BULK_SETTING_MEDIA " + json.dumps({
-                        "contract": cid,
-                        "expected": expected["headers"]["Content-Type"],
-                        "observed": headers.get("content-type"),
-                    }, sort_keys=True),
-                    flush=True,
-                )
+                assert "Content-Type" not in expected["headers"], (cid, expected)
+                assert "content-type" not in headers, (cid, headers)
             finally:
                 psql(
                     f"""begin;
