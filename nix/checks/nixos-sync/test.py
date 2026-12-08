@@ -2159,6 +2159,42 @@ with subtest("personal and private-group search PUT, PATCH, and DELETE success m
     })
 
 
+def check_setting_fixture(entry, credentials=listing_auth):
+    cid = entry["contract"]
+    request, expected = entry["request"], entry["response"]
+    extra_headers = " ".join(
+        f"-H {shlex.quote(f'{name}: {header_value}')}"
+        for name, header_value in request["headers"].items()
+        if name.lower() not in {"zotero-api-key", "zotero-api-version"}
+    )
+    payload = request["body"]
+    body_arg = (
+        f"-H 'Content-Type:' --data-binary {shlex.quote(json.dumps(payload))}"
+        if payload is not None else ""
+    )
+    status, headers, body = listing_get(
+        f"{base}{request['path']}",
+        f"{credentials} -X {request['method']} {extra_headers} {body_arg}",
+    )
+    assert status == expected["status"], (cid, status, body)
+    for name in ("Content-Type", "Last-Modified-Version"):
+        assert headers.get(name.lower()) == expected["headers"].get(name), (cid, headers)
+    actual_body = json.loads(body) if body else None
+    assert actual_body == expected["body"], (cid, actual_body)
+
+
+def setting_state(library_id, key):
+    return json.loads(psql(
+        f"""select jsonb_build_object('library', l.version,
+            'version', s.version, 'value', s.value, 'deleted', d.version)
+            from library l
+            left join setting s on s.library_id = l.id and s.key = '{key}'
+            left join deletion d on d.library_id = l.id
+              and d.kind = 'setting' and d.key = '{key}'
+            where l.id = {library_id}"""
+    ))
+
+
 with subtest("personal and private-group settings read and single writes match fixtures"):
     original_version = listing_seed["library_version_start"]
     for scope, library_id in (("personal", 101), ("private-group", 303)):
@@ -2185,40 +2221,14 @@ with subtest("personal and private-group settings read and single writes match f
                     commit;"""
             )
             try:
-                extra_headers = " ".join(
-                    f"-H {shlex.quote(f'{name}: {header_value}')}"
-                    for name, header_value in request["headers"].items()
-                    if name.lower() not in {"zotero-api-key", "zotero-api-version"}
-                )
-                payload = request["body"]
-                body_arg = (
-                    f"-H 'Content-Type:' --data-binary {shlex.quote(json.dumps(payload))}"
-                    if payload is not None else ""
-                )
-                status, headers, body = listing_get(
-                    f"{base}{request['path']}",
-                    f"{listing_auth} -X {method} {extra_headers} {body_arg}",
-                )
-                assert status == expected["status"], (cid, status, body)
-                for name in ("Content-Type", "Last-Modified-Version"):
-                    assert headers.get(name.lower()) == expected["headers"].get(name), (cid, headers)
-                actual_body = json.loads(body) if body else None
-                assert actual_body == expected["body"], (cid, actual_body)
-                state = json.loads(psql(
-                    f"""select jsonb_build_object('library', l.version,
-                        'version', s.version, 'value', s.value, 'deleted', d.version)
-                        from library l
-                        left join setting s on s.library_id = l.id and s.key = 'tagColors'
-                        left join deletion d on d.library_id = l.id
-                          and d.kind = 'setting' and d.key = 'tagColors'
-                        where l.id = {library_id}"""
-                ))
+                check_setting_fixture(entry)
+                state = setting_state(library_id, "tagColors")
                 if method == "GET":
                     target = {"library": read_version, **original, "deleted": None}
                 elif method == "PUT":
                     written = int(expected["headers"]["Last-Modified-Version"])
                     target = {"library": written, "version": written,
-                              "value": payload["value"], "deleted": None}
+                              "value": request["body"]["value"], "deleted": None}
                 else:
                     deleted = int(expected["headers"]["Last-Modified-Version"])
                     target = {"library": deleted, "version": None, "value": None,
@@ -2233,6 +2243,71 @@ with subtest("personal and private-group settings read and single writes match f
                         update library set version = {original_version} where id = {library_id};
                         commit;"""
                 )
+
+
+with subtest("personal and private-group setting rejections match fixtures"):
+    member_key = "fixture-member-key"
+    member_auth = f"-H 'Zotero-API-Key: {member_key}' -H 'Zotero-API-Version: 3'"
+    member_hash = hashlib.sha256(member_key.encode()).hexdigest()
+    psql(
+        f"""begin;
+            insert into group_memberships (group_id, user_id, role) values (303, 1, 'member');
+            insert into api_keys (id, user_id, name, token_hash)
+            values (7109, 1, 'setting fixture member', decode('{member_hash}', 'hex'));
+            insert into api_key_user_permissions (api_key_id, library) values (7109, true);
+            insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
+            values (7109, 1, 303, true, true);
+            commit;"""
+    )
+    original_version = listing_seed["library_version_start"]
+    try:
+        for scope, library_id in (("personal", 101), ("private-group", 303)):
+            with open(f"{contract_data}/{scope}.json") as fixture_file:
+                fixtures = {item["contract"]: item for item in json.load(fixture_file)}
+            color = fixtures[f"{scope}.setting.get"]["response"]["body"]["value"]
+            cases = [
+                ("setting-missing", "tagColors", 18, None, None, listing_auth),
+                ("setting-stale", "tagColors", 19, 18, color, listing_auth),
+            ]
+            if scope == "private-group":
+                cases.append(
+                    ("admin-only-setting", "attachmentRenameTemplate", 18, 17,
+                     "{{ creator }}", member_auth)
+                )
+            for suffix, key, starting_version, setting_version, value, credentials in cases:
+                cid = f"{scope}.failure.{suffix}"
+                entry = fixtures[cid]
+                request = entry["request"]
+                assert request["path"].rsplit("/", 1)[1] == key and not request["query"], request
+                if setting_version is not None:
+                    payload = json.dumps(value).replace("'", "''")
+                    psql(
+                        f"""insert into setting (library_id, key, version, value)
+                            values ({library_id}, '{key}', {setting_version}, '{payload}');"""
+                    )
+                try:
+                    psql(f"update library set version = {starting_version} where id = {library_id}")
+                    before = {"library": starting_version, "version": setting_version,
+                              "value": value, "deleted": None}
+                    assert setting_state(library_id, key) == before, cid
+                    check_setting_fixture(entry, credentials)
+                    assert setting_state(library_id, key) == before, cid
+                finally:
+                    psql(
+                        f"""begin;
+                            delete from setting where library_id = {library_id} and key = '{key}';
+                            delete from deletion where library_id = {library_id}
+                              and kind = 'setting' and key = '{key}';
+                            update library set version = {original_version} where id = {library_id};
+                            commit;"""
+                    )
+    finally:
+        psql(
+            """begin;
+                delete from api_keys where id = 7109;
+                delete from group_memberships where group_id = 303 and user_id = 1;
+                commit;"""
+        )
 
 
 with subtest("personal listings match the 22a fixtures"):
