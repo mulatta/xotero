@@ -17,6 +17,7 @@ STORAGE_URL = f"http://127.0.0.1:9000/zotero/{FILENAME}"
 FIRST_PAGE = "First reader page"
 SECOND_PAGE = "Second reader page"
 ANNOTATION = "Stored reader annotation"
+READER_ROOT = UI_ORIGIN + "/static/web-library/reader/"
 
 
 def pdf_fixture() -> bytes:
@@ -181,9 +182,30 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             context.expect_event(
                 "response", predicate=lambda r: matches(r, STORAGE_URL)
             ) as download,
+            context.expect_event(
+                "response", predicate=lambda r: matches(r, READER_ROOT + "reader.js")
+            ) as script,
+            context.expect_event(
+                "response", predicate=lambda r: matches(r, READER_ROOT + "reader.css")
+            ) as stylesheet,
             library.expect_popup() as opened,
         ):
             title.dblclick()
+        assets = {}
+        for asset, media_types in (
+            (script.value, {"application/javascript", "text/javascript"}),
+            (stylesheet.value, {"text/css"}),
+        ):
+            media_type = (asset.header_value("content-type") or "").split(";", 1)[0]
+            assert asset.status == 200 and media_type in media_types, (
+                asset.url,
+                asset.status,
+                media_type,
+            )
+            assets[urlsplit(asset.url).path] = {
+                "status": asset.status,
+                "contentType": media_type,
+            }
         popup = opened.value
         assert f"/items/{PDF_KEY}/" in urlsplit(popup.url).path, urlsplit(
             popup.url
@@ -374,6 +396,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         assert revoked == [204, 401], revoked
         receipt = {
             "apiOrigin": api_origin,
+            "readerAssets": assets,
             "pdfStatus": response.status,
             "rangeStatus": range_read[0],
             "contentRange": range_read[1],

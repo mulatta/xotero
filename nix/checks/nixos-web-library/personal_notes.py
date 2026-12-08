@@ -11,7 +11,8 @@ from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 INITIAL = "Transcribe the first page."
 EDITED = "Transcribe the first page and its margin."
 API_PATH = "/xotero/web/api/"
-EDITOR_PATH = "/static/web-library/note-editor/editor.html"
+EDITOR_ROOT = "/static/web-library/note-editor/"
+EDITOR_PATH = EDITOR_ROOT + "editor.html"
 
 
 def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
@@ -38,8 +39,27 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
                 r.request.method == "POST" and r.url.partition("?")[0] == items_url
             )
         ) as create,
+        page.expect_response(UI_ORIGIN + EDITOR_ROOT + "editor.js") as script,
+        page.expect_response(UI_ORIGIN + EDITOR_ROOT + "editor.css") as stylesheet,
     ):
         button.click()
+
+    assets = {}
+    for response, media_types in (
+        (script.value, {"application/javascript", "text/javascript"}),
+        (stylesheet.value, {"text/css"}),
+    ):
+        media_type = (response.header_value("content-type") or "").split(";", 1)[0]
+        assert response.status == 200 and media_type in media_types, (
+            response.url,
+            response.status,
+            media_type,
+        )
+        assets[urlsplit(response.url).path] = {
+            "status": response.status,
+            "contentType": media_type,
+        }
+    receipt["editorAssets"] = assets
 
     assert template.value.status == 200, template.value.text()
     assert template.value.json()["itemType"] == "note"
