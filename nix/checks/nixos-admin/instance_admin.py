@@ -41,25 +41,12 @@ def sql(database, statement, params=None):
         return cursor.fetchall() if cursor.description is not None else []
 
 
-def database(name, legacy=False):
+def database(name):
     name = "checkpoint13_" + name
     subprocess.run(
         ["sudo", "-u", "postgres", "createdb", "-O", "xotero", name], check=True
     )
     databases.append(name)
-    if legacy:
-        subprocess.run(
-            [
-                "env",
-                "DATABASE_URL=postgres://xotero@127.0.0.1/" + name,
-                "sqlx",
-                "migrate",
-                "run",
-                "--source",
-                "/etc/xotero-test/v15-migrations",
-            ],
-            check=True,
-        )
     return name
 
 
@@ -92,7 +79,6 @@ def prepare_first_admin(database):
     sql(database, "alter table users alter column id restart with 101")
     result = init_admin(database)
     assert result.returncode == 0, result.stdout
-    sql(database, "update personal_libraries set library_id=1 where user_id=101")
 
 
 def start(
@@ -267,18 +253,7 @@ try:
     receipts["explicit_initialization"] = True
 
     concurrent_db = database("concurrent")
-    subprocess.run(
-        [
-            "env",
-            "DATABASE_URL=postgres://xotero@127.0.0.1/" + concurrent_db,
-            "sqlx",
-            "migrate",
-            "run",
-            "--source",
-            "/etc/xotero-test/current-migrations",
-        ],
-        check=True,
-    )
+    migrate(concurrent_db)
     with (
         connect(concurrent_db) as blocker,
         concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
@@ -308,43 +283,45 @@ try:
     ) == [(1,)]
     receipts["concurrent_first_bootstrap"] = True
 
-    upgrade = database("upgrade", legacy=True)
+    conflict_db = database("conflict")
+    migrate(conflict_db)
+    sql(conflict_db, "insert into library(kind) values('personal')")
     sql(
-        upgrade,
+        conflict_db,
         """insert into users(id,username,display_name) values
         (101,'existing','Existing'),(202,'other','Other') returning id""",
     )
     sql(
-        upgrade,
+        conflict_db,
         "insert into personal_libraries(user_id,library_id) values(101,1) returning user_id",
     )
     sql(
-        upgrade,
+        conflict_db,
         """insert into external_identities(issuer,subject,user_id)
         values('https://id.example.test','secret-claim-conflict',202) returning user_id""",
     )
     sql(
-        upgrade,
+        conflict_db,
         "insert into library(id,version,kind) values(33,17,'group') returning id",
     )
-    with connect(upgrade) as fixture:
+    with connect(conflict_db) as fixture:
         fixture.execute("""insert into groups(id,library_id,owner_user_id,name,version)
             values(303,33,101,'Preserved private group',7)""")
         fixture.execute("""insert into group_memberships(group_id,user_id,role)
             values(303,101,'owner'),(303,202,'admin')""")
     sql(
-        upgrade,
+        conflict_db,
         """insert into object(library_id,kind,key,version,data)
         values(1,'item','PRESRV22',3,'{"itemType":"book","title":"Private fixture"}'),
               (33,'item','GROUP222',17,'{"itemType":"book","title":"Group fixture"}') returning key""",
     )
     sql(
-        upgrade,
+        conflict_db,
         """insert into api_keys(id,user_id,name,token_hash)
         values(401,101,'Preserved key',decode(repeat('42',32),'hex')) returning id""",
     )
     sql(
-        upgrade,
+        conflict_db,
         """insert into api_key_user_permissions(api_key_id,library,notes,write,files)
         values(401,true,true,true,true) returning api_key_id""",
     )
@@ -354,40 +331,23 @@ try:
         (select jsonb_agg(to_jsonb(p) order by user_id) from personal_libraries p),
         (select jsonb_agg(to_jsonb(g) order by id) from groups g),
         (select jsonb_agg(to_jsonb(m) order by group_id,user_id) from group_memberships m),
-        (select jsonb_agg(to_jsonb(o)-'sort_creator'-'sort_title' order by library_id,kind,key) from object o),
+        (select jsonb_agg(to_jsonb(o) order by library_id,kind,key) from object o),
         (select jsonb_agg(to_jsonb(k) order by id) from api_keys k),
         (select jsonb_agg(to_jsonb(p) order by api_key_id) from api_key_user_permissions p))"""
-    preserved = sql(upgrade, snapshot)
-    before = sql(
-        upgrade, "select version,checksum from _sqlx_migrations order by version"
-    )
-    migrate(upgrade)
-    assert sql(upgrade, snapshot) == preserved
-    assert sql(upgrade, "select sort_title from object order by library_id,key") == [
-        ("Private fixture",),
-        ("Group fixture",),
-    ]
-    assert reachable(upgrade) == 0
-    assert (
-        sql(
-            upgrade,
-            "select version,checksum from _sqlx_migrations where version<=15 order by version",
-        )
-        == before
-    )
-    sql(upgrade, "alter table users alter column id restart with 203")
-    result = init_admin(upgrade, subject="secret-claim-conflict")
+    preserved = sql(conflict_db, snapshot)
+    sql(conflict_db, "alter table users alter column id restart with 203")
+    result = init_admin(conflict_db, subject="secret-claim-conflict")
     assert result.returncode == 1, result.stdout
     assert "first administrator registration failed" in result.stdout
     assert "secret-claim-conflict" not in result.stdout
-    assert sql(upgrade, snapshot) == preserved
-    assert sql(upgrade, "select name from bootstrap_state") == [("identity",)]
-    assert sql(upgrade, "select count(*) from instance_admins") == [(0,)]
-    assert sql(upgrade, "select count(*) from audit_events") == [(0,)]
-    assert sql(upgrade, "select username,display_name from users where id=101") == [
+    assert sql(conflict_db, snapshot) == preserved
+    assert sql(conflict_db, "select name from bootstrap_state") == []
+    assert sql(conflict_db, "select count(*) from instance_admins") == [(0,)]
+    assert sql(conflict_db, "select count(*) from audit_events") == [(0,)]
+    assert sql(conflict_db, "select username,display_name from users where id=101") == [
         ("existing", "Existing")
     ]
-    receipts["populated_upgrade_conflict_atomic"] = True
+    receipts["populated_init_conflict_atomic"] = True
 
     race = database("race")
     prepare_first_admin(race)
@@ -654,340 +614,10 @@ try:
     receipts["ordered_enrollment_revocation"] = True
     assert not any("secret-claim-conflict" in line for line in logs), logs
     assert sql(
-        upgrade,
+        conflict_db,
         "select count(*) from audit_events where row_to_json(audit_events)::text like '%secret-claim%'",
     ) == [(0,)]
     receipts["sanitized_durable_audit"] = True
-    upgrade18 = database("keys_upgrade18")
-    subprocess.run(
-        [
-            "env",
-            "DATABASE_URL=postgres://xotero@127.0.0.1/" + upgrade18,
-            "sqlx",
-            "migrate",
-            "run",
-            "--source",
-            "/etc/xotero-test/v18-migrations",
-        ],
-        check=True,
-    )
-    with connect(upgrade18) as fixture:
-        fixture.execute(
-            "insert into users(id,username,display_name) values(101,'owner','Owner')"
-        )
-        fixture.execute(
-            "insert into personal_libraries(user_id,library_id) values(101,1)"
-        )
-        fixture.execute(
-            "insert into external_identities(issuer,subject,user_id) values('https://id.example.test','owner',101)"
-        )
-        fixture.execute("insert into instance_admins(user_id) values(101)")
-        fixture.execute(
-            "insert into bootstrap_state(name) values('identity'),('instance-admin')"
-        )
-        fixture.execute("""insert into api_keys(id,user_id,name,token_hash) values
-            (401,101,'Preserved API',decode(repeat('44',32),'hex')),
-            (402,101,'Preserved Web',decode(repeat('55',32),'hex'))""")
-        fixture.execute("""insert into api_key_user_permissions(api_key_id,library,notes,write,files)
-            values(401,true,false,false,true),(402,true,true,true,true)""")
-        fixture.execute(
-            "insert into api_key_all_groups_permissions(api_key_id,library,write) values(401,true,false)"
-        )
-        fixture.execute("insert into library(id,version,kind) values(88,9,'group')")
-        fixture.execute(
-            "insert into groups(id,library_id,owner_user_id,name) values(808,88,101,'Preserved key group')"
-        )
-        fixture.execute(
-            "insert into group_memberships(group_id,user_id,role) values(808,101,'owner')"
-        )
-        fixture.execute("""insert into api_key_group_permissions(api_key_id,user_id,group_id,library,write)
-            values(401,101,808,true,true)""")
-        fixture.execute("""insert into web_sessions(token_hash,browser_hash,csrf_hash,origin,
-            user_id,library_id,issuer,subject,api_key_id) values(
-            decode(repeat('11',32),'hex'),decode(repeat('22',32),'hex'),decode(repeat('33',32),'hex'),
-            'https://library.example.test',101,1,'https://id.example.test','owner',402)""")
-    snapshot18 = """select jsonb_build_array(
-        (select jsonb_agg(to_jsonb(k) order by id) from api_keys k),
-        (select jsonb_agg(to_jsonb(p) order by api_key_id) from api_key_user_permissions p),
-        (select jsonb_agg(to_jsonb(p) order by api_key_id) from api_key_all_groups_permissions p),
-        (select jsonb_agg(to_jsonb(p)-'policy_limited' order by api_key_id,group_id) from api_key_group_permissions p),
-        (select jsonb_agg(to_jsonb(s) order by token_hash) from web_sessions s),
-        (select jsonb_agg(to_jsonb(e) order by issuer,subject) from external_identities e),
-        (select jsonb_agg(to_jsonb(m) order by group_id,user_id) from group_memberships m))"""
-    saved18 = sql(upgrade18, snapshot18)
-    checksums18 = sql(
-        upgrade18, "select version,checksum from _sqlx_migrations order by version"
-    )
-    start(upgrade18)
-    assert sql(upgrade18, snapshot18) == saved18
-    assert (
-        sql(
-            upgrade18,
-            "select version,checksum from _sqlx_migrations where version<=18 order by version",
-        )
-        == checksums18
-    )
-    assert sql(upgrade18, "select policy_limited from api_key_group_permissions") == [
-        (False,)
-    ]
-    assert sql(upgrade18, "select max(version) from _sqlx_migrations") == [(26,)]
-    print(
-        "CHECKPOINT16_UPGRADE "
-        + json.dumps(
-            {
-                "from": 18,
-                "to": 26,
-                "preserved_keys": 2,
-                "preserved_sessions": 1,
-                "preserved_personal_permissions": 2,
-                "preserved_all_group_permissions": 1,
-                "preserved_explicit_permissions": 1,
-                "legacy_explicit_policy_limited": False,
-                "checksums_preserved": True,
-            }
-        ),
-        flush=True,
-    )
-    upgrade19 = database("groups_upgrade19")
-    subprocess.run(
-        [
-            "env",
-            "DATABASE_URL=postgres://xotero@127.0.0.1/" + upgrade19,
-            "sqlx",
-            "migrate",
-            "run",
-            "--source",
-            "/etc/xotero-test/v19-migrations",
-        ],
-        check=True,
-    )
-    with connect(upgrade19) as fixture:
-        fixture.execute(
-            "insert into users(id,username,display_name) values(101,'owner','Owner')"
-        )
-        fixture.execute(
-            "insert into personal_libraries(user_id,library_id) values(101,1)"
-        )
-        fixture.execute(
-            "insert into external_identities(issuer,subject,user_id) values('https://id.example.test','owner',101)"
-        )
-        fixture.execute(
-            "insert into bootstrap_state(name) values('identity'),('instance-admin')"
-        )
-        fixture.execute("insert into instance_admins(user_id) values(101)")
-        fixture.execute("insert into library(id,version,kind) values(91,23,'group')")
-        fixture.execute(
-            "insert into groups(id,library_id,owner_user_id,name,version) values(901,91,101,'Preserved nineteen',13)"
-        )
-        fixture.execute(
-            "insert into group_memberships(group_id,user_id,role) values(901,101,'owner')"
-        )
-        fixture.execute("""insert into api_keys(id,user_id,name,token_hash)
-            values(401,101,'Nineteen key',decode(repeat('44',32),'hex'))""")
-        fixture.execute(
-            "insert into api_key_group_permissions(api_key_id,user_id,group_id,library,write,policy_limited) values(401,101,901,true,true,true)"
-        )
-        fixture.execute("""insert into pending_uploads(token_hash,library_id,group_id,authorizer_key_hash,
-            item_key,blob_key,md5,upload_md5,filename,filesize,mtime,state) values
-            (decode(repeat('77',32),'hex'),91,901,decode(repeat('44',32),'hex'),
-            'PEND2222','libraries/91/uploads/upgrade19','hash','hash','private.txt',4,1,'uploaded')""")
-        fixture.execute(
-            "select xotero_append_audit(101,101,'keys.create','success',gen_random_uuid())"
-        )
-        fixture.execute(
-            "select setval(pg_get_serial_sequence('groups','id'),1900,true)"
-        )
-    tables19 = (
-        "users",
-        "library",
-        "personal_libraries",
-        "external_identities",
-        "instance_admins",
-        "bootstrap_state",
-        "groups",
-        "group_memberships",
-        "api_keys",
-        "api_key_group_permissions",
-        "pending_uploads",
-        "audit_events",
-    )
-    saved19 = {
-        table: sql(
-            upgrade19,
-            "select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text) from "
-            + table
-            + " t",
-        )
-        for table in tables19
-    }
-    last_audit19 = sql(upgrade19, "select max(id) from audit_events")[0][0]
-    checksums19 = sql(
-        upgrade19, "select version,checksum from _sqlx_migrations order by version"
-    )
-    start(upgrade19)
-    for table in tables19:
-        value = (
-            "to_jsonb(t)-'subject_group_id'"
-            if table == "audit_events"
-            else "to_jsonb(t)"
-        )
-        if table == "pending_uploads":
-            value = "to_jsonb(t)-'web_session_hash'"
-        old_rows = " where id<=" + str(last_audit19) if table == "audit_events" else ""
-        assert (
-            sql(
-                upgrade19,
-                "select jsonb_agg("
-                + value
-                + " order by ("
-                + value
-                + ")::text) from "
-                + table
-                + " t"
-                + old_rows,
-            )
-            == saved19[table]
-        ), table
-    assert sql(
-        upgrade19,
-        "select count(*) from pending_uploads where web_session_hash is not null",
-    ) == [(0,)]
-    assert sql(
-        upgrade19,
-        "select subject_group_id from audit_events where id<=%s",
-        (last_audit19,),
-    ) == [(None,)]
-    assert sql(upgrade19, "select policy_limited from api_key_group_permissions") == [
-        (True,)
-    ]
-    assert (
-        sql(
-            upgrade19,
-            "select version,checksum from _sqlx_migrations where version<=19 order by version",
-        )
-        == checksums19
-    )
-    assert sql(upgrade19, "select nextval(pg_get_serial_sequence('groups','id'))") == [
-        (1901,)
-    ]
-    print(
-        "CHECKPOINT17_UPGRADE "
-        + json.dumps(
-            {
-                "from": 19,
-                "to": 26,
-                "all_old_fields_preserved": True,
-                "pending_uploaded_receipt_preserved": True,
-                "sequence_high_water_preserved": True,
-                "new_audit_subject_default": None,
-                "checksums_preserved": True,
-            }
-        ),
-        flush=True,
-    )
-    upgrade20 = database("transitions_upgrade20")
-    subprocess.run(
-        [
-            "env",
-            "DATABASE_URL=postgres://xotero@127.0.0.1/" + upgrade20,
-            "sqlx",
-            "migrate",
-            "run",
-            "--source",
-            "/etc/xotero-test/v20-migrations",
-        ],
-        check=True,
-    )
-    with connect(upgrade20) as fixture:
-        fixture.execute(
-            "insert into users(id,username,display_name) values(101,'owner','Owner'),(202,'member','Member')"
-        )
-        fixture.execute(
-            "insert into personal_libraries(user_id,library_id) values(101,1)"
-        )
-        fixture.execute(
-            "insert into external_identities(issuer,subject,user_id) values('https://id.example.test','owner',101)"
-        )
-        fixture.execute(
-            "insert into bootstrap_state(name) values('identity'),('instance-admin')"
-        )
-        fixture.execute("insert into instance_admins(user_id) values(101)")
-        fixture.execute("insert into library(id,version,kind) values(92,27,'group')")
-        fixture.execute(
-            "insert into groups(id,library_id,owner_user_id,name,version) values(902,92,101,'Preserved twenty',19)"
-        )
-        fixture.execute(
-            "insert into group_memberships(group_id,user_id,role) values(902,101,'owner'),(902,202,'member')"
-        )
-        fixture.execute(
-            "insert into api_keys(id,user_id,name,token_hash) values(402,202,'Twenty key',decode(repeat('45',32),'hex'))"
-        )
-        fixture.execute(
-            "insert into api_key_group_permissions(api_key_id,user_id,group_id,library,write,policy_limited) values(402,202,902,true,true,true)"
-        )
-        fixture.execute(
-            "insert into api_key_all_groups_permissions(api_key_id,library,write) values(402,true,true)"
-        )
-        fixture.execute(
-            "select xotero_append_audit(101,202,'groups.update','success',gen_random_uuid())"
-        )
-    tables20 = (*tables19, "api_key_all_groups_permissions")
-    saved20 = {
-        table: sql(
-            upgrade20,
-            "select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text) from "
-            + table
-            + " t",
-        )
-        for table in tables20
-    }
-    last_audit20 = sql(upgrade20, "select max(id) from audit_events")[0][0]
-    checksums20 = sql(
-        upgrade20, "select version,checksum from _sqlx_migrations order by version"
-    )
-    start(upgrade20)
-    for table in tables20:
-        value = (
-            "to_jsonb(t)-'web_session_hash'"
-            if table == "pending_uploads"
-            else "to_jsonb(t)"
-        )
-        old_rows = " where id<=" + str(last_audit20) if table == "audit_events" else ""
-        assert (
-            sql(
-                upgrade20,
-                "select jsonb_agg("
-                + value
-                + " order by ("
-                + value
-                + ")::text) from "
-                + table
-                + " t"
-                + old_rows,
-            )
-            == saved20[table]
-        ), table
-    assert (
-        sql(
-            upgrade20,
-            "select version,checksum from _sqlx_migrations where version<=20 order by version",
-        )
-        == checksums20
-    )
-    assert sql(upgrade20, "select max(version) from _sqlx_migrations") == [(26,)]
-    print(
-        "CHECKPOINT18_UPGRADE "
-        + json.dumps(
-            {
-                "from": 20,
-                "to": 26,
-                "all_populated_rows_preserved": True,
-                "checksums_preserved": True,
-                "owner_fk_and_unique_index_unchanged": True,
-            }
-        ),
-        flush=True,
-    )
     print("CHECKPOINT13_BOOTSTRAP " + json.dumps(receipts, sort_keys=True), flush=True)
 finally:
     for process in processes:

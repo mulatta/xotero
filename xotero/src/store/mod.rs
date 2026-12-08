@@ -1,4 +1,5 @@
 use serde_json::Value;
+use sqlx::migrate::{Migrate, MigrateError, Migrator};
 use sqlx::{Connection, PgConnection, Row};
 
 use crate::domain::LibraryId;
@@ -23,7 +24,7 @@ pub use files::{
     claim_pending_upload, claim_pending_upload_garbage, claim_retired_blob, create_pending_upload,
     delete_pending_upload_garbage, discard_pending_upload, due_blob_keys, file_for_signing,
     file_meta, finish_retired_blob, mark_pending_upload_uploaded, pending_upload,
-    pending_upload_cleanup_cutoff, reconcile_legacy_blobs, record_presign_ttl, register_file,
+    pending_upload_cleanup_cutoff, record_presign_ttl, register_file,
     reset_interrupted_pending_uploads, reset_pending_upload, stored_file_attachment_exists,
     FileMeta, FileRegistration, FileRegistrationOutcome, FileSigningOutcome, PendingUpload,
     PendingUploadState,
@@ -110,10 +111,92 @@ pub(crate) async fn lock_startup(url: &str) -> sqlx::Result<Option<PgConnection>
     Ok(acquired.then_some(connection))
 }
 
-pub(crate) async fn migrate(
+static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum DatabaseSchema {
+    Empty,
+    Current,
+}
+
+type SchemaError = Box<dyn std::error::Error + Send + Sync>;
+
+pub(crate) async fn database_schema(
     connection: &mut PgConnection,
-) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(connection).await
+) -> Result<DatabaseSchema, SchemaError> {
+    let mut tx = connection.begin().await?;
+    sqlx::query("set transaction isolation level repeatable read, read only")
+        .execute(&mut *tx)
+        .await?;
+    let (in_public, has_ledger): (bool, bool) = sqlx::query_as(
+        "select current_schema() is not distinct from 'public', \
+         to_regclass('public._sqlx_migrations') is not null",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !in_public {
+        return Err("the database schema must resolve to public".into());
+    }
+
+    if has_ledger {
+        if let Some(version) = tx.dirty_version().await? {
+            return Err(format!("incomplete migration: {}", MigrateError::Dirty(version)).into());
+        }
+        let applied = tx.list_applied_migrations().await?;
+        if !applied.is_empty() {
+            for entry in &applied {
+                let Some(migration) = MIGRATOR.iter().find(|m| m.version == entry.version) else {
+                    return Err(format!(
+                        "unsupported migration history: {}",
+                        MigrateError::VersionMissing(entry.version)
+                    )
+                    .into());
+                };
+                if migration.checksum != entry.checksum {
+                    return Err(format!(
+                        "invalid migration checksum: {}",
+                        MigrateError::VersionMismatch(entry.version)
+                    )
+                    .into());
+                }
+            }
+            if applied.len() != MIGRATOR.iter().len() {
+                return Err(
+                    "unsupported migration history: the current schema is incomplete".into(),
+                );
+            }
+            tx.commit().await?;
+            return Ok(DatabaseSchema::Current);
+        }
+    }
+
+    let has_objects: bool = sqlx::query_scalar(
+        "select exists (\
+             select 1 from pg_catalog.pg_class \
+             join pg_catalog.pg_namespace on pg_namespace.oid = relnamespace \
+             where nspname <> 'information_schema' and not starts_with(nspname, 'pg_') \
+             and relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'c') \
+             and not (nspname = 'public' and relname = '_sqlx_migrations') \
+             union all select 1 from pg_catalog.pg_proc where pronamespace = 'public'::regnamespace \
+             union all select 1 from pg_catalog.pg_type \
+             where typnamespace = 'public'::regnamespace and typtype in ('d', 'e', 'm', 'r') \
+             union all select 1 from pg_catalog.pg_collation where collnamespace = 'public'::regnamespace \
+         )",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_objects {
+        return Err("unversioned application schema; xotero requires a fresh database".into());
+    }
+    tx.commit().await?;
+    Ok(DatabaseSchema::Empty)
+}
+
+pub(crate) async fn migrate(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if database_schema(connection).await? == DatabaseSchema::Empty {
+        MIGRATOR.run(connection).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn no_change(

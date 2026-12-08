@@ -47,13 +47,6 @@ pub(super) async fn create_personal_account(
 }
 
 pub async fn administrator_initialized(connection: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
-    let marker_table_exists: bool =
-        sqlx::query_scalar("select to_regclass('bootstrap_state') is not null")
-            .fetch_one(&mut *connection)
-            .await?;
-    if !marker_table_exists {
-        return Ok(false);
-    }
     sqlx::query_scalar("select exists(select 1 from bootstrap_state where name='instance-admin')")
         .fetch_one(connection)
         .await

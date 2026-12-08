@@ -93,9 +93,12 @@ services.xotero = {
 
 ### Register the first administrator
 
-Prepare a database owned by the service user. Run the following with the
-`xotero` binary from the configured package. Use the issuer and subject that
-your trusted reverse proxy sends for the administrator.
+Prepare an empty database owned by the service user and an empty bucket
+dedicated to xotero. Databases from earlier development versions are
+unsupported. xotero rejects them before changing the database or bucket.
+
+Run the following with the `xotero` binary from the configured package. Use the issuer
+and subject that your trusted reverse proxy sends for the administrator.
 
 ```sh
 sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
@@ -104,14 +107,12 @@ sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql'
 sudo systemctl start xotero.service
 ```
 
-`init` applies the schema and registers the first administrator in one account
-transaction. It prints the allocated user ID. Run it once per database. The
-service exits with status 78 if the database has no completed registration.
+`init` applies the database baseline and then registers the first administrator
+in an account transaction. It prints the allocated user ID. Run it once per
+database. The service exits with status 78 if registration is incomplete.
 With the service stopped, a repeat `init` exits with status 78 and leaves the
-original account intact. A database restored from an initialized backup can
-start directly. A development database without a completed registration
-still needs `init`. Use a username and OIDC identity that are not already
-registered. Existing users keep their personal libraries and permissions.
+original account intact. A database restored from an initialized backup made
+with the current baseline can start directly.
 
 For an external PostgreSQL instance, use a PostgreSQL password file in a
 one-shot unit. SQLx requires that the group and other users have no access
@@ -148,21 +149,23 @@ the readiness probe.
 
 ### Back up and restore
 
+These instructions apply to installations initialized with
+`0001_baseline.sql`.
+
 Stop the serving process and pause scheduled blob collection before taking a
-backup. Wait for any running collector to exit. Keep the database dump and bucket copy from the same
-maintenance window. Back up the deployment configuration and its login
-credential separately in the secret manager.
+backup. Wait for any running collector to exit. Keep the database dump and
+bucket copy from the same maintenance window. Back up the deployment
+configuration and its login credential separately in the secret manager.
 
-Create a fresh database owned by the server role and provision a new bucket
-with its own storage credentials. Use `pg_restore --exit-on-error` to restore a
-custom-format PostgreSQL dump and copy the saved objects into the bucket under
-their original keys. Compare the restored tables and sequences with the
-backup records. Start the intended server release with the restored database
-and bucket. Sign in and open a known attachment before switching traffic.
-
-To roll back after a schema upgrade, start the earlier release with the
-database and objects from the pre-upgrade backup. Keep a separate copy of the
-newer data if users wrote to the upgraded instance.
+To restore a database initialized with `0001_baseline.sql`, use a database
+dump and object copy from the same maintenance window. Create a fresh database
+owned by the server role and provision a bucket with its own storage credentials.
+Use `pg_restore --exit-on-error` to restore a custom-format PostgreSQL dump and
+copy the saved objects into the bucket under their original keys.
+Compare the restored tables and sequences with the backup records. Configure
+the service to use the restored database and bucket. Start it directly with
+`xotero serve` or the NixOS service. Sign in and open a known attachment before
+switching traffic.
 
 ### Web Library deployment
 

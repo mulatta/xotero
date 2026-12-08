@@ -137,28 +137,19 @@ async fn run(command: Command) {
 
     if let Command::Init(input) = command {
         let mut startup = startup_connection(&config::database_url()).await;
-        let result = async {
-            if store::administrator_initialized(&mut startup)
-                .await
-                .map_err(|_| "check administrator registration")?
-            {
-                return Ok(None);
-            }
-            store::migrate(&mut startup)
-                .await
-                .map_err(|_| "apply migrations")?;
-            store::initialize_administrator(
-                &mut startup,
-                domain::CreateUser {
-                    username: input.username,
-                    display_name: input.display_name,
-                    issuer: input.issuer,
-                    subject: input.subject,
-                },
-            )
-            .await
-            .map_err(|_| "write administrator registration")
+        if let Err(error) = store::migrate(&mut startup).await {
+            tracing::error!(%error, "apply migrations");
+            std::process::exit(1);
         }
+        let result = store::initialize_administrator(
+            &mut startup,
+            domain::CreateUser {
+                username: input.username,
+                display_name: input.display_name,
+                issuer: input.issuer,
+                subject: input.subject,
+            },
+        )
         .await;
         match result {
             Ok(Some(user)) => println!("First administrator registered as user {}.", user.get()),
@@ -166,8 +157,11 @@ async fn run(command: Command) {
                 eprintln!("The first administrator is already registered.");
                 std::process::exit(78);
             }
-            Err(step) => {
-                tracing::error!(step, "first administrator registration failed");
+            Err(_) => {
+                tracing::error!(
+                    step = "write administrator registration",
+                    "first administrator registration failed"
+                );
                 std::process::exit(1);
             }
         }
@@ -175,8 +169,6 @@ async fn run(command: Command) {
     }
 
     if command == Command::Migrate {
-        // Schema step only, so operators can run it before the server starts:
-        // no listener, bootstrap, blob reconciliation, upload reset, or storage.
         let mut startup = startup_connection(&config::database_url()).await;
         if let Err(error) = store::migrate(&mut startup).await {
             tracing::error!(%error, "apply migrations");
@@ -187,12 +179,20 @@ async fn run(command: Command) {
     }
 
     if command == Command::CollectGarbage {
-        let config = Config::from_env();
-        // Maintenance runs beside the serving process: never migrate/bootstrap,
-        // reset Uploading ownership, spawn cleanup loops, or open a listener.
-        let pool = sqlx::PgPool::connect(&config.database_url)
+        let pool = sqlx::PgPool::connect(&config::database_url())
             .await
             .expect("connect for blob collection");
+        let mut connection = pool
+            .acquire()
+            .await
+            .expect("check schema for blob collection");
+        let schema = check_database_schema(&mut connection).await;
+        drop(connection);
+        if schema == store::DatabaseSchema::Empty {
+            tracing::error!("database schema is not installed; run xotero init or migrate first");
+            std::process::exit(1);
+        }
+        let config = Config::from_env();
         let storage = s3::Storage::new(&config.s3).expect("init object storage");
         match cleanup_retired_blobs(&pool, &storage, config.upload_timeout).await {
             Ok(true) => {}
@@ -206,30 +206,25 @@ async fn run(command: Command) {
     }
 
     let mut startup = startup_connection(&config::database_url()).await;
-    match store::administrator_initialized(&mut startup).await {
-        Ok(true) => {}
-        Ok(false) => {
-            eprintln!("No administrator has been registered. Run xotero init first.");
-            std::process::exit(78);
+    let initialized = match check_database_schema(&mut startup).await {
+        store::DatabaseSchema::Empty => false,
+        store::DatabaseSchema::Current => {
+            match store::administrator_initialized(&mut startup).await {
+                Ok(initialized) => initialized,
+                Err(_) => {
+                    tracing::error!("check administrator registration");
+                    std::process::exit(1);
+                }
+            }
         }
-        Err(_) => {
-            tracing::error!("check administrator registration");
-            std::process::exit(1);
-        }
+    };
+    if !initialized {
+        eprintln!("No administrator has been registered. Run xotero init first.");
+        std::process::exit(78);
     }
     let config = Arc::new(Config::from_env());
     std::sync::LazyLock::force(&metadata::SCHEMA);
-    if let Err(error) = store::migrate(&mut startup).await {
-        tracing::error!(%error, "apply migrations");
-        std::process::exit(1);
-    }
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
-    if let Err(error) =
-        store::reconcile_legacy_blobs(&mut startup, &storage, config.upload_timeout).await
-    {
-        tracing::error!(%error, "reconcile legacy blob pointers before serving");
-        std::process::exit(1);
-    }
     store::reset_interrupted_pending_uploads(&mut startup)
         .await
         .expect("recover interrupted uploads");
@@ -310,6 +305,16 @@ async fn run(command: Command) {
                     std::process::exit(1);
                 }
             }
+        }
+    }
+}
+
+async fn check_database_schema(connection: &mut sqlx::PgConnection) -> store::DatabaseSchema {
+    match store::database_schema(connection).await {
+        Ok(schema) => schema,
+        Err(error) => {
+            tracing::error!(%error, "check database schema");
+            std::process::exit(1);
         }
     }
 }
@@ -423,9 +428,8 @@ mod middleware_tests {
             "/groups/303/items/ABCDEFGH/file",
             "/groups/303/items/ABCDEFGH/file/view/url",
             "/groups/303/items/ABCDEFGI/file",
-            "/users/101/items/OLDLIB22/file",
-            "/users/101/items/LEGACY22/file",
-            "/users/101/items/%4CEGACY22/file",
+            "/users/101/items/ATTACH22/file",
+            "/users/101/items/%41TTACH22/file",
             "/groups/303/items/ABCDEFGO/file",
             "/groups/303/items/ABCDEFG0/file",
             "/groups/303/items/ABCDEFG1/file",

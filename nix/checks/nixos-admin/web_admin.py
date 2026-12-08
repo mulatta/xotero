@@ -233,21 +233,16 @@ try:
     subprocess.run(
         ["sudo", "-u", "postgres", "createdb", "-O", "xotero", database], check=True
     )
+    database_url = "postgres://xotero@127.0.0.1/" + database
     subprocess.run(
-        [
-            "env",
-            "DATABASE_URL=postgres://xotero@127.0.0.1/" + database,
-            "sqlx",
-            "migrate",
-            "run",
-            "--source",
-            "/etc/xotero-test/v16-migrations",
-        ],
+        ["xotero", "migrate"],
+        env=os.environ | {"XOTERO_DATABASE_URL": database_url},
         check=True,
     )
     preserved_key = "23456789ABCDEFGHJKLMNPQR"
     secrets.append(preserved_key)
     sql("insert into users(id,username,display_name) values(101,'owner','Owner')")
+    sql("insert into library(kind) values('personal')")
     sql("insert into personal_libraries(user_id,library_id) values(101,1)")
     sql("""insert into external_identities(issuer,subject,user_id)
         values('https://id.example.test','owner',101)""")
@@ -256,26 +251,26 @@ try:
     sql("""select xotero_append_audit(101,101,'bootstrap.instance-admin','success',
         '11111111-1111-4111-8111-111111111111')""")
     sql(
-        """insert into api_keys(id,user_id,name,token_hash) values(401,101,'Preserved v16 credential',%s)""",
+        """insert into api_keys(id,user_id,name,token_hash) values(401,101,'Existing credential',%s)""",
         (hashlib.sha256(preserved_key.encode()).digest(),),
     )
     sql("""insert into api_key_user_permissions(api_key_id,library,notes,write,files)
         values(401,true,true,true,true)""")
-    v16_snapshot = """select jsonb_build_array(
+    startup_snapshot = """select jsonb_build_array(
         (select jsonb_agg(to_jsonb(u) order by id) from users u),
         (select jsonb_agg(to_jsonb(e) order by issuer,subject) from external_identities e),
         (select jsonb_agg(to_jsonb(p) order by user_id) from personal_libraries p),
         (select jsonb_agg(to_jsonb(a) order by user_id) from instance_admins a),
         (select jsonb_agg(to_jsonb(b) order by name) from bootstrap_state b),
-        (select jsonb_agg(to_jsonb(a)-'subject_key_id'-'subject_group_id' order by id) from audit_events a where id<=1),
+        (select jsonb_agg(to_jsonb(a) order by id) from audit_events a),
         (select jsonb_agg(to_jsonb(k) order by id) from api_keys k),
         (select jsonb_agg(to_jsonb(p) order by api_key_id) from api_key_user_permissions p))"""
-    preserved = sql(v16_snapshot)
-    v16_checksums = sql(
+    preserved = sql(startup_snapshot)
+    baseline_checksums = sql(
         "select version,checksum from _sqlx_migrations order by version"
     )
     environment = os.environ | {
-        "XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database,
+        "XOTERO_DATABASE_URL": database_url,
         "XOTERO_BIND": "127.0.0.1:8189",
         "XOTERO_PUBLIC_URL": "https://library.example.test",
         "XOTERO_LOGIN_KDF_KEY_FILE": "/etc/xotero-test/kdf",
@@ -318,19 +313,19 @@ try:
         + json.dumps({"port": proxy.server_port, "backend": 8189}),
         flush=True,
     )
-    assert sql(v16_snapshot) == preserved
+    assert sql(startup_snapshot) == preserved
     assert (
         sql(
-            "select version,checksum from _sqlx_migrations where version<=16 order by version"
+            "select version,checksum from _sqlx_migrations order by version"
         )
-        == v16_checksums
+        == baseline_checksums
     )
-    assert sql("select max(version) from _sqlx_migrations") == [(26,)]
+    assert sql("select version from _sqlx_migrations") == [(1,)]
     assert (
         request("GET", "/keys/current", extra=[("Zotero-API-Key", preserved_key)])[0]
         == 200
     )
-    receipts["populated_v16_authority_audit_key_upgrade_preserved"] = True
+    receipts["startup_preserves_authority_audit_and_keys"] = True
     sql(
         "insert into users(id,username,display_name) values(202,'second','Second'),(303,'disabled','Disabled')"
     )
@@ -3591,15 +3586,8 @@ try:
         check=True,
     )
     subprocess.run(
-        [
-            "env",
-            "DATABASE_URL=postgres://xotero@127.0.0.1/" + sequence_database,
-            "sqlx",
-            "migrate",
-            "run",
-            "--source",
-            "/etc/xotero-test/current-migrations",
-        ],
+        ["xotero", "migrate"],
+        env=os.environ | {"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database},
         check=True,
     )
 

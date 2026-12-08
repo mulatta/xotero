@@ -45,7 +45,6 @@ The four server VMs use real PostgreSQL and RustFS.
   - representative metadata and template responses, schema version stamps,
     API-key checks, and unknown routes
 - `checks.x86_64-linux.nixos-key-auth`
-  - populated-schema migration through latest version
   - OIDC identity mapping and ownership
   - DB-backed scoped keys and revocation
   - personal/group authorization and role boundaries
@@ -55,14 +54,15 @@ The four server VMs use real PostgreSQL and RustFS.
   - web sessions and CSRF
   - user, identity, key, group, membership, and ownership administration
 - `checks.x86_64-linux.nixos-operations`
-  - `xotero migrate` on a fresh database: current schema, no listener, no
-    identity rows beyond the migrations' own, idempotent rerun, and usage exit 2 for unknown arguments
+  - `xotero migrate` installs the current schema without opening a listener
+    or creating identity rows. It supports reruns and exits 2 for unknown arguments.
   - an uninitialized database keeps the listener closed; database-only
     `xotero init` registers one administrator and supports retry after rollback
-  - a populated v13 fixture preserves its items, settings, and full text after
-    migration and serving
-  - a failed migration leaves the listener closed and observes the configured
-    service start limit
+  - earlier migration history and unversioned application tables are rejected
+    before database or bucket changes
+  - a failed baseline application rolls back schema changes and allows retry
+  - invalid migration history keeps the listener closed and observes the
+    configured service start limit
 
 ### Tier 2. Real browser Web Library
 
@@ -156,8 +156,9 @@ committed full text and read stored annotations. Browser-initiated reindexing
 and annotation creation still need coverage. Group upload and replacement
 have no browser pass in this matrix. Group member self-removal is deferred.
 
-The operations VM covers fresh and upgraded databases, failed migration
-retries, single-server startup, SIGTERM and its drain deadline, and health
+The operations VM covers fresh installation, rejection of earlier database
+histories, retry after failed baseline application, single-server startup,
+SIGTERM and its drain deadline, and health
 checks during dependency outages. It restores a separate database and
 RustFS bucket, checks the restored metadata, and downloads attachments
 through a Web session. Task 37 still requires opening a restored attachment
@@ -229,5 +230,3 @@ authenticated HTTP service.
   restores to a separate database and bucket with separate credentials.
   API-key reads verify restored metadata. A Web session obtains the signed
   URLs used to verify attachment bytes.
-- Resolve or expire three legacy pending rows from the failed pre-migration ZIP
-  attempts; they cannot register because migration cannot reconstruct ZIP hash.

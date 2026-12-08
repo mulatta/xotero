@@ -3,7 +3,6 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
-  migrationsThrough = import ../migrations-through.nix { pkgs = testPkgs; };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-operations";
@@ -42,6 +41,7 @@ testPkgs.testers.runNixOSTest {
       ''
     );
 
+    environment.etc."xotero-test/kdf".text = "0123456789abcdef0123456789abcdef";
     environment.etc."xotero-test/restore-aws-config".text = ''
       [default]
       endpoint_url = http://restore:9000
@@ -55,13 +55,10 @@ testPkgs.testers.runNixOSTest {
     '';
     environment.etc."xotero-test/restore-s3-access".text = "restore-access";
     environment.etc."xotero-test/restore-s3-secret".text = "restore-secret";
-    environment.etc."xotero-test/v13-migrations".source = migrationsThrough "0013";
-    environment.etc."xotero-test/current-migrations".source = ../../../xotero/migrations;
     environment.systemPackages = [
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql
-      testPkgs.sqlx-cli
       testPkgs.unzip
       testPkgs.xotero
     ];
