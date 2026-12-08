@@ -2159,9 +2159,7 @@ with subtest("personal and private-group search PUT, PATCH, and DELETE success m
     })
 
 
-def check_setting_fixture(entry, credentials=listing_auth):
-    cid = entry["contract"]
-    request, expected = entry["request"], entry["response"]
+def send_setting_fixture(request, credentials):
     extra_headers = " ".join(
         f"-H {shlex.quote(f'{name}: {header_value}')}"
         for name, header_value in request["headers"].items()
@@ -2172,10 +2170,20 @@ def check_setting_fixture(entry, credentials=listing_auth):
         f"-H 'Content-Type:' --data-binary {shlex.quote(json.dumps(payload))}"
         if payload is not None else ""
     )
-    status, headers, body = listing_get(
-        f"{base}{request['path']}",
+    query = urlencode(request["query"], doseq=True)
+    url = f"{base}{request['path']}"
+    if query:
+        url = f"{url}?{query}"
+    return listing_get(
+        url,
         f"{credentials} -X {request['method']} {extra_headers} {body_arg}",
     )
+
+
+def check_setting_fixture(entry, credentials=listing_auth):
+    cid = entry["contract"]
+    expected = entry["response"]
+    status, headers, body = send_setting_fixture(entry["request"], credentials)
     assert status == expected["status"], (cid, status, body)
     for name in ("Content-Type", "Last-Modified-Version"):
         assert headers.get(name.lower()) == expected["headers"].get(name), (cid, headers)
@@ -2308,6 +2316,64 @@ with subtest("personal and private-group setting rejections match fixtures"):
                 delete from group_memberships where group_id = 303 and user_id = 1;
                 commit;"""
         )
+
+
+with subtest("personal and private-group bulk settings record fixture response media types"):
+    original_version = listing_seed["library_version_start"]
+    for scope, library_id in (("personal", 101), ("private-group", 303)):
+        with open(f"{contract_data}/{scope}.json") as fixture_file:
+            fixtures = {item["contract"]: item for item in json.load(fixture_file)}
+        posted = fixtures[f"{scope}.settings.bulk.post"]["request"]["body"]["tagColors"]
+        version, posted_value = posted["version"], posted["value"]
+        for suffix, method, seed_value in (
+            ("post", "POST", []), ("delete", "DELETE", posted_value),
+        ):
+            cid = f"{scope}.settings.bulk.{suffix}"
+            entry = fixtures[cid]
+            request, expected = entry["request"], entry["response"]
+            assert request["method"] == method, request
+            assert request["query"] == ({"settingKey": "tagColors"} if method == "DELETE" else {}), request
+            seed = json.dumps(seed_value).replace("'", "''")
+            psql(
+                f"""begin;
+                    insert into setting (library_id, key, version, value)
+                    values ({library_id}, 'tagColors', {version}, '{seed}');
+                    update library set version = {version} where id = {library_id};
+                    commit;"""
+            )
+            try:
+                status, headers, body = send_setting_fixture(request, listing_auth)
+                assert status == expected["status"] == 204 and body == "" and expected["body"] is None, (
+                    cid, status, body
+                )
+                assert headers.get("last-modified-version") == expected["headers"]["Last-Modified-Version"], (
+                    cid, headers
+                )
+                written = int(expected["headers"]["Last-Modified-Version"])
+                expected_state = (
+                    {"library": written, "version": written, "value": posted_value, "deleted": None}
+                    if method == "POST"
+                    else {"library": written, "version": None, "value": None, "deleted": written}
+                )
+                state = setting_state(library_id, "tagColors")
+                assert state == expected_state, (cid, state)
+                print(
+                    "A06_BULK_SETTING_MEDIA " + json.dumps({
+                        "contract": cid,
+                        "expected": expected["headers"]["Content-Type"],
+                        "observed": headers.get("content-type"),
+                    }, sort_keys=True),
+                    flush=True,
+                )
+            finally:
+                psql(
+                    f"""begin;
+                        delete from setting where library_id = {library_id} and key = 'tagColors';
+                        delete from deletion where library_id = {library_id}
+                          and kind = 'setting' and key = 'tagColors';
+                        update library set version = {original_version} where id = {library_id};
+                        commit;"""
+                )
 
 
 with subtest("personal listings match the 22a fixtures"):
