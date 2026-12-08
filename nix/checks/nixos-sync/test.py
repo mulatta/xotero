@@ -2051,6 +2051,103 @@ with subtest("personal and private-group item PUT and DELETE success match fixtu
                 )
 
 
+with subtest("personal and private-group collection PUT, PATCH, and DELETE success match fixtures"):
+    original_version = listing_seed["library_version_start"]
+    for scope, library_id in (("personal", 101), ("private-group", 303)):
+        with open(f"{contract_data}/{scope}.json") as fixture_file:
+            fixtures = {item["contract"]: item for item in json.load(fixture_file)}
+        for operation in ("put", "patch", "delete"):
+            entry = fixtures[f"{scope}.collection.{operation}"]
+            request, expected = entry["request"], entry["response"]
+            assert request["method"] == operation.upper() and not request["query"], request
+            key = request["path"].rsplit("/", 1)[1]
+            version = int(request["headers"]["If-Unmodified-Since-Version"])
+            seed_data = {
+                "key": key,
+                "version": version,
+                "name": "Original research",
+                "parentCollection": False,
+                "relations": {"dc:relation": "https://example.org/collection"},
+                "dateModified": "2025-01-01T00:00:00Z",
+            }
+            seed = json.dumps(seed_data).replace("'", "''")
+            psql(
+                f"""begin;
+                    insert into object (library_id, kind, key, version, data) values
+                      ({library_id}, 'collection', '{key}', {version}, '{seed}');
+                    update library set version = 18 where id = {library_id};
+                    commit;"""
+            )
+            try:
+                extra_headers = " ".join(
+                    f"-H {shlex.quote(f'{name}: {value}')}"
+                    for name, value in request["headers"].items()
+                    if name.lower() not in {"zotero-api-key", "zotero-api-version"}
+                )
+                payload = request["body"]
+                body_arg = (
+                    f"--data-binary {shlex.quote(json.dumps(payload))}"
+                    if payload is not None else ""
+                )
+                status, headers, body = listing_get(
+                    f"{base}{request['path']}",
+                    f"{listing_auth} -X {request['method']} {extra_headers} {body_arg}",
+                )
+                assert status == expected["status"] and body == "" and expected["body"] is None, (
+                    scope, operation, status, body
+                )
+                for name in ("Content-Type", "Last-Modified-Version"):
+                    assert headers.get(name.lower()) == expected["headers"].get(name), (
+                        scope, operation, headers
+                    )
+                state = json.loads(psql(
+                    f"""select jsonb_build_object('library', l.version,
+                        'object_version', o.version, 'data', o.data, 'deleted', d.version)
+                        from library l
+                        left join object o on o.library_id = l.id
+                          and o.kind = 'collection' and o.key = '{key}'
+                        left join deletion d on d.library_id = l.id
+                          and d.kind = 'collection' and d.key = '{key}'
+                        where l.id = {library_id}"""
+                ))
+                new_version = int(expected["headers"]["Last-Modified-Version"])
+                if operation == "put":
+                    assert state == {
+                        "library": new_version,
+                        "object_version": new_version,
+                        "data": payload | {"version": new_version},
+                        "deleted": None,
+                    }, (scope, operation, state)
+                elif operation == "patch":
+                    patched = seed_data | {
+                        "name": payload["name"],
+                        "version": new_version,
+                    }
+                    assert state == {
+                        "library": new_version,
+                        "object_version": new_version,
+                        "data": patched,
+                        "deleted": None,
+                    }, (scope, operation, state)
+                else:
+                    assert state == {
+                        "library": new_version,
+                        "object_version": None,
+                        "data": None,
+                        "deleted": new_version,
+                    }, (scope, operation, state)
+            finally:
+                psql(
+                    f"""begin;
+                        delete from object where library_id = {library_id}
+                          and kind = 'collection' and key = '{key}';
+                        delete from deletion where library_id = {library_id}
+                          and kind = 'collection' and key = '{key}';
+                        update library set version = {original_version} where id = {library_id};
+                        commit;"""
+                )
+
+
 with subtest("personal listings match the 22a fixtures"):
     seed_historical_listing(101)
     check_listing_fixtures("personal", listing_sets)
