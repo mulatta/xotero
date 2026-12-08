@@ -9,10 +9,12 @@ from html.parser import HTMLParser
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socket import create_connection, getaddrinfo
+from socketserver import BaseRequestHandler, TCPServer
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import monotonic
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from xml.etree import ElementTree
 
 TOKEN = "export-fixture-key"
@@ -405,7 +407,7 @@ def verify_export_identity(*, projection):
                 assert selected["tags"] == [{"tag": "private"}], selected
 
 
-def verify_limits():
+def verify_limits(remote_fixtures=None):
     maximum = 32 * 1024 * 1024
     release = Event()
     admitted = Event()
@@ -456,7 +458,7 @@ def verify_limits():
                 self.wfile.write(
                     b"\xff"
                     if mode == "invalid"
-                    else b"@book{example, title = {Example}}"
+                    else b"@book{example,\n  title = {Example},\n}\n"
                 )
 
         def log_message(self, format, *args):
@@ -466,6 +468,11 @@ def verify_limits():
         server = Thread(target=engine.serve_forever)
         server.start()
         try:
+            if remote_fixtures is not None:
+                mode = "refusal"
+                verify_remote_url_refusal(*remote_fixtures, translator_calls=lambda: calls)
+                return
+
             with ThreadPoolExecutor(max_workers=2) as pool:
                 pending = [
                     pool.submit(selected_get, "bibtex", **SELECTION) for _ in range(2)
@@ -510,6 +517,72 @@ def verify_limits():
             server.join()
 
 
+def verify_remote_url_refusal(personal_fixtures, group_fixtures, *, translator_calls):
+    accepted, markers = 0, 0
+
+    class Recorder(BaseRequestHandler):
+        def handle(self):
+            nonlocal accepted
+            accepted += 1
+
+    with TCPServer(("127.0.0.1", 443), Recorder) as listener:
+        listener_thread = Thread(target=listener.serve_forever)
+        listener_thread.start()
+
+        def remote_calls():
+            nonlocal markers
+            with create_connection(listener.server_address, timeout=5) as marker:
+                assert marker.recv(1) == b""
+            markers += 1
+            return accepted - markers
+
+        try:
+            for scope, library_id, fixtures in (
+                ("personal", 101, personal_fixtures),
+                ("private-group", 304, group_fixtures),
+            ):
+                contract = f"{scope}.unsupported.remote-export"
+                fixture = next(case for case in fixtures if case["contract"] == contract)
+                req, expected = fixture["request"], fixture["response"]
+                remote = urlsplit(req["query"]["url"])
+                assert remote.scheme == "https" and remote.hostname == "attacker.example"
+                assert {address[4][0] for address in getaddrinfo(remote.hostname, 443)} == {"127.0.0.1"}
+                token = req["headers"]["Zotero-API-Key"]
+                wanted_version = int(expected["headers"]["Last-Modified-Version"])
+                version = int(sql(f"select version from library where id = {library_id}"))
+                sql(f"update library set version = {wanted_version} where id = {library_id}")
+                try:
+                    before = translator_calls(), remote_calls()
+                    status, headers, body = request(
+                        f"{req['path']}?{urlencode(req['query'])}", token=token, method=req["method"]
+                    )
+                    assert status == expected["status"], (contract, status, body)
+                    for name, value in expected["headers"].items():
+                        assert headers.get(name.lower()) == value, (contract, headers)
+                    assert json.loads(body) == expected["body"], (contract, body)
+                    assert (translator_calls(), remote_calls()) == before, contract
+
+                    query = {name: value for name, value in req["query"].items() if name != "url"}
+                    status, headers, body = request(
+                        f"{req['path']}?{urlencode(query)}", token=token, method=req["method"]
+                    )
+                    assert status == 200 and titles("bibtex", body) == ["Example"], (contract, status, body)
+                    assert headers["content-type"] == "application/x-bibtex", (contract, headers)
+                    assert headers["content-disposition"] == 'attachment; filename="library.bib"', (
+                        contract, headers
+                    )
+                    assert (translator_calls(), remote_calls()) == (before[0] + 1, before[1]), contract
+                    print(
+                        f"{contract} rejected_translator_calls=0 remote_connections=0 local_translator_calls=1",
+                        flush=True,
+                    )
+                finally:
+                    sql(f"update library set version = {version} where id = {library_id}")
+        finally:
+            listener.shutdown()
+            listener_thread.join()
+
+
 def verify_unavailable(personal_fixtures, group_fixtures):
     failures = []
     for scope, fixtures in (
@@ -542,6 +615,8 @@ if __name__ == "__main__":
         verify_unavailable(
             *(json.loads(Path(path).read_text()) for path in sys.argv[2:])
         )
+    elif sys.argv[1] == "remote-url":
+        verify_limits([json.loads(Path(path).read_text()) for path in sys.argv[2:]])
     elif sys.argv[1] == "limits":
         verify_limits()
     else:

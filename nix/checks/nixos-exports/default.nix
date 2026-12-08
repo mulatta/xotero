@@ -7,7 +7,8 @@
 let
   inherit (inputs) self;
   testPkgs = pkgs.extend self.overlays.default;
-  unavailableCheck = "python3 ${./test.py} offline ${../../../contracts/data/personal.json} ${../../../contracts/data/private-group.json}";
+  libraryFixtures = "${../../../contracts/data/personal.json} ${../../../contracts/data/private-group.json}";
+  unavailableCheck = "python3 ${./test.py} offline ${libraryFixtures}";
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-exports";
@@ -40,6 +41,8 @@ testPkgs.testers.runNixOSTest {
         inherit inputs;
         pkgs = testPkgs;
       };
+
+      networking.hosts."127.0.0.1" = [ "attacker.example" ];
 
       environment.systemPackages = [
         testPkgs.curl
@@ -85,6 +88,8 @@ testPkgs.testers.runNixOSTest {
         machine.succeed("systemctl stop xotero-translation.service")
         outage_status, outage_output = machine.execute("${unavailableCheck} 2>&1")
         print(outage_output)
+    with subtest("remote export URLs are refused before translation"):
+        print(machine.succeed("python3 ${./test.py} remote-url ${libraryFixtures}"))
     with subtest("translation request and response limits"):
         print(machine.succeed("python3 ${./test.py} limits", timeout=90))
     with subtest("disabled export returns 503"):
