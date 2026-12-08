@@ -36,10 +36,11 @@ group role and policy. Revocation takes effect on the next request.
 The server stores database key digests and permissions. Browser approval and
 self-service management can issue user-owned keys. Optional recovery keys
 come from the deployment's `XOTERO_KEYS` manifest. Each `ro:<path>` or
-`rw:<path>` entry names a single-line secret file and binds the credential to
-the bootstrap user. The server keeps the recovery credential as a digest.
-`XOTERO_API_KEY` and `XOTERO_API_KEY_FILE` are ignored. Configure recovery keys
-with `XOTERO_KEYS`.
+`rw:<path>` entry names a single-line secret file. All entries authorize the
+database user named by `XOTERO_RECOVERY_USER_ID`. The server stores only the
+credential digest. The user must have a personal library and be enabled.
+Reassigning a recovery key prevents it from completing uploads it authorized
+under the previous user.
 
 | Request | Current response |
 | --- | --- |

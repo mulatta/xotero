@@ -51,7 +51,8 @@ Three paths issue or carry credentials:
 
 - `Zotero-API-Key` carries a database-backed key that is hashed, owned by a user,
   scoped, and revocable. Recovery credentials come only from the `XOTERO_KEYS`
-  manifest and are hashed and validated at startup.
+  manifest, are hashed at startup, and authorize the database user configured
+  with `XOTERO_RECOVERY_USER_ID`.
 - Web sessions use a server-side session with a CSRF header `x-xotero-csrf`.
   Mutations must present it.
 - `/keys/sessions` and `/login` run a browser-approved login session. After OIDC

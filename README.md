@@ -204,7 +204,9 @@ XOTERO_LOGIN_KDF_KEY_FILE='./login-kdf' \
 Configuration uses environment variables. The main groups are `XOTERO_BIND`,
 `XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`, `XOTERO_BOOTSTRAP_*`,
 `XOTERO_UPLOAD_*`, `XOTERO_USER_ID`, `XOTERO_USERNAME`, `XOTERO_DISPLAY_NAME`,
-`XOTERO_LOGIN_KDF_KEY_FILE`, and `XOTERO_KEYS`.
+`XOTERO_LOGIN_KDF_KEY_FILE`, and `XOTERO_KEYS`. If you configure recovery
+keys, set `XOTERO_RECOVERY_USER_ID` to the existing database user they should
+authorize. On NixOS, set `services.xotero.recoveryUserId`.
 
 See [`docs/TESTING.md`](docs/TESTING.md) for the verification tiers. For example,
 `nix build .#checks.x86_64-linux.nixos-sync` runs the full flow against RustFS.
