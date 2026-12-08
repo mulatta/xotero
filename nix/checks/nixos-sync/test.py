@@ -1892,8 +1892,8 @@ with subtest("catalog tag exclusions and item type unions match fixtures"):
         psql(
             f"""begin;
                 insert into object (library_id, kind, key, version, data)
-                select {library_id}, 'item', row->>'key', (row->>'version')::bigint, row
-                from jsonb_array_elements('{snapshot}') as seed(row);
+                select {library_id}, 'item', entry->>'key', (entry->>'version')::bigint, entry
+                from jsonb_array_elements('{snapshot}') as seed(entry);
                 update library set version = 18 where id = {library_id};
                 commit;"""
         )
