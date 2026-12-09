@@ -11,8 +11,26 @@ client and dataserver revisions under test.
 | Zotero Web Library | The attachment column requests 12 px `document.svg` for generic files and `link.svg` for items whose URL or DOI supplies the action. The two files are missing. The generic attachment cell can appear blank even when the file opens. | Both browser deployments reproduced the document request returning 404 on Web Library 1.8.3. The [1.8.4 column renderer](https://github.com/zotero/web-library/blob/v1.8.4/src/js/component/common/table-cell.jsx#L123-L145) still references the missing assets in the [12 px icon directory](https://github.com/zotero/web-library/tree/v1.8.4/src/static/icons/12/item-type). The missing link asset is confirmed in the source. xotero supplies both sprites using the pinned package's 12 px artwork. Its browser checks load and render both icons in the attachment column. |
 | Zotero dataserver | Web Library escapes the OR delimiter inside a literal tag before sending it. The dataserver avoids splitting it as an OR expression but preserves the escape backslash in the tag name it looks up. A stored tag without that backslash can be missed. | The [pinned parser](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/API.inc.php#L1319-L1356) and the [reviewed default-branch parser](https://github.com/zotero/dataserver/blob/a30cfeee27b28ca450fcfc39ebb9415c972f9329/model/API.inc.php#L1319-L1356) both pass the escaped name to the [tag lookup](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Tags.inc.php#L109-L125). Hosted service behavior has not been verified. [Issue #112](https://github.com/zotero/dataserver/issues/112) tracks the defect. [PR #143](https://github.com/zotero/dataserver/pull/143) proposes removing the escape after splitting and remains open. |
 | Zotero Web Library | A connected tab can miss the first item in an empty library. The stream handler ignores version notifications when the local version is `0`. A notification can also arrive before the first item list is applied. | The first missed update was reproduced in both browser deployments with the pinned 1.8.3 client. The [1.8.4 stream handler](https://github.com/zotero/web-library/blob/ae1f1661ff0ddd3bd86845e13d4fa669de1e18dc/src/js/actions/remote.js#L15-L28) has the same early return. The xotero [package patch](../nix/patches/web-library-first-stream-update.patch) retains the pending version until the initial top-level item list is ready. Remove the patch when an upstream release passes the first-update regression. |
+| rust-s3 | Multipart listing uses form-style `+` for spaces in request query values. Signed RustFS listings can fail for these inputs. | [PR #488](https://github.com/durch/rust-s3/pull/488) is open and reports a RustFS failure. The [reviewed default branch](https://github.com/durch/rust-s3/tree/e4200619) still uses this encoding. xotero did not rerun the report during this source review. |
 
 ## xotero compatibility findings
+
+### Multipart list query encoding
+
+The [pinned rust-s3 0.38.0 request builder](https://github.com/durch/rust-s3/blob/v0.38.0/s3/src/request/request_trait.rs)
+can emit `+` for spaces in multipart listing query parameters. xotero's
+[Nix patch](../nix/patches/rust-s3-multipart-query-space.patch) emits `%20` for
+spaces and preserves `%2B` for literal plus signs. Direct Cargo builds do not
+apply that patch.
+
+The [0.39.0 source](https://github.com/durch/rust-s3/tree/60a616cf) normalizes
+the canonical query for signing but does not change the multipart request URL.
+The [reviewed default branch](https://github.com/durch/rust-s3/tree/e4200619)
+also retains the URL behavior. [PR #488](https://github.com/durch/rust-s3/pull/488)
+is open and is not a released fix. These are source findings; this review did
+not replay the requests against RustFS. Retire the patch only after a released
+fix passes the same signed multipart listing against real RustFS in both Nix
+and direct Cargo builds.
 
 ### Literal tag search
 
