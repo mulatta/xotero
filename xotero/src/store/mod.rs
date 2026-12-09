@@ -194,6 +194,16 @@ pub(crate) async fn database_schema(
 
 pub(crate) async fn migrate(connection: &mut PgConnection) -> Result<(), SchemaError> {
     if database_schema(connection).await? == DatabaseSchema::Empty {
+        let misplaced_trigram: bool = sqlx::query_scalar(
+            "select exists (select 1 from pg_catalog.pg_extension e \
+             join pg_catalog.pg_namespace n on n.oid = e.extnamespace \
+             where e.extname = 'pg_trgm' and n.nspname <> 'public')",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        if misplaced_trigram {
+            return Err("pg_trgm must be installed in the public schema".into());
+        }
         MIGRATOR.run(connection).await?;
     }
     Ok(())

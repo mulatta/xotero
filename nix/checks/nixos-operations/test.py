@@ -485,8 +485,11 @@ with subtest("a misplaced trigram extension cannot leave a partial baseline"):
     status, output = run_with_database_env(
         "XOTERO_DATABASE_URL", "migrate", database=database
     )
-    assert status == 1 and "gin_trgm_ops" in output, (status, output)
-    assert migration_state(database) == "[]|"
+    assert status == 1 and "pg_trgm must be installed in the public schema" in output, (
+        status,
+        output,
+    )
+    assert psql("select to_regclass('public._sqlx_migrations') is null", database) == "t"
     assert psql("select to_regclass('public.library') is null", database) == "t"
     assert (
         psql("select extnamespace::regnamespace from pg_extension where extname='pg_trgm'", database)
