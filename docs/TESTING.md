@@ -177,7 +177,7 @@ and stored state for writes.
 | Attachments and reader | Verify other annotation types and search refresh after a server-reported rebuild. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
 | Lookup and recognition | The recognizer outage and recovery are covered. Check remaining configured-service failures, recovery, and destinations. | Check which configured actions the client offers in a group. |
-| Live refresh | The pinned client may need a reload for the first update in an empty library. Track that client behavior separately. | The current stream covers personal views. |
+| Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
 
 ### Performance comparisons
 
