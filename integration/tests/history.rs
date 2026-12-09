@@ -369,6 +369,37 @@ async fn personal_my_publications_listings_match_the_fixtures() {
 }
 
 #[tokio::test]
+async fn personal_publications_top_excludes_published_children() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    for data in [
+        json!({"key": "PUBPAR22", "version": 17, "itemType": "book", "inPublications": true}),
+        json!({"key": "PUBNTE22", "version": 18, "itemType": "note", "inPublications": true,
+               "parentItem": "PUBPAR22", "note": "Published note"}),
+        json!({"key": "PUBDEL22", "version": 19, "itemType": "note", "inPublications": true,
+               "parentItem": "PUBPAR22", "deleted": true}),
+        json!({"key": "PUBPRV22", "version": 20, "itemType": "note", "inPublications": false,
+               "parentItem": "PUBPAR22"}),
+    ] {
+        insert_object(server, OWNER_LIBRARY, "item", &data);
+    }
+    server.sql(&format!(
+        "update library set version = 20 where id = {OWNER_LIBRARY}"
+    ));
+    for (suffix, expected, total) in [
+        ("", json!({"PUBPAR22": 17, "PUBNTE22": 18}), "2"),
+        ("/top", json!({"PUBPAR22": 17}), "1"),
+    ] {
+        let path = format!("/users/{OWNER}/publications/items{suffix}?format=versions&since=0");
+        let response = server.api().get(&path).key(&listing.key).send().await;
+        assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+        assert_eq!(response.single("Total-Results"), Ok(total), "{path}");
+        assert_eq!(response.single("Last-Modified-Version"), Ok("20"), "{path}");
+        assert_eq!(response.json(), expected, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn personal_and_private_group_item_listings_respect_trash_filters() {
     let seed = listing_seed();
     let mut all: Vec<ObjectKey> = seed["writes"]
