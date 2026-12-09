@@ -2,9 +2,11 @@ use reqwest::{Method, StatusCode, Url};
 use serde_json::{Map, Value};
 
 use super::api::{self, Api, HeaderError};
-use super::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
+use super::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey, UserId};
 use super::seed::{digest, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
-use super::server::{Keys, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use super::server::{
+    KeySpec, Keys, NonEmpty, Recovery, Server, ServerConfig, OWNER, OWNER_LIBRARY,
+};
 use super::services::Services;
 
 const LISTING_SEED: &str = include_str!("../../../contracts/data/listing-seed.json");
@@ -207,6 +209,25 @@ pub fn bob(server: &Server, keys: &[BobKey]) {
         ));
     }
     server.sql(&sql);
+}
+
+pub async fn with_recovery_key(listing: Listing, owner: UserId, token: &ApiToken) -> Listing {
+    let config = ServerConfig::new(Keys::Some(Recovery {
+        owner,
+        keys: NonEmpty {
+            first: KeySpec::read_write(token),
+            rest: vec![],
+        },
+    }));
+    let server = listing
+        .server
+        .restart(config)
+        .await
+        .expect("server restarts with a recovery key");
+    Listing {
+        server,
+        key: listing.key,
+    }
 }
 
 pub fn listing_seed() -> Value {

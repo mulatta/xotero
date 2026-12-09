@@ -3,7 +3,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Map, Value};
 
 use crate::support::api::{Api, HeaderError, Response};
-use crate::support::fixtures::{bob, listing_server, BobKey, Scope};
+use crate::support::fixtures::{bob, listing_server, with_recovery_key, BobKey, Scope};
 use crate::support::ids::{ApiToken, Library, LibraryId};
 use crate::support::locks::{blocked_by, Holder};
 use crate::support::seed::{BOB, GROUP};
@@ -173,9 +173,13 @@ fn file_editing(server: &Server, policy: &str) {
 async fn personal_and_group_batches_report_independent_write_outcomes() {
     let fixture: Value = serde_json::from_str(BULK_OUTCOMES).expect("bulk-outcomes.json parses");
     let listing = listing_server().await;
+    let outsider_key = bob_writer(&listing.server);
+    let main_user_key = ApiToken::new("testtoken");
+    let listing = with_recovery_key(listing, BOB, &main_user_key).await;
     let server = &listing.server;
     let caller = Caller::new(server, &listing.key);
-    let outsider = Caller::new(server, &bob_writer(server));
+    let outsider = Caller::new(server, &outsider_key);
+    let main_user = Caller::new(server, &main_user_key);
     file_editing(server, "none");
     for (scope, updated_title) in [
         (Scope::Personal, "Personal summer"),
@@ -281,15 +285,17 @@ async fn personal_and_group_batches_report_independent_write_outcomes() {
             "{:?}",
             invalid.response
         );
-        outsider
-            .expect(
-                Method::POST,
-                &path,
-                Some(&batch),
-                None,
-                StatusCode::FORBIDDEN,
-            )
-            .await;
+        for denied in [&main_user, &outsider] {
+            denied
+                .expect(
+                    Method::POST,
+                    &path,
+                    Some(&batch),
+                    None,
+                    StatusCode::FORBIDDEN,
+                )
+                .await;
+        }
 
         let (_, result) = caller
             .report(
@@ -496,9 +502,13 @@ async fn versions_since(caller: &Caller, listing: &str, since: i64) -> Value {
 #[tokio::test]
 async fn single_object_writes_honor_version_conditions_and_roll_back_failures() {
     let listing = listing_server().await;
+    let outsider_key = bob_writer(&listing.server);
+    let main_user_key = ApiToken::new("testtoken");
+    let listing = with_recovery_key(listing, BOB, &main_user_key).await;
     let server = &listing.server;
     let caller = Caller::new(server, &listing.key);
-    let outsider = Caller::new(server, &bob_writer(server));
+    let outsider = Caller::new(server, &outsider_key);
+    let main_user = Caller::new(server, &main_user_key);
     server.sql(
         "create function reject_single_object_delete() returns trigger language plpgsql as
          $$ begin raise exception 'test tombstone rollback'; end $$;
@@ -722,15 +732,17 @@ async fn single_object_writes_honor_version_conditions_and_roll_back_failures() 
                     reply.response
                 );
             }
-            outsider
-                .expect(
-                    Method::DELETE,
-                    &path,
-                    None,
-                    Some(created),
-                    StatusCode::FORBIDDEN,
-                )
-                .await;
+            for denied in [&main_user, &outsider] {
+                denied
+                    .expect(
+                        Method::DELETE,
+                        &path,
+                        None,
+                        Some(created),
+                        StatusCode::FORBIDDEN,
+                    )
+                    .await;
+            }
             caller
                 .expect(
                     Method::DELETE,

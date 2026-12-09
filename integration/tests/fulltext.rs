@@ -2,9 +2,10 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
-use crate::support::fixtures::{bob, listing_server, BobKey, Scope};
+use crate::support::fixtures::{bob, listing_server, with_recovery_key, BobKey, Scope};
 use crate::support::ids::{ApiToken, LibraryVersion};
 use crate::support::locks::{blocked_by, Holder};
+use crate::support::seed::BOB;
 use crate::support::server::Server;
 use crate::support::write_report::{Outcome, WriteReport};
 
@@ -150,9 +151,13 @@ fn assert_indexed(response: &Response) {
 #[tokio::test]
 async fn attachment_full_text_put_and_index_status_in_personal_and_group_libraries() {
     let listing = listing_server().await;
+    let outsider_key = outsider(&listing.server);
+    let main_user_key = ApiToken::new("testtoken");
+    let listing = with_recovery_key(listing, BOB, &main_user_key).await;
     let server = &listing.server;
     let caller = Caller::new(server, &listing.key);
-    let outsider = Caller::new(server, &outsider(server));
+    let outsider = Caller::new(server, &outsider_key);
+    let main_user = Caller::new(server, &main_user_key);
     for (scope, content) in [
         (Scope::Personal, "personal wombat"),
         (Scope::PrivateGroup, "group wombat"),
@@ -255,10 +260,14 @@ async fn attachment_full_text_put_and_index_status_in_personal_and_group_librari
                 "{key}"
             );
         }
-        assert_eq!(
-            outsider.put(&item, JSON, &put).await.status,
-            StatusCode::FORBIDDEN
-        );
+        for denied in [&main_user, &outsider] {
+            assert_eq!(
+                denied.put(&item, JSON, &put).await.status,
+                StatusCode::FORBIDDEN,
+                "{}",
+                denied.key.as_str()
+            );
+        }
         assert_eq!(
             caller.put(&item, FORM, "{}").await.status,
             StatusCode::BAD_REQUEST
@@ -271,7 +280,14 @@ async fn attachment_full_text_put_and_index_status_in_personal_and_group_librari
             caller.put(&item, JSON, "[]").await.status,
             StatusCode::BAD_REQUEST
         );
-        assert_eq!(outsider.get(&index).await.status, StatusCode::FORBIDDEN);
+        for denied in [&main_user, &outsider] {
+            assert_eq!(
+                denied.get(&index).await.status,
+                StatusCode::FORBIDDEN,
+                "{}",
+                denied.key.as_str()
+            );
+        }
         assert_versions(caller.get(&versions).await);
         for (sent, expected) in [(json!(""), ""), (json!(123), "123")] {
             let scalar = json!({"content": sent, "indexedChars": 0, "totalPages": 0});
@@ -300,9 +316,13 @@ async fn attachment_full_text_put_and_index_status_in_personal_and_group_librari
 #[tokio::test]
 async fn deleting_and_recreating_attachments_does_not_restore_full_text() {
     let listing = listing_server().await;
+    let outsider_key = outsider(&listing.server);
+    let main_user_key = ApiToken::new("testtoken");
+    let listing = with_recovery_key(listing, BOB, &main_user_key).await;
     let server = &listing.server;
     let caller = Caller::new(server, &listing.key);
-    let outsider = Caller::new(server, &outsider(server));
+    let outsider = Caller::new(server, &outsider_key);
+    let main_user = Caller::new(server, &main_user_key);
     for scope in Scope::BOTH {
         let library = scope.library();
         let item = library.path("/items/FTDEL222/fulltext");
@@ -314,10 +334,14 @@ async fn deleting_and_recreating_attachments_does_not_restore_full_text() {
         version += 2;
         assert_eq!(caller.keys(&query).await, "FTDEL222");
         let delete = library.path("/items?itemKey=FTDEL222");
-        assert_eq!(
-            outsider.delete(&delete, version).await.status,
-            StatusCode::FORBIDDEN
-        );
+        for denied in [&main_user, &outsider] {
+            assert_eq!(
+                denied.delete(&delete, version).await.status,
+                StatusCode::FORBIDDEN,
+                "{}",
+                denied.key.as_str()
+            );
+        }
         assert_eq!(
             caller.delete(&delete, version - 1).await.status,
             StatusCode::PRECONDITION_FAILED
