@@ -8,7 +8,7 @@ use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::login::{self, approve, completed, create_session, identity, minted_key};
 use crate::support::raw::{self, Framing};
-use crate::support::seed::{self, admission_snapshot, BOB, BOB_LIBRARY};
+use crate::support::seed::{self, admission_snapshot, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
 use crate::support::server::{
     KeySpec, Keys, NonEmpty, Recovery, Server, ServerConfig, OIDC_ISSUER, OWNER,
     OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
@@ -727,32 +727,49 @@ async fn invalid_recovery_configuration_fails_before_listening() {
     let (rw, ro, same) = (path("rw"), path("ro"), path("same"));
     let kdf = path("kdf");
     let owner = OWNER.to_string();
-    let mut manifests = vec![
-        String::new(),
-        ",".to_owned(),
-        format!(",rw:{rw}"),
-        format!("rw:{rw},"),
-        format!("rw:{rw},,ro:{ro}"),
-        "rw".to_owned(),
-        "rw:".to_owned(),
-        format!(":{rw}"),
-        format!("admin:{rw}"),
-        format!("RW:{rw}"),
-        format!("read:{rw}"),
-        "MANIFEST_SECRET_MARKER_83".to_owned(),
-        format!("rw:{rw},ro:{same}"),
-        format!("ro:{same},rw:{rw}"),
+    let entries = "XOTERO_KEYS requires nonempty role:path entries";
+    let role = "XOTERO_KEYS role must be exactly rw or ro";
+    let token = "recovery key file must contain one nonempty token";
+    let unreadable = "cannot read recovery key file as UTF-8";
+    let manifests = [
+        (String::new(), entries),
+        (",".to_owned(), entries),
+        (format!(",rw:{rw}"), entries),
+        (format!("rw:{rw},"), entries),
+        (format!("rw:{rw},,ro:{ro}"), entries),
+        ("rw".to_owned(), entries),
+        ("rw:".to_owned(), "recovery key file path must be nonempty"),
+        (format!(":{rw}"), role),
+        (format!("admin:{rw}"), role),
+        (format!("RW:{rw}"), role),
+        (format!("read:{rw}"), role),
+        ("MANIFEST_SECRET_MARKER_83".to_owned(), entries),
+        (
+            format!("rw:{rw},ro:{same}"),
+            "recovery token has conflicting roles",
+        ),
+        (
+            format!("ro:{same},rw:{rw}"),
+            "recovery token has conflicting roles",
+        ),
+        (format!("rw:{}", path("empty")), token),
+        (format!("rw:{}", path("blank")), token),
+        (format!("rw:{}", path("multiline")), token),
+        (format!("rw:{}", path("bad-utf8")), unreadable),
+        (format!("rw:{}", path("missing")), unreadable),
     ];
-    manifests.extend(
-        ["empty", "blank", "multiline", "bad-utf8", "missing"]
-            .map(|name| format!("rw:{}", path(name))),
-    );
-    let mut cases: Vec<(String, &OsStr)> = manifests
+    let mut cases: Vec<(String, &OsStr, &str)> = manifests
         .iter()
         .enumerate()
-        .map(|(index, manifest)| (format!("manifest-{index}"), OsStr::new(manifest)))
+        .map(|(index, (manifest, error))| {
+            (format!("manifest-{index}"), OsStr::new(manifest), *error)
+        })
         .collect();
-    cases.push(("non-unicode".to_owned(), OsStr::from_bytes(b"\xff")));
+    cases.push((
+        "non-unicode".to_owned(),
+        OsStr::from_bytes(b"\xff"),
+        "XOTERO_KEYS must be Unicode",
+    ));
     let secrets: Vec<&[u8]> = contents
         .iter()
         .map(|(_, content)| content.trim_ascii())
@@ -760,7 +777,7 @@ async fn invalid_recovery_configuration_fails_before_listening() {
         .filter(|secret| !secret.is_empty())
         .collect();
 
-    for (label, manifest) in &cases {
+    for (label, manifest, error) in &cases {
         let rejected = stopped
             .serve_with(&[
                 ("XOTERO_LOGIN_KDF_KEY_FILE", Some(OsStr::new(&kdf))),
@@ -772,6 +789,11 @@ async fn invalid_recovery_configuration_fails_before_listening() {
             rejected.status.is_some_and(|status| !status.success()),
             "{label}: {:?}\n{}",
             rejected.status,
+            String::from_utf8_lossy(&rejected.log)
+        );
+        assert!(
+            rejected.contains(error.as_bytes()),
+            "{label}: expected {error:?} in\n{}",
             String::from_utf8_lossy(&rejected.log)
         );
         assert!(!rejected.contains(b"connect to database"), "{label}");
@@ -790,10 +812,15 @@ async fn invalid_recovery_configuration_fails_before_listening() {
     )
     .expect("write short KDF file");
     let (empty, short) = (path("empty"), path("short"));
-    for (label, file) in [
-        ("missing", None),
-        ("empty", Some(OsStr::new(&empty))),
-        ("short", Some(OsStr::new(&short))),
+    let too_short = "login KDF credential must contain at least 32 bytes";
+    for (label, file, error) in [
+        (
+            "missing",
+            None,
+            "XOTERO_LOGIN_KDF_KEY_FILE must point to a stable login KDF credential",
+        ),
+        ("empty", Some(OsStr::new(&empty)), too_short),
+        ("short", Some(OsStr::new(&short)), too_short),
     ] {
         let rejected = stopped
             .serve_with(&[("XOTERO_LOGIN_KDF_KEY_FILE", file)])
@@ -802,6 +829,11 @@ async fn invalid_recovery_configuration_fails_before_listening() {
             rejected.status.is_some_and(|status| !status.success()),
             "kdf {label}: {:?}\n{}",
             rejected.status,
+            String::from_utf8_lossy(&rejected.log)
+        );
+        assert!(
+            rejected.contains(error.as_bytes()),
+            "kdf {label}: expected {error:?} in\n{}",
             String::from_utf8_lossy(&rejected.log)
         );
         assert!(!rejected.contains(b"connect to database"), "kdf {label}");
@@ -870,6 +902,37 @@ async fn database_stores_only_fixed_length_key_digests() {
     );
 }
 
+async fn authorize_recovery_upload(server: &Server<'_>, file: &str, recovery: &ApiToken) -> String {
+    let authorized = server
+        .api()
+        .post(file)
+        .key(recovery)
+        .header("If-None-Match", "*")
+        .form(&[
+            ("md5", "5d41402abc4b2a76b9719d911017c592"),
+            ("filename", "recovery.txt"),
+            ("filesize", "5"),
+            ("mtime", "1"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{file}: {authorized:?}");
+    let pending = authorized.json()["uploadKey"]
+        .as_str()
+        .expect("upload key")
+        .to_owned();
+    assert_eq!(
+        server.sql(&format!(
+            "select bootstrap_user_id || '|' || encode(authorizer_key_hash, 'hex') \
+             from pending_uploads where token_hash = decode('{}', 'hex')",
+            seed::sha256_hex(pending.as_bytes())
+        )),
+        format!("{OWNER}|{}", seed::digest(recovery)),
+        "{file}"
+    );
+    pending
+}
+
 #[tokio::test]
 async fn recovery_roles_and_pending_upload_authority_survive_restart() {
     let recovery = seed::recovery();
@@ -887,7 +950,16 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
     server.sql(&format!(
         "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
          insert into library (id, version, kind) values ({BOB_LIBRARY}, 3, 'personal');
-         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY})"
+         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});
+         insert into library (id, version, kind) values ({GROUP_LIBRARY}, 0, 'group');
+         insert into groups
+         (id, library_id, owner_user_id, name, description, url, type,
+          library_reading, library_editing, file_editing, version, created_at, updated_at)
+         values ({GROUP}, {GROUP_LIBRARY}, {OWNER}, 'Shared files', 'Recovery reassignment fixture',
+                 'https://groups.example.test/shared', 'Private',
+                 'members', 'members', 'members', 1, now(), now());
+         insert into group_memberships (group_id, user_id, role)
+         values ({GROUP}, {OWNER}, 'owner'), ({GROUP}, {BOB}, 'member')"
     ));
     let api = server.api();
     let (session, login_key) = login::login(&api).await;
@@ -902,9 +974,12 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
         StatusCode::OK,
         "{readonly_access:?}"
     );
-    assert_eq!(
-        readonly_access.json()["access"]["user"]["write"],
-        Value::Null
+    let readonly_user = readonly_access.json()["access"]["user"].clone();
+    assert!(
+        readonly_user
+            .as_object()
+            .is_some_and(|user| !user.contains_key("write")),
+        "{readonly_user}"
     );
     assert_eq!(
         status(&api, "/keys/current", &dev_key).await,
@@ -940,43 +1015,35 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
         .await;
     assert_eq!(created.status, StatusCode::OK, "{created:?}");
     let file = owner.path(&format!("/items/{item}/file"));
-    let authorized = api
-        .post(&file)
+    let pending = authorize_recovery_upload(&server, &file, &recovery).await;
+
+    let group = Library::Group(GROUP);
+    let group_item = ObjectKey::new("GRPRCV22");
+    let group_attachment = json!([{
+        "key": group_item.to_string(),
+        "itemType": "attachment",
+        "linkMode": "imported_file",
+        "filename": "recovery.txt",
+    }]);
+    let created = api
+        .post(&group.path("/items"))
         .key(&recovery)
-        .header("If-None-Match", "*")
-        .form(&[
-            ("md5", "5d41402abc4b2a76b9719d911017c592"),
-            ("filename", "recovery.txt"),
-            ("filesize", "5"),
-            ("mtime", "1"),
-        ])
+        .unmodified_since(server.library_version(GROUP_LIBRARY))
+        .json(&group_attachment)
         .send()
         .await;
-    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
-    let pending = authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
-    assert_eq!(
-        server.sql(&format!(
-            "select bootstrap_user_id || '|' || encode(authorizer_key_hash, 'hex') \
-             from pending_uploads where token_hash = decode('{}', 'hex')",
-            seed::sha256_hex(pending.as_bytes())
-        )),
-        format!("{OWNER}|{}", seed::digest(&recovery))
-    );
+    assert_eq!(created.status, StatusCode::OK, "{created:?}");
+    let group_file = group.path(&format!("/items/{group_item}/file"));
+    let group_pending = authorize_recovery_upload(&server, &group_file, &recovery).await;
 
     let upload = format!("/uploads/{pending}");
+    let group_upload = format!("/uploads/{group_pending}");
     let modes = [
-        (
-            "removed",
-            ServerConfig { keys: Keys::None },
-            StatusCode::FORBIDDEN,
-        ),
+        ("removed", ServerConfig { keys: Keys::None }, None),
         (
             "restricted",
             ServerConfig::owner_keys(KeySpec::read_only(&recovery), vec![]),
-            StatusCode::OK,
+            Some(OWNER),
         ),
         (
             "reassigned",
@@ -989,33 +1056,42 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
                     },
                 }),
             },
-            StatusCode::OK,
+            Some(BOB),
         ),
     ];
     let mut server = server;
-    for (mode, config, recovery_status) in modes {
+    for (mode, config, recovery_owner) in modes {
         server = server.restart(config).await.expect("server restarts");
         let api = server.api();
         let before = admission_snapshot(&server);
-        assert_eq!(
-            raw::incomplete_body(
-                &server.address(),
-                "POST",
-                &upload,
-                None,
-                Framing::ContentLength
-            ),
-            403,
-            "{mode}"
-        );
-        let refused = api.post(&upload).body(b"hello".to_vec()).send().await;
-        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{mode}: {refused:?}");
+        for path in [&upload, &group_upload] {
+            assert_eq!(
+                raw::incomplete_body(
+                    &server.address(),
+                    "POST",
+                    path,
+                    None,
+                    Framing::ContentLength
+                ),
+                403,
+                "{mode} {path}"
+            );
+            let refused = api.post(path).body(b"hello".to_vec()).send().await;
+            assert_eq!(
+                refused.status,
+                StatusCode::FORBIDDEN,
+                "{mode} {path}: {refused:?}"
+            );
+        }
         assert_eq!(admission_snapshot(&server), before, "{mode}");
-        assert_eq!(
-            status(&api, "/keys/current", &recovery).await,
-            recovery_status,
-            "{mode}"
-        );
+        let current = api.get("/keys/current").key(&recovery).send().await;
+        match recovery_owner {
+            None => assert_eq!(current.status, StatusCode::FORBIDDEN, "{mode}: {current:?}"),
+            Some(owner) => {
+                assert_eq!(current.status, StatusCode::OK, "{mode}: {current:?}");
+                assert_eq!(current.json()["userID"], owner.get(), "{mode}");
+            }
+        }
         assert_eq!(
             status(&api, "/keys/current", &login_key).await,
             StatusCode::OK,
@@ -1035,6 +1111,8 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
 
     let server = server.restart(config()).await.expect("server restarts");
     let api = server.api();
+    let uploaded = api.post(&group_upload).body(b"hello".to_vec()).send().await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let uploaded = api.post(&upload).body(b"hello".to_vec()).send().await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let registered = api
