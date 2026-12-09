@@ -19,6 +19,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 from psycopg import Connection, connect
+from replace_file import check_replacement
 
 
 def check_navigation(page: Page, api_origin: str) -> None:
@@ -714,6 +715,16 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         )
         assert cleared[100, "GRPBQQK2"] == stored[100, "GRPBQQK2"]
 
+    attachment = sign_in("owner", 202)
+    tree = attachment.get_by_role("navigation", name="collection tree")
+    tree.locator('[role="treeitem"][data-key="g909"]').click()
+    sibling_url = api + "/groups/909/items/GRPATT22"
+    sibling_before = fresh_item(attachment, sibling_url)
+    replacement = check_replacement(
+        attachment, api + "/groups/909/items/GRPTQP22", "GRPTQP22", b"group notes"
+    )
+    assert fresh_item(attachment, sibling_url) == sibling_before
+
     Path("/tmp/web-library-group-edit.json").write_text(
         json.dumps(
             {
@@ -730,6 +741,7 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
                 "inFlightRevocation": 403,
                 "afterRevocation": 403,
                 "databaseUnchangedByDenials": True,
+                "groupFileReplacement": replacement,
             }
         )
         + "\n"

@@ -16,14 +16,12 @@ MIME = "text/plain"
 PRIVATE_HEADERS = {"authorization", "cookie", "x-xotero-csrf", "zotero-api-key"}
 
 
-def check_replacement(page: Page, api_origin: str, key: str) -> dict:
-    item_url = f"{api_origin}/xotero/web/api/users/101/items/{key}"
+def check_replacement(
+    page: Page, item_url: str, key: str, original_bytes: bytes
+) -> dict:
     file_url = item_url + "/file"
-    old_md5 = hashlib.md5(ORIGINAL, usedforsecurity=False).hexdigest()
+    old_md5 = hashlib.md5(original_bytes, usedforsecurity=False).hexdigest()
     new_md5 = hashlib.md5(REPLACEMENT, usedforsecurity=False).hexdigest()
-
-    page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in", exact=True).click()
     row = page.locator(f'[role="row"][data-key="{key}"]')
     expect(row).to_be_visible()
     original = web_get(page, item_url, "include")
@@ -161,6 +159,10 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
         context = browser.new_context(service_workers="block")
-        evidence = check_replacement(context.new_page(), sys.argv[1], sys.argv[2])
+        page = context.new_page()
+        page.goto(UI_ORIGIN)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        item_url = f"{sys.argv[1]}/xotero/web/api/users/101/items/{sys.argv[2]}"
+        evidence = check_replacement(page, item_url, sys.argv[2], ORIGINAL)
         Path("/tmp/web-library-replace-file.json").write_text(json.dumps(evidence))
         browser.close()
