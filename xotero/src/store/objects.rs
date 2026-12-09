@@ -635,10 +635,12 @@ impl CountedChild {
             "annotation" => ChildKind::Annotation,
             _ => return None,
         };
-        Some(Self {
-            parent: data["parentItem"].as_str()?.to_owned(),
-            kind,
-        })
+        let parent = match &data["parentItem"] {
+            Value::String(parent) => parent.clone(),
+            Value::Number(parent) if parent.is_u64() => parent.to_string(),
+            _ => return None,
+        };
+        Some(Self { parent, kind })
     }
 
     fn adjust(self, counts: &mut HashMap<String, Children>, delta: i64) {

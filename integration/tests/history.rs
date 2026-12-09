@@ -919,7 +919,11 @@ async fn replay_object_write(
 
 #[tokio::test]
 async fn bulk_item_success_metadata_excludes_later_children() {
-    for scope in Scope::BOTH {
+    for (scope, parent, parent_field) in [
+        (Scope::Personal, "BQQKAA22", json!("BQQKAA22")),
+        (Scope::PrivateGroup, "BQQKAA22", json!("BQQKAA22")),
+        (Scope::PrivateGroup, "22222222", json!(22222222)),
+    ] {
         let listing = listing_server().await;
         let api = listing.server.api();
         let path = scope.library().path("/items");
@@ -928,10 +932,10 @@ async fn bulk_item_success_metadata_excludes_later_children() {
             .key(&listing.key)
             .unmodified_since(listing.server.library_version(scope.id()))
             .json(&json!([
-                {"key": "BQQKAA22", "itemType": "book", "title": "First"},
-                {"key": "LINKAA22", "itemType": "attachment", "parentItem": "BQQKAA22",
+                {"key": parent, "itemType": "book", "title": "First"},
+                {"key": "LINKAA22", "itemType": "attachment", "parentItem": parent_field,
                  "linkMode": "linked_url", "url": "https://example.test/"},
-                {"key": "BQQKAA22", "title": "Last"},
+                {"key": parent, "title": "Last"},
             ]))
             .send()
             .await;
