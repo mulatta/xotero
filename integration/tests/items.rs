@@ -2,7 +2,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
-use crate::support::fixtures::{listing_server, send_fixture, Scope};
+use crate::support::fixtures::{listing_server, send_fixture, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::seed;
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
@@ -448,6 +448,42 @@ async fn named_tag_deletion_matches_the_fixture_and_isolates_libraries() {
             response.single("Content-Type"),
             fixture.header("Content-Type")
         );
+    }
+}
+
+#[tokio::test]
+async fn read_only_keys_cannot_delete_named_tags_in_either_library() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    let key = &listing.key;
+    server.sql(&format!(
+        "update api_key_user_permissions set write = false where api_key_id = {LISTING_KEY_ID};
+         update api_key_group_permissions set write = false where api_key_id = {LISTING_KEY_ID}"
+    ));
+    for scope in Scope::BOTH {
+        let library = scope.id();
+        server.sql(&format!(
+            "insert into object (library_id, kind, key, version, data)
+             values ({library}, 'item', 'TAGDEL22', 17,
+                     '{{\"itemType\":\"book\",\"tags\":[{{\"tag\":\"systems\"}}]}}');
+             update library set version = 17 where id = {library}"
+        ));
+        let item_path = scope.library().path("/items/TAGDEL22");
+        let before = api.get(&item_path).key(key).send().await;
+        assert_eq!(before.status, StatusCode::OK, "{before:?}");
+        assert_eq!(before.json()["data"]["tags"], json!([{"tag": "systems"}]));
+        let fixture = scope.fixtures().get("tags.delete");
+        let denied = send_fixture(server, &fixture, key).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{denied:?}");
+        let after = api.get(&item_path).key(key).send().await;
+        assert_eq!(after.status, StatusCode::OK, "{after:?}");
+        assert_eq!(after.json(), before.json());
+        let path = scope.library().path("/deleted?since=17");
+        let feed = api.get(&path).key(key).send().await;
+        assert_eq!(feed.status, StatusCode::OK, "{feed:?}");
+        assert_eq!(feed.version(), Ok(LibraryVersion::new(17)));
+        assert_eq!(feed.json()["tags"], json!([]));
     }
 }
 
