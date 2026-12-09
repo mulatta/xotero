@@ -3,7 +3,8 @@ use serde_json::{json, Value};
 
 use crate::support::api::Api;
 use crate::support::baseline::{
-    baseline_server, filtered_books, BulkSettings, SingleObject, PAGE_SIZES, WARMUPS,
+    baseline_server, filtered_books, note_title_page, seed_note_titles, BulkSettings, SingleObject,
+    PAGE_SIZES, WARMUPS,
 };
 use crate::support::fixtures::Scope;
 use crate::support::ids::{ApiToken, Library, ObjectKey};
@@ -77,45 +78,21 @@ async fn filtered_item_listing_statement_count_does_not_grow_with_page_size() {
 async fn note_title_listing_statement_count_does_not_grow_with_page_size() {
     let services = Services::dedicated().await;
     let (server, key) = baseline_server(&services).await;
-    for scope in Scope::BOTH {
-        server.sql(&format!(
-            "insert into object (library_id, kind, key, version, data)
-             select {library}, 'item', fixture_key, {version},
-                    jsonb_build_object('key', fixture_key, 'version', {version},
-                                       'itemType', 'note', 'note', '<p>Note ' || n || '</p>',
-                                       'tags', '[{{\"tag\":\"note-count-fixture\"}}]'::jsonb)
-             from generate_series(1, 25) n
-             cross join lateral (
-                 select 'NTSCNT2' || substr('23456789ABCDEFGHIJKLMNPQRSTUVWXYZ', n, 1)
-             ) fixture(fixture_key)",
-            library = scope.id(),
-            version = server.library_version(scope.id()).get(),
-        ));
-    }
+    seed_note_titles(&server);
     let server = log_statements(server).await;
     let api = server.api();
     for scope in Scope::BOTH {
         for limit in PAGE_SIZES {
-            let path = scope.library().path(&format!(
-                "/items/top?tag=note-count-fixture&sort=title&direction=asc&limit={limit}"
-            ));
             for _ in 0..WARMUPS {
-                assert_eq!(api.get(&path).key(&key).send().await.status, StatusCode::OK);
+                note_title_page(&api, &key, scope, limit).await;
             }
-            let (response, statements) = server
-                .statements_during(api.get(&path).key(&key).send())
+            let (_, statements) = server
+                .statements_during(note_title_page(&api, &key, scope, limit))
                 .await;
-            assert_eq!(response.status, StatusCode::OK, "{path}");
-            assert_eq!(response.single("Total-Results"), Ok("25"), "{path}");
-            assert_eq!(
-                response.json().as_array().map(Vec::len),
-                Some(limit),
-                "{path}"
-            );
             assert_eq!(
                 statements.len(),
                 filtered_listing_statements(scope),
-                "{path}: {statements:#?}"
+                "{scope:?} limit {limit}: {statements:#?}"
             );
         }
     }
