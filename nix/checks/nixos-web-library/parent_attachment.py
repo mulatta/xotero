@@ -27,33 +27,30 @@ def check_parent_upload(
     attachments = page.get_by_role("list", name="Attachments")
     expect(attachments.get_by_text(existing_title, exact=True)).to_be_visible()
 
-    with (
-        page.expect_response(
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.startswith(items + "/")
+            and response.url.endswith("/file")
+            and (response.request.post_data or "").startswith("upload=")
+        )
+    ) as registered:
+        with page.expect_response(
             lambda response: (
                 response.request.method == "POST"
                 and response.url.partition("?")[0] == items
             )
-        ) as created,
-        page.expect_response(
-            lambda response: (
-                response.request.method == "POST"
-                and response.url.startswith(items + "/")
-                and response.url.endswith("/file")
-                and (response.request.post_data or "").startswith("upload=")
+        ) as created:
+            page.locator('input.add-attachment[type="file"]').set_input_files(
+                {"name": FILENAME, "mimeType": "text/plain", "buffer": PAYLOAD}
             )
-        ) as registered,
-    ):
-        page.locator('input.add-attachment[type="file"]').set_input_files(
-            {"name": FILENAME, "mimeType": "text/plain", "buffer": PAYLOAD}
-        )
-
-    assert created.value.status == 200, created.value.status
-    batch = created.value.json()
-    assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
-    child = batch["successful"]["0"]
-    assert child["data"]["parentItem"] == parent_key
-    key = child["key"]
-    file_url = f"{items}/{key}/file"
+        assert created.value.status == 200, created.value.status
+        batch = created.value.json()
+        assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
+        child = batch["successful"]["0"]
+        assert child["data"]["parentItem"] == parent_key
+        key = child["key"]
+        file_url = f"{items}/{key}/file"
     assert registered.value.url == file_url and registered.value.status == 204
     assert set(parse_qs(registered.value.request.post_data or "")) == {"upload"}
 
