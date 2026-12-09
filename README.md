@@ -189,6 +189,10 @@ configure the identity proxy or forward API requests for you.
   `Origin`, cookies and `X-Xotero-CSRF` on these requests. Have the trusted proxy
   strip caller-provided OIDC identity headers and set them only from verified
   claims. Keep xotero's listener reachable only through the trusted proxy.
+- If streaming is enabled, forward `/xotero/web/stream` at the API origin
+  with WebSocket upgrade support. Preserve the browser's `Origin` and session
+  cookies. Use the `streamingApiUrl` returned by `/xotero/web/config`; an empty
+  value means streaming is disabled.
 - After signing in, bootstrap the client with `/xotero/web/config`. For
   separate origins, bootstrap and client requests to the API origin need
   `credentials: "include"`. Configure the object storage bucket to allow the
