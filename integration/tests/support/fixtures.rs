@@ -1,7 +1,16 @@
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, StatusCode, Url};
 use serde_json::{Map, Value};
 
-use super::ids::{Library, ObjectKey};
+use super::api::{self, Api, HeaderError};
+use super::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
+use super::seed::{digest, GROUP, GROUP_LIBRARY};
+use super::server::{Keys, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use super::services::Services;
+
+const LISTING_SEED: &str = include_str!("../../../contracts/data/listing-seed.json");
+const PERSONAL_FIXTURES: &str = include_str!("../../../contracts/data/personal.json");
+const GROUP_FIXTURES: &str = include_str!("../../../contracts/data/private-group.json");
+const LISTING_KEY_ID: i64 = 7101;
 
 pub struct Fixtures {
     scope: &'static str,
@@ -84,6 +93,102 @@ impl Fixtures {
             contract,
         }
     }
+}
+
+impl Fixture {
+    pub fn header(&self, name: &str) -> Result<&str, HeaderError> {
+        self.response
+            .headers
+            .iter()
+            .find(|(expected, _)| expected.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .ok_or(HeaderError::Missing)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Scope {
+    Personal,
+    PrivateGroup,
+}
+
+impl Scope {
+    pub const BOTH: [Scope; 2] = [Scope::Personal, Scope::PrivateGroup];
+
+    pub fn library(self) -> Library {
+        match self {
+            Scope::Personal => Library::User(OWNER),
+            Scope::PrivateGroup => Library::Group(GROUP),
+        }
+    }
+
+    pub fn id(self) -> LibraryId {
+        match self {
+            Scope::Personal => OWNER_LIBRARY,
+            Scope::PrivateGroup => GROUP_LIBRARY,
+        }
+    }
+
+    pub fn fixtures(self) -> Fixtures {
+        match self {
+            Scope::Personal => Fixtures::new("personal", self.library(), PERSONAL_FIXTURES),
+            Scope::PrivateGroup => Fixtures::new("private-group", self.library(), GROUP_FIXTURES),
+        }
+    }
+}
+
+pub struct Listing {
+    pub server: Server<'static>,
+    pub key: ApiToken,
+}
+
+pub async fn listing_server() -> Listing {
+    let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
+        .await
+        .expect("server starts");
+    let key = ApiToken::new("listing-fixture-key");
+    let start = seed_start();
+    server.sql(&format!(
+        "update users set username = 'alice', display_name = 'Alice' where id = {OWNER};
+         update library set version = {start} where id = {OWNER_LIBRARY};
+         insert into library (id, version, kind) values ({GROUP_LIBRARY}, {start}, 'group');
+         insert into groups (id, library_id, owner_user_id, name)
+         values ({GROUP}, {GROUP_LIBRARY}, {OWNER}, 'Research group');
+         insert into group_memberships (group_id, user_id, role) values ({GROUP}, {OWNER}, 'owner');
+         insert into api_keys (id, user_id, name, token_hash)
+         values ({LISTING_KEY_ID}, {OWNER}, 'listing fixture', decode('{hash}', 'hex'));
+         insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+         values ({LISTING_KEY_ID}, true, true, true, true);
+         insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
+         values ({LISTING_KEY_ID}, {OWNER}, {GROUP}, true, true)",
+        hash = digest(&key),
+    ));
+    Listing { server, key }
+}
+
+pub fn listing_seed() -> Value {
+    serde_json::from_str(LISTING_SEED).expect("listing-seed.json parses")
+}
+
+pub fn seed_start() -> LibraryVersion {
+    LibraryVersion::new(
+        listing_seed()["library_version_start"]
+            .as_i64()
+            .expect("library_version_start is an integer"),
+    )
+}
+
+pub fn fixture_request(api: &Api, url: &Url, fixture: &Fixture, key: &ApiToken) -> api::Request {
+    fixture.request.headers.iter().fold(
+        api.url(fixture.request.method.clone(), url.as_str()),
+        |request, (name, value)| {
+            if name.eq_ignore_ascii_case("Zotero-API-Key") {
+                request.key(key)
+            } else {
+                request.header(name, value)
+            }
+        },
+    )
 }
 
 fn field<'v>(value: &'v Value, name: &str) -> &'v Value {

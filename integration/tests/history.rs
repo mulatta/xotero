@@ -4,19 +4,16 @@ use std::time::{Duration, Instant};
 use reqwest::{Method, StatusCode, Url};
 use serde_json::{json, Map, Value};
 
-use crate::support::api::{Api, HeaderError, Request, Response};
-use crate::support::fixtures::{Fixture, Fixtures};
+use crate::support::api::{Api, HeaderError, Response};
+use crate::support::fixtures::{
+    fixture_request, listing_seed, listing_server, seed_start, Fixture, Listing, Scope,
+};
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
 use crate::support::raw;
-use crate::support::seed::{digest, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
-use crate::support::server::{Keys, Server, ServerConfig, OWNER, OWNER_LIBRARY};
-use crate::support::services::Services;
+use crate::support::seed::{digest, BOB, BOB_LIBRARY};
+use crate::support::server::{Server, OWNER, OWNER_LIBRARY};
 
-const LISTING_SEED: &str = include_str!("../../contracts/data/listing-seed.json");
-const PERSONAL_FIXTURES: &str = include_str!("../../contracts/data/personal.json");
-const GROUP_FIXTURES: &str = include_str!("../../contracts/data/private-group.json");
 const FIXTURE_ORIGIN: &str = "https://library.example.test";
-const LISTING_KEY_ID: i64 = 7101;
 
 const LISTINGS: [&str; 42] = [
     "items.json",
@@ -62,78 +59,6 @@ const LISTINGS: [&str; 42] = [
     "unsupported.atom",
     "unsupported.invalid-sort",
 ];
-
-#[derive(Clone, Copy, Debug)]
-enum Scope {
-    Personal,
-    PrivateGroup,
-}
-
-impl Scope {
-    const BOTH: [Scope; 2] = [Scope::Personal, Scope::PrivateGroup];
-
-    fn library(self) -> Library {
-        match self {
-            Scope::Personal => Library::User(OWNER),
-            Scope::PrivateGroup => Library::Group(GROUP),
-        }
-    }
-
-    fn id(self) -> LibraryId {
-        match self {
-            Scope::Personal => OWNER_LIBRARY,
-            Scope::PrivateGroup => GROUP_LIBRARY,
-        }
-    }
-
-    fn fixtures(self) -> Fixtures {
-        match self {
-            Scope::Personal => Fixtures::new("personal", self.library(), PERSONAL_FIXTURES),
-            Scope::PrivateGroup => Fixtures::new("private-group", self.library(), GROUP_FIXTURES),
-        }
-    }
-}
-
-struct Listing {
-    server: Server<'static>,
-    key: ApiToken,
-}
-
-async fn listing_server() -> Listing {
-    let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
-        .await
-        .expect("server starts");
-    let key = ApiToken::new("listing-fixture-key");
-    let start = seed_start();
-    server.sql(&format!(
-        "update users set username = 'alice', display_name = 'Alice' where id = {OWNER};
-         update library set version = {start} where id = {OWNER_LIBRARY};
-         insert into library (id, version, kind) values ({GROUP_LIBRARY}, {start}, 'group');
-         insert into groups (id, library_id, owner_user_id, name)
-         values ({GROUP}, {GROUP_LIBRARY}, {OWNER}, 'Research group');
-         insert into group_memberships (group_id, user_id, role) values ({GROUP}, {OWNER}, 'owner');
-         insert into api_keys (id, user_id, name, token_hash)
-         values ({LISTING_KEY_ID}, {OWNER}, 'listing fixture', decode('{hash}', 'hex'));
-         insert into api_key_user_permissions (api_key_id, library, notes, write, files)
-         values ({LISTING_KEY_ID}, true, true, true, true);
-         insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
-         values ({LISTING_KEY_ID}, {OWNER}, {GROUP}, true, true)",
-        hash = digest(&key),
-    ));
-    Listing { server, key }
-}
-
-fn listing_seed() -> Value {
-    serde_json::from_str(LISTING_SEED).expect("listing-seed.json parses")
-}
-
-fn seed_start() -> LibraryVersion {
-    LibraryVersion::new(
-        listing_seed()["library_version_start"]
-            .as_i64()
-            .expect("library_version_start is an integer"),
-    )
-}
 
 fn seed_historical_listing(server: &Server, library: LibraryId) {
     let seed = listing_seed();
@@ -187,19 +112,6 @@ fn insert_item(server: &Server, library: LibraryId, data: &Value) {
         version = data["version"].as_i64().expect("item version"),
         data = data.to_string().replace('\'', "''"),
     ));
-}
-
-fn fixture_request(api: &Api, url: &Url, fixture: &Fixture, key: &ApiToken) -> Request {
-    fixture.request.headers.iter().fold(
-        api.url(fixture.request.method.clone(), url.as_str()),
-        |request, (name, value)| {
-            if name.eq_ignore_ascii_case("Zotero-API-Key") {
-                request.key(key)
-            } else {
-                request.header(name, value)
-            }
-        },
-    )
 }
 
 fn listed_keys(format: &str, response: &Response) -> Vec<ObjectKey> {
@@ -345,16 +257,6 @@ fn rejection_state(server: &Server) -> String {
     )
 }
 
-fn expected_header<'f>(fixture: &'f Fixture, name: &str) -> Result<&'f str, HeaderError> {
-    fixture
-        .response
-        .headers
-        .iter()
-        .find(|(expected, _)| expected.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.as_str())
-        .ok_or(HeaderError::Missing)
-}
-
 #[tokio::test]
 async fn single_item_patch_rejections_match_the_22a_fixtures() {
     for scope in Scope::BOTH {
@@ -396,7 +298,7 @@ async fn single_item_patch_rejections_match_the_22a_fixtures() {
             for name in ["Content-Type", "Last-Modified-Version"] {
                 assert_eq!(
                     response.single(name),
-                    expected_header(&fixture, name),
+                    fixture.header(name),
                     "{contract} {name}"
                 );
             }
