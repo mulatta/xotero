@@ -424,6 +424,7 @@ def verify_limits(remote_fixtures=None):
             if mode == "projection":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Connection", "close")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -465,6 +466,7 @@ def verify_limits(remote_fixtures=None):
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 1969), Engine) as engine:
+        engine.daemon_threads = False
         server = Thread(target=engine.serve_forever)
         server.start()
         try:
