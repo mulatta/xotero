@@ -243,15 +243,19 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 ### Wave D: browser API semantics
 
 - [x] 19. Correct deleted-tag wire representation
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L` proves string tombstones and unchanged item deletion shapes.
+  - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. `integration/tests/items.rs` proves string tombstones and unchanged item deletion shapes.
 - [x] 20. Resolve identity sequence without hard-coded name
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-key-auth -L`; generated IDs remain positive/collision-free.
+  - Acceptance: `nix build .#checks.x86_64-linux.nixos-admin -L`. The
+    `renamed_sequence_real_bootstrap_preserves_deleted_highwater` receipt in
+    `nix/checks/nixos-admin/web_admin.py` renames the users sequence and checks
+    that the next generated user ID follows it past the deleted high-water mark.
 - [x] 21. Serve pinned metadata and item templates
-  - Acceptance: `nix build .#checks.x86_64-linux.api-contracts .#checks.x86_64-linux.nixos-sync -L`.
+  - Acceptance: `nix build .#checks.x86_64-linux.api-contracts .#checks.x86_64-linux.integration -L`.
 - [ ] 22. Complete listing envelopes, paging and query contracts
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L` compares paginated fixtures with full expected key sequence and response headers.
+  - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. `integration/tests/history.rs` compares paginated fixtures with full expected key sequence and response headers.
   - Each sub-task is done when its Task 22 inventory contracts leave `pending`
-    and name a real `nixos-sync` subtest, for both user and group scopes.
+    and name a passing test in `integration/tests/`, for both user and group
+    scopes.
   - [x] 22a. Item, collection and search listings: `json`, `keys` and
     `versions` formats, `start`/`limit`/`sort`/`direction` paging, and the
     unsupported-format and invalid-sort errors. Headers `Total-Results`, `Link`
@@ -264,7 +268,8 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     `itemKey`, `includeTrashed`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs. Also
     record proof for the `itemKeyList`, `collectionKeyList`, and
-    `searchKeyList` sorts already exercised by `nixos-sync` in both scopes.
+    `searchKeyList` sorts already exercised by
+    `integration/tests/selection.rs` in both scopes.
     Record proof that `format=versions` omits trashed items unless
     `includeTrashed` is set. Verify tag deletion fixtures for both libraries.
     Task 19 exercises the personal route with the `tags` parameter.
@@ -275,28 +280,29 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
   - The personal and group routes support conditional PUT, PATCH and DELETE.
     Object batch POST and PATCH now check library and entry versions and
     report mixed outcomes. Complete the remaining partial contract proofs.
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L`; pinned
+  - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. Pinned
     single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Finish children, publications and collection hierarchy contracts
-  - The sync VM exercises children, nested collections, and personal
-    publications. The pinned inventory still needs exact contract evidence,
-    including the publications tag listing (`/publications/items/tags`).
+  - `integration/tests/selection.rs` and `integration/tests/writes.rs`
+    exercise children, nested collections, and personal publications. The
+    pinned inventory still needs exact contract evidence, including the
+    publications tag listing (`/publications/items/tags`).
   - Index `data->>'parentItem'` and `data->>'parentCollection'`; 22a counts
     children and subcollections by scanning each listed page.
   - Add group `createdByUser` and `lastModifiedByUser` metadata.
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync -L` checks actual tree/details/publications fixtures.
+  - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. The tests check actual tree/details/publications fixtures.
 - [ ] 25. Complete personal and group settings contracts
   - Reads and conditional updates are merged. Complete the partial single
     GET, PUT, and DELETE cases and bulk POST and DELETE cases. Replay the list
     responses and prove the remaining missing-setting, stale-version, and
     private-group denial cases.
-    The sync and key-auth VMs exercise bulk writes with omitted, stale, and
-    malformed version headers.
-  - Acceptance: `nix build .#checks.x86_64-linux.nixos-sync .#checks.x86_64-linux.nixos-key-auth -L`.
+    `integration/tests/settings.rs` and `integration/tests/groups.rs`
+    exercise bulk writes with omitted, stale, and malformed version headers.
+  - Acceptance: `nix build .#checks.x86_64-linux.integration -L`.
 - [x] 26. Add browser attachment URL and ranged read contracts
   - [Attachments](API.md#attachments) describes the signed GET and the
     bucket CORS rule for the UI origin.
-  - `nixos-sync` checks the signed file URL and ranged bytes.
+  - `integration/tests/files.rs` checks the signed file URL and ranged bytes.
     `nixos-web-library` checks the bucket CORS response and expiry in Chromium.
 
 ### Wave E: exports and external Web Library

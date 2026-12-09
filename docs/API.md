@@ -12,7 +12,7 @@ have several cases.
 
 | State | Meaning |
 | --- | --- |
-| `covered` | The inventory names a proving NixOS test. |
+| `covered` | The inventory names a proving integration test or NixOS VM subtest. |
 | `partial` | Tests exercise part of the contract. The inventory records the gaps. |
 | `pending` | The fixture describes a target that still needs proof. |
 | `unsupported` | The inventory records an intentionally unsupported case. |
@@ -444,10 +444,11 @@ the browser over HTTPS. The signed URL includes the storage host.
 
 ## Listings
 
-### Listings verified by the sync VM
+### Listings verified by the integration tests
 
-`nixos-sync` subtests `personal listings match the 22a fixtures` and
-`private-group listings match the 22a fixtures` seed
+The `integration/tests/history.rs` tests
+`personal_listings_match_the_22a_fixtures` and
+`private_group_listings_match_the_22a_fixtures` seed
 `contracts/data/listing-seed.json` into a user and a group library,
 then replay each Task 22a fixture and page every listing to its end. See
 `personal.items.json` and `private-group.items.json` for authenticated item

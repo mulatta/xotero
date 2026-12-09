@@ -53,6 +53,23 @@ Tier 0 does not run it. Run it from the repository root:
 nix build --no-link -L .#checks.x86_64-linux.integration
 ```
 
+The test files under `integration/tests/` cover these API areas:
+
+- `items.rs`, `writes.rs`, `queries.rs`, `selection.rs`, `history.rs`,
+  `fulltext.rs`, and `settings.rs`: metadata, settings, collections,
+  searches, and full-text sync, conditional writes, conflicts, deletions,
+  pagination, and query formats
+- `files.rs`, `uploads.rs`, `upload_stream.rs`, `registration.rs`, and
+  `storage.rs`: attachment authorization, upload, registration, download,
+  and cleanup, the compressed Zotero ZIP contract, and pending uploads across
+  restarts
+- `metadata.rs`: schema bytes, metadata and template responses, and the
+  schema version header
+- `keys.rs`, `login.rs`, and `groups.rs`: OIDC identity mapping, scoped keys
+  and revocation, and personal and group authorization
+- `harness.rs`, `version_faults.rs`, and `sql_counts.rs`: restart, database
+  failures, and statement counts
+
 A change to a file in `integration/tests/` rebuilds this check and
 `checks.x86_64-linux.api-contracts`. The server package and the VM checks keep
 their derivations. The check skips the latency probes in
@@ -70,24 +87,8 @@ A VM check covers behavior that only a deployment shows:
 - restore into a separate database and bucket
 - latency to the visible result of a browser journey
 
-The four server VMs check:
+The two server VMs check:
 
-- `checks.x86_64-linux.nixos-sync`
-  - metadata/settings/collections/searches/full-text sync
-  - conditional writes, conflicts, deletions, pagination, and query formats
-  - attachment authorization, upload, registration, download, and cleanup
-  - compressed Zotero ZIP contract with separate original/blob hashes
-  - wrong ZIP hash rejection
-  - pending upload survival across authorization/upload restarts
-  - S3 `application/zip` metadata and compressed response headers
-  - deployed schema bytes, JSON content type, and schema version header
-  - representative metadata and template responses, schema version stamps,
-    API-key checks, and unknown routes
-- `checks.x86_64-linux.nixos-key-auth`
-  - OIDC identity mapping and ownership
-  - DB-backed scoped keys and revocation
-  - personal/group authorization and role boundaries
-  - restart and startup-failure behavior
 - `checks.x86_64-linux.nixos-admin`
   - instance authority, one-time administrator registration and audit
   - web sessions and CSRF
@@ -267,9 +268,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-admin`
 - `checks.x86_64-linux.nixos-exports`
 - `checks.x86_64-linux.nixos-install-config`
-- `checks.x86_64-linux.nixos-key-auth`
 - `checks.x86_64-linux.nixos-operations`
-- `checks.x86_64-linux.nixos-sync`
 - `checks.x86_64-linux.nixos-web-library`
 - `checks.x86_64-linux.nixos-web-library-cross-origin`
 

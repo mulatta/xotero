@@ -247,7 +247,8 @@ keys, set `XOTERO_RECOVERY_USER_ID` to the existing database user they should
 authorize. On NixOS, set `services.xotero.recoveryUserId`.
 
 See [`docs/TESTING.md`](docs/TESTING.md) for the verification tiers. For example,
-`nix build .#checks.x86_64-linux.nixos-sync` runs the full flow against RustFS.
+`nix build .#checks.x86_64-linux.integration` runs the API tests against
+PostgreSQL and RustFS in the build sandbox.
 
 ## License
 
