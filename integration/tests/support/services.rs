@@ -286,6 +286,7 @@ async fn start_rustfs(root: &Path) -> (Process, String) {
                 .args(["--access-key", S3_ACCESS_KEY, "--secret-key", S3_SECRET_KEY])
                 .arg(&data)
                 .env("RUSTFS_CONSOLE_ENABLE", "false")
+                .env("RUST_LOG", "error,rustfs::main::startup=info")
                 .env("HOME", root),
             &root.join("rustfs.log"),
         );
