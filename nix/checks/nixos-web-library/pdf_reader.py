@@ -172,15 +172,14 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             TITLE, exact=True
         )
         expect(title).to_be_visible()
+        navigations: list[Response] = []
+
+        def remember_navigation(response: Response) -> None:
+            if response.request.is_navigation_request():
+                navigations.append(response)
+
+        context.on("response", remember_navigation)
         with (
-            context.expect_event(
-                "response",
-                predicate=lambda r: (
-                    r.request.method == "GET"
-                    and r.request.is_navigation_request()
-                    and f"/items/{PDF_KEY}/" in urlsplit(r.url).path
-                ),
-            ) as document,
             context.expect_event(
                 "response",
                 predicate=lambda r: (
@@ -221,11 +220,20 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
                 "status": asset.status,
                 "contentType": media_type,
             }
+        context.remove_listener("response", remember_navigation)
         popup = opened.value
-        entry = document.value
+        entry = next(
+            (
+                response
+                for response in navigations
+                if response.frame == popup.main_frame
+            ),
+            None,
+        )
+        assert entry is not None, [response.url for response in navigations]
+        assert entry.request.method == "GET", entry.url
         entry_url = urlsplit(entry.url)
         assert f"{entry_url.scheme}://{entry_url.netloc}" == UI_ORIGIN, entry.url
-        assert entry.request.frame == popup.main_frame
         media_type = (entry.header_value("content-type") or "").split(";", 1)[0]
         assert entry.status == 200 and media_type == "text/html", (
             entry.url,
