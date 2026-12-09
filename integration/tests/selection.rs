@@ -480,6 +480,8 @@ async fn standalone_note_titles_sort_with_book_titles() {
         {"key": "SRTALP22", "itemType": "book", "title": "Alpha",
          "tags": [{"tag": "standalone-title-sort"}]},
         {"key": "SRTBET22", "itemType": "note", "note": "<p>Beta</p><p>Aardvark</p>",
+         "tags": [{"tag": "standalone-title-sort"}]},
+        {"key": "SRTBOK22", "itemType": "book", "title": "Beta",
          "tags": [{"tag": "standalone-title-sort"}]}
     ]);
     for scope in Scope::BOTH {
@@ -492,7 +494,7 @@ async fn standalone_note_titles_sort_with_book_titles() {
         .expect(
             &scope.library().path("/items/top"),
             Format::Keys,
-            &["SRTALP22", "SRTBET22", "SRTZEB22"],
+            &["SRTALP22", "SRTBET22", "SRTBOK22", "SRTZEB22"],
             &[
                 ("tag", "standalone-title-sort"),
                 ("sort", "title"),
