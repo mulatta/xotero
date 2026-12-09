@@ -33,7 +33,14 @@ def check_file_import(api_origin: str) -> None:
         browser = launch_browser(playwright, data)
         page = browser.new_context(service_workers="block").new_page()
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in").click()
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "GET"
+                and response.url.partition("?")[0] in {items_url, items_url + "/top"}
+                and response.ok
+            )
+        ):
+            page.get_by_role("button", name="Sign in").click()
         writes: list[str] = []
         page.on(
             "request",
