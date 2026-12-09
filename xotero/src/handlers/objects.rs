@@ -15,7 +15,7 @@ use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
     conflict, csv_of, current_headers, header_value, json_version, link_header,
     object_precondition, optional_version_header, precondition, version_headers,
-    versioned_no_content,
+    versioned_json, versioned_no_content,
 };
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
@@ -288,7 +288,7 @@ async fn batch_read(state: &AppState, kind: &str, keys: &[String], notes: bool) 
     )
     .await
     {
-        Ok((value, version)) => (version_headers(version), Json(value)).into_response(),
+        Ok((value, version)) => versioned_json(version, value),
         Err(error) => server_error("batch read", error),
     }
 }
@@ -844,11 +844,7 @@ pub(crate) async fn write(
                 .item_metadata
                 .as_ref()
                 .map(|metadata| (state.config.public_url.as_str(), metadata));
-            (
-                version_headers(result.version),
-                Json(batch_report(result.outcomes, items)),
-            )
-                .into_response()
+            versioned_json(result.version, batch_report(result.outcomes, items))
         }
         Ok(store::ObjectMutation::Conflict(current)) => conflict(current),
         Ok(store::ObjectMutation::Denied) => StatusCode::FORBIDDEN.into_response(),
