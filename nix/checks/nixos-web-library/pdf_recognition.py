@@ -168,6 +168,48 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
     page.get_by_role("button", name="Sign in").click()
     retrieve = page.get_by_title("Retrieve Metadata", exact=True)
     dialog = page.get_by_role("dialog", name="Metadata Retrieval")
+    def library_writes() -> list[tuple[str, str]]:
+        return [
+            (r.method, r.url.partition("?")[0])
+            for r in requests
+            if r.url.startswith(items)
+            and r.method in {"POST", "PUT", "PATCH", "DELETE"}
+        ]
+
+    preflight = ["-X", "OPTIONS", "-H", f"Origin: {UI_ORIGIN}", RECOGNIZER]
+    unit = "web-library-recognizer.service"
+    before = snapshot()
+    subprocess.run(["systemctl", "stop", unit], check=True)
+    try:
+        status = subprocess.check_output(
+            ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", *preflight],
+            text=True,
+        )
+        assert status == "502", status
+        requests.clear()
+        page.locator('[role="row"][data-key="PDFREC22"]').get_by_text(
+            "accepted.pdf", exact=True
+        ).click()
+        with page.expect_event(
+            "requestfailed",
+            lambda request: request.url == RECOGNIZER and request.method == "POST",
+        ) as failed:
+            retrieve.click()
+        assert {"cookie", "authorization", "x-xotero-csrf", "zotero-api-key"}.isdisjoint(
+            failed.value.all_headers()
+        )
+        failed_row = dialog.get_by_role("row", name="accepted.pdf", exact=True)
+        expect(failed_row.get_by_text("Error", exact=True)).to_be_visible()
+        assert not library_writes()
+        assert snapshot() == before
+        dialog.get_by_title("Close Dialog").click()
+        expect(dialog).to_be_hidden()
+    finally:
+        subprocess.run(["systemctl", "start", unit], check=True)
+    subprocess.run(
+        ["curl", "-fsS", "--retry", "5", "-o", "/dev/null", *preflight], check=True
+    )
+
     for key, filename, expected_status in FIXTURES:
         before = snapshot()
         responses.clear()
@@ -189,12 +231,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         else:
             expect(result_row.get_by_role("status", name="Completed")).to_be_visible()
             expect(result_row.get_by_text(TITLE, exact=True)).to_be_visible()
-        writes = [
-            (r.method, r.url.partition("?")[0])
-            for r in requests
-            if r.url.startswith(items)
-            and r.method in {"POST", "PUT", "PATCH", "DELETE"}
-        ]
+        writes = library_writes()
         stored_pdf = [
             r
             for r in responses
