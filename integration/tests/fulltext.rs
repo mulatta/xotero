@@ -2,7 +2,9 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
-use crate::support::fixtures::{bob, listing_server, with_recovery_key, BobKey, Scope};
+use crate::support::fixtures::{
+    bob, listing_server, send_fixture, with_recovery_key, BobKey, Scope,
+};
 use crate::support::ids::{ApiToken, LibraryVersion};
 use crate::support::locks::{blocked_by, Holder};
 use crate::support::seed::BOB;
@@ -146,6 +148,57 @@ async fn create_attachment(caller: &Caller, scope: Scope, key: &str, guard: i64)
 fn assert_indexed(response: &Response) {
     assert_eq!(response.status, StatusCode::OK, "{response:?}");
     assert_eq!(response.json(), json!({"status": "indexed"}));
+}
+
+#[tokio::test]
+async fn full_text_read_fixtures_distinguish_item_and_library_versions() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let server = &listing.server;
+        let caller = Caller::new(server, &listing.key);
+        let library = scope.id();
+        seed_items(server, scope, &[linked_file("FULTXT22")]);
+        server.sql(&format!(
+            "update library set version = 16 where id = {library}"
+        ));
+        let item = scope.library().path("/items/FULTXT22/fulltext");
+        let indexed = caller
+            .put(
+                &item,
+                JSON,
+                r#"{"content":"mathematics","indexedChars":11,"totalChars":11}"#,
+            )
+            .await;
+        assert_eq!(indexed.status, StatusCode::NO_CONTENT, "{indexed:?}");
+        assert_eq!(modified(&indexed), 17);
+        server.sql(&format!(
+            "update library set version = 18 where id = {library}"
+        ));
+
+        for suffix in ["fulltext.item.get", "fulltext.versions"] {
+            let fixture = scope.fixtures().get(suffix);
+            let response = send_fixture(server, &fixture, &listing.key).await;
+            assert_eq!(
+                response.status, fixture.response.status,
+                "{}",
+                fixture.contract
+            );
+            for header in ["Content-Type", "Last-Modified-Version"] {
+                assert_eq!(
+                    response.single(header),
+                    fixture.header(header),
+                    "{} {header}",
+                    fixture.contract
+                );
+            }
+            assert_eq!(
+                response.json(),
+                fixture.response.body,
+                "{}",
+                fixture.contract
+            );
+        }
+    }
 }
 
 #[tokio::test]
