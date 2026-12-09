@@ -116,6 +116,18 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
             "sessionCookie": True,
         }
 
+        collection = page.get_by_role("treeitem", name="Bibliography scope", exact=True)
+        collection.click()
+        expect(page.get_by_text("First Source", exact=True)).to_be_visible()
+        collection.hover()
+        collection.get_by_title("More", exact=True).click()
+        page.get_by_text("Create Bibliography", exact=True).click()
+        receipt["collectionBibliography"] = verify_bibliography(
+            page, "Baker, Ben, et al. Second Source. South Press, 2022."
+        )
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog", name="Bibliography")).to_be_hidden()
+
         page.get_by_role("treeitem", name="Citation fixtures", exact=True).click()
         first = page.locator('[role="row"][data-key="CITEAAA2"]')
         second = page.locator('[role="row"][data-key="CITEBBB2"]')
