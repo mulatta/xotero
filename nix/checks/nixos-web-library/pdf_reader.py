@@ -283,6 +283,34 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         expect(annotation.get_by_text(FIRST_PAGE, exact=True)).to_be_visible()
         assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0])
 
+        reader.locator("button.toolbar-button.note").click()
+        with popup.expect_response(lambda r: matches(r, items, "POST")) as created:
+            viewer.locator('.page[data-page-number="1"] .canvasWrapper').click()
+        assert created.value.status == 200, created.value.status
+        [note] = created.value.request.post_data_json
+        note_key = note["key"]
+        assert note_key != ANNOTATION_KEY
+        assert note["itemType"] == "annotation" and note["annotationType"] == "note"
+        assert note["parentItem"] == PDF_KEY
+        batch = created.value.json()
+        assert not batch["failed"] and set(batch["successful"]) == {"0"}
+        assert batch["successful"]["0"]["key"] == note_key
+        saved_note = popup.evaluate(
+            """async ({url, credentials}) => {
+                const response = await fetch(url, {credentials, cache: "no-store"});
+                if (!response.ok) throw new Error(String(response.status));
+                return response.json();
+            }""",
+            {"url": f"{items}/{note_key}", "credentials": credentials},
+        )
+        assert saved_note["key"] == note_key and saved_note["version"] > 0
+        for field in ("itemType", "annotationType", "parentItem"):
+            assert saved_note["data"][field] == note[field]
+        position = json.loads(saved_note["data"]["annotationPosition"])
+        assert position["pageIndex"] == 0
+        [(left, bottom, right, top)] = position["rects"]
+        assert left < right and bottom < top
+
         reader.get_by_role("tab", name="Show Thumbnails").click()
         thumbnails = reader.locator("#thumbnailsView")
         expect(thumbnails.get_by_role("option")).to_have_count(2)
@@ -432,6 +460,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         assert stored_item["data"]["filename"] == FILENAME
         assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
         expect(annotation.get_by_text(ANNOTATION, exact=True)).to_be_visible()
+        expect(reader.locator(f'[data-sidebar-annotation-id="{note_key}"]')).to_be_visible()
         reader.get_by_role("tab", name="Show Thumbnails").click()
         thumbnails.locator('[data-page-index="1"]').click()
         assert_page(viewer, 2, SECOND_PAGE, [0, 0, 255])
@@ -470,6 +499,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             "contentRange": range_read[1],
             "pages": [FIRST_PAGE, SECOND_PAGE],
             "annotation": ANNOTATION,
+            "createdNoteVersion": saved_note["version"],
             "rotationDegrees": 90,
             "rotationAuthorizationStatus": authorize.value.status,
             "rotationPatchStatus": patch.status,
