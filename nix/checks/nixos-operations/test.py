@@ -1591,6 +1591,32 @@ with subtest("the later backup boots with a separate bucket"):
         machine.succeed("systemctl daemon-reload")
     assert machine.succeed("sha256sum /tmp/library.dump") == original_digest
 
+with subtest("the earlier backup still boots after the later generation"):
+    recreate_database("earlier_restore")
+    machine.succeed(
+        "sudo -u xotero pg_restore --exit-on-error -d earlier_restore /tmp/library.dump"
+    )
+    earlier_environment = restored_environment.replace(
+        "localhost/restored_library", "localhost/earlier_restore"
+    )
+    machine.succeed(f"printf %s {shlex.quote(earlier_environment)} > {drop_in}")
+    machine.succeed("systemctl daemon-reload")
+    try:
+        start_xotero()
+        assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
+        for item, content in later_files.items():
+            signed_attachment(
+                "restored-library",
+                f"-H 'Zotero-API-Key: {fixture_key}'",
+                item=item,
+                content=content,
+                database="earlier_restore",
+            )
+    finally:
+        machine.succeed("systemctl stop xotero.service")
+        machine.succeed(f"rm {drop_in}")
+        machine.succeed("systemctl daemon-reload")
+
 
 oidc = (
     "-H 'X-Xotero-OIDC-Issuer: https://id.example.test' "
