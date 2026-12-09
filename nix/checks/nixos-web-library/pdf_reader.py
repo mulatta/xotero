@@ -176,6 +176,14 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             context.expect_event(
                 "response",
                 predicate=lambda r: (
+                    r.request.method == "GET"
+                    and r.request.is_navigation_request()
+                    and f"/items/{PDF_KEY}/" in urlsplit(r.url).path
+                ),
+            ) as document,
+            context.expect_event(
+                "response",
+                predicate=lambda r: (
                     matches(r, view_url) and r.request.frame.page != library
                 ),
             ) as issued,
@@ -214,6 +222,17 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
                 "contentType": media_type,
             }
         popup = opened.value
+        entry = document.value
+        entry_url = urlsplit(entry.url)
+        assert f"{entry_url.scheme}://{entry_url.netloc}" == UI_ORIGIN, entry.url
+        assert entry.request.frame == popup.main_frame
+        media_type = (entry.header_value("content-type") or "").split(";", 1)[0]
+        assert entry.status == 200 and media_type == "text/html", (
+            entry.url,
+            entry.status,
+            media_type,
+        )
+        assets[entry_url.path] = {"status": entry.status, "contentType": media_type}
         assert f"/items/{PDF_KEY}/" in urlsplit(popup.url).path, urlsplit(
             popup.url
         ).path
