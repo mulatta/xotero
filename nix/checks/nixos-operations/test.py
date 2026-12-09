@@ -36,6 +36,8 @@ init_args = (
     "alice-subject",
 )
 attachment = b"%PDF-1.4\nFixture attachment\n"
+before_replacement = b"%PDF-1.4\nBefore replacement\n"
+replacement = b"%PDF-1.4\nReplacement attachment\n"
 archive_content = b"Preserved compressed attachment\n"
 archive_stream = io.BytesIO()
 with zipfile.ZipFile(archive_stream, "w") as archive:
@@ -258,6 +260,13 @@ def verify_restored_session():
         "&& sha256sum /tmp/expanded-attachment"
     ).split()[0]
     assert digest == hashlib.sha256(archive_content).hexdigest(), digest
+    signed_attachment(
+        "restored-library",
+        f"{cookies} {headers}",
+        "/xotero/web/api/users/101",
+        "OPSRPL22",
+        replacement,
+    )
     machine.succeed("rm /tmp/restored-cookies")
 
 
@@ -1143,9 +1152,16 @@ with subtest("liveness stays up while readiness tracks dependencies"):
     expect_probes("204")
 
 
-def register_attachment(item, filename, content, blob, *, compressed=False):
+def register_attachment(
+    item, filename, content, blob, *, compressed=False, replaces=None
+):
     path = f"{base}/users/101/items/{item}/file"
-    headers = f"{api_headers} -H 'Zotero-API-Key: {fixture_key}' -H 'If-None-Match: *'"
+    precondition = (
+        "If-None-Match: *"
+        if replaces is None
+        else f"If-Match: {hashlib.md5(replaces).hexdigest()}"
+    )
+    headers = f"{api_headers} -H 'Zotero-API-Key: {fixture_key}' -H {shlex.quote(precondition)}"
     parameters = {
         "md5": hashlib.md5(content).hexdigest(),
         "filename": filename,
@@ -1242,10 +1258,24 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     psql(
         """insert into object (library_id, kind, key, version, data)
            values (1, 'item', 'OPSZIP22', 12, '{"key":"OPSZIP22","version":12,
-           "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}');"""
+           "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}'),
+                  (1, 'item', 'OPSRPL22', 12, '{"key":"OPSRPL22","version":12,
+           "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}');"""
     )
     register_attachment(
         "OPSZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
+    )
+    register_attachment(
+        "OPSRPL22", "replacement.pdf", before_replacement, before_replacement
+    )
+    register_attachment(
+        "OPSRPL22", "replacement.pdf", replacement, replacement, replaces=before_replacement
+    )
+    signed_attachment(
+        "zotero",
+        f"-H 'Zotero-API-Key: {fixture_key}'",
+        item="OPSRPL22",
+        content=replacement,
     )
     manifest = {path: get_json(path, fixture_key) for path in manifest_paths}
     machine.succeed("systemctl stop xotero.service")
