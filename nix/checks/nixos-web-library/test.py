@@ -613,10 +613,18 @@ with subtest(
         for pmid in ("12345672", "12345671")
     ], lookups
 
-with subtest("Add By Identifier saves a DOI article and an arXiv preprint"):
+with subtest("Add By Identifier retries a DOI and saves an arXiv preprint"):
+    identifier_log = "/var/log/nginx/identifier.log"
+    before = len(machine.succeed(f"cat {identifier_log}").splitlines())
     machine.succeed(
         f"cd /etc/xotero-test && python -m identifiers --doi-arxiv {shlex.quote(api_origin)}"
     )
+    received = machine.succeed(f"cat {identifier_log}").splitlines()[before:]
+    assert received == [
+        "translation.example.test POST /search 502 absent",
+        "translation.example.test POST /search 200 absent",
+        "translation.example.test POST /search 200 absent",
+    ], received
     lookups = machine.succeed("cat /var/log/nginx/identifier-metadata.log").splitlines()
     assert lookups == [
         "doi.org GET /10.1234/local-fixture absent",

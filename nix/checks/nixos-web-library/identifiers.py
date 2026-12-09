@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 import sys
 import tempfile
 from urllib.parse import quote
@@ -197,6 +198,44 @@ def check_doi_arxiv(api_origin: str) -> None:
         page.goto(UI_ORIGIN)
         page.get_by_role("button", name="Sign in").click()
         doi = "10.1234/local-fixture"
+        unit = "identifier-translation.service"
+        service_url = "https://translation.example.test/search"
+        subprocess.run(["systemctl", "stop", unit], check=True)
+        try:
+            field = _fill_identifier(page, doi)
+            with page.expect_event(
+                "requestfailed",
+                lambda request: request.url == service_url and request.method == "POST",
+            ) as failed:
+                field.press("Enter")
+            assert failed.value.post_data == doi
+            notice = page.get_by_role("listitem").filter(
+                has_text="An error occurred while looking up the specified identifier. "
+                "Please try again later."
+            )
+            expect(notice).to_be_visible()
+            expect(notice.get_by_role("banner")).to_have_text("Error")
+            assert not any(
+                request.method == "POST"
+                and request.url.partition("?")[0] == api_origin + ITEMS_PATH
+                for request in page.requests()
+            )
+        finally:
+            subprocess.run(["systemctl", "start", unit], check=True)
+        subprocess.run(
+            [
+                "curl",
+                "-sS",
+                "--retry",
+                "5",
+                "--retry-connrefused",
+                "-o",
+                "/dev/null",
+                "http://127.0.0.1:1971/",
+            ],
+            check=True,
+        )
+        page.reload()
         journal = _add_identifier(
             page, api_origin, doi, "Local DOI article", "journalArticle"
         )
