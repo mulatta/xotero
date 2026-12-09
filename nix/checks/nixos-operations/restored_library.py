@@ -57,7 +57,7 @@ def check_outsider(browser, origin, files):
 
 
 def check_restored_viewer(context, page, grid, origin, digest):
-    key = "OPSPDF22"
+    key = "RSTRPDF2"
     view_url = f"{origin}/xotero/web/api/users/101/items/{key}/file/view/url"
 
     def restored_object(response):
@@ -100,6 +100,7 @@ def check_restored_viewer(context, page, grid, origin, digest):
         )
         raise
     popup = opened.value
+    assert f"/items/{key}/" in urlsplit(popup.url).path
     response = fetched.value
     assert issued.value.request.frame == popup.main_frame
     assert issued.value.ok and issued.value.text() == response.url

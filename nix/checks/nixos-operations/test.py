@@ -1317,11 +1317,11 @@ with subtest("restored database and bucket serve registered attachment bytes"):
            "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}'),
                   (1, 'item', 'OPSRPL22', 12, '{"key":"OPSRPL22","version":12,
            "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}'),
-                  (1, 'item', 'OPSPDF22', 12, '{"key":"OPSPDF22","version":12,
+                  (1, 'item', 'RSTRPDF2', 12, '{"key":"RSTRPDF2","version":12,
            "itemType":"attachment","linkMode":"imported_file","title":"Restore viewer PDF",
            "contentType":"application/pdf","filename":"viewer.pdf"}');"""
     )
-    register_attachment("OPSPDF22", "viewer.pdf", attachment, attachment)
+    register_attachment("RSTRPDF2", "viewer.pdf", attachment, attachment)
     register_attachment(
         "OPSZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
     )
