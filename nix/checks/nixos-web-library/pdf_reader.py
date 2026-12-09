@@ -307,6 +307,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         for field in ("itemType", "annotationType", "parentItem"):
             assert saved_note["data"][field] == note[field]
         position = json.loads(saved_note["data"]["annotationPosition"])
+        assert position == json.loads(note["annotationPosition"])
         assert position["pageIndex"] == 0
         [(left, bottom, right, top)] = position["rects"]
         assert left < right and bottom < top
@@ -464,6 +465,65 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         reader.get_by_role("tab", name="Show Thumbnails").click()
         thumbnails.locator('[data-page-index="1"]').click()
         assert_page(viewer, 2, SECOND_PAGE, [0, 0, 255])
+
+        reader.locator("button.toolbar-button.area").click()
+        canvas = viewer.locator('.page[data-page-number="2"] .canvasWrapper canvas')
+        canvas.scroll_into_view_if_needed()
+        box = canvas.bounding_box()
+        assert box is not None
+        with popup.expect_response(lambda r: matches(r, items, "POST")) as area_created:
+            popup.mouse.move(
+                box["x"] + box["width"] * 120 / 300,
+                box["y"] + box["height"] * 185 / 420,
+            )
+            popup.mouse.down()
+            popup.mouse.move(
+                box["x"] + box["width"] * 180 / 300,
+                box["y"] + box["height"] * 235 / 420,
+                steps=8,
+            )
+            popup.mouse.up()
+        assert area_created.value.status == 200, area_created.value.status
+        [area] = area_created.value.request.post_data_json
+        area_key = area["key"]
+        assert area_key not in {ANNOTATION_KEY, note_key}
+        assert area["itemType"] == "annotation" and area["annotationType"] == "image"
+        assert area["parentItem"] == PDF_KEY and area["annotationPageLabel"] == "2"
+        geometry = json.loads(area["annotationPosition"])
+        assert geometry["pageIndex"] == 1
+        [rect] = geometry["rects"]
+        assert len(rect) == 4 and all(
+            abs(actual - expected) <= 2
+            for actual, expected in zip(rect, (120, 185, 180, 235))
+        ), geometry
+        result = area_created.value.json()
+        assert not result["failed"] and set(result["successful"]) == {"0"}
+        saved = result["successful"]["0"]
+        assert saved["key"] == area_key and saved["version"] > version
+        stored_area = popup.evaluate(
+            """async ({url, credentials}) => {
+                const response = await fetch(url, {credentials, cache: "no-store"});
+                if (!response.ok) throw new Error(String(response.status));
+                return response.json();
+            }""",
+            {"url": f"{items}/{area_key}", "credentials": credentials},
+        )
+        assert stored_area["key"] == area_key
+        assert stored_area["version"] == saved["version"]
+        for field in (
+            "itemType",
+            "annotationType",
+            "parentItem",
+            "annotationColor",
+            "annotationPageLabel",
+            "annotationSortIndex",
+        ):
+            assert stored_area["data"][field] == area[field]
+        assert json.loads(stored_area["data"]["annotationPosition"]) == geometry
+        popup.reload()
+        reader.get_by_role("tab", name="Show Annotations").click()
+        expect(reader.locator(f'[data-sidebar-annotation-id="{area_key}"]')).to_be_visible()
+
         revoked = popup.evaluate(
             """async ({fileURL, credentials, digest, filename}) => {
                 const response = await fetch(fileURL, {
