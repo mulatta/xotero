@@ -1230,11 +1230,11 @@ async fn personal_publication_membership_pages_and_note_permissions() {
             }
         }
     }
-    assert_eq!(
-        status(server, &top, &[("format", "versions")], key).await,
-        StatusCode::BAD_REQUEST
-    );
-    for suffix in ["/publications/items/top", "/publications/items/tags"] {
+    for suffix in [
+        "/publications/items",
+        "/publications/items/top",
+        "/publications/items/tags",
+    ] {
         let group = Scope::PrivateGroup.library().path(suffix);
         assert_eq!(
             status(server, &group, &[], key).await,

@@ -451,13 +451,14 @@ pub async fn query_named(
     listing: &Listing,
     name_q: Option<&str>,
     keys: Option<&[String]>,
+    parent: Option<&str>,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
         kind,
         listing,
         |sql| {
-            if let Some(keys) = keys {
+            if let (Some(_), Some(keys)) = (listing.sort.key_parameter(), keys) {
                 order_by_key_list(sql, keys, listing.direction);
             } else {
                 sql.push(listing.order_by(listing.sort.named_order_expr()));
@@ -468,6 +469,10 @@ pub async fn query_named(
                 .push_bind(library_id.get())
                 .push(" and kind = ")
                 .push_bind(kind.to_string());
+            if let Some(parent) = parent {
+                sql.push(" and data->>'parentCollection' = ")
+                    .push_bind(parent.to_owned());
+            }
             if let Some(keys) = keys {
                 sql.push(" and key = any(")
                     .push_bind(keys.to_vec())

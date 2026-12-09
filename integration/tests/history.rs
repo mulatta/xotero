@@ -201,6 +201,23 @@ async fn private_group_listings_match_the_22a_fixtures() {
     replay_listings(Scope::PrivateGroup).await;
 }
 
+#[tokio::test]
+async fn child_collection_listings_match_fixtures_in_both_scopes() {
+    for scope in Scope::BOTH {
+        let listing = seeded(scope).await;
+        replay(&listing, &scope.fixtures().get("collections.children")).await;
+        let api = listing.server.api();
+        let leaf = scope.library().path("/collections/CQLS2222/collections");
+        let empty = api.get(&leaf).key(&listing.key).send().await;
+        assert_eq!(empty.status, StatusCode::OK, "{empty:?}");
+        assert_eq!(empty.single("Total-Results"), Ok("0"));
+        assert_eq!(empty.json(), json!([]));
+        let missing = scope.library().path("/collections/ABSENT22/collections");
+        let absent = api.get(&missing).key(&listing.key).send().await;
+        assert_eq!(absent.status, StatusCode::NOT_FOUND, "{absent:?}");
+    }
+}
+
 fn rejection_state(server: &Server) -> String {
     server.sql(
         "select json_build_array(
@@ -343,6 +360,9 @@ async fn personal_my_publications_listings_match_the_fixtures() {
         "publications-top.json",
         "publications-top.keys",
         "tags.publications",
+        "publications.keys",
+        "publications.versions",
+        "publications-top.versions",
     ] {
         replay(&listing, &fixtures.get(suffix)).await;
     }

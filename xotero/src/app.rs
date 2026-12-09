@@ -29,8 +29,8 @@ use crate::handlers::metadata::{
     new_item, schema, stamp_schema_version,
 };
 use crate::handlers::objects::{
-    collection_items, collection_items_top, delete, item_children, items_get, items_top,
-    items_trash, publications_top, read, read_one, write, write_one,
+    collection_children, collection_items, collection_items_top, delete, item_children, items_get,
+    items_top, items_trash, publications_items, publications_top, read, read_one, write, write_one,
 };
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
@@ -59,7 +59,7 @@ fn read_routes() -> Router<AppState> {
                   uri: Uri,
                   Query(p): Query<HashMap<String, String>>,
                   RawQuery(raw): RawQuery| async move {
-                read(&state, kind, p, raw.as_deref(), uri.path()).await
+                read(&state, kind, p, raw.as_deref(), uri.path(), None).await
             },
         )
     };
@@ -81,6 +81,7 @@ fn read_routes() -> Router<AppState> {
         .route("/itemTypeFields", get(item_type_fields))
         .route("/itemTypeCreatorTypes", get(item_type_creator_types))
         .route("/items/new", get(new_item))
+        .route("/users/{id}/publications/items", get(publications_items))
         .route("/users/{id}/publications/items/top", get(publications_top))
         .route(
             "/users/{id}/publications/items/tags",
@@ -107,6 +108,10 @@ fn read_routes() -> Router<AppState> {
                 get(item_children),
             )
             .route(&format!("{library}/collections"), objects("collection"))
+            .route(
+                &format!("{library}/collections/{{key}}/collections"),
+                get(collection_children),
+            )
             .route(
                 &format!("{library}/collections/{{key}}/items"),
                 get(collection_items),

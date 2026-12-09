@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::{
     body::Bytes,
-    extract::{Path, RawQuery, State},
+    extract::{Path, Query, RawQuery, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json,
@@ -212,6 +212,7 @@ pub(crate) async fn read(
     params: HashMap<String, String>,
     raw: Option<&str>,
     path: &str,
+    parent: Option<&str>,
 ) -> Response {
     let list_kind = match kind {
         "collection" => query::ListKind::Collections,
@@ -233,7 +234,11 @@ pub(crate) async fn read(
             .collect(),
         None => csv_of(&params, &format!("{kind}Key")),
     };
-    if !keys.is_empty() && listing.format == query::Format::Json && !order_by_keys {
+    if parent.is_none()
+        && !keys.is_empty()
+        && listing.format == query::Format::Json
+        && !order_by_keys
+    {
         return batch_read(state, kind, &keys, true).await;
     }
     let name_q = query_params
@@ -248,11 +253,18 @@ pub(crate) async fn read(
         list_kind,
         false,
         async |conn| {
-            let selected = order_by_keys.then_some(keys.as_slice());
-            Ok(
-                store::query_named(conn, request_library(), kind, &listing, name_q, selected)
-                    .await?,
-            )
+            let library = request_library();
+            if let Some(parent) = parent {
+                if store::ListedObject::by_key(conn, library, list_kind, parent, true, true)
+                    .await?
+                    .is_none()
+                {
+                    return Err(ListingFailure::Missing);
+                }
+            }
+            let selected = (order_by_keys || (parent.is_some() && !keys.is_empty()))
+                .then_some(keys.as_slice());
+            Ok(store::query_named(conn, library, kind, &listing, name_q, selected, parent).await?)
         },
     )
     .await
@@ -602,19 +614,36 @@ pub(crate) async fn items_top(
     item_listing(&state, uri.path(), &params, &q, None).await
 }
 
+pub(crate) async fn publications_items(
+    State(state): State<AppState>,
+    uri: Uri,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    publications_listing(&state, uri.path(), raw.as_deref(), false).await
+}
+
 pub(crate) async fn publications_top(
     State(state): State<AppState>,
     uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    let params = query::Params::parse(raw.as_deref());
+    publications_listing(&state, uri.path(), raw.as_deref(), true).await
+}
+
+async fn publications_listing(
+    state: &AppState,
+    path: &str,
+    raw: Option<&str>,
+    top: bool,
+) -> Response {
+    let params = query::Params::parse(raw);
     let mut q = match query::ItemQuery::from_params(&params) {
-        Ok(q) if q.listing.format != query::Format::Versions => q,
-        _ => return reject(&state).await,
+        Ok(q) => q,
+        Err(query::Unsupported) => return reject(state).await,
     };
-    q.top = true;
+    q.top = top;
     q.publications = true;
-    item_listing(&state, uri.path(), &params, &q, None).await
+    item_listing(state, path, &params, &q, None).await
 }
 
 pub(crate) async fn items_trash(
@@ -629,6 +658,27 @@ pub(crate) async fn items_trash(
     };
     q.trash = query::TrashFilter::Only;
     item_listing(&state, uri.path(), &params, &q, None).await
+}
+
+pub(crate) async fn collection_children(
+    State(state): State<AppState>,
+    uri: Uri,
+    Path((_id, key)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if !valid_object_key(&key) {
+        return ListingFailure::Missing.into_response();
+    }
+    read(
+        &state,
+        "collection",
+        params,
+        raw.as_deref(),
+        uri.path(),
+        Some(&key),
+    )
+    .await
 }
 
 pub(crate) async fn collection_items(
