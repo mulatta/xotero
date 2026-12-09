@@ -235,6 +235,13 @@ async fn personal_and_group_batches_report_independent_write_outcomes() {
             .map(|(index, object)| (index.clone(), object["key"].clone()))
             .collect();
         assert_eq!(Value::Object(successful_keys), expected["successful_keys"]);
+        for (index, envelope) in mixed["successful"].as_object().expect("successful map") {
+            let key = envelope["key"].as_str().expect("successful item key");
+            let read = caller
+                .expect(Method::GET, &item(key), None, None, StatusCode::OK)
+                .await;
+            assert_eq!(&read.response.json(), envelope, "{scope:?} index {index}");
+        }
         assert_eq!(codes(&mixed["failed"]), expected["failure_codes"]);
         let mut answered: Vec<usize> = ["successful", "unchanged", "failed"]
             .iter()
