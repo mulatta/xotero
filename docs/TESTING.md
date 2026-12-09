@@ -251,6 +251,13 @@ visible after reload. An invalid file still receives `500`. For the outage,
 invalid input, and successful retry, the proxy log checks `502`, `500`, and
 `200` respectively, with no credentials sent to the translation host.
 
+The [DOI lookup check](../nix/checks/nixos-web-library/identifiers.py) also stops
+that service. Add By Identifier shows a lookup error and sends no item creation
+request. After restart, the browser retries the same DOI and finds the saved
+article after reload. The proxy log checks `502` for the failed lookup and `200`
+for both the DOI retry and the following arXiv lookup, with no credentials sent
+to the translation host.
+
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
 SIGTERM and its drain deadline, and health
