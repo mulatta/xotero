@@ -17,6 +17,18 @@ in
 {
   inherit formatting;
 
+  backend-only-closure =
+    let
+      closure = pkgs.closureInfo { rootPaths = [ xotero ]; };
+    in
+    pkgs.runCommand "xotero-backend-only-closure" { } ''
+      if grep -E '^/nix/store/[0-9a-z]{32}-(web-library|chromium|redis|valkey|xotero-stream-relay|stream-relay)(-|$)' \
+        ${closure}/store-paths; then
+        exit 1
+      fi
+      cp ${closure}/store-paths "$out"
+    '';
+
   api-contracts =
     pkgs.runCommand "xotero-api-contracts"
       {
