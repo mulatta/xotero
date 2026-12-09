@@ -218,6 +218,31 @@ mod tests {
         assert_eq!(body.as_ref(), br#"{"ITEMABC2":17}"#);
     }
 
+    #[tokio::test]
+    async fn required_and_stale_preconditions_have_distinct_responses() {
+        let response = precondition(&HeaderMap::new())
+            .err()
+            .expect("required precondition")
+            .into_response();
+        assert_eq!(response.status(), StatusCode::PRECONDITION_REQUIRED);
+        assert!(!response.headers().contains_key("last-modified-version"));
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; charset=utf-8"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"If-Unmodified-Since-Version required");
+
+        let response = conflict(18);
+        assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(response.headers()["last-modified-version"], "18");
+        assert!(!response.headers().contains_key("content-type"));
+        let body = axum::body::to_bytes(response.into_body(), 0).await.unwrap();
+        assert!(body.is_empty());
+    }
+
     fn params(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
