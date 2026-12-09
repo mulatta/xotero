@@ -55,7 +55,9 @@ nix build --no-link -L .#checks.x86_64-linux.integration
 
 A change to a file in `integration/tests/` rebuilds this check and
 `checks.x86_64-linux.api-contracts`. The server package and the VM checks keep
-their derivations.
+their derivations. The check skips the latency probes in
+`integration/tests/perf.rs`. See
+[Performance comparisons](#performance-comparisons).
 
 #### NixOS VM checks
 
@@ -66,7 +68,7 @@ A VM check covers behavior that only a deployment shows:
 - the Web Library in Chromium
 - traffic between several hosts, such as the split-origin browser check
 - restore into a separate database and bucket
-- latency budgets
+- latency to the visible result of a browser journey
 
 The four server VMs check:
 
@@ -178,6 +180,30 @@ shape. Alternate base and candidate runs when possible. Measure p95 to the
 visible result for a browser journey and to the completed HTTP response for
 an API request. Record request counts and relevant SQL statement counts
 alongside latency.
+
+The API latency probes in `integration/tests/perf.rs` follow this procedure
+for filtered item listings, single-object reads and writes, and bulk settings
+writes. CI builds the check attributes and not their `passthru`, so the
+probes run only when you build them:
+
+```sh
+nix build --no-link -L .#checks.x86_64-linux.integration.perf
+```
+
+Each probe prints one line per request shape with 30 samples and the p95,
+minimum, and maximum in milliseconds. The sandbox PostgreSQL runs with
+`fsync=off`, so compare probe lines only with other probe lines. Nix runs a
+derivation once. Before you repeat a run of the same revision, delete its
+output:
+
+```sh
+nix store delete "$(nix eval --raw .#checks.x86_64-linux.integration.perf.outPath)"
+```
+
+`integration/tests/sql_counts.rs` asserts the SQL statement count of the same
+request shapes in every `integration` run. A changed count fails the test.
+Update the expected count in the same commit and review the added or removed
+statements.
 
 The latency gate fails when candidate p95 increases by more than both 20%
 and 50 ms. An unstable baseline is inconclusive and needs a controlled
