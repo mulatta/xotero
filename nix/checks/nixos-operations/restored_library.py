@@ -56,6 +56,42 @@ def check_outsider(browser, origin, files):
     context.close()
 
 
+def check_restored_viewer(context, page, grid, origin, digest):
+    key = "ATTACH22"
+    view_url = f"{origin}/xotero/web/api/users/101/items/{key}/file/view/url"
+
+    def restored_object(response):
+        url = urlsplit(response.url)
+        return url.netloc == "restore:9000" and url.path.startswith(
+            "/restored-library/"
+        )
+
+    row = grid.locator(f'[role="row"][data-key="{key}"]')
+    with (
+        page.expect_popup() as opened,
+        context.expect_event(
+            "response", predicate=lambda r: r.url.partition("?")[0] == view_url
+        ) as issued,
+        context.expect_event("response", predicate=restored_object) as fetched,
+    ):
+        row.get_by_text("preserved.pdf", exact=True).dblclick()
+    popup = opened.value
+    response = fetched.value
+    assert issued.value.request.frame == popup.main_frame
+    assert issued.value.ok and issued.value.text() == response.url
+    assert response.request.frame == popup.main_frame and response.status == 200
+    assert hashlib.sha256(response.body()).hexdigest() == digest
+    viewer = popup.frame_locator(".reader-wrapper iframe").frame_locator(
+        "#primary-view iframe"
+    )
+    first_page = viewer.locator('.page[data-page-number="1"]')
+    expect(first_page.locator(".textLayer")).to_contain_text(
+        "Restored fixture attachment"
+    )
+    expect(first_page.locator(".canvasWrapper canvas")).to_be_visible()
+    popup.close()
+
+
 def check_restored_library(origin, files):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -101,6 +137,7 @@ def check_restored_library(origin, files):
             assert hashlib.sha256(download.path().read_bytes()).hexdigest() == digest, (
                 key
             )
+        check_restored_viewer(context, page, grid, origin, dict(files)["ATTACH22"])
         check_outsider(browser, origin, files)
         browser.close()
 

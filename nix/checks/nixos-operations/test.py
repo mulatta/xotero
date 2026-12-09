@@ -1247,7 +1247,7 @@ with subtest("the current schema stores sortable items and registered attachment
                   (1, 'item', 'BKSECND2', 11,
                    '{"key":"BKSECND2","version":11,"itemType":"book","creators":[{"creatorType":"editor","lastName":"Moss"}]}'),
                   (1, 'item', 'ATTACH22', 11,
-                   '{"key":"ATTACH22","version":11,"itemType":"attachment","linkMode":"imported_file","filename":"preserved.pdf"}');
+                   '{"key":"ATTACH22","version":11,"itemType":"attachment","linkMode":"imported_file","title":"preserved.pdf","contentType":"application/pdf","filename":"preserved.pdf"}');
            insert into setting (library_id, key, version, value)
            values (1, 'tagColors', 12, '[{"name":"kept","color":"#ff0000"}]');
            insert into fulltext
