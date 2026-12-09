@@ -430,7 +430,10 @@ async fn equal_dates_follow_write_versions_across_pages() {
             key,
             scope,
             "/items",
-            &json!([{"key": "TIEZZZ22", "itemType": "book", "date": "1842"}]),
+            &json!([{
+                "key": "TIEZZZ22", "itemType": "book", "date": "1842",
+                "tags": [{"tag": "date-tie"}]
+            }]),
         )
         .await;
         let later = guarded_write(
@@ -438,7 +441,10 @@ async fn equal_dates_follow_write_versions_across_pages() {
             key,
             scope,
             "/items",
-            &json!([{"key": "TIEAAA22", "itemType": "book", "date": "1842"}]),
+            &json!([{
+                "key": "TIEAAA22", "itemType": "book", "date": "1842",
+                "tags": [{"tag": "date-tie"}]
+            }]),
         )
         .await;
         assert_ne!(earlier, later);
@@ -446,7 +452,7 @@ async fn equal_dates_follow_write_versions_across_pages() {
             server,
             &scope.library().path("/items"),
             &[
-                ("itemKey", "TIEAAA22,TIEZZZ22"),
+                ("tag", "date-tie"),
                 ("format", "keys"),
                 ("sort", "date"),
                 ("direction", "asc"),
