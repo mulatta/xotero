@@ -826,6 +826,22 @@ async fn scoped_tags_count_matching_visible_items() {
             .await,
             tally(&[(SHARED, 2), (unique, 1)])
         );
+        for (tag_type, expected) in [
+            ("0", tally(&[(SHARED, 1), (unique, 1)])),
+            ("1", tally(&[(ENCODED, 1)])),
+        ] {
+            assert_eq!(
+                facet_counts(
+                    server,
+                    &item_tags,
+                    key,
+                    &[("itemKey", "R2BKAA22"), ("tagType", tag_type)]
+                )
+                .await,
+                expected,
+                "tagType={tag_type}"
+            );
+        }
         let top_tags = at("/items/top/tags");
         assert_eq!(
             facet_counts(
