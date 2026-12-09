@@ -2585,10 +2585,39 @@ try:
             origin + web_prefix + "/"
         )
 
-    for user_id, _, cookies, credential in personal_reads:
+    for user_id, library, cookies, credential in personal_reads:
         path = f"/users/{user_id}/items?limit=1&sort=title&direction=asc"
         compare_web_list(path, cookies, credential, note_key)
         assert web_read(path, {}, extra=[("Zotero-API-Key", credential)])[0] == 401
+
+        selected = f"/users/{user_id}/items?itemKey=WEBREAD2"
+        status, body, headers = web_read(selected, cookies)
+        assert status == 200, status
+        assert headers["Content-Type"] == "application/json"
+        assert headers["Total-Results"] == "1" and "Link" not in headers
+        version = sql("select version from library where id=%s", (library,))[0][0]
+        assert headers["Last-Modified-Version"] == str(version)
+        [item] = json.loads(body)
+        name = sql("select display_name from users where id=%s", (user_id,))[0][0]
+        assert item == {
+            "key": "WEBREAD2",
+            "version": 0,
+            "library": {"type": "user", "id": user_id, "name": name},
+            "links": {
+                "self": {
+                    "href": f"{origin}{web_prefix}/users/{user_id}/items/WEBREAD2",
+                    "type": "application/json",
+                },
+            },
+            "meta": {"numChildren": 0},
+            "data": {
+                "key": "WEBREAD2",
+                "version": 0,
+                "itemType": "book",
+                "title": f"Reader {user_id}",
+            },
+        }, item
+    web_receipts["web_session_selected_item_envelope"] = True
     assert web_read("/users/101/items", web_member)[0] == 403
     assert web_read("/users/202/items", web_owner)[0] == 403
     assert web_read("/itemTypes", web_member)[0] == 200
