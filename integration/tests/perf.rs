@@ -1,12 +1,14 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use reqwest::StatusCode;
 use serde_json::json;
 
+use crate::support::api::Api;
 use crate::support::baseline::{
     baseline_server, filtered_books, BulkSettings, SingleObject, PAGE_SIZES, SETTING_KEYS, WARMUPS,
 };
 use crate::support::fixtures::Scope;
-use crate::support::ids::ObjectKey;
+use crate::support::ids::{ApiToken, ObjectKey};
 use crate::support::services::Services;
 
 const SAMPLES: usize = 30;
@@ -63,6 +65,71 @@ async fn filtered_item_listing_latency() {
     for (times, (scope, limit)) in samples.into_iter().zip(shapes) {
         println!(
             "A01_FILTERED_LISTING {} limit {limit} {}",
+            scope.name(),
+            summary(times)
+        );
+    }
+}
+
+async fn generated_title_page(api: &Api, key: &ApiToken, scope: Scope, limit: usize) -> Duration {
+    let path = scope.library().path(&format!(
+        "/items/top?tag=generated-title-probe&sort=title&direction=asc&limit={limit}"
+    ));
+    let started = Instant::now();
+    let response = api.get(&path).key(key).send().await;
+    let elapsed = started.elapsed();
+    assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+    assert_eq!(response.single("Total-Results"), Ok("25"), "{path}");
+    assert_eq!(
+        response.json().as_array().map(Vec::len),
+        Some(limit),
+        "{path}"
+    );
+    elapsed
+}
+
+#[tokio::test]
+#[ignore = "latency probe; nix build .#checks.x86_64-linux.integration.perf runs it"]
+async fn generated_item_title_listing_latency() {
+    let services = Services::dedicated().await;
+    let (server, key) = baseline_server(&services).await;
+    for scope in Scope::BOTH {
+        server.sql(&format!(
+            "insert into object (library_id, kind, key, version, data)
+             select {library}, 'item', fixture_key, {version},
+               jsonb_build_object('key', fixture_key, 'version', {version},
+                 'itemType', case when n % 2 = 0 then 'letter' else 'interview' end,
+                 'creators', jsonb_build_array(jsonb_build_object('lastName', 'Fixture ' || n,
+                   'creatorType', case when n % 2 = 0 then 'author' else 'interviewee' end)),
+                 'tags', '[{{\"tag\":\"generated-title-probe\"}}]'::jsonb)
+             from generate_series(1, 25) n
+             cross join lateral (
+                 select 'GENSRT2' || substr('23456789ABCDEFGHIJKLMNPQRSTUVWXYZ', n, 1)
+             ) fixture(fixture_key)",
+            library = scope.id(),
+            version = server.library_version(scope.id()).get(),
+        ));
+    }
+    let api = server.api();
+    let shapes: Vec<(Scope, usize)> = Scope::BOTH
+        .iter()
+        .flat_map(|&scope| PAGE_SIZES.map(|limit| (scope, limit)))
+        .collect();
+    environment("A09_GENERATED_TITLE_LISTING");
+    for _ in 0..WARMUPS {
+        for &(scope, limit) in &shapes {
+            generated_title_page(&api, &key, scope, limit).await;
+        }
+    }
+    let mut samples = vec![Vec::new(); shapes.len()];
+    for _ in 0..SAMPLES {
+        for (times, &(scope, limit)) in samples.iter_mut().zip(&shapes) {
+            times.push(generated_title_page(&api, &key, scope, limit).await);
+        }
+    }
+    for (times, (scope, limit)) in samples.into_iter().zip(shapes) {
+        println!(
+            "A09_GENERATED_TITLE_LISTING {} limit {limit} {}",
             scope.name(),
             summary(times)
         );
