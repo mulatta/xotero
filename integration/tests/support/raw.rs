@@ -1,0 +1,97 @@
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+use super::ids::ApiToken;
+
+pub struct Head {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
+impl Head {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+pub enum Framing {
+    ContentLength,
+    Chunked,
+}
+
+pub fn route(address: &str, method: &str, path: &str, key: &ApiToken) -> Head {
+    send(
+        address,
+        &[
+            format!("{method} {path} HTTP/1.1"),
+            format!("Host: {address}"),
+            "Connection: close".to_owned(),
+            "Content-Length: 0".to_owned(),
+            "Zotero-API-Version: 3".to_owned(),
+            format!("Zotero-API-Key: {}", key.as_str()),
+        ],
+    )
+}
+
+pub fn incomplete_body(
+    address: &str,
+    method: &str,
+    path: &str,
+    key: Option<&ApiToken>,
+    framing: Framing,
+) -> u16 {
+    let mut lines = vec![
+        format!("{method} {path} HTTP/1.1"),
+        format!("Host: {address}"),
+        "Connection: close".to_owned(),
+        "Content-Encoding: gzip".to_owned(),
+        match framing {
+            Framing::ContentLength => "Content-Length: 1048576".to_owned(),
+            Framing::Chunked => "Transfer-Encoding: chunked".to_owned(),
+        },
+    ];
+    lines.extend(key.map(|key| format!("Zotero-API-Key: {}", key.as_str())));
+    send(address, &lines).status
+}
+
+fn send(address: &str, lines: &[String]) -> Head {
+    let mut stream = TcpStream::connect(address).expect("connect to xotero");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("set read timeout");
+    stream
+        .write_all(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes())
+        .expect("send request head");
+    let mut received = Vec::new();
+    let mut buffer = [0; 4096];
+    let end = loop {
+        if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end;
+        }
+        let count = stream
+            .read(&mut buffer)
+            .unwrap_or_else(|e| panic!("{} got no response head: {e}", lines[0]));
+        assert!(count > 0, "{} closed before a response head", lines[0]);
+        received.extend_from_slice(&buffer[..count]);
+    };
+    let head = String::from_utf8(received[..end].to_vec()).expect("ASCII response head");
+    let mut head_lines = head.split("\r\n");
+    let status = head_lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("malformed status line in {head:?}"));
+    let headers = head_lines
+        .map(|line| {
+            let (name, value) = line
+                .split_once(':')
+                .unwrap_or_else(|| panic!("malformed header {line:?}"));
+            (name.to_owned(), value.trim().to_owned())
+        })
+        .collect();
+    Head { status, headers }
+}
