@@ -9,7 +9,9 @@ from time import monotonic, sleep
 from urllib.parse import parse_qs, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser, web_get
+from parent_attachment import check_parent_upload
 from playwright.sync_api import (
+    APIRequestContext,
     Browser,
     Locator,
     Page,
@@ -408,7 +410,9 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     personal_access()
 
 
-def check_group_edit(browser: Browser, api_origin: str) -> None:
+def check_group_edit(
+    browser: Browser, api_origin: str, download: APIRequestContext
+) -> None:
     api = api_origin + "/xotero/web/api"
     editable_item = api + "/groups/909/items/GRPBQQK2"
     readonly_item = api + "/groups/910/items/GRPBQQK2"
@@ -715,6 +719,21 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         )
         assert cleared[100, "GRPBQQK2"] == stored[100, "GRPBQQK2"]
 
+    uploader = sign_in("owner", 202)
+    uploader.get_by_role("navigation", name="collection tree").locator(
+        '[role="treeitem"][data-key="g909"]'
+    ).click()
+    check_parent_upload(
+        uploader,
+        download,
+        api + "/groups/909/items",
+        "GRPBQQK2",
+        editor_title,
+        "GRPATT22",
+        "Shared notes",
+    )
+    uploader.context.close()
+
     attachment = sign_in("owner", 202)
     tree = attachment.get_by_role("navigation", name="collection tree")
     tree.locator('[role="treeitem"][data-key="g909"]').click()
@@ -756,7 +775,9 @@ if __name__ == "__main__":
             os.environ["XDG_CONFIG_HOME"] = data
         browser = launch_browser(playwright, data)
         if editing:
-            check_group_edit(browser, sys.argv[1])
+            download = playwright.request.new_context()
+            check_group_edit(browser, sys.argv[1], download)
+            download.dispose()
         else:
             context = browser.new_context(service_workers="block")
             member = context.new_page()
