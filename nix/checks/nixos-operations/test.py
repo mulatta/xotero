@@ -1163,7 +1163,7 @@ with subtest("liveness stays up while readiness tracks dependencies"):
 
     def probe_status(path):
         return machine.succeed(
-            f"curl -fsS --max-time 4 -o /dev/null -w '%{{http_code}}' {base}{path} || true"
+            f"curl -sS --max-time 4 -o /dev/null -w '%{{http_code}}' {base}{path}"
         ).strip()
 
     def expect_probes(readiness):
@@ -1278,8 +1278,10 @@ with subtest("the current schema stores sortable items and registered attachment
 with subtest("a signed attachment URL survives a temporary storage stall"):
     blob_query = "select blob_key from file where item_key = 'ATTACH22'"
     blob_before = psql(blob_query)
+    expect_probes("204")
     machine.succeed("systemctl freeze rustfs.service")
     try:
+        expect_probes("503")
         url = machine.succeed(
             f"curl -fsS --max-time 5 {api_headers} -H 'Zotero-API-Key: {fixture_key}' "
             f"{base}/users/101/items/ATTACH22/file/view/url"
@@ -1293,6 +1295,7 @@ with subtest("a signed attachment URL survives a temporary storage stall"):
         assert status == 28, status
     finally:
         machine.succeed("systemctl thaw rustfs.service")
+    expect_probes("204")
     digest = machine.succeed(
         f"curl -fsS --max-time 10 {shlex.quote(url)} -o /tmp/resumed-attachment "
         "&& sha256sum /tmp/resumed-attachment"
