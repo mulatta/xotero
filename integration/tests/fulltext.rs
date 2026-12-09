@@ -241,6 +241,56 @@ async fn full_text_put_fixtures_match_empty_response_and_persist_index() {
 }
 
 #[tokio::test]
+async fn full_text_bulk_fixtures_match_report_and_persist_page_counts() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let server = &listing.server;
+        let caller = Caller::new(server, &listing.key);
+        let library = scope.id();
+        seed_items(server, scope, &[linked_file("FULTXT22")]);
+        server.sql(&format!(
+            "update library set version = 17 where id = {library}"
+        ));
+        let fixture = scope.fixtures().get("fulltext.bulk");
+        let response = send_fixture(server, &fixture, &listing.key).await;
+        assert_eq!(
+            response.status, fixture.response.status,
+            "{}",
+            fixture.contract
+        );
+        for header in ["Content-Type", "Last-Modified-Version"] {
+            assert_eq!(
+                response.single(header),
+                fixture.header(header),
+                "{} {header}",
+                fixture.contract
+            );
+        }
+        assert_eq!(
+            response.json(),
+            fixture.response.body,
+            "{}",
+            fixture.contract
+        );
+
+        let read = caller
+            .get(&scope.library().path("/items/FULTXT22/fulltext"))
+            .await;
+        assert_eq!(read.status, StatusCode::OK, "{read:?}");
+        assert_eq!(modified(&read), fixture.response_version());
+        assert_eq!(
+            server.library_version(library).get(),
+            fixture.response_version()
+        );
+        assert_eq!(
+            read.json(),
+            json!({"content": "mathematics", "indexedChars": 11, "totalChars": 11,
+                   "indexedPages": 1, "totalPages": 1}),
+        );
+    }
+}
+
+#[tokio::test]
 async fn attachment_full_text_put_and_index_status_in_personal_and_group_libraries() {
     let listing = listing_server().await;
     let outsider_key = outsider(&listing.server);
