@@ -217,6 +217,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
     subprocess.run(
         ["curl", "-fsS", "--retry", "5", "-o", "/dev/null", *preflight], check=True
     )
+    page.reload()
 
     for key, filename, expected_status in FIXTURES:
         before = snapshot()
