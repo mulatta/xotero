@@ -1546,6 +1546,7 @@ with subtest("a newer backup leaves the original database and blobs intact"):
     later_files = {}
     for item, content in (
         ("ATTACH22", attachment),
+        ("RSTRPDF2", attachment),
         ("RSTZIP22", archive_bytes),
         ("RSTRPL22", replacement),
     ):
