@@ -2,9 +2,9 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
-use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
+use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::raw::{self, Framing};
-use crate::support::seed::{self, KeyAuth, BOB, BOB_LIBRARY};
+use crate::support::seed::{self, BOB, BOB_LIBRARY};
 use crate::support::server::{
     KeySpec, Server, ServerConfig, OWNER, OWNER_DISPLAY_NAME, OWNER_USERNAME,
 };
@@ -81,19 +81,6 @@ async fn read_only_key_reads_but_cannot_write() {
     );
 }
 
-fn recovery() -> ApiToken {
-    ApiToken::new("recoverytoken")
-}
-
-async fn key_auth_server() -> (Server<'static>, KeyAuth) {
-    let config = ServerConfig::owner_keys(KeySpec::read_write(&recovery()), vec![]);
-    let server = Server::start(Services::shared().await, config)
-        .await
-        .expect("server starts");
-    let keys = seed::key_auth(&server);
-    (server, keys)
-}
-
 fn admission_snapshot(server: &Server) -> String {
     server.sql(
         "select json_build_array(
@@ -102,11 +89,6 @@ fn admission_snapshot(server: &Server) -> String {
            (select count(*) from object),
            (select json_agg(p order by token_hash) from pending_uploads p))",
     )
-}
-
-fn library_version(server: &Server, id: LibraryId) -> LibraryVersion {
-    let version = server.sql(&format!("select version from library where id = {id}"));
-    LibraryVersion::new(version.parse().expect("library version is an integer"))
 }
 
 async fn status(api: &Api, path: &str, key: &ApiToken) -> StatusCode {
@@ -136,7 +118,7 @@ fn item_keys(response: &Response) -> Vec<String> {
 
 #[tokio::test]
 async fn file_permission_covers_current_and_percent_decoded_route_keys() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let address = server.address();
     let owner = Library::User(OWNER);
     let plain = owner.path("/items/CHKATT22/file");
@@ -165,7 +147,7 @@ async fn file_permission_covers_current_and_percent_decoded_route_keys() {
 
 #[tokio::test]
 async fn attachment_routes_require_exact_paths_and_scoped_grants() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let address = server.address();
     let before = admission_snapshot(&server);
     server.sql(&format!(
@@ -213,7 +195,7 @@ async fn attachment_routes_require_exact_paths_and_scoped_grants() {
 
 #[tokio::test]
 async fn bearer_credentials_use_the_same_managed_key_and_grants() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
     let items = Library::User(OWNER).path("/items?format=versions");
     let bearer = |token: &ApiToken| format!("Bearer {}", token.as_str());
@@ -258,7 +240,7 @@ async fn bearer_credentials_use_the_same_managed_key_and_grants() {
 
 #[tokio::test]
 async fn current_key_introspection_returns_the_authenticated_owner() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
     for (key, expected) in [
         (
@@ -318,7 +300,7 @@ async fn current_key_introspection_returns_the_authenticated_owner() {
 
 #[tokio::test]
 async fn unknown_and_revoked_keys_fail_closed() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
 
     assert_eq!(
@@ -333,7 +315,7 @@ async fn unknown_and_revoked_keys_fail_closed() {
 
 #[tokio::test]
 async fn authorization_denies_incomplete_bodies_without_continuation() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let address = server.address();
     let bob_items = Library::User(BOB).path("/items");
     let unknown = ApiToken::new("unknown-token");
@@ -390,10 +372,10 @@ async fn authorization_denies_incomplete_bodies_without_continuation() {
 
 #[tokio::test]
 async fn disabled_users_fail_closed_for_db_and_recovery_keys() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
     let address = server.address();
-    let recovery = recovery();
+    let recovery = seed::recovery();
     assert_eq!(
         status(&api, "/keys/current", &keys.bob_read_only.token).await,
         StatusCode::OK
@@ -439,7 +421,7 @@ async fn disabled_users_fail_closed_for_db_and_recovery_keys() {
 
 #[tokio::test]
 async fn file_permission_denies_incomplete_body_before_decoding() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     server.sql(&format!(
         "update api_key_user_permissions set files = false where api_key_id = {}",
         keys.bob_full.id
@@ -463,7 +445,7 @@ async fn file_permission_denies_incomplete_body_before_decoding() {
 
 #[tokio::test]
 async fn db_permissions_allow_full_keys_and_gate_read_only_mutations() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
     let owner = Library::User(OWNER);
     let bob = Library::User(BOB);
@@ -476,7 +458,7 @@ async fn db_permissions_allow_full_keys_and_gate_read_only_mutations() {
         .send()
         .await;
     assert_eq!(written.status, StatusCode::OK, "{written:?}");
-    let bob_version = library_version(&server, BOB_LIBRARY);
+    let bob_version = server.library_version(BOB_LIBRARY);
 
     for (library, key, title) in [
         (bob, &keys.bob_read_only, "Bob private item"),
@@ -515,7 +497,7 @@ async fn db_permissions_allow_full_keys_and_gate_read_only_mutations() {
 
 #[tokio::test]
 async fn notes_permission_filters_notes_without_hiding_library_or_annotations() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
     let bob = Library::User(BOB);
     let get = |path: &str, key: &ApiToken| api.get(&bob.path(path)).key(key).send();
@@ -619,11 +601,11 @@ async fn notes_permission_filters_notes_without_hiding_library_or_annotations() 
 
 #[tokio::test]
 async fn no_notes_writer_keeps_upstream_batch_mutations() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
     let items = Library::User(BOB).path("/items");
     let writer = &keys.bob_no_notes_writer.token;
-    let before = library_version(&server, BOB_LIBRARY);
+    let before = server.library_version(BOB_LIBRARY);
 
     let created = api
         .post(&items)
@@ -647,7 +629,7 @@ async fn no_notes_writer_keeps_upstream_batch_mutations() {
     let patched = api
         .patch(&items)
         .key(writer)
-        .unmodified_since(library_version(&server, BOB_LIBRARY))
+        .unmodified_since(server.library_version(BOB_LIBRARY))
         .json(&json!([{"key": "WRITNTE2", "note": "Updated hidden note"}]))
         .send()
         .await;
@@ -660,7 +642,7 @@ async fn no_notes_writer_keeps_upstream_batch_mutations() {
     let deleted = api
         .delete(&format!("{items}?itemKey=WRITNTE2,WRITANN2"))
         .key(writer)
-        .unmodified_since(library_version(&server, BOB_LIBRARY))
+        .unmodified_since(server.library_version(BOB_LIBRARY))
         .send()
         .await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
@@ -678,7 +660,7 @@ async fn no_notes_writer_keeps_upstream_batch_mutations() {
 
 #[tokio::test]
 async fn revocation_takes_effect_on_the_next_request() {
-    let (server, keys) = key_auth_server().await;
+    let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
     assert_eq!(
         status(&api, "/keys/current", &keys.owner.token).await,

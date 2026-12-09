@@ -4,7 +4,7 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::api::Api;
-use super::ids::{ApiToken, LibraryId, UserId};
+use super::ids::{ApiToken, LibraryId, LibraryVersion, UserId};
 use super::process::{NotReady, Probe, Process};
 use super::services::{free_port, Services, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY};
 
@@ -190,6 +190,11 @@ impl<'s> Server<'s> {
     pub fn sql(&self, sql: &str) -> String {
         self.services
             .psql(&self.tenant.name, &self.tenant.name, sql)
+    }
+
+    pub fn library_version(&self, id: LibraryId) -> LibraryVersion {
+        let version = self.sql(&format!("select version from library where id = {id}"));
+        LibraryVersion::new(version.parse().expect("library version is an integer"))
     }
 
     async fn serve(

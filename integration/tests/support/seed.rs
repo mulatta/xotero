@@ -1,7 +1,8 @@
 use sha2::{Digest, Sha256};
 
 use super::ids::{ApiToken, LibraryId, UserId};
-use super::server::{Server, OWNER, OWNER_LIBRARY};
+use super::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use super::services::Services;
 
 pub const BOB: UserId = UserId::new(202);
 pub const BOB_LIBRARY: LibraryId = LibraryId::new(22);
@@ -41,7 +42,20 @@ fn key(id: i64, token: &str) -> DbKey {
     }
 }
 
-pub fn key_auth(server: &Server) -> KeyAuth {
+pub fn recovery() -> ApiToken {
+    ApiToken::new("recoverytoken")
+}
+
+pub async fn key_auth_server() -> (Server<'static>, KeyAuth) {
+    let config = ServerConfig::owner_keys(KeySpec::read_write(&recovery()), vec![]);
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
+    let keys = key_auth(&server);
+    (server, keys)
+}
+
+fn key_auth(server: &Server) -> KeyAuth {
     let keys = KeyAuth {
         owner: key(1001, "AliceKey23456789AbCdEfGh"),
         bob_reader: key(1002, "BobKeyAB23456789CdEfGhJk"),
