@@ -4,13 +4,16 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::api::Api;
-use super::ids::{ApiToken, UserId};
+use super::ids::{ApiToken, LibraryId, UserId};
 use super::process::{NotReady, Probe, Process};
 use super::services::{free_port, Services, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY};
 
-pub const OWNER: UserId = UserId::new(1);
-const OIDC_ISSUER: &str = "https://id.example.test";
-const OIDC_SUBJECT: &str = "owner-subject";
+pub const OWNER: UserId = UserId::new(101);
+pub const OWNER_LIBRARY: LibraryId = LibraryId::new(11);
+pub const OWNER_USERNAME: &str = "owner";
+pub const OWNER_DISPLAY_NAME: &str = "Owner";
+pub const OIDC_ISSUER: &str = "https://id.example.test";
+pub const OIDC_SUBJECT: &str = "owner-subject";
 const LOGIN_KDF_KEY: &str = "0123456789abcdef0123456789abcdef";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -132,22 +135,28 @@ pub struct Server<'s> {
 impl<'s> Server<'s> {
     pub async fn start(services: &'s Services, config: ServerConfig) -> Result<Self, StartFailure> {
         let tenant = services.tenant().await;
-        let mut init = Process::spawn(
-            xotero(services, &tenant, &config, free_port())
-                .args(["init", "--username", "owner", "--display-name", "Owner"])
-                .args(["--oidc-issuer", OIDC_ISSUER, "--oidc-subject", OIDC_SUBJECT]),
-            &tenant.dir.join("init.log"),
+        let log = tenant.dir.join("init.log");
+        run(
+            xotero(services, &tenant, &config, free_port()).arg("migrate"),
+            &log,
+        )
+        .await?;
+        services.psql(
+            &tenant.name,
+            &tenant.name,
+            &format!(
+                "alter table users alter column id restart with {OWNER};
+                 alter table library alter column id restart with {OWNER_LIBRARY}"
+            ),
         );
-        match init.wait(START_TIMEOUT).await {
-            Some(status) if status.success() => {}
-            Some(status) => {
-                return Err(StartFailure::Exited {
-                    status,
-                    log: init.log(),
-                })
-            }
-            None => return Err(StartFailure::TimedOut { log: init.log() }),
-        }
+        run(
+            xotero(services, &tenant, &config, free_port())
+                .args(["init", "--username", OWNER_USERNAME])
+                .args(["--display-name", OWNER_DISPLAY_NAME])
+                .args(["--oidc-issuer", OIDC_ISSUER, "--oidc-subject", OIDC_SUBJECT]),
+            &log,
+        )
+        .await?;
         Self::serve(services, tenant, config, free_port()).await
     }
 
@@ -167,7 +176,15 @@ impl<'s> Server<'s> {
     }
 
     pub fn api(&self) -> Api {
-        Api::new(format!("http://127.0.0.1:{}", self.port))
+        Api::new(self.public_url())
+    }
+
+    pub fn public_url(&self) -> String {
+        format!("http://{}", self.address())
+    }
+
+    pub fn address(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
     }
 
     pub fn sql(&self, sql: &str) -> String {
@@ -216,6 +233,18 @@ impl<'s> Server<'s> {
                 }
             }
         }
+    }
+}
+
+async fn run(command: &mut Command, log: &Path) -> Result<(), StartFailure> {
+    let mut process = Process::spawn(command, log);
+    match process.wait(START_TIMEOUT).await {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(StartFailure::Exited {
+            status,
+            log: process.log(),
+        }),
+        None => Err(StartFailure::TimedOut { log: process.log() }),
     }
 }
 

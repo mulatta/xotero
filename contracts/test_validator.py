@@ -222,7 +222,8 @@ RUST_TEST = "#[tokio::test]\nasync fn proves_contract() {}\n"
 
 def rust_proof(tmp_path, source, file=RUST_PROOF):
     contracts = copy_tree(tmp_path)
-    (tmp_path / RUST_PROOF).write_text(source)
+    proof_file = tmp_path / RUST_PROOF
+    proof_file.write_text(proof_file.read_text() + source)
     inventory_path = contracts / "data" / "web-api.json"
     inventory = json.loads(inventory_path.read_text())
     contract = next(
@@ -275,8 +276,13 @@ def test_rust_proof_requires_a_registered_file(tmp_path):
 )
 def test_rust_proof_requires_its_test_to_pass(tmp_path, passed, accepted):
     contracts, inventory_path, identity = rust_proof(tmp_path, RUST_TEST)
+    repository_proofs = "".join(
+        f"{Path(c['proof']['file']).stem}::{c['proof']['subtest']}\n"
+        for c in json.loads((DATA / "web-api.json").read_text())["contracts"]
+        if (c["proof"]["file"] or "").startswith("integration/tests/")
+    )
     passed_path = tmp_path / "passed.txt"
-    passed_path.write_text(passed)
+    passed_path.write_text(repository_proofs + passed)
 
     result = invoke(inventory_path, [], contracts / "validate.py", passed_path)
     if accepted:
