@@ -544,7 +544,19 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         expect(
             open_book(viewer, 910, "Read-only book").locator(".editable.disabled")
         ).to_be_visible()
+        viewer.get_by_role("tab", name="Tags", exact=True).click()
+        readonly_tags = viewer.get_by_role("tabpanel", name="Tags", exact=True)
+        readonly_tag = readonly_tags.get_by_role(
+            "listitem", name="Read-only fixture tag", exact=True
+        )
+        expect(readonly_tag).to_be_visible()
+        readonly_tag.hover()
+        expect(
+            readonly_tags.get_by_role("button", name="Add Tag", exact=True)
+        ).to_have_count(0)
+        expect(readonly_tag.get_by_role("button", name="remove tag")).to_have_count(0)
         readonly = fresh_item(viewer, readonly_item)
+        assert readonly["data"]["tags"] == [{"tag": "Read-only fixture tag"}]
         start_patch(viewer, readonly_item, readonly["version"])
         assert patch_status(viewer) == 403
 

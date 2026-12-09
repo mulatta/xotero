@@ -700,7 +700,8 @@ with subtest("Private group item titles respect group membership and grants"):
             values (909, 101, 'member'), (910, 303, 'member');
         insert into object (library_id, kind, key, version, data)
             values (100, 'item', 'GRPBQQK2', 0, '{"key":"GRPBQQK2","version":0,
-                     "itemType":"book","title":"Read-only book","creators":[]}');
+                     "itemType":"book","title":"Read-only book","creators":[],
+                     "tags":[{"tag":"Read-only fixture tag"}]}');
     """
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(edit_sql)}"
