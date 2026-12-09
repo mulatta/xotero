@@ -114,13 +114,22 @@ with subtest("Web Library serves the configured page at root and browser routes"
         assert '<button id="sign-in"' in page, route
         assert 'id="zotero-web-library-config"' in page, route
 
-    status = machine.succeed(
-        "curl --silent --show-error --max-time 15 "
-        "--cacert /run/web-library-tls/ca.pem --output /dev/null "
-        "--write-out '%{http_code}' "
-        "https://library.example.test/static/web-library/missing.js"
-    )
-    assert status == "404", status
+with subtest("Missing assets do not fall back to the Web Library page"):
+    for path in (
+        "missing.js",
+        "reader/missing.js",
+        "note-editor/missing.css",
+        "pdf-worker/missing.js",
+        "locales/missing.xml",
+        "fonts/missing.woff2",
+    ):
+        status = machine.succeed(
+            "curl --silent --show-error --max-time 15 "
+            "--cacert /run/web-library-tls/ca.pem --output /dev/null "
+            "--write-out '%{http_code}' "
+            f"https://library.example.test/static/web-library/{path}"
+        )
+        assert status == "404", (path, status)
 
 if full_coverage:
     with subtest("HTTPS serves the pinned Web Library assets"):
