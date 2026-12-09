@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 use crate::support::api::{Api, HeaderError, Response};
 use crate::support::ids::{ApiToken, GroupId, Library, LibraryId, LibraryVersion, UserId};
+use crate::support::raw;
 use crate::support::seed::{self, BOB, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
 use crate::support::server::{Server, OWNER};
 
@@ -538,4 +539,589 @@ async fn group_data_routes_resolve_the_authorized_group_library() {
         .await,
         StatusCode::NOT_FOUND
     );
+}
+
+const GROUP_WRITER_ID: i64 = 1008;
+const HELLO_MD5: &str = "5d41402abc4b2a76b9719d911017c592";
+
+fn group_writer(server: &Server) -> ApiToken {
+    let token = ApiToken::new("BobGrpRW23456789AbCdEfGh");
+    server.sql(&format!(
+        "insert into api_keys (id, user_id, name, token_hash)
+         values ({GROUP_WRITER_ID}, {BOB}, 'Bob explicit group writer',
+                 decode('{}', 'hex'));
+         insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+         values ({GROUP_WRITER_ID}, false, false, false, false)",
+        seed::digest(&token)
+    ));
+    grant_group_writer(server);
+    token
+}
+
+fn grant_group_writer(server: &Server) {
+    server.sql(&format!(
+        "insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
+         values ({GROUP_WRITER_ID}, {BOB}, {GROUP}, true, true)"
+    ));
+}
+
+fn revoke_group_writer(server: &Server) {
+    server.sql(&format!(
+        "delete from api_key_group_permissions where api_key_id = {GROUP_WRITER_ID}"
+    ));
+}
+
+fn group_item_snapshot(server: &Server) -> Value {
+    let snapshot = server.sql(&format!(
+        "select jsonb_build_object(
+           'version', (select version from library where id = {GROUP_LIBRARY}),
+           'objects', (select coalesce(jsonb_object_agg(key, to_jsonb(o)), '{{}}')
+                       from object o where library_id = {GROUP_LIBRARY} and kind = 'item'),
+           'deleted', (select jsonb_agg(d order by kind, key)
+                       from deletion d where library_id = {GROUP_LIBRARY}),
+           'files', (select jsonb_agg(f order by item_key)
+                     from file f where library_id = {GROUP_LIBRARY}),
+           'uploads', (select jsonb_agg(p order by token_hash)
+                       from pending_uploads p where library_id = {GROUP_LIBRARY}))"
+    ));
+    serde_json::from_str(&snapshot).expect("group snapshot is JSON")
+}
+
+fn snapshot_version(snapshot: &Value) -> LibraryVersion {
+    LibraryVersion::new(snapshot["version"].as_i64().expect("library version"))
+}
+
+async fn send(
+    api: &Api,
+    method: Method,
+    path: &str,
+    key: &ApiToken,
+    guard: Option<&str>,
+    body: Option<Value>,
+) -> Response {
+    let mut request = api.request(method, path).key(key);
+    if let Some(guard) = guard {
+        request = request.header("If-Unmodified-Since-Version", guard);
+    }
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    request.send().await
+}
+
+async fn write(
+    api: &Api,
+    method: Method,
+    path: &str,
+    key: &ApiToken,
+    guard: LibraryVersion,
+    body: Option<Value>,
+) -> Response {
+    send(api, method, path, key, Some(&guard.to_string()), body).await
+}
+
+async fn group_batch(api: &Api, key: &ApiToken, guard: LibraryVersion, body: Value) -> Response {
+    let items = Library::Group(GROUP).path("/items");
+    write(api, Method::POST, &items, key, guard, Some(body)).await
+}
+
+fn failures(report: &Value) -> Value {
+    let failed = report["failed"].as_object().expect("failed map");
+    Value::Object(
+        failed
+            .iter()
+            .map(|(index, error)| {
+                let failure = json!({"key": error["key"], "code": error["code"]});
+                (index.clone(), failure)
+            })
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn group_mutations_enforce_key_grants_role_policy_and_file_policy() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let group = Library::Group(GROUP);
+    let initial = group_item_snapshot(&server);
+    let initial_version = snapshot_version(&initial);
+    assert_eq!(initial_version, LibraryVersion::new(17));
+    for guard in [initial_version.get(), initial_version.get() - 1] {
+        let denied = group_batch(
+            &api,
+            &keys.bob_reader.token,
+            LibraryVersion::new(guard),
+            json!([{"key": "DENIED22", "itemType": "book"}]),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{guard}: {denied:?}");
+        assert_eq!(group_item_snapshot(&server), initial, "{guard}");
+    }
+
+    let writer = group_writer(&server);
+    let address = server.address();
+    let file = group.path("/items/GRPBKK22/file");
+    let before_routes = seed::admission_snapshot(&server);
+    let read = raw::route(&address, "GET", &file, &writer);
+    assert_eq!(read.status, 404);
+    let put = raw::route(&address, "PUT", &file, &writer);
+    assert_eq!(put.status, 403);
+    assert_eq!(put.header("Location"), None);
+    assert_eq!(seed::admission_snapshot(&server), before_routes);
+
+    let explicit = group_batch(
+        &api,
+        &writer,
+        initial_version,
+        json!([{"key": "EXPRW222", "itemType": "book", "title": "explicit write"}]),
+    )
+    .await;
+    assert_eq!(explicit.status, StatusCode::OK, "{explicit:?}");
+    server.sql(&format!(
+        r#"insert into object (library_id, kind, key, version, data)
+           values ({GROUP_LIBRARY}, 'item', 'XLDATT22', 18,
+                   '{{"key":"XLDATT22","version":18,"itemType":"attachment",
+                     "linkMode":"imported_file","filename":"existing.pdf"}}')"#
+    ));
+    let before = group_item_snapshot(&server);
+    let version = snapshot_version(&before);
+    assert_eq!(version, LibraryVersion::new(18));
+    let create_attachment = json!({
+        "key": "GRPATT22",
+        "itemType": "attachment",
+        "linkMode": "imported_file",
+        "filename": "private.pdf",
+    });
+    let convert_attachment = json!({"key": "XLDATT22", "itemType": "book"});
+
+    let refused = group_batch(
+        &api,
+        &writer,
+        version,
+        json!([create_attachment, convert_attachment]),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::OK, "{refused:?}");
+    assert_eq!(refused.version(), Ok(version));
+    let report = refused.json();
+    for map in ["success", "successful", "unchanged"] {
+        assert_eq!(report[map], json!({}), "{map}");
+    }
+    assert_eq!(
+        failures(&report),
+        json!({
+            "0": {"key": "GRPATT22", "code": 403},
+            "1": {"key": "XLDATT22", "code": 403},
+        })
+    );
+    assert_eq!(group_item_snapshot(&server), before);
+
+    let stale = group_batch(
+        &api,
+        &writer,
+        LibraryVersion::new(version.get() - 1),
+        json!([create_attachment]),
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
+    assert_eq!(stale.version(), Ok(version));
+    assert_eq!(group_item_snapshot(&server), before);
+
+    let mut stale_object = convert_attachment.clone();
+    stale_object["version"] = json!(version.get() - 1);
+    let stale_object = group_batch(&api, &writer, version, json!([stale_object])).await;
+    assert_eq!(stale_object.status, StatusCode::OK, "{stale_object:?}");
+    assert_eq!(stale_object.version(), Ok(version));
+    let report = stale_object.json();
+    for map in ["success", "successful", "unchanged"] {
+        assert_eq!(report[map], json!({}), "{map}");
+    }
+    assert_eq!(
+        failures(&report),
+        json!({"0": {"key": "XLDATT22", "code": 412}})
+    );
+    assert_eq!(group_item_snapshot(&server), before);
+
+    let mixed = group_batch(
+        &api,
+        &writer,
+        version,
+        json!([convert_attachment, {"key": "GRPMIX22", "itemType": "book"}]),
+    )
+    .await;
+    assert_eq!(mixed.status, StatusCode::OK, "{mixed:?}");
+    let version = LibraryVersion::new(version.get() + 1);
+    assert_eq!(mixed.version(), Ok(version));
+    let report = mixed.json();
+    assert_eq!(report["success"], json!({"1": "GRPMIX22"}));
+    let successful = report["successful"].as_object().expect("successful map");
+    assert_eq!(successful.keys().collect::<Vec<_>>(), ["1"]);
+    assert_eq!(report["unchanged"], json!({}));
+    assert_eq!(
+        failures(&report),
+        json!({"0": {"key": "XLDATT22", "code": 403}})
+    );
+    let after = group_item_snapshot(&server);
+    let mut without_book = after.clone();
+    let book = without_book["objects"]
+        .as_object_mut()
+        .expect("object map")
+        .remove("GRPMIX22")
+        .expect("GRPMIX22 stored");
+    assert_eq!(book["version"], json!(version.get()));
+    assert_eq!(successful["1"]["version"], json!(version.get()));
+    assert_eq!(book["data"], successful["1"]["data"]);
+    let mut expected = before.clone();
+    expected["version"] = json!(version.get());
+    assert_eq!(without_book, expected);
+
+    let delete = write(
+        &api,
+        Method::DELETE,
+        &group.path("/items?itemKey=XLDATT22"),
+        &writer,
+        version,
+        None,
+    )
+    .await;
+    assert_eq!(delete.status, StatusCode::FORBIDDEN, "{delete:?}");
+    let kept = get_json(
+        &api,
+        &group.path("/items?itemKey=XLDATT22&format=json"),
+        &writer,
+    )
+    .await;
+    assert_eq!(kept[0]["data"]["itemType"], "attachment");
+    assert_eq!(group_item_snapshot(&server), after);
+
+    let settings = group.path("/settings");
+    let template = json!({"attachmentRenameTemplate": {"value": "{{ title }}"}});
+    let next = |step: i64| LibraryVersion::new(version.get() + step);
+    for (label, method, path, key, guard, body, status) in [
+        (
+            "writer template",
+            Method::POST,
+            settings.clone(),
+            &writer,
+            next(0),
+            Some(template.clone()),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "writer member setting",
+            Method::POST,
+            settings.clone(),
+            &writer,
+            next(0),
+            Some(json!({"memberSetting": {"value": "allowed"}})),
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            "owner template",
+            Method::POST,
+            settings.clone(),
+            &keys.owner.token,
+            next(1),
+            Some(template),
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            "writer template delete",
+            Method::DELETE,
+            group.path("/settings?settingKey=attachmentRenameTemplate"),
+            &writer,
+            next(2),
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let response = write(&api, method, &path, key, guard, body).await;
+        assert_eq!(response.status, status, "{label}: {response:?}");
+    }
+
+    let bob_full = &keys.bob_full.token;
+    server.sql(&format!(
+        "insert into api_key_all_groups_permissions (api_key_id, library, write)
+         values ({}, true, true)",
+        keys.bob_full.id
+    ));
+    let before_role_denial = group_item_snapshot(&server);
+    for guard in [next(2), next(1)] {
+        let denied = group_batch(
+            &api,
+            bob_full,
+            guard,
+            json!([{"key": "ALLRW222", "itemType": "book"}]),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{guard}: {denied:?}");
+        assert_eq!(group_item_snapshot(&server), before_role_denial, "{guard}");
+    }
+    server.sql(&format!(
+        "update groups set library_editing = 'members' where id = {GROUP}"
+    ));
+    let allowed = group_batch(
+        &api,
+        bob_full,
+        next(2),
+        json!([{"key": "ALLRW222", "itemType": "book"}]),
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{allowed:?}");
+    assert_eq!(allowed.json()["success"], json!({"0": "ALLRW222"}));
+}
+
+async fn authorize_upload(api: &Api, item: &str, key: &ApiToken) -> Response {
+    api.post(&Library::Group(GROUP).path(&format!("/items/{item}/file")))
+        .key(key)
+        .header("If-None-Match", "*")
+        .form(&[
+            ("md5", HELLO_MD5),
+            ("filename", "group.pdf"),
+            ("filesize", "5"),
+            ("mtime", "1700000000000"),
+        ])
+        .send()
+        .await
+}
+
+async fn upload_key(api: &Api, item: &str, key: &ApiToken) -> String {
+    let authorized = authorize_upload(api, item, key).await;
+    assert_eq!(authorized.status, StatusCode::OK, "{item}: {authorized:?}");
+    authorized.json()["uploadKey"]
+        .as_str()
+        .expect("upload key")
+        .to_owned()
+}
+
+async fn upload(api: &Api, upload: &str) -> StatusCode {
+    api.post(&format!("/uploads/{upload}"))
+        .body(b"hello".to_vec())
+        .send()
+        .await
+        .status
+}
+
+async fn register(api: &Api, item: &str, key: &ApiToken, upload: &str) -> StatusCode {
+    api.post(&Library::Group(GROUP).path(&format!("/items/{item}/file")))
+        .key(key)
+        .form(&[("upload", upload)])
+        .send()
+        .await
+        .status
+}
+
+fn count(server: &Server, table: &str, item: &str) -> String {
+    server.sql(&format!(
+        "select count(*) from {table} where library_id = {GROUP_LIBRARY} and item_key = '{item}'"
+    ))
+}
+
+#[tokio::test]
+async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
+    let (server, keys) = seed::key_auth_server().await;
+    let writer = group_writer(&server);
+    server.sql(&format!(
+        r#"update library set version = 18 where id = {GROUP_LIBRARY};
+           insert into object (library_id, kind, key, version, data)
+           values ({GROUP_LIBRARY}, 'item', 'XLDATT22', 18,
+                   '{{"key":"XLDATT22","version":18,"itemType":"attachment",
+                     "linkMode":"imported_file","filename":"existing.pdf"}}'),
+                  ({GROUP_LIBRARY}, 'item', 'STALAT22', 21,
+                   '{{"key":"STALAT22","version":21,"itemType":"attachment",
+                     "linkMode":"imported_file","filename":"stale.pdf"}}')"#
+    ));
+    let api = server.api();
+    let owner = &keys.owner.token;
+    let reader = &keys.bob_reader.token;
+    let group = Library::Group(GROUP);
+    let file = group.path("/items/XLDATT22/file");
+
+    let stale_item = upload_key(&api, "STALAT22", owner).await;
+    assert_eq!(upload(&api, &stale_item).await, StatusCode::CREATED);
+    server.sql(&format!(
+        r#"update object set data = data || '{{"itemType":"book"}}'
+           where library_id = {GROUP_LIBRARY} and kind = 'item' and key = 'STALAT22'"#
+    ));
+    assert_eq!(
+        register(&api, "STALAT22", owner, &stale_item).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(count(&server, "file", "STALAT22"), "0");
+    assert_eq!(count(&server, "pending_uploads", "STALAT22"), "0");
+
+    let refused = authorize_upload(&api, "XLDATT22", &writer).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
+
+    server.sql(&format!(
+        "update groups set file_editing = 'members' where id = {GROUP}"
+    ));
+    let revoked_before_put = upload_key(&api, "XLDATT22", &writer).await;
+    revoke_group_writer(&server);
+    assert_eq!(
+        upload(&api, &revoked_before_put).await,
+        StatusCode::FORBIDDEN
+    );
+    grant_group_writer(&server);
+
+    let revoked_before_register = upload_key(&api, "XLDATT22", &writer).await;
+    assert_eq!(
+        upload(&api, &revoked_before_register).await,
+        StatusCode::CREATED
+    );
+    let server = server
+        .restart(seed::key_auth_config())
+        .await
+        .expect("server restarts");
+    let api = server.api();
+    revoke_group_writer(&server);
+    assert_eq!(
+        register(&api, "XLDATT22", &writer, &revoked_before_register).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(count(&server, "file", "XLDATT22"), "0");
+    grant_group_writer(&server);
+    server.sql(&format!(
+        "update groups set file_editing = 'admins' where id = {GROUP}"
+    ));
+
+    let owner_upload = upload_key(&api, "XLDATT22", owner).await;
+    assert_eq!(upload(&api, &owner_upload).await, StatusCode::CREATED);
+    assert_eq!(
+        register(&api, "XLDATT22", owner, &owner_upload).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(status(&api, &file, reader).await, StatusCode::FOUND);
+    let blob_key = server.sql(&format!(
+        "select blob_key from file where library_id = {GROUP_LIBRARY} and item_key = 'XLDATT22'"
+    ));
+    assert!(
+        blob_key.starts_with(&format!("libraries/{GROUP_LIBRARY}/uploads/")),
+        "{blob_key}"
+    );
+
+    let items = group.path("/items");
+    let converted = write(
+        &api,
+        Method::POST,
+        &items,
+        owner,
+        server.library_version(GROUP_LIBRARY),
+        Some(json!([{"key": "XLDATT22", "itemType": "book"}])),
+    )
+    .await;
+    assert_eq!(converted.status, StatusCode::OK, "{converted:?}");
+    assert_eq!(count(&server, "file", "XLDATT22"), "0");
+    assert_eq!(status(&api, &file, reader).await, StatusCode::NOT_FOUND);
+
+    let restored = write(
+        &api,
+        Method::POST,
+        &items,
+        owner,
+        server.library_version(GROUP_LIBRARY),
+        Some(json!([{"key": "XLDATT22", "itemType": "attachment"}])),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{restored:?}");
+    assert_eq!(status(&api, &file, reader).await, StatusCode::NOT_FOUND);
+    let replacement = upload_key(&api, "XLDATT22", owner).await;
+    assert_eq!(upload(&api, &replacement).await, StatusCode::CREATED);
+    assert_eq!(
+        register(&api, "XLDATT22", owner, &replacement).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let deleted = write(
+        &api,
+        Method::DELETE,
+        &group.path("/items?itemKey=XLDATT22"),
+        owner,
+        server.library_version(GROUP_LIBRARY),
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert_eq!(count(&server, "file", "XLDATT22"), "0");
+    assert_eq!(status(&api, &file, reader).await, StatusCode::NOT_FOUND);
+}
+
+async fn settings_version(api: &Api, path: &str, key: &ApiToken) -> LibraryVersion {
+    let response = get(api, path, key).await;
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    response.version().expect("settings version")
+}
+
+#[tokio::test]
+async fn private_group_bulk_settings_accept_an_omitted_version_guard() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let owner = &keys.owner.token;
+    let group = Library::Group(GROUP);
+    let settings_path = group.path("/settings");
+    let delete_path = group.path("/settings?settingKey=bulkSetting");
+
+    let before_write = settings_version(&api, &settings_path, owner).await;
+    let saved = send(
+        &api,
+        Method::POST,
+        &settings_path,
+        owner,
+        None,
+        Some(json!({"bulkSetting": {"value": "saved"}})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{saved:?}");
+    let bulk_version = settings_version(&api, &settings_path, owner).await;
+    assert_eq!(bulk_version.get(), before_write.get() + 1);
+    let settings = get_json(&api, &settings_path, owner).await;
+    assert_eq!(
+        settings["bulkSetting"],
+        json!({"value": "saved", "version": bulk_version.get()})
+    );
+
+    let stale = before_write.to_string();
+    for (guard, status) in [
+        (stale.as_str(), StatusCode::PRECONDITION_FAILED),
+        ("invalid", StatusCode::BAD_REQUEST),
+    ] {
+        for (method, path, body) in [
+            (
+                Method::POST,
+                &settings_path,
+                Some(json!({"bulkSetting": {"value": "rejected"}})),
+            ),
+            (Method::DELETE, &delete_path, None),
+        ] {
+            let label = format!("{method} {guard}");
+            let response = send(&api, method, path, owner, Some(guard), body).await;
+            assert_eq!(response.status, status, "{label}: {response:?}");
+            assert_eq!(
+                settings_version(&api, &settings_path, owner).await,
+                bulk_version,
+                "{label}"
+            );
+            assert_eq!(
+                get_json(&api, &settings_path, owner).await,
+                settings,
+                "{label}"
+            );
+        }
+    }
+
+    let removed = send(&api, Method::DELETE, &delete_path, owner, None, None).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{removed:?}");
+    assert_eq!(
+        settings_version(&api, &settings_path, owner).await.get(),
+        bulk_version.get() + 1
+    );
+    let remaining = get_json(&api, &settings_path, owner).await;
+    assert!(remaining.get("bulkSetting").is_none(), "{remaining}");
+    let deleted = get_json(
+        &api,
+        &group.path(&format!("/deleted?since={bulk_version}")),
+        owner,
+    )
+    .await;
+    assert_eq!(deleted["settings"], json!(["bulkSetting"]));
 }
