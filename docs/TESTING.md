@@ -176,7 +176,7 @@ and stored state for writes.
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
 | Attachments and reader | Verify other annotation types and search refresh after a server-reported rebuild. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
-| Lookup and recognition | Check failures, recovery, and destinations for configured services. | Check which configured actions the client offers in a group. |
+| Lookup and recognition | The recognizer outage and recovery are covered. Check remaining configured-service failures, recovery, and destinations. | Check which configured actions the client offers in a group. |
 | Live refresh | The pinned client may need a reload for the first update in an empty library. Track that client behavior separately. | The current stream covers personal views. |
 
 ### Performance comparisons
@@ -237,6 +237,12 @@ a separate group upload test reached the Web Library gateway and got `405`
 on the group item creation request. During group file replacement, the client
 sends an item metadata edit before attempting file upload, but the gateway has
 no group file upload route. Group member self-removal is deferred.
+
+The [PDF recognition check](../nix/checks/nixos-web-library/pdf_recognition.py)
+stops the recognizer service. It verifies the proxy returns `502` and the
+browser shows an error without writing to the library. After restarting the
+service and reloading the page, the browser recognizes the same PDF. The test
+also covers a separate recognizer `503`, a successful rename, and undo.
 
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
