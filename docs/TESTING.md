@@ -87,12 +87,17 @@ A VM check covers behavior that only a deployment shows:
 - restore into a separate database and bucket
 - latency to the visible result of a browser journey
 
-The two server VMs check:
+The server VMs check:
 
 - `checks.x86_64-linux.nixos-admin`
   - instance authority, one-time administrator registration and audit
   - web sessions and CSRF
   - user, identity, key, group, membership, and ownership administration
+- `checks.x86_64-linux.nixos-backend-boot`
+  - after administrator fixture setup, systemd starts xotero on normal boot
+    without the Web Library module or a manual service start
+  - readiness returns `204` with local PostgreSQL and a provisioned RustFS
+    bucket; this check does not cover TLS or OIDC
 - `checks.x86_64-linux.nixos-operations`
   - `xotero migrate` installs the current schema without opening a listener
     or creating identity rows. It supports reruns and exits 2 for unknown arguments.
