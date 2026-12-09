@@ -951,16 +951,25 @@ async fn bulk_item_success_metadata_excludes_later_children() {
 
 #[tokio::test]
 async fn personal_and_private_group_bulk_trash_matches_fixtures() {
+    assert_bulk_trash_fixture("items.bulk.trash", 0).await;
+}
+
+#[tokio::test]
+async fn personal_and_private_group_bulk_restore_matches_fixtures() {
+    assert_bulk_trash_fixture("items.bulk.restore", 1).await;
+}
+
+async fn assert_bulk_trash_fixture(suffix: &str, initially_deleted: u8) {
     for scope in Scope::BOTH {
         let listing = listing_server().await;
         let server = &listing.server;
-        let fixture = scope.fixtures().get("items.bulk.trash");
+        let fixture = scope.fixtures().get(suffix);
         insert_object(
             server,
             scope.id(),
             "item",
             &json!({"key": "BQQK2222", "version": 17, "itemType": "book",
-                "title": "Private research", "date": "1843",
+                "title": "Private research", "date": "1843", "deleted": initially_deleted,
                 "creators": [{"creatorType": "author", "firstName": "Ada", "lastName": "Lovelace"}],
                 "tags": [{"tag": "systems", "type": 0}], "collections": ["CQLL2222"]}),
         );
