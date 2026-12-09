@@ -235,18 +235,25 @@ def get_json(path, token):
 
 
 def signed_attachment(
-    bucket, headers, prefix="/users/101", item="ATTACH22", content=attachment
+    bucket,
+    headers,
+    prefix="/users/101",
+    item="ATTACH22",
+    content=attachment,
+    *,
+    database=None,
 ):
     url = machine.succeed(
         f"curl -fsS --max-time 10 {api_headers} {headers} "
         f"{base}{prefix}/items/{item}/file/view/url"
     ).strip()
     target = urlsplit(url)
-    endpoint = "restore:9000" if bucket == "restored-library" else "127.0.0.1:9000"
+    endpoint = "127.0.0.1:9000" if bucket == "zotero" else "restore:9000"
     assert target.netloc == endpoint, target.netloc
     blob_key = target.path.removeprefix(f"/{bucket}/")
     assert target.path.startswith(f"/{bucket}/libraries/1/uploads/"), target.path
-    database = "restored_library" if bucket == "restored-library" else "xotero"
+    if database is None:
+        database = "restored_library" if bucket == "restored-library" else "xotero"
     assert blob_key == psql(
         f"select blob_key from file where item_key='{item}'", database
     )
@@ -1536,6 +1543,7 @@ with subtest("a newer backup leaves the original database and blobs intact"):
         return machine.succeed(f"sha256sum {path}").split()[0]
 
     preserved = {}
+    later_files = {}
     for item, content in (
         ("ATTACH22", attachment),
         ("RSTZIP22", archive_bytes),
@@ -1547,12 +1555,40 @@ with subtest("a newer backup leaves the original database and blobs intact"):
         digest = hashlib.sha256(content).hexdigest()
         assert backed_up_digest("/tmp/library-blobs", blob_key) == digest
         preserved[blob_key] = digest
+        later_files[item] = content
     machine.succeed(
         f"{restore_aws} s3 sync s3://restored-library /tmp/library-next-blobs"
     )
     for blob_key, digest in preserved.items():
         assert backed_up_digest("/tmp/library-next-blobs", blob_key) == digest
         assert backed_up_digest("/tmp/library-blobs", blob_key) == digest
+
+with subtest("the later backup boots with a separate bucket"):
+    later_bucket = "restored-library-next"
+    machine.succeed(f"{restore_aws} s3 mb s3://{later_bucket}")
+    machine.succeed(f"{restore_aws} s3 sync /tmp/library-next-blobs s3://{later_bucket}")
+    later_environment = restored_environment.replace(
+        "localhost/restored_library", "localhost/newer_restore"
+    ).replace("XOTERO_S3_BUCKET=restored-library", f"XOTERO_S3_BUCKET={later_bucket}")
+    machine.succeed(f"printf %s {shlex.quote(later_environment)} > {drop_in}")
+    machine.succeed("systemctl daemon-reload")
+    try:
+        start_xotero()
+        settings = get_json("/users/101/settings", fixture_key)
+        assert settings["restoreGeneration"]["value"] == 2
+        for item, content in later_files.items():
+            signed_attachment(
+                later_bucket,
+                f"-H 'Zotero-API-Key: {fixture_key}'",
+                item=item,
+                content=content,
+                database="newer_restore",
+            )
+    finally:
+        machine.succeed("systemctl stop xotero.service")
+        machine.succeed(f"rm {drop_in}")
+        machine.succeed("systemctl daemon-reload")
+    assert machine.succeed("sha256sum /tmp/library.dump") == original_digest
 
 
 oidc = (
