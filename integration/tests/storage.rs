@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use md5::{Digest, Md5};
 use reqwest::{Method, StatusCode};
@@ -8,15 +8,15 @@ use tokio::task::JoinHandle;
 
 use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
+use crate::support::locks::{lock_waiters, Holder};
 use crate::support::pg_relay::{CommitRelay, Outcome};
 use crate::support::process::Process;
 use crate::support::s3_stub::{Event, FakeProvider, Mode, Stage, StorageRelay};
 use crate::support::seed::sha256_hex;
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
-use crate::support::services::{Services, Session};
+use crate::support::services::Services;
 
 const LIBRARY: Library = Library::User(OWNER);
-const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const GC_TIMEOUT: Duration = Duration::from_secs(30);
 const BLOB_LOCK_NAMESPACE: i64 = 1_481_593_922;
 const SDK_LARGE_BYTES: usize = 9 * 1024 * 1024;
@@ -252,83 +252,6 @@ async fn assert_registered(
         (StatusCode::OK, content.to_vec())
     );
     state
-}
-
-struct Holder {
-    session: Session,
-    pid: i32,
-}
-
-impl Holder {
-    fn begin(server: &Server, statement: &str) -> Self {
-        let mut session = server.session();
-        let pid = session
-            .query("select pg_backend_pid();")
-            .parse()
-            .expect("backend PID is an integer");
-        let mut holder = Self { session, pid };
-        holder.run(&format!("begin; {statement}"));
-        holder
-    }
-
-    fn run(&mut self, statement: &str) {
-        self.session.send(&format!("{statement}; select 'ran';"));
-        while self.session.receive() != "ran" {}
-    }
-
-    fn commit(mut self) {
-        self.run("commit");
-    }
-
-    fn rollback(mut self) {
-        self.run("rollback");
-    }
-}
-
-async fn lock_waiters(
-    server: &Server<'_>,
-    holder: i32,
-    fragment: &str,
-    count: usize,
-    requests: &[&JoinHandle<Response>],
-) -> Vec<i32> {
-    let edges = format!(
-        "with recursive edges(pid, path) as (
-           select pid, array[pid] from pg_stat_activity
-           where datname = current_database() and wait_event_type = 'Lock'
-             and query like '%{fragment}%'
-           union all
-           select blocker, path || blocker
-           from edges cross join lateral unnest(pg_blocking_pids(pid)) blocker
-           where not blocker = any(path))
-         select coalesce(string_agg(distinct path[1]::text, ','), '')
-         from edges where pid = {holder}"
-    );
-    let deadline = Instant::now() + LOCK_WAIT_TIMEOUT;
-    loop {
-        let unanswered = |requests: &[&JoinHandle<Response>]| {
-            assert!(
-                requests.iter().all(|request| !request.is_finished()),
-                "a request answered without waiting behind backend {holder}"
-            );
-        };
-        unanswered(requests);
-        let rows = server.sql(&edges);
-        let waiters: Vec<i32> = rows
-            .split(',')
-            .filter(|pid| !pid.is_empty())
-            .map(|pid| pid.parse().expect("waiter PID is an integer"))
-            .collect();
-        if waiters.len() == count {
-            unanswered(requests);
-            return waiters;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{count} backends running {fragment:?} never waited behind {holder}: {rows:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 fn clock(server: &Server) -> String {

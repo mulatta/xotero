@@ -1,6 +1,7 @@
 pub mod api;
 pub mod fixtures;
 pub mod ids;
+pub mod locks;
 pub mod login;
 pub mod pg_relay;
 pub mod process;
