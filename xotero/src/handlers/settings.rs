@@ -13,7 +13,7 @@ use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
     conflict, csv_of, current_headers, if_modified_since, optional_version_header, since_check,
-    since_of, version_headers, versioned_no_content,
+    since_of, version_headers, versioned_json, versioned_no_content,
 };
 use crate::store::{SettingEdit, SettingEditResult};
 use crate::{store, AppState};
@@ -23,11 +23,9 @@ pub(crate) async fn setting_read(
     Path((_id, key)): Path<(String, String)>,
 ) -> Response {
     match store::setting(&state.pool, request_library(), &key).await {
-        Ok(Some((version, value))) => (
-            version_headers(version),
-            Json(json!({ "value": value, "version": version })),
-        )
-            .into_response(),
+        Ok(Some((version, value))) => {
+            versioned_json(version, json!({ "value": value, "version": version }))
+        }
         Ok(None) => setting_error(StatusCode::NOT_FOUND, "Setting not found"),
         Err(error) => server_error("setting read", error),
     }
@@ -167,7 +165,7 @@ pub(crate) async fn settings_read(
         return (StatusCode::NOT_MODIFIED, version_headers(current)).into_response();
     }
     match store::settings(&state.pool, request_library()).await {
-        Ok(value) => (version_headers(current), Json(value)).into_response(),
+        Ok(value) => versioned_json(current, value),
         Err(error) => server_error("settings", error),
     }
 }
