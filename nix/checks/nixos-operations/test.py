@@ -1467,6 +1467,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     start_xotero()
     machine.succeed("systemctl start nginx.service")
     machine.wait_for_open_port(8190)
+    browser_started = perf_counter()
     machine.succeed(
         shlex.join(
             [
@@ -1476,6 +1477,32 @@ with subtest("restored database and bucket serve registered attachment bytes"):
                 json.dumps(browser_files),
             ]
         )
+    )
+    browser_finished = perf_counter()
+    object_sizes = json.loads(
+        machine.succeed(
+            f"{restore_aws} s3api list-objects-v2 --bucket restored-library "
+            "--query 'Contents[].Size' --output json"
+        )
+    )
+    machine.succeed(
+        f"{restore_aws} s3 sync s3://restored-library /tmp/restored-library-objects"
+    )
+    machine.succeed("diff -r -- /tmp/library-blobs /tmp/restored-library-objects")
+    print(
+        "O06_RESTORE_BROWSER "
+        + json.dumps(
+            {
+                "browser_verified_seconds": round(
+                    browser_finished - restore_started, 6
+                ),
+                "browser_journey_seconds": round(browser_finished - browser_started, 6),
+                "object_sizes_bytes": sorted(object_sizes),
+                "verified_object_copy": True,
+            },
+            sort_keys=True,
+        ),
+        flush=True,
     )
     machine.succeed("systemctl stop nginx.service xotero.service")
     machine.succeed(f"rm {drop_in}")
