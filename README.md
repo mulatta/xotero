@@ -177,6 +177,27 @@ proxy verifies OIDC claims. With a live session, users can read their library
 and create and edit personal items. See the
 [session origin contract](docs/API.md#web-library-session-origins).
 
+On NixOS, use `nixosModules.xotero` for the API and
+`nixosModules.web-library` for the static UI. The latter takes the pinned
+Web Library package and an `indexFile` that boots the client. It does not
+configure the identity proxy or forward API requests for you.
+
+- Serve `/` and `/static/web-library/` at the UI origin. The public entry page
+  must not contain an API key or an object storage credential.
+- On the API origin, pass `/xotero/web/session`, `/xotero/web/session/logout`,
+  `/xotero/web/config`, and `/xotero/web/api/` to xotero. Preserve the browser's
+  `Origin`, cookies and `X-Xotero-CSRF` on these requests. Have the trusted proxy
+  strip caller-provided OIDC identity headers and set them only from verified
+  claims. Keep xotero's listener reachable only through the trusted proxy.
+- After signing in, bootstrap the client with `/xotero/web/config`. For
+  separate origins, the bootstrap and client requests both need
+  `credentials: "include"`. Configure the object storage bucket to allow the
+  UI origin separately; the API's CORS policy does not cover direct uploads.
+
+The [HTTPS VM setup](nix/checks/nixos-web-library/default.nix) exercises both
+origin modes. Its sign-in headers are fixtures, not an OIDC proxy
+configuration for deployment.
+
 ### Personal item updates
 
 Set `services.xotero.streaming.enable = true` to refresh open Web Library tabs
