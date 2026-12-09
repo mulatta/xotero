@@ -273,7 +273,14 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
         check_duplicate(duplicate, endpoint, TOPIC, recovered)
         expired_context = browser.new_context(service_workers="block")
         expired = expired_context.new_page()
-        sign_in(expired, recovered_title)
+        expired.goto(UI_ORIGIN)
+        with expired.expect_response(
+            lambda response: response.url == api_origin + "/xotero/web/session"
+            and response.request.method == "POST"
+        ) as establishment:
+            expired.get_by_role("button", name="Sign in").click()
+        assert establishment.value.ok, establishment.value.status
+        expect(expired.get_by_role("button", name="Sign out")).to_be_visible()
         check_duplicate(expired, endpoint, TOPIC, recovered)
         expire_session(expired_context, api_origin)
         session.get_by_role("button", name="Sign out").click()
