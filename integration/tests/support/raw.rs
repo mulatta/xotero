@@ -86,40 +86,82 @@ fn send(address: &str, lines: &[String]) -> Head {
 }
 
 fn open(address: &str, lines: &[String]) -> (TcpStream, Head, Vec<u8>) {
-    let mut stream = TcpStream::connect(address).expect("connect to xotero");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .expect("set read timeout");
-    stream
-        .write_all(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes())
-        .expect("send request head");
-    let mut received = Vec::new();
-    let mut buffer = [0; 4096];
-    let end = loop {
-        if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
-            break end;
+    let mut connection = Connection::send(address, lines, Duration::from_secs(3));
+    let head = connection.head();
+    (connection.stream, head, connection.received)
+}
+
+pub struct Connection {
+    stream: TcpStream,
+    request: String,
+    received: Vec<u8>,
+}
+
+impl Connection {
+    pub fn expect_continue(address: &str, path: &str, length: usize, timeout: Duration) -> Self {
+        Self::send(
+            address,
+            &[
+                format!("POST {path} HTTP/1.1"),
+                format!("Host: {address}"),
+                format!("Content-Length: {length}"),
+                "Expect: 100-continue".to_owned(),
+                "Connection: close".to_owned(),
+            ],
+            timeout,
+        )
+    }
+
+    fn send(address: &str, lines: &[String], timeout: Duration) -> Self {
+        let mut stream = TcpStream::connect(address).expect("connect to xotero");
+        stream
+            .set_read_timeout(Some(timeout))
+            .expect("set read timeout");
+        stream
+            .write_all(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes())
+            .expect("send request head");
+        Self {
+            stream,
+            request: lines[0].clone(),
+            received: Vec::new(),
         }
-        let count = stream
-            .read(&mut buffer)
-            .unwrap_or_else(|e| panic!("{} got no response head: {e}", lines[0]));
-        assert!(count > 0, "{} closed before a response head", lines[0]);
-        received.extend_from_slice(&buffer[..count]);
-    };
-    let head = String::from_utf8(received[..end].to_vec()).expect("ASCII response head");
-    let mut head_lines = head.split("\r\n");
-    let status = head_lines
-        .next()
-        .and_then(|line| line.split(' ').nth(1))
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("malformed status line in {head:?}"));
-    let headers = head_lines
-        .map(|line| {
-            let (name, value) = line
-                .split_once(':')
-                .unwrap_or_else(|| panic!("malformed header {line:?}"));
-            (name.to_owned(), value.trim().to_owned())
-        })
-        .collect();
-    let rest = received[end + 4..].to_vec();
-    (stream, Head { status, headers }, rest)
+    }
+
+    pub fn write(&mut self, body: &[u8]) {
+        self.stream
+            .write_all(body)
+            .unwrap_or_else(|e| panic!("{} body: {e}", self.request));
+    }
+
+    pub fn head(&mut self) -> Head {
+        let mut buffer = [0; 4096];
+        let end = loop {
+            if let Some(end) = self.received.windows(4).position(|w| w == b"\r\n\r\n") {
+                break end;
+            }
+            let count = self
+                .stream
+                .read(&mut buffer)
+                .unwrap_or_else(|e| panic!("{} got no response head: {e}", self.request));
+            assert!(count > 0, "{} closed before a response head", self.request);
+            self.received.extend_from_slice(&buffer[..count]);
+        };
+        let head = String::from_utf8(self.received[..end].to_vec()).expect("ASCII response head");
+        self.received.drain(..end + 4);
+        let mut head_lines = head.split("\r\n");
+        let status = head_lines
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or_else(|| panic!("malformed status line in {head:?}"));
+        let headers = head_lines
+            .map(|line| {
+                let (name, value) = line
+                    .split_once(':')
+                    .unwrap_or_else(|| panic!("malformed header {line:?}"));
+                (name.to_owned(), value.trim().to_owned())
+            })
+            .collect();
+        Head { status, headers }
+    }
 }

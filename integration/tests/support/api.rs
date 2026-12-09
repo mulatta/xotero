@@ -91,16 +91,24 @@ impl Request {
         Self(self.0.body(bytes))
     }
 
+    pub fn timeout(self, timeout: Duration) -> Self {
+        Self(self.0.timeout(timeout))
+    }
+
     pub async fn send(self) -> Response {
-        let response = self.0.send().await.expect("send request");
+        self.try_send().await.expect("send request")
+    }
+
+    pub async fn try_send(self) -> reqwest::Result<Response> {
+        let response = self.0.send().await?;
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response.bytes().await.expect("read response body").to_vec();
-        Response {
+        let body = response.bytes().await?.to_vec();
+        Ok(Response {
             status,
             headers,
             body,
-        }
+        })
     }
 }
 

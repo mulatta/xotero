@@ -41,12 +41,7 @@ testPkgs.testers.runNixOSTest {
 
     services.rustfs = common.rustfs { };
     systemd.services.xotero.after = [ "rustfs.service" ];
-    services.postgresql.settings = {
-      log_lock_waits = true;
-      deadlock_timeout = "10ms";
-    };
     environment.etc."xotero-test/lock_observation.py".source = ./lock_observation.py;
-    environment.etc."xotero-test/upload_stream.py".source = ./upload_stream.py;
     environment.etc."xotero-test/zotero-schema.json".source = "${testPkgs.zotero-schema}/schema.json";
 
     environment.systemPackages = [

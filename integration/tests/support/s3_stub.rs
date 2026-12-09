@@ -74,6 +74,38 @@ impl Request {
     fn has_query(&self) -> bool {
         self.target.contains('?')
     }
+
+    fn has_param(&self, name: &str) -> bool {
+        self.target.split_once('?').is_some_and(|(_, query)| {
+            query
+                .split('&')
+                .any(|param| param.split('=').next() == Some(name))
+        })
+    }
+
+    fn operation(&self) -> Operation {
+        let forward = match self.method.as_str() {
+            "DELETE" if !self.has_query() => return Operation::Delete,
+            "DELETE" if self.has_param("uploadId") => Forward::Abort,
+            "POST" if self.has_param("uploads") => Forward::Gated(Stage::Initiation),
+            "POST" if self.has_param("uploadId") => Forward::Gated(Stage::Completion),
+            "PUT" if self.has_param("partNumber") => Forward::Part,
+            _ => Forward::Plain,
+        };
+        Operation::Forward(forward)
+    }
+}
+
+enum Operation {
+    Delete,
+    Forward(Forward),
+}
+
+enum Forward {
+    Abort,
+    Gated(Stage),
+    Part,
+    Plain,
 }
 
 fn percent_decode(text: &str) -> String {
@@ -230,32 +262,57 @@ impl Drop for FakeProvider {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Request { method: String, key: String },
+    Request {
+        method: String,
+        key: String,
+    },
     DeleteEntered(String),
     DeleteRefused(String),
-    Deleted { key: String, status: u16 },
+    Deleted {
+        key: String,
+        status: u16,
+    },
+    Aborted {
+        key: String,
+        status: u16,
+    },
+    Held {
+        stage: Stage,
+        key: String,
+        bytes: usize,
+    },
+    Late {
+        stage: Stage,
+        key: String,
+        status: u16,
+    },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
     BeforeDelete,
     AfterDelete,
+    Initiation,
+    Completion,
+    PartReply,
+}
+
+struct NthDelete {
+    prefix: String,
+    n: usize,
 }
 
 #[derive(Default)]
 struct Relay {
     events: Vec<Event>,
     refused: HashSet<String>,
-    held_before: HashSet<String>,
-    held_after: HashSet<String>,
+    held: HashSet<(Stage, String)>,
+    nth_delete: Option<NthDelete>,
 }
 
 impl Relay {
-    fn held(&mut self, stage: Stage) -> &mut HashSet<String> {
-        match stage {
-            Stage::BeforeDelete => &mut self.held_before,
-            Stage::AfterDelete => &mut self.held_after,
-        }
+    fn is_held(&self, stage: Stage, key: &str) -> bool {
+        self.held.contains(&(stage, key.to_owned()))
     }
 }
 
@@ -270,16 +327,52 @@ impl RelayShared {
         self.changed.notify_all();
     }
 
+    fn enter_delete(&self, key: &str) {
+        let mut state = self.state.lock().expect("relay lock");
+        state.events.push(Event::DeleteEntered(key.to_owned()));
+        let nth = state.nth_delete.as_ref().is_some_and(|nth| {
+            key.starts_with(&nth.prefix)
+                && state
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        matches!(event, Event::DeleteEntered(entered) if entered.starts_with(&nth.prefix))
+                    })
+                    .count()
+                    == nth.n
+        });
+        if nth {
+            state.held.insert((Stage::BeforeDelete, key.to_owned()));
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn enter(&self, stage: Stage, key: &str, bytes: usize) -> bool {
+        let mut state = self.state.lock().expect("relay lock");
+        let held = state.is_held(stage, key);
+        if held {
+            state.events.push(Event::Held {
+                stage,
+                key: key.to_owned(),
+                bytes,
+            });
+        }
+        drop(state);
+        self.changed.notify_all();
+        held
+    }
+
     fn pass(&self, stage: Stage, key: &str) {
         let state = self.state.lock().expect("relay lock");
         let (state, waited) = self
             .changed
-            .wait_timeout_while(state, GATE_TIMEOUT, |relay| relay.held(stage).contains(key))
+            .wait_timeout_while(state, GATE_TIMEOUT, |relay| relay.is_held(stage, key))
             .expect("relay lock");
         drop(state);
         assert!(
             !waited.timed_out(),
-            "{key} stayed held for {GATE_TIMEOUT:?}"
+            "{key} stayed held at {stage:?} for {GATE_TIMEOUT:?}"
         );
     }
 }
@@ -308,17 +401,41 @@ impl StorageRelay {
                 return;
             };
             let key = request.key();
-            let deleting = request.method == "DELETE" && !request.has_query();
-            if !deleting {
+            if let Operation::Forward(forward) = request.operation() {
                 relay.record(Event::Request {
                     method: request.method.clone(),
-                    key,
+                    key: key.clone(),
                 });
-                let (_, response) = forward(&backend, &request);
+                let response = match forward {
+                    Forward::Gated(stage) => {
+                        let held = relay.enter(stage, &key, 0);
+                        if held {
+                            relay.pass(stage, &key);
+                        }
+                        let (status, response) = forward_to(&backend, &request);
+                        if held {
+                            relay.record(Event::Late { stage, key, status });
+                        }
+                        response
+                    }
+                    Forward::Part => {
+                        let (_, response) = forward_to(&backend, &request);
+                        if relay.enter(Stage::PartReply, &key, request.body.len()) {
+                            relay.pass(Stage::PartReply, &key);
+                        }
+                        response
+                    }
+                    Forward::Abort => {
+                        let (status, response) = forward_to(&backend, &request);
+                        relay.record(Event::Aborted { key, status });
+                        response
+                    }
+                    Forward::Plain => forward_to(&backend, &request).1,
+                };
                 let _ = (&stream).write_all(&response);
                 return;
             }
-            relay.record(Event::DeleteEntered(key.clone()));
+            relay.enter_delete(&key);
             relay.pass(Stage::BeforeDelete, &key);
             if relay
                 .state
@@ -331,7 +448,7 @@ impl StorageRelay {
                 relay.record(Event::DeleteRefused(key));
                 return;
             }
-            let (status, response) = forward(&backend, &request);
+            let (status, response) = forward_to(&backend, &request);
             relay.record(Event::Deleted {
                 key: key.clone(),
                 status,
@@ -352,12 +469,20 @@ impl StorageRelay {
 
     pub fn hold(&self, stage: Stage, key: &str) {
         let mut state = self.shared.state.lock().expect("relay lock");
-        state.held(stage).insert(key.to_owned());
+        state.held.insert((stage, key.to_owned()));
+    }
+
+    pub fn hold_nth_delete(&self, prefix: &str, n: usize) {
+        let mut state = self.shared.state.lock().expect("relay lock");
+        state.nth_delete = Some(NthDelete {
+            prefix: prefix.to_owned(),
+            n,
+        });
     }
 
     pub fn release(&self, stage: Stage, key: &str) {
         let mut state = self.shared.state.lock().expect("relay lock");
-        state.held(stage).remove(key);
+        state.held.remove(&(stage, key.to_owned()));
         drop(state);
         self.shared.changed.notify_all();
     }
@@ -376,12 +501,27 @@ impl StorageRelay {
     }
 
     pub async fn wait_for(&self, event: &Event) {
-        let deadline = Instant::now() + EVENT_TIMEOUT;
-        while !self.events().contains(event) {
+        self.wait_until(EVENT_TIMEOUT, &format!("{event:?}"), |events| {
+            events.contains(event)
+        })
+        .await;
+    }
+
+    pub async fn wait_until(
+        &self,
+        timeout: Duration,
+        expected: &str,
+        seen: impl Fn(&[Event]) -> bool,
+    ) -> Vec<Event> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let events = self.events();
+            if seen(&events) {
+                return events;
+            }
             assert!(
                 Instant::now() < deadline,
-                "storage relay never saw {event:?}: {:?}",
-                self.events()
+                "storage relay never saw {expected} in {timeout:?}: {events:?}"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -392,15 +532,15 @@ impl Drop for StorageRelay {
     fn drop(&mut self) {
         *self.open.lock().expect("stub lock") = false;
         let mut state = self.shared.state.lock().expect("relay lock");
-        state.held_before.clear();
-        state.held_after.clear();
+        state.held.clear();
+        state.nth_delete = None;
         drop(state);
         self.shared.changed.notify_all();
         wake(&self.address);
     }
 }
 
-fn forward(backend: &str, request: &Request) -> (u16, Vec<u8>) {
+fn forward_to(backend: &str, request: &Request) -> (u16, Vec<u8>) {
     let mut upstream = TcpStream::connect(backend).expect("connect to RustFS");
     upstream
         .set_read_timeout(Some(EVENT_TIMEOUT))

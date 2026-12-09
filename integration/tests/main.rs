@@ -6,5 +6,6 @@ mod login;
 mod registration;
 mod storage;
 mod support;
+mod upload_stream;
 mod uploads;
 mod version_faults;

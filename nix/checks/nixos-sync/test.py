@@ -3775,20 +3775,6 @@ with subtest("group enclosures and browser attachment URLs follow the current re
             f"update api_key_group_permissions set library = true, write = true {group_grant}"
         )
 
-with subtest(
-    "stream admission cancellation deadlines and restart use real PostgreSQL and RustFS"
-):
-    print(machine.succeed("python3 -u /etc/xotero-test/upload_stream.py", timeout=300))
-    assert_attachment(
-        "STREAM22", "5d41402abc4b2a76b9719d911017c592", "hello", "stream-live-pointer"
-    )
-    assert_attachment(
-        "ATTACH22",
-        "8b04d5e3775d298e78455efc5ca404d5",
-        "first",
-        "stream-unrelated-pointer",
-    )
-
 with subtest("selected collection and search queries preserve the key order"):
     for prefix in ("/users/101", "/groups/303"):
         for kind, resource, fixture_keys in (

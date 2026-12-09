@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
+use md5::Md5;
 use reqwest::{Method, StatusCode};
 use sha2::{Digest, Sha256};
 
@@ -21,7 +22,7 @@ impl Bucket {
 
     pub async fn create(&self) {
         for _ in 0..50 {
-            let response = self.send(Method::PUT, None).await;
+            let response = self.send(Method::PUT, None, &[], Vec::new()).await;
             let status = response.status();
             if status.is_success() {
                 return;
@@ -34,7 +35,7 @@ impl Bucket {
     }
 
     pub async fn contains(&self, key: &str) -> bool {
-        let response = self.send(Method::HEAD, Some(key)).await;
+        let response = self.send(Method::HEAD, Some(key), &[], Vec::new()).await;
         match response.status() {
             StatusCode::OK => true,
             StatusCode::NOT_FOUND => false,
@@ -42,16 +43,101 @@ impl Bucket {
         }
     }
 
-    async fn send(&self, method: Method, key: Option<&str>) -> reqwest::Response {
+    pub async fn put(&self, key: &str, body: &[u8]) {
+        let response = self.send(Method::PUT, Some(key), &[], body.to_vec()).await;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        assert_eq!(status, StatusCode::OK, "PutObject {key:?}: {text}");
+    }
+
+    pub async fn md5(&self, key: &str) -> Option<String> {
+        let mut response = self.send(Method::GET, Some(key), &[], Vec::new()).await;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::NOT_FOUND => return None,
+            status => panic!("GetObject {key:?}: {status}"),
+        }
+        let mut digest = Md5::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .unwrap_or_else(|error| panic!("GetObject {key:?} body: {error}"))
+        {
+            digest.update(&chunk);
+        }
+        Some(hex(&digest.finalize()))
+    }
+
+    pub async fn create_multipart(&self, key: &str) -> String {
+        let response = self
+            .send(Method::POST, Some(key), &[("uploads", "")], Vec::new())
+            .await;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "CreateMultipartUpload {key:?}: {body}"
+        );
+        element(&body, "UploadId")
+            .unwrap_or_else(|| panic!("CreateMultipartUpload {key:?}: {body}"))
+            .to_owned()
+    }
+
+    pub async fn multipart_uploads(&self, key: &str) -> Vec<String> {
+        let response = self
+            .send(
+                Method::GET,
+                None,
+                &[("prefix", key), ("uploads", "")],
+                Vec::new(),
+            )
+            .await;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "ListMultipartUploads {key:?}: {body}"
+        );
+        assert_eq!(
+            element(&body, "IsTruncated"),
+            Some("false"),
+            "ListMultipartUploads {key:?}: {body}"
+        );
+        body.split("<Upload>")
+            .skip(1)
+            .filter_map(|upload| {
+                let listed = |name| {
+                    element(upload, name).unwrap_or_else(|| panic!("Upload without {name}: {body}"))
+                };
+                (listed("Key") == key).then(|| listed("UploadId").to_owned())
+            })
+            .collect()
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        key: Option<&str>,
+        query: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> reqwest::Response {
         let host = self.endpoint.trim_start_matches("http://");
         let path = match key {
             None => format!("/{}", self.name),
             Some(key) => format!("/{}/{}", self.name, uri_encode(key)),
         };
+        let mut query: Vec<String> = query
+            .iter()
+            .map(|(name, value)| format!("{}={}", query_encode(name), query_encode(value)))
+            .collect();
+        query.sort();
+        let query = query.join("&");
         let (date, time) = amz_time(SystemTime::now());
-        let payload = hex(&Sha256::digest(b""));
+        let payload = hex(&Sha256::digest(&body));
         let canonical = format!(
-            "{method}\n{path}\n\nhost:{host}\nx-amz-content-sha256:{payload}\nx-amz-date:{time}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload}"
+            "{method}\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{payload}\nx-amz-date:{time}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload}"
         );
         let scope = format!("{date}/{S3_REGION}/s3/aws4_request");
         let string_to_sign = format!(
@@ -64,8 +150,12 @@ impl Bucket {
                 hmac(&key, part.as_bytes())
             });
         let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
+        let url = match query.as_str() {
+            "" => format!("{}{path}", self.endpoint),
+            query => format!("{}{path}?{query}", self.endpoint),
+        };
         reqwest::Client::new()
-            .request(method, format!("{}{path}", self.endpoint))
+            .request(method, url)
             .header("x-amz-content-sha256", &payload)
             .header("x-amz-date", &time)
             .header(
@@ -75,10 +165,20 @@ impl Bucket {
                 ),
             )
             .timeout(Duration::from_secs(30))
+            .body(body)
             .send()
             .await
             .unwrap_or_else(|error| panic!("S3 request to {path}: {error}"))
     }
+}
+
+fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = xml.split_once(&format!("<{name}>"))?;
+    rest.split_once(&format!("</{name}>")).map(|(text, _)| text)
+}
+
+fn query_encode(text: &str) -> String {
+    uri_encode(text).replace('/', "%2F")
 }
 
 fn uri_encode(key: &str) -> String {
