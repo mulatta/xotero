@@ -176,7 +176,15 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
             and r.method in {"POST", "PUT", "PATCH", "DELETE"}
         ]
 
-    preflight = ["-X", "OPTIONS", "-H", f"Origin: {UI_ORIGIN}", RECOGNIZER]
+    preflight = [
+        "--cacert",
+        "/run/web-library-tls/ca.pem",
+        "-X",
+        "OPTIONS",
+        "-H",
+        f"Origin: {UI_ORIGIN}",
+        RECOGNIZER,
+    ]
     unit = "web-library-recognizer.service"
     before = snapshot()
     subprocess.run(["systemctl", "stop", unit], check=True)
