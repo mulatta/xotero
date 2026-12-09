@@ -475,11 +475,12 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   fields sort descending and other fields ascending. Ties order by object
   version, then key, in the same direction.
 - For item `sort=title`, a note without a title uses the first line of its
-  text, capped at 79 UTF-8 bytes. An untitled letter starts with its authors'
-  surnames, followed by the letter type, recipients, and date where present.
-  An untitled interview starts with the interviewees' surnames, followed by
-  the interview type, interviewers, and date where present. These are sort
-  keys only; sorting does not write a title back to the item.
+  text, capped at 79 UTF-8 bytes. For an untitled letter, the sort key uses
+  the authors' surnames when present, the label `Letter` or `Letter to` and
+  the recipients' surnames, and the date when present. An untitled interview
+  uses the interviewees' surnames, `Interview` or `Interview by` and the
+  interviewers' surnames, and the date, with the same omissions. These are
+  sort keys only; sorting does not write a title back to the item.
 - `limit` defaults to 25 (max 100) for `json`. `keys` and `versions` are
   unlimited unless `limit` is given. With an `itemKey` selection the page size
   is fixed at 100 for all three formats. `start` offsets the page. `since` keeps
