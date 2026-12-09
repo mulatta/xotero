@@ -24,7 +24,11 @@ pub struct Exit {
 
 pub enum Probe<'a> {
     Log(&'a str),
-    Http(&'a str),
+    HttpAfterLog {
+        url: &'a str,
+        marker: &'a str,
+        endpoint: &'a str,
+    },
 }
 
 impl Process {
@@ -72,11 +76,20 @@ impl Process {
         loop {
             let passed = match probe {
                 Probe::Log(needle) => self.log().contains(needle),
-                Probe::Http(url) => http
-                    .get(url)
-                    .send()
-                    .await
-                    .is_ok_and(|response| response.status().is_success()),
+                Probe::HttpAfterLog {
+                    url,
+                    marker,
+                    endpoint,
+                } => {
+                    self.log()
+                        .lines()
+                        .any(|line| line.contains(marker) && line.contains(endpoint))
+                        && http
+                            .get(url)
+                            .send()
+                            .await
+                            .is_ok_and(|response| response.status().is_success())
+                }
             };
             if let Some(status) = self.exited() {
                 return Err(NotReady::Exited(status));

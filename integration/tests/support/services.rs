@@ -291,7 +291,14 @@ async fn start_rustfs(root: &Path) -> (Process, String) {
         );
         let health = format!("{endpoint}/health/ready");
         match rustfs
-            .ready(Probe::Http(&health), Duration::from_secs(60))
+            .ready(
+                Probe::HttpAfterLog {
+                    url: &health,
+                    marker: "Startup endpoints ready",
+                    endpoint: &endpoint,
+                },
+                Duration::from_secs(60),
+            )
             .await
         {
             Ok(()) => return (rustfs, endpoint),
