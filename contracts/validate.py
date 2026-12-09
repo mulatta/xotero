@@ -31,6 +31,7 @@ PROOF_UNITS = {
     "integration/tests/registration.rs": RUST_TEST,
     "integration/tests/selection.rs": RUST_TEST,
     "integration/tests/settings.rs": RUST_TEST,
+    "integration/tests/sql_counts.rs": RUST_TEST,
     "integration/tests/storage.rs": RUST_TEST,
     "integration/tests/upload_stream.rs": RUST_TEST,
     "integration/tests/uploads.rs": RUST_TEST,

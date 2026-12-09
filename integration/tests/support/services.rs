@@ -131,6 +131,25 @@ impl Services {
             .collect()
     }
 
+    pub fn log_statements(&self, database: &str) {
+        self.psql(
+            "postgres",
+            "postgres",
+            &format!("alter database {database} set log_statement = 'all'"),
+        );
+    }
+
+    pub fn statements(&self, database: &str) -> Vec<String> {
+        let prefix = format!("{database}|00000|LOG:  ");
+        self.postgres
+            .log()
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .filter(|message| message.starts_with("statement: ") || message.starts_with("execute "))
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub fn session(&self, user: &str, database: &str) -> Session {
         let mut child = Command::new("psql")
             .arg("--host")

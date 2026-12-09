@@ -1,5 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::future::Future;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
@@ -224,6 +226,14 @@ impl<'s> Server<'s> {
         self.stop().await.start(config).await
     }
 
+    pub async fn log_statements(
+        self,
+        config: ServerConfig,
+    ) -> Result<StatementLogging<'s>, StartFailure> {
+        self.services.log_statements(&self.tenant.name);
+        self.restart(config).await.map(StatementLogging)
+    }
+
     pub async fn stop(self) -> Stopped<'s> {
         let Server {
             services,
@@ -347,6 +357,27 @@ impl<'s> Server<'s> {
                 }
             }
         }
+    }
+}
+
+pub struct StatementLogging<'s>(Server<'s>);
+
+impl<'s> Deref for StatementLogging<'s> {
+    type Target = Server<'s>;
+
+    fn deref(&self) -> &Server<'s> {
+        &self.0
+    }
+}
+
+impl StatementLogging<'_> {
+    pub async fn statements_during<T>(&self, request: impl Future<Output = T>) -> (T, Vec<String>) {
+        let database = &self.0.tenant.name;
+        let before = self.0.services.statements(database).len();
+        let output = request.await;
+        let mut statements = self.0.services.statements(database);
+        statements.drain(..before);
+        (output, statements)
     }
 }
 

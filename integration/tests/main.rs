@@ -12,6 +12,7 @@ mod queries;
 mod registration;
 mod selection;
 mod settings;
+mod sql_counts;
 mod storage;
 mod support;
 mod upload_stream;
