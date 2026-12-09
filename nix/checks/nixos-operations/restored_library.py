@@ -74,7 +74,7 @@ def check_restored_viewer(context, page, grid, origin, digest):
         parts = urlsplit(url)
         return parts.netloc, parts.path
 
-    context.on("page", popups.append)
+    context.on("page", lambda popup: popups.append(popup))
     context.on("requestfailed", lambda r: failures.append((target(r.url), r.failure)))
     context.on("response", lambda r: responses.append((target(r.url), r.status)))
     row = grid.locator(f'[role="row"][data-key="{key}"]')
