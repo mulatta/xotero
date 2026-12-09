@@ -285,7 +285,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
 
         reader.locator("button.toolbar-button.note").click()
         with popup.expect_response(lambda r: matches(r, items, "POST")) as created:
-            viewer.locator('.page[data-page-number="1"] .canvasWrapper').click()
+            viewer.locator('.page[data-page-number="1"] .textLayer').click()
         assert created.value.status == 200, created.value.status
         [note] = created.value.request.post_data_json
         note_key = note["key"]
