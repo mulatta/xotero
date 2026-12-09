@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
 use reqwest::{Method, StatusCode, Url};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::support::api::{HeaderError, Response};
 use crate::support::fixtures::{
-    BobKey, Listing, Scope, bob, listing_server, send_fixture, with_recovery_key,
+    bob, listing_server, send_fixture, with_recovery_key, BobKey, Listing, Scope,
 };
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
-use crate::support::seed::{BOB, digest};
-use crate::support::server::{OWNER, OWNER_LIBRARY, Server};
+use crate::support::seed::{digest, BOB};
+use crate::support::server::{Server, OWNER, OWNER_LIBRARY};
 use crate::support::write_report::{Outcome, WriteReport};
 
 const PERSONAL: Library = Library::User(OWNER);
