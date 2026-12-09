@@ -857,6 +857,42 @@ async fn facet_counts(
 }
 
 #[tokio::test]
+async fn untitled_letters_sort_by_generated_display_title() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    let rows = json!([
+        {"key": "LTRZUL22", "itemType": "letter",
+         "creators": [{"creatorType": "author", "lastName": "Zulu"}],
+         "tags": [{"tag": "letter-title-sort"}]},
+        {"key": "LTRMID22", "itemType": "book", "title": "Middle",
+         "tags": [{"tag": "letter-title-sort"}]},
+        {"key": "LTRALP22", "itemType": "letter",
+         "creators": [{"creatorType": "author", "lastName": "Alpha"}],
+         "tags": [{"tag": "letter-title-sort"}]}
+    ]);
+    for scope in Scope::BOTH {
+        let version = guarded_write(server, key, scope, "/items", &rows).await;
+        Selection {
+            server,
+            key,
+            version,
+        }
+        .expect(
+            &scope.library().path("/items/top"),
+            Format::Keys,
+            &["LTRALP22", "LTRMID22", "LTRZUL22"],
+            &[
+                ("tag", "letter-title-sort"),
+                ("sort", "title"),
+                ("direction", "asc"),
+            ],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn scoped_tags_count_matching_visible_items() {
     let outsiders = with_outsiders().await;
     let server = &outsiders.listing.server;
