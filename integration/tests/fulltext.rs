@@ -202,6 +202,45 @@ async fn full_text_read_fixtures_distinguish_item_and_library_versions() {
 }
 
 #[tokio::test]
+async fn full_text_put_fixtures_match_empty_response_and_persist_index() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let server = &listing.server;
+        let caller = Caller::new(server, &listing.key);
+        let library = scope.id();
+        seed_items(server, scope, &[linked_file("FULTXT22")]);
+        server.sql(&format!(
+            "update library set version = 17 where id = {library}"
+        ));
+        let fixture = scope.fixtures().get("fulltext.item.put");
+        let response = send_fixture(server, &fixture, &listing.key).await;
+        assert_eq!(
+            response.status, fixture.response.status,
+            "{}",
+            fixture.contract
+        );
+        for header in ["Content-Type", "Last-Modified-Version"] {
+            assert_eq!(
+                response.single(header),
+                fixture.header(header),
+                "{} {header}",
+                fixture.contract
+            );
+        }
+        assert!(response.body.is_empty(), "{response:?}");
+
+        let read = caller.get(&fixture.request.path).await;
+        assert_eq!(read.status, StatusCode::OK, "{read:?}");
+        assert_eq!(modified(&read), fixture.response_version());
+        assert_eq!(
+            server.library_version(library).get(),
+            fixture.response_version()
+        );
+        assert_eq!(read.json(), fixture.request.body);
+    }
+}
+
+#[tokio::test]
 async fn attachment_full_text_put_and_index_status_in_personal_and_group_libraries() {
     let listing = listing_server().await;
     let outsider_key = outsider(&listing.server);
