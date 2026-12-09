@@ -36,6 +36,7 @@ testPkgs.testers.runNixOSTest {
     };
 
     services.rustfs = common.rustfs { };
+    virtualisation.memorySize = 3072;
 
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.serviceConfig.ExecStopPost = toString (
@@ -58,11 +59,13 @@ testPkgs.testers.runNixOSTest {
     '';
     environment.etc."xotero-test/restore-s3-access".text = "restore-access";
     environment.etc."xotero-test/restore-s3-secret".text = "restore-secret";
+    environment.etc."xotero-test/restored_files.py".source = ./restored_files.py;
     environment.systemPackages = [
+      testPkgs.chromium
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql
-      testPkgs.python3
+      (testPkgs.python3.withPackages (ps: [ ps.playwright ]))
       testPkgs.unzip
       testPkgs.xotero
     ];

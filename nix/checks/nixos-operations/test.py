@@ -1325,6 +1325,19 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     verify_restored_session()
     verified_seconds = perf_counter() - restore_started
+    browser_files = [
+        (item, hashlib.sha256(content).hexdigest())
+        for item, content in (
+            ("ATTACH22", attachment),
+            ("OPSZIP22", archive_bytes),
+            ("OPSRPL22", replacement),
+        )
+    ]
+    machine.succeed(
+        shlex.join(
+            ["python3", "/etc/xotero-test/restored_files.py", base, json.dumps(browser_files)]
+        )
+    )
     for item in ("ATTACH22", "OPSZIP22"):
         path = f"{base}/xotero/web/api/users/101/items/{item}/file/view/url"
         denied = machine.succeed(
