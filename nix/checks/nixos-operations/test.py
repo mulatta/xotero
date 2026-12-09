@@ -475,6 +475,25 @@ with subtest("incompatible databases are rejected before writes or listening"):
     machine.fail(f"aws s3api head-object --bucket zotero --key {witness_key}")
 
 
+with subtest("a misplaced trigram extension cannot leave a partial baseline"):
+    database = "misplaced_trigram"
+    recreate_database(database)
+    machine.succeed(
+        f"sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d {database} "
+        "-c 'create schema fixture; create extension pg_trgm with schema fixture'"
+    )
+    status, output = run_with_database_env(
+        "XOTERO_DATABASE_URL", "migrate", database=database
+    )
+    assert status == 1 and "gin_trgm_ops" in output, (status, output)
+    assert migration_state(database) == "[]|"
+    assert psql("select to_regclass('public.library') is null", database) == "t"
+    assert (
+        psql("select extnamespace::regnamespace from pg_extension where extname='pg_trgm'", database)
+        == "fixture"
+    )
+
+
 with subtest("transactional DDL failure leaves an empty ledger that init can retry"):
     database = "baseline_retry"
     recreate_database(database)
