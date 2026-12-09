@@ -386,7 +386,8 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     database and copies the backup into a second RustFS instance with its own
     bucket and credentials. The pinned Web Library downloads the original,
     compressed, and replacement files and renders the first page of a
-    restored PDF. The VM verifies the downloaded and rendered file bytes.
+    restored PDF. The VM checks the SHA-256 of both the downloads and the
+    PDF response fetched by the viewer.
   - Compare recovery time against a same-size baseline. The later backup
     generation is retained separately but has not been booted in the VM.
 - [x] 38. Verify standalone backend release outputs

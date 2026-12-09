@@ -240,8 +240,8 @@ server against the later backup generation.
 
 For Task 37, the owner opens a restored PDF in the pinned viewer. The VM
 checks that the popup fetches the signed object from the restored bucket,
-that the response matches the expected SHA-256, and that the first page's
-text and canvas are visible. The compressed and replacement files are
+that the response matches the expected SHA-256, and that the first page has
+the expected text in its text layer and a visible canvas. The compressed and replacement files are
 checked as downloads, not rendered in the viewer.
 
 Production readiness also requires the remaining
