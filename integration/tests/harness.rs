@@ -1,3 +1,4 @@
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use md5::{Digest, Md5};
@@ -7,8 +8,34 @@ use serde_json::json;
 use crate::support::api::Api;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::locks::{blocked_by, Holder};
+use crate::support::process::{NotReady, Probe, Process};
 use crate::support::server::{DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
+
+#[tokio::test]
+async fn healthy_endpoint_and_stale_log_do_not_mark_a_new_child_ready() {
+    let services = Services::shared().await;
+    let tenant = services.tenant().await;
+    let endpoint = services.s3_endpoint();
+    let health = format!("{endpoint}/health/ready");
+    let marker = "Startup endpoints ready";
+    assert!(reqwest::get(&health).await.unwrap().status().is_success());
+
+    let log = tenant.dir.join("probe.log");
+    std::fs::write(&log, format!("{marker} {endpoint}\n")).unwrap();
+    let mut child = Process::spawn(Command::new("sleep").arg("5"), &log);
+    let ready = child
+        .ready(
+            Probe::HttpAfterLog {
+                url: &health,
+                marker,
+                endpoint,
+            },
+            Duration::ZERO,
+        )
+        .await;
+    assert!(matches!(ready, Err(NotReady::TimedOut)), "{ready:?}");
+}
 
 fn config(key: &ApiToken) -> ServerConfig {
     ServerConfig::owner_keys(KeySpec::read_write(key), vec![])
