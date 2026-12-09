@@ -236,6 +236,14 @@ the same host for `publicUrl` and `services.web-library.hostName`.
 }
 ```
 
+The boot page should load the Web Library bundle only after it has an
+authenticated config response. On `401`, send the user through your identity
+proxy's sign-in flow. Keep the session POST separate from the config GET;
+identity headers belong on the trusted proxy's upstream request, not in the
+page. The [VM boot page](nix/checks/nixos-web-library/host.html) shows the
+config element and bundle load order, with a fixture sign-in flow that must
+not be copied to production.
+
 The [HTTPS VM setup](nix/checks/nixos-web-library/default.nix) exercises both
 origin modes. Its sign-in headers are fixtures, not an OIDC proxy
 configuration for deployment.
