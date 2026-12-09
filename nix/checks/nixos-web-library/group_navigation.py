@@ -484,9 +484,10 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         version: int,
         method: str = "PATCH",
         csrf: str | None = None,
+        payload: dict[str, object] | None = None,
     ) -> None:
         page.evaluate(
-            """({url, version, method, csrf}) => {
+            """({url, version, method, csrf, payload}) => {
                 window.groupEditResponse = fetch(new Request(url, {
                     method,
                     credentials: "include",
@@ -495,10 +496,16 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
                         "If-Unmodified-Since-Version": String(version),
                         "X-Xotero-CSRF": csrf ?? sessionStorage.getItem("csrfToken")
                     },
-                    body: JSON.stringify({title: "Unexpected write"})
+                    body: JSON.stringify(payload ?? {title: "Unexpected write"})
                 })).then(response => response.status);
             }""",
-            {"url": url, "version": version, "method": method, "csrf": csrf},
+            {
+                "url": url,
+                "version": version,
+                "method": method,
+                "csrf": csrf,
+                "payload": payload,
+            },
         )
 
     def patch_status(page: Page) -> int:
@@ -559,6 +566,9 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         assert readonly["data"]["tags"] == [{"tag": "Read-only fixture tag"}]
         start_patch(viewer, readonly_item, readonly["version"])
         assert patch_status(viewer) == 403
+        start_patch(viewer, readonly_item, readonly["version"], payload={"tags": []})
+        assert patch_status(viewer) == 403
+        assert fresh_item(viewer, readonly_item) == readonly
 
         token = next(
             cookie["value"]
