@@ -149,20 +149,26 @@ pub enum Sort {
 }
 
 const ITEM_TITLE_ORDER: &str = r#"(case
-    when item_type = 'letter' and (coalesce(data->>'title', '') collate "C") in ('', '0') then (
+    when item_type in ('letter', 'interview') and (coalesce(data->>'title', '') collate "C") in ('', '0') then (
         select public.xotero_sort_title('[' || concat_ws('; ',
             case when cardinality(authors) > 0 then array_to_string(authors, ', ') end,
-            case cardinality(recipients)
-                when 0 then 'Letter'
-                when 1 then 'Letter to ' || recipients[1]
-                when 2 then 'Letter to ' || recipients[1] || ' and ' || recipients[2]
-                when 3 then 'Letter to ' || recipients[1] || ', ' || recipients[2] || ', and ' || recipients[3]
-                else 'Letter to ' || recipients[1] || ' et al.'
+            case cardinality(participants)
+                when 0 then label
+                when 1 then prefix || participants[1]
+                when 2 then prefix || participants[1] || ' and ' || participants[2]
+                when 3 then prefix || participants[1] || ', ' || participants[2] || ', and ' || participants[3]
+                else prefix || participants[1] || ' et al.'
             end,
             nullif(nullif(data->>'date', ''), '0')
         ) || ']')
-        from (select public.xotero_sort_creators(data->'creators', 'author') as authors,
-                     public.xotero_sort_creators(data->'creators', 'recipient') as recipients) names
+        from (select
+            case item_type when 'letter' then 'Letter' else 'Interview' end as label,
+            case item_type when 'letter' then 'Letter to ' else 'Interview by ' end as prefix,
+            public.xotero_sort_creators(data->'creators',
+                case item_type when 'letter' then 'author' else 'interviewee' end) as authors,
+            public.xotero_sort_creators(data->'creators',
+                case item_type when 'letter' then 'recipient' else 'interviewer' end) as participants
+        ) names
     )
     else sort_title
 end) collate public.xotero_item_sort"#;
