@@ -75,7 +75,8 @@
   `checks.x86_64-linux.integration` runs them.
 - Use a NixOS VM check only for behavior that a deployment shows: the NixOS
   module, systemd units, the Web Library in a browser, several hosts, restore,
-  and latency to the visible result of a browser journey. See `docs/TESTING.md` for the tiers.
+  and latency to the visible result of a browser journey. See
+  `docs/TESTING.md` for the tiers.
 - Use real PostgreSQL and RustFS. Attachment downloads follow RustFS pre-signed
   URLs.
 - Web Library is the only supported client. Never launch or modify an installed

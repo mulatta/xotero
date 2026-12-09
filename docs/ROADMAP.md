@@ -251,7 +251,8 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 - [ ] 22. Complete listing envelopes, paging and query contracts
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. `integration/tests/history.rs` compares paginated fixtures with full expected key sequence and response headers.
   - Each sub-task is done when its Task 22 inventory contracts leave `pending`
-    and name a passing test in `integration/tests/`, for both user and group scopes.
+    and name a passing test in `integration/tests/`, for both user and group
+    scopes.
   - [x] 22a. Item, collection and search listings: `json`, `keys` and
     `versions` formats, `start`/`limit`/`sort`/`direction` paging, and the
     unsupported-format and invalid-sort errors. Headers `Total-Results`, `Link`
@@ -264,7 +265,8 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     `itemKey`, `includeTrashed`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs. Also
     record proof for the `itemKeyList`, `collectionKeyList`, and
-    `searchKeyList` sorts already exercised by `integration/tests/selection.rs` in both scopes.
+    `searchKeyList` sorts already exercised by
+    `integration/tests/selection.rs` in both scopes.
     Record proof that `format=versions` omits trashed items unless
     `includeTrashed` is set. Verify tag deletion fixtures for both libraries.
     Task 19 exercises the personal route with the `tags` parameter.
@@ -279,8 +281,9 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Finish children, publications and collection hierarchy contracts
   - `integration/tests/selection.rs` and `integration/tests/writes.rs`
-    exercise children, nested collections, and personal publications. The pinned inventory still needs exact contract evidence,
-    including the publications tag listing (`/publications/items/tags`).
+    exercise children, nested collections, and personal publications. The
+    pinned inventory still needs exact contract evidence, including the
+    publications tag listing (`/publications/items/tags`).
   - Index `data->>'parentItem'` and `data->>'parentCollection'`; 22a counts
     children and subcollections by scanning each listed page.
   - Add group `createdByUser` and `lastModifiedByUser` metadata.
