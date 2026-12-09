@@ -1,5 +1,6 @@
 mod groups;
 mod harness;
+mod history;
 mod keys;
 mod login;
 mod registration;

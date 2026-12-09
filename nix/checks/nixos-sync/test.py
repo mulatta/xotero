@@ -1739,47 +1739,6 @@ def listing_keys(fmt, body):
     return [o["key"] for o in parsed] if isinstance(parsed, list) else list(parsed)
 
 
-listing_sets = (
-    [
-        f"{o}.{f}"
-        for o in (
-            "items",
-            "items-top",
-            "items-trash",
-            "item-children",
-            "collection-items",
-            "collection-items-top",
-        )
-        for f in ("json", "keys", "versions")
-    ]
-    + [
-        f"{o}.list.{f}"
-        for o in ("collections", "searches")
-        for f in ("json", "keys", "versions")
-    ]
-    + [
-        "items.stable-page",
-        "items.since-refresh",
-        "item.get",
-        "collection.get",
-        "search.get",
-        "failure.absent-object",
-        "items.selected-details",
-        "items.query-title",
-        "items.tag-or",
-        "items.trash-selected",
-        "tags.library",
-        "tags.items",
-        "tags.top",
-        "tags.collection",
-        "tags.trash",
-        "unsupported.unknown-format",
-        "unsupported.atom",
-        "unsupported.invalid-sort",
-    ]
-)
-
-
 def check_listing_fixtures(scope, suffixes):
     with open(f"{contract_data}/{scope}.json") as fixture_file:
         fixtures = {e["contract"]: e for e in json.load(fixture_file)}
@@ -2344,13 +2303,8 @@ with subtest("personal and private-group bulk settings record fixture response m
                 )
 
 
-with subtest("personal listings match the 22a fixtures"):
-    seed_historical_listing(101)
-    check_listing_fixtures("personal", listing_sets)
-
-with subtest("private-group listings match the 22a fixtures"):
-    seed_historical_listing(303)
-    check_listing_fixtures("private-group", listing_sets)
+seed_historical_listing(101)
+seed_historical_listing(303)
 
 with subtest("single-item PATCH rejections match the 22a fixtures"):
     def rejection_state(library_id):

@@ -20,6 +20,7 @@ RUST_TEST = r"(?m)^\s*#\[tokio::test\]\s*async fn {}\("
 RUST_TESTS = "integration/tests/"
 PROOF_UNITS = {
     "integration/tests/groups.rs": RUST_TEST,
+    "integration/tests/history.rs": RUST_TEST,
     "integration/tests/keys.rs": RUST_TEST,
     "integration/tests/registration.rs": RUST_TEST,
     "integration/tests/uploads.rs": RUST_TEST,

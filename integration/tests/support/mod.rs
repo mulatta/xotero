@@ -1,4 +1,5 @@
 pub mod api;
+pub mod fixtures;
 pub mod ids;
 pub mod login;
 pub mod process;
