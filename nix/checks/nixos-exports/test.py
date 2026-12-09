@@ -417,6 +417,7 @@ def verify_limits(remote_fixtures=None):
 
     class Engine(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 60
 
         def do_POST(self):
             nonlocal calls
