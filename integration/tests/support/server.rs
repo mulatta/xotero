@@ -1,3 +1,4 @@
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
@@ -6,7 +7,9 @@ use std::time::Duration;
 use super::api::Api;
 use super::ids::{ApiToken, LibraryId, LibraryVersion, UserId};
 use super::process::{NotReady, Probe, Process};
-use super::services::{free_port, Services, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY};
+use super::services::{
+    free_port, Services, Session, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY,
+};
 
 pub const OWNER: UserId = UserId::new(101);
 pub const OWNER_LIBRARY: LibraryId = LibraryId::new(11);
@@ -14,7 +17,7 @@ pub const OWNER_USERNAME: &str = "owner";
 pub const OWNER_DISPLAY_NAME: &str = "Owner";
 pub const OIDC_ISSUER: &str = "https://id.example.test";
 pub const OIDC_SUBJECT: &str = "owner-subject";
-const LOGIN_KDF_KEY: &str = "0123456789abcdef0123456789abcdef";
+pub const LOGIN_KDF_KEY: &str = "0123456789abcdef0123456789abcdef";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ServerConfig {
@@ -166,6 +169,10 @@ impl<'s> Server<'s> {
     }
 
     pub async fn restart(self, config: ServerConfig) -> Result<Self, StartFailure> {
+        self.stop().await.start(config).await
+    }
+
+    pub async fn stop(self) -> Stopped<'s> {
         let Server {
             services,
             tenant,
@@ -173,7 +180,11 @@ impl<'s> Server<'s> {
             port,
         } = self;
         process.terminate().await;
-        Self::serve(services, tenant, config, port).await
+        Stopped {
+            services,
+            tenant,
+            port,
+        }
     }
 
     pub async fn terminate(self) -> ExitStatus {
@@ -195,6 +206,10 @@ impl<'s> Server<'s> {
     pub fn sql(&self, sql: &str) -> String {
         self.services
             .psql(&self.tenant.name, &self.tenant.name, sql)
+    }
+
+    pub fn session(&self) -> Session {
+        self.services.session(&self.tenant.name, &self.tenant.name)
     }
 
     pub fn sql_errors(&self, sqlstate: &str) -> Vec<String> {
@@ -246,6 +261,61 @@ impl<'s> Server<'s> {
                     return Err(StartFailure::TimedOut { log: process.log() })
                 }
             }
+        }
+    }
+}
+
+pub struct Stopped<'s> {
+    services: &'s Services,
+    tenant: Tenant,
+    port: u16,
+}
+
+pub struct Rejected {
+    pub status: Option<ExitStatus>,
+    pub log: Vec<u8>,
+}
+
+impl Rejected {
+    pub fn contains(&self, needle: &[u8]) -> bool {
+        self.log
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+}
+
+impl<'s> Stopped<'s> {
+    pub fn dir(&self) -> &Path {
+        &self.tenant.dir
+    }
+
+    pub async fn start(self, config: ServerConfig) -> Result<Server<'s>, StartFailure> {
+        Server::serve(self.services, self.tenant, config, self.port).await
+    }
+
+    pub async fn serve_with(&self, overrides: &[(&str, Option<&OsStr>)]) -> Rejected {
+        let config = ServerConfig { keys: Keys::None };
+        let mut env: Vec<(String, OsString)> = config
+            .env(self.services, &self.tenant, self.port)
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value.into()))
+            .collect();
+        for (name, value) in overrides {
+            env.retain(|(existing, _)| existing != name);
+            env.extend(value.map(|value| ((*name).to_owned(), value.to_owned())));
+        }
+        let binary = std::env::var_os("XOTERO_BIN").expect("XOTERO_BIN names the xotero binary");
+        let mut command = Command::new(binary);
+        command
+            .env_clear()
+            .env("NO_COLOR", "1")
+            .envs(env)
+            .arg("serve");
+        let mut process = Process::spawn(&mut command, &self.tenant.dir.join("rejected.log"));
+        let status = process.wait(Duration::from_secs(10)).await;
+        Rejected {
+            status,
+            log: process.log_bytes(),
         }
     }
 }

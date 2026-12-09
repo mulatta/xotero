@@ -1,5 +1,6 @@
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -116,6 +117,21 @@ impl Services {
             .collect()
     }
 
+    pub fn session(&self, user: &str, database: &str) -> Session {
+        let mut child = Command::new("psql")
+            .arg("--host")
+            .arg(&self.root.0)
+            .args(["--username", user, "--dbname", database])
+            .args(["--no-psqlrc", "--set", "ON_ERROR_STOP=1", "--quiet"])
+            .args(["--tuples-only", "--no-align"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start psql session");
+        let output = BufReader::new(child.stdout.take().expect("psql stdout"));
+        Session { child, output }
+    }
+
     pub fn psql(&self, user: &str, database: &str, sql: &str) -> String {
         let output = Command::new("psql")
             .arg("--host")
@@ -134,6 +150,30 @@ impl Services {
             .expect("psql prints UTF-8")
             .trim()
             .to_owned()
+    }
+}
+
+pub struct Session {
+    child: Child,
+    output: BufReader<ChildStdout>,
+}
+
+impl Session {
+    pub fn query(&mut self, sql: &str) -> String {
+        let input = self.child.stdin.as_mut().expect("psql stdin");
+        writeln!(input, "{sql}").expect("send to psql");
+        input.flush().expect("flush psql stdin");
+        let mut line = String::new();
+        let count = self.output.read_line(&mut line).expect("read psql output");
+        assert!(count > 0, "psql session ended after {sql:?}");
+        line.trim().to_owned()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

@@ -185,7 +185,11 @@ fn key_auth(server: &Server) -> KeyAuth {
 }
 
 pub fn digest(token: &ApiToken) -> String {
-    Sha256::digest(token.as_str())
+    sha256_hex(token.as_str().as_bytes())
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()

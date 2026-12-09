@@ -45,12 +45,16 @@ impl Process {
     }
 
     pub fn log(&self) -> String {
-        let mut text = String::new();
+        String::from_utf8_lossy(&self.log_bytes()).into_owned()
+    }
+
+    pub fn log_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
         if let Ok(mut file) = File::open(&self.log) {
             let _ = file.seek(SeekFrom::Start(self.offset));
-            let _ = file.read_to_string(&mut text);
+            let _ = file.read_to_end(&mut bytes);
         }
-        text
+        bytes
     }
 
     pub fn exited(&mut self) -> Option<ExitStatus> {

@@ -1,12 +1,17 @@
-use reqwest::StatusCode;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+
+use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
+use crate::support::login::{self, approve, completed, create_session, identity, minted_key};
 use crate::support::raw::{self, Framing};
 use crate::support::seed::{self, admission_snapshot, BOB, BOB_LIBRARY};
 use crate::support::server::{
-    KeySpec, Server, ServerConfig, OWNER, OWNER_DISPLAY_NAME, OWNER_USERNAME,
+    KeySpec, Keys, NonEmpty, Recovery, Server, ServerConfig, OIDC_ISSUER, OWNER,
+    OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
 };
 use crate::support::services::Services;
 
@@ -666,4 +671,383 @@ async fn revocation_takes_effect_on_the_next_request() {
         status(&api, "/keys/current", &keys.owner.token).await,
         StatusCode::FORBIDDEN
     );
+}
+
+#[tokio::test]
+async fn static_recovery_key_remains_bound_to_the_bootstrap_user() {
+    let recovery = seed::recovery();
+    let server = Server::start(Services::shared().await, seed::key_auth_config())
+        .await
+        .expect("server starts");
+
+    let current = server
+        .api()
+        .get("/keys/current")
+        .key(&recovery)
+        .send()
+        .await;
+    assert_eq!(current.status, StatusCode::OK, "{current:?}");
+    assert_eq!(
+        current.json(),
+        json!({
+            "key": recovery.as_str(),
+            "userID": OWNER.get(),
+            "username": OWNER_USERNAME,
+            "displayName": OWNER_DISPLAY_NAME,
+            "access": {
+                "user": {"library": true, "files": true, "notes": true, "write": true},
+                "groups": {"all": {"library": true, "write": true}},
+            },
+        })
+    );
+}
+
+#[tokio::test]
+async fn invalid_recovery_configuration_fails_before_listening() {
+    let server = Server::start(Services::shared().await, seed::key_auth_config())
+        .await
+        .expect("server starts");
+    let stopped = server.stop().await;
+    let root = stopped.dir().join("config");
+    std::fs::create_dir(&root).expect("create config directory");
+    let contents: [(&str, &[u8]); 8] = [
+        ("rw", b"RECOVERY_RW_MARKER_417\n"),
+        ("ro", b"RECOVERY_RO_MARKER_628\n"),
+        ("same", b"RECOVERY_RW_MARKER_417\n"),
+        ("empty", b""),
+        ("blank", b" \t\r\n"),
+        ("multiline", b"alpha\nbeta\n"),
+        ("bad-utf8", b"\xff"),
+        ("kdf", b"KDF_SECRET_MARKER_32_BYTES_12345678\r\n"),
+    ];
+    for (name, content) in contents {
+        std::fs::write(root.join(name), content).expect("write config file");
+    }
+    let path = |name: &str| root.join(name).display().to_string();
+    let (rw, ro, same) = (path("rw"), path("ro"), path("same"));
+    let kdf = path("kdf");
+    let owner = OWNER.to_string();
+    let mut manifests = vec![
+        String::new(),
+        ",".to_owned(),
+        format!(",rw:{rw}"),
+        format!("rw:{rw},"),
+        format!("rw:{rw},,ro:{ro}"),
+        "rw".to_owned(),
+        "rw:".to_owned(),
+        format!(":{rw}"),
+        format!("admin:{rw}"),
+        format!("RW:{rw}"),
+        format!("read:{rw}"),
+        "MANIFEST_SECRET_MARKER_83".to_owned(),
+        format!("rw:{rw},ro:{same}"),
+        format!("ro:{same},rw:{rw}"),
+    ];
+    manifests.extend(
+        ["empty", "blank", "multiline", "bad-utf8", "missing"]
+            .map(|name| format!("rw:{}", path(name))),
+    );
+    let mut cases: Vec<(String, &OsStr)> = manifests
+        .iter()
+        .enumerate()
+        .map(|(index, manifest)| (format!("manifest-{index}"), OsStr::new(manifest)))
+        .collect();
+    cases.push(("non-unicode".to_owned(), OsStr::from_bytes(b"\xff")));
+    let secrets: Vec<&[u8]> = contents
+        .iter()
+        .map(|(_, content)| content.trim_ascii())
+        .chain([b"MANIFEST_SECRET_MARKER_83".as_slice()])
+        .filter(|secret| !secret.is_empty())
+        .collect();
+
+    for (label, manifest) in &cases {
+        let rejected = stopped
+            .serve_with(&[
+                ("XOTERO_LOGIN_KDF_KEY_FILE", Some(OsStr::new(&kdf))),
+                ("XOTERO_RECOVERY_USER_ID", Some(OsStr::new(&owner))),
+                ("XOTERO_KEYS", Some(manifest)),
+            ])
+            .await;
+        assert!(
+            rejected.status.is_some_and(|status| !status.success()),
+            "{label}: {:?}\n{}",
+            rejected.status,
+            String::from_utf8_lossy(&rejected.log)
+        );
+        assert!(!rejected.contains(b"connect to database"), "{label}");
+        assert!(!rejected.contains(b"xotero listening"), "{label}");
+        for secret in &secrets {
+            assert!(
+                !rejected.contains(secret),
+                "{label}: secret {} leaked",
+                String::from_utf8_lossy(secret)
+            );
+        }
+    }
+    std::fs::write(
+        root.join("short"),
+        &b"KDF_SHORT_SECRET_31_BYTES_1234567"[..31],
+    )
+    .expect("write short KDF file");
+    let (empty, short) = (path("empty"), path("short"));
+    for (label, file) in [
+        ("missing", None),
+        ("empty", Some(OsStr::new(&empty))),
+        ("short", Some(OsStr::new(&short))),
+    ] {
+        let rejected = stopped
+            .serve_with(&[("XOTERO_LOGIN_KDF_KEY_FILE", file)])
+            .await;
+        assert!(
+            rejected.status.is_some_and(|status| !status.success()),
+            "kdf {label}: {:?}\n{}",
+            rejected.status,
+            String::from_utf8_lossy(&rejected.log)
+        );
+        assert!(!rejected.contains(b"connect to database"), "kdf {label}");
+        assert!(!rejected.contains(b"xotero listening"), "kdf {label}");
+    }
+
+    let server = stopped
+        .start(seed::key_auth_config())
+        .await
+        .expect("the same tenant serves with a valid configuration");
+    let current = server
+        .api()
+        .get("/keys/current")
+        .key(&seed::recovery())
+        .send()
+        .await;
+    assert_eq!(current.status, StatusCode::OK, "{current:?}");
+}
+
+#[tokio::test]
+async fn database_stores_only_fixed_length_key_digests() {
+    let (server, keys) = seed::key_auth_server().await;
+    server.sql(&format!(
+        "insert into external_identities (issuer, subject, user_id)
+         values ('{OIDC_ISSUER}', 'bob-subject', {BOB})"
+    ));
+    let api = server.api();
+    let (_, first) = login::login(&api).await;
+    let (_, second) = login::login(&api).await;
+    let session = create_session(&api).await;
+    assert_eq!(
+        approve(&api, &session, &identity("bob-subject")).await,
+        StatusCode::OK
+    );
+    let bob = minted_key(&completed(&api, &session).await);
+
+    let mut issued: Vec<String> = [
+        &keys.owner.token,
+        &keys.bob_reader.token,
+        &keys.bob_read_only.token,
+        &keys.bob_full.token,
+        &keys.bob_no_notes_writer.token,
+        &keys.revoked.token,
+        &first,
+        &second,
+        &bob,
+    ]
+    .map(seed::digest)
+    .to_vec();
+    issued.sort_unstable();
+    assert_eq!(
+        server.sql(
+            "select string_agg(encode(token_hash, 'hex'), ',' order by encode(token_hash, 'hex')) \
+             from api_keys"
+        ),
+        issued.join(",")
+    );
+    assert_eq!(
+        server.sql("select count(*) from api_keys where octet_length(token_hash) = 32"),
+        "9"
+    );
+    assert_eq!(
+        server
+            .sql("select count(*) from api_keys where encode(token_hash, 'escape') like '%token%'"),
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn recovery_roles_and_pending_upload_authority_survive_restart() {
+    let recovery = seed::recovery();
+    let readonly = ApiToken::new("recoveryreadonly");
+    let dev_key = ApiToken::new("xotero-dev-key");
+    let config = || {
+        ServerConfig::owner_keys(
+            KeySpec::read_write(&recovery),
+            vec![KeySpec::read_only(&readonly)],
+        )
+    };
+    let server = Server::start(Services::shared().await, config())
+        .await
+        .expect("server starts");
+    server.sql(&format!(
+        "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+         insert into library (id, version, kind) values ({BOB_LIBRARY}, 3, 'personal');
+         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY})"
+    ));
+    let api = server.api();
+    let (session, login_key) = login::login(&api).await;
+
+    assert_eq!(
+        status(&api, "/keys/current", &recovery).await,
+        StatusCode::OK
+    );
+    let readonly_access = api.get("/keys/current").key(&readonly).send().await;
+    assert_eq!(
+        readonly_access.status,
+        StatusCode::OK,
+        "{readonly_access:?}"
+    );
+    assert_eq!(
+        readonly_access.json()["access"]["user"]["write"],
+        Value::Null
+    );
+    assert_eq!(
+        status(&api, "/keys/current", &dev_key).await,
+        StatusCode::FORBIDDEN
+    );
+
+    let owner = Library::User(OWNER);
+    let items = owner.path("/items");
+    let item = ObjectKey::new("RCVR2222");
+    let attachment = json!([{
+        "key": item.to_string(),
+        "itemType": "attachment",
+        "linkMode": "imported_file",
+        "filename": "recovery.txt",
+    }]);
+    let before = admission_snapshot(&server);
+    let version = server.library_version(OWNER_LIBRARY);
+    let refused = api
+        .post(&items)
+        .key(&readonly)
+        .unmodified_since(version)
+        .json(&attachment)
+        .send()
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
+    assert_eq!(admission_snapshot(&server), before);
+    let created = api
+        .post(&items)
+        .key(&recovery)
+        .unmodified_since(version)
+        .json(&attachment)
+        .send()
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{created:?}");
+    let file = owner.path(&format!("/items/{item}/file"));
+    let authorized = api
+        .post(&file)
+        .key(&recovery)
+        .header("If-None-Match", "*")
+        .form(&[
+            ("md5", "5d41402abc4b2a76b9719d911017c592"),
+            ("filename", "recovery.txt"),
+            ("filesize", "5"),
+            ("mtime", "1"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let pending = authorized.json()["uploadKey"]
+        .as_str()
+        .expect("upload key")
+        .to_owned();
+    assert_eq!(
+        server.sql(&format!(
+            "select bootstrap_user_id || '|' || encode(authorizer_key_hash, 'hex') \
+             from pending_uploads where token_hash = decode('{}', 'hex')",
+            seed::sha256_hex(pending.as_bytes())
+        )),
+        format!("{OWNER}|{}", seed::digest(&recovery))
+    );
+
+    let upload = format!("/uploads/{pending}");
+    let modes = [
+        (
+            "removed",
+            ServerConfig { keys: Keys::None },
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "restricted",
+            ServerConfig::owner_keys(KeySpec::read_only(&recovery), vec![]),
+            StatusCode::OK,
+        ),
+        (
+            "reassigned",
+            ServerConfig {
+                keys: Keys::Some(Recovery {
+                    owner: BOB,
+                    keys: NonEmpty {
+                        first: KeySpec::read_write(&recovery),
+                        rest: vec![KeySpec::read_only(&readonly)],
+                    },
+                }),
+            },
+            StatusCode::OK,
+        ),
+    ];
+    let mut server = server;
+    for (mode, config, recovery_status) in modes {
+        server = server.restart(config).await.expect("server restarts");
+        let api = server.api();
+        let before = admission_snapshot(&server);
+        assert_eq!(
+            raw::incomplete_body(
+                &server.address(),
+                "POST",
+                &upload,
+                None,
+                Framing::ContentLength
+            ),
+            403,
+            "{mode}"
+        );
+        let refused = api.post(&upload).body(b"hello".to_vec()).send().await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{mode}: {refused:?}");
+        assert_eq!(admission_snapshot(&server), before, "{mode}");
+        assert_eq!(
+            status(&api, "/keys/current", &recovery).await,
+            recovery_status,
+            "{mode}"
+        );
+        assert_eq!(
+            status(&api, "/keys/current", &login_key).await,
+            StatusCode::OK,
+            "{mode}"
+        );
+        assert_eq!(
+            completed(&api, &session).await["apiKey"],
+            login_key.as_str(),
+            "{mode}"
+        );
+        assert_eq!(
+            status(&api, "/keys/current", &dev_key).await,
+            StatusCode::FORBIDDEN,
+            "{mode}"
+        );
+    }
+
+    let server = server.restart(config()).await.expect("server restarts");
+    let api = server.api();
+    let uploaded = api.post(&upload).body(b"hello".to_vec()).send().await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let registered = api
+        .post(&file)
+        .key(&recovery)
+        .form(&[("upload", pending.as_str())])
+        .send()
+        .await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    let redirect = api.get(&file).key(&recovery).send().await;
+    assert_eq!(redirect.status, StatusCode::FOUND, "{redirect:?}");
+    let location = redirect.header("Location").expect("signed download URL");
+    let download = api.url(Method::GET, location).send().await;
+    assert_eq!(download.status, StatusCode::OK, "{download:?}");
+    assert_eq!(download.body, b"hello");
 }
