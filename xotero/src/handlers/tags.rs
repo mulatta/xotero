@@ -12,6 +12,7 @@ use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
     conflict, current_headers, header_value, link_header, precondition, version_headers,
+    versioned_no_content,
 };
 use crate::query::{Params, TagQuery, TagScope};
 use crate::{store, AppState};
@@ -138,9 +139,7 @@ pub(crate) async fn tags_delete(
     )
     .await
     {
-        Ok(store::Outcome::Done(version)) => {
-            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
-        }
+        Ok(store::Outcome::Done(version)) => versioned_no_content(version),
         Ok(store::Outcome::Conflict(current)) => conflict(current),
         Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => server_error("tags delete", error),
