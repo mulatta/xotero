@@ -89,7 +89,7 @@ impl Library {
 
 const OBJECT_KEY_ALPHABET: &str = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ObjectKey([u8; 8]);
 
 impl ObjectKey {
@@ -113,6 +113,12 @@ impl fmt::Display for ObjectKey {
         self.0
             .iter()
             .try_for_each(|&b| fmt::Write::write_char(f, char::from(b)))
+    }
+}
+
+impl fmt::Debug for ObjectKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
