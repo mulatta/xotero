@@ -715,8 +715,8 @@ fn batch_report(
     let mut success = Map::new();
     let mut unchanged = Map::new();
     let mut failed = Map::new();
-    for (index, outcome) in outcomes.into_iter().enumerate() {
-        let index = index.to_string();
+    for (position, outcome) in outcomes.into_iter().enumerate() {
+        let index = position.to_string();
         match outcome {
             store::BatchOutcome::Changed { key, version, data } => {
                 let item = if let Some((base, metadata)) = items {
@@ -729,7 +729,11 @@ fn batch_report(
                         base,
                         version,
                         data,
-                        metadata.children.get(&key).copied().unwrap_or_default(),
+                        metadata
+                            .children
+                            .get(&position)
+                            .copied()
+                            .unwrap_or_default(),
                         metadata.notes,
                         primary,
                     )
