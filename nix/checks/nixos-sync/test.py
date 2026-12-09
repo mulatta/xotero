@@ -191,9 +191,11 @@ with subtest("tag page size does not add PostgreSQL queries per tag"):
         "title": "Tag count fixture",
         "tags": [{"tag": f"r2 benchmark {n:02}"} for n in range(25)],
     }]
+    tag_count_version = psql("select version from library where id = 101").strip()
     machine.succeed(
         f"printf %s {shlex.quote(json.dumps(tag_count_fixture))} | curl -sf "
         f"-X POST {base}/users/101/items {listing_auth} "
+        f"-H 'If-Unmodified-Since-Version: {tag_count_version}' "
         "-H 'Content-Type: application/json' --data-binary @- "
         "| jq -e '(.successful | length) == 1'"
     )
