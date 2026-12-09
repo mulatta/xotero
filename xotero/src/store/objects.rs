@@ -172,8 +172,25 @@ const NOTE_TITLE: &str = r#"case when item_type = 'note' and jsonb_typeof(data->
         )), 'UTF8')
     end
     from (select convert_to(split_part(
-        replace(replace(replace(replace(replace(note_text,
-            '&lt;', '<'), '&gt;', '>'), '&quot;', '"'), '&nbsp;', chr(160)), '&amp;', '&'),
+        case when strpos(note_text, '&') = 0 then note_text else (
+            select string_agg(case
+                when codepoint in (9, 10, 13) or codepoint between 32 and 126
+                    or codepoint between 160 and 55295 or codepoint between 57344 and 1114111
+                    then chr(codepoint)
+                when parts[4] = 'lt' then '<'
+                when parts[4] = 'gt' then '>'
+                when parts[4] = 'quot' then '"'
+                when parts[4] = 'nbsp' then chr(160)
+                when parts[4] = 'amp' then '&'
+                else parts[1]
+            end, '' order by ordinal)
+            from regexp_matches(note_text,
+                '(&#0*([0-9]{1,7});|&#[xX]0*([A-Fa-f0-9]{1,6});|&(lt|gt|quot|nbsp|amp);|[^&]+|&)',
+                'g'
+            ) with ordinality as entity(parts, ordinal)
+            cross join lateral (select coalesce(parts[2]::int,
+                ('x' || lpad(parts[3], 8, '0'))::bit(32)::int) as codepoint) decoded
+        ) end,
         chr(10), 1
     ), 'UTF8') as title_bytes
     from (select regexp_replace(
@@ -429,7 +446,9 @@ pub async fn query_items(
             } else {
                 let note_sort;
                 let order_expr = if q.listing.sort == Sort::Title && include_notes {
-                    note_sort = format!("coalesce(sort_title, {NOTE_TITLE})");
+                    note_sort = format!(
+                        "coalesce(sort_title, {NOTE_TITLE}) collate public.xotero_item_sort"
+                    );
                     Some(note_sort.as_str())
                 } else {
                     q.listing.sort.order_expr()
