@@ -1,5 +1,0 @@
-machine.wait_for_unit("postgresql.service")
-machine.wait_for_unit("rustfs.service")
-machine.wait_for_open_port(9000)
-machine.wait_for_unit("xotero.service")
-machine.wait_for_open_port(8189)

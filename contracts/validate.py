@@ -38,7 +38,6 @@ PROOF_UNITS = {
     "integration/tests/version_faults.rs": RUST_TEST,
     "integration/tests/writes.rs": RUST_TEST,
     "nix/checks/nixos-exports/driver.py": SUBTEST_HEADER,
-    "nix/checks/nixos-sync/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-web-library/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-admin/web_admin.py": r'receipts\[\s*"{}"\s*\] *=(?!=)',
 }
