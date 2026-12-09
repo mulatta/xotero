@@ -1247,7 +1247,7 @@ with subtest("the current schema stores sortable items and registered attachment
                   (1, 'item', 'BKSECND2', 11,
                    '{"key":"BKSECND2","version":11,"itemType":"book","creators":[{"creatorType":"editor","lastName":"Moss"}]}'),
                   (1, 'item', 'ATTACH22', 11,
-                   '{"key":"ATTACH22","version":11,"itemType":"attachment","linkMode":"imported_file","title":"preserved.pdf","contentType":"application/pdf","filename":"preserved.pdf"}');
+                   '{"key":"ATTACH22","version":11,"itemType":"attachment","linkMode":"imported_file","filename":"preserved.pdf"}');
            insert into setting (library_id, key, version, value)
            values (1, 'tagColors', 12, '[{"name":"kept","color":"#ff0000"}]');
            insert into fulltext
@@ -1316,8 +1316,12 @@ with subtest("restored database and bucket serve registered attachment bytes"):
            values (1, 'item', 'OPSZIP22', 12, '{"key":"OPSZIP22","version":12,
            "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}'),
                   (1, 'item', 'OPSRPL22', 12, '{"key":"OPSRPL22","version":12,
-           "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}');"""
+           "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}'),
+                  (1, 'item', 'OPSPDF22', 12, '{"key":"OPSPDF22","version":12,
+           "itemType":"attachment","linkMode":"imported_file","title":"Restore viewer PDF",
+           "contentType":"application/pdf","filename":"viewer.pdf"}');"""
     )
+    register_attachment("OPSPDF22", "viewer.pdf", attachment, attachment)
     register_attachment(
         "OPSZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
     )

@@ -57,7 +57,7 @@ def check_outsider(browser, origin, files):
 
 
 def check_restored_viewer(context, page, grid, origin, digest):
-    key = "ATTACH22"
+    key = "OPSPDF22"
     view_url = f"{origin}/xotero/web/api/users/101/items/{key}/file/view/url"
 
     def restored_object(response):
@@ -74,7 +74,7 @@ def check_restored_viewer(context, page, grid, origin, digest):
         ) as issued,
         context.expect_event("response", predicate=restored_object) as fetched,
     ):
-        row.get_by_text("preserved.pdf", exact=True).dblclick()
+        row.get_by_text("Restore viewer PDF", exact=True).dblclick()
     popup = opened.value
     response = fetched.value
     assert issued.value.request.frame == popup.main_frame
