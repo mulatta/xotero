@@ -26,6 +26,7 @@ PROOF_UNITS = {
     "integration/tests/keys.rs": RUST_TEST,
     "integration/tests/login.rs": RUST_TEST,
     "integration/tests/metadata.rs": RUST_TEST,
+    "integration/tests/queries.rs": RUST_TEST,
     "integration/tests/registration.rs": RUST_TEST,
     "integration/tests/settings.rs": RUST_TEST,
     "integration/tests/storage.rs": RUST_TEST,

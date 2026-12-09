@@ -6,6 +6,7 @@ mod items;
 mod keys;
 mod login;
 mod metadata;
+mod queries;
 mod registration;
 mod settings;
 mod storage;
