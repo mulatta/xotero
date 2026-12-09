@@ -102,12 +102,22 @@ def check_paging(page: Page) -> None:
     selected_keys = {key, keys[boundary - 1]}
     path = urlsplit(page.url).path.split("/")
     assert set(path[path.index("items") + 1].split(",")) == selected_keys, path
+    multi_selection_url = page.url
     with page.expect_response(
         lambda response: listing_format(response, "keys")
     ) as reopened:
         document = page.reload()
     assert document is not None and document.ok
-    assert reopened.value.text().splitlines() == keys
+    assert reopened.value.ok and reopened.value.text().splitlines() == keys
+    expect(page).to_have_url(multi_selection_url)
+    expect(table).to_have_attribute("aria-rowcount", str(len(keys)))
+    body.hover()
+    page.mouse.wheel(0, -len(keys) * box["height"])
+    expect(first_row).to_be_in_viewport()
+    page.mouse.wheel(0, (boundary - 5) * box["height"])
+    for row in (previous, selected):
+        expect(row).to_be_in_viewport()
+        expect(row).to_have_attribute("aria-selected", "true")
     expect(selected_rows).to_have_count(2)
     assert (
         set(selected_rows.evaluate_all("rows => rows.map(row => row.dataset.key)"))
