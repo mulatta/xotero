@@ -1039,7 +1039,7 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
     let upload = format!("/uploads/{pending}");
     let group_upload = format!("/uploads/{group_pending}");
     let modes = [
-        ("removed", ServerConfig { keys: Keys::None }, None),
+        ("removed", ServerConfig::new(Keys::None), None),
         (
             "restricted",
             ServerConfig::owner_keys(KeySpec::read_only(&recovery), vec![]),
@@ -1047,15 +1047,13 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
         ),
         (
             "reassigned",
-            ServerConfig {
-                keys: Keys::Some(Recovery {
-                    owner: BOB,
-                    keys: NonEmpty {
-                        first: KeySpec::read_write(&recovery),
-                        rest: vec![KeySpec::read_only(&readonly)],
-                    },
-                }),
-            },
+            ServerConfig::new(Keys::Some(Recovery {
+                owner: BOB,
+                keys: NonEmpty {
+                    first: KeySpec::read_write(&recovery),
+                    rest: vec![KeySpec::read_only(&readonly)],
+                },
+            })),
             Some(BOB),
         ),
     ];

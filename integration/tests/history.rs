@@ -100,7 +100,7 @@ struct Listing {
 }
 
 async fn listing_server() -> Listing {
-    let server = Server::start(Services::shared().await, ServerConfig { keys: Keys::None })
+    let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
         .await
         .expect("server starts");
     let key = ApiToken::new("listing-fixture-key");

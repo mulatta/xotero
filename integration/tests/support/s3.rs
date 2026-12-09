@@ -1,0 +1,134 @@
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use hmac::{Hmac, Mac};
+use reqwest::{Method, StatusCode};
+use sha2::{Digest, Sha256};
+
+use super::services::{S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY};
+
+pub struct Bucket {
+    endpoint: String,
+    name: String,
+}
+
+impl Bucket {
+    pub fn new(endpoint: &str, name: &str) -> Self {
+        Self {
+            endpoint: endpoint.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    pub async fn create(&self) {
+        for _ in 0..50 {
+            let response = self.send(Method::PUT, None).await;
+            let status = response.status();
+            if status.is_success() {
+                return;
+            }
+            let body = response.text().await.unwrap_or_default();
+            assert_eq!(status, 503, "CreateBucket {}: {body}", self.name);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("CreateBucket {} stayed unavailable for 5 s", self.name)
+    }
+
+    pub async fn contains(&self, key: &str) -> bool {
+        let response = self.send(Method::HEAD, Some(key)).await;
+        match response.status() {
+            StatusCode::OK => true,
+            StatusCode::NOT_FOUND => false,
+            status => panic!("HeadObject {key:?}: {status}"),
+        }
+    }
+
+    async fn send(&self, method: Method, key: Option<&str>) -> reqwest::Response {
+        let host = self.endpoint.trim_start_matches("http://");
+        let path = match key {
+            None => format!("/{}", self.name),
+            Some(key) => format!("/{}/{}", self.name, uri_encode(key)),
+        };
+        let (date, time) = amz_time(SystemTime::now());
+        let payload = hex(&Sha256::digest(b""));
+        let canonical = format!(
+            "{method}\n{path}\n\nhost:{host}\nx-amz-content-sha256:{payload}\nx-amz-date:{time}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload}"
+        );
+        let scope = format!("{date}/{S3_REGION}/s3/aws4_request");
+        let string_to_sign = format!(
+            "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
+            hex(&Sha256::digest(canonical.as_bytes()))
+        );
+        let key = [date.as_str(), S3_REGION, "s3", "aws4_request"]
+            .iter()
+            .fold(format!("AWS4{S3_SECRET_KEY}").into_bytes(), |key, part| {
+                hmac(&key, part.as_bytes())
+            });
+        let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
+        reqwest::Client::new()
+            .request(method, format!("{}{path}", self.endpoint))
+            .header("x-amz-content-sha256", &payload)
+            .header("x-amz-date", &time)
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={S3_ACCESS_KEY}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+                ),
+            )
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("S3 request to {path}: {error}"))
+    }
+}
+
+fn uri_encode(key: &str) -> String {
+    key.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn amz_time(now: SystemTime) -> (String, String) {
+    let seconds = now
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_secs();
+    let days = i64::try_from(seconds / 86_400).expect("days fit i64");
+    let of_day = seconds % 86_400;
+    let era_day = days + 719_468;
+    let era = era_day.div_euclid(146_097);
+    let day_of_era = era_day.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let date = format!("{year:04}{month:02}{day:02}");
+    let time = format!(
+        "{date}T{:02}{:02}{:02}Z",
+        of_day / 3_600,
+        of_day % 3_600 / 60,
+        of_day % 60
+    );
+    (date, time)
+}

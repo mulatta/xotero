@@ -4,6 +4,7 @@ mod history;
 mod keys;
 mod login;
 mod registration;
+mod storage;
 mod support;
 mod uploads;
 mod version_faults;

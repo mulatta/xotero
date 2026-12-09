@@ -1,15 +1,15 @@
 use std::io::{BufRead, BufReader, Write};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
 
 use super::process::{NotReady, Probe, Process};
+use super::s3::Bucket;
 
 pub const S3_ACCESS_KEY: &str = "rustfsadmin";
 pub const S3_SECRET_KEY: &str = "rustfsadmin";
@@ -25,6 +25,22 @@ pub struct Services {
     s3_endpoint: String,
     admin: Mutex<()>,
     root: Root,
+}
+
+pub struct Dedicated(Services);
+
+impl Deref for Dedicated {
+    type Target = Services;
+
+    fn deref(&self) -> &Services {
+        &self.0
+    }
+}
+
+impl Dedicated {
+    pub fn stop_rustfs(&self) {
+        self.0.rustfs.kill();
+    }
 }
 
 pub struct Tenant {
@@ -59,8 +75,8 @@ impl Services {
             .await
     }
 
-    pub async fn dedicated() -> Services {
-        Services::start().await
+    pub async fn dedicated() -> Dedicated {
+        Dedicated(Services::start().await)
     }
 
     async fn start() -> Services {
@@ -86,12 +102,8 @@ impl Services {
         &self.s3_endpoint
     }
 
-    pub fn database_url(&self, tenant: &Tenant) -> String {
-        format!(
-            "postgres:///{name}?host={host}&user={name}",
-            name = tenant.name,
-            host = self.root.0.display()
-        )
+    pub fn socket_dir(&self) -> &Path {
+        &self.root.0
     }
 
     pub async fn tenant(&self) -> Tenant {
@@ -105,7 +117,7 @@ impl Services {
             "postgres",
             &format!("create database {name} owner {name}"),
         );
-        create_bucket(&self.s3_endpoint, &name).await;
+        Bucket::new(&self.s3_endpoint, &name).create().await;
         Tenant { name, dir }
     }
 
@@ -143,6 +155,11 @@ impl Services {
     }
 
     pub fn psql(&self, user: &str, database: &str, sql: &str) -> String {
+        self.try_psql(user, database, sql)
+            .unwrap_or_else(|stderr| panic!("psql {sql:?} as {user}: {stderr}"))
+    }
+
+    pub fn try_psql(&self, user: &str, database: &str, sql: &str) -> Result<String, String> {
         let output = Command::new("psql")
             .arg("--host")
             .arg(&self.root.0)
@@ -151,15 +168,13 @@ impl Services {
             .args(["--no-align", "--command", sql])
             .output()
             .expect("run psql");
-        assert!(
-            output.status.success(),
-            "psql {sql:?} as {user}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        Ok(String::from_utf8(output.stdout)
             .expect("psql prints UTF-8")
             .trim()
-            .to_owned()
+            .to_owned())
     }
 }
 
@@ -266,89 +281,4 @@ async fn start_rustfs(root: &Path) -> (Process, String) {
         }
     }
     panic!("RustFS exited on five ports:\n{log}")
-}
-
-async fn create_bucket(endpoint: &str, bucket: &str) {
-    let host = endpoint.trim_start_matches("http://");
-    let http = reqwest::Client::new();
-    for _ in 0..50 {
-        let (date, time) = amz_time(SystemTime::now());
-        let payload = hex(&Sha256::digest(b""));
-        let canonical = format!(
-            "PUT\n/{bucket}\n\nhost:{host}\nx-amz-content-sha256:{payload}\nx-amz-date:{time}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload}"
-        );
-        let scope = format!("{date}/{S3_REGION}/s3/aws4_request");
-        let string_to_sign = format!(
-            "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
-            hex(&Sha256::digest(canonical.as_bytes()))
-        );
-        let key = [date.as_str(), S3_REGION, "s3", "aws4_request"]
-            .iter()
-            .fold(format!("AWS4{S3_SECRET_KEY}").into_bytes(), |key, part| {
-                hmac(&key, part.as_bytes())
-            });
-        let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
-        let response = http
-            .put(format!("{endpoint}/{bucket}"))
-            .header("x-amz-content-sha256", &payload)
-            .header("x-amz-date", &time)
-            .header(
-                "authorization",
-                format!(
-                    "AWS4-HMAC-SHA256 Credential={S3_ACCESS_KEY}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
-                ),
-            )
-            .send()
-            .await
-            .expect("send CreateBucket");
-        let status = response.status();
-        if status.is_success() {
-            return;
-        }
-        let body = response.text().await.unwrap_or_default();
-        assert_eq!(status, 503, "CreateBucket {bucket}: {body}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("CreateBucket {bucket} stayed unavailable for 5 s")
-}
-
-fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn amz_time(now: SystemTime) -> (String, String) {
-    let seconds = now
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after 1970")
-        .as_secs();
-    let days = i64::try_from(seconds / 86_400).expect("days fit i64");
-    let of_day = seconds % 86_400;
-    let era_day = days + 719_468;
-    let era = era_day.div_euclid(146_097);
-    let day_of_era = era_day.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    let date = format!("{year:04}{month:02}{day:02}");
-    let time = format!(
-        "{date}T{:02}{:02}{:02}Z",
-        of_day / 3_600,
-        of_day % 3_600 / 60,
-        of_day % 60
-    );
-    (date, time)
 }

@@ -106,6 +106,13 @@ impl Process {
             .unwrap_or_else(|| panic!("{} ignored SIGTERM for 30 s", self.log.display()))
     }
 
+    pub async fn kill_and_wait(mut self) -> ExitStatus {
+        self.signal(libc::SIGKILL);
+        self.wait(Duration::from_secs(30))
+            .await
+            .unwrap_or_else(|| panic!("{} survived SIGKILL for 30 s", self.log.display()))
+    }
+
     pub fn kill(&self) {
         self.signal(libc::SIGKILL);
         let pid = libc::pid_t::try_from(self.child.id()).expect("pid fits pid_t");

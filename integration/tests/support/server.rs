@@ -1,12 +1,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::api::Api;
 use super::ids::{ApiToken, LibraryId, LibraryVersion, UserId};
 use super::process::{NotReady, Probe, Process};
+use super::s3::Bucket;
 use super::services::{
     free_port, Services, Session, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY,
 };
@@ -22,6 +23,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ServerConfig {
     pub keys: Keys,
+    pub presign_ttl: Option<u32>,
+    pub s3_endpoint: Option<String>,
+    pub database_socket_dir: Option<PathBuf>,
 }
 
 pub enum Keys {
@@ -50,32 +54,55 @@ pub enum Access {
 }
 
 impl ServerConfig {
-    pub fn owner_keys(first: KeySpec, rest: Vec<KeySpec>) -> Self {
+    pub fn new(keys: Keys) -> Self {
         Self {
-            keys: Keys::Some(Recovery {
-                owner: OWNER,
-                keys: NonEmpty { first, rest },
-            }),
+            keys,
+            presign_ttl: None,
+            s3_endpoint: None,
+            database_socket_dir: None,
         }
+    }
+
+    pub fn owner_keys(first: KeySpec, rest: Vec<KeySpec>) -> Self {
+        Self::new(Keys::Some(Recovery {
+            owner: OWNER,
+            keys: NonEmpty { first, rest },
+        }))
     }
 
     fn env(&self, services: &Services, tenant: &Tenant, port: u16) -> Vec<(&'static str, String)> {
         let address = format!("127.0.0.1:{port}");
+        let (host, tls) = match &self.database_socket_dir {
+            None => (services.socket_dir(), ""),
+            Some(dir) => (dir.as_path(), "&sslmode=disable"),
+        };
+        let database_url = format!(
+            "postgres:///{name}?host={host}&user={name}{tls}",
+            name = tenant.name,
+            host = host.display()
+        );
+        let s3_endpoint = self
+            .s3_endpoint
+            .clone()
+            .unwrap_or_else(|| services.s3_endpoint().to_owned());
         let mut env = vec![
             ("XOTERO_BIND", address.clone()),
             ("XOTERO_PUBLIC_URL", format!("http://{address}")),
-            ("XOTERO_DATABASE_URL", services.database_url(tenant)),
+            ("XOTERO_DATABASE_URL", database_url),
             (
                 "XOTERO_LOGIN_KDF_KEY_FILE",
                 write(&tenant.dir, "login-kdf-key", LOGIN_KDF_KEY),
             ),
-            ("XOTERO_S3_ENDPOINT", services.s3_endpoint().to_owned()),
+            ("XOTERO_S3_ENDPOINT", s3_endpoint),
             ("XOTERO_S3_REGION", S3_REGION.to_owned()),
             ("XOTERO_S3_BUCKET", tenant.name.clone()),
             ("XOTERO_S3_ACCESS_KEY", S3_ACCESS_KEY.to_owned()),
             ("XOTERO_S3_SECRET_KEY", S3_SECRET_KEY.to_owned()),
             ("XOTERO_S3_PATH_STYLE", "true".to_owned()),
         ];
+        if let Some(ttl) = self.presign_ttl {
+            env.push(("XOTERO_S3_PRESIGN_TTL", ttl.to_string()));
+        }
         if let Keys::Some(recovery) = &self.keys {
             let keys = std::iter::once(&recovery.keys.first).chain(&recovery.keys.rest);
             let manifest = keys
@@ -208,8 +235,36 @@ impl<'s> Server<'s> {
             .psql(&self.tenant.name, &self.tenant.name, sql)
     }
 
+    pub fn try_sql(&self, sql: &str) -> Result<String, String> {
+        self.services
+            .try_psql(&self.tenant.name, &self.tenant.name, sql)
+    }
+
     pub fn session(&self) -> Session {
         self.services.session(&self.tenant.name, &self.tenant.name)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.tenant.dir
+    }
+
+    pub fn bucket_name(&self) -> &str {
+        &self.tenant.name
+    }
+
+    pub fn bucket(&self) -> Bucket {
+        Bucket::new(self.services.s3_endpoint(), &self.tenant.name)
+    }
+
+    pub fn collect_garbage(&self, config: &ServerConfig) -> Process {
+        Process::spawn(
+            xotero(self.services, &self.tenant, config, self.port).args([
+                "maintenance",
+                "gc",
+                "--once",
+            ]),
+            &self.tenant.dir.join("gc.log"),
+        )
     }
 
     pub fn sql_errors(&self, sqlstate: &str) -> Vec<String> {
@@ -294,7 +349,7 @@ impl<'s> Stopped<'s> {
     }
 
     pub async fn serve_with(&self, overrides: &[(&str, Option<&OsStr>)]) -> Rejected {
-        let config = ServerConfig { keys: Keys::None };
+        let config = ServerConfig::new(Keys::None);
         let mut env: Vec<(String, OsString)> = config
             .env(self.services, &self.tenant, self.port)
             .into_iter()

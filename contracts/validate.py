@@ -23,6 +23,7 @@ PROOF_UNITS = {
     "integration/tests/history.rs": RUST_TEST,
     "integration/tests/keys.rs": RUST_TEST,
     "integration/tests/registration.rs": RUST_TEST,
+    "integration/tests/storage.rs": RUST_TEST,
     "integration/tests/uploads.rs": RUST_TEST,
     "integration/tests/version_faults.rs": RUST_TEST,
     "nix/checks/nixos-exports/driver.py": SUBTEST_HEADER,

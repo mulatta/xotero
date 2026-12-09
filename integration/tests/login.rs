@@ -28,7 +28,7 @@ fn identity_owner(server: &Server) -> String {
 
 #[tokio::test]
 async fn first_administrator_owns_the_allocated_personal_library() {
-    let config = ServerConfig { keys: Keys::None };
+    let config = ServerConfig::new(Keys::None);
     let server = Server::start(Services::shared().await, config)
         .await
         .expect("server starts");
@@ -138,7 +138,7 @@ fn add_bob_identity(server: &Server) {
 
 #[tokio::test]
 async fn keyless_oidc_starts_without_an_implicit_recovery_credential() {
-    let server = Server::start(Services::shared().await, ServerConfig { keys: Keys::None })
+    let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
         .await
         .expect("server starts");
     let api = server.api();
@@ -173,7 +173,7 @@ async fn keyless_oidc_starts_without_an_implicit_recovery_credential() {
     );
 
     let server = server
-        .restart(ServerConfig { keys: Keys::None })
+        .restart(ServerConfig::new(Keys::None))
         .await
         .expect("server restarts");
     let replay = completed(&server.api(), &session).await;
