@@ -284,32 +284,6 @@ with subtest("groups endpoint returns empty upstream listing shapes"):
         f"curl -sf '{base}/users/1/groups?format=versions' {auth} | jq -e '. == {{}}'"
     )
 
-with subtest("the api key is required off the bootstrap paths"):
-    assert http_code(f"{base}/keys/current -H 'Zotero-API-Version: 3'") == "403"
-
-with subtest("a read-only key reads but cannot write"):
-    assert (
-        http_code(f"'{base}/users/1/items?format=versions&since=0' {readonly}") == "200"
-    )
-    machine.succeed(
-        f"curl -sf {base}/keys/current {readonly} | jq -e '.access.user.write == null'"
-    )
-    machine.succeed(
-        f"curl -sf {base}/keys/current {auth} | jq -e '.access.user.write == true'"
-    )
-    assert (
-        http_code(
-            f"-X POST {base}/users/1/items {readonly} "
-            f"-H 'If-Unmodified-Since-Version: 0' "
-            f'-d \'[{{"key":"RDNLY222","itemType":"book"}}]\''
-        )
-        == "403"
-    )
-    assert (
-        http_code(f"-X DELETE '{base}/users/1/items?itemKey=ITEM2223' {readonly}")
-        == "403"
-    )
-
 with subtest("an item round-trips through write and read"):
     machine.succeed(
         f"curl -sf -X POST {base}/users/1/items {auth} "
