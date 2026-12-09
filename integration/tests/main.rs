@@ -9,6 +9,7 @@ mod login;
 mod metadata;
 mod queries;
 mod registration;
+mod selection;
 mod settings;
 mod storage;
 mod support;
