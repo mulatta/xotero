@@ -227,9 +227,14 @@ The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
 SIGTERM and its drain deadline, and health
 checks during dependency outages. It restores a separate database and
-RustFS bucket, checks the restored metadata, and downloads attachments
-through a Web session. Task 37 still requires opening a restored attachment
-in the pinned Web Library. Production readiness also requires the remaining
+RustFS bucket with separate credentials. API-key reads verify metadata.
+In the pinned Web Library, the owner signs in, reloads the library, and
+uses Download Attachment to retrieve original, compressed, and replacement
+files. The test verifies the restored bucket and the SHA-256 of each download.
+A second browser session can read its own library but receives `403` for
+all three owner download URLs. See the [restore browser check](../nix/checks/nixos-operations/restored_library.py).
+Task 37 still requires opening a restored attachment in the viewer.
+Production readiness also requires the remaining
 runtime limits and audits F1 to F4. See the
 [release plan](ROADMAP.md#wave-f-operations-and-release-gates).
 
@@ -293,7 +298,5 @@ authenticated HTTP service.
 ## Remaining release-gate work
 
 - Complete the browser feature inventory and request baselines in Task 39.
-- Exercise the restore drill in the pinned Web Library. The operations VM
-  restores to a separate database and bucket with separate credentials.
-  API-key reads verify restored metadata. A Web session obtains the signed
-  URLs used to verify attachment bytes.
+- Open a restored attachment in the pinned Web Library viewer. The restore
+  drill verifies downloads from the library, not in-viewer rendering.
