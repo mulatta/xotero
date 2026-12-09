@@ -148,6 +148,25 @@ pub enum Sort {
     SearchKeyList,
 }
 
+const ITEM_TITLE_ORDER: &str = r#"(case
+    when item_type = 'letter' and coalesce(sort_title, '') = '' then (
+        select public.xotero_sort_title('[' || concat_ws('; ',
+            nullif(array_to_string(authors, ', '), ''),
+            case cardinality(recipients)
+                when 0 then 'Letter'
+                when 1 then 'Letter to ' || recipients[1]
+                when 2 then 'Letter to ' || recipients[1] || ' and ' || recipients[2]
+                when 3 then 'Letter to ' || recipients[1] || ', ' || recipients[2] || ', and ' || recipients[3]
+                else 'Letter to ' || recipients[1] || ' et al.'
+            end,
+            nullif(nullif(data->>'date', ''), '0')
+        ) || ']')
+        from (select public.xotero_sort_creators(data->'creators', 'author') as authors,
+                     public.xotero_sort_creators(data->'creators', 'recipient') as recipients) names
+    )
+    else sort_title
+end) collate public.xotero_item_sort"#;
+
 impl Sort {
     const ALL: [(&'static str, Sort); 20] = [
         ("dateModified", Sort::DateModified),
@@ -239,7 +258,7 @@ impl Sort {
         Some(match self {
             Sort::DateModified | Sort::ServerDateModified => "data->>'dateModified'",
             Sort::DateAdded | Sort::AddedBy => "data->>'dateAdded'",
-            Sort::Title => "sort_title",
+            Sort::Title => ITEM_TITLE_ORDER,
             Sort::Creator => "sort_creator",
             Sort::Date => "date_year",
             Sort::ItemType => "item_type",
@@ -1147,7 +1166,7 @@ mod tests {
         };
         assert_eq!(
             order("sort=title"),
-            "nullif(sort_title, '') asc nulls first, version asc, key asc"
+            format!("nullif({ITEM_TITLE_ORDER}, '') asc nulls first, version asc, key asc")
         );
         assert_eq!(
             order("sort=date"),
