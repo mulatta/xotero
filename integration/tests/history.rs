@@ -928,15 +928,16 @@ async fn bulk_item_success_metadata_excludes_later_children() {
             .key(&listing.key)
             .unmodified_since(listing.server.library_version(scope.id()))
             .json(&json!([
-                {"key": "BOOKAA22", "itemType": "book", "title": "First"},
-                {"key": "LINKAA22", "itemType": "attachment", "parentItem": "BOOKAA22",
+                {"key": "BQQKAA22", "itemType": "book", "title": "First"},
+                {"key": "LINKAA22", "itemType": "attachment", "parentItem": "BQQKAA22",
                  "linkMode": "linked_url", "url": "https://example.test/"},
-                {"key": "BOOKAA22", "title": "Last"},
+                {"key": "BQQKAA22", "title": "Last"},
             ]))
             .send()
             .await;
         assert_eq!(response.status, StatusCode::OK);
         let report = response.json();
+        assert_eq!(report["failed"], json!({}), "{report}");
         assert_eq!(report["successful"]["0"]["data"]["title"], "First");
         assert_eq!(report["successful"]["0"]["meta"]["numChildren"], 0);
         assert_eq!(report["successful"]["2"]["data"]["title"], "Last");
