@@ -1279,6 +1279,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     )
     manifest = {path: get_json(path, fixture_key) for path in manifest_paths}
     machine.succeed("systemctl stop xotero.service")
+    restore_started = perf_counter()
     recreate_database("restored_library")
     machine.succeed("sudo -u xotero pg_dump -Fc xotero > /tmp/library.dump")
     machine.succeed(
@@ -1319,9 +1320,11 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.succeed(f"printf %s {shlex.quote(restored_environment)} > {drop_in}")
     machine.succeed("systemctl daemon-reload")
     start_xotero()
+    ready_seconds = perf_counter() - restore_started
     assert migration_state("restored_library") == expected_state
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     verify_restored_session()
+    verified_seconds = perf_counter() - restore_started
     for item in ("ATTACH22", "OPSZIP22"):
         path = f"{base}/xotero/web/api/users/101/items/{item}/file/view/url"
         denied = machine.succeed(
@@ -1354,6 +1357,20 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     assert identity_snapshot("restored_library") == before
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     signed_attachment("restored-library", f"-H 'Zotero-API-Key: {fixture_key}'")
+    print(
+        "O06_RESTORE "
+        + json.dumps(
+            {
+                "ready_seconds": round(ready_seconds, 6),
+                "verified_seconds": round(verified_seconds, 6),
+                "attachment_bytes": len(attachment),
+                "compressed_bytes": len(archive_bytes),
+                "replacement_bytes": len(replacement),
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
 
     machine.succeed("systemctl stop xotero.service")
     machine.succeed(f"rm {drop_in}")
