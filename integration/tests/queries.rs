@@ -4,6 +4,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
+use crate::support::fixtures::{listing_server, Scope};
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
@@ -463,6 +464,46 @@ async fn malformed_item_data_does_not_break_queries() {
         keys(&api, "/items?tag=good", &owner()).await,
         strings(&["BADTAGS3"])
     );
+}
+
+#[tokio::test]
+async fn item_version_maps_include_trashed_versions_only_when_requested() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    for scope in Scope::BOTH {
+        let library = scope.id();
+        server.sql(&format!(
+            "insert into object (library_id, kind, key, version, data) values
+             ({library}, 'item', 'VERSAA22', 15, '{{\"itemType\":\"book\"}}'),
+             ({library}, 'item', 'VERSBB22', 16, '{{\"itemType\":\"book\"}}'),
+             ({library}, 'item', 'VERSCC22', 17, '{{\"itemType\":\"book\",\"deleted\":1}}');
+             update library set version = 17 where id = {library}"
+        ));
+        for (trash_filter, total, expected) in [
+            ("", "1", json!({"VERSBB22": 16})),
+            ("&includeTrashed=0", "1", json!({"VERSBB22": 16})),
+            (
+                "&includeTrashed=1",
+                "2",
+                json!({"VERSBB22": 16, "VERSCC22": 17}),
+            ),
+        ] {
+            let path = scope
+                .library()
+                .path(&format!("/items?format=versions&since=15{trash_filter}"));
+            let response = api.get(&path).key(&listing.key).send().await;
+            assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+            assert_eq!(
+                response.single("Content-Type"),
+                Ok("application/json"),
+                "{path}"
+            );
+            assert_eq!(response.version(), Ok(LibraryVersion::new(17)), "{path}");
+            assert_eq!(response.single("Total-Results"), Ok(total), "{path}");
+            assert_eq!(response.json(), expected, "{path}");
+        }
+    }
 }
 
 #[tokio::test]
