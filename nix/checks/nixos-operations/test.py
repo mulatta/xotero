@@ -36,6 +36,8 @@ init_args = (
     "alice-subject",
 )
 attachment = b"%PDF-1.4\nFixture attachment\n"
+before_replacement = b"%PDF-1.4\nBefore replacement\n"
+replacement = b"%PDF-1.4\nReplacement attachment\n"
 archive_content = b"Preserved compressed attachment\n"
 archive_stream = io.BytesIO()
 with zipfile.ZipFile(archive_stream, "w") as archive:
@@ -258,6 +260,13 @@ def verify_restored_session():
         "&& sha256sum /tmp/expanded-attachment"
     ).split()[0]
     assert digest == hashlib.sha256(archive_content).hexdigest(), digest
+    signed_attachment(
+        "restored-library",
+        f"{cookies} {headers}",
+        "/xotero/web/api/users/101",
+        "OPSRPL22",
+        replacement,
+    )
     machine.succeed("rm /tmp/restored-cookies")
 
 
@@ -1143,9 +1152,16 @@ with subtest("liveness stays up while readiness tracks dependencies"):
     expect_probes("204")
 
 
-def register_attachment(item, filename, content, blob, *, compressed=False):
+def register_attachment(
+    item, filename, content, blob, *, compressed=False, replaces=None
+):
     path = f"{base}/users/101/items/{item}/file"
-    headers = f"{api_headers} -H 'Zotero-API-Key: {fixture_key}' -H 'If-None-Match: *'"
+    precondition = (
+        "If-None-Match: *"
+        if replaces is None
+        else f"If-Match: {hashlib.md5(replaces).hexdigest()}"
+    )
+    headers = f"{api_headers} -H 'Zotero-API-Key: {fixture_key}' -H {shlex.quote(precondition)}"
     parameters = {
         "md5": hashlib.md5(content).hexdigest(),
         "filename": filename,
@@ -1169,7 +1185,20 @@ def register_attachment(item, filename, content, blob, *, compressed=False):
     machine.succeed(f"curl -fsS {headers} -d {shlex.quote(f'upload={token}')} {path}")
 
 
+restore_outsider = "RestoreOutsider23456789"
 with subtest("the current schema stores sortable items and registered attachments"):
+    outsider_hash = hashlib.sha256(restore_outsider.encode()).hexdigest()
+    psql(
+        f"""insert into users (id, username, display_name)
+            values (4242, 'restore-outsider', 'Restore outsider');
+            insert into library (id, kind) values (4242, 'personal');
+            insert into personal_libraries (user_id, library_id) values (4242, 4242);
+            with inserted as (
+                insert into api_keys (token_hash, user_id, name)
+                values (decode('{outsider_hash}', 'hex'), 4242, 'restore outsider') returning id)
+            insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+            select id, true, true, false, true from inserted"""
+    )
     for token, write in ((fixture_key, True), (restore_read_key, False)):
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         psql(
@@ -1229,13 +1258,28 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     psql(
         """insert into object (library_id, kind, key, version, data)
            values (1, 'item', 'OPSZIP22', 12, '{"key":"OPSZIP22","version":12,
-           "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}');"""
+           "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}'),
+                  (1, 'item', 'OPSRPL22', 12, '{"key":"OPSRPL22","version":12,
+           "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}');"""
     )
     register_attachment(
         "OPSZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
     )
+    register_attachment(
+        "OPSRPL22", "replacement.pdf", before_replacement, before_replacement
+    )
+    register_attachment(
+        "OPSRPL22", "replacement.pdf", replacement, replacement, replaces=before_replacement
+    )
+    signed_attachment(
+        "zotero",
+        f"-H 'Zotero-API-Key: {fixture_key}'",
+        item="OPSRPL22",
+        content=replacement,
+    )
     manifest = {path: get_json(path, fixture_key) for path in manifest_paths}
     machine.succeed("systemctl stop xotero.service")
+    restore_started = perf_counter()
     recreate_database("restored_library")
     machine.succeed("sudo -u xotero pg_dump -Fc xotero > /tmp/library.dump")
     machine.succeed(
@@ -1276,9 +1320,27 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.succeed(f"printf %s {shlex.quote(restored_environment)} > {drop_in}")
     machine.succeed("systemctl daemon-reload")
     start_xotero()
+    ready_seconds = perf_counter() - restore_started
     assert migration_state("restored_library") == expected_state
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     verify_restored_session()
+    verified_seconds = perf_counter() - restore_started
+    for item in ("ATTACH22", "OPSZIP22"):
+        path = f"{base}/xotero/web/api/users/101/items/{item}/file/view/url"
+        denied = machine.succeed(
+            "curl -sS --max-time 10 -o /dev/null "
+            "-w '%{http_code}|%{size_download}|%{redirect_url}' "
+            f"{api_headers} {path}"
+        )
+        assert denied == "401|0|", (item, denied)
+    assert get_json("/users/4242/items", restore_outsider) == []
+    for item in ("ATTACH22", "OPSZIP22"):
+        path = f"{base}/users/101/items/{item}/file/view/url"
+        denied = machine.succeed(
+            "curl -sS --max-time 10 -o /dev/null -w '%{http_code}|%{redirect_url}' "
+            f"{api_headers} -H 'Zotero-API-Key: {restore_outsider}' {path}"
+        )
+        assert denied == "403|", (item, denied)
     assert {
         path: get_json(path, restore_read_key) for path in manifest_paths
     } == manifest
@@ -1295,6 +1357,20 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     assert identity_snapshot("restored_library") == before
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     signed_attachment("restored-library", f"-H 'Zotero-API-Key: {fixture_key}'")
+    print(
+        "O06_RESTORE "
+        + json.dumps(
+            {
+                "ready_seconds": round(ready_seconds, 6),
+                "verified_seconds": round(verified_seconds, 6),
+                "attachment_bytes": len(attachment),
+                "compressed_bytes": len(archive_bytes),
+                "replacement_bytes": len(replacement),
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
 
     machine.succeed("systemctl stop xotero.service")
     machine.succeed(f"rm {drop_in}")
