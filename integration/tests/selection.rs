@@ -420,6 +420,51 @@ impl Selection<'_> {
 }
 
 #[tokio::test]
+async fn equal_dates_follow_write_versions_across_pages() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    for scope in Scope::BOTH {
+        let earlier = guarded_write(
+            server,
+            key,
+            scope,
+            "/items",
+            &json!([{"key": "TIEZZZ22", "itemType": "book", "date": "1842"}]),
+        )
+        .await;
+        let later = guarded_write(
+            server,
+            key,
+            scope,
+            "/items",
+            &json!([{"key": "TIEAAA22", "itemType": "book", "date": "1842"}]),
+        )
+        .await;
+        assert_ne!(earlier, later);
+        let first = url(
+            server,
+            &scope.library().path("/items"),
+            &[
+                ("itemKey", "TIEAAA22,TIEZZZ22"),
+                ("format", "keys"),
+                ("sort", "date"),
+                ("direction", "asc"),
+                ("limit", "1"),
+            ],
+        );
+        let response = ok(server, &first, key).await;
+        assert_eq!(listed(Format::Keys, &response), ["TIEZZZ22"]);
+        let next = link(&response, "next").expect("second equal-date page");
+        let response = ok(server, &next, key).await;
+        assert_eq!(listed(Format::Keys, &response), ["TIEAAA22"]);
+        assert_eq!(response.version(), Ok(later));
+        assert_eq!(total(&response), 2);
+        assert_eq!(link(&response, "next"), None);
+    }
+}
+
+#[tokio::test]
 async fn escaped_tag_fixture_matches_only_the_literal_tag_in_both_scopes() {
     let listing = listing_server().await;
     let server = &listing.server;
