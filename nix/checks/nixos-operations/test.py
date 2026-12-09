@@ -1240,6 +1240,32 @@ with subtest("the current schema stores sortable items and registered attachment
         == "preserved fulltext"
     )
 
+with subtest("a signed attachment URL survives a temporary storage stall"):
+    blob_query = "select blob_key from file where item_key = 'ATTACH22'"
+    blob_before = psql(blob_query)
+    machine.succeed("systemctl freeze rustfs.service")
+    try:
+        url = machine.succeed(
+            f"curl -fsS --max-time 5 {api_headers} -H 'Zotero-API-Key: {fixture_key}' "
+            f"{base}/users/101/items/ATTACH22/file/view/url"
+        ).strip()
+        target = urlsplit(url)
+        assert target.netloc == "127.0.0.1:9000", target.netloc
+        assert target.path == f"/zotero/{blob_before}", target.path
+        status, _ = machine.execute(
+            f"curl -fsS --max-time 2 -o /dev/null {shlex.quote(url)}"
+        )
+        assert status == 28, status
+    finally:
+        machine.succeed("systemctl thaw rustfs.service")
+    digest = machine.succeed(
+        f"curl -fsS --max-time 10 {shlex.quote(url)} -o /tmp/resumed-attachment "
+        "&& sha256sum /tmp/resumed-attachment"
+    ).split()[0]
+    assert digest == hashlib.sha256(attachment).hexdigest(), digest
+    assert psql(blob_query) == blob_before
+
+
 with subtest("creator sorting pages current items"):
     keys = ["QPSITEM2", "BKSECND2", "ATTACH22"]
     for direction, order in (("asc", keys), ("desc", keys[::-1])):
