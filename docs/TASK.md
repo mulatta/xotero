@@ -36,7 +36,7 @@ numbered task.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 22 | Listing envelopes, paging, query filters, tag listings, full-text indexing and per-item writes | Finish the escaped tag, key-list sort, trashed version, tag deletion, and full-text wire proofs in `integration/tests/`. |
+| 22 | Listing envelopes, paging, query filters, tag listings, full-text indexing and per-item writes | Complete exact escaped-tag responses, record key-list sort and trashed-version evidence, and finish tag deletion and full-text wire proofs. |
 | 23 | Conditional single writes and mixed batch outcomes | Complete exact personal and group wire cases for single and batch operations. |
 | 24 | Children, nested collections, and personal publications scenarios | Finish hierarchy and publications wire proofs, indexes where needed, and group author metadata. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |

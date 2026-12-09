@@ -268,11 +268,13 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     `itemKey`, `includeTrashed`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs are
     covered in both scopes. Prove the escaped `tag` expression in both scopes.
-    Record the existing `itemKeyList` sort evidence from
-    `integration/tests/selection.rs`. Add exact `collectionKeyList` and
-    `searchKeyList` sort fixtures in both scopes.
-    Record proof that `format=versions` omits trashed items unless
-    `includeTrashed` is set. Verify tag deletion fixtures for both libraries.
+    `integration/tests/selection.rs` checks `itemKeyList` across the fixed
+    100-item page boundary and follows `collectionKeyList` and `searchKeyList`
+    page links in both scopes. Record the sort cases in the inventory.
+    `selected_item_queries_intersect_filters_and_preserve_page_ordering`
+    checks which keys `format=versions` returns with omitted, false, and true
+    `includeTrashed` in both scopes. It does not compare the version values.
+    Verify tag deletion fixtures for both libraries.
     Task 19 exercises the personal route with the `tags` parameter.
   - [ ] 22c. Preserve the verified group JSON, versions, paging and membership
     behavior. The full-text index and per-item PUT are implemented. Finish
