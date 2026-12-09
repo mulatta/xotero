@@ -20,6 +20,7 @@ pub(crate) struct Config {
     pub(crate) api_origin: String,
     pub(crate) web_origin: String,
     pub(crate) database_url: String,
+    pub(crate) database_pool: DatabasePool,
     pub(crate) s3: s3::Config,
     pub(crate) upload_concurrency: usize,
     pub(crate) translation_addr: Option<SocketAddr>,
@@ -27,6 +28,45 @@ pub(crate) struct Config {
     pub(crate) upload_parts: usize,
     pub(crate) upload_max_bytes: u64,
     pub(crate) upload_timeout: std::time::Duration,
+}
+
+#[derive(Clone)]
+pub(crate) struct DatabasePool {
+    max_connections: u32,
+    acquire_timeout_seconds: u32,
+}
+
+impl Default for DatabasePool {
+    fn default() -> Self {
+        Self {
+            max_connections: 10,
+            acquire_timeout_seconds: 30,
+        }
+    }
+}
+
+impl DatabasePool {
+    fn from_env() -> Self {
+        let defaults = Self::default();
+        Self {
+            max_connections: positive_env(
+                "XOTERO_DB_POOL_MAX_CONNECTIONS",
+                defaults.max_connections,
+            ),
+            acquire_timeout_seconds: positive_env(
+                "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
+                defaults.acquire_timeout_seconds,
+            ),
+        }
+    }
+
+    pub(crate) fn options(&self) -> sqlx::postgres::PgPoolOptions {
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(self.max_connections)
+            .acquire_timeout(std::time::Duration::from_secs(u64::from(
+                self.acquire_timeout_seconds,
+            )))
+    }
 }
 
 #[derive(Clone)]
@@ -115,6 +155,7 @@ impl Config {
             web_origin,
             bind,
             database_url: database_url(),
+            database_pool: DatabasePool::from_env(),
             s3: load_s3(),
             upload_concurrency: positive_env("XOTERO_UPLOAD_CONCURRENCY", 4),
             upload_parts: positive_env("XOTERO_UPLOAD_PARTS", 2),
@@ -491,6 +532,7 @@ mod tests {
             return;
         }
         let keys = load_keys();
+        DatabasePool::from_env();
         for name in [
             "XOTERO_UPLOAD_CONCURRENCY",
             "XOTERO_UPLOAD_PARTS",
@@ -501,6 +543,22 @@ mod tests {
         }
         if std::env::var_os("XOTERO_KEYS").is_none() {
             assert!(keys.is_empty());
+        }
+    }
+
+    #[test]
+    fn database_pool_rejects_invalid_bounds() {
+        for name in [
+            "XOTERO_DB_POOL_MAX_CONNECTIONS",
+            "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
+        ] {
+            for value in ["0", "-1", "", "invalid", "4294967296"] {
+                let result = key_loader_child(Some((name, value.as_ref())));
+                assert!(!result.status.success(), "{name} accepted {value:?}");
+            }
+            assert!(key_loader_child(Some((name, "1".as_ref())))
+                .status
+                .success());
         }
     }
 

@@ -516,6 +516,7 @@ mod body_tests {
             public_url: "http://localhost:8189".into(),
             canonical_public_url: "http://localhost:8189".into(),
             database_url: "postgres://localhost/test".into(),
+            database_pool: Default::default(),
             s3: storage_config.clone(),
             upload_concurrency: 4,
             upload_parts: 2,
