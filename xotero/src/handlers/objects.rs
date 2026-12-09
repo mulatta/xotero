@@ -614,19 +614,36 @@ pub(crate) async fn items_top(
     item_listing(&state, uri.path(), &params, &q, None).await
 }
 
+pub(crate) async fn publications_items(
+    State(state): State<AppState>,
+    uri: Uri,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    publications_listing(&state, uri.path(), raw.as_deref(), false).await
+}
+
 pub(crate) async fn publications_top(
     State(state): State<AppState>,
     uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    let params = query::Params::parse(raw.as_deref());
+    publications_listing(&state, uri.path(), raw.as_deref(), true).await
+}
+
+async fn publications_listing(
+    state: &AppState,
+    path: &str,
+    raw: Option<&str>,
+    top: bool,
+) -> Response {
+    let params = query::Params::parse(raw);
     let mut q = match query::ItemQuery::from_params(&params) {
-        Ok(q) if q.listing.format != query::Format::Versions => q,
-        _ => return reject(&state).await,
+        Ok(q) => q,
+        Err(query::Unsupported) => return reject(state).await,
     };
-    q.top = true;
+    q.top = top;
     q.publications = true;
-    item_listing(&state, uri.path(), &params, &q, None).await
+    item_listing(state, path, &params, &q, None).await
 }
 
 pub(crate) async fn items_trash(

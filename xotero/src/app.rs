@@ -30,7 +30,7 @@ use crate::handlers::metadata::{
 };
 use crate::handlers::objects::{
     collection_children, collection_items, collection_items_top, delete, item_children, items_get,
-    items_top, items_trash, publications_top, read, read_one, write, write_one,
+    items_top, items_trash, publications_items, publications_top, read, read_one, write, write_one,
 };
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
@@ -81,6 +81,7 @@ fn read_routes() -> Router<AppState> {
         .route("/itemTypeFields", get(item_type_fields))
         .route("/itemTypeCreatorTypes", get(item_type_creator_types))
         .route("/items/new", get(new_item))
+        .route("/users/{id}/publications/items", get(publications_items))
         .route("/users/{id}/publications/items/top", get(publications_top))
         .route(
             "/users/{id}/publications/items/tags",
