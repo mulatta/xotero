@@ -205,7 +205,10 @@ For a split-origin deployment, the API and UI options fit together as shown
 below. This is the module configuration only: provide `bootHtml` (the UI
 bootstrap HTML), runtime credential file paths, TLS, and the trusted proxy
 routes described above. For a shared origin, omit `webLibraryOrigin` and use
-the same host for `publicUrl` and `services.web-library.hostName`.
+the same host for `publicUrl` and `services.web-library.hostName`. This
+example uses the module's default local PostgreSQL database and peer role.
+If you provision PostgreSQL separately, set `createLocalDatabase = false`
+and supply `services.xotero.database` for that database.
 
 ```nix
 { inputs, bootHtml, credentialFiles, ... }:
