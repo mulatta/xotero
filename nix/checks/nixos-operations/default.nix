@@ -30,6 +30,17 @@ testPkgs.testers.runNixOSTest {
       package = testPkgs.web-library;
       indexFile = restoreIndex;
     };
+    services.nginx.commonHttpConfig = ''
+      map $http_authorization $restore_subject {
+        default "";
+        "Bearer fixture-reader-auth" alice-subject;
+        "Bearer fixture-restore-outsider" restore-outsider-subject;
+      }
+      map $restore_subject $restore_issuer {
+        "" "";
+        default https://id.example.test;
+      }
+    '';
     services.nginx.virtualHosts.localhost = {
       listen = [
         {
@@ -41,8 +52,8 @@ testPkgs.testers.runNixOSTest {
       locations."= /xotero/web/session" = {
         proxyPass = "http://127.0.0.1:8189";
         extraConfig = ''
-          proxy_set_header X-Xotero-OIDC-Issuer https://id.example.test;
-          proxy_set_header X-Xotero-OIDC-Subject alice-subject;
+          proxy_set_header X-Xotero-OIDC-Issuer $restore_issuer;
+          proxy_set_header X-Xotero-OIDC-Subject $restore_subject;
         '';
       };
     };

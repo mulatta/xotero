@@ -1193,6 +1193,8 @@ with subtest("the current schema stores sortable items and registered attachment
             values (4242, 'restore-outsider', 'Restore outsider');
             insert into library (id, kind) values (4242, 'personal');
             insert into personal_libraries (user_id, library_id) values (4242, 4242);
+            insert into external_identities (issuer, subject, user_id)
+            values ('https://id.example.test', 'restore-outsider-subject', 4242);
             with inserted as (
                 insert into api_keys (token_hash, user_id, name)
                 values (decode('{outsider_hash}', 'hex'), 4242, 'restore outsider') returning id)

@@ -6,6 +6,48 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_outsider(browser, origin, files):
+    context = browser.new_context(service_workers="block")
+    page = context.new_page()
+    session = origin + "/xotero/web/session"
+
+    def sign_in_as_outsider(route):
+        if route.request.method == "POST":
+            route.continue_(
+                headers=route.request.headers
+                | {"authorization": "Bearer fixture-restore-outsider"}
+            )
+        else:
+            route.continue_()
+
+    page.route(session, sign_in_as_outsider)
+    page.goto(origin)
+    with page.expect_response(
+        lambda response: response.url == session and response.request.method == "POST"
+    ) as logged_in:
+        page.get_by_role("button", name="Sign in").click()
+    assert logged_in.value.ok and logged_in.value.json()["userID"] == 4242
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    own = page.evaluate(
+        """async () => {
+            const response = await fetch('/xotero/web/api/users/4242/items');
+            return [response.status, await response.json()];
+        }"""
+    )
+    assert own == [200, []], own
+    for key, _ in files:
+        path = f"/xotero/web/api/users/101/items/{key}/file/view/url"
+        result = page.evaluate(
+            """async path => {
+                const response = await fetch(path, {redirect: 'error'});
+                return [response.status, await response.text() === ''];
+            }""",
+            path,
+        )
+        assert result == [403, True], (key, result)
+    context.close()
+
+
 def check_restored_library(origin, files):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -51,6 +93,7 @@ def check_restored_library(origin, files):
             assert hashlib.sha256(download.path().read_bytes()).hexdigest() == digest, (
                 key
             )
+        check_outsider(browser, origin, files)
         browser.close()
 
 
