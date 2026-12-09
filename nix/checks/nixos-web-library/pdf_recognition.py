@@ -237,8 +237,11 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         assert write_responses and writes_seen[0] == ("POST", items, 200), writes_seen
         creation = write_responses[0].json()
         assert not creation["failed"], creation["failed"]
-        assert creation["successful"]["0"]["data"]["tags"] == []
-        parent_key = creation["successful"]["0"]["key"]
+        created_parent = creation["successful"]["0"]
+        assert created_parent["data"]["tags"] == []
+        assert created_parent["meta"]["creatorSummary"] == "Moss", created_parent
+        assert created_parent["meta"]["parsedDate"] == "2024", created_parent
+        parent_key = created_parent["key"]
         print(f"Created parent {parent_key}", flush=True)
         item_url = f"{items}/{key}"
         assert writes == [
@@ -266,7 +269,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
             {"creatorType": "author", "firstName": "Ada", "lastName": "Moss"}
         ], parent
         previous = json.loads(before)
-        renamed = TITLE + ".pdf"
+        renamed = f"Moss - 2024 - {TITLE}.pdf"
         child = check_renamed_file(
             page, item_url, pdf, previous, stored, write_responses[-1], renamed
         )
