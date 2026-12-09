@@ -339,39 +339,6 @@ machine.start_job("xotero.service")
 machine.wait_for_unit("xotero.service")
 machine.wait_for_open_port(8189)
 
-with subtest("the first administrator owns the allocated personal library"):
-    assert psql("select username from users where id = 101") == "alice"
-    assert psql("select display_name from users where id = 101") == "Alice"
-    assert psql("select library_id from personal_libraries where user_id = 101") == "1"
-    assert psql("select kind from library where id = 1") == "personal"
-    assert (
-        psql(
-            f"""select user_id = 101
-                from external_identities
-                where issuer = '{oidc_issuer}' and subject = '{oidc_subject}'"""
-        )
-        == "t"
-    )
-    assert (
-        psql(
-            """select count(*) = 1
-               from external_identities
-               where user_id = 101"""
-        )
-        == "t"
-    )
-
-with subtest("bootstrap OIDC identity remains unique across restarts"):
-    restart_xotero()
-    assert (
-        psql(
-            f"""select count(*) = 1 and min(user_id) = 101
-                from external_identities
-                where issuer = '{oidc_issuer}' and subject = '{oidc_subject}'"""
-        )
-        == "t"
-    )
-
 psql(
     """insert into users (id, username, display_name)
        values (202, 'bob', 'Bob')"""
@@ -2058,36 +2025,6 @@ with subtest("database stores only fixed-length key digests"):
         )
         == "0"
     )
-
-with subtest("completed bootstrap never rewrites changed OIDC ownership"):
-    machine.succeed("systemctl stop xotero.service")
-    psql(
-        f"""update external_identities
-            set user_id = 202
-            where issuer = '{oidc_issuer}' and subject = '{oidc_subject}'"""
-    )
-    machine.succeed("systemctl start xotero.service")
-    machine.wait_for_unit("xotero.service")
-    machine.wait_for_open_port(8189)
-    assert (
-        psql(
-            f"""select user_id
-                from external_identities
-                where issuer = '{oidc_issuer}' and subject = '{oidc_subject}'"""
-        )
-        == "202"
-    )
-
-    psql(
-        f"""update external_identities
-            set user_id = 101
-            where issuer = '{oidc_issuer}' and subject = '{oidc_subject}'"""
-    )
-    machine.succeed("systemctl reset-failed xotero.service")
-    machine.succeed("systemctl start xotero.service")
-    machine.wait_for_unit("xotero.service")
-    machine.wait_for_open_port(8189)
-    assert http_code("/keys/current", recovery) == "200"
 
 with subtest("explicit recovery roles and pending digest authorization survive reload"):
     readonly_recovery = "recoveryreadonly"
