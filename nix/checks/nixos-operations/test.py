@@ -1279,6 +1279,14 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     assert migration_state("restored_library") == expected_state
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     verify_restored_session()
+    for item in ("ATTACH22", "OPSZIP22"):
+        path = f"{base}/xotero/web/api/users/101/items/{item}/file/view/url"
+        denied = machine.succeed(
+            "curl -sS --max-time 10 -o /dev/null "
+            "-w '%{http_code}|%{size_download}|%{redirect_url}' "
+            f"{api_headers} {path}"
+        )
+        assert denied == "401|0|", (item, denied)
     assert {
         path: get_json(path, restore_read_key) for path in manifest_paths
     } == manifest
