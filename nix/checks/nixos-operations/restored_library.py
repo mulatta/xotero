@@ -66,15 +66,39 @@ def check_restored_viewer(context, page, grid, origin, digest):
             "/restored-library/"
         )
 
+    failures = []
+    responses = []
+    popups = []
+
+    def target(url):
+        parts = urlsplit(url)
+        return parts.netloc, parts.path
+
+    context.on("page", popups.append)
+    context.on("requestfailed", lambda r: failures.append((target(r.url), r.failure)))
+    context.on("response", lambda r: responses.append((target(r.url), r.status)))
     row = grid.locator(f'[role="row"][data-key="{key}"]')
-    with (
-        page.expect_popup() as opened,
-        context.expect_event(
-            "response", predicate=lambda r: r.url.partition("?")[0] == view_url
-        ) as issued,
-        context.expect_event("response", predicate=restored_object) as fetched,
-    ):
-        row.get_by_text("Restore viewer PDF", exact=True).dblclick()
+    try:
+        with (
+            page.expect_popup() as opened,
+            context.expect_event(
+                "response",
+                predicate=lambda r: (
+                    r.url.partition("?")[0] == view_url and r.request.frame.page != page
+                ),
+            ) as issued,
+            context.expect_event("response", predicate=restored_object) as fetched,
+        ):
+            row.get_by_text("Restore viewer PDF", exact=True).dblclick()
+    except Exception:
+        print(
+            "RESTORED_READER",
+            [target(popup.url) for popup in popups],
+            failures,
+            responses[-30:],
+            file=sys.stderr,
+        )
+        raise
     popup = opened.value
     response = fetched.value
     assert issued.value.request.frame == popup.main_frame
