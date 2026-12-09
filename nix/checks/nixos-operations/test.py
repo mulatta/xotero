@@ -1351,6 +1351,20 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.fail("aws --endpoint-url http://restore:9000 s3 ls")
     restore_aws = "env AWS_CONFIG_FILE=/etc/xotero-test/restore-aws-config aws"
     machine.succeed(f"{restore_aws} s3 mb s3://restored-library")
+    reader_cors = {
+        "CORSRules": [
+            {
+                "AllowedOrigins": ["http://localhost:8190"],
+                "AllowedMethods": ["GET"],
+                "AllowedHeaders": ["Range"],
+                "ExposeHeaders": ["Content-Range"],
+            }
+        ]
+    }
+    machine.succeed(
+        f"{restore_aws} s3api put-bucket-cors --bucket restored-library "
+        f"--cors-configuration {shlex.quote(json.dumps(reader_cors))}"
+    )
     machine.succeed(f"{restore_aws} s3 sync /tmp/library-blobs s3://restored-library")
     original_tables, original_sequences = database_manifest("xotero")
     restored_tables, restored_sequences = database_manifest("restored_library")
