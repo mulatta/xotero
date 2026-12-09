@@ -23,7 +23,7 @@ async fn healthy_endpoint_and_stale_log_do_not_mark_a_new_child_ready() {
 
     let log = tenant.dir.join("probe.log");
     std::fs::write(&log, format!("{marker} {endpoint}\n")).unwrap();
-    let mut child = Process::spawn(Command::new("sleep").arg("5"), &log);
+    let mut child = Process::spawn(Command::new("sleep").arg("infinity"), &log);
     let ready = child
         .ready(
             Probe::HttpAfterLog {
