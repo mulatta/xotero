@@ -1853,6 +1853,8 @@ time.sleep(60)
     start_xotero()
     assert psql(pending_row) == "discarded true true"
     assert register_status(recovery, "STPUPL22", stalled) == "400"
+    assert psql("select count(*) from file where item_key = 'STPUPL22'") == "0"
+    assert get_json("/users/101/items/STPUPL22", recovery)["data"]["key"] == "STPUPL22"
 
 
 with subtest("keyless OIDC starts without an implicit recovery credential"):
