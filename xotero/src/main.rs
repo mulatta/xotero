@@ -228,7 +228,10 @@ async fn run(command: Command) {
     store::reset_interrupted_pending_uploads(&mut startup)
         .await
         .expect("recover interrupted uploads");
-    let pool = sqlx::PgPool::connect(&config.database_url)
+    let pool = config
+        .database_pool
+        .options()
+        .connect(&config.database_url)
         .await
         .expect("connect to database");
     tokio::spawn(async move {
