@@ -315,7 +315,9 @@ try:
     )
     assert sql(startup_snapshot) == preserved
     assert (
-        sql("select version,checksum from _sqlx_migrations order by version")
+        sql(
+            "select version,checksum from _sqlx_migrations order by version"
+        )
         == baseline_checksums
     )
     assert sql("select version from _sqlx_migrations") == [(1,)]
@@ -3597,8 +3599,7 @@ try:
     )
     subprocess.run(
         ["xotero", "migrate"],
-        env=os.environ
-        | {"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database},
+        env=os.environ | {"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database},
         check=True,
     )
 
@@ -3627,16 +3628,8 @@ try:
     environment.pop("XOTERO_RECOVERY_USER_ID", None)
     subprocess.run(
         [
-            "xotero",
-            "init",
-            "--username",
-            "owner",
-            "--display-name",
-            "Owner",
-            "--oidc-issuer",
-            "https://id.example.test",
-            "--oidc-subject",
-            "owner",
+            "xotero", "init", "--username", "owner", "--display-name", "Owner",
+            "--oidc-issuer", "https://id.example.test", "--oidc-subject", "owner",
         ],
         env=environment,
         check=True,
