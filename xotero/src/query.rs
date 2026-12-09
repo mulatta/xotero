@@ -148,6 +148,31 @@ pub enum Sort {
     SearchKeyList,
 }
 
+const ITEM_TITLE_ORDER: &str = r#"(case
+    when item_type in ('letter', 'interview') and (coalesce(data->>'title', '') collate "C") in ('', '0') then (
+        select public.xotero_sort_title('[' || concat_ws('; ',
+            case when cardinality(authors) > 0 then array_to_string(authors, ', ') end,
+            case cardinality(participants)
+                when 0 then label
+                when 1 then prefix || participants[1]
+                when 2 then prefix || participants[1] || ' and ' || participants[2]
+                when 3 then prefix || participants[1] || ', ' || participants[2] || ', and ' || participants[3]
+                else prefix || participants[1] || ' et al.'
+            end,
+            nullif(nullif(data->>'date', ''), '0')
+        ) || ']')
+        from (select
+            case item_type when 'letter' then 'Letter' else 'Interview' end as label,
+            case item_type when 'letter' then 'Letter to ' else 'Interview by ' end as prefix,
+            public.xotero_sort_creators(data->'creators',
+                case item_type when 'letter' then 'author' else 'interviewee' end) as authors,
+            public.xotero_sort_creators(data->'creators',
+                case item_type when 'letter' then 'recipient' else 'interviewer' end) as participants
+        ) names
+    )
+    else sort_title
+end) collate public.xotero_item_sort"#;
+
 impl Sort {
     const ALL: [(&'static str, Sort); 20] = [
         ("dateModified", Sort::DateModified),
@@ -239,7 +264,7 @@ impl Sort {
         Some(match self {
             Sort::DateModified | Sort::ServerDateModified => "data->>'dateModified'",
             Sort::DateAdded | Sort::AddedBy => "data->>'dateAdded'",
-            Sort::Title => "sort_title",
+            Sort::Title => ITEM_TITLE_ORDER,
             Sort::Creator => "sort_creator",
             Sort::Date => "date_year",
             Sort::ItemType => "item_type",
@@ -1147,7 +1172,7 @@ mod tests {
         };
         assert_eq!(
             order("sort=title"),
-            "nullif(sort_title, '') asc nulls first, version asc, key asc"
+            format!("nullif({ITEM_TITLE_ORDER}, '') asc nulls first, version asc, key asc")
         );
         assert_eq!(
             order("sort=date"),

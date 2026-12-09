@@ -857,6 +857,83 @@ async fn facet_counts(
 }
 
 #[tokio::test]
+async fn untitled_letters_sort_by_generated_display_title() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    let rows = json!([
+        {"key": "LTRZUL22", "itemType": "letter",
+         "creators": [{"creatorType": "author", "lastName": "Zulu"}],
+         "tags": [{"tag": "letter-title-sort"}]},
+        {"key": "LTRMID22", "itemType": "book", "title": "Middle",
+         "tags": [{"tag": "letter-title-sort"}]},
+        {"key": "LTRALP22", "itemType": "letter",
+         "creators": [{"creatorType": "author", "lastName": "Alpha"}],
+         "tags": [{"tag": "letter-title-sort"}]},
+        {"key": "LTRDAS22", "itemType": "letter", "title": "-",
+         "creators": [{"creatorType": "author", "lastName": "Zulu"}],
+         "tags": [{"tag": "letter-title-sort"}]}
+    ]);
+    for scope in Scope::BOTH {
+        let version = guarded_write(server, key, scope, "/items", &rows).await;
+        Selection {
+            server,
+            key,
+            version,
+        }
+        .expect(
+            &scope.library().path("/items/top"),
+            Format::Keys,
+            &["LTRDAS22", "LTRALP22", "LTRMID22", "LTRZUL22"],
+            &[
+                ("tag", "letter-title-sort"),
+                ("sort", "title"),
+                ("direction", "asc"),
+            ],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn untitled_interviews_sort_by_interviewee_before_interviewer() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    let rows = json!([
+        {"key": "INTZUL22", "itemType": "interview",
+         "creators": [{"creatorType": "interviewer", "lastName": "Alpha"},
+                      {"creatorType": "interviewee", "lastName": "Zulu"}],
+         "tags": [{"tag": "interview-title-sort"}]},
+        {"key": "INTMID22", "itemType": "book", "title": "Middle",
+         "tags": [{"tag": "interview-title-sort"}]},
+        {"key": "INTALP22", "itemType": "interview",
+         "creators": [{"creatorType": "interviewer", "lastName": "Zulu"},
+                      {"creatorType": "interviewee", "lastName": "Alpha"}],
+         "tags": [{"tag": "interview-title-sort"}]}
+    ]);
+    for scope in Scope::BOTH {
+        let version = guarded_write(server, key, scope, "/items", &rows).await;
+        Selection {
+            server,
+            key,
+            version,
+        }
+        .expect(
+            &scope.library().path("/items/top"),
+            Format::Keys,
+            &["INTALP22", "INTMID22", "INTZUL22"],
+            &[
+                ("tag", "interview-title-sort"),
+                ("sort", "title"),
+                ("direction", "asc"),
+            ],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn scoped_tags_count_matching_visible_items() {
     let outsiders = with_outsiders().await;
     let server = &outsiders.listing.server;
