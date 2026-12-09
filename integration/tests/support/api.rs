@@ -1,10 +1,13 @@
 use std::fmt;
+use std::time::Duration;
 
 use reqwest::header::{HeaderMap, CONTENT_TYPE};
 use reqwest::{redirect, Client, Method, RequestBuilder, StatusCode};
 use serde_json::Value;
 
 use super::ids::{ApiToken, LibraryVersion};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HeaderError {
@@ -22,6 +25,7 @@ impl Api {
     pub fn new(base: String) -> Self {
         let http = Client::builder()
             .redirect(redirect::Policy::none())
+            .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("build HTTP client");
         Self { http, base }

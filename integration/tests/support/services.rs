@@ -1,7 +1,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -13,6 +14,7 @@ use super::process::{NotReady, Probe, Process};
 pub const S3_ACCESS_KEY: &str = "rustfsadmin";
 pub const S3_SECRET_KEY: &str = "rustfsadmin";
 pub const S3_REGION: &str = "us-east-1";
+const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 static SHARED: OnceCell<Services> = OnceCell::const_new();
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -128,7 +130,15 @@ impl Services {
             .stdout(Stdio::piped())
             .spawn()
             .expect("start psql session");
-        let output = BufReader::new(child.stdout.take().expect("psql stdout"));
+        let stdout = BufReader::new(child.stdout.take().expect("psql stdout"));
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Session { child, output }
     }
 
@@ -155,7 +165,7 @@ impl Services {
 
 pub struct Session {
     child: Child,
-    output: BufReader<ChildStdout>,
+    output: Receiver<String>,
 }
 
 impl Session {
@@ -171,10 +181,13 @@ impl Session {
     }
 
     pub fn receive(&mut self) -> String {
-        let mut line = String::new();
-        let count = self.output.read_line(&mut line).expect("read psql output");
-        assert!(count > 0, "psql session ended");
-        line.trim().to_owned()
+        match self.output.recv_timeout(SESSION_TIMEOUT) {
+            Ok(line) => line.trim().to_owned(),
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("psql printed nothing for {SESSION_TIMEOUT:?}")
+            }
+            Err(RecvTimeoutError::Disconnected) => panic!("psql session ended"),
+        }
     }
 }
 
