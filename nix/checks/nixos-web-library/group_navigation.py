@@ -607,6 +607,7 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         assert snapshot(db) == stored
 
         group_tag = "Group edit fixture tag"
+        owner.reload()
         open_book(owner, 909, editor_title)
         tags_tab = owner.get_by_role("tab", name="Tags", exact=True)
         tags_tab.click()
