@@ -174,9 +174,10 @@ const NOTE_TITLE: &str = r#"case when item_type = 'note' and jsonb_typeof(data->
     from (select convert_to(split_part(
         case when strpos(note_text, '&') = 0 then note_text else (
             select string_agg(case
-                when codepoint in (9, 10, 13) or codepoint between 32 and 126
+                when codepoint <> 39 and (
+                    codepoint in (9, 10, 13) or codepoint between 32 and 126
                     or codepoint between 160 and 55295 or codepoint between 57344 and 1114111
-                    then chr(codepoint)
+                ) then chr(codepoint)
                 when parts[4] = 'lt' then '<'
                 when parts[4] = 'gt' then '>'
                 when parts[4] = 'quot' then '"'

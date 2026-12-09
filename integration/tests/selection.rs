@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
 use reqwest::{Method, StatusCode, Url};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::support::api::{HeaderError, Response};
 use crate::support::fixtures::{
-    bob, listing_server, send_fixture, with_recovery_key, BobKey, Listing, Scope,
+    BobKey, Listing, Scope, bob, listing_server, send_fixture, with_recovery_key,
 };
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
-use crate::support::seed::{digest, BOB};
-use crate::support::server::{Server, OWNER, OWNER_LIBRARY};
+use crate::support::seed::{BOB, digest};
+use crate::support::server::{OWNER, OWNER_LIBRARY, Server};
 use crate::support::write_report::{Outcome, WriteReport};
 
 const PERSONAL: Library = Library::User(OWNER);
@@ -486,28 +486,47 @@ async fn standalone_note_titles_sort_with_book_titles() {
         {"key": "SRTGAM22", "itemType": "note", "note": "<p>&#71;amma</p>",
          "tags": [{"tag": "standalone-title-sort"}]},
         {"key": "SRTMEG22", "itemType": "note", "note": "<p>&#x4F;mega</p>",
-         "tags": [{"tag": "standalone-title-sort"}]}
+         "tags": [{"tag": "standalone-title-sort"}]},
+        {"key": "SRTQTE22", "itemType": "note", "note": "<p>&#39;Zulu</p>"}
     ]);
     for scope in Scope::BOTH {
         let version = guarded_write(server, key, scope, "/items", &rows).await;
-        Selection {
+        let selection = Selection {
             server,
             key,
             version,
-        }
-        .expect(
-            &scope.library().path("/items/top"),
-            Format::Keys,
-            &[
-                "SRTALP22", "SRTBET22", "SRTBBK22", "SRTGAM22", "SRTMEG22", "SRTZEB22",
-            ],
-            &[
-                ("tag", "standalone-title-sort"),
-                ("sort", "title"),
-                ("direction", "asc"),
-            ],
-        )
-        .await;
+        };
+        let path = scope.library().path("/items/top");
+        selection
+            .expect(
+                &path,
+                Format::Keys,
+                &[
+                    "SRTALP22", "SRTBET22", "SRTBBK22", "SRTGAM22", "SRTMEG22", "SRTZEB22",
+                ],
+                &[
+                    ("tag", "standalone-title-sort"),
+                    ("sort", "title"),
+                    ("direction", "asc"),
+                ],
+            )
+            .await;
+        selection
+            .expect(
+                &path,
+                Format::Keys,
+                &["SRTQTE22"],
+                &[("q", "&#39;Zulu"), ("qmode", "titleCreatorYear")],
+            )
+            .await;
+        selection
+            .expect(
+                &path,
+                Format::Keys,
+                &[],
+                &[("q", "'Zulu"), ("qmode", "titleCreatorYear")],
+            )
+            .await;
     }
 }
 
