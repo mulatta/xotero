@@ -1410,7 +1410,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.succeed("systemctl daemon-reload")
 
 
-with subtest("a newer database backup leaves the original dump intact"):
+with subtest("a newer backup leaves the original database and blobs intact"):
     original_digest = machine.succeed("sha256sum /tmp/library.dump")
     psql(
         """with bumped as (update library set version = version + 1 where id = 1
@@ -1428,6 +1428,29 @@ with subtest("a newer database backup leaves the original dump intact"):
     assert psql(witness, "newer_restore") == "2"
     assert psql(witness, "xotero") == ""
     assert machine.succeed("sha256sum /tmp/library.dump") == original_digest
+
+    def backed_up_digest(directory, blob_key):
+        path = shlex.quote(f"{directory}/{blob_key}")
+        return machine.succeed(f"sha256sum {path}").split()[0]
+
+    preserved = {}
+    for item, content in (
+        ("ATTACH22", attachment),
+        ("OPSZIP22", archive_bytes),
+        ("OPSRPL22", replacement),
+    ):
+        blob_key = psql(
+            f"select blob_key from file where item_key = '{item}'", "newer_restore"
+        )
+        digest = hashlib.sha256(content).hexdigest()
+        assert backed_up_digest("/tmp/library-blobs", blob_key) == digest
+        preserved[blob_key] = digest
+    machine.succeed(
+        f"{restore_aws} s3 sync s3://restored-library /tmp/library-next-blobs"
+    )
+    for blob_key, digest in preserved.items():
+        assert backed_up_digest("/tmp/library-next-blobs", blob_key) == digest
+        assert backed_up_digest("/tmp/library-blobs", blob_key) == digest
 
 
 oidc = (
