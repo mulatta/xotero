@@ -728,6 +728,7 @@ async fn overlapping_registrations_publish_one_candidate(server: &Server<'_>) {
             candidate(server, item, contents[1], Some(&baseline.md5)).await
         };
         let candidates = [first, second];
+        assert!(candidates.iter().all(|c| c.md5 != baseline.md5));
         let version = server.library_version(OWNER_LIBRARY);
         let (lock, fragment) = if same_token {
             (
@@ -1138,6 +1139,7 @@ async fn batch_removal_locks_every_blob_before_retiring(
         batch.keys[0], batch.keys[1]
     )))
     .expect("ordered blob locks");
+    assert_ne!(ordered[0].2, ordered[1].2, "{ordered:?}");
     let holder = Holder::begin(
         server,
         &format!(
