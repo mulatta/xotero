@@ -106,6 +106,16 @@ impl Services {
         Tenant { name, dir }
     }
 
+    pub fn sql_errors(&self, database: &str, sqlstate: &str) -> Vec<String> {
+        let prefix = format!("{database}|{sqlstate}|");
+        self.postgres
+            .log()
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix)?.strip_prefix("ERROR:  "))
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub fn psql(&self, user: &str, database: &str, sql: &str) -> String {
         let output = Command::new("psql")
             .arg("--host")
@@ -155,7 +165,8 @@ async fn start_postgres(root: &Path) -> Process {
             .arg("-k")
             .arg(root)
             .args(["-c", "listen_addresses=", "-c", "fsync=off"])
-            .args(["-c", "max_connections=300"]),
+            .args(["-c", "max_connections=300"])
+            .args(["-c", "log_line_prefix=%d|%e|"]),
         &root.join("postgres.log"),
     );
     postgres

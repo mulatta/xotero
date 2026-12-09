@@ -1,12 +1,13 @@
 use sha2::{Digest, Sha256};
 
-use super::ids::{ApiToken, LibraryId, UserId};
+use super::ids::{ApiToken, GroupId, LibraryId, UserId};
 use super::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use super::services::Services;
 
 pub const BOB: UserId = UserId::new(202);
 pub const BOB_LIBRARY: LibraryId = LibraryId::new(22);
-const GROUP_LIBRARY: LibraryId = LibraryId::new(33);
+pub const GROUP: GroupId = GroupId::new(303);
+pub const GROUP_LIBRARY: LibraryId = LibraryId::new(33);
 
 pub struct DbKey {
     pub id: i64,
@@ -90,12 +91,12 @@ fn key_auth(server: &Server) -> KeyAuth {
         insert into groups
         (id, library_id, owner_user_id, name, description, url, type,
          library_reading, library_editing, file_editing, version, created_at, updated_at)
-        values (303, {GROUP_LIBRARY}, {owner}, 'Alice Research Group', 'Private collaboration fixture',
+        values ({GROUP}, {GROUP_LIBRARY}, {owner}, 'Alice Research Group', 'Private collaboration fixture',
                 'https://groups.example.test/alice-research', 'Private',
                 'members', 'admins', 'admins', 4,
                 '2024-01-02 03:04:05+00', '2024-02-03 04:05:06+00');
         insert into group_memberships (group_id, user_id, role)
-        values (303, {owner}, 'owner'), (303, {BOB}, 'member');
+        values ({GROUP}, {owner}, 'owner'), ({GROUP}, {BOB}, 'member');
         insert into object (library_id, kind, key, version, data) values
         ({GROUP_LIBRARY}, 'item', 'GRPBKK22', 17,
          '{{"key":"GRPBKK22","version":17,"itemType":"book","title":"Group fixture item"}}'),
@@ -143,7 +144,7 @@ fn key_auth(server: &Server) -> KeyAuth {
         insert into api_key_all_groups_permissions (api_key_id, library, write)
         values ({owner_id}, true, true);
         insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
-        values ({reader_id}, {BOB}, 303, true, false);
+        values ({reader_id}, {BOB}, {GROUP}, true, false);
         update api_keys set revoked_at = now() where id = {revoked_id}"#,
         owner_id = keys.owner.id,
         owner_hash = digest(&keys.owner),

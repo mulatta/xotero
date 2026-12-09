@@ -20,6 +20,7 @@ RUST_TEST = r"(?m)^\s*#\[tokio::test\]\s*async fn {}\("
 RUST_TESTS = "integration/tests/"
 PROOF_UNITS = {
     "integration/tests/keys.rs": RUST_TEST,
+    "integration/tests/version_faults.rs": RUST_TEST,
     "nix/checks/nixos-exports/driver.py": SUBTEST_HEADER,
     "nix/checks/nixos-sync/test.py": SUBTEST_HEADER,
     "nix/checks/nixos-key-auth/test.py": SUBTEST_HEADER,

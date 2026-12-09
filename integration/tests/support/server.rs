@@ -192,6 +192,10 @@ impl<'s> Server<'s> {
             .psql(&self.tenant.name, &self.tenant.name, sql)
     }
 
+    pub fn sql_errors(&self, sqlstate: &str) -> Vec<String> {
+        self.services.sql_errors(&self.tenant.name, sqlstate)
+    }
+
     pub fn library_version(&self, id: LibraryId) -> LibraryVersion {
         let version = self.sql(&format!("select version from library where id = {id}"));
         LibraryVersion::new(version.parse().expect("library version is an integer"))

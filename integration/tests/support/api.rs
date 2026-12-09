@@ -6,6 +6,13 @@ use serde_json::Value;
 
 use super::ids::{ApiToken, LibraryVersion};
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum HeaderError {
+    Missing,
+    Duplicate,
+    Invalid(String),
+}
+
 pub struct Api {
     http: Client,
     base: String,
@@ -21,26 +28,26 @@ impl Api {
     }
 
     pub fn get(&self, path: &str) -> Request {
-        self.zotero(Method::GET, path)
+        self.request(Method::GET, path)
     }
 
     pub fn post(&self, path: &str) -> Request {
-        self.zotero(Method::POST, path)
+        self.request(Method::POST, path)
     }
 
     pub fn patch(&self, path: &str) -> Request {
-        self.zotero(Method::PATCH, path)
+        self.request(Method::PATCH, path)
     }
 
     pub fn delete(&self, path: &str) -> Request {
-        self.zotero(Method::DELETE, path)
+        self.request(Method::DELETE, path)
     }
 
     pub fn url(&self, method: Method, url: &str) -> Request {
         Request(self.http.request(method, url))
     }
 
-    fn zotero(&self, method: Method, path: &str) -> Request {
+    pub fn request(&self, method: Method, path: &str) -> Request {
         let request = self.http.request(method, format!("{}{path}", self.base));
         Request(request.header("Zotero-API-Version", "3"))
     }
@@ -108,6 +115,21 @@ impl Response {
         self.headers
             .get(name)
             .map(|value| value.to_str().expect("ASCII header value"))
+    }
+
+    pub fn version(&self) -> Result<LibraryVersion, HeaderError> {
+        let mut values = self.headers.get_all("Last-Modified-Version").iter();
+        let value = values.next().ok_or(HeaderError::Missing)?;
+        if values.next().is_some() {
+            return Err(HeaderError::Duplicate);
+        }
+        let text = String::from_utf8_lossy(value.as_bytes());
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(HeaderError::Invalid(text.into_owned()));
+        }
+        text.parse()
+            .map(LibraryVersion::new)
+            .map_err(|_| HeaderError::Invalid(text.into_owned()))
     }
 }
 

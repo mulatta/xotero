@@ -21,6 +21,22 @@ impl fmt::Display for UserId {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupId(i64);
+
+impl GroupId {
+    pub const fn new(value: i64) -> Self {
+        assert!(value > 0, "group IDs are positive");
+        Self(value)
+    }
+}
+
+impl fmt::Display for GroupId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LibraryId(i64);
 
 impl LibraryId {
@@ -44,6 +60,10 @@ impl LibraryVersion {
         assert!(value >= 0, "library versions are not negative");
         Self(value)
     }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
 }
 
 impl fmt::Display for LibraryVersion {
@@ -55,12 +75,14 @@ impl fmt::Display for LibraryVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Library {
     User(UserId),
+    Group(GroupId),
 }
 
 impl Library {
     pub fn path(self, rest: &str) -> String {
         match self {
             Library::User(user) => format!("/users/{user}{rest}"),
+            Library::Group(group) => format!("/groups/{group}{rest}"),
         }
     }
 }
