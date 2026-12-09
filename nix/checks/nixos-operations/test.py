@@ -35,7 +35,35 @@ init_args = (
     "--oidc-subject",
     "alice-subject",
 )
-attachment = b"%PDF-1.4\nFixture attachment\n"
+
+
+def restored_pdf_fixture() -> bytes:
+    stream = b"BT /F1 16 Tf 30 100 Td (Restored fixture attachment) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 160] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"endstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, contents in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{number} 0 obj\n".encode() + contents + b"\nendobj\n")
+    xref = len(pdf)
+    size = len(objects) + 1
+    pdf.extend(f"xref\n0 {size}\n0000000000 65535 f \n".encode())
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(
+        f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+    return bytes(pdf)
+
+
+attachment = restored_pdf_fixture()
 before_replacement = b"%PDF-1.4\nBefore replacement\n"
 replacement = b"%PDF-1.4\nReplacement attachment\n"
 archive_content = b"Preserved compressed attachment\n"
