@@ -58,7 +58,34 @@ pub fn incomplete_body(
     send(address, &lines).status
 }
 
+pub fn exchange(
+    address: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (Head, Vec<u8>) {
+    let mut lines = vec![
+        format!("{method} {path} HTTP/1.1"),
+        format!("Host: {address}"),
+        "Connection: close".to_owned(),
+    ];
+    lines.extend(
+        headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}")),
+    );
+    let (mut stream, head, mut body) = open(address, &lines);
+    stream
+        .read_to_end(&mut body)
+        .unwrap_or_else(|e| panic!("{} body: {e}", lines[0]));
+    (head, body)
+}
+
 fn send(address: &str, lines: &[String]) -> Head {
+    open(address, lines).1
+}
+
+fn open(address: &str, lines: &[String]) -> (TcpStream, Head, Vec<u8>) {
     let mut stream = TcpStream::connect(address).expect("connect to xotero");
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -93,5 +120,6 @@ fn send(address: &str, lines: &[String]) -> Head {
             (name.to_owned(), value.trim().to_owned())
         })
         .collect();
-    Head { status, headers }
+    let rest = received[end + 4..].to_vec();
+    (stream, Head { status, headers }, rest)
 }

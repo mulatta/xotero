@@ -1,10 +1,11 @@
 use reqwest::{Method, StatusCode};
 use serde_json::{Map, Value};
 
-use super::ids::ObjectKey;
+use super::ids::{Library, ObjectKey};
 
 pub struct Fixtures {
     scope: &'static str,
+    library: Library,
     entries: Vec<Value>,
 }
 
@@ -30,10 +31,14 @@ pub struct Response {
 }
 
 impl Fixtures {
-    pub fn new(scope: &'static str, text: &str) -> Self {
+    pub fn new(scope: &'static str, library: Library, text: &str) -> Self {
         let entries =
             serde_json::from_str(text).unwrap_or_else(|error| panic!("{scope} fixtures: {error}"));
-        Self { scope, entries }
+        Self {
+            scope,
+            library,
+            entries,
+        }
     }
 
     pub fn get(&self, suffix: &str) -> Fixture {
@@ -46,11 +51,16 @@ impl Fixtures {
         assert_eq!(field(entry, "scope"), self.scope, "{contract} scope");
         let request = field(entry, "request");
         let response = field(entry, "response");
+        let path = text(field(request, "path"));
+        assert!(
+            path.starts_with(&self.library.path("/")),
+            "{contract} requests {path}"
+        );
         Fixture {
             request: Request {
                 method: Method::from_bytes(text(field(request, "method")).as_bytes())
                     .unwrap_or_else(|error| panic!("{contract} method: {error}")),
-                path: text(field(request, "path")).to_owned(),
+                path: path.to_owned(),
                 query: query(object(field(request, "query"))),
                 headers: strings(object(field(request, "headers"))),
                 body: field(request, "body").clone(),

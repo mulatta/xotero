@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode, Url};
 use serde_json::{json, Map, Value};
@@ -6,7 +7,8 @@ use serde_json::{json, Map, Value};
 use crate::support::api::{Api, HeaderError, Request, Response};
 use crate::support::fixtures::{Fixture, Fixtures};
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
-use crate::support::seed::{digest, GROUP, GROUP_LIBRARY};
+use crate::support::raw;
+use crate::support::seed::{digest, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
 use crate::support::server::{Keys, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 
@@ -60,6 +62,37 @@ const LISTINGS: [&str; 42] = [
     "unsupported.atom",
     "unsupported.invalid-sort",
 ];
+
+#[derive(Clone, Copy, Debug)]
+enum Scope {
+    Personal,
+    PrivateGroup,
+}
+
+impl Scope {
+    const BOTH: [Scope; 2] = [Scope::Personal, Scope::PrivateGroup];
+
+    fn library(self) -> Library {
+        match self {
+            Scope::Personal => Library::User(OWNER),
+            Scope::PrivateGroup => Library::Group(GROUP),
+        }
+    }
+
+    fn id(self) -> LibraryId {
+        match self {
+            Scope::Personal => OWNER_LIBRARY,
+            Scope::PrivateGroup => GROUP_LIBRARY,
+        }
+    }
+
+    fn fixtures(self) -> Fixtures {
+        match self {
+            Scope::Personal => Fixtures::new("personal", self.library(), PERSONAL_FIXTURES),
+            Scope::PrivateGroup => Fixtures::new("private-group", self.library(), GROUP_FIXTURES),
+        }
+    }
+}
 
 struct Listing {
     server: Server<'static>,
@@ -140,9 +173,25 @@ fn seed_historical_listing(server: &Server, library: LibraryId) {
     ));
 }
 
-fn get(api: &Api, url: &Url, fixture: &Fixture, key: &ApiToken) -> Request {
+async fn seeded(scope: Scope) -> Listing {
+    let listing = listing_server().await;
+    seed_historical_listing(&listing.server, scope.id());
+    listing
+}
+
+fn insert_item(server: &Server, library: LibraryId, data: &Value) {
+    server.sql(&format!(
+        "insert into object (library_id, kind, key, version, data)
+         values ({library}, 'item', '{key}', {version}, '{data}')",
+        key = data["key"].as_str().expect("item key"),
+        version = data["version"].as_i64().expect("item version"),
+        data = data.to_string().replace('\'', "''"),
+    ));
+}
+
+fn fixture_request(api: &Api, url: &Url, fixture: &Fixture, key: &ApiToken) -> Request {
     fixture.request.headers.iter().fold(
-        api.url(Method::GET, url.as_str()),
+        api.url(fixture.request.method.clone(), url.as_str()),
         |request, (name, value)| {
             if name.eq_ignore_ascii_case("Zotero-API-Key") {
                 request.key(key)
@@ -200,7 +249,7 @@ async fn replay(listing: &Listing, fixture: &Fixture) {
             .unwrap_or_else(|error| panic!("{contract} URL: {error}"))
     };
 
-    let response = get(&api, &url(&request.query), fixture, &listing.key)
+    let response = fixture_request(&api, &url(&request.query), fixture, &listing.key)
         .send()
         .await;
     assert_eq!(
@@ -253,7 +302,9 @@ async fn replay(listing: &Listing, fixture: &Fixture) {
     let mut page = Some(url(&query));
     let mut seen = Vec::new();
     while let Some(next) = page {
-        let response = get(&api, &next, fixture, &listing.key).send().await;
+        let response = fixture_request(&api, &next, fixture, &listing.key)
+            .send()
+            .await;
         assert_eq!(
             response.status,
             StatusCode::OK,
@@ -267,40 +318,584 @@ async fn replay(listing: &Listing, fixture: &Fixture) {
     assert_eq!(&seen, sequence, "{contract}");
 }
 
-async fn replay_listings(library: Library, id: LibraryId, scope: &'static str, text: &str) {
-    let listing = listing_server().await;
-    seed_historical_listing(&listing.server, id);
-    let fixtures = Fixtures::new(scope, text);
+async fn replay_listings(scope: Scope) {
+    let listing = seeded(scope).await;
+    let fixtures = scope.fixtures();
     for suffix in LISTINGS {
-        let fixture = fixtures.get(suffix);
-        assert!(
-            fixture.request.path.starts_with(&library.path("/")),
-            "{} requests {}",
-            fixture.contract,
-            fixture.request.path
-        );
-        replay(&listing, &fixture).await;
+        replay(&listing, &fixtures.get(suffix)).await;
     }
 }
 
 #[tokio::test]
 async fn personal_listings_match_the_22a_fixtures() {
-    replay_listings(
-        Library::User(OWNER),
-        OWNER_LIBRARY,
-        "personal",
-        PERSONAL_FIXTURES,
-    )
-    .await;
+    replay_listings(Scope::Personal).await;
 }
 
 #[tokio::test]
 async fn private_group_listings_match_the_22a_fixtures() {
-    replay_listings(
-        Library::Group(GROUP),
-        GROUP_LIBRARY,
-        "private-group",
-        GROUP_FIXTURES,
+    replay_listings(Scope::PrivateGroup).await;
+}
+
+fn rejection_state(server: &Server) -> String {
+    server.sql(
+        "select json_build_array(
+           (select json_agg(l order by id) from library l),
+           (select json_agg(o order by library_id, kind, key) from object o),
+           (select json_agg(d order by library_id, kind, key) from deletion d))",
     )
-    .await;
+}
+
+fn expected_header<'f>(fixture: &'f Fixture, name: &str) -> Result<&'f str, HeaderError> {
+    fixture
+        .response
+        .headers
+        .iter()
+        .find(|(expected, _)| expected.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+        .ok_or(HeaderError::Missing)
+}
+
+#[tokio::test]
+async fn single_item_patch_rejections_match_the_22a_fixtures() {
+    for scope in Scope::BOTH {
+        let listing = seeded(scope).await;
+        let server = &listing.server;
+        let fixtures = scope.fixtures();
+        assert_eq!(
+            server.sql(&format!(
+                "select l.version || ':' || o.version from library l
+                 join object o on o.library_id = l.id
+                 where l.id = {} and o.kind = 'item' and o.key = 'BQQK2222'",
+                scope.id()
+            )),
+            "18:18",
+            "{scope:?} library and BQQK2222 versions"
+        );
+        let before = rejection_state(server);
+        let api = server.api();
+        for suffix in [
+            "failure.stale-object",
+            "failure.absent-condition",
+            "failure.malformed-object",
+        ] {
+            let fixture = fixtures.get(suffix);
+            let contract = &fixture.contract;
+            assert_eq!(fixture.request.method, Method::PATCH, "{contract}");
+            assert!(fixture.request.query.is_empty(), "{contract}");
+            let url = Url::parse(&format!("{}{}", server.public_url(), fixture.request.path))
+                .unwrap_or_else(|error| panic!("{contract} URL: {error}"));
+            let response = fixture_request(&api, &url, &fixture, &listing.key)
+                .json(&fixture.request.body)
+                .send()
+                .await;
+            assert_eq!(
+                response.status, fixture.response.status,
+                "{contract}: {response:?}"
+            );
+            assert_eq!(response.json(), fixture.response.body, "{contract}");
+            for name in ["Content-Type", "Last-Modified-Version"] {
+                assert_eq!(
+                    response.single(name),
+                    expected_header(&fixture, name),
+                    "{contract} {name}"
+                );
+            }
+            assert_eq!(
+                rejection_state(server),
+                before,
+                "{contract} changed the database"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn tag_and_item_listings_match_the_22a_fixtures() {
+    for scope in Scope::BOTH {
+        let listing = seeded(scope).await;
+        insert_item(
+            &listing.server,
+            scope.id(),
+            &json!({
+                "key": "TAND2222",
+                "version": 18,
+                "itemType": "book",
+                "title": "Both tags",
+                "tags": [{"tag": "systems", "type": 0}, {"tag": "history", "type": 0}],
+            }),
+        );
+        replay(&listing, &scope.fixtures().get("items.tag-and")).await;
+    }
+}
+
+#[tokio::test]
+async fn indexed_attachments_match_the_full_text_search_fixtures() {
+    for (scope, key) in [
+        (Scope::Personal, "FTMAT222"),
+        (Scope::PrivateGroup, "FTMAT223"),
+    ] {
+        let listing = seeded(scope).await;
+        insert_item(
+            &listing.server,
+            scope.id(),
+            &json!({
+                "key": key,
+                "version": 18,
+                "itemType": "attachment",
+                "linkMode": "linked_file",
+                "title": "Indexed document",
+                "contentType": "text/plain",
+            }),
+        );
+        let api = listing.server.api();
+        let search = api
+            .get(
+                &scope
+                    .library()
+                    .path("/items?format=json&q=mathematics&qmode=everything"),
+            )
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(search.status, StatusCode::OK, "{scope:?}: {search:?}");
+        assert_eq!(search.json(), json!([]), "{scope:?}");
+        assert_eq!(search.single("Total-Results"), Ok("0"), "{scope:?}");
+        let put = api
+            .request(
+                Method::PUT,
+                &scope.library().path(&format!("/items/{key}/fulltext")),
+            )
+            .key(&listing.key)
+            .json(&json!({"content": "notes on mathematics"}))
+            .send()
+            .await;
+        assert_eq!(put.status, StatusCode::NO_CONTENT, "{scope:?}: {put:?}");
+        replay(&listing, &scope.fixtures().get("items.query-fulltext")).await;
+    }
+}
+
+#[tokio::test]
+async fn personal_my_publications_listings_match_the_fixtures() {
+    let listing = seeded(Scope::Personal).await;
+    listing.server.sql(&format!(
+        r#"update object set data = data || '{{"inPublications":true}}'::jsonb
+           where library_id = {OWNER_LIBRARY} and kind = 'item' and key = 'BQQK2222'"#
+    ));
+    let fixtures = Scope::Personal.fixtures();
+    for suffix in [
+        "publications-top.json",
+        "publications-top.keys",
+        "tags.publications",
+    ] {
+        replay(&listing, &fixtures.get(suffix)).await;
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_item_listings_respect_trash_filters() {
+    let seed = listing_seed();
+    let mut all: Vec<ObjectKey> = seed["writes"]
+        .as_array()
+        .expect("seed writes")
+        .iter()
+        .filter(|write| write["path_suffix"] == "/items")
+        .flat_map(|write| write["body"].as_array().expect("seed write body"))
+        .map(|item| ObjectKey::new(item["key"].as_str().expect("seed item key")))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    let trash = vec![ObjectKey::new("TRSH2222")];
+    let active: Vec<ObjectKey> = all
+        .iter()
+        .copied()
+        .filter(|key| !trash.contains(key))
+        .collect();
+    for scope in Scope::BOTH {
+        let listing = seeded(scope).await;
+        let api = listing.server.api();
+        for (suffix, expected) in [
+            ("/items?format=keys", &active),
+            ("/items?format=keys&includeTrashed=0", &active),
+            ("/items?format=keys&includeTrashed=1", &all),
+            ("/items/trash?format=keys&includeTrashed=1", &trash),
+        ] {
+            let response = api
+                .get(&scope.library().path(suffix))
+                .key(&listing.key)
+                .send()
+                .await;
+            assert_eq!(
+                response.status,
+                StatusCode::OK,
+                "{scope:?} {suffix}: {response:?}"
+            );
+            let mut keys = listed_keys("keys", &response);
+            keys.sort_unstable();
+            assert_eq!(&keys, expected, "{scope:?} {suffix}");
+            assert_eq!(
+                response.single("Total-Results"),
+                Ok(expected.len().to_string().as_str()),
+                "{scope:?} {suffix}"
+            );
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Changes {
+    total: usize,
+    version: LibraryVersion,
+    body: Value,
+}
+
+async fn personal_changes(api: &Api, key: &ApiToken, since: LibraryVersion) -> Changes {
+    let response = api
+        .get(&Library::User(OWNER).path(&format!("/items?since={since}")))
+        .key(key)
+        .send()
+        .await;
+    assert_eq!(
+        response.status,
+        StatusCode::OK,
+        "since {since}: {response:?}"
+    );
+    Changes {
+        total: response
+            .single("Total-Results")
+            .expect("one Total-Results")
+            .parse()
+            .expect("Total-Results is a count"),
+        version: response.version().expect("one Last-Modified-Version"),
+        body: response.json(),
+    }
+}
+
+const SNAPSHOT_GATE: i64 = 22022;
+
+#[tokio::test]
+async fn a_concurrent_item_write_leaves_the_in_flight_listing_and_its_version_consistent() {
+    let listing = seeded(Scope::Personal).await;
+    let server = &listing.server;
+    let api = server.api();
+    let since = LibraryVersion::new(17);
+    let old = personal_changes(&api, &listing.key, since).await;
+    assert_eq!(
+        (
+            old.total,
+            old.version,
+            &old.body[0]["key"],
+            &old.body[0]["meta"]["numChildren"]
+        ),
+        (1, LibraryVersion::new(18), &json!("BQQK2222"), &json!(1)),
+        "{old:?}"
+    );
+    assert_eq!(old.body.as_array().map(Vec::len), Some(1), "{old:?}");
+
+    let shadow = server.sql("select current_user");
+    server.sql(&format!(
+        "create schema {shadow};
+         create table {shadow}.library as select * from public.library;
+         create table {shadow}.snapshot_items (like public.object including generated);
+         insert into {shadow}.snapshot_items (library_id, kind, key, version, data)
+         select library_id, kind, key, version, data from public.object
+         where library_id = {OWNER_LIBRARY};
+         create view {shadow}.object as select i.* from {shadow}.snapshot_items i
+         cross join pg_advisory_xact_lock_shared({SNAPSHOT_GATE})"
+    ));
+
+    let mut writer = server.session();
+    let writer_pid = writer.query("select pg_backend_pid();");
+    assert_eq!(
+        writer.query(&format!(
+            "begin; select 'held' from pg_advisory_xact_lock({SNAPSHOT_GATE});"
+        )),
+        "held"
+    );
+    let pending = {
+        let (api, key) = (server.api(), listing.key.clone());
+        tokio::spawn(async move { personal_changes(&api, &key, since).await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while server.sql(&format!(
+        "select exists (select from pg_locks where locktype = 'advisory' and not granted
+                        and {writer_pid} = any(pg_blocking_pids(pid)))"
+    )) != "t"
+    {
+        assert!(!pending.is_finished(), "the listing bypassed the gate");
+        assert!(
+            Instant::now() < deadline,
+            "the listing did not wait for the writer"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        writer.query(&format!(
+            r#"update {shadow}.library set version = 19 where id = {OWNER_LIBRARY};
+               insert into {shadow}.snapshot_items (library_id, kind, key, version, data)
+               values ({OWNER_LIBRARY}, 'item', 'SNAP2222', 19,
+                       '{{"key":"SNAP2222","version":19,"itemType":"note","parentItem":"BQQK2222"}}');
+               commit; select 'released';"#
+        )),
+        "released"
+    );
+    let first = pending.await.expect("listing task");
+    assert_eq!(first, old, "the in-flight listing kept its snapshot");
+
+    let now = personal_changes(&api, &listing.key, since).await;
+    let by_key: BTreeMap<&str, &Value> = now
+        .body
+        .as_array()
+        .expect("listing is a list")
+        .iter()
+        .map(|item| (item["key"].as_str().expect("item key"), item))
+        .collect();
+    assert_eq!(
+        (
+            now.total,
+            now.version,
+            by_key.keys().copied().collect::<Vec<_>>()
+        ),
+        (2, LibraryVersion::new(19), vec!["BQQK2222", "SNAP2222"]),
+        "{now:?}"
+    );
+    assert_eq!(by_key["BQQK2222"]["meta"]["numChildren"], 2, "{now:?}");
+    assert_eq!(by_key["SNAP2222"]["version"], 19, "{now:?}");
+    let refresh = personal_changes(&api, &listing.key, first.version).await;
+    assert_eq!(
+        refresh,
+        Changes {
+            total: 1,
+            version: LibraryVersion::new(19),
+            body: json!([by_key["SNAP2222"]]),
+        }
+    );
+}
+
+struct Reader<'a> {
+    api: Api,
+    address: String,
+    key: &'a ApiToken,
+}
+
+impl Reader<'_> {
+    async fn get(&self, path: &str, modified_since: Option<&str>) -> Response {
+        let request = self.api.get(path).key(self.key);
+        match modified_since {
+            Some(cursor) => request.header("If-Modified-Since-Version", cursor),
+            None => request,
+        }
+        .send()
+        .await
+    }
+
+    fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        key: &ApiToken,
+        modified_since: Option<&str>,
+    ) -> (raw::Head, Vec<u8>) {
+        let mut headers = vec![
+            ("Zotero-API-Key", key.as_str()),
+            ("Zotero-API-Version", "3"),
+        ];
+        headers.extend(modified_since.map(|cursor| ("If-Modified-Since-Version", cursor)));
+        raw::exchange(&self.address, method, path, &headers)
+    }
+}
+
+#[tokio::test]
+async fn single_object_get_and_head_use_the_authorized_library_and_object_version() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    for scope in Scope::BOTH {
+        seed_historical_listing(server, scope.id());
+    }
+    let bob = ApiToken::new("bob-desktop-key");
+    let bob_no_notes = ApiToken::new("bob-no-notes-writer");
+    server.sql(&format!(
+        r#"insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+           insert into library (id, version, kind) values ({BOB_LIBRARY}, 3, 'personal');
+           insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});
+           insert into object (library_id, kind, key, version, data)
+           values ({BOB_LIBRARY}, 'item', 'NTEDEL23', 3,
+                   '{{"key":"NTEDEL23","version":3,"itemType":"note","note":"visible"}}');
+           insert into api_keys (id, user_id, name, token_hash) values
+           (7201, {BOB}, 'Bob desktop', decode('{bob_hash}', 'hex')),
+           (7202, {BOB}, 'Bob no-notes writer', decode('{no_notes_hash}', 'hex'));
+           insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+           values (7201, true, true, true, true), (7202, true, false, true, false)"#,
+        bob_hash = digest(&bob),
+        no_notes_hash = digest(&bob_no_notes),
+    ));
+    let reader = Reader {
+        api: server.api(),
+        address: server.address(),
+        key: &listing.key,
+    };
+    let personal = Scope::Personal.library();
+    let group = Scope::PrivateGroup.library();
+
+    let before = reader.get(&personal.path("/items/BQQK2222"), None).await;
+    assert_eq!(before.status, StatusCode::OK, "{before:?}");
+    assert_eq!(before.json()["data"]["title"], "Private research");
+    let group_before = reader.get(&group.path("/items/BQQK2222"), None).await;
+    assert_eq!(group_before.status, StatusCode::OK, "{group_before:?}");
+    assert_eq!(group_before.json()["data"]["title"], "Private research");
+    let versions = reader
+        .get(&personal.path("/items?format=versions"), None)
+        .await;
+    assert_eq!(versions.status, StatusCode::OK, "{versions:?}");
+    let retitled = reader
+        .api
+        .patch(&personal.path("/items"))
+        .key(&listing.key)
+        .unmodified_since(versions.version().expect("library version"))
+        .json(&json!([{"key": "BQQK2222", "title": "Personal research"}]))
+        .send()
+        .await;
+    assert_eq!(retitled.status, StatusCode::OK, "{retitled:?}");
+
+    let origin = server.public_url();
+    for (scope, kind, id, title) in [
+        (Scope::Personal, "user", 101, "Personal research"),
+        (Scope::PrivateGroup, "group", 303, "Private research"),
+    ] {
+        for (plural, singular, key) in [
+            ("items", "item", "BQQK2222"),
+            ("collections", "collection", "CQLL2222"),
+            ("searches", "search", "SRCH2222"),
+        ] {
+            let collection = scope.library().path(&format!("/{plural}"));
+            let path = format!("{collection}/{key}");
+            let response = reader.get(&path, None).await;
+            assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+            let object = response.json();
+            let version = response.version().expect("object version");
+            assert_eq!(object["key"], key, "{path}");
+            assert_eq!(object["version"], version.get(), "{path}");
+            assert_eq!(
+                (&object["library"]["id"], &object["library"]["type"]),
+                (&json!(id), &json!(kind)),
+                "{path}"
+            );
+            assert_eq!(
+                object["links"]["self"]["href"],
+                format!("{origin}{path}"),
+                "{path}"
+            );
+            assert_eq!(
+                response.single("Content-Type"),
+                Ok("application/json"),
+                "{path}"
+            );
+            for name in ["Total-Results", "Link"] {
+                assert_eq!(response.single(name), Err(HeaderError::Missing), "{path}");
+            }
+            if plural == "items" {
+                assert_eq!(object["data"]["title"], title, "{path}");
+            }
+            if plural == "searches" {
+                assert_eq!(object.get("meta"), None, "{path}");
+            }
+
+            let batch = reader
+                .get(&format!("{collection}?{singular}Key={key}"), None)
+                .await;
+            assert_eq!(batch.status, StatusCode::OK, "{path}: {batch:?}");
+            assert!(
+                batch.version().expect("batch version").get() >= version.get(),
+                "{path}: {batch:?}"
+            );
+            let selected = if plural == "items" {
+                object.clone()
+            } else {
+                json!({"key": key, "version": version.get(), "data": object["data"]})
+            };
+            assert_eq!(batch.json(), json!([selected]), "{path}");
+            let page = reader.get(&format!("{collection}?limit=100"), None).await;
+            assert_eq!(page.status, StatusCode::OK, "{path}: {page:?}");
+            let listed: Vec<Value> = page
+                .json()
+                .as_array()
+                .expect("page is a list")
+                .iter()
+                .filter(|entry| entry["key"] == key)
+                .cloned()
+                .collect();
+            assert_eq!(listed, vec![object.clone()], "{path}");
+
+            let (head, body) = reader.raw("HEAD", &path, &listing.key, None);
+            let version_text = version.to_string();
+            assert_eq!(
+                (
+                    head.status,
+                    head.header("Last-Modified-Version"),
+                    head.header("Content-Type"),
+                    body.as_slice(),
+                ),
+                (
+                    200,
+                    Some(version_text.as_str()),
+                    Some("application/json"),
+                    &b""[..],
+                ),
+                "HEAD {path}: {:?}",
+                head.headers
+            );
+            for name in ["Total-Results", "Link"] {
+                assert_eq!(head.header(name), None, "HEAD {path}");
+            }
+
+            for cursor in [
+                (version.get() - 1).to_string(),
+                version_text.clone(),
+                (version.get() + 1).to_string(),
+                "invalid".to_owned(),
+            ] {
+                let fresh = reader.get(&path, Some(&cursor)).await;
+                assert_eq!(
+                    (fresh.status, fresh.version(), fresh.json()),
+                    (StatusCode::OK, Ok(version), object.clone()),
+                    "{path} since {cursor}"
+                );
+            }
+
+            for method in ["GET", "HEAD"] {
+                let missing = format!("{collection}/MISSING2");
+                let (head, _) = reader.raw(method, &missing, &listing.key, Some("99999"));
+                assert_eq!(
+                    (head.status, head.header("Last-Modified-Version")),
+                    (404, None),
+                    "{method} {missing}"
+                );
+                let invalid = format!("{collection}/invalid");
+                let (head, _) = reader.raw(method, &invalid, &listing.key, None);
+                assert_eq!(head.status, 404, "{method} {invalid}");
+                let (head, _) = reader.raw(method, &path, &bob, None);
+                assert_eq!(head.status, 403, "{method} {path} with Bob's key");
+            }
+        }
+    }
+
+    let group_after = reader.get(&group.path("/items/BQQK2222"), None).await;
+    assert_eq!(
+        (group_after.status, group_after.version(), &group_after.body),
+        (StatusCode::OK, group_before.version(), &group_before.body),
+        "the personal PATCH left the group copy alone"
+    );
+
+    let note = Library::User(BOB).path("/items/NTEDEL23");
+    let visible = reader.api.get(&note).key(&bob).send().await;
+    assert_eq!(visible.status, StatusCode::OK, "{note}: {visible:?}");
+    assert_eq!(visible.json()["data"]["itemType"], "note", "{note}");
+    for method in ["GET", "HEAD"] {
+        let (head, body) = reader.raw(method, &note, &bob_no_notes, Some("99999"));
+        assert_eq!(
+            (head.status, head.header("Last-Modified-Version")),
+            (404, None),
+            "{method} {note} without notes access: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
 }

@@ -89,7 +89,7 @@ impl Library {
 
 const OBJECT_KEY_ALPHABET: &str = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObjectKey([u8; 8]);
 
 impl ObjectKey {
