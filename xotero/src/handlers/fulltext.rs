@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 
 use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
-use crate::http::headers::{conflict, precondition, since_of, version_headers};
+use crate::http::headers::{
+    conflict, precondition, since_of, version_headers, versioned_no_content,
+};
 use crate::{store, AppState};
 
 pub(crate) async fn fulltext_index() -> Response {
@@ -70,7 +72,7 @@ pub(crate) async fn fulltext_item_put(
     .await
     {
         Ok(store::Outcome::Done(store::FulltextItemWrite::Written(version))) => {
-            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
+            versioned_no_content(version)
         }
         Ok(store::Outcome::Done(store::FulltextItemWrite::Missing)) => {
             StatusCode::NOT_FOUND.into_response()

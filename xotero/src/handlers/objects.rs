@@ -15,6 +15,7 @@ use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
     conflict, csv_of, current_headers, header_value, json_version, link_header,
     object_precondition, optional_version_header, precondition, version_headers,
+    versioned_no_content,
 };
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
@@ -116,9 +117,7 @@ pub(crate) async fn write_one(
     )
     .await
     {
-        Ok(SingleObjectMutation::Done(version)) => {
-            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
-        }
+        Ok(SingleObjectMutation::Done(version)) => versioned_no_content(version),
         Ok(SingleObjectMutation::Conflict(version)) => {
             let headers = version.map(version_headers).unwrap_or_default();
             let message = if version.is_some() {
@@ -886,9 +885,7 @@ pub(crate) async fn delete(
     )
     .await
     {
-        Ok(store::ObjectMutation::Done(version)) => {
-            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
-        }
+        Ok(store::ObjectMutation::Done(version)) => versioned_no_content(version),
         Ok(store::ObjectMutation::Conflict(current)) => conflict(current),
         Ok(store::ObjectMutation::Denied) => StatusCode::FORBIDDEN.into_response(),
         Ok(store::ObjectMutation::FileWriteDenied) => {
