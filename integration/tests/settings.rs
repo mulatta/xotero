@@ -64,8 +64,25 @@ async fn settings_round_trip_through_write_read_and_delete() {
     let saved = version();
     assert_eq!(saved.get(), before.get() + 1);
     assert_eq!(written.version(), Ok(saved));
-    let settings = json!({"tagColors": {"value": colors, "version": saved.get()}});
-    assert_eq!(get_json(&api, "/settings", &owner).await, settings);
+    let setting = json!({"value": colors, "version": saved.get()});
+    let settings = json!({"tagColors": setting.clone()});
+    for (path, expected) in [("/settings", &settings), ("/settings/tagColors", &setting)] {
+        let read = send(&api, Method::GET, path, &owner, None, None).await;
+        assert_eq!(read.status, StatusCode::OK, "{path}: {read:?}");
+        assert_eq!(read.version(), Ok(saved));
+        assert_eq!(read.header("content-type"), Some("application/json"));
+        assert_eq!(&read.json(), expected);
+    }
+    let unchanged = api
+        .get(&PERSONAL.path("/settings"))
+        .key(&owner)
+        .header("If-Modified-Since-Version", &saved.get().to_string())
+        .send()
+        .await;
+    assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(unchanged.version(), Ok(saved));
+    assert!(unchanged.body.is_empty());
+    assert_eq!(unchanged.header("content-type"), None);
 
     let stale = send(
         &api,
