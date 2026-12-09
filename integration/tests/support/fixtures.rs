@@ -104,6 +104,21 @@ impl Fixture {
             .map(|(_, value)| value.as_str())
             .ok_or(HeaderError::Missing)
     }
+
+    pub fn response_version(&self) -> i64 {
+        self.header("Last-Modified-Version")
+            .unwrap_or_else(|error| panic!("{}: {error:?}", self.contract))
+            .parse()
+            .unwrap_or_else(|error| panic!("{}: {error}", self.contract))
+    }
+
+    pub fn path_key(&self) -> &str {
+        self.request
+            .path
+            .rsplit('/')
+            .next()
+            .expect("request path ends in a key")
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,6 +204,22 @@ pub fn fixture_request(api: &Api, url: &Url, fixture: &Fixture, key: &ApiToken) 
             }
         },
     )
+}
+
+pub async fn send_fixture(server: &Server<'_>, fixture: &Fixture, key: &ApiToken) -> api::Response {
+    let contract = &fixture.contract;
+    let mut url = Url::parse(&format!("{}{}", server.public_url(), fixture.request.path))
+        .unwrap_or_else(|error| panic!("{contract} URL: {error}"));
+    if !fixture.request.query.is_empty() {
+        url.query_pairs_mut().extend_pairs(&fixture.request.query);
+    }
+    let request = fixture_request(&server.api(), &url, fixture, key);
+    match &fixture.request.body {
+        Value::Null => request,
+        body => request.body(body.to_string().into_bytes()),
+    }
+    .send()
+    .await
 }
 
 fn field<'v>(value: &'v Value, name: &str) -> &'v Value {

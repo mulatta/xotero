@@ -6,7 +6,8 @@ use serde_json::{json, Map, Value};
 
 use crate::support::api::{Api, HeaderError, Response};
 use crate::support::fixtures::{
-    fixture_request, listing_seed, listing_server, seed_start, Fixture, Listing, Scope,
+    fixture_request, listing_seed, listing_server, seed_start, send_fixture, Fixture, Listing,
+    Scope,
 };
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
 use crate::support::raw;
@@ -102,16 +103,6 @@ async fn seeded(scope: Scope) -> Listing {
     let listing = listing_server().await;
     seed_historical_listing(&listing.server, scope.id());
     listing
-}
-
-fn insert_item(server: &Server, library: LibraryId, data: &Value) {
-    server.sql(&format!(
-        "insert into object (library_id, kind, key, version, data)
-         values ({library}, 'item', '{key}', {version}, '{data}')",
-        key = data["key"].as_str().expect("item key"),
-        version = data["version"].as_i64().expect("item version"),
-        data = data.to_string().replace('\'', "''"),
-    ));
 }
 
 fn listed_keys(format: &str, response: &Response) -> Vec<ObjectKey> {
@@ -315,9 +306,10 @@ async fn single_item_patch_rejections_match_the_22a_fixtures() {
 async fn tag_and_item_listings_match_the_22a_fixtures() {
     for scope in Scope::BOTH {
         let listing = seeded(scope).await;
-        insert_item(
+        insert_object(
             &listing.server,
             scope.id(),
+            "item",
             &json!({
                 "key": "TAND2222",
                 "version": 18,
@@ -337,9 +329,10 @@ async fn indexed_attachments_match_the_full_text_search_fixtures() {
         (Scope::PrivateGroup, "FTMAT223"),
     ] {
         let listing = seeded(scope).await;
-        insert_item(
+        insert_object(
             &listing.server,
             scope.id(),
+            "item",
             &json!({
                 "key": key,
                 "version": 18,
@@ -800,4 +793,294 @@ async fn single_object_get_and_head_use_the_authorized_library_and_object_versio
             String::from_utf8_lossy(&body)
         );
     }
+}
+
+#[tokio::test]
+async fn catalog_tag_exclusions_and_item_type_unions_match_fixtures() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        for item in [
+            json!({
+                "key": "NBKK2222",
+                "version": 17,
+                "itemType": "book",
+                "title": "Systems book",
+                "dateModified": "2025-01-03T00:00:00Z",
+                "tags": [{"tag": "systems", "type": 0}],
+            }),
+            json!({
+                "key": "NJUR2222",
+                "version": 16,
+                "itemType": "journalArticle",
+                "title": "History article",
+                "dateModified": "2025-01-02T00:00:00Z",
+                "tags": [{"tag": "history", "type": 0}],
+            }),
+            json!({
+                "key": "NATCH222",
+                "version": 15,
+                "itemType": "attachment",
+                "linkMode": "linked_file",
+                "title": "Linked attachment",
+                "dateModified": "2025-01-01T00:00:00Z",
+            }),
+        ] {
+            insert_object(&listing.server, scope.id(), "item", &item);
+        }
+        listing.server.sql(&format!(
+            "update library set version = 18 where id = {}",
+            scope.id()
+        ));
+        let fixtures = scope.fixtures();
+        for suffix in ["items.tag-negation", "items.types"] {
+            replay(&listing, &fixtures.get(suffix)).await;
+        }
+    }
+}
+
+fn merged(base: &Value, overlay: &Value) -> Value {
+    let mut object = base.as_object().expect("object data").clone();
+    object.extend(overlay.as_object().expect("object data").clone());
+    Value::Object(object)
+}
+
+fn object_state(server: &Server, library: LibraryId, kind: &str, key: &str) -> Value {
+    serde_json::from_str(&server.sql(&format!(
+        "select jsonb_build_object('library', l.version,
+           'version', o.version, 'data', o.data, 'deleted', d.version)
+         from library l
+         left join object o on o.library_id = l.id and o.kind = '{kind}' and o.key = '{key}'
+         left join deletion d on d.library_id = l.id and d.kind = '{kind}' and d.key = '{key}'
+         where l.id = {library}"
+    )))
+    .expect("object state is JSON")
+}
+
+fn insert_object(server: &Server, library: LibraryId, kind: &str, data: &Value) {
+    server.sql(&format!(
+        "insert into object (library_id, kind, key, version, data)
+         values ({library}, '{kind}', '{key}', {version}, '{data}')",
+        key = data["key"].as_str().expect("object key"),
+        version = data["version"].as_i64().expect("object version"),
+        data = data.to_string().replace('\'', "''"),
+    ));
+}
+
+fn unmodified_since(fixture: &Fixture) -> i64 {
+    fixture
+        .request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("If-Unmodified-Since-Version"))
+        .map(|(_, value)| value.parse().expect("version condition is an integer"))
+        .unwrap_or_else(|| panic!("{} has no version condition", fixture.contract))
+}
+
+struct ObjectWrite {
+    kind: &'static str,
+    seed: Value,
+    collections: Vec<Value>,
+    library_version: i64,
+}
+
+async fn replay_object_write(
+    listing: &Listing,
+    scope: Scope,
+    fixture: &Fixture,
+    write: ObjectWrite,
+) -> Value {
+    let server = &listing.server;
+    let contract = &fixture.contract;
+    let operation = contract.rsplit('.').next().expect("contract operation");
+    assert_eq!(
+        fixture.request.method.as_str(),
+        operation.to_ascii_uppercase(),
+        "{contract}"
+    );
+    assert!(fixture.request.query.is_empty(), "{contract}");
+    let key = fixture.path_key();
+    assert_eq!(write.seed["key"], key, "{contract}");
+    insert_object(server, scope.id(), write.kind, &write.seed);
+    for collection in &write.collections {
+        insert_object(server, scope.id(), "collection", collection);
+    }
+    server.sql(&format!(
+        "update library set version = {} where id = {}",
+        write.library_version,
+        scope.id()
+    ));
+
+    let response = send_fixture(server, fixture, &listing.key).await;
+    assert_eq!(
+        response.status, fixture.response.status,
+        "{contract}: {response:?}"
+    );
+    assert_eq!(fixture.response.body, Value::Null, "{contract}");
+    assert!(response.body.is_empty(), "{contract}: {response:?}");
+    for name in ["Content-Type", "Last-Modified-Version"] {
+        assert_eq!(
+            response.single(name),
+            fixture.header(name),
+            "{contract} {name}"
+        );
+    }
+    let written = fixture.response_version();
+    let version = json!({"version": written});
+    let expected = match operation {
+        "put" => json!({
+            "library": written,
+            "version": written,
+            "data": merged(&fixture.request.body, &version),
+            "deleted": null,
+        }),
+        "patch" => json!({
+            "library": written,
+            "version": written,
+            "data": merged(&merged(&write.seed, &fixture.request.body), &version),
+            "deleted": null,
+        }),
+        "delete" => json!({
+            "library": written,
+            "version": null,
+            "data": null,
+            "deleted": written,
+        }),
+        other => panic!("{contract}: no write operation {other}"),
+    };
+    assert_eq!(
+        object_state(server, scope.id(), write.kind, key),
+        expected,
+        "{contract}"
+    );
+    expected
+}
+
+#[tokio::test]
+async fn personal_and_private_group_item_patch_success_matches_fixtures() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let fixture = scope.fixtures().get("item.patch");
+        let body = &fixture.request.body;
+        let version = body["version"].as_i64().expect("patch body version");
+        let seed = json!({
+            "key": body["key"],
+            "version": version,
+            "itemType": "book",
+            "title": "Original research",
+            "date": "2024",
+        });
+        let expected = replay_object_write(
+            &listing,
+            scope,
+            &fixture,
+            ObjectWrite {
+                kind: "item",
+                seed,
+                collections: vec![],
+                library_version: version,
+            },
+        )
+        .await;
+        let read = listing
+            .server
+            .api()
+            .get(&fixture.request.path)
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(read.status, StatusCode::OK, "{scope:?}: {read:?}");
+        assert_eq!(
+            read.single("Last-Modified-Version"),
+            fixture.header("Last-Modified-Version"),
+            "{scope:?}"
+        );
+        assert_eq!(read.json()["data"], expected["data"], "{scope:?}");
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_item_put_and_delete_success_match_fixtures() {
+    for scope in Scope::BOTH {
+        let fixtures = scope.fixtures();
+        for suffix in ["item.put", "item.delete"] {
+            let listing = listing_server().await;
+            let fixture = fixtures.get(suffix);
+            let version = unmodified_since(&fixture);
+            let seed = json!({
+                "key": fixture.path_key(),
+                "version": version,
+                "itemType": "book",
+                "title": "Original research",
+                "abstractNote": "Removed by replacement",
+            });
+            replay_object_write(
+                &listing,
+                scope,
+                &fixture,
+                ObjectWrite {
+                    kind: "item",
+                    seed,
+                    collections: vec![
+                        json!({"key": "CQLL2222", "version": version, "name": "Research"}),
+                    ],
+                    library_version: version,
+                },
+            )
+            .await;
+        }
+    }
+}
+
+async fn replay_named_object_writes(kind: &'static str, original: Value) {
+    for scope in Scope::BOTH {
+        let fixtures = scope.fixtures();
+        for operation in ["put", "patch", "delete"] {
+            let listing = listing_server().await;
+            let fixture = fixtures.get(&format!("{kind}.{operation}"));
+            let seed = merged(
+                &json!({
+                    "key": fixture.path_key(),
+                    "version": unmodified_since(&fixture),
+                    "name": "Original research",
+                }),
+                &original,
+            );
+            replay_object_write(
+                &listing,
+                scope,
+                &fixture,
+                ObjectWrite {
+                    kind,
+                    seed,
+                    collections: vec![],
+                    library_version: 18,
+                },
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_collection_put_patch_and_delete_success_match_fixtures() {
+    replay_named_object_writes(
+        "collection",
+        json!({
+            "parentCollection": false,
+            "relations": {"dc:relation": "https://example.org/collection"},
+            "dateModified": "2025-01-01T00:00:00Z",
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn personal_and_private_group_search_put_patch_and_delete_success_match_fixtures() {
+    replay_named_object_writes(
+        "search",
+        json!({
+            "conditions": [{"condition": "tag", "operator": "is", "value": "research"}],
+        }),
+    )
+    .await;
 }

@@ -1,8 +1,10 @@
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use crate::support::api::{Api, Response};
-use crate::support::ids::{ApiToken, Library, LibraryVersion};
+use crate::support::api::{Api, HeaderError, Response};
+use crate::support::fixtures::{listing_server, send_fixture, Fixture, Scope};
+use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion};
+use crate::support::seed::{digest, BOB, BOB_LIBRARY, GROUP};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 use crate::support::settings::verify_bulk_settings;
@@ -100,4 +102,731 @@ async fn personal_bulk_settings_accept_an_omitted_version_guard() {
     let owner = ApiToken::new("testtoken");
     let server = start(&owner).await;
     verify_bulk_settings(&server.api(), PERSONAL, &owner).await;
+}
+
+fn setting_state(server: &Server, library: LibraryId, key: &str) -> Value {
+    serde_json::from_str(&server.sql(&format!(
+        "select jsonb_build_object('library', l.version,
+           'version', s.version, 'value', s.value, 'deleted', d.version)
+         from library l
+         left join setting s on s.library_id = l.id and s.key = '{key}'
+         left join deletion d on d.library_id = l.id and d.kind = 'setting' and d.key = '{key}'
+         where l.id = {library}"
+    )))
+    .expect("setting state is JSON")
+}
+
+fn seed_setting(
+    server: &Server,
+    library: LibraryId,
+    key: &str,
+    version: i64,
+    value: &Value,
+    library_version: i64,
+) {
+    server.sql(&format!(
+        "insert into setting (library_id, key, version, value)
+         values ({library}, '{key}', {version}, '{value}');
+         update library set version = {library_version} where id = {library}",
+        value = value.to_string().replace('\'', "''"),
+    ));
+}
+
+async fn check_setting_fixture(server: &Server<'_>, fixture: &Fixture, key: &ApiToken) {
+    let contract = &fixture.contract;
+    let response = send_fixture(server, fixture, key).await;
+    assert_eq!(
+        response.status, fixture.response.status,
+        "{contract}: {response:?}"
+    );
+    for name in ["Content-Type", "Last-Modified-Version"] {
+        assert_eq!(
+            response.single(name),
+            fixture.header(name),
+            "{contract} {name}"
+        );
+    }
+    match &fixture.response.body {
+        Value::Null => assert!(response.body.is_empty(), "{contract}: {response:?}"),
+        body => assert_eq!(&response.json(), body, "{contract}"),
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_settings_read_and_single_writes_match_fixtures() {
+    for scope in Scope::BOTH {
+        let fixtures = scope.fixtures();
+        let original = fixtures.get("setting.get").response.body;
+        let version = original["version"].as_i64().expect("setting version");
+        let read_version = fixtures.get("settings.read").response_version();
+        for (suffix, method) in [
+            ("settings.read", Method::GET),
+            ("setting.get", Method::GET),
+            ("setting.put", Method::PUT),
+            ("setting.delete", Method::DELETE),
+        ] {
+            let listing = listing_server().await;
+            let server = &listing.server;
+            let fixture = fixtures.get(suffix);
+            let contract = &fixture.contract;
+            assert_eq!(fixture.request.method, method, "{contract}");
+            assert!(fixture.request.query.is_empty(), "{contract}");
+            let starting = if method == Method::GET {
+                read_version
+            } else {
+                version
+            };
+            seed_setting(
+                server,
+                scope.id(),
+                "tagColors",
+                version,
+                &original["value"],
+                starting,
+            );
+            check_setting_fixture(server, &fixture, &listing.key).await;
+            let target = match method {
+                Method::GET => json!({
+                    "library": read_version,
+                    "version": version,
+                    "value": original["value"],
+                    "deleted": null,
+                }),
+                Method::PUT => {
+                    let written = fixture.response_version();
+                    json!({
+                        "library": written,
+                        "version": written,
+                        "value": fixture.request.body["value"],
+                        "deleted": null,
+                    })
+                }
+                _ => {
+                    let deleted = fixture.response_version();
+                    json!({"library": deleted, "version": null, "value": null, "deleted": deleted})
+                }
+            };
+            assert_eq!(
+                setting_state(server, scope.id(), "tagColors"),
+                target,
+                "{contract}"
+            );
+        }
+    }
+}
+
+const MEMBER_KEY_ID: i64 = 7109;
+
+fn group_member(server: &Server, token: &ApiToken) {
+    server.sql(&format!(
+        "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+         insert into library (id, version, kind) values ({BOB_LIBRARY}, 3, 'personal');
+         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});
+         insert into group_memberships (group_id, user_id, role) values ({GROUP}, {BOB}, 'member');
+         insert into api_keys (id, user_id, name, token_hash)
+         values ({MEMBER_KEY_ID}, {BOB}, 'setting fixture member', decode('{hash}', 'hex'));
+         insert into api_key_user_permissions (api_key_id, library) values ({MEMBER_KEY_ID}, true);
+         insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
+         values ({MEMBER_KEY_ID}, {BOB}, {GROUP}, true, true)",
+        hash = digest(token),
+    ));
+}
+
+#[tokio::test]
+async fn personal_and_private_group_setting_rejections_match_fixtures() {
+    let member = ApiToken::new("fixture-member-key");
+    for scope in Scope::BOTH {
+        let fixtures = scope.fixtures();
+        let color = fixtures.get("setting.get").response.body["value"].clone();
+        let mut cases = vec![
+            ("setting-missing", "tagColors", 18, None, false),
+            ("setting-stale", "tagColors", 19, Some((18, color)), false),
+        ];
+        if let Scope::PrivateGroup = scope {
+            cases.push((
+                "admin-only-setting",
+                "attachmentRenameTemplate",
+                18,
+                Some((17, json!("{{ creator }}"))),
+                true,
+            ));
+        }
+        for (suffix, key, starting, setting, as_member) in cases {
+            let listing = listing_server().await;
+            let server = &listing.server;
+            group_member(server, &member);
+            let fixture = fixtures.get(&format!("failure.{suffix}"));
+            let contract = &fixture.contract;
+            assert_eq!(fixture.path_key(), key, "{contract}");
+            assert!(fixture.request.query.is_empty(), "{contract}");
+            let before = match &setting {
+                Some((version, value)) => {
+                    seed_setting(server, scope.id(), key, *version, value, starting);
+                    json!({"library": starting, "version": version, "value": value, "deleted": null})
+                }
+                None => {
+                    server.sql(&format!(
+                        "update library set version = {starting} where id = {}",
+                        scope.id()
+                    ));
+                    json!({"library": starting, "version": null, "value": null, "deleted": null})
+                }
+            };
+            assert_eq!(setting_state(server, scope.id(), key), before, "{contract}");
+            let credentials = if as_member { &member } else { &listing.key };
+            check_setting_fixture(server, &fixture, credentials).await;
+            assert_eq!(setting_state(server, scope.id(), key), before, "{contract}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_bulk_settings_record_fixture_response_media_types() {
+    for scope in Scope::BOTH {
+        let fixtures = scope.fixtures();
+        let posted = fixtures.get("settings.bulk.post").request.body["tagColors"].clone();
+        let version = posted["version"].as_i64().expect("posted version");
+        for (suffix, method, seed) in [
+            ("settings.bulk.post", Method::POST, json!([])),
+            (
+                "settings.bulk.delete",
+                Method::DELETE,
+                posted["value"].clone(),
+            ),
+        ] {
+            let listing = listing_server().await;
+            let server = &listing.server;
+            let fixture = fixtures.get(suffix);
+            let contract = &fixture.contract;
+            assert_eq!(fixture.request.method, method, "{contract}");
+            let query: &[(String, String)] = if method == Method::DELETE {
+                &[("settingKey".to_owned(), "tagColors".to_owned())]
+            } else {
+                &[]
+            };
+            assert_eq!(fixture.request.query, query, "{contract}");
+            seed_setting(server, scope.id(), "tagColors", version, &seed, version);
+            let response = send_fixture(server, &fixture, &listing.key).await;
+            assert_eq!(
+                (response.status, fixture.response.status),
+                (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT),
+                "{contract}: {response:?}"
+            );
+            assert!(response.body.is_empty(), "{contract}: {response:?}");
+            assert_eq!(fixture.response.body, Value::Null, "{contract}");
+            assert_eq!(
+                response.single("Last-Modified-Version"),
+                fixture.header("Last-Modified-Version"),
+                "{contract}"
+            );
+            assert_eq!(
+                (
+                    fixture.header("Content-Type"),
+                    response.single("Content-Type")
+                ),
+                (Err(HeaderError::Missing), Err(HeaderError::Missing)),
+                "{contract}"
+            );
+            let written = fixture.response_version();
+            let expected = if method == Method::POST {
+                json!({"library": written, "version": written, "value": posted["value"], "deleted": null})
+            } else {
+                json!({"library": written, "version": null, "value": null, "deleted": written})
+            };
+            assert_eq!(
+                setting_state(server, scope.id(), "tagColors"),
+                expected,
+                "{contract}"
+            );
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Reply {
+    status: StatusCode,
+    version: Option<LibraryVersion>,
+    body: Value,
+}
+
+impl Reply {
+    fn head(&self) -> (StatusCode, Option<LibraryVersion>) {
+        (self.status, self.version)
+    }
+
+    fn error(&self) -> &str {
+        self.body["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{self:?}"))
+    }
+}
+
+fn written(status: StatusCode, version: i64) -> Reply {
+    Reply {
+        status,
+        version: Some(LibraryVersion::new(version)),
+        body: Value::Null,
+    }
+}
+
+fn at(version: i64) -> Option<LibraryVersion> {
+    Some(LibraryVersion::new(version))
+}
+
+struct Caller<'a> {
+    api: &'a Api,
+    key: &'a ApiToken,
+}
+
+impl Caller<'_> {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        data: Option<Value>,
+        guard: Option<String>,
+    ) -> Reply {
+        let mut request = self.api.request(method, path).key(self.key);
+        if let Some(guard) = guard {
+            request = request.header("If-Unmodified-Since-Version", &guard);
+        }
+        if let Some(data) = data {
+            request = request.json(&data);
+        }
+        let response = request.send().await;
+        let version = match response.version() {
+            Ok(version) => Some(version),
+            Err(HeaderError::Missing) => None,
+            Err(error) => panic!("{path}: {error:?} in {response:?}"),
+        };
+        let body = match response.single("Content-Type") {
+            Ok("application/json") => response.json(),
+            _ if response.body.is_empty() => Value::Null,
+            _ => Value::String(String::from_utf8_lossy(&response.body).into_owned()),
+        };
+        Reply {
+            status: response.status,
+            version,
+            body,
+        }
+    }
+
+    async fn get(&self, path: &str) -> Reply {
+        self.send(Method::GET, path, None, None).await
+    }
+
+    async fn put(&self, path: &str, data: Value, guard: Option<String>) -> Reply {
+        self.send(Method::PUT, path, Some(data), guard).await
+    }
+
+    async fn delete(&self, path: &str, guard: Option<String>) -> Reply {
+        self.send(Method::DELETE, path, None, guard).await
+    }
+}
+
+fn guard(version: impl ToString) -> Option<String> {
+    Some(version.to_string())
+}
+
+async fn seed_through_api(alice: &Caller<'_>, path: &str, name: &str, value: Value) -> i64 {
+    let read = alice.get(path).await;
+    assert_eq!(read.status, StatusCode::OK, "{path}: {read:?}");
+    let version = read.version.expect("settings version").get();
+    let saved = alice
+        .send(
+            Method::POST,
+            path,
+            Some(json!({name: {"value": value}})),
+            guard(version),
+        )
+        .await;
+    assert_eq!(
+        saved,
+        written(StatusCode::NO_CONTENT, version + 1),
+        "{path}"
+    );
+    version + 1
+}
+
+#[tokio::test]
+async fn single_settings_use_object_versions_and_isolate_personal_and_group_writes() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let member_key = ApiToken::new("bob-settings-writer");
+    let reader_key = ApiToken::new("bob-settings-reader");
+    server.sql(&format!(
+        "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+         insert into library (id, version, kind) values ({BOB_LIBRARY}, 3, 'personal');
+         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});
+         insert into api_keys (id, user_id, name, token_hash) values
+         (7201, {BOB}, 'Bob writer', decode('{member_hash}', 'hex')),
+         (7202, {BOB}, 'Bob reader', decode('{reader_hash}', 'hex'));
+         insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+         values (7201, true, true, true, true), (7202, true, true, false, true);
+         insert into api_key_all_groups_permissions (api_key_id, library, write)
+         values (7201, true, true), (7202, true, false)",
+        member_hash = digest(&member_key),
+        reader_hash = digest(&reader_key),
+    ));
+    let api = server.api();
+    let alice = Caller {
+        api: &api,
+        key: &listing.key,
+    };
+    let member = Caller {
+        api: &api,
+        key: &member_key,
+    };
+    let reader = Caller {
+        api: &api,
+        key: &reader_key,
+    };
+    let personal = Scope::Personal.library().path("/settings");
+    let group = Scope::PrivateGroup.library().path("/settings");
+    let key = "tagColors";
+    let personal_setting = format!("{personal}/{key}");
+    let group_setting = format!("{group}/{key}");
+    let protected_setting = format!("{group}/attachmentRenameTemplate");
+    let personal_colors = json!([{"name": "personal", "color": "#ff6666"}]);
+    let group_colors = json!([{"name": "group", "color": "#6666ff"}]);
+
+    let personal_version = seed_through_api(&alice, &personal, key, personal_colors.clone()).await;
+    let group_version = seed_through_api(&alice, &group, key, group_colors.clone()).await;
+    let library = seed_through_api(&alice, &group, "unrelated", json!(true)).await;
+    assert_eq!(
+        (personal_version, group_version, library),
+        (15, 15, 16),
+        "personal and group libraries start at the seed version"
+    );
+
+    for (path, version, value) in [
+        (&personal_setting, personal_version, &personal_colors),
+        (&group_setting, group_version, &group_colors),
+    ] {
+        assert_eq!(
+            alice.get(path).await,
+            Reply {
+                status: StatusCode::OK,
+                version: at(version),
+                body: json!({"value": value, "version": version}),
+            },
+            "{path}"
+        );
+    }
+    for path in [&personal, &group] {
+        let missing = alice.get(&format!("{path}/missing")).await;
+        assert_eq!(missing.head(), (StatusCode::NOT_FOUND, None), "{path}");
+        assert_eq!(missing.error(), "Setting not found", "{path}");
+    }
+
+    for data in [
+        json!({"value": []}),
+        json!({"value": group_colors, "version": null}),
+    ] {
+        assert_eq!(
+            alice.put(&group_setting, data.clone(), None).await.head(),
+            (StatusCode::PRECONDITION_REQUIRED, None),
+            "{data}"
+        );
+    }
+    for (version, expected) in [
+        (
+            json!(-1),
+            (StatusCode::PRECONDITION_FAILED, at(group_version)),
+        ),
+        (
+            json!("-1"),
+            (StatusCode::PRECONDITION_FAILED, at(group_version)),
+        ),
+        (json!("invalid"), (StatusCode::BAD_REQUEST, None)),
+    ] {
+        let data = json!({"value": group_colors, "version": version});
+        assert_eq!(
+            alice.put(&group_setting, data, None).await.head(),
+            expected,
+            "body version {version}"
+        );
+    }
+    for (data, condition, expected) in [
+        (
+            json!({"value": group_colors}),
+            "-1".to_owned(),
+            (StatusCode::PRECONDITION_FAILED, at(group_version)),
+        ),
+        (
+            json!({"value": [], "version": group_version}),
+            "invalid".to_owned(),
+            (StatusCode::BAD_REQUEST, None),
+        ),
+        (
+            json!({"value": []}),
+            (group_version - 1).to_string(),
+            (StatusCode::PRECONDITION_FAILED, at(group_version)),
+        ),
+        (
+            json!({"value": [], "version": group_version}),
+            (group_version + 1).to_string(),
+            (StatusCode::BAD_REQUEST, None),
+        ),
+    ] {
+        assert_eq!(
+            alice
+                .put(&group_setting, data.clone(), guard(&condition))
+                .await
+                .head(),
+            expected,
+            "{data} under {condition}"
+        );
+    }
+    assert_eq!(
+        alice.get(&group).await.head(),
+        (StatusCode::OK, at(library))
+    );
+
+    for data in [
+        json!({"value": group_colors}),
+        json!({"value": group_colors, "version": group_version.to_string()}),
+        json!({"value": group_colors, "version": null}),
+    ] {
+        assert_eq!(
+            alice
+                .put(&group_setting, data.clone(), guard(group_version))
+                .await,
+            written(StatusCode::NO_CONTENT, library),
+            "an unchanged {data} keeps the library version"
+        );
+    }
+    assert_eq!(
+        alice.get(&group_setting).await.head(),
+        (StatusCode::OK, at(group_version))
+    );
+
+    server.sql(&format!(
+        "insert into group_memberships (group_id, user_id, role) values ({GROUP}, {BOB}, 'member')"
+    ));
+    assert_eq!(
+        reader.get(&group_setting).await.head(),
+        (StatusCode::OK, at(group_version))
+    );
+    assert_eq!(
+        member.delete(&protected_setting, None).await.head(),
+        (StatusCode::NOT_FOUND, None)
+    );
+    assert_eq!(
+        reader.delete(&protected_setting, None).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let denied = member
+        .put(&protected_setting, json!({"value": "{{ title }}"}), None)
+        .await;
+    assert_eq!(denied.head(), (StatusCode::FORBIDDEN, None));
+    assert_eq!(denied.error(), "Setting write denied");
+    assert_eq!(
+        member
+            .put(
+                &group_setting,
+                json!({"value": personal_colors, "version": group_version.to_string()}),
+                None,
+            )
+            .await,
+        written(StatusCode::NO_CONTENT, library + 1)
+    );
+    let stale = alice
+        .put(
+            &group_setting,
+            json!({"value": group_colors}),
+            guard(group_version),
+        )
+        .await;
+    assert_eq!(
+        stale.head(),
+        (StatusCode::PRECONDITION_FAILED, at(library + 1))
+    );
+    assert_eq!(stale.error(), "Setting version does not match");
+    assert_eq!(
+        alice.get(&group).await.head(),
+        (StatusCode::OK, at(library + 1))
+    );
+    assert_eq!(
+        alice.get(&group_setting).await,
+        Reply {
+            status: StatusCode::OK,
+            version: at(library + 1),
+            body: json!({"value": personal_colors, "version": library + 1}),
+        }
+    );
+
+    assert_eq!(
+        reader.delete(&group_setting, None).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        alice.delete(&group_setting, None).await,
+        written(StatusCode::NO_CONTENT, library + 2)
+    );
+    assert_eq!(
+        alice.delete(&group_setting, None).await.head(),
+        (StatusCode::NOT_FOUND, None)
+    );
+    assert_eq!(
+        alice.get(&group_setting).await.head(),
+        (StatusCode::NOT_FOUND, None)
+    );
+    let remaining = alice.get(&group).await;
+    assert_eq!(remaining.head(), (StatusCode::OK, at(library + 2)));
+    assert_eq!(remaining.body.get(key), None, "{remaining:?}");
+    assert_eq!(remaining.body["unrelated"]["value"], true, "{remaining:?}");
+    let deleted_since = Scope::PrivateGroup
+        .library()
+        .path(&format!("/deleted?since={}", library + 1));
+    let deleted = alice.get(&deleted_since).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{deleted:?}");
+    assert_eq!(deleted.body["settings"], json!([key]), "{deleted:?}");
+    assert_eq!(
+        alice.get(&personal_setting).await,
+        Reply {
+            status: StatusCode::OK,
+            version: at(personal_version),
+            body: json!({"value": personal_colors, "version": personal_version}),
+        },
+        "the group delete left the personal setting alone"
+    );
+
+    assert_eq!(
+        alice
+            .put(&group_setting, json!({"value": group_colors}), guard(1))
+            .await
+            .status,
+        StatusCode::PRECONDITION_FAILED
+    );
+    for (version, status) in [
+        (json!(-1), StatusCode::PRECONDITION_FAILED),
+        (json!("-1"), StatusCode::PRECONDITION_FAILED),
+        (json!("0.5"), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            alice
+                .put(
+                    &group_setting,
+                    json!({"value": group_colors, "version": version}),
+                    None
+                )
+                .await
+                .status,
+            status,
+            "recreate with body version {version}"
+        );
+    }
+    assert_eq!(
+        alice.get(&group).await.head(),
+        (StatusCode::OK, at(library + 2))
+    );
+    let create = json!({"value": group_colors});
+    let (first, second) = tokio::join!(
+        alice.put(&group_setting, create.clone(), None),
+        member.put(&group_setting, create.clone(), None),
+    );
+    let mut statuses = [first.status, second.status];
+    statuses.sort_unstable();
+    assert_eq!(
+        statuses,
+        [StatusCode::NO_CONTENT, StatusCode::PRECONDITION_REQUIRED],
+        "{first:?} {second:?}"
+    );
+    assert_eq!(
+        alice.get(&group_setting).await,
+        Reply {
+            status: StatusCode::OK,
+            version: at(library + 3),
+            body: json!({"value": group_colors, "version": library + 3}),
+        }
+    );
+    let deleted = alice.get(&deleted_since).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{deleted:?}");
+    assert_eq!(deleted.body["settings"], json!([]), "{deleted:?}");
+
+    let stale = alice
+        .put(
+            &personal_setting,
+            json!({"value": []}),
+            guard(personal_version - 1),
+        )
+        .await;
+    assert_eq!(
+        stale.head(),
+        (StatusCode::PRECONDITION_FAILED, at(personal_version))
+    );
+    assert_eq!(stale.error(), "Setting version does not match");
+    assert_eq!(
+        alice.get(&personal_setting).await,
+        Reply {
+            status: StatusCode::OK,
+            version: at(personal_version),
+            body: json!({"value": personal_colors, "version": personal_version}),
+        }
+    );
+    assert_eq!(
+        alice
+            .put(
+                &personal_setting,
+                json!({"value": []}),
+                guard(personal_version)
+            )
+            .await,
+        written(StatusCode::NO_CONTENT, personal_version + 1)
+    );
+    assert_eq!(
+        alice.delete(&personal_setting, None).await,
+        written(StatusCode::NO_CONTENT, personal_version + 2)
+    );
+    assert_eq!(
+        alice
+            .put(
+                &personal_setting,
+                json!({"value": personal_colors, "version": null}),
+                guard(-1)
+            )
+            .await,
+        written(StatusCode::NO_CONTENT, personal_version + 3)
+    );
+    assert_eq!(
+        alice.delete(&personal_setting, guard("invalid")).await,
+        written(StatusCode::NO_CONTENT, personal_version + 4)
+    );
+    assert_eq!(
+        alice.get(&group_setting).await.head(),
+        (StatusCode::OK, at(library + 3)),
+        "personal writes left the group setting alone"
+    );
+
+    let protected_version = library + 4;
+    assert_eq!(
+        alice
+            .put(
+                &protected_setting,
+                json!({"value": "{{ title }}", "version": 0}),
+                None
+            )
+            .await,
+        written(StatusCode::NO_CONTENT, protected_version)
+    );
+    let denied = member.delete(&protected_setting, None).await;
+    assert_eq!(denied.head(), (StatusCode::FORBIDDEN, None));
+    assert_eq!(denied.error(), "Setting write denied");
+    assert_eq!(
+        alice.get(&protected_setting).await,
+        Reply {
+            status: StatusCode::OK,
+            version: at(protected_version),
+            body: json!({"value": "{{ title }}", "version": protected_version}),
+        }
+    );
+    assert_eq!(
+        alice.get(&group).await.head(),
+        (StatusCode::OK, at(protected_version))
+    );
+    assert_eq!(
+        alice.delete(&protected_setting, None).await,
+        written(StatusCode::NO_CONTENT, protected_version + 1)
+    );
 }
