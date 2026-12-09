@@ -471,22 +471,25 @@ async fn item_version_maps_include_trashed_versions_only_when_requested() {
     let listing = listing_server().await;
     let server = &listing.server;
     let api = server.api();
-    for scope in Scope::BOTH {
+    for (scope, older, visible, trashed) in [
+        (Scope::Personal, "VERSAA22", "VERSBB22", "VERSCC22"),
+        (Scope::PrivateGroup, "VERSDD22", "VERSEE22", "VERSFF22"),
+    ] {
         let library = scope.id();
         server.sql(&format!(
             "insert into object (library_id, kind, key, version, data) values
-             ({library}, 'item', 'VERSAA22', 15, '{{\"itemType\":\"book\"}}'),
-             ({library}, 'item', 'VERSBB22', 16, '{{\"itemType\":\"book\"}}'),
-             ({library}, 'item', 'VERSCC22', 17, '{{\"itemType\":\"book\",\"deleted\":1}}');
+             ({library}, 'item', '{older}', 15, '{{\"itemType\":\"book\"}}'),
+             ({library}, 'item', '{visible}', 16, '{{\"itemType\":\"book\"}}'),
+             ({library}, 'item', '{trashed}', 17, '{{\"itemType\":\"book\",\"deleted\":1}}');
              update library set version = 17 where id = {library}"
         ));
         for (trash_filter, total, expected) in [
-            ("", "1", json!({"VERSBB22": 16})),
-            ("&includeTrashed=0", "1", json!({"VERSBB22": 16})),
+            ("", "1", json!({(visible): 16})),
+            ("&includeTrashed=0", "1", json!({(visible): 16})),
             (
                 "&includeTrashed=1",
                 "2",
-                json!({"VERSBB22": 16, "VERSCC22": 17}),
+                json!({(visible): 16, (trashed): 17}),
             ),
         ] {
             let path = scope
