@@ -17,6 +17,10 @@ pub(crate) fn version_headers(version: i64) -> HeaderMap {
     headers
 }
 
+pub(crate) fn versioned_no_content(version: i64) -> Response {
+    (StatusCode::NO_CONTENT, version_headers(version)).into_response()
+}
+
 pub(crate) async fn current_headers(state: &AppState) -> sqlx::Result<HeaderMap> {
     Ok(version_headers(
         store::current_version(&state.pool, request_library()).await?,
@@ -185,6 +189,16 @@ mod tests {
     use super::*;
 
     const BASE: &str = "B/users/101/items";
+
+    #[tokio::test]
+    async fn versioned_no_content_returns_only_the_version_header() {
+        let response = versioned_no_content(18);
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.headers().len(), 1);
+        assert_eq!(response.headers()["last-modified-version"], "18");
+        let body = axum::body::to_bytes(response.into_body(), 0).await.unwrap();
+        assert!(body.is_empty());
+    }
 
     fn params(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter()

@@ -13,7 +13,7 @@ use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
     conflict, csv_of, current_headers, if_modified_since, optional_version_header, since_check,
-    since_of, version_headers,
+    since_of, version_headers, versioned_no_content,
 };
 use crate::store::{SettingEdit, SettingEditResult};
 use crate::{store, AppState};
@@ -128,9 +128,7 @@ async fn apply_setting_edit(
     )
     .await
     {
-        Ok(SettingEditResult::Done(version)) => {
-            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
-        }
+        Ok(SettingEditResult::Done(version)) => versioned_no_content(version),
         Ok(SettingEditResult::Stale(version)) => (
             StatusCode::PRECONDITION_FAILED,
             version_headers(version),
@@ -197,9 +195,7 @@ pub(crate) async fn settings_write(
     )
     .await
     {
-        Ok(store::Outcome::Done(version)) => {
-            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
-        }
+        Ok(store::Outcome::Done(version)) => versioned_no_content(version),
         Ok(store::Outcome::Conflict(current)) => conflict(current),
         Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => server_error("settings write", error),
@@ -233,9 +229,7 @@ pub(crate) async fn settings_delete(
     )
     .await
     {
-        Ok(store::Outcome::Done(version)) => {
-            (StatusCode::NO_CONTENT, version_headers(version)).into_response()
-        }
+        Ok(store::Outcome::Done(version)) => versioned_no_content(version),
         Ok(store::Outcome::Conflict(current)) => conflict(current),
         Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => server_error("settings delete", error),
