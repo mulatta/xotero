@@ -360,6 +360,9 @@ async fn personal_my_publications_listings_match_the_fixtures() {
         "publications-top.json",
         "publications-top.keys",
         "tags.publications",
+        "publications.keys",
+        "publications.versions",
+        "publications-top.versions",
     ] {
         replay(&listing, &fixtures.get(suffix)).await;
     }
