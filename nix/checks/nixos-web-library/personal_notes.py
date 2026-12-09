@@ -57,6 +57,9 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
                 r.request.method == "POST" and r.url.partition("?")[0] == items_url
             )
         ) as create,
+        page.expect_response(
+            lambda r: r.request.method == "GET" and r.url == UI_ORIGIN + EDITOR_PATH
+        ) as entry,
         page.expect_response(UI_ORIGIN + EDITOR_ROOT + "editor.js") as script,
         page.expect_response(UI_ORIGIN + EDITOR_ROOT + "editor.css") as stylesheet,
     ):
@@ -64,6 +67,7 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
 
     assets = {}
     for response, media_types in (
+        (entry.value, {"text/html"}),
         (script.value, {"application/javascript", "text/javascript"}),
         (stylesheet.value, {"text/css"}),
     ):
