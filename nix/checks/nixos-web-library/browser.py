@@ -85,6 +85,7 @@ def post_file(
             return {
                 status: response.status, body: await response.text(),
                 version: response.headers.get("Last-Modified-Version"),
+                contentType: response.headers.get("Content-Type"),
             };
         }""",
         {
@@ -240,6 +241,7 @@ def upload_native_file(page: Page, csrf: str) -> None:
     assert post_file(page, file_path, form, None, md5)["status"] == 403
     renamed = post_file(page, file_path, form, csrf, md5)
     assert renamed["status"] == 200, renamed
+    assert renamed["contentType"] == "application/json", renamed
     assert json.loads(renamed["body"]) == {"exists": 1}
     version = int(renamed["version"])
     assert version == int(upload_receipt["version"]) + 1
