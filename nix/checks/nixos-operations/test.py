@@ -280,7 +280,7 @@ def verify_restored_session():
         "restored-library",
         f"{cookies} {headers}",
         "/xotero/web/api/users/101",
-        "OPSZIP22",
+        "RSTZIP22",
         archive_bytes,
     )
     digest = machine.succeed(
@@ -292,7 +292,7 @@ def verify_restored_session():
         "restored-library",
         f"{cookies} {headers}",
         "/xotero/web/api/users/101",
-        "OPSRPL22",
+        "RSTRPL22",
         replacement,
     )
     machine.succeed("rm /tmp/restored-cookies")
@@ -1313,9 +1313,9 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     )
     psql(
         """insert into object (library_id, kind, key, version, data)
-           values (1, 'item', 'OPSZIP22', 12, '{"key":"OPSZIP22","version":12,
+           values (1, 'item', 'RSTZIP22', 12, '{"key":"RSTZIP22","version":12,
            "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}'),
-                  (1, 'item', 'OPSRPL22', 12, '{"key":"OPSRPL22","version":12,
+                  (1, 'item', 'RSTRPL22', 12, '{"key":"RSTRPL22","version":12,
            "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}'),
                   (1, 'item', 'RSTRPDF2', 12, '{"key":"RSTRPDF2","version":12,
            "itemType":"attachment","linkMode":"imported_file","title":"Restore viewer PDF",
@@ -1323,18 +1323,18 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     )
     register_attachment("RSTRPDF2", "viewer.pdf", attachment, attachment)
     register_attachment(
-        "OPSZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
+        "RSTZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
     )
     register_attachment(
-        "OPSRPL22", "replacement.pdf", before_replacement, before_replacement
+        "RSTRPL22", "replacement.pdf", before_replacement, before_replacement
     )
     register_attachment(
-        "OPSRPL22", "replacement.pdf", replacement, replacement, replaces=before_replacement
+        "RSTRPL22", "replacement.pdf", replacement, replacement, replaces=before_replacement
     )
     signed_attachment(
         "zotero",
         f"-H 'Zotero-API-Key: {fixture_key}'",
-        item="OPSRPL22",
+        item="RSTRPL22",
         content=replacement,
     )
     manifest = {path: get_json(path, fixture_key) for path in manifest_paths}
@@ -1399,12 +1399,15 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     verify_restored_session()
     verified_seconds = perf_counter() - restore_started
+    for key, filename in (("RSTZIP22", "preserved.txt"), ("RSTRPL22", "replacement.pdf")):
+        data = get_json(f"/users/101/items/{key}", fixture_key)["data"]
+        assert (data["key"], data["filename"]) == (key, filename)
     browser_files = [
         (item, hashlib.sha256(content).hexdigest())
         for item, content in (
             ("ATTACH22", attachment),
-            ("OPSZIP22", archive_bytes),
-            ("OPSRPL22", replacement),
+            ("RSTZIP22", archive_bytes),
+            ("RSTRPL22", replacement),
         )
     ]
     machine.succeed(
@@ -1412,7 +1415,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
             ["python3", "/etc/xotero-test/restored_files.py", base, json.dumps(browser_files)]
         )
     )
-    for item in ("ATTACH22", "OPSZIP22"):
+    for item in ("ATTACH22", "RSTZIP22"):
         path = f"{base}/xotero/web/api/users/101/items/{item}/file/view/url"
         denied = machine.succeed(
             "curl -sS --max-time 10 -o /dev/null "
@@ -1421,7 +1424,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
         )
         assert denied == "401|0|", (item, denied)
     assert get_json("/users/4242/items", restore_outsider) == []
-    for item in ("ATTACH22", "OPSZIP22"):
+    for item in ("ATTACH22", "RSTZIP22"):
         path = f"{base}/users/101/items/{item}/file/view/url"
         denied = machine.succeed(
             "curl -sS --max-time 10 -o /dev/null -w '%{http_code}|%{redirect_url}' "
@@ -1535,8 +1538,8 @@ with subtest("a newer backup leaves the original database and blobs intact"):
     preserved = {}
     for item, content in (
         ("ATTACH22", attachment),
-        ("OPSZIP22", archive_bytes),
-        ("OPSRPL22", replacement),
+        ("RSTZIP22", archive_bytes),
+        ("RSTRPL22", replacement),
     ):
         blob_key = psql(
             f"select blob_key from file where item_key = '{item}'", "newer_restore"
