@@ -26,8 +26,15 @@ def check_outsider(browser, origin, files):
         lambda response: response.url == session and response.request.method == "POST"
     ) as logged_in:
         page.get_by_role("button", name="Sign in").click()
-    assert logged_in.value.ok and logged_in.value.json()["userID"] == 4242
+    assert logged_in.value.ok, logged_in.value.status
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    identity = page.evaluate(
+        """async () => {
+            const response = await fetch('/xotero/web/config');
+            return [response.status, (await response.json()).userID];
+        }"""
+    )
+    assert identity == [200, 4242], identity
     own = page.evaluate(
         """async () => {
             const response = await fetch('/xotero/web/api/users/4242/items');
