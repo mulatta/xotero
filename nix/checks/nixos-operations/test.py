@@ -1169,7 +1169,20 @@ def register_attachment(item, filename, content, blob, *, compressed=False):
     machine.succeed(f"curl -fsS {headers} -d {shlex.quote(f'upload={token}')} {path}")
 
 
+restore_outsider = "RestoreOutsider23456789"
 with subtest("the current schema stores sortable items and registered attachments"):
+    outsider_hash = hashlib.sha256(restore_outsider.encode()).hexdigest()
+    psql(
+        f"""insert into users (id, username, display_name)
+            values (4242, 'restore-outsider', 'Restore outsider');
+            insert into library (id, kind) values (4242, 'personal');
+            insert into personal_libraries (user_id, library_id) values (4242, 4242);
+            with inserted as (
+                insert into api_keys (token_hash, user_id, name)
+                values (decode('{outsider_hash}', 'hex'), 4242, 'restore outsider') returning id)
+            insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+            select id, true, true, false, true from inserted"""
+    )
     for token, write in ((fixture_key, True), (restore_read_key, False)):
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         psql(
@@ -1287,6 +1300,14 @@ with subtest("restored database and bucket serve registered attachment bytes"):
             f"{api_headers} {path}"
         )
         assert denied == "401|0|", (item, denied)
+    assert get_json("/users/4242/items", restore_outsider) == []
+    for item in ("ATTACH22", "OPSZIP22"):
+        path = f"{base}/users/101/items/{item}/file/view/url"
+        denied = machine.succeed(
+            "curl -sS --max-time 10 -o /dev/null -w '%{http_code}|%{redirect_url}' "
+            f"{api_headers} -H 'Zotero-API-Key: {restore_outsider}' {path}"
+        )
+        assert denied == "403|", (item, denied)
     assert {
         path: get_json(path, restore_read_key) for path in manifest_paths
     } == manifest
