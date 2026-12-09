@@ -134,7 +134,7 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
         expect(page.get_by_text("First Source", exact=True)).to_be_visible()
         collection.hover()
         collection.get_by_title("More", exact=True).click()
-        page.get_by_text("Create Bibliography", exact=True).click()
+        page.get_by_role("menuitem", name="Create Bibliography", exact=True).click()
         receipt["collectionBibliography"] = verify_bibliography(
             page, "Baker, Ben, et al. Second Source. South Press, 2022."
         )
