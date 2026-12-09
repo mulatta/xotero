@@ -649,7 +649,9 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         )
         tag_version = editor_version + 1
         assert int(response.headers["last-modified-version"]) == tag_version
-        expected_tags = final["data"].get("tags", []) + [{"tag": group_tag}]
+        original_tags = [{"tag": "Existing group tag"}]
+        assert final["data"]["tags"] == original_tags
+        expected_tags = original_tags + [{"tag": group_tag}]
         assert response.request.post_data_json["tags"] == expected_tags
 
         owner.reload()
@@ -676,7 +678,6 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         )
         untagged_version = tag_version + 1
         assert int(response.headers["last-modified-version"]) == untagged_version
-        original_tags = final["data"].get("tags", [])
         assert response.request.post_data_json["tags"] == original_tags
 
         owner.reload()
@@ -684,6 +685,9 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         tags_tab.click()
         expect(pane.get_by_role("button", name="Add Tag", exact=True)).to_be_visible()
         expect(visible_tag).to_have_count(0)
+        expect(
+            pane.get_by_role("listitem", name="Existing group tag", exact=True)
+        ).to_be_visible()
         saved = fresh_item(owner, editable_item)
         assert saved["data"]["tags"] == original_tags
         cleared = snapshot(db)

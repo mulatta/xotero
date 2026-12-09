@@ -696,6 +696,8 @@ with subtest("Private group item titles respect group membership and grants"):
         insert into external_identities (issuer, subject, user_id)
             values ('https://id.example.test', 'group-viewer', 303);
         update groups set library_editing = 'members' where id = 909;
+        update object set data = data || '{"tags":[{"tag":"Existing group tag"}]}'::jsonb
+            where library_id = 99 and kind = 'item' and key = 'GRPBQQK2';
         insert into group_memberships (group_id, user_id, role)
             values (909, 101, 'member'), (910, 303, 'member');
         insert into object (library_id, kind, key, version, data)
