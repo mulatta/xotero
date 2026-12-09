@@ -12,7 +12,7 @@ against the code when the task starts, and update this file when it changes.
   [xotero PR 128](https://github.com/mulatta/xotero/pull/128) removed the
   RustFS source patch.
 - P2. Done. Each VM test keeps its Nix wiring and script together in
-  `nix/checks/<name>/`. The root `checks/` directory holds the contract inventory.
+  `nix/checks/<name>/`. `contracts/data/` holds the contract inventory.
 - P3. Done upstream in [RustFS PR 9835](https://github.com/rustfs/rustfs/pull/9835).
   The locked RustFS revision includes the multipart listing fix.
 - Keep the separate Nix-applied rust-s3 signing patch until a released SDK fix
