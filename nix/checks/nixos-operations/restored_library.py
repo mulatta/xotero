@@ -40,11 +40,12 @@ def check_outsider(browser, origin, files):
         result = page.evaluate(
             """async path => {
                 const response = await fetch(path, {redirect: 'error'});
-                return [response.status, await response.text() === ''];
+                return [response.status, await response.text() === 'user access denied',
+                        response.headers.has('Location')];
             }""",
             path,
         )
-        assert result == [403, True], (key, result)
+        assert result == [403, True, False], (key, result)
     context.close()
 
 
