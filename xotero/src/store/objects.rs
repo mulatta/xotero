@@ -163,6 +163,26 @@ pub(super) fn escape_like(term: &str) -> String {
         .replace('_', "\\_")
 }
 
+const NOTE_TITLE: &str = r#"case when item_type = 'note' and jsonb_typeof(data->'note') = 'string' then (
+    select case when length(title_bytes) <= 79
+        then convert_from(title_bytes, 'UTF8')
+        else convert_from(substring(title_bytes for (
+            select max(n) from generate_series(76, 79) as n
+            where get_byte(title_bytes, n) not between 128 and 191
+        )), 'UTF8')
+    end
+    from (select convert_to(split_part(
+        replace(replace(replace(replace(replace(note_text,
+            '&lt;', '<'), '&gt;', '>'), '&quot;', '"'), '&nbsp;', chr(160)), '&amp;', '&'),
+        chr(10), 1
+    ), 'UTF8') as title_bytes
+    from (select regexp_replace(
+        regexp_replace(left(data->>'note', 395), '</p>[[:space:]]*<p>', E'</p>\n<p>', 'g'),
+        $tags$<!--(?:[^-]|-(?!->))*(?:-->|$)|<[[:alpha:]/!?](?:[^<>"']|"[^"]*"|'[^']*')*(?:>|$)$tags$,
+        '', 'g'
+    ) as note_text) as plain_note offset 0) as note_title
+) end"#;
+
 pub(super) fn push_item_filters(
     sql: &mut QueryBuilder<Postgres>,
     library_id: LibraryId,
@@ -204,29 +224,11 @@ pub(super) fn push_item_filters(
             .push_bind(like.clone())
             .push(" escape '\\'");
         if include_notes {
-            sql.push(
-                r#" or (item_type = 'note' and jsonb_typeof(data->'note') = 'string' and (
-                    select case when length(title_bytes) <= 79
-                        then convert_from(title_bytes, 'UTF8')
-                        else convert_from(substring(title_bytes for (
-                            select max(n) from generate_series(76, 79) as n
-                            where get_byte(title_bytes, n) not between 128 and 191
-                        )), 'UTF8')
-                    end
-                    from (select convert_to(split_part(
-                        replace(replace(replace(replace(replace(note_text,
-                            '&lt;', '<'), '&gt;', '>'), '&quot;', '"'), '&nbsp;', chr(160)), '&amp;', '&'),
-                        chr(10), 1
-                    ), 'UTF8') as title_bytes
-                    from (select regexp_replace(
-                        regexp_replace(left(data->>'note', 395), '</p>[[:space:]]*<p>', E'</p>\n<p>', 'g'),
-                        $tags$<!--(?:[^-]|-(?!->))*(?:-->|$)|<[[:alpha:]/!?](?:[^<>"']|"[^"]*"|'[^']*')*(?:>|$)$tags$,
-                        '', 'g'
-                    ) as note_text) as plain_note offset 0) as note_title
-                ) ilike "#,
-            )
-            .push_bind(like.clone())
-            .push(" escape '\\')");
+            sql.push(" or (")
+                .push(NOTE_TITLE)
+                .push(" ilike ")
+                .push_bind(like.clone())
+                .push(" escape '\\')");
         }
         if q.qmode == QMode::Everything {
             sql.push(
@@ -425,7 +427,14 @@ pub async fn query_items(
             if let (Sort::ItemKeyList, Some(keys)) = (q.listing.sort, &q.item_keys) {
                 order_by_key_list(sql, keys, q.listing.direction);
             } else {
-                sql.push(q.listing.order_by(q.listing.sort.order_expr()));
+                let note_sort;
+                let order_expr = if q.listing.sort == Sort::Title && include_notes {
+                    note_sort = format!("coalesce(sort_title, {NOTE_TITLE})");
+                    Some(note_sort.as_str())
+                } else {
+                    q.listing.sort.order_expr()
+                };
+                sql.push(q.listing.order_by(order_expr));
             }
         },
         |sql| {
