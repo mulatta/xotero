@@ -180,15 +180,10 @@ async fn keyless_oidc_starts_without_an_implicit_recovery_credential() {
     assert_eq!(replay["apiKey"], key.as_str());
 }
 
-#[tokio::test]
-async fn oidc_approval_requires_the_exact_bootstrap_identity() {
-    let server = key_auth_server().await;
-    let api = server.api();
-    let session = create_session(&api).await;
-    let keys_before = owner_key_count(&server);
+fn rejected_identities() -> Vec<Vec<(&'static str, String)>> {
     let issuer = ("X-Xotero-OIDC-Issuer", OIDC_ISSUER.to_owned());
     let subject = ("X-Xotero-OIDC-Subject", OIDC_SUBJECT.to_owned());
-    let rejected = [
+    vec![
         vec![],
         vec![issuer.clone()],
         vec![subject.clone()],
@@ -210,9 +205,17 @@ async fn oidc_approval_requires_the_exact_bootstrap_identity() {
             ("X-Xotero-OIDC-Issuer", format!("{OIDC_ISSUER}/")),
             subject.clone(),
         ],
-    ];
+    ]
+}
 
-    for headers in &rejected {
+#[tokio::test]
+async fn oidc_approval_requires_the_exact_bootstrap_identity() {
+    let server = key_auth_server().await;
+    let api = server.api();
+    let session = create_session(&api).await;
+    let keys_before = owner_key_count(&server);
+
+    for headers in &rejected_identities() {
         assert_eq!(
             approve(&api, &session, headers).await,
             StatusCode::FORBIDDEN,
