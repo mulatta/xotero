@@ -100,7 +100,18 @@ def check_handshakes(
         assert response.status == status, (origin, response.status)
 
 
-def sign_in_owner(page: Page, api_origin: str, title: str) -> None:
+def sign_in_for_stream(page: Page, api_origin: str) -> None:
+    page.goto(UI_ORIGIN)
+    with page.expect_response(
+        lambda response: response.url == api_origin + "/xotero/web/session"
+        and response.request.method == "POST"
+    ) as establishment:
+        page.get_by_role("button", name="Sign in").click()
+    assert establishment.value.ok, establishment.value.status
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+
+
+def sign_in_owner(page: Page, api_origin: str) -> None:
     def login(route: Route) -> None:
         request = route.request
         if request.method == "POST":
@@ -112,7 +123,7 @@ def sign_in_owner(page: Page, api_origin: str, title: str) -> None:
 
     session = api_origin + "/xotero/web/session"
     page.route(session, login)
-    sign_in(page, title)
+    sign_in_for_stream(page, api_origin)
     page.unroute(session, login)
 
 
@@ -195,7 +206,7 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
         check_handshakes(browser.new_context(), writer_context, api_origin + path)
 
         other = browser.new_context(service_workers="block").new_page()
-        sign_in_owner(other, api_origin, "Owner reading")
+        sign_in_owner(other, api_origin)
         owner_initial = rename(
             other,
             owner_item,
@@ -273,14 +284,7 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
         check_duplicate(duplicate, endpoint, TOPIC, recovered)
         expired_context = browser.new_context(service_workers="block")
         expired = expired_context.new_page()
-        expired.goto(UI_ORIGIN)
-        with expired.expect_response(
-            lambda response: response.url == api_origin + "/xotero/web/session"
-            and response.request.method == "POST"
-        ) as establishment:
-            expired.get_by_role("button", name="Sign in").click()
-        assert establishment.value.ok, establishment.value.status
-        expect(expired.get_by_role("button", name="Sign out")).to_be_visible()
+        sign_in_for_stream(expired, api_origin)
         check_duplicate(expired, endpoint, TOPIC, recovered)
         expire_session(expired_context, api_origin)
         session.get_by_role("button", name="Sign out").click()
