@@ -57,6 +57,39 @@ pub async fn filtered_books(api: &Api, key: &ApiToken, scope: Scope, limit: usiz
     elapsed
 }
 
+pub fn seed_note_titles(server: &Server<'_>) {
+    for scope in Scope::BOTH {
+        server.sql(&format!(
+            "insert into object (library_id, kind, key, version, data)
+             select {library}, 'item', fixture_key, {version},
+                    jsonb_build_object('key', fixture_key, 'version', {version},
+                                       'itemType', 'note', 'note', '<p>Note ' || n || '</p>',
+                                       'tags', '[{{\"tag\":\"note-count-fixture\"}}]'::jsonb)
+             from generate_series(1, 25) n
+             cross join lateral (
+                 select 'NTSCNT2' || substr('23456789ABCDEFGHIJKLMNPQRSTUVWXYZ', n, 1)
+             ) fixture(fixture_key)",
+            library = scope.id(),
+            version = server.library_version(scope.id()).get(),
+        ));
+    }
+}
+
+pub async fn note_title_page(api: &Api, key: &ApiToken, scope: Scope, limit: usize) -> Duration {
+    let path = scope.library().path(&format!(
+        "/items/top?tag=note-count-fixture&sort=title&direction=asc&limit={limit}"
+    ));
+    let (response, elapsed) = timed(api.get(&path).key(key)).await;
+    assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+    assert_eq!(response.single("Total-Results"), Ok("25"), "{path}");
+    assert_eq!(
+        response.json().as_array().map(Vec::len),
+        Some(limit),
+        "{path}"
+    );
+    elapsed
+}
+
 pub struct SingleObject {
     scope: Scope,
     key: ObjectKey,

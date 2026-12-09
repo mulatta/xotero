@@ -3,7 +3,8 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::support::baseline::{
-    baseline_server, filtered_books, BulkSettings, SingleObject, PAGE_SIZES, SETTING_KEYS, WARMUPS,
+    baseline_server, filtered_books, note_title_page, seed_note_titles, BulkSettings, SingleObject,
+    PAGE_SIZES, SETTING_KEYS, WARMUPS,
 };
 use crate::support::fixtures::Scope;
 use crate::support::ids::ObjectKey;
@@ -63,6 +64,38 @@ async fn filtered_item_listing_latency() {
     for (times, (scope, limit)) in samples.into_iter().zip(shapes) {
         println!(
             "A01_FILTERED_LISTING {} limit {limit} {}",
+            scope.name(),
+            summary(times)
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "latency probe; nix build .#checks.x86_64-linux.integration.perf runs it"]
+async fn note_title_listing_latency() {
+    let services = Services::dedicated().await;
+    let (server, key) = baseline_server(&services).await;
+    seed_note_titles(&server);
+    let api = server.api();
+    let shapes: Vec<(Scope, usize)> = Scope::BOTH
+        .iter()
+        .flat_map(|&scope| PAGE_SIZES.map(|limit| (scope, limit)))
+        .collect();
+    environment("A09_NOTE_TITLE_LISTING");
+    for _ in 0..WARMUPS {
+        for &(scope, limit) in &shapes {
+            note_title_page(&api, &key, scope, limit).await;
+        }
+    }
+    let mut samples = vec![Vec::new(); shapes.len()];
+    for _ in 0..SAMPLES {
+        for (times, &(scope, limit)) in samples.iter_mut().zip(&shapes) {
+            times.push(note_title_page(&api, &key, scope, limit).await);
+        }
+    }
+    for (times, (scope, limit)) in samples.into_iter().zip(shapes) {
+        println!(
+            "A09_NOTE_TITLE_LISTING {} limit {limit} {}",
             scope.name(),
             summary(times)
         );
