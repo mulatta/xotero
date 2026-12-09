@@ -7,6 +7,12 @@ let
     inherit inputs;
     pkgs = testPkgs;
   };
+  restoreIndex = testPkgs.runCommand "restored-web-library-index.html" { } ''
+    substitute ${../nixos-web-library/host.html} "$out" \
+      --replace-fail '@apiOrigin@' "" \
+      --replace-fail '@citationAssetOrigin@' "" \
+      --replace-fail '@recognizerOrigin@' ""
+  '';
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-operations";
@@ -14,8 +20,33 @@ testPkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [
       self.nixosModules.xotero
+      self.nixosModules.web-library
       common.awsClient
     ];
+
+    services.web-library = {
+      enable = true;
+      hostName = "localhost";
+      package = testPkgs.web-library;
+      indexFile = restoreIndex;
+    };
+    services.nginx.virtualHosts.localhost = {
+      listen = [
+        {
+          addr = "127.0.0.1";
+          port = 8190;
+        }
+      ];
+      locations."/xotero/web/".proxyPass = "http://127.0.0.1:8189";
+      locations."= /xotero/web/session" = {
+        proxyPass = "http://127.0.0.1:8189";
+        extraConfig = ''
+          proxy_set_header X-Xotero-OIDC-Issuer https://id.example.test;
+          proxy_set_header X-Xotero-OIDC-Subject alice-subject;
+        '';
+      };
+    };
+    systemd.services.nginx.wantedBy = testPkgs.lib.mkForce [ ];
 
     services.xotero = {
       enable = true;
@@ -36,6 +67,7 @@ testPkgs.testers.runNixOSTest {
     };
 
     services.rustfs = common.rustfs { };
+    virtualisation.memorySize = 3072;
 
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.serviceConfig.ExecStopPost = toString (
@@ -58,11 +90,14 @@ testPkgs.testers.runNixOSTest {
     '';
     environment.etc."xotero-test/restore-s3-access".text = "restore-access";
     environment.etc."xotero-test/restore-s3-secret".text = "restore-secret";
+    environment.etc."xotero-test/restored_files.py".source = ./restored_files.py;
+    environment.etc."xotero-test/restored_library.py".source = ./restored_library.py;
     environment.systemPackages = [
+      testPkgs.chromium
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql
-      testPkgs.python3
+      (testPkgs.python3.withPackages (ps: [ ps.playwright ]))
       testPkgs.unzip
       testPkgs.xotero
     ];

@@ -1325,6 +1325,19 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     verify_restored_session()
     verified_seconds = perf_counter() - restore_started
+    browser_files = [
+        (item, hashlib.sha256(content).hexdigest())
+        for item, content in (
+            ("ATTACH22", attachment),
+            ("OPSZIP22", archive_bytes),
+            ("OPSRPL22", replacement),
+        )
+    ]
+    machine.succeed(
+        shlex.join(
+            ["python3", "/etc/xotero-test/restored_files.py", base, json.dumps(browser_files)]
+        )
+    )
     for item in ("ATTACH22", "OPSZIP22"):
         path = f"{base}/xotero/web/api/users/101/items/{item}/file/view/url"
         denied = machine.succeed(
@@ -1373,6 +1386,24 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     )
 
     machine.succeed("systemctl stop xotero.service")
+    web_origin = "http://localhost:8190"
+    web_environment = shlex.quote(f"Environment=XOTERO_PUBLIC_URL={web_origin}\n")
+    machine.succeed(f"printf %s {web_environment} >> {drop_in}")
+    machine.succeed("systemctl daemon-reload")
+    start_xotero()
+    machine.succeed("systemctl start nginx.service")
+    machine.wait_for_open_port(8190)
+    machine.succeed(
+        shlex.join(
+            [
+                "python3",
+                "/etc/xotero-test/restored_library.py",
+                web_origin,
+                json.dumps(browser_files),
+            ]
+        )
+    )
+    machine.succeed("systemctl stop nginx.service xotero.service")
     machine.succeed(f"rm {drop_in}")
     machine.succeed("systemctl daemon-reload")
 
