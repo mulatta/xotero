@@ -18,7 +18,12 @@ const LOGIN_KDF_KEY: &str = "0123456789abcdef0123456789abcdef";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ServerConfig {
-    pub recovery: Option<Recovery>,
+    pub keys: Keys,
+}
+
+pub enum Keys {
+    None,
+    Some(Recovery),
 }
 
 pub struct Recovery {
@@ -44,7 +49,7 @@ pub enum Access {
 impl ServerConfig {
     pub fn owner_keys(first: KeySpec, rest: Vec<KeySpec>) -> Self {
         Self {
-            recovery: Some(Recovery {
+            keys: Keys::Some(Recovery {
                 owner: OWNER,
                 keys: NonEmpty { first, rest },
             }),
@@ -68,7 +73,7 @@ impl ServerConfig {
             ("XOTERO_S3_SECRET_KEY", S3_SECRET_KEY.to_owned()),
             ("XOTERO_S3_PATH_STYLE", "true".to_owned()),
         ];
-        if let Some(recovery) = &self.recovery {
+        if let Keys::Some(recovery) = &self.keys {
             let keys = std::iter::once(&recovery.keys.first).chain(&recovery.keys.rest);
             let manifest = keys
                 .enumerate()

@@ -3,7 +3,7 @@ use reqwest::StatusCode;
 use crate::support::ids::ApiToken;
 use crate::support::seed::BOB;
 use crate::support::server::{
-    KeySpec, Server, ServerConfig, OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_DISPLAY_NAME,
+    KeySpec, Keys, Server, ServerConfig, OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_DISPLAY_NAME,
     OWNER_LIBRARY, OWNER_USERNAME,
 };
 use crate::support::services::Services;
@@ -17,7 +17,7 @@ fn identity_owner(server: &Server) -> String {
 
 #[tokio::test]
 async fn first_administrator_owns_the_allocated_personal_library() {
-    let config = ServerConfig { recovery: None };
+    let config = ServerConfig { keys: Keys::None };
     let server = Server::start(Services::shared().await, config)
         .await
         .expect("server starts");
