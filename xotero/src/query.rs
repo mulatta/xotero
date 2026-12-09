@@ -149,9 +149,9 @@ pub enum Sort {
 }
 
 const ITEM_TITLE_ORDER: &str = r#"(case
-    when item_type = 'letter' and coalesce(sort_title, '') = '' then (
+    when item_type = 'letter' and (coalesce(data->>'title', '') collate "C") in ('', '0') then (
         select public.xotero_sort_title('[' || concat_ws('; ',
-            nullif(array_to_string(authors, ', '), ''),
+            case when cardinality(authors) > 0 then array_to_string(authors, ', ') end,
             case cardinality(recipients)
                 when 0 then 'Letter'
                 when 1 then 'Letter to ' || recipients[1]

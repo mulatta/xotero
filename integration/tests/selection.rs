@@ -869,6 +869,9 @@ async fn untitled_letters_sort_by_generated_display_title() {
          "tags": [{"tag": "letter-title-sort"}]},
         {"key": "LTRALP22", "itemType": "letter",
          "creators": [{"creatorType": "author", "lastName": "Alpha"}],
+         "tags": [{"tag": "letter-title-sort"}]},
+        {"key": "LTRDAS22", "itemType": "letter", "title": "-",
+         "creators": [{"creatorType": "author", "lastName": "Zulu"}],
          "tags": [{"tag": "letter-title-sort"}]}
     ]);
     for scope in Scope::BOTH {
@@ -881,7 +884,7 @@ async fn untitled_letters_sort_by_generated_display_title() {
         .expect(
             &scope.library().path("/items/top"),
             Format::Keys,
-            &["LTRALP22", "LTRMID22", "LTRZUL22"],
+            &["LTRDAS22", "LTRALP22", "LTRMID22", "LTRZUL22"],
             &[
                 ("tag", "letter-title-sort"),
                 ("sort", "title"),
