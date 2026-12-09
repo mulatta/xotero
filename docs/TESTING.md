@@ -233,10 +233,13 @@ uses Download Attachment to retrieve original, compressed, and replacement
 files. The test verifies the restored bucket and the SHA-256 of each download.
 A second browser session can read its own library but receives `403` for
 all three owner download URLs. See the [restore browser check](../nix/checks/nixos-operations/restored_library.py).
-The VM also makes a later database dump and a separate object copy. It checks
-that the original dump is unchanged and that both object copies match the
-hashes of the blobs referenced by the later dump. It does not start the
-server against the later backup generation.
+The VM also makes a later database dump and a separate object copy. It boots
+xotero against the later database and bucket, reads an item unique to that
+backup, and verifies four signed attachment downloads. It then restores the
+unchanged original dump into a fresh database, boots against the first bucket,
+and verifies the original API manifest and the same four attachment hashes.
+These two boots use the API, not the browser, and fall outside the browser
+restore timing interval.
 
 For Task 37, the owner opens a restored PDF in the pinned viewer. The VM
 checks that the popup fetches the signed object from the restored bucket,
