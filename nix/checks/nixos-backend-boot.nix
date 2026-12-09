@@ -14,6 +14,7 @@ testPkgs.testers.runNixOSTest {
     imports = [
       inputs.self.nixosModules.xotero
       common.awsClient
+      (common.seedServiceIdentity { })
     ];
 
     services.xotero = {
