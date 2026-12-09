@@ -1485,6 +1485,10 @@ with subtest("restored database and bucket serve registered attachment bytes"):
             "--query 'Contents[].Size' --output json"
         )
     )
+    machine.succeed(
+        f"{restore_aws} s3 sync s3://restored-library /tmp/restored-library-objects"
+    )
+    machine.succeed("diff -r -- /tmp/library-blobs /tmp/restored-library-objects")
     print(
         "O06_RESTORE_BROWSER "
         + json.dumps(
@@ -1494,6 +1498,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
                 ),
                 "browser_journey_seconds": round(browser_finished - browser_started, 6),
                 "object_sizes_bytes": sorted(object_sizes),
+                "verified_object_copy": True,
             },
             sort_keys=True,
         ),
