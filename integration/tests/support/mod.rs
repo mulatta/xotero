@@ -11,3 +11,4 @@ pub mod s3_stub;
 pub mod seed;
 pub mod server;
 pub mod services;
+pub mod settings;

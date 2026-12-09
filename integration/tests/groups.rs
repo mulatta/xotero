@@ -7,6 +7,7 @@ use crate::support::raw;
 use crate::support::seed::{self, BOB, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
+use crate::support::settings;
 
 const GLOBAL_FIXTURES: &str = include_str!("../../contracts/data/global.json");
 const FIXTURE_ORIGIN: &str = "https://library.example.test";
@@ -1080,82 +1081,8 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
     assert_eq!(status(&api, &file, reader).await, StatusCode::NOT_FOUND);
 }
 
-async fn settings_version(api: &Api, path: &str, key: &ApiToken) -> LibraryVersion {
-    let response = get(api, path, key).await;
-    assert_eq!(response.status, StatusCode::OK, "{response:?}");
-    response.version().expect("settings version")
-}
-
 #[tokio::test]
 async fn private_group_bulk_settings_accept_an_omitted_version_guard() {
     let (server, keys) = seed::key_auth_server().await;
-    let api = server.api();
-    let owner = &keys.owner.token;
-    let group = Library::Group(GROUP);
-    let settings_path = group.path("/settings");
-    let delete_path = group.path("/settings?settingKey=bulkSetting");
-
-    let before_write = settings_version(&api, &settings_path, owner).await;
-    let saved = send(
-        &api,
-        Method::POST,
-        &settings_path,
-        owner,
-        None,
-        Some(json!({"bulkSetting": {"value": "saved"}})),
-    )
-    .await;
-    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{saved:?}");
-    let bulk_version = settings_version(&api, &settings_path, owner).await;
-    assert_eq!(bulk_version.get(), before_write.get() + 1);
-    let settings = get_json(&api, &settings_path, owner).await;
-    assert_eq!(
-        settings["bulkSetting"],
-        json!({"value": "saved", "version": bulk_version.get()})
-    );
-
-    let stale = before_write.to_string();
-    for (guard, status) in [
-        (stale.as_str(), StatusCode::PRECONDITION_FAILED),
-        ("invalid", StatusCode::BAD_REQUEST),
-    ] {
-        for (method, path, body) in [
-            (
-                Method::POST,
-                &settings_path,
-                Some(json!({"bulkSetting": {"value": "rejected"}})),
-            ),
-            (Method::DELETE, &delete_path, None),
-        ] {
-            let label = format!("{method} {guard}");
-            let response = send(&api, method, path, owner, Some(guard), body).await;
-            assert_eq!(response.status, status, "{label}: {response:?}");
-            assert_eq!(
-                settings_version(&api, &settings_path, owner).await,
-                bulk_version,
-                "{label}"
-            );
-            assert_eq!(
-                get_json(&api, &settings_path, owner).await,
-                settings,
-                "{label}"
-            );
-        }
-    }
-
-    let removed = send(&api, Method::DELETE, &delete_path, owner, None, None).await;
-    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{removed:?}");
-    assert_eq!(
-        settings_version(&api, &settings_path, owner).await.get(),
-        bulk_version.get() + 1
-    );
-    let remaining = get_json(&api, &settings_path, owner).await;
-    assert!(remaining.get("bulkSetting").is_none(), "{remaining}");
-    let deleted = get_json(
-        &api,
-        &group.path(&format!("/deleted?since={bulk_version}")),
-        owner,
-    )
-    .await;
-    assert_eq!(deleted["settings"], json!(["bulkSetting"]));
+    settings::verify_bulk_settings(&server.api(), Library::Group(GROUP), &keys.owner.token).await;
 }
