@@ -245,7 +245,10 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 - [x] 19. Correct deleted-tag wire representation
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. `integration/tests/items.rs` proves string tombstones and unchanged item deletion shapes.
 - [x] 20. Resolve identity sequence without hard-coded name
-  - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. `integration/tests/login.rs` checks that generated IDs remain positive and collision-free.
+  - Acceptance: `nix build .#checks.x86_64-linux.nixos-admin -L`. The
+    `renamed_sequence_real_bootstrap_preserves_deleted_highwater` receipt in
+    `nix/checks/nixos-admin/web_admin.py` renames the users sequence and checks
+    that the next generated user ID follows it past the deleted high-water mark.
 - [x] 21. Serve pinned metadata and item templates
   - Acceptance: `nix build .#checks.x86_64-linux.api-contracts .#checks.x86_64-linux.integration -L`.
 - [ ] 22. Complete listing envelopes, paging and query contracts
