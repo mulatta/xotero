@@ -101,6 +101,8 @@ The two server VMs check:
   - earlier migration history and unversioned application tables are rejected
     before database or bucket changes
   - a failed baseline application rolls back schema changes and allows retry
+  - a `pg_trgm` extension outside `public` blocks fresh migration before the
+    ledger is created and remains in its original schema
   - invalid migration history keeps the listener closed and observes the
     configured service start limit
 

@@ -146,6 +146,10 @@ startup. Every response carries `Zotero-Schema-Version`.
   can be rerun on the current schema. It reads `XOTERO_DATABASE_URL` and
   defaults to `postgres://localhost/xotero`. A failed migration exits 1.
   Unknown arguments print the usage and exit 2.
+- The baseline requires `pg_trgm` in `public`. On a fresh database, `migrate`
+  and `init` reject an existing copy in another schema before creating the
+  migration ledger. They do not move the extension. If it is absent, the
+  baseline installs it.
 - The NixOS module runs `xotero serve`, which requires the current schema
   and a registered administrator. Run `xotero init` to prepare an empty
   database and register the administrator. A missing setup marker keeps the
