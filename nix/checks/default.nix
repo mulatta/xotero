@@ -128,6 +128,7 @@ in
     };
   });
   nixos-admin = import ./nixos-admin { inherit inputs pkgs; };
+  nixos-backend-boot = import ./nixos-backend-boot.nix { inherit inputs pkgs; };
   nixos-exports = import ./nixos-exports { inherit inputs pkgs; };
   nixos-operations = import ./nixos-operations { inherit inputs pkgs; };
   nixos-web-library = import ./nixos-web-library { inherit inputs pkgs; };
