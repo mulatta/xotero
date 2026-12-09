@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
-    conflict, precondition, since_of, version_headers, versioned_no_content,
+    conflict, precondition, since_of, versioned_json, versioned_no_content,
 };
 use crate::{store, AppState};
 
@@ -33,7 +33,7 @@ pub(crate) async fn fulltext_versions(
         Err(error) => return server_error("fulltext versions", error),
     };
     match store::fulltext_versions(&state.pool, request_library(), since).await {
-        Ok(value) => (version_headers(current), Json(value)).into_response(),
+        Ok(value) => versioned_json(current, value),
         Err(error) => server_error("fulltext versions", error),
     }
 }
@@ -45,7 +45,7 @@ pub(crate) async fn fulltext_item(
     Path((_id, key)): Path<(String, String)>,
 ) -> Response {
     match store::fulltext_item(&state.pool, request_library(), &key).await {
-        Ok(Some((version, data))) => (version_headers(version), Json(data)).into_response(),
+        Ok(Some((version, data))) => versioned_json(version, data),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => server_error("fulltext item", error),
     }
@@ -155,9 +155,7 @@ pub(crate) async fn fulltext_write(
     )
     .await
     {
-        Ok(store::Outcome::Done((version, report))) => {
-            (version_headers(version), Json(report)).into_response()
-        }
+        Ok(store::Outcome::Done((version, report))) => versioned_json(version, report),
         Ok(store::Outcome::Conflict(current)) => conflict(current),
         Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => server_error("fulltext write", error),

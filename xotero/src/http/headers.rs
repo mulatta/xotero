@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
+    Json,
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{http::access::request_library, store, AppState};
@@ -19,6 +21,10 @@ pub(crate) fn version_headers(version: i64) -> HeaderMap {
 
 pub(crate) fn versioned_no_content(version: i64) -> Response {
     (StatusCode::NO_CONTENT, version_headers(version)).into_response()
+}
+
+pub(crate) fn versioned_json(version: i64, value: impl Serialize) -> Response {
+    (version_headers(version), Json(value)).into_response()
 }
 
 pub(crate) async fn current_headers(state: &AppState) -> sqlx::Result<HeaderMap> {
@@ -198,6 +204,18 @@ mod tests {
         assert_eq!(response.headers()["last-modified-version"], "18");
         let body = axum::body::to_bytes(response.into_body(), 0).await.unwrap();
         assert!(body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn versioned_json_preserves_the_json_body_and_headers() {
+        let response = versioned_json(18, serde_json::json!({"ITEMABC2": 17}));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["last-modified-version"], "18");
+        assert_eq!(response.headers()["content-type"], "application/json");
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), br#"{"ITEMABC2":17}"#);
     }
 
     fn params(list: &[(&str, &str)]) -> Vec<(String, String)> {
