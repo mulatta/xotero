@@ -37,7 +37,7 @@ numbered task.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 22 | Listing envelopes and paging, named key-list sort VM cases, full-text indexing and per-item writes | Finish filter, tag, version, and full-text wire proofs in the sync and key-auth VMs. |
+| 22 | Listing envelopes and paging, named key-list sort cases, full-text indexing and per-item writes | Finish filter, tag, version, and full-text wire proofs in `integration/tests/`. |
 | 23 | Conditional single writes and mixed batch outcomes | Complete exact personal and group wire cases for single and batch operations. |
 | 24 | Children, nested collections, and personal publications scenarios | Finish hierarchy and publications wire proofs, indexes where needed, and group author metadata. |
 | 25 | Read and version-checked settings writes | Close partial single and bulk fixtures and the remaining list and failure cases. |
