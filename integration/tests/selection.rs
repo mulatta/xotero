@@ -420,6 +420,57 @@ impl Selection<'_> {
 }
 
 #[tokio::test]
+async fn equal_dates_follow_write_versions_across_pages() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    for scope in Scope::BOTH {
+        let earlier = guarded_write(
+            server,
+            key,
+            scope,
+            "/items",
+            &json!([{
+                "key": "TIEZZZ22", "itemType": "book", "date": "1842",
+                "tags": [{"tag": "date-tie"}]
+            }]),
+        )
+        .await;
+        let later = guarded_write(
+            server,
+            key,
+            scope,
+            "/items",
+            &json!([{
+                "key": "TIEAAA22", "itemType": "book", "date": "1842",
+                "tags": [{"tag": "date-tie"}]
+            }]),
+        )
+        .await;
+        assert_ne!(earlier, later);
+        let first = url(
+            server,
+            &scope.library().path("/items"),
+            &[
+                ("tag", "date-tie"),
+                ("format", "keys"),
+                ("sort", "date"),
+                ("direction", "asc"),
+                ("limit", "1"),
+            ],
+        );
+        let response = ok(server, &first, key).await;
+        assert_eq!(listed(Format::Keys, &response), ["TIEZZZ22"]);
+        let next = link(&response, "next").expect("second equal-date page");
+        let response = ok(server, &next, key).await;
+        assert_eq!(listed(Format::Keys, &response), ["TIEAAA22"]);
+        assert_eq!(response.version(), Ok(later));
+        assert_eq!(total(&response), 2);
+        assert_eq!(link(&response, "next"), None);
+    }
+}
+
+#[tokio::test]
 async fn escaped_tag_fixture_matches_only_the_literal_tag_in_both_scopes() {
     let listing = listing_server().await;
     let server = &listing.server;
@@ -632,6 +683,35 @@ async fn selected_item_queries_intersect_filters_and_preserve_page_ordering() {
                     page = next;
                 }
                 other => panic!("{page}: next {other:?}"),
+            }
+        }
+
+        let mut date_page = url(
+            server,
+            &items,
+            &[
+                ("tag", "selected"),
+                ("format", "keys"),
+                ("sort", "date"),
+                ("direction", "asc"),
+                ("limit", "1"),
+            ],
+        );
+        let by_date = ["SELBBB22", "SELCCC22", "SELAAA22"];
+        for (index, expected) in by_date.iter().enumerate() {
+            let response = ok(server, &date_page, key).await;
+            assert_eq!(listed(Format::Keys, &response), [*expected], "{date_page}");
+            assert_eq!(response.version(), Ok(version), "{date_page}");
+            assert_eq!(total(&response), by_date.len(), "{date_page}");
+            match link(&response, "next") {
+                None if index == by_date.len() - 1 => {}
+                Some(next) if index < by_date.len() - 1 => {
+                    assert_eq!(query_values(&next, "tag"), ["selected"], "{next}");
+                    assert_eq!(query_values(&next, "sort"), ["date"], "{next}");
+                    assert_eq!(query_values(&next, "direction"), ["asc"], "{next}");
+                    date_page = next;
+                }
+                other => panic!("{date_page}: next {other:?}"),
             }
         }
 
