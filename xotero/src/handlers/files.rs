@@ -20,7 +20,7 @@ use crate::domain::{LibraryId, RequestContext, RequestCredential};
 use crate::error::{s3_error, server_error};
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
-    conflict, current_headers, header_value, version_headers, versioned_no_content,
+    conflict, current_headers, header_value, versioned_json, versioned_no_content,
 };
 use crate::http::validation::valid_key;
 use crate::{store, upload_token, AppState};
@@ -215,7 +215,7 @@ pub(crate) async fn file_post(
             .await
             {
                 Ok(store::FileRegistrationOutcome::Done(version)) => {
-                    (version_headers(version), Json(json!({ "exists": 1 }))).into_response()
+                    versioned_json(version, json!({ "exists": 1 }))
                 }
                 Ok(store::FileRegistrationOutcome::Conflict(version)) => conflict(version),
                 Ok(store::FileRegistrationOutcome::InvalidItem) => {
