@@ -1,10 +1,13 @@
+use std::time::{Duration, Instant};
+
 use md5::{Digest, Md5};
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
 use crate::support::api::Api;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
-use crate::support::server::{KeySpec, Server, ServerConfig, OWNER};
+use crate::support::locks::{blocked_by, Holder};
+use crate::support::server::{DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
 
 fn config(key: &ApiToken) -> ServerConfig {
@@ -98,6 +101,54 @@ async fn servers_on_separate_databases_serve_files_concurrently() {
     assert!(status.success(), "{status}");
     let current = second_api.get("/keys/current").key(&key).send().await;
     assert_eq!(current.status, StatusCode::OK, "{current:?}");
+}
+
+#[tokio::test]
+async fn saturated_database_pool_times_out_and_recovers() {
+    let key = ApiToken::new("pool-fixture-key");
+    let mut config = config(&key);
+    config.database_pool_limits = Some(DatabasePoolLimits {
+        max_connections: 1,
+        acquire_timeout_seconds: 1,
+    });
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let before = api.get("/keys/current").key(&key).send().await;
+    assert_eq!(before.status, StatusCode::OK, "{before:?}");
+
+    let holder = Holder::begin(&server, "lock table users in access exclusive mode");
+    let occupying = api.get("/keys/current").key(&key);
+    let occupying = tokio::spawn(async move { occupying.send().await });
+    let backend = blocked_by(&server, holder.pid, &[&occupying]).await;
+    let started = Instant::now();
+    let waiting = tokio::time::timeout(
+        Duration::from_secs(6),
+        api.get("/keys/current").key(&key).send(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    let still_blocked = server.sql(&format!(
+        "select {} = any(pg_blocking_pids({backend}))",
+        holder.pid
+    ));
+    holder.rollback();
+
+    let waiting = waiting.expect("waiting request returns before the outer deadline");
+    assert_eq!(
+        waiting.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{waiting:?}"
+    );
+    assert!(waiting.body.is_empty(), "{waiting:?}");
+    assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
+    assert_eq!(still_blocked, "t");
+    let occupying = occupying.await.expect("occupying request finishes");
+    assert_eq!(occupying.status, StatusCode::OK, "{occupying:?}");
+    let recovered = api.get("/keys/current").key(&key).send().await;
+    assert_eq!(recovered.status, StatusCode::OK, "{recovered:?}");
+    assert_eq!(recovered.body, before.body);
 }
 
 #[tokio::test]

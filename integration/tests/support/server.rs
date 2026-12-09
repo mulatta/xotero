@@ -29,6 +29,12 @@ pub struct ServerConfig {
     pub s3_endpoint: Option<String>,
     pub database_socket_dir: Option<PathBuf>,
     pub upload_limits: Option<UploadLimits>,
+    pub database_pool_limits: Option<DatabasePoolLimits>,
+}
+
+pub struct DatabasePoolLimits {
+    pub max_connections: u32,
+    pub acquire_timeout_seconds: u32,
 }
 
 pub struct UploadLimits {
@@ -83,6 +89,7 @@ impl ServerConfig {
             s3_endpoint: None,
             database_socket_dir: None,
             upload_limits: None,
+            database_pool_limits: None,
         }
     }
 
@@ -125,6 +132,16 @@ impl ServerConfig {
         ];
         if let Some(ttl) = self.presign_ttl {
             env.push(("XOTERO_S3_PRESIGN_TTL", ttl.to_string()));
+        }
+        if let Some(limits) = &self.database_pool_limits {
+            env.push((
+                "XOTERO_DB_POOL_MAX_CONNECTIONS",
+                limits.max_connections.to_string(),
+            ));
+            env.push((
+                "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
+                limits.acquire_timeout_seconds.to_string(),
+            ));
         }
         if let Some(limits) = &self.upload_limits {
             env.push(("XOTERO_UPLOAD_MAX_BYTES", limits.max_bytes.to_string()));
