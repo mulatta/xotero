@@ -48,9 +48,12 @@ pub fn recovery() -> ApiToken {
     ApiToken::new("recoverytoken")
 }
 
+pub fn key_auth_config() -> ServerConfig {
+    ServerConfig::owner_keys(KeySpec::read_write(&recovery()), vec![])
+}
+
 pub async fn key_auth_server() -> (Server<'static>, KeyAuth) {
-    let config = ServerConfig::owner_keys(KeySpec::read_write(&recovery()), vec![]);
-    let server = Server::start(Services::shared().await, config)
+    let server = Server::start(Services::shared().await, key_auth_config())
         .await
         .expect("server starts");
     let keys = key_auth(&server);
@@ -66,7 +69,7 @@ fn key_auth(server: &Server) -> KeyAuth {
         bob_no_notes_writer: key(1007, "BobNwrtAB23456789CdEfGh"),
         revoked: key(1003, "RevokedK23456789AbCdEfGh"),
     };
-    let digest = |key: &DbKey| hex(&Sha256::digest(key.token.as_str()));
+    let digest = |key: &DbKey| digest(&key.token);
     let owner = OWNER;
     let owner_library = OWNER_LIBRARY;
     server.sql(&format!(
@@ -181,6 +184,19 @@ fn key_auth(server: &Server) -> KeyAuth {
     keys
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+pub fn digest(token: &ApiToken) -> String {
+    Sha256::digest(token.as_str())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn admission_snapshot(server: &Server) -> String {
+    server.sql(
+        "select json_build_array(
+           (select json_agg(l order by id) from library l),
+           (select json_agg(f order by library_id, item_key) from file f),
+           (select count(*) from object),
+           (select json_agg(p order by token_hash) from pending_uploads p))",
+    )
 }

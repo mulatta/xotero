@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::raw::{self, Framing};
-use crate::support::seed::{self, BOB, BOB_LIBRARY};
+use crate::support::seed::{self, admission_snapshot, BOB, BOB_LIBRARY};
 use crate::support::server::{
     KeySpec, Server, ServerConfig, OWNER, OWNER_DISPLAY_NAME, OWNER_USERNAME,
 };
@@ -79,16 +79,6 @@ async fn read_only_key_reads_but_cannot_write() {
         written.json()["successful"]["0"]["key"],
         book.to_string().as_str()
     );
-}
-
-fn admission_snapshot(server: &Server) -> String {
-    server.sql(
-        "select json_build_array(
-           (select json_agg(l order by id) from library l),
-           (select json_agg(f order by library_id, item_key) from file f),
-           (select count(*) from object),
-           (select json_agg(p order by token_hash) from pending_uploads p))",
-    )
 }
 
 async fn status(api: &Api, path: &str, key: &ApiToken) -> StatusCode {
