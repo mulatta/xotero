@@ -19,7 +19,9 @@ use tokio::time::{timeout_at, Instant};
 use crate::domain::{LibraryId, RequestContext, RequestCredential};
 use crate::error::{s3_error, server_error};
 use crate::http::access::{request_access, request_library};
-use crate::http::headers::{conflict, current_headers, header_value, version_headers};
+use crate::http::headers::{
+    conflict, current_headers, header_value, version_headers, versioned_no_content,
+};
 use crate::http::validation::valid_key;
 use crate::{store, upload_token, AppState};
 
@@ -106,9 +108,7 @@ pub(crate) async fn file_post(
         )
         .await;
         return match outcome {
-            Ok(store::FileRegistrationOutcome::Done(version)) => {
-                (StatusCode::NO_CONTENT, version_headers(version)).into_response()
-            }
+            Ok(store::FileRegistrationOutcome::Done(version)) => versioned_no_content(version),
             Ok(store::FileRegistrationOutcome::Conflict(current)) => {
                 cleanup_pending_uploads(&state).await;
                 conflict(current)
@@ -523,7 +523,7 @@ pub(crate) async fn file_patch(
             .await
             {
                 Ok(store::FileRegistrationOutcome::Done(version)) => {
-                    return (StatusCode::NO_CONTENT, version_headers(version)).into_response();
+                    return versioned_no_content(version);
                 }
                 Ok(store::FileRegistrationOutcome::Conflict(version)) => (conflict(version), false),
                 Ok(store::FileRegistrationOutcome::Denied) => {
