@@ -190,9 +190,9 @@ configure the identity proxy or forward API requests for you.
   strip caller-provided OIDC identity headers and set them only from verified
   claims. Keep xotero's listener reachable only through the trusted proxy.
 - After signing in, bootstrap the client with `/xotero/web/config`. For
-  separate origins, the bootstrap and client requests both need
+  separate origins, bootstrap and client requests to the API origin need
   `credentials: "include"`. Configure the object storage bucket to allow the
-  UI origin separately; the API's CORS policy does not cover direct uploads.
+  UI origin separately; direct uploads do not carry the API session cookies.
 
 The [HTTPS VM setup](nix/checks/nixos-web-library/default.nix) exercises both
 origin modes. Its sign-in headers are fixtures, not an OIDC proxy
