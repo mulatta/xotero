@@ -221,8 +221,7 @@ mod tests {
     #[tokio::test]
     async fn required_and_stale_preconditions_have_distinct_responses() {
         let response = precondition(&HeaderMap::new())
-            .err()
-            .expect("required precondition")
+            .expect_err("required precondition")
             .into_response();
         assert_eq!(response.status(), StatusCode::PRECONDITION_REQUIRED);
         assert!(!response.headers().contains_key("last-modified-version"));
