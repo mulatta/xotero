@@ -606,6 +606,39 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         assert fresh_item(owner, editable_item) == final
         assert snapshot(db) == stored
 
+        group_tag = "Group edit fixture tag"
+        open_book(owner, 909, editor_title)
+        tags_tab = owner.get_by_role("tab", name="Tags", exact=True)
+        tags_tab.click()
+        pane = owner.get_by_role("tabpanel", name="Tags", exact=True)
+        pane.get_by_role("button", name="Add Tag", exact=True).click()
+        tag_editor = pane.get_by_role("textbox", name="Tag Name", exact=True)
+        tag_editor.fill(group_tag)
+        with owner.expect_response(
+            lambda r: r.url.partition("?")[0] == editable_item
+            and r.request.method == "PATCH"
+        ) as tagged:
+            tag_editor.press("Enter")
+        response = tagged.value
+        assert response.status == 204, response.status
+        assert response.request.header_value("if-unmodified-since-version") == str(
+            editor_version
+        )
+        tag_version = editor_version + 1
+        assert int(response.headers["last-modified-version"]) == tag_version
+        expected_tags = final["data"].get("tags", []) + [{"tag": group_tag}]
+        assert response.request.post_data_json["tags"] == expected_tags
+
+        owner.reload()
+        open_book(owner, 909, editor_title)
+        tags_tab.click()
+        expect(pane.get_by_role("listitem", name=group_tag, exact=True)).to_be_visible()
+        saved = fresh_item(owner, editable_item)
+        assert saved["data"]["tags"] == expected_tags
+        updated = snapshot(db)
+        assert updated[99, "GRPBQQK2"] == (tag_version, tag_version, saved["data"])
+        assert updated[100, "GRPBQQK2"] == stored[100, "GRPBQQK2"]
+
     Path("/tmp/web-library-group-edit.json").write_text(
         json.dumps(
             {
