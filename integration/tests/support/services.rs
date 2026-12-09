@@ -160,12 +160,20 @@ pub struct Session {
 
 impl Session {
     pub fn query(&mut self, sql: &str) -> String {
+        self.send(sql);
+        self.receive()
+    }
+
+    pub fn send(&mut self, sql: &str) {
         let input = self.child.stdin.as_mut().expect("psql stdin");
         writeln!(input, "{sql}").expect("send to psql");
         input.flush().expect("flush psql stdin");
+    }
+
+    pub fn receive(&mut self) -> String {
         let mut line = String::new();
         let count = self.output.read_line(&mut line).expect("read psql output");
-        assert!(count > 0, "psql session ended after {sql:?}");
+        assert!(count > 0, "psql session ended");
         line.trim().to_owned()
     }
 }

@@ -21,6 +21,7 @@ RUST_TESTS = "integration/tests/"
 PROOF_UNITS = {
     "integration/tests/groups.rs": RUST_TEST,
     "integration/tests/keys.rs": RUST_TEST,
+    "integration/tests/registration.rs": RUST_TEST,
     "integration/tests/version_faults.rs": RUST_TEST,
     "nix/checks/nixos-exports/driver.py": SUBTEST_HEADER,
     "nix/checks/nixos-sync/test.py": SUBTEST_HEADER,
