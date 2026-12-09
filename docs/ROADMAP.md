@@ -236,7 +236,7 @@ Exit criteria for 1.0:
 
 ## Current work
 
-Tasks 1 through 21, 22a, 26 through 28, 33, 34, 36, and 38 are merged.
+Tasks 1 through 21, 22a, 25 through 28, 33, 34, 36, and 38 are merged.
 Open tasks include implemented behavior that still needs contract or browser
 proof. See [task order](TASK.md) for dispositions and dependencies.
 
@@ -266,8 +266,9 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     support in `docs/API.md`.
   - [ ] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
     `itemKey`, `includeTrashed`), tag listings with
-    `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs. Also
-    record proof for the `itemKeyList`, `collectionKeyList`, and
+    `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs are
+    covered in both scopes. Prove the escaped `tag` expression in both scopes.
+    Record proof for the `itemKeyList`, `collectionKeyList`, and
     `searchKeyList` sorts already exercised by
     `integration/tests/selection.rs` in both scopes.
     Record proof that `format=versions` omits trashed items unless
@@ -291,13 +292,11 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     children and subcollections by scanning each listed page.
   - Add group `createdByUser` and `lastModifiedByUser` metadata.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. The tests check actual tree/details/publications fixtures.
-- [ ] 25. Complete personal and group settings contracts
-  - Reads and conditional updates are merged. Complete the partial single
-    GET, PUT, and DELETE cases and bulk POST and DELETE cases. Replay the list
-    responses and prove the remaining missing-setting, stale-version, and
-    private-group denial cases.
-    `integration/tests/settings.rs` and `integration/tests/groups.rs`
-    exercise bulk writes with omitted, stale, and malformed version headers.
+- [x] 25. Complete personal and group settings contracts
+  - `integration/tests/settings.rs` replays the list, single, and bulk
+    fixtures and the missing-setting, stale-version, and admin-only
+    rejections in both scopes. `integration/tests/groups.rs` exercises bulk
+    writes with omitted, stale, and malformed version headers.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`.
 - [x] 26. Add browser attachment URL and ranged read contracts
   - [Attachments](API.md#attachments) describes the signed GET and the
@@ -463,8 +462,6 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 - [ ] Configure database pool, request, and S3 timeouts. Uploads have a
   separate timeout and the HTTP shutdown deadline is 20 seconds. Plan Task 35.
 - [ ] Add request concurrency limits. Upload limits exist.
-- [ ] Open a restored attachment in the pinned Web Library. See Task 37 for
-  the database and bucket checks already in the operations VM.
 - [ ] Bound retention of pending uploads with an unknown remote outcome. Each
   interrupted upload keeps a row forever, and cleanup retries its object
   deletion every minute. The bound must outlast any late remote write.

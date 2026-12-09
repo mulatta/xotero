@@ -22,8 +22,7 @@ against the code when the task starts, and update this file when it changes.
 ## Available features and remaining checks
 
 - 21 and 22a serve pinned metadata, templates, and listing envelopes.
-- 25 serves individual settings and checks the version on updates. Task 25 in the
-  roadmap lists the remaining contract cases.
+- 25 serves settings in both scopes and proves every settings contract case.
 - 26 serves short-lived URLs for stored attachments. Chromium reads a
   byte range directly from the bucket and checks that the URL expires.
 - 27 supplies the pinned translation engine.
@@ -37,10 +36,9 @@ numbered task.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 22 | Listing envelopes and paging, named key-list sort cases, full-text indexing and per-item writes | Finish filter, tag, version, and full-text wire proofs in `integration/tests/`. |
+| 22 | Listing envelopes, paging, query filters, tag listings, full-text indexing and per-item writes | Finish the escaped tag, key-list sort, trashed version, tag deletion, and full-text wire proofs in `integration/tests/`. |
 | 23 | Conditional single writes and mixed batch outcomes | Complete exact personal and group wire cases for single and batch operations. |
 | 24 | Children, nested collections, and personal publications scenarios | Finish hierarchy and publications wire proofs, indexes where needed, and group author metadata. |
-| 25 | Read and version-checked settings writes | Close partial single and bulk fixtures and the remaining list and failure cases. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session gateway, origin and CSRF behavior, and personal and selected group edits | Complete the proxy and session contract proofs. |
 | 31 | Backend-only package and NixOS check | Prove a reproducible external UI deployment example. |
@@ -72,19 +70,15 @@ requires a reproducible installation and recovery procedure.
 
 ## Dependencies
 
-- 24 uses the single-object reads already in main and needs the remaining
-  filters from 22b. Its attachment `enclosure` links depend on the working
-  file-view route in 26.
+- 24 uses the single-object reads and query filters already in main. Its
+  attachment `enclosure` links use the file-view route from 26.
 - Task 32 already exercises version-checked editing and stale-edit recovery.
   Finish the remaining Task 23 contract proofs before closing the gateway and
   browser evidence.
-- 28 needs the listing behavior in 22b and the engine from 27. Verify exports
-  over HTTP with the real engine before the full Web Library workflows in 39.
 - 31 needs the routes in 30 for its external UI example. Its backend-only
-  install check can proceed independently. 38 needs the completed deployment
-  and release guidance from 31.
-- 37 needs 33, 26, and the browser login from 32 to verify restored attachments.
-- 39 needs 28, both deployment checks from 32, and the remaining Wave D
+  install check can proceed independently.
+- 37 needs the browser login from 32 to open restored attachments.
+- 39 needs both deployment checks from 32 and the remaining Wave D
   contracts used by the pinned client. Finish navigation and editing before
   checking group access removal and file permissions. Then verify PDF,
   full-text, export, citations, and configured services. 40 follows the full
