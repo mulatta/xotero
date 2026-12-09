@@ -1377,6 +1377,26 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.succeed("systemctl daemon-reload")
 
 
+with subtest("a newer database backup leaves the original dump intact"):
+    original_digest = machine.succeed("sha256sum /tmp/library.dump")
+    psql(
+        """with bumped as (update library set version = version + 1 where id = 1
+                            returning id, version)
+           insert into setting (library_id, key, version, value)
+           select id, 'restoreGeneration', version, '2'::jsonb from bumped""",
+        "restored_library",
+    )
+    machine.succeed("sudo -u xotero pg_dump -Fc restored_library > /tmp/library-next.dump")
+    recreate_database("newer_restore")
+    machine.succeed(
+        "sudo -u xotero pg_restore --exit-on-error -d newer_restore /tmp/library-next.dump"
+    )
+    witness = "select value from setting where library_id = 1 and key = 'restoreGeneration'"
+    assert psql(witness, "newer_restore") == "2"
+    assert psql(witness, "xotero") == ""
+    assert machine.succeed("sha256sum /tmp/library.dump") == original_digest
+
+
 oidc = (
     "-H 'X-Xotero-OIDC-Issuer: https://id.example.test' "
     "-H 'X-Xotero-OIDC-Subject: alice-subject'"
