@@ -73,10 +73,16 @@
 
       checks = eachSystem (
         { system, pkgs, ... }:
-        import ./nix/checks {
-          inherit inputs pkgs;
-          inherit (self.packages.${system}) xotero;
-          formatting = treefmtEval.${system}.config.build.check self;
+        let
+          checks = import ./nix/checks {
+            inherit inputs pkgs;
+            inherit (self.packages.${system}) xotero;
+            formatting = treefmtEval.${system}.config.build.check self;
+          };
+        in
+        checks
+        // lib.optionalAttrs (system == "x86_64-linux") {
+          generated-title-latency = checks.integration.perf;
         }
       );
 
