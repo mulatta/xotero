@@ -707,19 +707,40 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
     })
 }
 
-fn batch_report(outcomes: Vec<store::BatchOutcome>) -> Value {
+fn batch_report(
+    outcomes: Vec<store::BatchOutcome>,
+    items: Option<(&str, &store::BatchItemMetadata)>,
+) -> Value {
     let mut successful = Map::new();
     let mut success = Map::new();
     let mut unchanged = Map::new();
     let mut failed = Map::new();
-    for (index, outcome) in outcomes.into_iter().enumerate() {
-        let index = index.to_string();
+    for (position, outcome) in outcomes.into_iter().enumerate() {
+        let index = position.to_string();
         match outcome {
             store::BatchOutcome::Changed { key, version, data } => {
-                successful.insert(
-                    index.clone(),
-                    json!({ "key": key, "version": version, "data": data }),
-                );
+                let item = if let Some((base, metadata)) = items {
+                    let primary = data
+                        .get("itemType")
+                        .and_then(Value::as_str)
+                        .and_then(|kind| SCHEMA.primary_creator_type(kind));
+                    envelope::item(
+                        &metadata.library,
+                        base,
+                        version,
+                        data,
+                        metadata
+                            .children
+                            .get(&position)
+                            .copied()
+                            .unwrap_or_default(),
+                        metadata.notes,
+                        primary,
+                    )
+                } else {
+                    json!({ "key": key, "version": version, "data": data })
+                };
+                successful.insert(index.clone(), item);
                 success.insert(index, Value::from(key));
             }
             store::BatchOutcome::Unchanged(key) => {
@@ -769,8 +790,16 @@ pub(crate) async fn write(
     )
     .await
     {
-        Ok(store::ObjectMutation::Done((version, results))) => {
-            (version_headers(version), Json(batch_report(results))).into_response()
+        Ok(store::ObjectMutation::Done(result)) => {
+            let items = result
+                .item_metadata
+                .as_ref()
+                .map(|metadata| (state.config.public_url.as_str(), metadata));
+            (
+                version_headers(result.version),
+                Json(batch_report(result.outcomes, items)),
+            )
+                .into_response()
         }
         Ok(store::ObjectMutation::Conflict(current)) => conflict(current),
         Ok(store::ObjectMutation::Denied) => StatusCode::FORBIDDEN.into_response(),
@@ -884,7 +913,7 @@ mod tests {
             message: "Object has been modified since specified version".into(),
         });
         assert_eq!(
-            batch_report(vec![changed, unchanged, failed]),
+            batch_report(vec![changed, unchanged, failed], None),
             json!({
                 "successful": {"0": {"key": "FRESH222", "version": 13, "data": data}},
                 "success": {"0": "FRESH222"},
@@ -897,7 +926,7 @@ mod tests {
             })
         );
         assert_eq!(
-            batch_report(vec![]),
+            batch_report(vec![], None),
             json!({"successful": {}, "success": {}, "unchanged": {}, "failed": {}})
         );
     }

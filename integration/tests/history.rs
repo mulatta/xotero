@@ -918,6 +918,117 @@ async fn replay_object_write(
 }
 
 #[tokio::test]
+async fn bulk_item_success_metadata_excludes_later_children() {
+    for (scope, parent, parent_field) in [
+        (Scope::Personal, "BQQKAA22", json!("BQQKAA22")),
+        (Scope::PrivateGroup, "BQQKAA22", json!("BQQKAA22")),
+        (Scope::PrivateGroup, "22222222", json!(22222222)),
+    ] {
+        let listing = listing_server().await;
+        let api = listing.server.api();
+        let path = scope.library().path("/items");
+        let response = api
+            .post(&path)
+            .key(&listing.key)
+            .unmodified_since(listing.server.library_version(scope.id()))
+            .json(&json!([
+                {"key": parent, "itemType": "book", "title": "First"},
+                {"key": "LINKAA22", "itemType": "attachment", "parentItem": parent_field,
+                 "linkMode": "linked_url", "url": "https://example.test/"},
+                {"key": parent, "title": "Last"},
+            ]))
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+        let report = response.json();
+        assert_eq!(report["failed"], json!({}), "{report}");
+        assert_eq!(report["successful"]["0"]["data"]["title"], "First");
+        assert_eq!(report["successful"]["0"]["meta"]["numChildren"], 0);
+        assert_eq!(report["successful"]["2"]["data"]["title"], "Last");
+        assert_eq!(report["successful"]["2"]["meta"]["numChildren"], 1);
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_bulk_trash_matches_fixtures() {
+    assert_bulk_trash_fixture("items.bulk.trash", 0).await;
+}
+
+#[tokio::test]
+async fn personal_and_private_group_bulk_restore_matches_fixtures() {
+    assert_bulk_trash_fixture("items.bulk.restore", 1).await;
+}
+
+async fn assert_bulk_trash_fixture(suffix: &str, initially_deleted: u8) {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let server = &listing.server;
+        let fixture = scope.fixtures().get(suffix);
+        insert_object(
+            server,
+            scope.id(),
+            "item",
+            &json!({"key": "BQQK2222", "version": 17, "itemType": "book",
+                "title": "Private research", "date": "1843", "deleted": initially_deleted,
+                "creators": [{"creatorType": "author", "firstName": "Ada", "lastName": "Lovelace"}],
+                "tags": [{"tag": "systems", "type": 0}], "collections": ["CQLL2222"]}),
+        );
+        insert_object(
+            server,
+            scope.id(),
+            "item",
+            &json!({"key": "LINK2222", "version": 17, "itemType": "attachment",
+                "parentItem": "BQQK2222", "linkMode": "linked_url"}),
+        );
+        server.sql(&format!(
+            "update library set version = 17 where id = {}",
+            scope.id()
+        ));
+        let response = send_fixture(server, &fixture, &listing.key).await;
+        assert_eq!(
+            response.status, fixture.response.status,
+            "{}",
+            fixture.contract
+        );
+        for name in ["Content-Type", "Last-Modified-Version"] {
+            assert_eq!(
+                response.single(name),
+                fixture.header(name),
+                "{} {name}",
+                fixture.contract
+            );
+        }
+        let expected = &fixture.response.body["successful"]["0"]["data"];
+        let state = object_state(server, scope.id(), "item", "BQQK2222");
+        assert_eq!(state["library"], fixture.response_version());
+        assert_eq!(state["version"], fixture.response_version());
+        for field in [
+            "deleted",
+            "title",
+            "creators",
+            "tags",
+            "collections",
+            "date",
+        ] {
+            assert_eq!(
+                state["data"][field], expected[field],
+                "{} {field}",
+                fixture.contract
+            );
+        }
+        let body: Value = serde_json::from_str(
+            &fixture
+                .response
+                .body
+                .to_string()
+                .replace(FIXTURE_ORIGIN, &server.public_url()),
+        )
+        .expect("localized fixture body parses");
+        assert_eq!(response.json(), body, "{}", fixture.contract);
+    }
+}
+
+#[tokio::test]
 async fn personal_and_private_group_item_patch_success_matches_fixtures() {
     for scope in Scope::BOTH {
         let listing = listing_server().await;

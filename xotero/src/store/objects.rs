@@ -598,13 +598,70 @@ pub enum BatchOutcome {
     Failed(BatchFailure),
 }
 
+pub struct BatchWrite {
+    pub version: i64,
+    pub outcomes: Vec<BatchOutcome>,
+    pub item_metadata: Option<BatchItemMetadata>,
+}
+
+pub struct BatchItemMetadata {
+    pub library: Library,
+    pub children: HashMap<usize, Children>,
+    pub notes: bool,
+}
+
+struct CountedChild {
+    parent: String,
+    kind: ChildKind,
+}
+
+enum ChildKind {
+    Note,
+    Attachment,
+    Annotation,
+}
+
+impl CountedChild {
+    fn from_data(data: &Value) -> Option<Self> {
+        if matches!(data["deleted"].as_str(), Some("1" | "true"))
+            || data["deleted"] == true
+            || data["deleted"] == 1
+        {
+            return None;
+        }
+        let kind = match data["itemType"].as_str()? {
+            "note" => ChildKind::Note,
+            "attachment" => ChildKind::Attachment,
+            "annotation" => ChildKind::Annotation,
+            _ => return None,
+        };
+        let parent = match &data["parentItem"] {
+            Value::String(parent) => parent.clone(),
+            Value::Number(parent) if parent.is_u64() => parent.to_string(),
+            _ => return None,
+        };
+        Some(Self { parent, kind })
+    }
+
+    fn adjust(self, counts: &mut HashMap<String, Children>, delta: i64) {
+        let Some(children) = counts.get_mut(&self.parent) else {
+            return;
+        };
+        match self.kind {
+            ChildKind::Note => children.notes += delta,
+            ChildKind::Attachment => children.attachments += delta,
+            ChildKind::Annotation => children.annotations += delta,
+        }
+    }
+}
+
 pub async fn write(
     pool: &PgPool,
     proof: super::MutationProof<'_>,
     kind: &str,
     batch: Vec<Result<BatchObject, BatchFailure>>,
     expected: Option<i64>,
-) -> sqlx::Result<ObjectMutation<(i64, Vec<BatchOutcome>)>> {
+) -> sqlx::Result<ObjectMutation<BatchWrite>> {
     let mut tx = pool.begin().await?;
     let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
     else {
@@ -656,6 +713,7 @@ pub async fn write(
 
     let mut version = current;
     let mut results = Vec::with_capacity(batch.len());
+    let mut child_changes = Vec::new();
     for entry in batch {
         let (key, provided) = match entry {
             Ok(entry) => entry,
@@ -746,6 +804,13 @@ pub async fn write(
             existing_is_stored_file && object_is_stored_file,
         )
         .await?;
+        if kind == "item" {
+            child_changes.push((
+                results.len(),
+                current.and_then(|(_, data)| CountedChild::from_data(data)),
+                CountedChild::from_data(&object),
+            ));
+        }
         existing.insert(key.clone(), (version, object.clone()));
         results.push(BatchOutcome::Changed {
             key,
@@ -760,8 +825,48 @@ pub async fn write(
             .execute(&mut *tx)
             .await?;
     }
+    let item_metadata = if kind == "item" {
+        let changed = results
+            .iter()
+            .filter_map(|outcome| match outcome {
+                BatchOutcome::Changed { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            None
+        } else {
+            let mut counts = child_counts(&mut tx, library_id, &changed, false).await?;
+            for key in changed {
+                counts.entry(key).or_default();
+            }
+            let mut children = HashMap::with_capacity(child_changes.len());
+            for (index, before, after) in child_changes.into_iter().rev() {
+                if let BatchOutcome::Changed { key, .. } = &results[index] {
+                    children.insert(index, counts[key]);
+                }
+                if let Some(child) = after {
+                    child.adjust(&mut counts, -1);
+                }
+                if let Some(child) = before {
+                    child.adjust(&mut counts, 1);
+                }
+            }
+            Some(BatchItemMetadata {
+                library: library_envelope(&mut tx, library_id).await?,
+                children,
+                notes: access.permissions.notes,
+            })
+        }
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(ObjectMutation::Done((version, results)))
+    Ok(ObjectMutation::Done(BatchWrite {
+        version,
+        outcomes: results,
+        item_metadata,
+    }))
 }
 
 pub async fn delete(
