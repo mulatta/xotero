@@ -206,6 +206,15 @@ async fn child_collection_listings_match_fixtures_in_both_scopes() {
     for scope in Scope::BOTH {
         let listing = seeded(scope).await;
         replay(&listing, &scope.fixtures().get("collections.children")).await;
+        let api = listing.server.api();
+        let leaf = scope.library().path("/collections/CQLS2222/collections");
+        let empty = api.get(&leaf).key(&listing.key).send().await;
+        assert_eq!(empty.status, StatusCode::OK, "{empty:?}");
+        assert_eq!(empty.single("Total-Results"), Ok("0"));
+        assert_eq!(empty.json(), json!([]));
+        let missing = scope.library().path("/collections/ABSENT22/collections");
+        let absent = api.get(&missing).key(&listing.key).send().await;
+        assert_eq!(absent.status, StatusCode::NOT_FOUND, "{absent:?}");
     }
 }
 
