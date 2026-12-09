@@ -241,8 +241,16 @@ server against the later backup generation.
 For Task 37, the owner opens a restored PDF in the pinned viewer. The VM
 checks that the popup fetches the signed object from the restored bucket,
 that the response matches the expected SHA-256, and that the first page has
-the expected text in its text layer and a visible canvas. The compressed and replacement files are
-checked as downloads, not rendered in the viewer.
+the expected text in its text layer and a visible canvas. The compressed and
+replacement files are checked as downloads, not rendered in the viewer.
+
+`O06_RESTORE` reports service readiness and authenticated API
+verification. `O06_RESTORE_BROWSER` separately reports elapsed restore time
+through the completed browser check, time spent running that browser check,
+and the sorted sizes of objects in the restored bucket. Before emitting the browser
+receipt, the VM compares the entire restored copy against the backup by
+path and bytes. This copy comparison is outside the timing interval. Compare
+measurements only with the same fixture and restore steps.
 
 Production readiness also requires the remaining
 runtime limits and audits F1 to F4. See the
