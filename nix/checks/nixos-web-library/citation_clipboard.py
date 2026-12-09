@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser
-from playwright.sync_api import Page, Request, expect, sync_playwright
+from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 
 ASSET_ORIGIN = "https://third.example.test"
 CSL_PATH = "/csl/"
@@ -116,6 +116,19 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
             "sessionCookie": True,
         }
 
+        requests = []
+        responses = []
+
+        def record_collection_asset_request(request: Request) -> None:
+            if request.url.startswith(ASSET_ORIGIN + "/"):
+                requests.append(request)
+
+        def record_collection_asset_response(response: Response) -> None:
+            if response.url.startswith(ASSET_ORIGIN + "/"):
+                responses.append(response)
+
+        page.on("request", record_collection_asset_request)
+        page.on("response", record_collection_asset_response)
         collection = page.get_by_role("treeitem", name="Bibliography scope", exact=True)
         collection.click()
         expect(page.get_by_text("First Source", exact=True)).to_be_visible()
@@ -127,6 +140,8 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
         )
         page.keyboard.press("Escape")
         expect(page.get_by_role("dialog", name="Bibliography")).to_be_hidden()
+        page.remove_listener("request", record_collection_asset_request)
+        page.remove_listener("response", record_collection_asset_response)
 
         page.get_by_role("treeitem", name="Citation fixtures", exact=True).click()
         first = page.locator('[role="row"][data-key="CITEAAA2"]')
@@ -139,8 +154,6 @@ def check_clipboard(api_origin: str, receipt: dict) -> None:
             expect(row).to_have_attribute("aria-selected", "true")
         expect(excluded).not_to_have_attribute("aria-selected", "true")
 
-        requests = []
-        responses = []
         page.on("request", lambda request: requests.append(request))
         page.on("response", lambda response: responses.append(response))
         page.get_by_role("button", name="Create Citations", exact=True).click()
