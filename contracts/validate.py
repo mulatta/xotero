@@ -19,6 +19,7 @@ SUBTEST_HEADER = r'with subtest\(\s*"{}"\s*\):'
 RUST_TEST = r"(?m)^\s*#\[tokio::test\]\s*async fn {}\("
 RUST_TESTS = "integration/tests/"
 PROOF_UNITS = {
+    "integration/tests/files.rs": RUST_TEST,
     "integration/tests/groups.rs": RUST_TEST,
     "integration/tests/history.rs": RUST_TEST,
     "integration/tests/items.rs": RUST_TEST,

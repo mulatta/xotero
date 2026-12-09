@@ -1,0 +1,1015 @@
+use md5::{Digest, Md5};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+
+use crate::support::api::{Api, Request, Response};
+use crate::support::ids::{ApiToken, Library, LibraryVersion};
+use crate::support::seed::{self, BOB, BOB_LIBRARY};
+use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use crate::support::services::Services;
+use crate::support::write_report::{Outcome, WriteReport};
+
+const PERSONAL: Library = Library::User(OWNER);
+const ATTACHMENT: &str = "ATTACH22";
+const PRESIGN_TTL: u32 = 120;
+const HELLO: &[u8] = b"hello";
+const WORLD: &[u8] = b"world";
+const MTIME: &str = "1700000000000";
+
+fn owner() -> ApiToken {
+    ApiToken::new("testtoken")
+}
+
+fn reader() -> ApiToken {
+    ApiToken::new("readonlytoken")
+}
+
+fn config() -> ServerConfig {
+    let mut config = ServerConfig::owner_keys(
+        KeySpec::read_write(&owner()),
+        vec![KeySpec::read_only(&reader())],
+    );
+    config.presign_ttl = Some(PRESIGN_TTL);
+    config
+}
+
+async fn start() -> Server<'static> {
+    Server::start(Services::shared().await, config())
+        .await
+        .expect("server starts")
+}
+
+async fn restart(server: Server<'static>) -> Server<'static> {
+    server.restart(config()).await.expect("server restarts")
+}
+
+fn current(server: &Server) -> LibraryVersion {
+    server.library_version(OWNER_LIBRARY)
+}
+
+fn md5_hex(payload: &[u8]) -> String {
+    format!("{:x}", Md5::digest(payload))
+}
+
+fn file_path(item: &str) -> String {
+    PERSONAL.path(&format!("/items/{item}/file"))
+}
+
+async fn write_items(server: &Server<'_>, items: &Value) -> WriteReport {
+    let response = server
+        .api()
+        .post(&PERSONAL.path("/items"))
+        .key(&owner())
+        .unmodified_since(current(server))
+        .json(items)
+        .send()
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    let report = WriteReport::parse(items, &response)
+        .unwrap_or_else(|error| panic!("{error}: {response:?}"));
+    let submitted = items.as_array().expect("submitted items").len();
+    assert_eq!(report.outcomes.len(), submitted, "{report:?}");
+    for outcome in &report.outcomes {
+        assert!(matches!(outcome, Outcome::Changed { .. }), "{report:?}");
+    }
+    report
+}
+
+async fn create_attachment(server: &Server<'_>, key: &str) {
+    write_items(
+        server,
+        &json!([{
+            "key": key,
+            "itemType": "attachment",
+            "linkMode": "imported_file",
+            "filename": "t.pdf",
+            "contentType": "application/pdf",
+        }]),
+    )
+    .await;
+}
+
+async fn get(api: &Api, path: &str, key: &ApiToken) -> Response {
+    api.get(path).key(key).send().await
+}
+
+async fn get_json(api: &Api, path: &str, key: &ApiToken) -> Value {
+    let response = get(api, path, key).await;
+    assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+    response.json()
+}
+
+async fn listed_data(api: &Api, key: &str) -> Value {
+    let path = PERSONAL.path(&format!("/items?itemKey={key}&format=json"));
+    let listed = get_json(api, &path, &owner()).await;
+    let [entry] = listed.as_array().expect("item listing").as_slice() else {
+        panic!("{key}: {listed}");
+    };
+    assert_eq!(entry["key"], key, "{listed}");
+    entry["data"].clone()
+}
+
+#[derive(Clone, Copy)]
+enum Precondition<'a> {
+    New,
+    Replacing(&'a str),
+    Missing,
+}
+
+impl Precondition<'_> {
+    fn apply(self, request: Request) -> Request {
+        match self {
+            Precondition::New => request.header("If-None-Match", "*"),
+            Precondition::Replacing(md5) => request.header("If-Match", md5),
+            Precondition::Missing => request,
+        }
+    }
+}
+
+async fn authorize(
+    api: &Api,
+    item: &str,
+    precondition: Precondition<'_>,
+    form: &[(&str, &str)],
+) -> Response {
+    precondition
+        .apply(api.post(&file_path(item)).key(&owner()))
+        .form(form)
+        .send()
+        .await
+}
+
+async fn authorize_upload(
+    api: &Api,
+    item: &str,
+    precondition: Precondition<'_>,
+    payload: &[u8],
+    mtime: &str,
+) -> String {
+    let md5 = md5_hex(payload);
+    let size = payload.len().to_string();
+    let form = [
+        ("md5", md5.as_str()),
+        ("filename", "t.pdf"),
+        ("filesize", size.as_str()),
+        ("mtime", mtime),
+    ];
+    let authorized = authorize(api, item, precondition, &form).await;
+    assert_eq!(authorized.status, StatusCode::OK, "{item}: {authorized:?}");
+    let token = authorized.json()["uploadKey"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{item}: {authorized:?}"))
+        .to_owned();
+    assert!(!token.is_empty() && token != item, "{item}: {token:?}");
+    token
+}
+
+async fn upload(api: &Api, token: &str, payload: &[u8]) -> Response {
+    api.post(&format!("/uploads/{token}"))
+        .body(payload.to_vec())
+        .send()
+        .await
+}
+
+async fn register(api: &Api, item: &str, precondition: Precondition<'_>, token: &str) -> Response {
+    authorize(api, item, precondition, &[("upload", token)]).await
+}
+
+async fn store(server: &Server<'_>, item: &str, precondition: Precondition<'_>, payload: &[u8]) {
+    let api = server.api();
+    let token = authorize_upload(&api, item, precondition, payload, MTIME).await;
+    let uploaded = upload(&api, &token, payload).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{item}: {uploaded:?}");
+    let registered = register(&api, item, precondition, &token).await;
+    assert_eq!(
+        registered.status,
+        StatusCode::NO_CONTENT,
+        "{item}: {registered:?}"
+    );
+}
+
+async fn storage_prefix(server: &Server<'_>) -> String {
+    let endpoint = Services::shared().await.s3_endpoint();
+    format!("{endpoint}/{}/", server.bucket_name())
+}
+
+async fn signed_location(server: &Server<'_>, item: &str, payload: &[u8]) -> String {
+    let redirect = get(&server.api(), &file_path(item), &owner()).await;
+    assert_eq!(redirect.status, StatusCode::FOUND, "{item}: {redirect:?}");
+    assert_eq!(
+        redirect.single("Zotero-File-MD5"),
+        Ok(md5_hex(payload).as_str()),
+        "{item}"
+    );
+    let location = redirect.single("Location").expect("signed download URL");
+    assert!(
+        location.starts_with(&storage_prefix(server).await),
+        "{item}: {location}"
+    );
+    location.to_owned()
+}
+
+async fn assert_served(server: &Server<'_>, item: &str, payload: &[u8]) {
+    let location = signed_location(server, item, payload).await;
+    let downloaded = server.api().url(Method::GET, &location).send().await;
+    assert_eq!(downloaded.status, StatusCode::OK, "{item}: {downloaded:?}");
+    assert_eq!(downloaded.body, payload, "{item}");
+}
+
+fn query(url: &str) -> Vec<(String, String)> {
+    let (_, query) = url.split_once('?').unwrap_or_else(|| panic!("{url}"));
+    query
+        .split('&')
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (percent_decode(name), percent_decode(value))
+        })
+        .collect()
+}
+
+fn parameter(url: &str, name: &str) -> String {
+    let values: Vec<String> = query(url)
+        .into_iter()
+        .filter(|(listed, _)| listed == name)
+        .map(|(_, value)| value)
+        .collect();
+    let [value] = values.as_slice() else {
+        panic!("{name} in {url}: {values:?}");
+    };
+    value.clone()
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).expect("percent escape");
+            decoded.push(u8::from_str_radix(hex, 16).expect("hex escape"));
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).expect("UTF-8 query")
+}
+
+fn pending_count(server: &Server, filter: &str) -> String {
+    server.sql(&format!(
+        "select count(*) from pending_uploads where {filter}"
+    ))
+}
+
+fn expiring_uploads(server: &Server) -> String {
+    pending_count(server, "expires_at <> 'infinity'::timestamptz")
+}
+
+#[tokio::test]
+async fn item_data_leads_with_link_mode_and_annotation_type() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let attachment = listed_data(&api, ATTACHMENT).await;
+    let fields: Vec<&String> = attachment.as_object().expect("item data").keys().collect();
+    assert_eq!(
+        fields.first().map(|field| field.as_str()),
+        Some("linkMode"),
+        "{attachment}"
+    );
+
+    let report = write_items(
+        &server,
+        &json!([{
+            "key": "ANNQT223",
+            "itemType": "annotation",
+            "annotationType": "highlight",
+            "annotationText": "marked",
+            "parentItem": ATTACHMENT,
+        }]),
+    )
+    .await;
+    let [Outcome::Changed { data, .. }] = report.outcomes.as_slice() else {
+        panic!("{report:?}");
+    };
+    assert_eq!(data["annotationText"], "marked", "{report:?}");
+    let annotation = listed_data(&api, "ANNQT223").await;
+    assert_eq!(annotation["annotationType"], "highlight", "{annotation}");
+    assert_eq!(annotation["parentItem"], ATTACHMENT, "{annotation}");
+    let fields: Vec<&String> = annotation.as_object().expect("item data").keys().collect();
+    assert_eq!(
+        fields.first().map(|field| field.as_str()),
+        Some("annotationType"),
+        "{annotation}"
+    );
+}
+
+#[tokio::test]
+async fn attachment_files_upload_register_and_expose_enclosures() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let item_path = PERSONAL.path(&format!("/items/{ATTACHMENT}"));
+    let item = get_json(&api, &item_path, &owner()).await;
+    assert!(item["links"].get("enclosure").is_none(), "{item}");
+
+    let token = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
+    let uploaded = upload(&api, &token, HELLO).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let item = get_json(&api, &item_path, &owner()).await;
+    assert!(item["links"].get("enclosure").is_none(), "{item}");
+    assert_eq!(
+        get(&api, &file_path(ATTACHMENT), &owner()).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let registered = register(&api, ATTACHMENT, Precondition::New, &token).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+
+    let location = signed_location(&server, ATTACHMENT, HELLO).await;
+    let object = api.url(Method::GET, &location).send().await;
+    assert_eq!(object.status, StatusCode::OK, "{object:?}");
+    assert_eq!(object.body, HELLO);
+    assert_eq!(object.single("Content-Type"), Ok("application/pdf"));
+
+    let enclosure = json!({
+        "href": format!("{}{}", server.public_url(), file_path(ATTACHMENT)),
+        "title": "t.pdf",
+        "length": 5,
+        "type": "application/pdf",
+    });
+    let listing_path = PERSONAL.path(&format!("/items?itemKey={ATTACHMENT}"));
+    let top_path = PERSONAL.path(&format!("/items/top?itemKey={ATTACHMENT}"));
+    let item = get_json(&api, &item_path, &owner()).await;
+    assert_eq!(item["links"]["enclosure"], enclosure, "{item}");
+    for path in [&listing_path, &top_path] {
+        let page = get_json(&api, path, &owner()).await;
+        let entries = page.as_array().expect("item page");
+        let enclosures: Vec<&Value> = entries
+            .iter()
+            .map(|entry| &entry["links"]["enclosure"])
+            .collect();
+        assert_eq!(enclosures, [&enclosure], "{path}: {page}");
+    }
+    let top = get_json(&api, &top_path, &owner()).await;
+    let mut fields: Vec<&String> = top[0].as_object().expect("top entry").keys().collect();
+    fields.sort();
+    assert_eq!(fields, ["data", "key", "links", "version"], "{top}");
+
+    let metadata_only = ApiToken::new("attachment-metadata-only");
+    server.sql(&format!(
+        "with reader as (
+           insert into api_keys (user_id, name, token_hash)
+           values ({OWNER}, 'Attachment metadata reader', decode('{}', 'hex'))
+           returning id)
+         insert into api_key_user_permissions (api_key_id, library, files)
+         select id, true, false from reader",
+        seed::digest(&metadata_only)
+    ));
+    let denied = get(&api, &file_path(ATTACHMENT), &metadata_only).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{denied:?}");
+    let view = get(
+        &api,
+        &format!("{}/view/url", file_path(ATTACHMENT)),
+        &metadata_only,
+    )
+    .await;
+    assert_eq!(view.status, StatusCode::FORBIDDEN, "{view:?}");
+    let item = get_json(&api, &item_path, &metadata_only).await;
+    assert_eq!(item["key"], ATTACHMENT, "{item}");
+    assert!(item["links"].get("enclosure").is_none(), "{item}");
+    let page = get_json(&api, &listing_path, &metadata_only).await;
+    let keys: Vec<&Value> = page
+        .as_array()
+        .expect("page")
+        .iter()
+        .map(|e| &e["key"])
+        .collect();
+    assert_eq!(keys, [ATTACHMENT], "{page}");
+    assert!(page[0]["links"].get("enclosure").is_none(), "{page}");
+    let top = get_json(&api, &top_path, &metadata_only).await;
+    assert_eq!(
+        top,
+        json!([{"key": item["key"], "version": item["version"], "data": item["data"]}]),
+    );
+
+    let version = current(&server);
+    let pending = pending_count(&server, "true");
+    let size = HELLO.len().to_string();
+    let md5 = md5_hex(HELLO);
+    let again = authorize(
+        &api,
+        ATTACHMENT,
+        Precondition::New,
+        &[
+            ("md5", md5.as_str()),
+            ("filename", "t.pdf"),
+            ("filesize", size.as_str()),
+            ("mtime", MTIME),
+        ],
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::OK, "{again:?}");
+    assert_eq!(again.json(), json!({"exists": 1}));
+    assert_eq!(again.version(), Ok(version));
+    assert_eq!(current(&server), version);
+    assert_eq!(pending_count(&server, "true"), pending);
+}
+
+#[tokio::test]
+async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    server.sql(&format!(
+        "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+         insert into library (id, version, kind) values ({BOB_LIBRARY}, 1, 'personal');
+         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});
+         insert into object (library_id, kind, key, version, data)
+         values ({BOB_LIBRARY}, 'item', '{ATTACHMENT}', 1,
+                 '{{\"key\":\"{ATTACHMENT}\",\"version\":1,\"itemType\":\"attachment\",
+                    \"linkMode\":\"imported_file\",\"filename\":\"bob.pdf\"}}')"
+    ));
+    let file = file_path(ATTACHMENT);
+    let view_path = format!("{file}/view/url");
+
+    let view = get(&api, &view_path, &owner()).await;
+    assert_eq!(view.status, StatusCode::OK, "{view:?}");
+    assert_eq!(view.single("Content-Type"), Ok("text/plain"));
+    assert_eq!(view.single("Cache-Control"), Ok("no-store"));
+    assert!(view.header("Location").is_none(), "{view:?}");
+    let view_url = String::from_utf8(view.body.clone()).expect("UTF-8 URL");
+    let view_url = view_url.trim_end().to_owned();
+    let location = signed_location(&server, ATTACHMENT, HELLO).await;
+    let path = |url: &str| url.split_once('?').map(|(path, _)| path.to_owned());
+    assert_eq!(path(&view_url), path(&location));
+    assert_eq!(
+        parameter(&view_url, "X-Amz-Expires"),
+        PRESIGN_TTL.to_string()
+    );
+    assert_eq!(
+        parameter(&location, "X-Amz-Expires"),
+        PRESIGN_TTL.to_string()
+    );
+    assert!(
+        !parameter(&view_url, "X-Amz-Signature").is_empty(),
+        "{view_url}"
+    );
+
+    let range = api
+        .url(Method::GET, &view_url)
+        .header("Range", "bytes=0-2")
+        .send()
+        .await;
+    assert_eq!(range.status, StatusCode::PARTIAL_CONTENT, "{range:?}");
+    assert_eq!(range.body, b"hel");
+    assert_eq!(range.single("Content-Range"), Ok("bytes 0-2/5"));
+    assert_eq!(range.single("Content-Type"), Ok("application/pdf"));
+    assert_eq!(range.single("Content-Length"), Ok("3"));
+    assert_eq!(range.single("Accept-Ranges"), Ok("bytes"));
+
+    let whole = api.url(Method::GET, &view_url).send().await;
+    assert_eq!(whole.status, StatusCode::OK, "{whole:?}");
+    assert_eq!(whole.body, HELLO);
+    assert_eq!(whole.single("Content-Type"), Ok("application/pdf"));
+    assert_eq!(whole.single("Content-Length"), Ok("5"));
+
+    let head = api.url(Method::HEAD, &view_url).send().await;
+    assert_eq!(head.status, StatusCode::FORBIDDEN, "{head:?}");
+
+    let invalid = api
+        .url(Method::GET, &view_url)
+        .header("Range", "bytes=99-100")
+        .send()
+        .await;
+    assert_eq!(
+        invalid.status,
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        "{invalid:?}"
+    );
+    assert_eq!(invalid.single("Content-Type"), Ok("application/xml"));
+    assert!(invalid.header("Content-Range").is_none(), "{invalid:?}");
+    let error = String::from_utf8(invalid.body.clone()).expect("UTF-8 error");
+    assert!(error.contains("<Code>InvalidRange</Code>"), "{error}");
+
+    let head = api.request(Method::HEAD, &file).key(&owner()).send().await;
+    assert_eq!(head.status, StatusCode::FOUND, "{head:?}");
+    assert_eq!(head.single("Zotero-File-MD5"), Ok(md5_hex(HELLO).as_str()));
+    let head_location = head.single("Location").expect("HEAD location");
+    assert!(
+        head_location.starts_with(&storage_prefix(&server).await),
+        "{head_location}"
+    );
+    let head = api
+        .request(Method::HEAD, &view_path)
+        .key(&owner())
+        .send()
+        .await;
+    assert_eq!(head.status, StatusCode::OK, "{head:?}");
+
+    let keyless = api.get(&view_path).send().await;
+    assert_eq!(keyless.status, StatusCode::FORBIDDEN, "{keyless:?}");
+    let other = Library::User(BOB).path(&format!("/items/{ATTACHMENT}/file/view/url"));
+    let other = get(&api, &other, &owner()).await;
+    assert_eq!(other.status, StatusCode::FORBIDDEN, "{other:?}");
+    let missing = get(&api, &file_path("MISSING2"), &owner()).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{missing:?}");
+    let missing = get(
+        &api,
+        &format!("{}/view/url", file_path("MISSING2")),
+        &owner(),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{missing:?}");
+    let patch = api
+        .patch(&format!("{file}?algorithm=xdelta"))
+        .key(&owner())
+        .body(b"delta".to_vec())
+        .send()
+        .await;
+    assert_eq!(patch.status, StatusCode::METHOD_NOT_ALLOWED, "{patch:?}");
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
+fn stored_zip(name: &str, contents: &[u8]) -> Vec<u8> {
+    let name_length = u16::try_from(name.len()).expect("short name").to_le_bytes();
+    let size = u32::try_from(contents.len())
+        .expect("small file")
+        .to_le_bytes();
+    let crc = crc32(contents).to_le_bytes();
+    let fields = |zip: &mut Vec<u8>| {
+        zip.extend([20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+        zip.extend(crc);
+        zip.extend(size);
+        zip.extend(size);
+        zip.extend(name_length);
+        zip.extend([0, 0]);
+    };
+    let mut zip = vec![0x50, 0x4b, 0x03, 0x04];
+    fields(&mut zip);
+    zip.extend(name.as_bytes());
+    zip.extend(contents);
+    let directory = u32::try_from(zip.len()).expect("small zip");
+    zip.extend([0x50, 0x4b, 0x01, 0x02, 20, 0]);
+    fields(&mut zip);
+    zip.extend([0; 12]);
+    zip.extend(name.as_bytes());
+    let directory_size = u32::try_from(zip.len()).expect("small zip") - directory;
+    zip.extend([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0]);
+    zip.extend(directory_size.to_le_bytes());
+    zip.extend(directory.to_le_bytes());
+    zip.extend([0, 0]);
+    zip
+}
+
+#[tokio::test]
+async fn zotero_zip_attachment_preserves_original_metadata_and_compressed_bytes() {
+    const ZIPPED: &str = "ZIPATT22";
+    let server = start().await;
+    write_items(
+        &server,
+        &json!([{
+            "key": ZIPPED,
+            "itemType": "attachment",
+            "linkMode": "imported_file",
+            "contentType": "text/plain",
+        }]),
+    )
+    .await;
+    let original = b"compressed hello";
+    let zip = stored_zip("zipped.txt", original);
+    let original_md5 = md5_hex(original);
+    let zip_md5 = md5_hex(&zip);
+    let zip_size = zip.len().to_string();
+    let form = |zip_md5: Option<&str>, zip_filename: Option<&str>| {
+        let mut form = vec![
+            ("md5", original_md5.clone()),
+            ("filename", "zipped.txt".to_owned()),
+            ("filesize", zip_size.clone()),
+            ("mtime", "1700000000004".to_owned()),
+        ];
+        form.extend(zip_md5.map(|md5| ("zipMD5", md5.to_owned())));
+        form.extend(zip_filename.map(|name| ("zipFilename", name.to_owned())));
+        form
+    };
+    let send = |form: Vec<(&'static str, String)>| {
+        let api = server.api();
+        async move {
+            let borrowed: Vec<(&str, &str)> = form
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            authorize(&api, ZIPPED, Precondition::New, &borrowed).await
+        }
+    };
+    let authorized = send(form(Some(&zip_md5), Some("ZIPATT22.zip"))).await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let authorized = authorized.json();
+    assert_eq!(authorized["contentType"], "application/zip", "{authorized}");
+    let token = authorized["uploadKey"]
+        .as_str()
+        .expect("upload key")
+        .to_owned();
+    for (zip_md5, zip_filename) in [(Some(zip_md5.as_str()), None), (None, Some("ZIPATT22.zip"))] {
+        let half = send(form(zip_md5, zip_filename)).await;
+        assert_eq!(half.status, StatusCode::BAD_REQUEST, "{half:?}");
+    }
+
+    let server = restart(server).await;
+    let api = server.api();
+    let mut corrupt = zip.clone();
+    corrupt[0] = b'X';
+    let refused = upload(&api, &token, &corrupt).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
+    let uploaded = upload(&api, &token, &zip).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+
+    let server = restart(server).await;
+    let api = server.api();
+    let registered = register(&api, ZIPPED, Precondition::New, &token).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    let redirect = get(&api, &file_path(ZIPPED), &owner()).await;
+    assert_eq!(redirect.status, StatusCode::FOUND, "{redirect:?}");
+    assert_eq!(redirect.single("Zotero-File-MD5"), Ok(zip_md5.as_str()));
+    assert_eq!(redirect.single("Zotero-File-Size"), Ok(zip_size.as_str()));
+    assert_eq!(redirect.single("Zotero-File-Compressed"), Ok("Yes"));
+    let location = redirect.single("Location").expect("signed URL").to_owned();
+    let view = get(&api, &format!("{}/view/url", file_path(ZIPPED)), &owner()).await;
+    assert_eq!(view.status, StatusCode::OK, "{view:?}");
+    let view_url = String::from_utf8(view.body).expect("UTF-8 URL");
+    for url in [location.as_str(), view_url.trim_end()] {
+        assert_eq!(parameter(url, "response-content-type"), "application/zip");
+        let object = api.url(Method::GET, url).send().await;
+        assert_eq!(object.status, StatusCode::OK, "{object:?}");
+        assert_eq!(object.single("Content-Type"), Ok("application/zip"));
+        assert!(object.header("Content-Encoding").is_none(), "{object:?}");
+        assert_eq!(object.body, zip, "{url}");
+    }
+
+    let item = get_json(&api, &PERSONAL.path(&format!("/items/{ZIPPED}")), &owner()).await;
+    assert_eq!(
+        item["links"]["enclosure"],
+        json!({
+            "href": format!("{}{}", server.public_url(), file_path(ZIPPED)),
+            "type": "text/plain",
+        }),
+    );
+    let data = listed_data(&api, ZIPPED).await;
+    assert_eq!(data["md5"], original_md5.as_str(), "{data}");
+    assert_eq!(data["filename"], "zipped.txt", "{data}");
+    assert_eq!(
+        server.sql(&format!(
+            "select md5 || ':' || blob_md5 || ':' || compressed::text
+             from file where library_id = {OWNER_LIBRARY} and item_key = '{ZIPPED}'"
+        )),
+        format!("{original_md5}:{zip_md5}:true")
+    );
+}
+
+#[tokio::test]
+async fn unregistered_replacement_cannot_change_the_live_attachment() {
+    let server = start().await;
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    let old_md5 = md5_hex(HELLO);
+    let replacing = Precondition::Replacing(&old_md5);
+    let api = server.api();
+    let abandoned = authorize_upload(&api, ATTACHMENT, replacing, WORLD, "1700000000001").await;
+    let attachment_rows = format!("library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}'");
+    assert_eq!(
+        server.sql(&format!(
+            "select count(*) = 1 and bool_and(position('{abandoned}' in row_to_json(p)::text) = 0)
+             from pending_uploads p where {attachment_rows} and state = 'authorized'"
+        )),
+        "t"
+    );
+    server.sql(&format!(
+        "update pending_uploads set state = 'uploading' where {attachment_rows}"
+    ));
+
+    let server = restart(server).await;
+    let api = server.api();
+    assert_eq!(
+        server.sql(&format!(
+            "select string_agg(state || ':' || (expires_at = 'infinity'::timestamptz)::text, ',')
+             from pending_uploads where {attachment_rows}"
+        )),
+        "discarded:true"
+    );
+    let late = upload(&api, &abandoned, WORLD).await;
+    assert_eq!(late.status, StatusCode::CONFLICT, "{late:?}");
+    let registered = register(&api, ATTACHMENT, Precondition::Missing, &abandoned).await;
+    assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
+    assert_served(&server, ATTACHMENT, HELLO).await;
+
+    let replacement = authorize_upload(&api, ATTACHMENT, replacing, WORLD, "1700000000001").await;
+    let uploaded = upload(&api, &replacement, WORLD).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let repeated = upload(&api, &replacement, WORLD).await;
+    assert_eq!(repeated.status, StatusCode::CONFLICT, "{repeated:?}");
+    assert_served(&server, ATTACHMENT, HELLO).await;
+
+    let server = restart(server).await;
+    let api = server.api();
+    assert_served(&server, ATTACHMENT, HELLO).await;
+    let displaced = server.sql(&format!(
+        "select blob_key from file where {attachment_rows}"
+    ));
+    let registered = register(&api, ATTACHMENT, replacing, &replacement).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    assert_eq!(
+        pending_count(
+            &server,
+            &format!("{attachment_rows} and expires_at <> 'infinity'::timestamptz")
+        ),
+        "0"
+    );
+    assert_served(&server, ATTACHMENT, WORLD).await;
+    assert_eq!(
+        server.sql(&format!(
+            "select string_agg((state = 'queued' and not_before > clock_timestamp())::text, ',')
+             from blob_retirements where blob_key = '{displaced}'"
+        )),
+        "true"
+    );
+    assert!(server.bucket().contains(&displaced).await, "{displaced}");
+}
+
+#[tokio::test]
+async fn expired_upload_candidates_are_deleted_before_their_rows() {
+    let server = start().await;
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    let live_md5 = md5_hex(HELLO);
+    let api = server.api();
+    let expired = authorize_upload(
+        &api,
+        ATTACHMENT,
+        Precondition::Replacing(&live_md5),
+        b"trash",
+        "1700000000002",
+    )
+    .await;
+    let uploaded = upload(&api, &expired, b"trash").await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let uploaded_rows = format!(
+        "library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}' and state = 'uploaded'"
+    );
+    let expired_blob = server.sql(&format!(
+        "select blob_key from pending_uploads where {uploaded_rows}"
+    ));
+    assert!(
+        server.bucket().contains(&expired_blob).await,
+        "{expired_blob}"
+    );
+    server.sql(&format!(
+        "update pending_uploads
+         set created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'
+         where {uploaded_rows}"
+    ));
+
+    let server = restart(server).await;
+    assert_eq!(expiring_uploads(&server), "0");
+    assert!(
+        !server.bucket().contains(&expired_blob).await,
+        "{expired_blob}"
+    );
+    assert_served(&server, ATTACHMENT, HELLO).await;
+
+    server.sql(&format!(
+        "insert into pending_uploads (
+           token_hash, library_id, authorizer_key_hash, bootstrap_user_id,
+           item_key, blob_key, md5, upload_md5, filename, filesize, mtime,
+           created_at, expires_at)
+         select decode(lpad(to_hex(i), 64, '0'), 'hex'), {OWNER_LIBRARY},
+                decode(repeat('00', 32), 'hex'), {OWNER},
+                'GC' || lpad(i::text, 6, '0'),
+                'libraries/{OWNER_LIBRARY}/uploads/gc-' || i,
+                '00000000000000000000000000000000',
+                '00000000000000000000000000000000', 'gc', 0, 0,
+                now() - interval '2 hours', now() - interval '1 hour'
+         from generate_series(1, 33) as i"
+    ));
+    assert_eq!(expiring_uploads(&server), "33");
+    let server = restart(server).await;
+    assert_eq!(expiring_uploads(&server), "0");
+}
+
+#[tokio::test]
+async fn serial_replacements_compare_and_swap_the_registered_md5() {
+    let server = start().await;
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, WORLD).await;
+    let world_md5 = md5_hex(WORLD);
+    let replacing = Precondition::Replacing(&world_md5);
+    let api = server.api();
+    let before = current(&server);
+    let first = authorize_upload(&api, ATTACHMENT, replacing, b"first", "1700000000002").await;
+    let other = authorize_upload(&api, ATTACHMENT, replacing, b"other", "1700000000003").await;
+    for (token, payload) in [(&first, b"first"), (&other, b"other")] {
+        let uploaded = upload(&api, token, payload).await;
+        assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    }
+
+    let registered = register(&api, ATTACHMENT, replacing, &first).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    let after = LibraryVersion::new(before.get() + 1);
+    assert_eq!(registered.version(), Ok(after));
+    assert_eq!(current(&server), after);
+
+    let stale = register(&api, ATTACHMENT, replacing, &other).await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
+    assert_eq!(stale.version(), Ok(after));
+    assert_eq!(current(&server), after);
+    for token in [&other, &first] {
+        let spent = register(&api, ATTACHMENT, replacing, token).await;
+        assert_eq!(spent.status, StatusCode::BAD_REQUEST, "{spent:?}");
+        assert_eq!(current(&server), after);
+    }
+    assert_served(&server, ATTACHMENT, b"first").await;
+    let data = listed_data(&api, ATTACHMENT).await;
+    assert_eq!(data["md5"], md5_hex(b"first").as_str(), "{data}");
+    assert_eq!(data["version"], after.get(), "{data}");
+}
+
+#[tokio::test]
+async fn file_endpoint_rejects_missing_preconditions_bad_hashes_and_keys() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let no_precondition = authorize(
+        &api,
+        ATTACHMENT,
+        Precondition::Missing,
+        &[
+            ("md5", "deadbeef"),
+            ("filename", "t.pdf"),
+            ("filesize", "5"),
+            ("mtime", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        no_precondition.status,
+        StatusCode::PRECONDITION_REQUIRED,
+        "{no_precondition:?}"
+    );
+    assert_eq!(pending_count(&server, "true"), "0");
+
+    create_attachment(&server, "BADHASH2").await;
+    let zero = "00000000000000000000000000000000";
+    let size = HELLO.len().to_string();
+    let authorized = authorize(
+        &api,
+        "BADHASH2",
+        Precondition::New,
+        &[
+            ("md5", zero),
+            ("filename", "b"),
+            ("filesize", &size),
+            ("mtime", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let token = authorized.json()["uploadKey"]
+        .as_str()
+        .expect("upload key")
+        .to_owned();
+    let mismatched = upload(&api, &token, HELLO).await;
+    assert_eq!(mismatched.status, StatusCode::BAD_REQUEST, "{mismatched:?}");
+    let registered = register(&api, "BADHASH2", Precondition::New, &token).await;
+    assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
+
+    create_attachment(&server, "NQUPLQAD").await;
+    let token = authorize_upload(&api, "NQUPLQAD", Precondition::New, HELLO, "1").await;
+    let registered = register(&api, "NQUPLQAD", Precondition::New, &token).await;
+    assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
+
+    for item in ["BADHASH2", "NQUPLQAD"] {
+        let file = get(&api, &file_path(item), &owner()).await;
+        assert_eq!(file.status, StatusCode::NOT_FOUND, "{item}: {file:?}");
+    }
+    assert_eq!(server.sql("select count(*) from file"), "0");
+
+    let malformed = authorize(
+        &api,
+        "bad..key",
+        Precondition::New,
+        &[
+            ("md5", "x"),
+            ("filename", "t"),
+            ("filesize", "1"),
+            ("mtime", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST, "{malformed:?}");
+}
+
+#[tokio::test]
+async fn full_text_content_uploads_lists_versions_and_honors_access() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    let batch_path = PERSONAL.path("/fulltext");
+    let item_path = PERSONAL.path(&format!("/items/{ATTACHMENT}/fulltext"));
+    let versions_path = PERSONAL.path("/fulltext?format=versions&since=0");
+
+    let before = current(&server);
+    let submitted = json!([{
+        "key": ATTACHMENT,
+        "content": "hello world",
+        "indexedChars": 11,
+        "totalChars": 11,
+        "indexedPages": 1,
+        "totalPages": 1,
+    }]);
+    let written = api
+        .post(&batch_path)
+        .key(&owner())
+        .unmodified_since(before)
+        .json(&submitted)
+        .send()
+        .await;
+    assert_eq!(written.status, StatusCode::OK, "{written:?}");
+    assert_eq!(
+        written.json(),
+        json!({
+            "successful": {"0": {"key": ATTACHMENT}},
+            "success": {"0": ATTACHMENT},
+            "unchanged": {},
+            "failed": {},
+        })
+    );
+    let version = LibraryVersion::new(before.get() + 1);
+    assert_eq!(current(&server), version);
+    assert_eq!(written.version(), Ok(version));
+    let versions = get_json(&api, &versions_path, &owner()).await;
+    assert_eq!(versions, json!({ATTACHMENT: version.get()}));
+    let stored = get(&api, &item_path, &owner()).await;
+    assert_eq!(stored.status, StatusCode::OK, "{stored:?}");
+    assert_eq!(stored.version(), Ok(version));
+    let text = stored.json();
+    assert_eq!(text["content"], "hello world", "{text}");
+    assert_eq!(text["totalPages"], 1, "{text}");
+
+    let put = |key: ApiToken, body: Value| {
+        let api = server.api();
+        let item_path = item_path.clone();
+        async move {
+            api.request(Method::PUT, &item_path)
+                .key(&key)
+                .json(&body)
+                .send()
+                .await
+        }
+    };
+    let unchanged =
+        |server: &Server| (current(server), server.sql("select count(*) from fulltext"));
+    let snapshot = unchanged(&server);
+    let denied = put(reader(), json!({})).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{denied:?}");
+    assert_eq!(unchanged(&server), snapshot);
+    assert_eq!(
+        get(&api, &file_path(ATTACHMENT), &owner()).await.status,
+        StatusCode::FOUND
+    );
+    let replacement = json!({"content": "hello world", "indexedPages": 1, "totalPages": 1});
+    let replaced = put(owner(), replacement.clone()).await;
+    assert_eq!(replaced.status, StatusCode::NO_CONTENT, "{replaced:?}");
+    assert_eq!(get_json(&api, &item_path, &reader()).await, replacement);
+
+    let snapshot = (current(&server), get_json(&api, &item_path, &owner()).await);
+    let overwrite = json!([{"key": ATTACHMENT, "content": "x"}]);
+    for (key, guard, status) in [
+        (reader(), snapshot.0, StatusCode::FORBIDDEN),
+        (
+            owner(),
+            LibraryVersion::new(0),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+    ] {
+        let refused = api
+            .post(&batch_path)
+            .key(&key)
+            .unmodified_since(guard)
+            .json(&overwrite)
+            .send()
+            .await;
+        assert_eq!(refused.status, status, "{refused:?}");
+        assert_eq!(
+            (current(&server), get_json(&api, &item_path, &owner()).await),
+            snapshot
+        );
+    }
+}

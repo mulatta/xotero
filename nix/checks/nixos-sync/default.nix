@@ -48,8 +48,6 @@ testPkgs.testers.runNixOSTest {
       testPkgs.jq
       testPkgs.postgresql
       (testPkgs.python3.withPackages (ps: [ ps.psycopg ]))
-      testPkgs.unzip
-      testPkgs.zip
     ];
   };
 
