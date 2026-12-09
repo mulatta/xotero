@@ -635,7 +635,9 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         tags_tab.click()
         pane = owner.get_by_role("tabpanel", name="Tags", exact=True)
         pane.get_by_role("button", name="Add Tag", exact=True).click()
-        tag_editor = pane.get_by_role("textbox", name="Tag Name", exact=True)
+        tag_editor = pane.get_by_role("textbox", name="Tag Name", exact=True).and_(
+            pane.locator("input")
+        )
         tag_editor.fill(group_tag)
         with owner.expect_response(
             lambda r: r.url.partition("?")[0] == editable_item
