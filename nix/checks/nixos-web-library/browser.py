@@ -736,6 +736,8 @@ try:
         assert result.status == 200, (result.url, result.status, result.text())
         fulltext["titleSearchKeys"] = [item["key"] for item in result.json()]
         assert fulltext["titleSearchKeys"] == [], fulltext
+        result_rows = library.locator('[role="row"][data-key]:visible')
+        expect(result_rows).to_have_count(0)
 
         library.get_by_title("Search Mode", exact=True).click()
         fulltext_item_path = f"{items_path}/WEBFULL2/fulltext"
@@ -784,7 +786,7 @@ try:
             (item["key"], item["data"]["itemType"], item["data"]["title"])
             for item in matches
         ] == [("WEBFULL2", "attachment", "Indexed manuscript")], matches
-        result_rows = library.locator('[role="row"][data-key]:visible')
+        expect(search_input).to_have_value(indexed_term)
         expect(result_rows).to_have_count(1)
         expect(result_rows).to_have_attribute("data-key", "WEBFULL2")
         attachment_title = result_rows.get_by_text("Indexed manuscript", exact=True)
