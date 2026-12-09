@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode, Url};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::support::api::{Api, HeaderError, Response};
 use crate::support::fixtures::{
-    fixture_request, listing_seed, listing_server, seed_start, send_fixture, Fixture, Listing,
-    Scope,
+    fixture_request, listing_seed, listing_server, seed_historical_listing, send_fixture, Fixture,
+    Listing, Scope,
 };
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
 use crate::support::raw;
@@ -60,44 +60,6 @@ const LISTINGS: [&str; 42] = [
     "unsupported.atom",
     "unsupported.invalid-sort",
 ];
-
-fn seed_historical_listing(server: &Server, library: LibraryId) {
-    let seed = listing_seed();
-    let mut version = seed_start().get();
-    let mut records: BTreeMap<(&str, String), Map<String, Value>> = BTreeMap::new();
-    for write in seed["writes"].as_array().expect("seed writes") {
-        version += 1;
-        let kind = match write["path_suffix"].as_str() {
-            Some("/collections") => "collection",
-            Some("/searches") => "search",
-            Some("/items") => "item",
-            other => panic!("seed write path {other:?}"),
-        };
-        for fields in write["body"].as_array().expect("seed write body") {
-            let fields = fields.as_object().expect("seed object");
-            let key = fields["key"].as_str().expect("seed object key").to_owned();
-            let data = records.entry((kind, key)).or_default();
-            data.extend(fields.clone());
-            data.insert("version".to_owned(), version.into());
-        }
-    }
-    let snapshot = Value::Array(
-        records
-            .into_iter()
-            .map(|((kind, key), data)| {
-                json!({"kind": kind, "key": key, "version": data["version"], "data": data})
-            })
-            .collect(),
-    );
-    server.sql(&format!(
-        "insert into object (library_id, kind, key, version, data)
-         select {library}, kind, key, version, data
-         from jsonb_to_recordset('{snapshot}')
-           as record(kind text, key text, version bigint, data jsonb);
-         update library set version = {version} where id = {library}",
-        snapshot = snapshot.to_string().replace('\'', "''"),
-    ));
-}
 
 async fn seeded(scope: Scope) -> Listing {
     let listing = listing_server().await;

@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use reqwest::{Method, StatusCode, Url};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::api::{self, Api, HeaderError};
 use super::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey, UserId};
@@ -146,11 +148,19 @@ impl Scope {
         }
     }
 
-    pub fn fixtures(self) -> Fixtures {
+    pub fn name(self) -> &'static str {
         match self {
-            Scope::Personal => Fixtures::new("personal", self.library(), PERSONAL_FIXTURES),
-            Scope::PrivateGroup => Fixtures::new("private-group", self.library(), GROUP_FIXTURES),
+            Scope::Personal => "personal",
+            Scope::PrivateGroup => "private-group",
         }
+    }
+
+    pub fn fixtures(self) -> Fixtures {
+        let text = match self {
+            Scope::Personal => PERSONAL_FIXTURES,
+            Scope::PrivateGroup => GROUP_FIXTURES,
+        };
+        Fixtures::new(self.name(), self.library(), text)
     }
 }
 
@@ -163,6 +173,11 @@ pub async fn listing_server() -> Listing {
     let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
         .await
         .expect("server starts");
+    let key = seed_listing(&server);
+    Listing { server, key }
+}
+
+pub fn seed_listing(server: &Server) -> ApiToken {
     let key = ApiToken::new("listing-fixture-key");
     let start = seed_start();
     server.sql(&format!(
@@ -180,7 +195,45 @@ pub async fn listing_server() -> Listing {
          values ({LISTING_KEY_ID}, {OWNER}, {GROUP}, true, true)",
         hash = digest(&key),
     ));
-    Listing { server, key }
+    key
+}
+
+pub fn seed_historical_listing(server: &Server, library: LibraryId) {
+    let seed = listing_seed();
+    let mut version = seed_start().get();
+    let mut records: BTreeMap<(&str, String), Map<String, Value>> = BTreeMap::new();
+    for write in seed["writes"].as_array().expect("seed writes") {
+        version += 1;
+        let kind = match write["path_suffix"].as_str() {
+            Some("/collections") => "collection",
+            Some("/searches") => "search",
+            Some("/items") => "item",
+            other => panic!("seed write path {other:?}"),
+        };
+        for fields in write["body"].as_array().expect("seed write body") {
+            let fields = fields.as_object().expect("seed object");
+            let key = fields["key"].as_str().expect("seed object key").to_owned();
+            let data = records.entry((kind, key)).or_default();
+            data.extend(fields.clone());
+            data.insert("version".to_owned(), version.into());
+        }
+    }
+    let snapshot = Value::Array(
+        records
+            .into_iter()
+            .map(|((kind, key), data)| {
+                json!({"kind": kind, "key": key, "version": data["version"], "data": data})
+            })
+            .collect(),
+    );
+    server.sql(&format!(
+        "insert into object (library_id, kind, key, version, data)
+         select {library}, kind, key, version, data
+         from jsonb_to_recordset('{snapshot}')
+           as record(kind text, key text, version bigint, data jsonb);
+         update library set version = {version} where id = {library}",
+        snapshot = snapshot.to_string().replace('\'', "''"),
+    ));
 }
 
 pub struct BobKey<'a> {
