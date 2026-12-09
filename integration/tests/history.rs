@@ -201,6 +201,14 @@ async fn private_group_listings_match_the_22a_fixtures() {
     replay_listings(Scope::PrivateGroup).await;
 }
 
+#[tokio::test]
+async fn child_collection_listings_match_fixtures_in_both_scopes() {
+    for scope in Scope::BOTH {
+        let listing = seeded(scope).await;
+        replay(&listing, &scope.fixtures().get("collections.children")).await;
+    }
+}
+
 fn rejection_state(server: &Server) -> String {
     server.sql(
         "select json_build_array(
