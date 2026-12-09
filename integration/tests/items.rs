@@ -2,6 +2,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
+use crate::support::fixtures::{listing_server, send_fixture, Scope};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::seed;
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
@@ -387,6 +388,67 @@ async fn deleted_tag_feed_returns_tag_names_as_strings() {
     let malformed = get_json(&api, "/deleted?since=not-a-number", &owner()).await;
     assert_eq!(malformed["tags"], json!(["gone-tag"]), "{malformed}");
     assert_eq!(malformed["items"], json!(["DELITM23"]), "{malformed}");
+}
+
+#[tokio::test]
+async fn named_tag_deletion_matches_the_fixture_and_isolates_libraries() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let server = &listing.server;
+        let api = server.api();
+        let key = &listing.key;
+        let other = match scope {
+            Scope::Personal => Scope::PrivateGroup,
+            Scope::PrivateGroup => Scope::Personal,
+        };
+        for library in Scope::BOTH.map(Scope::id) {
+            server.sql(&format!(
+                "insert into object (library_id, kind, key, version, data)
+                 values ({library}, 'item', 'TAGDEL22', 17,
+                         '{{\"itemType\":\"book\",\"tags\":[{{\"tag\":\"systems\"}},{{\"tag\":\"keep\"}}]}}');
+                 update library set version = 17 where id = {library}"
+            ));
+        }
+
+        let fixture = scope.fixtures().get("tags.delete");
+        let response = send_fixture(server, &fixture, key).await;
+        assert_eq!(response.status, fixture.response.status, "{response:?}");
+        assert!(response.body.is_empty(), "{response:?}");
+        assert_eq!(
+            response.version(),
+            Ok(LibraryVersion::new(fixture.response_version()))
+        );
+        for (library, version, tags, deleted) in [
+            (scope, 18, json!([{"tag": "keep"}]), json!(["systems"])),
+            (
+                other,
+                17,
+                json!([{"tag": "systems"}, {"tag": "keep"}]),
+                json!([]),
+            ),
+        ] {
+            let item = api
+                .get(&library.library().path("/items/TAGDEL22"))
+                .key(key)
+                .send()
+                .await;
+            assert_eq!(item.status, StatusCode::OK, "{item:?}");
+            assert_eq!(item.json()["version"], version, "{item:?}");
+            assert_eq!(item.json()["data"]["tags"], tags, "{item:?}");
+            let feed = api
+                .get(&library.library().path("/deleted?since=17"))
+                .key(key)
+                .send()
+                .await;
+            assert_eq!(feed.status, StatusCode::OK, "{feed:?}");
+            assert_eq!(feed.version(), Ok(LibraryVersion::new(version)));
+            assert_eq!(feed.json()["tags"], deleted, "{feed:?}");
+        }
+        assert_eq!(
+            response.single("Content-Type"),
+            fixture.header("Content-Type")
+        );
+    }
 }
 
 #[tokio::test]
