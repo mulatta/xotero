@@ -445,16 +445,15 @@ pub async fn query_items(
             if let (Sort::ItemKeyList, Some(keys)) = (q.listing.sort, &q.item_keys) {
                 order_by_key_list(sql, keys, q.listing.direction);
             } else {
-                let note_sort;
-                let order_expr = if q.listing.sort == Sort::Title && include_notes {
-                    note_sort = format!(
-                        "coalesce(sort_title, {NOTE_TITLE}) collate public.xotero_item_sort"
+                let order_expr = q.listing.sort.order_expr();
+                if let (Sort::Title, Some(expr), true) = (q.listing.sort, order_expr, include_notes) {
+                    let note_sort = format!(
+                        "coalesce({expr}, {NOTE_TITLE}) collate public.xotero_item_sort"
                     );
-                    Some(note_sort.as_str())
+                    sql.push(q.listing.order_by(Some(&note_sort)));
                 } else {
-                    q.listing.sort.order_expr()
-                };
-                sql.push(q.listing.order_by(order_expr));
+                    sql.push(q.listing.order_by(order_expr));
+                }
             }
         },
         |sql| {
