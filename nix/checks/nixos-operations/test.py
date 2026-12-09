@@ -1394,7 +1394,14 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.succeed("systemctl start nginx.service")
     machine.wait_for_open_port(8190)
     machine.succeed(
-        shlex.join(["python3", "/etc/xotero-test/restored_library.py", web_origin])
+        shlex.join(
+            [
+                "python3",
+                "/etc/xotero-test/restored_library.py",
+                web_origin,
+                json.dumps(browser_files),
+            ]
+        )
     )
     machine.succeed("systemctl stop nginx.service xotero.service")
     machine.succeed(f"rm {drop_in}")
