@@ -129,11 +129,18 @@ async fn saturated_database_pool_times_out_and_recovers() {
     )
     .await;
     let elapsed = started.elapsed();
+    let live = tokio::time::timeout(Duration::from_secs(3), api.get("/health/live").send()).await;
+    let ready = tokio::time::timeout(Duration::from_secs(4), api.get("/health/ready").send()).await;
     let still_blocked = server.sql(&format!(
         "select {} = any(pg_blocking_pids({backend}))",
         holder.pid
     ));
     holder.rollback();
+    let live = live.expect("liveness does not wait for the pool");
+    assert_eq!(live.status, StatusCode::NO_CONTENT, "{live:?}");
+    let ready = ready.expect("readiness has a bounded wait");
+    assert_eq!(ready.status, StatusCode::SERVICE_UNAVAILABLE, "{ready:?}");
+    assert_eq!(ready.single("Cache-Control"), Ok("no-store"));
 
     let waiting = waiting.expect("waiting request returns before the outer deadline");
     assert_eq!(
@@ -149,6 +156,8 @@ async fn saturated_database_pool_times_out_and_recovers() {
     let recovered = api.get("/keys/current").key(&key).send().await;
     assert_eq!(recovered.status, StatusCode::OK, "{recovered:?}");
     assert_eq!(recovered.body, before.body);
+    let ready = api.get("/health/ready").send().await;
+    assert_eq!(ready.status, StatusCode::NO_CONTENT, "{ready:?}");
 }
 
 #[tokio::test]
