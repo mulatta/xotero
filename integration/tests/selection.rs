@@ -469,6 +469,39 @@ async fn equal_dates_follow_write_versions_across_pages() {
         assert_eq!(link(&response, "next"), None);
     }
 }
+#[tokio::test]
+async fn standalone_note_titles_sort_with_book_titles() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    let rows = json!([
+        {"key": "SRTZEB22", "itemType": "note", "note": "<p>Zebra</p>",
+         "tags": [{"tag": "standalone-title-sort"}]},
+        {"key": "SRTALP22", "itemType": "book", "title": "Alpha",
+         "tags": [{"tag": "standalone-title-sort"}]},
+        {"key": "SRTBET22", "itemType": "note", "note": "<p>Beta</p><p>Aardvark</p>",
+         "tags": [{"tag": "standalone-title-sort"}]}
+    ]);
+    for scope in Scope::BOTH {
+        let version = guarded_write(server, key, scope, "/items", &rows).await;
+        Selection {
+            server,
+            key,
+            version,
+        }
+        .expect(
+            &scope.library().path("/items/top"),
+            Format::Keys,
+            &["SRTALP22", "SRTBET22", "SRTZEB22"],
+            &[
+                ("tag", "standalone-title-sort"),
+                ("sort", "title"),
+                ("direction", "asc"),
+            ],
+        )
+        .await;
+    }
+}
 
 #[tokio::test]
 async fn escaped_tag_fixture_matches_only_the_literal_tag_in_both_scopes() {
