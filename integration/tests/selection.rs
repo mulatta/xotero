@@ -247,9 +247,14 @@ async fn selected_collection_and_search_queries_preserve_the_key_order() {
             ["SRTSRC32", "SRTSRC33", "SRTSRC34"],
         ),
     ] {
-        for (kind, resource, keys) in [
-            ("collection", "/collections", collections),
-            ("search", "/searches", searches),
+        for (param, order, resource, keys) in [
+            (
+                "collectionKey",
+                "collectionKeyList",
+                "/collections",
+                collections,
+            ),
+            ("searchKey", "searchKeyList", "/searches", searches),
         ] {
             let path = scope.library().path(resource);
             let rows: Vec<Value> = keys
@@ -258,7 +263,7 @@ async fn selected_collection_and_search_queries_preserve_the_key_order() {
                 .map(|(index, object)| {
                     let mut row =
                         json!({"key": object, "name": format!("Ordered {index}"), "version": 0});
-                    if kind == "search" {
+                    if param == "searchKey" {
                         row["conditions"] = json!([]);
                     }
                     row
@@ -266,8 +271,6 @@ async fn selected_collection_and_search_queries_preserve_the_key_order() {
                 .collect();
             write(server, key, scope, resource, &Value::Array(rows), None).await;
 
-            let param = format!("{kind}Key");
-            let order = format!("{kind}KeyList");
             let selected = format!(
                 "{last},ABSENT22,{first},{last}",
                 first = keys[0],
@@ -277,9 +280,9 @@ async fn selected_collection_and_search_queries_preserve_the_key_order() {
                 server,
                 &path,
                 &[
-                    (&param, &selected),
-                    (&param, keys[1]),
-                    ("sort", &order),
+                    (param, &selected),
+                    (param, keys[1]),
+                    ("sort", order),
                     ("limit", "1"),
                 ],
             );
@@ -287,16 +290,18 @@ async fn selected_collection_and_search_queries_preserve_the_key_order() {
             assert_eq!(total(&response), 2, "{first}");
             assert_eq!(listed(Format::Json, &response), [keys[2]], "{first}");
             let next = link(&response, "next").unwrap_or_else(|| panic!("{first}: {response:?}"));
-            assert_eq!(query_values(&next, &param), [selected.as_str()], "{next}");
+            assert_eq!(query_values(&next, param), [selected.as_str()], "{next}");
             let response = ok(server, &next, key).await;
+            assert_eq!(total(&response), 2, "{next}");
             assert_eq!(listed(Format::Json, &response), [keys[0]], "{next}");
+            assert_eq!(link(&response, "next"), None, "{next}");
 
             let descending = url(
                 server,
                 &path,
                 &[
-                    (&param, &selected),
-                    ("order", &order),
+                    (param, &selected),
+                    ("order", order),
                     ("sort", "desc"),
                     ("format", "keys"),
                 ],
@@ -309,11 +314,57 @@ async fn selected_collection_and_search_queries_preserve_the_key_order() {
             );
             assert_eq!(total(&response), 2, "{descending}");
             assert_eq!(
-                status(server, &path, &[("sort", &order)], key).await,
+                status(server, &path, &[("sort", order)], key).await,
                 StatusCode::BAD_REQUEST,
                 "{path}?sort={order}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn selected_item_key_order_survives_the_fixed_page_boundary() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    let keys: Vec<_> = (0..101)
+        .rev()
+        .map(|index| {
+            let first = char::from(b'A' + index / 11);
+            let last = char::from(b'A' + index % 11);
+            format!("PAGEAA{first}{last}")
+        })
+        .collect();
+    let rows: Vec<_> = keys
+        .iter()
+        .map(|item| json!({"key": item, "itemType": "book"}))
+        .collect();
+    let selected = keys.join(",");
+    for scope in Scope::BOTH {
+        for batch in rows.chunks(50) {
+            guarded_write(server, key, scope, "/items", &json!(batch)).await;
+        }
+        let version = server.library_version(scope.id());
+        let first = url(
+            server,
+            &scope.library().path("/items"),
+            &[
+                ("itemKey", &selected),
+                ("sort", "itemKeyList"),
+                ("limit", "1"),
+            ],
+        );
+        let response = ok(server, &first, key).await;
+        assert_eq!(response.version(), Ok(version), "{first}");
+        assert_eq!(total(&response), keys.len(), "{first}");
+        assert_eq!(listed(Format::Json, &response), keys[..100], "{first}");
+        let next = link(&response, "next").expect("second selected-item page");
+        assert_eq!(query_values(&next, "itemKey"), [selected.as_str()]);
+        let response = ok(server, &next, key).await;
+        assert_eq!(response.version(), Ok(version), "{next}");
+        assert_eq!(total(&response), keys.len(), "{next}");
+        assert_eq!(listed(Format::Json, &response), keys[100..], "{next}");
+        assert_eq!(link(&response, "next"), None, "{next}");
     }
 }
 
