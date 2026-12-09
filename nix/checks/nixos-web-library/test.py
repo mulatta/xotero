@@ -164,7 +164,7 @@ if status == 0:
     machine.copy_from_machine("/tmp/web-library.png")
 assert status == 0, output
 
-report = json.loads(machine.succeed("cat /tmp/web-library-network.json"))
+report = json.loads((machine.out_dir / "web-library-network.json").read_text())
 edit = report["edit"]
 key = edit["key"]
 assert re.fullmatch(r"[2-9A-NP-Z]{8}", key)
