@@ -229,9 +229,13 @@ the pinned client can poll index status and refresh results after a
 server-reported rebuild. That flow does not initiate a rebuild. xotero's
 index-status endpoint returns `{"status":"indexed"}`; the browser check
 asserts that searching committed content does not start polling. An in-progress
-rebuild and annotation creation still need coverage. Group upload and
-replacement have no browser pass in this matrix. Group member self-removal is
-deferred.
+rebuild and annotation creation still need coverage. The browser checks that
+a group owner sees a file input on the Attachments tab and a read-only member
+does not. This checks the controls, not a file write. In both browser modes,
+a separate group upload test reached the Web Library gateway and got `405`
+on the group item creation request. During group file replacement, the client
+sends an item metadata edit before attempting file upload, but the gateway has
+no group file upload route. Group member self-removal is deferred.
 
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
