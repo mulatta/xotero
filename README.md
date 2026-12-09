@@ -195,8 +195,11 @@ configure the identity proxy or forward API requests for you.
   value means streaming is disabled.
 - After signing in, bootstrap the client with `/xotero/web/config`. For
   separate origins, bootstrap and client requests to the API origin need
-  `credentials: "include"`. Configure the object storage bucket to allow the
-  UI origin separately; direct uploads do not carry the API session cookies.
+  `credentials: "include"`. Configure object-storage CORS separately for the
+  UI origin. The PDF reader fetches signed objects directly: allow `GET` and
+  `Range` and expose `Content-Range`. If browser uploads are enabled, allow
+  `POST` and `Content-Type` as exercised by the HTTPS VM. Direct uploads do
+  not carry the API session cookies.
 
 The [HTTPS VM setup](nix/checks/nixos-web-library/default.nix) exercises both
 origin modes. Its sign-in headers are fixtures, not an OIDC proxy
