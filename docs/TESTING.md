@@ -149,7 +149,7 @@ upstream wire coverage for each case.
 | Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Private group reads and edits | Open and filter an authorized group. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal files | Upload a standalone attachment or attach it to a selected book, and replace a registered file. Reload to check registration and download the original or replacement bytes. Read signed byte ranges and verify URL expiry. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [Add File](../nix/checks/nixos-web-library/parent_attachment.py), [replacement](../nix/checks/nixos-web-library/replace_file.py) |
-| Personal PDF Reader | Open a PDF, render its stored annotation, rotate a page, and reopen the saved PDF. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
+| Personal PDF Reader | Open a PDF, render a stored highlight, create a note on the first page, and verify the saved note after rotating the page and reloading the viewer. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
 | Personal exports, citations, and styles | Export selected items as BibTeX, RIS, and CSL JSON. Copy MLA and Turabian citations and bibliographies as text and HTML, and install a style from the configured catalog. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Configured services | Add personal items by PMID, DOI, arXiv ID, and ISBN using local metadata fixtures. Import RIS and report invalid input. Recognize a personal PDF, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 
@@ -174,7 +174,7 @@ and stored state for writes.
 | Sign-in and sessions | Complete the config and gateway wire cases. | Include group access after a session or role change. |
 | Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
-| Attachments and reader | Verify browser annotation creation and search refresh after a server-reported rebuild. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
+| Attachments and reader | Verify other annotation types and search refresh after a server-reported rebuild. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
 | Exports and citations | Add collection export evidence where offered. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
 | Lookup and recognition | Check failures, recovery, and destinations for configured services. | Check which configured actions the client offers in a group. |
 | Live refresh | The pinned client may need a reload for the first update in an empty library. Track that client behavior separately. | The current stream covers personal views. |
@@ -229,8 +229,9 @@ the pinned client can poll index status and refresh results after a
 server-reported rebuild. That flow does not initiate a rebuild. xotero's
 index-status endpoint returns `{"status":"indexed"}`; the browser check
 asserts that searching committed content does not start polling. An in-progress
-rebuild and annotation creation still need coverage. The browser checks that
-a group owner sees a file input on the Attachments tab and a read-only member
+rebuild and creation of annotation types other than a PDF note still need
+coverage. The browser checks that a group owner sees a file input on the
+Attachments tab and a read-only member
 does not. This checks the controls, not a file write. In both browser modes,
 a separate group upload test reached the Web Library gateway and got `405`
 on the group item creation request. During group file replacement, the client
