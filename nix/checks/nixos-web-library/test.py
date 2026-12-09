@@ -789,6 +789,7 @@ with subtest("File import saves a translated RIS book and reports invalid input"
     machine.copy_from_machine("/var/log/nginx/file-import.log")
     assert status == 0, (output, received)
     assert received == [
+        "translation.example.test POST /import 502 absent",
         "translation.example.test POST /import 500 absent",
         "translation.example.test POST /import 200 absent",
     ], received

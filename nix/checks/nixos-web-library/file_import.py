@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import tempfile
 
@@ -33,7 +34,6 @@ def check_file_import(api_origin: str) -> None:
         page = browser.new_context(service_workers="block").new_page()
         page.goto(UI_ORIGIN)
         page.get_by_role("button", name="Sign in").click()
-        invalid_file = choose_file(page)
         writes: list[str] = []
         page.on(
             "request",
@@ -42,6 +42,43 @@ def check_file_import(api_origin: str) -> None:
             ),
         )
 
+        unit = "identifier-translation.service"
+        subprocess.run(["systemctl", "stop", unit], check=True)
+        try:
+            with page.expect_event(
+                "requestfailed",
+                lambda request: request.url == IMPORT_URL and request.method == "POST",
+            ) as failed:
+                choose_file(page).set_files(
+                    {"name": "book.ris", "mimeType": "text/plain", "buffer": RIS}
+                )
+            assert failed.value.post_data_buffer == RIS
+            expect(
+                page.get_by_text(
+                    "Unable to communicate with Zotero servers. "
+                    "Please check your connection and try again.",
+                    exact=True,
+                )
+            ).to_be_visible()
+            assert writes == [IMPORT_URL], writes
+            expect(page.get_by_text(TITLE, exact=True)).to_have_count(0)
+        finally:
+            subprocess.run(["systemctl", "start", unit], check=True)
+        subprocess.run(
+            [
+                "curl",
+                "-sS",
+                "--retry",
+                "5",
+                "--retry-connrefused",
+                "-o",
+                "/dev/null",
+                "http://127.0.0.1:1971/",
+            ],
+            check=True,
+        )
+
+        invalid_file = choose_file(page)
         with page.expect_response(IMPORT_URL) as invalid:
             invalid_file.set_files(
                 {"name": "invalid.ris", "mimeType": "text/plain", "buffer": INVALID}
@@ -52,7 +89,7 @@ def check_file_import(api_origin: str) -> None:
         )
         expect(notice).to_be_visible()
         expect(notice.get_by_role("banner")).to_have_text("Error")
-        assert writes == [IMPORT_URL], writes
+        assert writes == [IMPORT_URL, IMPORT_URL], writes
 
         with (
             page.expect_response(IMPORT_URL) as translation,
@@ -72,7 +109,7 @@ def check_file_import(api_origin: str) -> None:
         assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
         item = batch["successful"]["0"]
         assert item["data"]["title"] == TITLE and item["data"]["itemType"] == "book"
-        assert writes == [IMPORT_URL, IMPORT_URL, save.value.url], writes
+        assert writes == [IMPORT_URL, IMPORT_URL, IMPORT_URL, save.value.url], writes
 
         row = page.locator(f'[role="row"][data-key="{item["key"]}"]')
         expect(row.get_by_text(TITLE, exact=True)).to_be_visible()
