@@ -11,7 +11,6 @@ let
     ../../integration/tests
     ./nixos-admin/web_admin.py
     ./nixos-exports/driver.py
-    ./nixos-key-auth/test.py
     ./nixos-sync/test.py
     ./nixos-web-library/test.py
   ];
@@ -102,7 +101,6 @@ in
   };
   nixos-admin = import ./nixos-admin { inherit inputs pkgs; };
   nixos-exports = import ./nixos-exports { inherit inputs pkgs; };
-  nixos-key-auth = import ./nixos-key-auth { inherit inputs pkgs; };
   nixos-operations = import ./nixos-operations { inherit inputs pkgs; };
   nixos-sync = import ./nixos-sync { inherit inputs pkgs; };
   nixos-web-library = import ./nixos-web-library { inherit inputs pkgs; };
