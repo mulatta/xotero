@@ -3,8 +3,9 @@
 ## Purpose
 
 Test the server against its production-shaped Linux environment and upstream Web
-Library. NixOS checks verify the backend over HTTP. Chromium runs the pinned Web Library against a separate static
-host and the session API.
+Library. Sandbox integration tests and NixOS checks verify the backend over
+HTTP. Chromium runs the pinned Web Library against a separate static host and
+the session API.
 
 ## Verification tiers
 
@@ -26,13 +27,49 @@ For a documentation change, check changed paths, links, flake output names,
 and contract IDs against source. Cite the check results for the revision
 that supports each runtime claim.
 
-### Tier 1. x86_64-linux NixOS integration
+### Tier 1. x86_64-linux sandbox and NixOS integration
 
-The four server VMs use real PostgreSQL and RustFS.
+Both kinds of check use real PostgreSQL and RustFS. Put a test in the sandbox
+when it needs only the `xotero` binary, PostgreSQL, and RustFS. Put it in a
+NixOS VM only when it needs something that a deployment provides.
 
-- `checks.x86_64-linux.api-contracts`
-  - executable inventory of supported Web API contracts
-  - fixture and wire-format validation
+`checks.x86_64-linux.api-contracts` validates the executable inventory of
+supported Web API contracts, the fixtures, and the wire format.
+
+#### Sandbox integration tests
+
+`checks.x86_64-linux.integration` builds the `integration/` crate and runs its
+tests in the Nix build sandbox. The tests start PostgreSQL and RustFS on
+loopback ports and run the packaged `xotero` binary that the check passes in
+`XOTERO_BIN`. Each server gets its own database, database owner, and bucket.
+Most tests share one PostgreSQL and one RustFS process. After the tests pass,
+`contracts/validate.py --passed` fails if a contract proof in
+`integration/tests/` names a test that did not pass.
+
+The crate is a workspace member outside `default-members`, so `cargo test` in
+Tier 0 does not run it. Run it from the repository root:
+
+```sh
+nix build --no-link -L .#checks.x86_64-linux.integration
+```
+
+A change to a file in `integration/tests/` rebuilds this check and
+`checks.x86_64-linux.api-contracts`. The server package and the VM checks keep
+their derivations.
+
+#### NixOS VM checks
+
+A VM check covers behavior that only a deployment shows:
+
+- the NixOS module and the configuration it writes
+- systemd units, credentials, drop-ins, journals, and stop behavior
+- the Web Library in Chromium
+- traffic between several hosts, such as the split-origin browser check
+- restore into a separate database and bucket
+- latency budgets
+
+The four server VMs check:
+
 - `checks.x86_64-linux.nixos-sync`
   - metadata/settings/collections/searches/full-text sync
   - conditional writes, conflicts, deletions, pagination, and query formats
@@ -149,7 +186,8 @@ latency gate.
 
 ### Release verification
 
-Use Tier 1 for backend and wire behavior and Tier 2 for the browser workflows
+Use the Tier 1 sandbox tests for backend and wire behavior, the Tier 1 VMs for
+deployment behavior, and Tier 2 for the browser workflows
 above. Task 39 still calls for a complete feature inventory and a request
 count and p95 baseline for each journey. The current browser checks search
 committed full text and read stored annotations. Browser-initiated reindexing
@@ -199,8 +237,10 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.api-contracts`
 - `checks.x86_64-linux.clippy`
 - `checks.x86_64-linux.formatting`
+- `checks.x86_64-linux.integration`
 - `checks.x86_64-linux.nixos-admin`
 - `checks.x86_64-linux.nixos-exports`
+- `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-key-auth`
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-sync`

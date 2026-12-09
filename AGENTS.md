@@ -70,8 +70,12 @@
 
 ## Verification
 
-- Canonical automated integration is the x86_64-linux NixOS checks. See
-  `docs/TESTING.md` for the tiers.
+- Test API behavior that needs only the `xotero` binary, PostgreSQL, and
+  RustFS in the sandbox integration tests under `integration/`.
+  `checks.x86_64-linux.integration` runs them.
+- Use a NixOS VM check only for behavior that a deployment shows: the NixOS
+  module, systemd units, the Web Library in a browser, several hosts, restore,
+  and latency budgets. See `docs/TESTING.md` for the tiers.
 - Use real PostgreSQL and RustFS. Attachment downloads follow RustFS pre-signed
   URLs.
 - Web Library is the only supported client. Never launch or modify an installed
