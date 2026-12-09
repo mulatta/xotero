@@ -56,6 +56,67 @@ def check_outsider(browser, origin, files):
     context.close()
 
 
+def check_restored_viewer(context, page, grid, origin, digest):
+    key = "RSTRPDF2"
+    view_url = f"{origin}/xotero/web/api/users/101/items/{key}/file/view/url"
+
+    def restored_object(response):
+        url = urlsplit(response.url)
+        return url.netloc == "restore:9000" and url.path.startswith(
+            "/restored-library/"
+        )
+
+    failures = []
+    responses = []
+    popups = []
+
+    def target(url):
+        parts = urlsplit(url)
+        return parts.netloc, parts.path
+
+    context.on("page", lambda popup: popups.append(popup))
+    context.on("requestfailed", lambda r: failures.append((target(r.url), r.failure)))
+    context.on("response", lambda r: responses.append((target(r.url), r.status)))
+    row = grid.locator(f'[role="row"][data-key="{key}"]')
+    try:
+        with (
+            page.expect_popup() as opened,
+            context.expect_event(
+                "response",
+                predicate=lambda r: (
+                    r.url.partition("?")[0] == view_url and r.request.frame.page != page
+                ),
+            ) as issued,
+            context.expect_event("response", predicate=restored_object) as fetched,
+        ):
+            row.get_by_text("Restore viewer PDF", exact=True).dblclick()
+    except Exception:
+        print(
+            "RESTORED_READER",
+            [target(popup.url) for popup in popups],
+            failures,
+            responses[-30:],
+            file=sys.stderr,
+        )
+        raise
+    popup = opened.value
+    assert f"/items/{key}/" in urlsplit(popup.url).path
+    response = fetched.value
+    assert issued.value.request.frame == popup.main_frame
+    assert issued.value.ok and issued.value.text() == response.url
+    assert response.request.frame == popup.main_frame and response.status == 200
+    assert hashlib.sha256(response.body()).hexdigest() == digest
+    viewer = popup.frame_locator(".reader-wrapper iframe").frame_locator(
+        "#primary-view iframe"
+    )
+    first_page = viewer.locator('.page[data-page-number="1"]')
+    expect(first_page.locator(".textLayer")).to_contain_text(
+        "Restored fixture attachment"
+    )
+    expect(first_page.locator(".canvasWrapper canvas")).to_be_visible()
+    popup.close()
+
+
 def check_restored_library(origin, files):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -101,6 +162,7 @@ def check_restored_library(origin, files):
             assert hashlib.sha256(download.path().read_bytes()).hexdigest() == digest, (
                 key
             )
+        check_restored_viewer(context, page, grid, origin, dict(files)["ATTACH22"])
         check_outsider(browser, origin, files)
         browser.close()
 

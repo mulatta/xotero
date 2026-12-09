@@ -35,7 +35,35 @@ init_args = (
     "--oidc-subject",
     "alice-subject",
 )
-attachment = b"%PDF-1.4\nFixture attachment\n"
+
+
+def restored_pdf_fixture() -> bytes:
+    stream = b"BT /F1 16 Tf 30 100 Td (Restored fixture attachment) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 160] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"endstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, contents in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{number} 0 obj\n".encode() + contents + b"\nendobj\n")
+    xref = len(pdf)
+    size = len(objects) + 1
+    pdf.extend(f"xref\n0 {size}\n0000000000 65535 f \n".encode())
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(
+        f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+    return bytes(pdf)
+
+
+attachment = restored_pdf_fixture()
 before_replacement = b"%PDF-1.4\nBefore replacement\n"
 replacement = b"%PDF-1.4\nReplacement attachment\n"
 archive_content = b"Preserved compressed attachment\n"
@@ -1288,8 +1316,12 @@ with subtest("restored database and bucket serve registered attachment bytes"):
            values (1, 'item', 'OPSZIP22', 12, '{"key":"OPSZIP22","version":12,
            "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}'),
                   (1, 'item', 'OPSRPL22', 12, '{"key":"OPSRPL22","version":12,
-           "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}');"""
+           "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}'),
+                  (1, 'item', 'RSTRPDF2', 12, '{"key":"RSTRPDF2","version":12,
+           "itemType":"attachment","linkMode":"imported_file","title":"Restore viewer PDF",
+           "contentType":"application/pdf","filename":"viewer.pdf"}');"""
     )
+    register_attachment("RSTRPDF2", "viewer.pdf", attachment, attachment)
     register_attachment(
         "OPSZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
     )
@@ -1319,6 +1351,20 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.fail("aws --endpoint-url http://restore:9000 s3 ls")
     restore_aws = "env AWS_CONFIG_FILE=/etc/xotero-test/restore-aws-config aws"
     machine.succeed(f"{restore_aws} s3 mb s3://restored-library")
+    reader_cors = {
+        "CORSRules": [
+            {
+                "AllowedOrigins": ["http://localhost:8190"],
+                "AllowedMethods": ["GET"],
+                "AllowedHeaders": ["Range"],
+                "ExposeHeaders": ["Content-Range"],
+            }
+        ]
+    }
+    machine.succeed(
+        f"{restore_aws} s3api put-bucket-cors --bucket restored-library "
+        f"--cors-configuration {shlex.quote(json.dumps(reader_cors))}"
+    )
     machine.succeed(f"{restore_aws} s3 sync /tmp/library-blobs s3://restored-library")
     original_tables, original_sequences = database_manifest("xotero")
     restored_tables, restored_sequences = database_manifest("restored_library")
