@@ -55,6 +55,10 @@ let
 
   disabled = evaluate [ xotero ];
   local = configure { } { };
+  boundedPool = configure {
+    databasePoolMaxConnections = 3;
+    databasePoolAcquireTimeoutSeconds = 7;
+  } { };
   customUrl = "postgresql:///library?host=%2Frun%2Fpostgresql&application_name=xotero";
   customSettings = {
     user = "library";
@@ -95,7 +99,18 @@ let
       failures local == [ ]
       && hasPeerOwner "xotero" local
       && (env local).XOTERO_DATABASE_URL == "postgres:///xotero?host=/run/postgresql"
-      && (env local).XOTERO_BIND == "127.0.0.1:8189";
+      && (env local).XOTERO_BIND == "127.0.0.1:8189"
+      && !(env local ? XOTERO_DB_POOL_MAX_CONNECTIONS)
+      && !(env local ? XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS);
+    databasePoolOverrides =
+      (env boundedPool).XOTERO_DB_POOL_MAX_CONNECTIONS == "3"
+      && (env boundedPool).XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS == "7";
+    databasePoolRejectsZero = rejectsEnv "XOTERO_DB_POOL_MAX_CONNECTIONS" {
+      databasePoolMaxConnections = 0;
+    };
+    databasePoolRejectsOverflow = rejectsEnv "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS" {
+      databasePoolAcquireTimeoutSeconds = 4294967296;
+    };
     customLocalPeer =
       failures custom == [ ]
       && hasPeerOwner "library" custom

@@ -164,6 +164,18 @@ in
       '';
     };
 
+    databasePoolMaxConnections = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 4294967295);
+      default = null;
+      description = "Maximum connections in the server PostgreSQL pool. Null uses the server default of 10.";
+    };
+
+    databasePoolAcquireTimeoutSeconds = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 4294967295);
+      default = null;
+      description = "Maximum seconds to acquire a connection from the server PostgreSQL pool. Null uses the server default of 30.";
+    };
+
     loginKdfKeyFile = lib.mkOption {
       type = lib.types.path;
       description = ''
@@ -355,6 +367,12 @@ in
         XOTERO_S3_SECRET_KEY_FILE = "%d/s3-secret-key";
         XOTERO_LOGIN_KDF_KEY_FILE = "%d/login-kdf-key";
         RUST_LOG = "info";
+      }
+      // lib.optionalAttrs (cfg.databasePoolMaxConnections != null) {
+        XOTERO_DB_POOL_MAX_CONNECTIONS = toString cfg.databasePoolMaxConnections;
+      }
+      // lib.optionalAttrs (cfg.databasePoolAcquireTimeoutSeconds != null) {
+        XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS = toString cfg.databasePoolAcquireTimeoutSeconds;
       }
       // lib.optionalAttrs (cfg.webLibraryOrigin != null) {
         XOTERO_WEB_LIBRARY_ORIGIN = cfg.webLibraryOrigin;
