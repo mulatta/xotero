@@ -14,8 +14,8 @@ use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
     conflict, csv_of, current_headers, header_value, json_version, link_header,
-    object_precondition, optional_version_header, precondition, version_headers,
-    versioned_json, versioned_no_content,
+    object_precondition, optional_version_header, precondition, version_headers, versioned_json,
+    versioned_no_content,
 };
 use crate::http::validation::valid_object_key;
 use crate::metadata::SCHEMA;
