@@ -53,7 +53,7 @@ testPkgs.testers.runNixOSTest {
 
   testScript = ''
     contract_data = "${../../../contracts/data}"
-    bulk_outcomes = "${./bulk-outcomes.json}"
+    bulk_outcomes = "${../../../integration/fixtures/bulk-outcomes.json}"
   ''
   + builtins.readFile ../vm_driver.py
   + "\n\n"
