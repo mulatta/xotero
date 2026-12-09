@@ -315,9 +315,7 @@ try:
     )
     assert sql(startup_snapshot) == preserved
     assert (
-        sql(
-            "select version,checksum from _sqlx_migrations order by version"
-        )
+        sql("select version,checksum from _sqlx_migrations order by version")
         == baseline_checksums
     )
     assert sql("select version from _sqlx_migrations") == [(1,)]
@@ -2531,6 +2529,18 @@ try:
         "groups": {"all": {"library": False, "write": False}, "individual": []},
     }
     web_member_key = mint(personal_scope, cookies=web_member, token=web_member_csrf)
+    credential = web_member_key["token"]
+    status, body, _ = key_api("GET", "/keys/current", credential=credential)
+    assert status == 200
+    assert json.loads(body)["key"] == credential
+    for cookies in (web_owner, web_member):
+        status, body, headers = request(
+            "GET", web_prefix + "/keys/current", cookies, user=None, request_origin=None
+        )
+        assert status == 404, status
+        assert credential.encode() not in body
+        assert not headers.get_all("Set-Cookie")
+    web_receipts["web_session_blocks_current_key"] = True
     personal_reads = [
         (101, 1, web_owner, preserved_key),
         (202, 22, web_member, web_member_key["token"]),
@@ -3587,7 +3597,8 @@ try:
     )
     subprocess.run(
         ["xotero", "migrate"],
-        env=os.environ | {"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database},
+        env=os.environ
+        | {"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database},
         check=True,
     )
 
@@ -3616,8 +3627,16 @@ try:
     environment.pop("XOTERO_RECOVERY_USER_ID", None)
     subprocess.run(
         [
-            "xotero", "init", "--username", "owner", "--display-name", "Owner",
-            "--oidc-issuer", "https://id.example.test", "--oidc-subject", "owner",
+            "xotero",
+            "init",
+            "--username",
+            "owner",
+            "--display-name",
+            "Owner",
+            "--oidc-issuer",
+            "https://id.example.test",
+            "--oidc-subject",
+            "owner",
         ],
         env=environment,
         check=True,
