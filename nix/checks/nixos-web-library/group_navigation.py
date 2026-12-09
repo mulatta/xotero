@@ -640,6 +640,38 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         assert updated[99, "GRPBQQK2"] == (tag_version, tag_version, saved["data"])
         assert updated[100, "GRPBQQK2"] == stored[100, "GRPBQQK2"]
 
+        visible_tag = pane.get_by_role("listitem", name=group_tag, exact=True)
+        visible_tag.hover()
+        with owner.expect_response(
+            lambda r: r.url.partition("?")[0] == editable_item
+            and r.request.method == "PATCH"
+        ) as untagged:
+            visible_tag.get_by_role("button", name="remove tag").click()
+        response = untagged.value
+        assert response.status == 204, response.status
+        assert response.request.header_value("if-unmodified-since-version") == str(
+            tag_version
+        )
+        untagged_version = tag_version + 1
+        assert int(response.headers["last-modified-version"]) == untagged_version
+        original_tags = final["data"].get("tags", [])
+        assert response.request.post_data_json["tags"] == original_tags
+
+        owner.reload()
+        open_book(owner, 909, editor_title)
+        tags_tab.click()
+        expect(pane.get_by_role("button", name="Add Tag", exact=True)).to_be_visible()
+        expect(visible_tag).to_have_count(0)
+        saved = fresh_item(owner, editable_item)
+        assert saved["data"]["tags"] == original_tags
+        cleared = snapshot(db)
+        assert cleared[99, "GRPBQQK2"] == (
+            untagged_version,
+            untagged_version,
+            saved["data"],
+        )
+        assert cleared[100, "GRPBQQK2"] == stored[100, "GRPBQQK2"]
+
     Path("/tmp/web-library-group-edit.json").write_text(
         json.dumps(
             {
