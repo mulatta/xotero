@@ -201,6 +201,41 @@ configure the identity proxy or forward API requests for you.
   `POST` and `Content-Type` as exercised by the HTTPS VM. Direct uploads do
   not carry the API session cookies.
 
+For a split-origin deployment, the API and UI options fit together as shown
+below. This is the module configuration only: provide `bootHtml` (the UI
+bootstrap HTML), runtime credential file paths, TLS, and the trusted proxy
+routes described above. For a shared origin, omit `webLibraryOrigin` and use
+the same host for `publicUrl` and `services.web-library.hostName`.
+
+```nix
+{ inputs, bootHtml, credentialFiles, ... }:
+{
+  imports = [ inputs.xotero.nixosModules.xotero inputs.xotero.nixosModules.web-library ];
+  nixpkgs.overlays = [ inputs.xotero.overlays.default ];
+
+  services.xotero = {
+    enable = true;
+    bind = "127.0.0.1:8189";
+    publicUrl = "https://api.example.org";
+    webLibraryOrigin = "https://library.example.org";
+    loginKdfKeyFile = credentialFiles.loginKdf;
+    s3 = {
+      endpoint = "https://storage.example.org";
+      region = "us-east-1";
+      bucket = "library-attachments";
+      accessKeyFile = credentialFiles.s3Access;
+      secretKeyFile = credentialFiles.s3Secret;
+    };
+  };
+
+  services.web-library = {
+    enable = true;
+    hostName = "library.example.org";
+    indexFile = bootHtml;
+  };
+}
+```
+
 The [HTTPS VM setup](nix/checks/nixos-web-library/default.nix) exercises both
 origin modes. Its sign-in headers are fixtures, not an OIDC proxy
 configuration for deployment.
