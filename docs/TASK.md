@@ -44,7 +44,7 @@ numbered task.
 | 31 | Backend-only package and NixOS check | Prove a reproducible external UI deployment example. |
 | 32 | Shared and split HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
 | 35 | SIGTERM, in-flight drain, and drain deadline | Finish database, HTTP, and object storage limits. |
-| 37 | Database and bucket restore, Web session, and signed attachment bytes | Open restored attachments in the pinned browser. |
+| 37 | Separate database and bucket restore, signed attachment downloads, and first-page rendering of a restored PDF | Compare recovery time against a same-size baseline. |
 | 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including native personal streaming | Close the journey gaps and collect request and timing baselines. |
 | 40 and F1–F4 | Published support criteria and individual evidence | Complete the compatibility handoff, operations gates, and final audits. |
 
@@ -62,8 +62,8 @@ requires a reproducible installation and recovery procedure.
 - External Web Library. The pinned UI exercises session edits and separate
   HTTPS origins in both [browser checks](TESTING.md#tier-2-real-browser-web-library).
   Complete the remaining feature coverage and request baselines in Task 39.
-- Operations. Finish the runtime limits in 35 and open a restored attachment
-  through the pinned Web Library for 37.
+- Operations. Finish the runtime limits in 35 and the remaining backup and
+  recovery checks in 37.
 - Release. Keep the support inventory and the tested workflow table current
   as each check passes. Run Task 40 and the final audits after the browser
   and operations checks meet the release criteria.
@@ -77,7 +77,7 @@ requires a reproducible installation and recovery procedure.
   browser evidence.
 - 31 needs the routes in 30 for its external UI example. Its backend-only
   install check can proceed independently.
-- 37 needs the browser login from 32 to open restored attachments.
+- The browser portion of 37 uses the sign-in flow verified in 32.
 - 39 needs both deployment checks from 32 and the remaining Wave D
   contracts used by the pinned client. Finish navigation and editing before
   checking group access removal and file permissions. Then verify PDF,

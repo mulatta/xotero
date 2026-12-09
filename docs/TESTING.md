@@ -238,7 +238,12 @@ that the original dump is unchanged and that both object copies match the
 hashes of the blobs referenced by the later dump. It does not start the
 server against the later backup generation.
 
-Task 37 still requires opening a restored attachment in the viewer.
+For Task 37, the owner opens a restored PDF in the pinned viewer. The VM
+checks that the popup fetches the signed object from the restored bucket,
+that the response matches the expected SHA-256, and that the first page's
+text and canvas are visible. The compressed and replacement files are
+checked as downloads, not rendered in the viewer.
+
 Production readiness also requires the remaining
 runtime limits and audits F1 to F4. See the
 [release plan](ROADMAP.md#wave-f-operations-and-release-gates).
@@ -303,5 +308,3 @@ authenticated HTTP service.
 ## Remaining release-gate work
 
 - Complete the browser feature inventory and request baselines in Task 39.
-- Open a restored attachment in the pinned Web Library viewer. The restore
-  drill verifies downloads from the library, not in-viewer rendering.

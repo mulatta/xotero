@@ -384,9 +384,11 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 - [ ] 37. Prove backup, restore and upgrade recovery
   - The operations VM restores all fixture tables and sequences to a separate
     database and copies the backup into a second RustFS instance with its own
-    bucket and credentials. It opens a Web session and compares the signed
-    original and compressed attachment downloads with the source.
-  - Exercise the recovery procedure in the pinned Web Library.
+    bucket and credentials. The pinned Web Library downloads the original,
+    compressed, and replacement files and renders the first page of a
+    restored PDF. The VM verifies the downloaded and rendered file bytes.
+  - Compare recovery time against a same-size baseline. The later backup
+    generation is retained separately but has not been booted in the VM.
 - [x] 38. Verify standalone backend release outputs
   - The Linux backend, pinned schema and optional translation engine build as
     separate outputs. The backend closure installs independently of Web Library
@@ -473,8 +475,9 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
 - [x] Verify private-library editing in Chromium with shared and separate
   HTTPS origins. See Task 32 for remaining evidence.
 - [ ] Confirm two-user, two-library, same-object-key isolation coverage.
-- [ ] Complete Task 37 by opening a restored attachment in Web Library. The
-  operations VM already checks separate database and bucket recovery.
+- [ ] Complete the remaining backup and recovery checks in Task 37. The
+  operations VM already checks separate database and bucket recovery and
+  opens a restored PDF in Web Library.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
 
