@@ -551,6 +551,20 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         expect(
             open_book(viewer, 910, "Read-only book").locator(".editable.disabled")
         ).to_be_visible()
+        owner.get_by_role("tab", name="Attachments", exact=True).click()
+        owner_attachments = owner.get_by_role(
+            "tabpanel", name="Attachments", exact=True
+        )
+        expect(owner_attachments.get_by_text("Shared notes", exact=True)).to_be_visible()
+        expect(owner_attachments.locator('input[type="file"]')).to_have_count(1)
+
+        viewer.get_by_role("tab", name="Attachments", exact=True).click()
+        viewer_attachments = viewer.get_by_role(
+            "tabpanel", name="Attachments", exact=True
+        )
+        expect(viewer_attachments).to_be_visible()
+        expect(viewer_attachments.locator('input[type="file"]')).to_have_count(0)
+
         viewer.get_by_role("tab", name="Tags", exact=True).click()
         readonly_tags = viewer.get_by_role("tabpanel", name="Tags", exact=True)
         readonly_tag = readonly_tags.get_by_role(
