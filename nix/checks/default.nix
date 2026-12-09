@@ -62,7 +62,7 @@ in
   nixos-install-config =
     assert import ./nixos-operations/install-config.nix { inherit inputs pkgs; };
     pkgs.runCommand "xotero-nixos-install-config" { } "touch $out";
-  integration = pkgs.rustPlatform.buildRustPackage {
+  integration = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
     pname = "xotero-integration";
     version = "0.0.0";
     src = pkgs.lib.fileset.toSource {
@@ -99,7 +99,23 @@ in
       mkdir -p "$out"
       cp passed.txt test.log "$out/"
     '';
-  };
+    passthru.perf = finalAttrs.finalPackage.overrideAttrs {
+      pname = "xotero-integration-perf";
+      checkFlags = [
+        "--ignored"
+        "--test-threads=1"
+        "--nocapture"
+        "perf::"
+      ];
+      checkPhase = ''
+        cargoCheckHook 2>&1 | tee test.log
+      '';
+      installPhase = ''
+        mkdir -p "$out"
+        cp test.log "$out/"
+      '';
+    };
+  });
   nixos-admin = import ./nixos-admin { inherit inputs pkgs; };
   nixos-exports = import ./nixos-exports { inherit inputs pkgs; };
   nixos-operations = import ./nixos-operations { inherit inputs pkgs; };

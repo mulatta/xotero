@@ -1,4 +1,5 @@
 pub mod api;
+pub mod baseline;
 pub mod fixtures;
 pub mod ids;
 pub mod locks;
