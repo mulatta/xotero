@@ -8,6 +8,7 @@ pub const BOB: UserId = UserId::new(202);
 pub const BOB_LIBRARY: LibraryId = LibraryId::new(22);
 pub const GROUP: GroupId = GroupId::new(303);
 pub const GROUP_LIBRARY: LibraryId = LibraryId::new(33);
+pub const DISABLED_MEMBER: UserId = UserId::new(404);
 
 pub struct DbKey {
     pub id: i64,
@@ -85,6 +86,8 @@ fn key_auth(server: &Server) -> KeyAuth {
                 'libraries/{owner_library}/uploads/11111111111111111111111111111111',
                 'fixture.pdf', 5, 1700000000000, 7);
         insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+        insert into users (id, username, display_name, disabled_at)
+        values ({DISABLED_MEMBER}, 'disabled-member', 'Disabled Member', now());
         insert into library (id, version, kind)
         values ({BOB_LIBRARY}, 3, 'personal'), ({GROUP_LIBRARY}, 17, 'group');
         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});
@@ -96,10 +99,16 @@ fn key_auth(server: &Server) -> KeyAuth {
                 'members', 'admins', 'admins', 4,
                 '2024-01-02 03:04:05+00', '2024-02-03 04:05:06+00');
         insert into group_memberships (group_id, user_id, role)
-        values ({GROUP}, {owner}, 'owner'), ({GROUP}, {BOB}, 'member');
+        values ({GROUP}, {owner}, 'owner'), ({GROUP}, {BOB}, 'member'),
+               ({GROUP}, {DISABLED_MEMBER}, 'member');
+        insert into setting (library_id, key, version, value)
+        values ({GROUP_LIBRARY}, 'groupSetting', 17, '"shared"');
         insert into object (library_id, kind, key, version, data) values
         ({GROUP_LIBRARY}, 'item', 'GRPBKK22', 17,
          '{{"key":"GRPBKK22","version":17,"itemType":"book","title":"Group fixture item"}}'),
+        ({GROUP_LIBRARY}, 'item', 'GRPTRS22', 17,
+         '{{"key":"GRPTRS22","version":17,"itemType":"book",
+           "title":"Trashed group fixture item","deleted":true}}'),
         ({BOB_LIBRARY}, 'item', 'CHKATT22', 3,
          '{{"key":"CHKATT22","version":3,"itemType":"book","title":"Bob private item",
            "collections":["COLL2222"],

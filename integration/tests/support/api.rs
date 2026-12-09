@@ -117,19 +117,25 @@ impl Response {
             .map(|value| value.to_str().expect("ASCII header value"))
     }
 
-    pub fn version(&self) -> Result<LibraryVersion, HeaderError> {
-        let mut values = self.headers.get_all("Last-Modified-Version").iter();
+    pub fn single(&self, name: &str) -> Result<&str, HeaderError> {
+        let mut values = self.headers.get_all(name).iter();
         let value = values.next().ok_or(HeaderError::Missing)?;
         if values.next().is_some() {
             return Err(HeaderError::Duplicate);
         }
-        let text = String::from_utf8_lossy(value.as_bytes());
+        value
+            .to_str()
+            .map_err(|_| HeaderError::Invalid(String::from_utf8_lossy(value.as_bytes()).into()))
+    }
+
+    pub fn version(&self) -> Result<LibraryVersion, HeaderError> {
+        let text = self.single("Last-Modified-Version")?;
         if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(HeaderError::Invalid(text.into_owned()));
+            return Err(HeaderError::Invalid(text.to_owned()));
         }
         text.parse()
             .map(LibraryVersion::new)
-            .map_err(|_| HeaderError::Invalid(text.into_owned()))
+            .map_err(|_| HeaderError::Invalid(text.to_owned()))
     }
 }
 

@@ -1,3 +1,4 @@
+mod groups;
 mod harness;
 mod keys;
 mod login;
