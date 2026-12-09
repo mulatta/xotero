@@ -174,7 +174,7 @@ and stored state for writes.
 | Sign-in and sessions | Complete the config and gateway wire cases. | Include group access after a session or role change. |
 | Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
-| Attachments and reader | Verify browser annotation creation and reindexing. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
+| Attachments and reader | Verify browser annotation creation and search refresh after a server-reported rebuild. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
 | Exports and citations | Add collection export evidence where offered. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
 | Lookup and recognition | Check failures, recovery, and destinations for configured services. | Check which configured actions the client offers in a group. |
 | Live refresh | The pinned client may need a reload for the first update in an empty library. Track that client behavior separately. | The current stream covers personal views. |
@@ -224,9 +224,14 @@ Use the Tier 1 sandbox tests for backend and wire behavior, the Tier 1 VMs for
 deployment behavior, and Tier 2 for the browser workflows
 above. Task 39 still calls for a complete feature inventory and a request
 count and p95 baseline for each journey. The current browser checks search
-committed full text and read stored annotations. Browser-initiated reindexing
-and annotation creation still need coverage. Group upload and replacement
-have no browser pass in this matrix. Group member self-removal is deferred.
+committed full text and read stored annotations. During an Everything search,
+the pinned client can poll index status and refresh results after a
+server-reported rebuild. That flow does not initiate a rebuild. xotero's
+index-status endpoint returns `{"status":"indexed"}`; the browser check
+asserts that searching committed content does not start polling. An in-progress
+rebuild and annotation creation still need coverage. Group upload and
+replacement have no browser pass in this matrix. Group member self-removal is
+deferred.
 
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
