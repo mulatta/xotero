@@ -53,13 +53,12 @@ def check_file_import(api_origin: str) -> None:
                     {"name": "book.ris", "mimeType": "text/plain", "buffer": RIS}
                 )
             assert failed.value.post_data_buffer == RIS
-            expect(
-                page.get_by_text(
-                    "Unable to communicate with Zotero servers. "
-                    "Please check your connection and try again.",
-                    exact=True,
-                )
-            ).to_be_visible()
+            notice = page.get_by_role("listitem").filter(
+                has_text="Unable to communicate with Zotero servers. "
+                "Please check your connection and try again."
+            )
+            expect(notice).to_be_visible()
+            expect(notice.get_by_role("banner")).to_have_text("Error")
             assert writes == [IMPORT_URL], writes
             expect(page.get_by_text(TITLE, exact=True)).to_have_count(0)
         finally:
