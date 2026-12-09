@@ -244,6 +244,13 @@ browser shows an error without writing to the library. After restarting the
 service and reloading the page, the browser recognizes the same PDF. The test
 also covers a separate recognizer `503`, a successful rename, and undo.
 
+The [RIS import check](../nix/checks/nixos-web-library/file_import.py) stops the
+translation service and verifies a browser error with no library write. After
+restart, it retries the same file and checks that exactly one item is saved and
+visible after reload. An invalid file still receives `500`. For the outage,
+invalid input, and successful retry, the proxy log checks `502`, `500`, and
+`200` respectively, with no credentials sent to the translation host.
+
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
 SIGTERM and its drain deadline, and health
