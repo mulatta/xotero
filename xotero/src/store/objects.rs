@@ -598,13 +598,25 @@ pub enum BatchOutcome {
     Failed(BatchFailure),
 }
 
+pub struct BatchWrite {
+    pub version: i64,
+    pub outcomes: Vec<BatchOutcome>,
+    pub item_metadata: Option<BatchItemMetadata>,
+}
+
+pub struct BatchItemMetadata {
+    pub library: Library,
+    pub children: HashMap<String, Children>,
+    pub notes: bool,
+}
+
 pub async fn write(
     pool: &PgPool,
     proof: super::MutationProof<'_>,
     kind: &str,
     batch: Vec<Result<BatchObject, BatchFailure>>,
     expected: Option<i64>,
-) -> sqlx::Result<ObjectMutation<(i64, Vec<BatchOutcome>)>> {
+) -> sqlx::Result<ObjectMutation<BatchWrite>> {
     let mut tx = pool.begin().await?;
     let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
     else {
@@ -760,8 +772,32 @@ pub async fn write(
             .execute(&mut *tx)
             .await?;
     }
+    let item_metadata = if kind == "item" {
+        let changed = results
+            .iter()
+            .filter_map(|outcome| match outcome {
+                BatchOutcome::Changed { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            None
+        } else {
+            Some(BatchItemMetadata {
+                library: library_envelope(&mut tx, library_id).await?,
+                children: child_counts(&mut tx, library_id, &changed, false).await?,
+                notes: access.permissions.notes,
+            })
+        }
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(ObjectMutation::Done((version, results)))
+    Ok(ObjectMutation::Done(BatchWrite {
+        version,
+        outcomes: results,
+        item_metadata,
+    }))
 }
 
 pub async fn delete(
