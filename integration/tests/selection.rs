@@ -635,6 +635,35 @@ async fn selected_item_queries_intersect_filters_and_preserve_page_ordering() {
             }
         }
 
+        let mut date_page = url(
+            server,
+            &items,
+            &[
+                ("tag", "selected"),
+                ("format", "keys"),
+                ("sort", "date"),
+                ("direction", "asc"),
+                ("limit", "1"),
+            ],
+        );
+        let by_date = ["SELBBB22", "SELCCC22", "SELAAA22"];
+        for (index, expected) in by_date.iter().enumerate() {
+            let response = ok(server, &date_page, key).await;
+            assert_eq!(listed(Format::Keys, &response), [*expected], "{date_page}");
+            assert_eq!(response.version(), Ok(version), "{date_page}");
+            assert_eq!(total(&response), by_date.len(), "{date_page}");
+            match link(&response, "next") {
+                None if index == by_date.len() - 1 => {}
+                Some(next) if index < by_date.len() - 1 => {
+                    assert_eq!(query_values(&next, "tag"), ["selected"], "{next}");
+                    assert_eq!(query_values(&next, "sort"), ["date"], "{next}");
+                    assert_eq!(query_values(&next, "direction"), ["asc"], "{next}");
+                    date_page = next;
+                }
+                other => panic!("{date_page}: next {other:?}"),
+            }
+        }
+
         let past_end = url(
             server,
             &items,
