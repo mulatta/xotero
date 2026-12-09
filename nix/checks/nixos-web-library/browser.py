@@ -1026,6 +1026,12 @@ try:
         expect(rows).to_have_count(1)
         expect(rows).to_have_attribute("data-key", "WEBBOOK2")
 
+        page.go_forward()
+        expect(page).to_have_url(collection_url)
+        expect(nested).to_have_attribute("aria-selected", "true")
+        expect(rows).to_have_count(1)
+        expect(rows).to_have_attribute("data-key", "WEBFULL2")
+
         with page.expect_response(
             lambda r: (
                 r.request.method == "GET"
