@@ -3,14 +3,14 @@ use serde_json::{Map, Value};
 
 use super::api::{self, Api, HeaderError};
 use super::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
-use super::seed::{digest, GROUP, GROUP_LIBRARY};
+use super::seed::{digest, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
 use super::server::{Keys, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use super::services::Services;
 
 const LISTING_SEED: &str = include_str!("../../../contracts/data/listing-seed.json");
 const PERSONAL_FIXTURES: &str = include_str!("../../../contracts/data/personal.json");
 const GROUP_FIXTURES: &str = include_str!("../../../contracts/data/private-group.json");
-const LISTING_KEY_ID: i64 = 7101;
+pub const LISTING_KEY_ID: i64 = 7101;
 
 pub struct Fixtures {
     scope: &'static str,
@@ -179,6 +179,34 @@ pub async fn listing_server() -> Listing {
         hash = digest(&key),
     ));
     Listing { server, key }
+}
+
+pub struct BobKey<'a> {
+    pub id: i64,
+    pub token: &'a ApiToken,
+    pub notes: bool,
+    pub files: bool,
+}
+
+pub fn bob(server: &Server, keys: &[BobKey]) {
+    let mut sql = format!(
+        "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+         insert into library (id, version, kind) values ({BOB_LIBRARY}, 3, 'personal');
+         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});"
+    );
+    for key in keys {
+        sql.push_str(&format!(
+            "insert into api_keys (id, user_id, name, token_hash)
+             values ({id}, {BOB}, 'Bob writer', decode('{hash}', 'hex'));
+             insert into api_key_user_permissions (api_key_id, library, notes, write, files)
+             values ({id}, true, {notes}, true, {files});",
+            id = key.id,
+            hash = digest(key.token),
+            notes = key.notes,
+            files = key.files,
+        ));
+    }
+    server.sql(&sql);
 }
 
 pub fn listing_seed() -> Value {

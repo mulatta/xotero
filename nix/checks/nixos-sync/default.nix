@@ -41,19 +41,17 @@ testPkgs.testers.runNixOSTest {
 
     services.rustfs = common.rustfs { };
     systemd.services.xotero.after = [ "rustfs.service" ];
-    environment.etc."xotero-test/lock_observation.py".source = ./lock_observation.py;
 
     environment.systemPackages = [
       testPkgs.curl
       testPkgs.jq
       testPkgs.postgresql
-      (testPkgs.python3.withPackages (ps: [ ps.psycopg ]))
+      testPkgs.python3
     ];
   };
 
   testScript = ''
     contract_data = "${../../../contracts/data}"
-    bulk_outcomes = "${../../../integration/fixtures/bulk-outcomes.json}"
   ''
   + builtins.readFile ../vm_driver.py
   + "\n\n"

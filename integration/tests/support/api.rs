@@ -16,6 +16,7 @@ pub enum HeaderError {
     Invalid(String),
 }
 
+#[derive(Clone)]
 pub struct Api {
     http: Client,
     base: String,

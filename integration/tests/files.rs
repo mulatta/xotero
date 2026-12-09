@@ -3,8 +3,9 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Request, Response};
+use crate::support::fixtures::{listing_server, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
-use crate::support::seed::{self, BOB, BOB_LIBRARY};
+use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 use crate::support::write_report::{Outcome, WriteReport};
@@ -1012,4 +1013,150 @@ async fn full_text_content_uploads_lists_versions_and_honors_access() {
             snapshot
         );
     }
+}
+
+#[tokio::test]
+async fn group_enclosures_and_browser_attachment_urls_follow_the_current_read_grant() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    let key = &listing.key;
+    let group = Scope::PrivateGroup;
+    let items = group.library().path("/items");
+    let item = format!("{items}/GRPFILE2");
+    let file = format!("{item}/file");
+    let view = format!("{file}/view/url");
+    let reads = [
+        item.clone(),
+        format!("{items}?itemKey=GRPFILE2"),
+        format!("{items}/top?itemKey=GRPFILE2"),
+    ];
+    let attachment = json!([{"key": "GRPFILE2", "itemType": "attachment",
+                             "linkMode": "imported_file", "contentType": "text/*"}]);
+    let created = api
+        .post(&items)
+        .key(key)
+        .unmodified_since(server.library_version(group.id()))
+        .json(&attachment)
+        .send()
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{created:?}");
+    let report = WriteReport::parse(&attachment, &created)
+        .unwrap_or_else(|error| panic!("{error}: {created:?}"));
+    assert!(
+        matches!(report.outcomes[..], [Outcome::Changed { .. }]),
+        "{report:?}"
+    );
+
+    let read_attachment = || async {
+        let mut entries = Vec::new();
+        for path in &reads {
+            let payload = get_json(&api, path, key).await;
+            let entry = match payload {
+                Value::Array(list) => {
+                    let [entry] = &list[..] else {
+                        panic!("{path}: {list:?}");
+                    };
+                    entry.clone()
+                }
+                entry => entry,
+            };
+            assert_eq!(entry["key"], "GRPFILE2", "{path}: {entry}");
+            entries.push(entry);
+        }
+        entries
+    };
+    for entry in read_attachment().await {
+        assert!(entry["links"].get("enclosure").is_none(), "{entry}");
+    }
+
+    let md5 = md5_hex(HELLO);
+    let authorized = api
+        .post(&file)
+        .key(key)
+        .header("If-None-Match", "*")
+        .form(&[
+            ("md5", md5.as_str()),
+            ("filename", "group.txt"),
+            ("filesize", "5"),
+            ("mtime", "9"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let token = authorized.json()["uploadKey"]
+        .as_str()
+        .expect("upload key")
+        .to_owned();
+    let uploaded = upload(&api, &token, HELLO).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let registered = api
+        .post(&file)
+        .key(key)
+        .form(&[("upload", token.as_str())])
+        .send()
+        .await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    let signed = get(&api, &view, key).await;
+    assert_eq!(signed.status, StatusCode::OK, "{signed:?}");
+    let signed = String::from_utf8(signed.body)
+        .expect("UTF-8 URL")
+        .trim_end()
+        .to_owned();
+    assert_eq!(
+        parameter(&signed, "response-content-type"),
+        "application/octet-stream"
+    );
+    let download = || async {
+        let response = api.url(Method::GET, &signed).send().await;
+        assert_eq!(response.status, StatusCode::OK, "{response:?}");
+        assert_eq!(
+            response.single("Content-Type"),
+            Ok("application/octet-stream")
+        );
+        assert_eq!(response.body, HELLO);
+    };
+    download().await;
+    let enclosure = json!({
+        "href": format!("{}{file}", server.public_url()),
+        "title": "group.txt",
+        "length": 5,
+        "type": "text/*",
+    });
+    let registered = read_attachment().await;
+    for entry in &registered {
+        assert_eq!(entry["links"]["enclosure"], enclosure, "{entry}");
+    }
+    let mut top: Vec<&str> = registered[2]
+        .as_object()
+        .expect("top entry")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    top.sort_unstable();
+    assert_eq!(top, ["data", "key", "links", "version"]);
+
+    let grant = format!("where api_key_id = {LISTING_KEY_ID} and group_id = {GROUP}");
+    server.sql(&format!(
+        "update api_key_user_permissions set files = false where api_key_id = {LISTING_KEY_ID};
+         update api_key_group_permissions set write = false {grant}"
+    ));
+    assert_eq!(read_attachment().await, registered);
+    assert_eq!(get(&api, &file, key).await.status, StatusCode::FOUND);
+    assert_eq!(get(&api, &view, key).await.status, StatusCode::OK);
+    server.sql(&format!(
+        "update api_key_group_permissions set library = false {grant}"
+    ));
+    assert_eq!(get(&api, &view, key).await.status, StatusCode::FORBIDDEN);
+    let head = api.request(Method::HEAD, &view).key(key).send().await;
+    assert_eq!(head.status, StatusCode::FORBIDDEN, "{head:?}");
+    assert_eq!(get(&api, &file, key).await.status, StatusCode::FORBIDDEN);
+    for path in &reads {
+        assert_eq!(
+            get(&api, path, key).await.status,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+    download().await;
 }

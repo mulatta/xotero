@@ -1,0 +1,1510 @@
+use md5::{Digest, Md5};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Map, Value};
+
+use crate::support::api::{Api, HeaderError, Response};
+use crate::support::fixtures::{bob, listing_server, BobKey, Scope};
+use crate::support::ids::{ApiToken, Library, LibraryId};
+use crate::support::locks::{blocked_by, Holder};
+use crate::support::seed::{BOB, GROUP};
+use crate::support::server::Server;
+
+const BULK_OUTCOMES: &str = include_str!("../fixtures/bulk-outcomes.json");
+
+#[derive(Clone)]
+struct Caller {
+    api: Api,
+    key: ApiToken,
+}
+
+struct Reply {
+    status: StatusCode,
+    version: Option<i64>,
+    response: Response,
+}
+
+impl Caller {
+    fn new(server: &Server, key: &ApiToken) -> Self {
+        Self {
+            api: server.api(),
+            key: key.clone(),
+        }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        guard: Option<&str>,
+    ) -> Reply {
+        let mut request = self.api.request(method, path).key(&self.key);
+        if let Some(version) = guard {
+            request = request.header("If-Unmodified-Since-Version", version);
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await;
+        let version = match response.version() {
+            Ok(version) => Some(version.get()),
+            Err(HeaderError::Missing) => None,
+            Err(error) => panic!("{path}: {error:?}: {response:?}"),
+        };
+        Reply {
+            status: response.status,
+            version,
+            response,
+        }
+    }
+
+    async fn expect(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        guard: Option<i64>,
+        status: StatusCode,
+    ) -> Reply {
+        let guard = guard.map(|version| version.to_string());
+        let reply = self
+            .send(method.clone(), path, body, guard.as_deref())
+            .await;
+        assert_eq!(
+            reply.status, status,
+            "{method} {path} {body:?} guard {guard:?}: {:?}",
+            reply.response
+        );
+        reply
+    }
+
+    async fn report(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Value,
+        guard: Option<i64>,
+    ) -> (i64, Value) {
+        let reply = self
+            .expect(method, path, Some(body), guard, StatusCode::OK)
+            .await;
+        (
+            reply.version.expect("write reports a version"),
+            reply.response.json(),
+        )
+    }
+
+    async fn read(&self, path: &str) -> (i64, Value) {
+        let reply = self
+            .expect(Method::GET, path, None, None, StatusCode::OK)
+            .await;
+        (
+            reply.version.expect("object read has a version"),
+            reply.response.json()["data"].clone(),
+        )
+    }
+
+    async fn current(&self, library: Library) -> i64 {
+        let reply = self
+            .expect(
+                Method::GET,
+                &library.path("/items?format=versions"),
+                None,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+        reply.version.expect("versions listing has a version")
+    }
+
+    async fn deleted(&self, library: Library, since: i64) -> Value {
+        let path = library.path(&format!("/deleted?since={since}"));
+        self.expect(Method::GET, &path, None, None, StatusCode::OK)
+            .await
+            .response
+            .json()
+    }
+}
+
+fn indices(map: &Value) -> Vec<String> {
+    map.as_object()
+        .expect("report map")
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn codes(failed: &Value) -> Value {
+    Value::Object(
+        failed
+            .as_object()
+            .expect("failed map")
+            .iter()
+            .map(|(index, failure)| (index.clone(), failure["code"].clone()))
+            .collect(),
+    )
+}
+
+fn empty_report() -> Value {
+    json!({"successful": {}, "success": {}, "unchanged": {}, "failed": {}})
+}
+
+fn bob_writer(server: &Server) -> ApiToken {
+    let token = ApiToken::new("bob-writer-key");
+    bob(
+        server,
+        &[BobKey {
+            id: 7202,
+            token: &token,
+            notes: true,
+            files: true,
+        }],
+    );
+    token
+}
+
+fn file_editing(server: &Server, policy: &str) {
+    server.sql(&format!(
+        "update groups set file_editing = '{policy}' where id = {GROUP}"
+    ));
+}
+
+#[tokio::test]
+async fn personal_and_group_batches_report_independent_write_outcomes() {
+    let fixture: Value = serde_json::from_str(BULK_OUTCOMES).expect("bulk-outcomes.json parses");
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let caller = Caller::new(server, &listing.key);
+    let outsider = Caller::new(server, &bob_writer(server));
+    file_editing(server, "none");
+    for (scope, updated_title) in [
+        (Scope::Personal, "Personal summer"),
+        (Scope::PrivateGroup, "Group summer"),
+    ] {
+        let library = scope.library();
+        let path = library.path("/items");
+        let item = |key: &str| library.path(&format!("/items/{key}"));
+        let initial = caller.current(library).await;
+        let (seeded, seed) = caller
+            .report(Method::POST, &path, &fixture["seed"], Some(initial))
+            .await;
+        assert_eq!(
+            seed["success"],
+            json!({"0": "SAME2222", "1": "STALE222"}),
+            "{seed}"
+        );
+        assert_eq!(seeded, initial + 2);
+        let (older, older_data) = caller.read(&item("SAME2222")).await;
+        let (stale, stale_data) = caller.read(&item("STALE222")).await;
+        assert_eq!((older, stale), (seeded - 1, seeded));
+        assert!(stale > 1);
+
+        let mut batch = fixture["request"].clone();
+        for index in fixture["use_seed_version_at"].as_array().expect("indices") {
+            let index = index.as_u64().expect("index") as usize;
+            let key = batch[index]["key"].clone();
+            let written = seed["successful"]
+                .as_object()
+                .expect("successful map")
+                .values()
+                .find(|object| object["key"] == key)
+                .expect("seeded object");
+            batch[index]["version"] = written["version"].clone();
+        }
+        let (revision, mixed) = caller
+            .report(Method::POST, &path, &batch, Some(seeded))
+            .await;
+        let expected = &fixture["expected"];
+        let mut sections = indices(&mixed);
+        sections.sort_unstable();
+        assert_eq!(
+            sections,
+            ["failed", "success", "successful", "unchanged"],
+            "{mixed}"
+        );
+        assert_eq!(mixed["success"], expected["success"]);
+        assert_eq!(mixed["unchanged"], expected["unchanged"]);
+        let successful_keys: Map<String, Value> = mixed["successful"]
+            .as_object()
+            .expect("successful map")
+            .iter()
+            .map(|(index, object)| (index.clone(), object["key"].clone()))
+            .collect();
+        assert_eq!(Value::Object(successful_keys), expected["successful_keys"]);
+        assert_eq!(codes(&mixed["failed"]), expected["failure_codes"]);
+        let mut answered: Vec<usize> = ["successful", "unchanged", "failed"]
+            .iter()
+            .flat_map(|name| indices(&mixed[*name]))
+            .map(|index| index.parse().expect("numeric index"))
+            .collect();
+        answered.sort_unstable();
+        let submitted = batch.as_array().expect("batch").len();
+        assert_eq!(answered, (0..submitted).collect::<Vec<_>>(), "{mixed}");
+        let (fresh, data) = caller.read(&item("FRESH222")).await;
+        assert_eq!((revision, fresh), (seeded + 2, seeded + 1));
+        assert_eq!(mixed["successful"]["0"]["version"], fresh);
+        assert_eq!(mixed["successful"]["0"]["data"], data);
+        assert_eq!(data["title"], "Spring");
+        assert_eq!(caller.read(&item("STALE222")).await, (stale, stale_data));
+        assert_eq!(caller.read(&item("SAME2222")).await, (older, older_data));
+
+        let refused = caller
+            .expect(
+                Method::POST,
+                &path,
+                Some(&batch),
+                Some(seeded),
+                StatusCode::PRECONDITION_FAILED,
+            )
+            .await;
+        assert_eq!(refused.version, Some(revision));
+        assert_eq!(
+            caller.report(Method::POST, &path, &json!([]), None).await,
+            (revision, empty_report())
+        );
+        let refused = caller
+            .expect(
+                Method::POST,
+                &path,
+                Some(&json!([])),
+                Some(seeded),
+                StatusCode::PRECONDITION_FAILED,
+            )
+            .await;
+        assert_eq!(refused.version, Some(revision));
+        let invalid = caller
+            .send(Method::POST, &path, Some(&batch), Some("invalid"))
+            .await;
+        assert_eq!(
+            invalid.status,
+            StatusCode::BAD_REQUEST,
+            "{:?}",
+            invalid.response
+        );
+        outsider
+            .expect(
+                Method::POST,
+                &path,
+                Some(&batch),
+                None,
+                StatusCode::FORBIDDEN,
+            )
+            .await;
+
+        let (_, result) = caller
+            .report(
+                Method::POST,
+                &path,
+                &json!([
+                    {"key": "FRESH222", "title": "Requires revision"},
+                    {"key": "EXPLCT22", "itemType": "book"},
+                    {"key": "HASOABC2", "itemType": "book"},
+                ]),
+                None,
+            )
+            .await;
+        assert_eq!(
+            codes(&result["failed"]),
+            json!({"0": 428, "1": 428, "2": 400})
+        );
+        assert_eq!(result["failed"]["2"]["key"], "HASOABC2", "{result}");
+        assert_eq!(result["successful"], json!({}), "{result}");
+        assert_eq!(caller.read(&item("FRESH222")).await, (fresh, data.clone()));
+
+        let (replacement, valid) = caller
+            .report(
+                Method::PATCH,
+                &path,
+                &json!([
+                    {"key": "FRESH222", "version": fresh, "title": updated_title},
+                    null,
+                    {"itemType": "book", "title": "Generated"},
+                    {"key": "MISSING2", "version": fresh, "title": "Missing"},
+                ]),
+                None,
+            )
+            .await;
+        let success_keys: Map<String, Value> = valid["successful"]
+            .as_object()
+            .expect("successful map")
+            .iter()
+            .map(|(index, object)| (index.clone(), object["key"].clone()))
+            .collect();
+        assert_eq!(valid["success"], Value::Object(success_keys), "{valid}");
+        assert_eq!(indices(&valid["success"]), ["0", "2"], "{valid}");
+        assert_eq!(codes(&valid["failed"]), json!({"1": 400, "3": 404}));
+        assert_eq!(replacement, revision + 2);
+        let (changed, changed_data) = caller.read(&item("FRESH222")).await;
+        assert_eq!(changed, replacement - 1);
+        assert_eq!(changed_data["title"], updated_title);
+        assert_eq!(changed_data["itemType"], data["itemType"]);
+        let generated_key = valid["success"]["2"].as_str().expect("generated key");
+        let (generated, generated_data) = caller.read(&item(generated_key)).await;
+        assert_eq!(generated, replacement);
+        assert_eq!(generated_data["title"], "Generated");
+        let (replay, rejected) = caller
+            .report(
+                Method::POST,
+                &path,
+                &json!([{"key": "FRESH222", "version": fresh, "title": updated_title}]),
+                None,
+            )
+            .await;
+        assert_eq!(replay, replacement);
+        assert_eq!(rejected["failed"]["0"]["code"], 412, "{rejected}");
+        assert_eq!(
+            caller.read(&item("FRESH222")).await,
+            (changed, changed_data)
+        );
+
+        let latest_library = caller.current(library).await;
+        let (tagged, _) = caller
+            .report(
+                Method::POST,
+                &path,
+                &json!([{"key": "TAGGED22", "itemType": "book", "tags": [{"tag": "frost"}]}]),
+                Some(latest_library),
+            )
+            .await;
+        let removed = caller
+            .expect(
+                Method::DELETE,
+                &library.path("/tags?tags=frost"),
+                None,
+                Some(tagged),
+                StatusCode::NO_CONTENT,
+            )
+            .await
+            .version
+            .expect("tag delete version");
+        let (item_version, current) = caller.read(&item("TAGGED22")).await;
+        assert_eq!(item_version, removed);
+        assert_eq!(current["tags"], json!([]), "{current}");
+        let (latest, resent) = caller
+            .report(Method::POST, &path, &json!([current.clone()]), None)
+            .await;
+        let mut unchanged = empty_report();
+        unchanged["unchanged"] = json!({"0": "TAGGED22"});
+        assert_eq!(resent, unchanged);
+        assert_eq!(latest, removed + 1);
+        assert_eq!(
+            caller.read(&item("TAGGED22")).await,
+            (item_version, current)
+        );
+    }
+    for (scope, title) in [
+        (Scope::Personal, "Personal summer"),
+        (Scope::PrivateGroup, "Group summer"),
+    ] {
+        let path = scope.library().path("/items/FRESH222");
+        assert_eq!(caller.read(&path).await.1["title"], title);
+    }
+
+    let group = Scope::PrivateGroup.library();
+    let path = group.path("/items");
+    let before = caller.current(group).await;
+    let (revision, gated) = caller
+        .report(
+            Method::POST,
+            &path,
+            &json!([
+                {"key": "DENIED22", "itemType": "attachment", "linkMode": "imported_file"},
+                {"key": "GRANTED2", "itemType": "book", "title": "Allowed"},
+            ]),
+            Some(before),
+        )
+        .await;
+    assert_eq!(gated["failed"]["0"]["code"], 403, "{gated}");
+    assert_eq!(gated["success"], json!({"1": "GRANTED2"}), "{gated}");
+    assert_eq!(revision, before + 1);
+    assert_eq!(
+        caller.read(&group.path("/items/GRANTED2")).await.0,
+        revision
+    );
+    caller
+        .expect(
+            Method::GET,
+            &group.path("/items/DENIED22"),
+            None,
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+}
+
+fn persisted(server: &Server, library: LibraryId, kind: &str, key: &str) -> Value {
+    let row = server.sql(&format!(
+        "select json_build_array(l.version, o.version, d.version) from library l
+         left join object o on o.library_id = l.id and o.kind = '{kind}' and o.key = '{key}'
+         left join deletion d on d.library_id = l.id and d.kind = '{kind}' and d.key = '{key}'
+         where l.id = {library}"
+    ));
+    serde_json::from_str(&row).expect("persisted row is JSON")
+}
+
+async fn changed(
+    caller: &Caller,
+    path: &str,
+    method: Method,
+    guard: Option<i64>,
+    body: Option<&Value>,
+    expected: Option<i64>,
+) -> i64 {
+    let reply = caller
+        .expect(method.clone(), path, body, guard, StatusCode::NO_CONTENT)
+        .await;
+    assert!(
+        reply.response.body.is_empty(),
+        "{method} {path}: {:?}",
+        reply.response
+    );
+    let fresh = reply.version.expect("204 carries a version");
+    if let Some(expected) = expected {
+        assert_eq!(fresh, expected, "{method} {path}");
+    }
+    fresh
+}
+
+fn with(base: &Value, fields: Value) -> Value {
+    let mut merged = base.clone();
+    for (name, value) in fields.as_object().expect("fields") {
+        merged[name] = value.clone();
+    }
+    merged
+}
+
+fn without(base: &Value, field: &str) -> Value {
+    let mut trimmed = base.clone();
+    trimmed.as_object_mut().expect("object").remove(field);
+    trimmed
+}
+
+async fn versions_since(caller: &Caller, listing: &str, since: i64) -> Value {
+    caller
+        .expect(
+            Method::GET,
+            &format!("{listing}?format=versions&since={since}"),
+            None,
+            None,
+            StatusCode::OK,
+        )
+        .await
+        .response
+        .json()
+}
+
+#[tokio::test]
+async fn single_object_writes_honor_version_conditions_and_roll_back_failures() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let caller = Caller::new(server, &listing.key);
+    let outsider = Caller::new(server, &bob_writer(server));
+    server.sql(
+        "create function reject_single_object_delete() returns trigger language plpgsql as
+         $$ begin raise exception 'test tombstone rollback'; end $$;
+         create trigger reject_single_object_delete before insert on deletion for each row
+         when (new.key = 'UWRBK222') execute function reject_single_object_delete()",
+    );
+    file_editing(server, "none");
+
+    let personal = Scope::Personal.library();
+    let personal_id = Scope::Personal.id();
+    let collections = personal.path("/collections");
+    let root_path = format!("{collections}/RTPRNT22");
+    let created = changed(
+        &caller,
+        &root_path,
+        Method::PUT,
+        Some(0),
+        Some(&json!({"name": "Root"})),
+        None,
+    )
+    .await;
+    for historical_parent in [json!({}), json!({"parentCollection": null})] {
+        server.sql(&format!(
+            "update object set data = (data - 'parentCollection') || '{historical_parent}'::jsonb
+             where library_id = {personal_id} and kind = 'collection' and key = 'RTPRNT22'"
+        ));
+        let (version, root) = caller.read(&root_path).await;
+        assert_eq!(version, created);
+        assert_eq!(root["parentCollection"], false, "{root}");
+        for method in [Method::POST, Method::PUT, Method::PATCH] {
+            for body in [
+                root.clone(),
+                with(&root, json!({"parentCollection": null})),
+                without(&root, "parentCollection"),
+            ] {
+                let before = caller.current(personal).await;
+                if method == Method::POST {
+                    let (fresh, report) = caller
+                        .report(Method::POST, &collections, &json!([body]), None)
+                        .await;
+                    assert_eq!(fresh, before + 1);
+                    let mut unchanged = empty_report();
+                    unchanged["unchanged"] = json!({"0": "RTPRNT22"});
+                    assert_eq!(report, unchanged);
+                } else {
+                    changed(
+                        &caller,
+                        &root_path,
+                        method.clone(),
+                        None,
+                        Some(&body),
+                        Some(before),
+                    )
+                    .await;
+                }
+                assert_eq!(
+                    persisted(server, personal_id, "collection", "RTPRNT22"),
+                    json!([before + 1, created, null]),
+                    "{method} {body}"
+                );
+                assert_eq!(
+                    versions_since(&caller, &collections, created).await,
+                    json!({})
+                );
+            }
+        }
+    }
+
+    let mut personal_item = None;
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let id = scope.id();
+        let parent = "PARENT22";
+        changed(
+            &caller,
+            &library.path(&format!("/collections/{parent}")),
+            Method::PUT,
+            Some(0),
+            Some(&json!({"name": "Parent"})),
+            None,
+        )
+        .await;
+        let start = caller.current(library).await;
+        for (plural, kind, seed, field, removed) in [
+            (
+                "items",
+                "item",
+                json!({"itemType": "book", "title": "Seed", "date": "2024"}),
+                "title",
+                "date",
+            ),
+            (
+                "collections",
+                "collection",
+                json!({"name": "Seed", "parentCollection": parent}),
+                "name",
+                "parentCollection",
+            ),
+            (
+                "searches",
+                "search",
+                json!({
+                    "name": "Seed",
+                    "conditions": [{"condition": "tag", "operator": "is", "value": "research"}],
+                    "deleted": false,
+                }),
+                "name",
+                "deleted",
+            ),
+        ] {
+            let objects = library.path(&format!("/{plural}"));
+            let path = format!("{objects}/UWRITE22");
+            let stored = |version: i64| with(&seed, json!({"key": "UWRITE22", "version": version}));
+            let initial = caller.current(library).await;
+            caller
+                .expect(
+                    Method::PATCH,
+                    &path,
+                    Some(&seed),
+                    None,
+                    StatusCode::NOT_FOUND,
+                )
+                .await;
+            caller
+                .expect(
+                    Method::DELETE,
+                    &path,
+                    Some(&with(&seed, json!({"version": 0}))),
+                    None,
+                    StatusCode::PRECONDITION_REQUIRED,
+                )
+                .await;
+            let stale = caller
+                .expect(
+                    Method::PATCH,
+                    &path,
+                    Some(&seed),
+                    Some(initial),
+                    StatusCode::PRECONDITION_FAILED,
+                )
+                .await;
+            assert_eq!(stale.version, None, "{kind}");
+            changed(
+                &caller,
+                &path,
+                Method::DELETE,
+                Some(0),
+                None,
+                Some(initial + 1),
+            )
+            .await;
+            assert_eq!(
+                persisted(server, id, kind, "UWRITE22"),
+                json!([initial + 1, null, null])
+            );
+            assert!(
+                !caller.deleted(library, start).await[plural]
+                    .as_array()
+                    .expect("deleted keys")
+                    .contains(&json!("UWRITE22")),
+                "{kind}"
+            );
+            let created = changed(
+                &caller,
+                &path,
+                Method::PUT,
+                None,
+                Some(&seed),
+                Some(initial + 2),
+            )
+            .await;
+            assert_eq!(caller.read(&path).await, (created, stored(created)));
+
+            let (newer, _) = caller
+                .report(
+                    Method::POST,
+                    &objects,
+                    &json!([with(&seed, json!({"key": "UWRITE23"}))]),
+                    Some(created),
+                )
+                .await;
+            assert_eq!(newer, created + 1);
+            for (body, guard, status) in [
+                (
+                    json!({field: "No condition"}),
+                    None,
+                    StatusCode::PRECONDITION_REQUIRED,
+                ),
+                (
+                    json!([]),
+                    Some(created.to_string()),
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    json!({"version": "invalid"}),
+                    Some(created.to_string()),
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    json!({field: "Invalid"}),
+                    Some("invalid".to_owned()),
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    json!({"version": newer}),
+                    Some(created.to_string()),
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    json!({"key": "UWRITE23"}),
+                    Some(created.to_string()),
+                    StatusCode::CONFLICT,
+                ),
+            ] {
+                let reply = caller
+                    .send(Method::PATCH, &path, Some(&body), guard.as_deref())
+                    .await;
+                assert_eq!(
+                    reply.status, status,
+                    "{kind} {body} {guard:?}: {:?}",
+                    reply.response
+                );
+            }
+            outsider
+                .expect(
+                    Method::DELETE,
+                    &path,
+                    None,
+                    Some(created),
+                    StatusCode::FORBIDDEN,
+                )
+                .await;
+            caller
+                .expect(
+                    Method::DELETE,
+                    &path,
+                    Some(&json!({"version": created})),
+                    None,
+                    StatusCode::PRECONDITION_REQUIRED,
+                )
+                .await;
+            let stale = caller
+                .expect(
+                    Method::PATCH,
+                    &path,
+                    Some(&json!({field: "Stale"})),
+                    Some(created - 1),
+                    StatusCode::PRECONDITION_FAILED,
+                )
+                .await;
+            assert_eq!(stale.version, Some(created));
+            assert_eq!(caller.current(library).await, newer);
+            assert_eq!(caller.read(&path).await, (created, stored(created)));
+
+            let patched = changed(
+                &caller,
+                &path,
+                Method::PATCH,
+                None,
+                Some(&json!({field: "Patched", "version": created})),
+                Some(newer + 1),
+            )
+            .await;
+            let (version, data) = caller.read(&path).await;
+            assert_eq!(
+                (version, &data),
+                (patched, &with(&stored(patched), json!({field: "Patched"})))
+            );
+            assert!(data.get(removed).is_some(), "{kind}: {data}");
+
+            let replacement = without(&with(&seed, json!({field: "Patched"})), removed);
+            let fresh = changed(
+                &caller,
+                &path,
+                Method::PUT,
+                Some(patched),
+                Some(&replacement),
+                Some(patched + 1),
+            )
+            .await;
+            let (_, replaced) = caller.read(&path).await;
+            if kind == "collection" {
+                assert_eq!(replaced["parentCollection"], false, "{replaced}");
+            } else {
+                assert!(replaced.get(removed).is_none(), "{kind}: {replaced}");
+            }
+            assert_eq!(
+                versions_since(&caller, &objects, patched).await,
+                json!({"UWRITE22": fresh})
+            );
+            changed(
+                &caller,
+                &path,
+                Method::PATCH,
+                Some(fresh),
+                Some(&json!({field: "Patched"})),
+                Some(fresh),
+            )
+            .await;
+            assert_eq!(
+                persisted(server, id, kind, "UWRITE22"),
+                json!([fresh + 1, fresh, null])
+            );
+
+            let contender = |title: &'static str| {
+                let (caller, path) = (caller.clone(), path.clone());
+                async move {
+                    caller
+                        .send(
+                            Method::PATCH,
+                            &path,
+                            Some(&json!({field: title})),
+                            Some(&fresh.to_string()),
+                        )
+                        .await
+                }
+            };
+            let (first, second) = tokio::join!(contender("First"), contender("Second"));
+            let mut statuses = [first.status, second.status];
+            statuses.sort_unstable();
+            assert_eq!(
+                statuses,
+                [StatusCode::NO_CONTENT, StatusCode::PRECONDITION_FAILED],
+                "{:?} {:?}",
+                first.response,
+                second.response
+            );
+            assert_eq!(
+                (first.version, second.version),
+                (Some(fresh + 2), Some(fresh + 2))
+            );
+            let winner = if first.status == StatusCode::NO_CONTENT {
+                "First"
+            } else {
+                "Second"
+            };
+            assert_eq!(caller.read(&path).await.1[field], winner);
+
+            let (advanced, _) = caller
+                .report(
+                    Method::POST,
+                    &objects,
+                    &json!([with(&seed, json!({"key": "UWRITE23"}))]),
+                    Some(fresh + 2),
+                )
+                .await;
+            assert_eq!(advanced, fresh + 3);
+            changed(
+                &caller,
+                &path,
+                Method::PATCH,
+                Some(fresh + 2),
+                Some(&json!({field: winner})),
+                Some(advanced),
+            )
+            .await;
+            assert_eq!(caller.read(&path).await.0, fresh + 2);
+            assert_eq!(caller.current(library).await, advanced + 1);
+            changed(
+                &caller,
+                &path,
+                Method::PATCH,
+                Some(advanced + 1),
+                Some(&json!({field: "Later condition"})),
+                Some(advanced + 2),
+            )
+            .await;
+
+            let removed_at = changed(
+                &caller,
+                &path,
+                Method::DELETE,
+                Some(advanced + 2),
+                None,
+                Some(advanced + 3),
+            )
+            .await;
+            caller
+                .expect(Method::GET, &path, None, None, StatusCode::NOT_FOUND)
+                .await;
+            assert_eq!(
+                caller.deleted(library, removed_at - 1).await[plural],
+                json!(["UWRITE22"])
+            );
+            let stale = caller
+                .expect(
+                    Method::DELETE,
+                    &path,
+                    None,
+                    Some(removed_at),
+                    StatusCode::PRECONDITION_FAILED,
+                )
+                .await;
+            assert_eq!(stale.version, None, "{kind}");
+            changed(
+                &caller,
+                &path,
+                Method::DELETE,
+                Some(0),
+                None,
+                Some(removed_at + 1),
+            )
+            .await;
+            assert_eq!(caller.deleted(library, removed_at).await[plural], json!([]));
+            let restored = changed(
+                &caller,
+                &path,
+                Method::PATCH,
+                Some(0),
+                Some(&seed),
+                Some(removed_at + 2),
+            )
+            .await;
+            assert_eq!(caller.read(&path).await.0, restored);
+            assert_eq!(
+                caller.deleted(library, removed_at - 1).await[plural],
+                json!([])
+            );
+
+            if kind == "collection" {
+                let detached = changed(
+                    &caller,
+                    &path,
+                    Method::PATCH,
+                    Some(restored),
+                    Some(&json!({"parentCollection": null})),
+                    Some(restored + 1),
+                )
+                .await;
+                assert_eq!(caller.read(&path).await.1["parentCollection"], false);
+                assert_eq!(
+                    server.sql(&format!(
+                        "select data->'parentCollection' from object
+                         where library_id = {id} and kind = 'collection' and key = 'UWRITE22'"
+                    )),
+                    "false"
+                );
+                let (attached, report) = caller
+                    .report(
+                        Method::POST,
+                        &objects,
+                        &json!([{"key": "UWRITE22", "version": detached, "parentCollection": parent}]),
+                        None,
+                    )
+                    .await;
+                assert_eq!(attached, detached + 1);
+                assert_eq!(
+                    report["successful"]["0"]["data"]["parentCollection"],
+                    parent
+                );
+                assert_eq!(
+                    persisted(server, id, kind, "UWRITE22"),
+                    json!([attached, attached, null])
+                );
+                assert_eq!(
+                    versions_since(&caller, &objects, detached).await,
+                    json!({"UWRITE22": attached})
+                );
+            }
+        }
+
+        let path = library.path("/items/UWRBK222");
+        let version = changed(
+            &caller,
+            &path,
+            Method::PUT,
+            Some(0),
+            Some(&json!({"itemType": "book", "title": "Kept"})),
+            None,
+        )
+        .await;
+        caller
+            .expect(
+                Method::DELETE,
+                &path,
+                None,
+                Some(version),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+            .await;
+        assert_eq!(caller.current(library).await, version);
+        assert_eq!(caller.read(&path).await.1["title"], "Kept");
+        assert_eq!(
+            persisted(server, id, "item", "UWRBK222"),
+            json!([version, version, null])
+        );
+        if let Scope::Personal = scope {
+            personal_item = Some(caller.read(&library.path("/items/UWRITE22")).await);
+        }
+    }
+
+    assert_eq!(
+        Some(caller.read(&personal.path("/items/UWRITE22")).await),
+        personal_item
+    );
+    let group = Scope::PrivateGroup;
+    let before = caller.current(group.library()).await;
+    caller
+        .expect(
+            Method::PUT,
+            &group.library().path("/items/UFIL2222"),
+            Some(&json!({"itemType": "attachment", "linkMode": "imported_file", "title": "PDF"})),
+            Some(0),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(
+        persisted(server, group.id(), "item", "UFIL2222"),
+        json!([before, null, null])
+    );
+}
+
+fn md5_hex(payload: &[u8]) -> String {
+    format!("{:x}", Md5::digest(payload))
+}
+
+async fn upload(caller: &Caller, path: &str, payload: &[u8], replacing: Option<&[u8]>) -> String {
+    let md5 = md5_hex(payload);
+    let size = payload.len().to_string();
+    let request = caller.api.post(path).key(&caller.key);
+    let request = match replacing {
+        None => request.header("If-None-Match", "*"),
+        Some(previous) => request.header("If-Match", &md5_hex(previous)),
+    };
+    let authorized = request
+        .form(&[
+            ("md5", md5.as_str()),
+            ("filename", "hierarchy.txt"),
+            ("filesize", size.as_str()),
+            ("mtime", "10"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let token = authorized.json()["uploadKey"]
+        .as_str()
+        .expect("upload key")
+        .to_owned();
+    let uploaded = caller
+        .api
+        .post(&format!("/uploads/{token}"))
+        .key(&caller.key)
+        .body(payload.to_vec())
+        .send()
+        .await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    token
+}
+
+async fn register(caller: &Caller, path: &str, token: &str) -> Response {
+    caller
+        .api
+        .post(path)
+        .key(&caller.key)
+        .form(&[("upload", token)])
+        .send()
+        .await
+}
+
+async fn location(caller: &Caller, path: &str) -> String {
+    let reply = caller
+        .expect(Method::GET, path, None, None, StatusCode::FOUND)
+        .await;
+    let location = reply.response.header("Location").expect("Location header");
+    assert!(!location.is_empty(), "{:?}", reply.response);
+    location.to_owned()
+}
+
+async fn download(api: &Api, url: &str) -> Vec<u8> {
+    let response = api.url(Method::GET, url).send().await;
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    response.body
+}
+
+async fn write_all(caller: &Caller, library: Library, plural: &str, rows: &[(&str, Value)]) {
+    let body = Value::Array(
+        rows.iter()
+            .map(|(key, fields)| with(fields, json!({"key": key})))
+            .collect(),
+    );
+    let guard = caller.current(library).await;
+    let (_, report) = caller
+        .report(
+            Method::POST,
+            &library.path(&format!("/{plural}")),
+            &body,
+            Some(guard),
+        )
+        .await;
+    assert_eq!(report["failed"], json!({}), "{report}");
+    assert_eq!(indices(&report["successful"]).len(), rows.len(), "{report}");
+}
+
+fn sorted(keys: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = keys
+        .as_array()
+        .expect("key list")
+        .iter()
+        .map(|key| key.as_str().expect("key").to_owned())
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[tokio::test]
+async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let caller = Caller::new(server, &listing.key);
+    let bob_token = ApiToken::new("bob-writer-key");
+    let no_notes_token = ApiToken::new("bob-no-notes-writer");
+    bob(
+        server,
+        &[
+            BobKey {
+                id: 7202,
+                token: &bob_token,
+                notes: true,
+                files: true,
+            },
+            BobKey {
+                id: 7203,
+                token: &no_notes_token,
+                notes: false,
+                files: false,
+            },
+        ],
+    );
+    let bob_caller = Caller::new(server, &bob_token);
+    let no_notes = Caller::new(server, &no_notes_token);
+    let group_id = Scope::PrivateGroup.id();
+    server.sql(&format!(
+        "create function reject_hierarchy_delete() returns trigger language plpgsql as
+         $$ begin raise exception 'test descendant rollback'; end $$;
+         create trigger reject_hierarchy_delete before insert on deletion for each row
+         when (new.library_id = {group_id} and new.key = 'HZNT2222')
+         execute function reject_hierarchy_delete()"
+    ));
+    let personal = Library::User(BOB);
+    let group = Scope::PrivateGroup.library();
+    let fixture_personal = Scope::Personal.library();
+    let objects = [
+        ("HRT22222", json!({"itemType": "book", "title": "Parent"})),
+        (
+            "HZNT2222",
+            json!({"itemType": "note", "note": "Child", "parentItem": "HRT22222"}),
+        ),
+        (
+            "HATT2222",
+            json!({"itemType": "attachment", "linkMode": "imported_file", "parentItem": "HZNT2222"}),
+        ),
+        (
+            "HANN2222",
+            json!({"itemType": "annotation", "parentItem": "HATT2222"}),
+        ),
+        (
+            "HDIR2222",
+            json!({"itemType": "attachment", "linkMode": "linked_url", "parentItem": "HRT22222"}),
+        ),
+    ];
+    let object_keys: Vec<String> = {
+        let mut keys: Vec<String> = objects.iter().map(|(key, _)| (*key).to_owned()).collect();
+        keys.sort_unstable();
+        keys
+    };
+    let item = |library: Library, key: &str| library.path(&format!("/items/{key}"));
+    let get = |caller: &Caller, path: String, status: StatusCode| {
+        let caller = caller.clone();
+        async move { caller.expect(Method::GET, &path, None, None, status).await }
+    };
+
+    write_all(&bob_caller, personal, "items", &objects).await;
+    let guard = bob_caller.current(personal).await;
+    bob_caller
+        .expect(
+            Method::POST,
+            &personal.path("/settings"),
+            Some(&json!({
+                "lastPageIndex_u_HATT2222": {"value": 2},
+                "lastPageIndex_u_HDIR2222": {"value": 3},
+                "lastPageIndex_g303_HATT2222": {"value": 4},
+            })),
+            Some(guard),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let personal_before = bob_caller.current(personal).await;
+    no_notes
+        .expect(
+            Method::DELETE,
+            &item(personal, "HRT22222"),
+            None,
+            Some(personal_before),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    no_notes
+        .expect(
+            Method::DELETE,
+            &personal.path("/items?itemKey=HRT22222,HZNT2222"),
+            None,
+            Some(personal_before),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(bob_caller.current(personal).await, personal_before);
+    assert_eq!(
+        bob_caller.deleted(personal, personal_before).await["items"],
+        json!([])
+    );
+    for (key, _) in &objects {
+        get(&bob_caller, item(personal, key), StatusCode::OK).await;
+    }
+
+    write_all(&caller, group, "items", &objects).await;
+    write_all(&caller, fixture_personal, "items", &objects[..2]).await;
+    let fixture_root = item(fixture_personal, "HRT22222");
+    let fixture_version = caller.read(&fixture_root).await.0;
+    caller
+        .expect(
+            Method::DELETE,
+            &fixture_root,
+            None,
+            Some(fixture_version),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    get(
+        &caller,
+        item(fixture_personal, "HZNT2222"),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(
+        sorted(&caller.deleted(fixture_personal, fixture_version).await["items"]),
+        ["HRT22222", "HZNT2222"]
+    );
+    get(&caller, item(group, "HZNT2222"), StatusCode::OK).await;
+    write_all(&caller, fixture_personal, "items", &objects[..1]).await;
+
+    let root = item(group, "HRT22222");
+    let file = format!("{}/file", item(group, "HATT2222"));
+    let fulltext = format!("{}/fulltext", item(group, "HATT2222"));
+    let object_version = caller.read(&root).await.0;
+    let body = b"hierarchy bytes";
+    let token = upload(&caller, &file, body, None).await;
+    let registered = register(&caller, &file, &token).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    let served = location(&caller, &file).await;
+    assert_eq!(download(&caller.api, &served).await, body);
+    caller
+        .expect(
+            Method::PUT,
+            &fulltext,
+            Some(&json!({"content": "hierarchy text"})),
+            None,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let before = caller.current(group).await;
+    caller
+        .expect(
+            Method::DELETE,
+            &root,
+            None,
+            Some(object_version),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await;
+    assert_eq!(caller.current(group).await, before);
+    assert_eq!(caller.deleted(group, before).await["items"], json!([]));
+    location(&caller, &file).await;
+    let text = get(&caller, fulltext.clone(), StatusCode::OK)
+        .await
+        .response
+        .json();
+    assert_eq!(text["content"], "hierarchy text");
+    for (key, _) in &objects {
+        get(&caller, item(group, key), StatusCode::OK).await;
+    }
+
+    let blob = server.sql(&format!(
+        "select blob_key from file where library_id = {group_id} and item_key = 'HATT2222'"
+    ));
+    assert!(!blob.is_empty());
+    let retirement = |blob: &str| {
+        server.sql(&format!(
+            "select coalesce(string_agg(state, ','), '') from blob_retirements where blob_key = '{blob}'"
+        ))
+    };
+    assert_eq!(retirement(&blob), "");
+    server.sql("drop trigger reject_hierarchy_delete on deletion");
+
+    let mut holder = Holder::begin(
+        server,
+        &format!("select id from library where id = {group_id} for update"),
+    );
+    let denied = {
+        let (caller, root) = (caller.clone(), root.clone());
+        tokio::spawn(async move {
+            caller
+                .send(
+                    Method::DELETE,
+                    &root,
+                    None,
+                    Some(&object_version.to_string()),
+                )
+                .await
+                .response
+        })
+    };
+    blocked_by(server, holder.pid, &[&denied]).await;
+    holder.run(&format!(
+        "update groups set file_editing = 'none' where id = {GROUP}"
+    ));
+    holder.commit();
+    let denied = denied.await.expect("delete task");
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{denied:?}");
+    caller
+        .expect(
+            Method::DELETE,
+            &group.path("/items?itemKey=HRT22222,HZNT2222"),
+            None,
+            Some(before),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(caller.current(group).await, before);
+    assert_eq!(caller.deleted(group, before).await["items"], json!([]));
+    location(&caller, &file).await;
+    file_editing(server, "members");
+    let replacement = upload(&caller, &file, b"concurrent replacement", Some(body)).await;
+
+    let holder = Holder::begin(
+        server,
+        &format!(
+            "select key from object where library_id = {group_id} and kind = 'item'
+             and key = 'HATT2222' for update"
+        ),
+    );
+    let deleted = {
+        let (caller, root) = (caller.clone(), root.clone());
+        tokio::spawn(async move {
+            caller
+                .send(
+                    Method::DELETE,
+                    &root,
+                    None,
+                    Some(&object_version.to_string()),
+                )
+                .await
+                .response
+        })
+    };
+    let delete_pid = blocked_by(server, holder.pid, &[&deleted]).await;
+    let registration = {
+        let (caller, file) = (caller.clone(), file.clone());
+        tokio::spawn(async move { register(&caller, &file, &replacement).await })
+    };
+    blocked_by(server, delete_pid, &[&registration]).await;
+    holder.commit();
+    let deleted = deleted.await.expect("delete task");
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert_eq!(
+        deleted.version().map(|version| version.get()),
+        Ok(before + 1)
+    );
+    let registration = registration.await.expect("registration task");
+    assert_eq!(
+        registration.status,
+        StatusCode::CONFLICT,
+        "{registration:?}"
+    );
+    assert_eq!(
+        server.sql(&format!(
+            "select count(*) from fulltext where library_id = {group_id} and item_key = 'HATT2222'"
+        )),
+        "0"
+    );
+    assert_eq!(retirement(&blob), "queued");
+    let key_list = object_keys
+        .iter()
+        .map(|key| format!("'{key}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        server.sql(&format!(
+            "select string_agg(distinct version::text, ',') from deletion
+             where library_id = {group_id} and kind = 'item' and key in ({key_list})"
+        )),
+        (before + 1).to_string()
+    );
+
+    for (key, _) in &objects {
+        get(&caller, item(group, key), StatusCode::NOT_FOUND).await;
+    }
+    assert_eq!(
+        sorted(&caller.deleted(group, before).await["items"]),
+        object_keys
+    );
+    assert_eq!(caller.deleted(group, before + 1).await["items"], json!([]));
+    let changes = get(
+        &caller,
+        group.path(&format!("/fulltext?since={}", before - 1)),
+        StatusCode::OK,
+    )
+    .await
+    .response
+    .json();
+    assert_eq!(changes, json!({}));
+    get(&caller, file.clone(), StatusCode::NOT_FOUND).await;
+    assert_eq!(download(&caller.api, &served).await, body);
+    get(&caller, fixture_root.clone(), StatusCode::OK).await;
+
+    let person_before = bob_caller.current(personal).await;
+    for (key, _) in &objects {
+        get(&bob_caller, item(personal, key), StatusCode::OK).await;
+    }
+    let removed = bob_caller
+        .expect(
+            Method::DELETE,
+            &personal.path("/items?itemKey=HRT22222,HZNT2222,HABSENT2"),
+            None,
+            Some(person_before),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    assert_eq!(removed.version, Some(person_before + 1));
+    let person_deleted = bob_caller.deleted(personal, person_before).await;
+    assert_eq!(sorted(&person_deleted["items"]), object_keys);
+    assert_eq!(person_deleted["settings"], json!([]));
+    let settings = get(&bob_caller, personal.path("/settings"), StatusCode::OK)
+        .await
+        .response
+        .json();
+    assert!(
+        settings.get("lastPageIndex_u_HATT2222").is_none(),
+        "{settings}"
+    );
+    assert_eq!(settings["lastPageIndex_u_HDIR2222"]["value"], 3);
+    assert_eq!(settings["lastPageIndex_g303_HATT2222"]["value"], 4);
+
+    let collections = [
+        ("HCLL2222", json!({"name": "Parent"})),
+        (
+            "HSUB2222",
+            json!({"name": "Child", "parentCollection": "HCLL2222"}),
+        ),
+        (
+            "HLEAF222",
+            json!({"name": "Grandchild", "parentCollection": "HSUB2222"}),
+        ),
+        ("HKEEP222", json!({"name": "Keep"})),
+    ];
+    let member = [(
+        "HMEM2222",
+        json!({"itemType": "book", "title": "Keep", "collections": ["HSUB2222", "HKEEP222", "HCLL2222"]}),
+    )];
+    for library in [group, fixture_personal] {
+        write_all(&caller, library, "collections", &collections).await;
+        write_all(&caller, library, "items", &member).await;
+    }
+    let unrelated = get(&caller, item(fixture_personal, "HMEM2222"), StatusCode::OK)
+        .await
+        .response
+        .body;
+    for (single, library) in [(true, group), (false, fixture_personal)] {
+        let before = caller.current(library).await;
+        let url = library.path("/collections");
+        let path = if single {
+            format!("{url}/HCLL2222")
+        } else {
+            format!("{url}?collectionKey=HCLL2222,HSUB2222")
+        };
+        let removed = caller
+            .expect(
+                Method::DELETE,
+                &path,
+                None,
+                Some(before),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        assert_eq!(removed.version, Some(before + 1));
+        for key in ["HCLL2222", "HSUB2222", "HLEAF222"] {
+            get(&caller, format!("{url}/{key}"), StatusCode::NOT_FOUND).await;
+        }
+        get(&caller, format!("{url}/HKEEP222"), StatusCode::OK).await;
+        let (_, data) = caller.read(&item(library, "HMEM2222")).await;
+        assert_eq!(data["collections"], json!(["HKEEP222"]), "{data}");
+        assert_eq!(data["version"], before + 1, "{data}");
+        let feed = caller.deleted(library, before).await;
+        assert_eq!(
+            sorted(&feed["collections"]),
+            ["HCLL2222", "HLEAF222", "HSUB2222"]
+        );
+        assert_eq!(feed["items"], json!([]));
+        if single {
+            let now = get(&caller, item(fixture_personal, "HMEM2222"), StatusCode::OK).await;
+            assert_eq!(now.response.body, unrelated);
+            get(
+                &caller,
+                fixture_personal.path("/collections/HLEAF222"),
+                StatusCode::OK,
+            )
+            .await;
+        }
+    }
+}

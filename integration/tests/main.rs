@@ -1,4 +1,5 @@
 mod files;
+mod fulltext;
 mod groups;
 mod harness;
 mod history;
@@ -14,3 +15,4 @@ mod support;
 mod upload_stream;
 mod uploads;
 mod version_faults;
+mod writes;

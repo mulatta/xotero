@@ -84,3 +84,31 @@ pub async fn lock_waiters(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+pub async fn blocked_by(
+    server: &Server<'_>,
+    blocker: i32,
+    requests: &[&JoinHandle<Response>],
+) -> i32 {
+    let deadline = Instant::now() + LOCK_WAIT_TIMEOUT;
+    loop {
+        assert!(
+            requests.iter().all(|request| !request.is_finished()),
+            "a request answered without waiting behind backend {blocker}"
+        );
+        let rows = server.sql(&format!(
+            "select pid from pg_stat_activity where {blocker} = any(pg_blocking_pids(pid))"
+        ));
+        if !rows.is_empty() {
+            let [waiter] = rows.lines().collect::<Vec<_>>()[..] else {
+                panic!("several backends wait behind {blocker}: {rows:?}");
+            };
+            return waiter.parse().expect("waiter PID is an integer");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no backend waited behind {blocker}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
