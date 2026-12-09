@@ -12,6 +12,10 @@ pub const KEY_ALPHABET: &str = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
 pub struct SessionToken(String);
 
 impl SessionToken {
+    pub fn new(token: &str) -> Self {
+        Self(token.to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

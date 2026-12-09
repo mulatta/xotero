@@ -89,6 +89,7 @@ in
       ]))
     ];
     XOTERO_BIN = pkgs.lib.getExe xotero;
+    inherit (xotero) XOTERO_SCHEMA;
     checkPhase = ''
       cargoCheckHook 2>&1 | tee test.log
       sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' test.log > passed.txt

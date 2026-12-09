@@ -5,7 +5,8 @@ use crate::support::api::{Api, HeaderError, Response};
 use crate::support::ids::{ApiToken, GroupId, Library, LibraryId, LibraryVersion, UserId};
 use crate::support::raw;
 use crate::support::seed::{self, BOB, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
-use crate::support::server::{Server, OWNER};
+use crate::support::server::{KeySpec, Server, ServerConfig, OWNER};
+use crate::support::services::Services;
 
 const GLOBAL_FIXTURES: &str = include_str!("../../contracts/data/global.json");
 const FIXTURE_ORIGIN: &str = "https://library.example.test";
@@ -72,6 +73,39 @@ fn alternate(response: &Response) -> bool {
     response
         .single("Link")
         .is_ok_and(|link| link.contains(r#"rel="alternate""#))
+}
+
+#[tokio::test]
+async fn groups_endpoint_returns_empty_upstream_listing_shapes() {
+    let owner = ApiToken::new("testtoken");
+    let config = ServerConfig::owner_keys(KeySpec::read_write(&owner), vec![]);
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
+    server.sql(&format!(
+        "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+         insert into library (id, version, kind) values ({GROUP_LIBRARY}, 4, 'group');
+         insert into groups
+         (id, library_id, owner_user_id, name, type,
+          library_reading, library_editing, file_editing, version)
+         values ({GROUP}, {GROUP_LIBRARY}, {BOB}, 'Bob Group', 'Private',
+                 'members', 'admins', 'admins', 4);
+         insert into group_memberships (group_id, user_id, role)
+         values ({GROUP}, {BOB}, 'owner')"
+    ));
+    assert_eq!(
+        server.sql(&format!(
+            "select count(*) from group_memberships where user_id = {OWNER}"
+        )),
+        "0"
+    );
+    let api = server.api();
+
+    assert_eq!(get_json(&api, &groups(OWNER, ""), &owner).await, json!([]));
+    assert_eq!(
+        get_json(&api, &groups(OWNER, "?format=versions"), &owner).await,
+        json!({})
+    );
 }
 
 #[tokio::test]

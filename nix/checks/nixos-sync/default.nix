@@ -42,7 +42,6 @@ testPkgs.testers.runNixOSTest {
     services.rustfs = common.rustfs { };
     systemd.services.xotero.after = [ "rustfs.service" ];
     environment.etc."xotero-test/lock_observation.py".source = ./lock_observation.py;
-    environment.etc."xotero-test/zotero-schema.json".source = "${testPkgs.zotero-schema}/schema.json";
 
     environment.systemPackages = [
       testPkgs.curl
@@ -57,7 +56,6 @@ testPkgs.testers.runNixOSTest {
 
   testScript = ''
     contract_data = "${../../../contracts/data}"
-    pinned_schema = "${testPkgs.zotero-schema}/schema.json"
     bulk_outcomes = "${./bulk-outcomes.json}"
   ''
   + builtins.readFile ../vm_driver.py

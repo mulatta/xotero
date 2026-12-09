@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::json;
 use sha2::Sha256;
 
@@ -596,4 +596,134 @@ async fn login_collision_detection_compares_the_configured_recovery_digest() {
         StatusCode::OK
     );
     assert_eq!(minted_key(&completed(&api, &session).await), collision);
+}
+
+async fn poll_json(api: &Api, session: &SessionToken) -> serde_json::Value {
+    let polled = poll(api, session).await;
+    assert_eq!(polled.status, StatusCode::OK, "{polled:?}");
+    assert_eq!(polled.single("Content-Type"), Ok("application/json"));
+    polled.json()
+}
+
+#[tokio::test]
+async fn login_session_hands_out_the_key_only_after_authorization() {
+    let recovery = ApiToken::new("recoverytoken");
+    let config = || ServerConfig::owner_keys(KeySpec::read_write(&recovery), vec![]);
+    let server = Server::start(Services::shared().await, config())
+        .await
+        .expect("server starts");
+    let api = server.api();
+
+    let created = api.post("/keys/sessions").json(&json!({})).send().await;
+    assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
+    assert_eq!(created.single("Content-Type"), Ok("application/json"));
+    let created = created.json();
+    let session = SessionToken::new(created["sessionToken"].as_str().expect("session token"));
+    assert!(!session.as_str().is_empty());
+    let login_url = created["loginURL"].as_str().expect("login URL");
+    assert_eq!(
+        login_url,
+        format!("{}/login?session={}", server.public_url(), session.as_str())
+    );
+    let page = api.url(Method::GET, login_url).send().await;
+    assert_eq!(page.status, StatusCode::OK, "{page:?}");
+    assert_eq!(page.single("Content-Type"), Ok("text/html; charset=utf-8"));
+    assert!(
+        String::from_utf8_lossy(&page.body).contains("Authorize"),
+        "{page:?}"
+    );
+    let pending = json!({"status": "pending"});
+    assert_eq!(poll_json(&api, &session).await, pending);
+
+    let server = server.restart(config()).await.expect("server restarts");
+    let api = server.api();
+    assert_eq!(poll_json(&api, &session).await, pending);
+    let mut foreign = identity(OIDC_SUBJECT).to_vec();
+    foreign.push(("Origin", "https://evil.example".to_owned()));
+    assert_eq!(
+        approve(&api, &session, &foreign).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(poll_json(&api, &session).await, pending);
+    for headers in &rejected_identities() {
+        assert_eq!(
+            approve(&api, &session, headers).await,
+            StatusCode::FORBIDDEN,
+            "{headers:?}"
+        );
+        assert_eq!(poll_json(&api, &session).await, pending, "{headers:?}");
+    }
+
+    let approved = api
+        .post("/login")
+        .header("Origin", &server.public_url())
+        .header("X-Xotero-OIDC-Issuer", OIDC_ISSUER)
+        .header("X-Xotero-OIDC-Subject", OIDC_SUBJECT)
+        .form(&[("session", session.as_str())])
+        .send()
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{approved:?}");
+    assert_eq!(
+        approved.single("Content-Type"),
+        Ok("text/plain; charset=utf-8")
+    );
+    let result = poll_json(&api, &session).await;
+    let key = minted_key(&result);
+    assert_ne!(key, recovery);
+    let completed = json!({
+        "status": "completed",
+        "apiKey": key.as_str(),
+        "userID": OWNER.get(),
+        "username": OWNER_USERNAME,
+    });
+    assert_eq!(result, completed);
+
+    let server = server.restart(config()).await.expect("server restarts");
+    let api = server.api();
+    assert_eq!(poll_json(&api, &session).await, completed);
+    let current = api.get("/keys/current").key(&key).send().await;
+    assert_eq!(current.status, StatusCode::OK, "{current:?}");
+    assert_eq!(
+        current.json(),
+        json!({
+            "key": key.as_str(),
+            "userID": OWNER.get(),
+            "username": OWNER_USERNAME,
+            "displayName": OWNER_DISPLAY_NAME,
+            "access": full_access(),
+        })
+    );
+    let path = format!("/keys/sessions/{}", session.as_str());
+    let refused = api.delete(&path).send().await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{refused:?}");
+    assert_eq!(poll_json(&api, &session).await, completed);
+
+    let cancelled = create_session(&api).await;
+    let path = format!("/keys/sessions/{}", cancelled.as_str());
+    let deleted = api.delete(&path).send().await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert!(deleted.body.is_empty(), "{deleted:?}");
+    assert_eq!(
+        poll_json(&api, &cancelled).await,
+        json!({"status": "cancelled"})
+    );
+    let again = api.delete(&path).send().await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{again:?}");
+}
+
+#[tokio::test]
+async fn the_login_consent_endpoint_validates_the_session_token() {
+    let server = key_auth_server().await;
+    let api = server.api();
+    let unknown = SessionToken::new("nope");
+
+    let missing = api.get("/login").send().await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST, "{missing:?}");
+    let page = api.get("/login?session=nope").send().await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{page:?}");
+    assert_eq!(
+        approve(&api, &unknown, &identity(OIDC_SUBJECT)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(poll(&api, &unknown).await.status, StatusCode::NOT_FOUND);
 }

@@ -3,6 +3,7 @@ mod harness;
 mod history;
 mod keys;
 mod login;
+mod metadata;
 mod registration;
 mod storage;
 mod support;
