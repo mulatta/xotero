@@ -21,10 +21,12 @@ RUST_TESTS = "integration/tests/"
 PROOF_UNITS = {
     "integration/tests/groups.rs": RUST_TEST,
     "integration/tests/history.rs": RUST_TEST,
+    "integration/tests/items.rs": RUST_TEST,
     "integration/tests/keys.rs": RUST_TEST,
     "integration/tests/login.rs": RUST_TEST,
     "integration/tests/metadata.rs": RUST_TEST,
     "integration/tests/registration.rs": RUST_TEST,
+    "integration/tests/settings.rs": RUST_TEST,
     "integration/tests/storage.rs": RUST_TEST,
     "integration/tests/upload_stream.rs": RUST_TEST,
     "integration/tests/uploads.rs": RUST_TEST,

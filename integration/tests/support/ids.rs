@@ -94,17 +94,23 @@ pub struct ObjectKey([u8; 8]);
 
 impl ObjectKey {
     pub fn new(key: &str) -> Self {
+        Self::parse(key).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub fn parse(key: &str) -> Result<Self, String> {
         let bytes: [u8; 8] = key
             .as_bytes()
             .try_into()
-            .unwrap_or_else(|_| panic!("object key {key:?} is not 8 characters"));
-        assert!(
-            bytes
-                .iter()
-                .all(|b| OBJECT_KEY_ALPHABET.as_bytes().contains(b)),
-            "object key {key:?} uses a character outside {OBJECT_KEY_ALPHABET}"
-        );
-        Self(bytes)
+            .map_err(|_| format!("object key {key:?} is not 8 characters"))?;
+        if !bytes
+            .iter()
+            .all(|b| OBJECT_KEY_ALPHABET.as_bytes().contains(b))
+        {
+            return Err(format!(
+                "object key {key:?} uses a character outside {OBJECT_KEY_ALPHABET}"
+            ));
+        }
+        Ok(Self(bytes))
     }
 }
 

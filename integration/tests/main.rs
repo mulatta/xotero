@@ -1,10 +1,12 @@
 mod groups;
 mod harness;
 mod history;
+mod items;
 mod keys;
 mod login;
 mod metadata;
 mod registration;
+mod settings;
 mod storage;
 mod support;
 mod upload_stream;

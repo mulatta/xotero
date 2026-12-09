@@ -46,7 +46,6 @@ testPkgs.testers.runNixOSTest {
     environment.systemPackages = [
       testPkgs.curl
       testPkgs.jq
-      testPkgs.gzip
       testPkgs.postgresql
       (testPkgs.python3.withPackages (ps: [ ps.psycopg ]))
       testPkgs.unzip
@@ -60,6 +59,5 @@ testPkgs.testers.runNixOSTest {
   ''
   + builtins.readFile ../vm_driver.py
   + "\n\n"
-  + builtins.readFile ../bulk_settings.py
   + builtins.readFile ./test.py;
 }

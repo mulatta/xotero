@@ -1,6 +1,6 @@
 use md5::{Digest, Md5};
 use reqwest::{Method, StatusCode};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
@@ -424,4 +424,14 @@ async fn gzip_admission_enforces_exact_public_and_authenticated_boundaries() {
     assert_eq!(after[1], before[1]);
     assert_eq!(after[3], before[3]);
     assert_eq!(boundary_count(), "1");
+    let stored = api
+        .get(&Library::User(OWNER).path(&format!("/items/{BOUNDARY_ITEM}")))
+        .key(&recovery)
+        .send()
+        .await;
+    assert_eq!(stored.status, StatusCode::OK, "{stored:?}");
+    assert_eq!(
+        stored.json()["data"],
+        json!({"key": BOUNDARY_ITEM, "version": after_version.get(), "itemType": "book"})
+    );
 }
