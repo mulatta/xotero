@@ -706,6 +706,10 @@ with subtest("Private group item titles respect group membership and grants"):
         update groups set library_editing = 'members' where id = 909;
         update object set data = data || '{"tags":[{"tag":"Existing group tag"}]}'::jsonb
             where library_id = 99 and kind = 'item' and key = 'GRPBQQK2';
+        update object set data = data || jsonb_build_object('md5', file.md5)
+            from file
+            where object.library_id = 99 and object.kind = 'item' and object.key = 'GRPTQP22'
+              and file.library_id = object.library_id and file.item_key = object.key;
         insert into group_memberships (group_id, user_id, role)
             values (909, 101, 'member'), (910, 303, 'member');
         insert into object (library_id, kind, key, version, data)
