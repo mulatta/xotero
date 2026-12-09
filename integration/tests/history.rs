@@ -918,6 +918,33 @@ async fn replay_object_write(
 }
 
 #[tokio::test]
+async fn bulk_item_success_metadata_excludes_later_children() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let api = listing.server.api();
+        let path = scope.library().path("/items");
+        let response = api
+            .post(&path)
+            .key(&listing.key)
+            .unmodified_since(listing.server.library_version(scope.id()))
+            .json(&json!([
+                {"key": "BOOKAA22", "itemType": "book", "title": "First"},
+                {"key": "LINKAA22", "itemType": "attachment", "parentItem": "BOOKAA22",
+                 "linkMode": "linked_url", "url": "https://example.test/"},
+                {"key": "BOOKAA22", "title": "Last"},
+            ]))
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+        let report = response.json();
+        assert_eq!(report["successful"]["0"]["data"]["title"], "First");
+        assert_eq!(report["successful"]["0"]["meta"]["numChildren"], 0);
+        assert_eq!(report["successful"]["2"]["data"]["title"], "Last");
+        assert_eq!(report["successful"]["2"]["meta"]["numChildren"], 1);
+    }
+}
+
+#[tokio::test]
 async fn personal_and_private_group_bulk_trash_matches_fixtures() {
     for scope in Scope::BOTH {
         let listing = listing_server().await;
