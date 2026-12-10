@@ -164,7 +164,6 @@ fn wake(address: &str) {
 #[derive(Clone, Copy)]
 pub enum Mode {
     Refuse(u16),
-    MalformedCompletion,
 }
 
 #[derive(Clone, Debug)]
@@ -172,7 +171,6 @@ pub struct Exchange {
     pub method: String,
     pub target: String,
     pub status: u16,
-    pub body: String,
 }
 
 struct Provider {
@@ -202,10 +200,7 @@ impl FakeProvider {
                 return;
             };
             let mode = shared.lock().expect("provider lock").mode;
-            let mut status = match mode {
-                Mode::Refuse(status) => status,
-                Mode::MalformedCompletion => 200,
-            };
+            let Mode::Refuse(mut status) = mode;
             let mut body = String::new();
             if request.method == "GET" {
                 status = 200;
@@ -213,18 +208,6 @@ impl FakeProvider {
                     "<ListMultipartUploadsResult><Bucket>{bucket}</Bucket>\
                      <IsTruncated>false</IsTruncated></ListMultipartUploadsResult>"
                 );
-            }
-            if status == 200 && request.method == "POST" {
-                body = if request.target.ends_with("?uploads") {
-                    format!(
-                        "<InitiateMultipartUploadResult><Bucket>{bucket}</Bucket>\
-                         <Key>{}</Key><UploadId>sdk-upload</UploadId>\
-                         </InitiateMultipartUploadResult>",
-                        request.key()
-                    )
-                } else {
-                    "<Error><Code>InternalError".to_owned()
-                };
             }
             if request.method == "DELETE" {
                 status = 204;
@@ -234,7 +217,6 @@ impl FakeProvider {
                 method: request.method,
                 target: request.target,
                 status,
-                body,
             });
         });
         Self {

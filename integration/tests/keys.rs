@@ -14,6 +14,7 @@ use crate::support::server::{
     OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
 };
 use crate::support::services::Services;
+use crate::support::upload::Upload;
 
 #[tokio::test]
 async fn api_key_required_off_bootstrap_paths() {
@@ -349,7 +350,7 @@ async fn authorization_denies_incomplete_bodies_without_continuation() {
             None,
             Framing::ContentLength
         ),
-        400
+        409
     );
     for path in [
         "/uploadsuffix/token",
@@ -902,7 +903,7 @@ async fn database_stores_only_fixed_length_key_digests() {
     );
 }
 
-async fn authorize_recovery_upload(server: &Server<'_>, file: &str, recovery: &ApiToken) -> String {
+async fn authorize_recovery_upload(server: &Server<'_>, file: &str, recovery: &ApiToken) -> Upload {
     let authorized = server
         .api()
         .post(file)
@@ -917,15 +918,12 @@ async fn authorize_recovery_upload(server: &Server<'_>, file: &str, recovery: &A
         .send()
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{file}: {authorized:?}");
-    let pending = authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
+    let pending = Upload::parse(&authorized.json());
     assert_eq!(
         server.sql(&format!(
             "select bootstrap_user_id || '|' || encode(authorizer_key_hash, 'hex') \
              from pending_uploads where token_hash = decode('{}', 'hex')",
-            seed::sha256_hex(pending.as_bytes())
+            seed::sha256_hex(pending.key.as_bytes())
         )),
         format!("{OWNER}|{}", seed::digest(recovery)),
         "{file}"
@@ -1036,8 +1034,11 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
     let group_file = group.path(&format!("/items/{group_item}/file"));
     let group_pending = authorize_recovery_upload(&server, &group_file, &recovery).await;
 
-    let upload = format!("/uploads/{pending}");
-    let group_upload = format!("/uploads/{group_pending}");
+    for upload in [&pending, &group_pending] {
+        let uploaded = upload.send(&api, b"hello").await;
+        assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    }
+    let files = "select count(*) from file";
     let modes = [
         ("removed", ServerConfig::new(Keys::None), None),
         (
@@ -1061,27 +1062,21 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
     for (mode, config, recovery_owner) in modes {
         server = server.restart(config).await.expect("server restarts");
         let api = server.api();
-        let before = admission_snapshot(&server);
-        for path in [&upload, &group_upload] {
-            assert_eq!(
-                raw::incomplete_body(
-                    &server.address(),
-                    "POST",
-                    path,
-                    None,
-                    Framing::ContentLength
-                ),
-                403,
-                "{mode} {path}"
-            );
-            let refused = api.post(path).body(b"hello".to_vec()).send().await;
+        let before = server.sql(files);
+        for (path, upload) in [(&file, &pending), (&group_file, &group_pending)] {
+            let refused = api
+                .post(path)
+                .key(&recovery)
+                .form(&[("upload", upload.key.as_str())])
+                .send()
+                .await;
             assert_eq!(
                 refused.status,
                 StatusCode::FORBIDDEN,
                 "{mode} {path}: {refused:?}"
             );
         }
-        assert_eq!(admission_snapshot(&server), before, "{mode}");
+        assert_eq!(server.sql(files), before, "{mode}");
         let current = api.get("/keys/current").key(&recovery).send().await;
         match recovery_owner {
             None => assert_eq!(current.status, StatusCode::FORBIDDEN, "{mode}: {current:?}"),
@@ -1109,14 +1104,10 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
 
     let server = server.restart(config()).await.expect("server restarts");
     let api = server.api();
-    let uploaded = api.post(&group_upload).body(b"hello".to_vec()).send().await;
-    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
-    let uploaded = api.post(&upload).body(b"hello".to_vec()).send().await;
-    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let registered = api
         .post(&file)
         .key(&recovery)
-        .form(&[("upload", pending.as_str())])
+        .form(&[("upload", pending.key.as_str())])
         .send()
         .await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");

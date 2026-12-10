@@ -43,13 +43,6 @@ impl Bucket {
         }
     }
 
-    pub async fn put(&self, key: &str, body: &[u8]) {
-        let response = self.send(Method::PUT, Some(key), &[], body.to_vec()).await;
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        assert_eq!(status, StatusCode::OK, "PutObject {key:?}: {text}");
-    }
-
     pub async fn md5(&self, key: &str) -> Option<String> {
         let mut response = self.send(Method::GET, Some(key), &[], Vec::new()).await;
         match response.status() {
@@ -66,54 +59,6 @@ impl Bucket {
             digest.update(&chunk);
         }
         Some(hex(&digest.finalize()))
-    }
-
-    pub async fn create_multipart(&self, key: &str) -> String {
-        let response = self
-            .send(Method::POST, Some(key), &[("uploads", "")], Vec::new())
-            .await;
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "CreateMultipartUpload {key:?}: {body}"
-        );
-        element(&body, "UploadId")
-            .unwrap_or_else(|| panic!("CreateMultipartUpload {key:?}: {body}"))
-            .to_owned()
-    }
-
-    pub async fn multipart_uploads(&self, key: &str) -> Vec<String> {
-        let response = self
-            .send(
-                Method::GET,
-                None,
-                &[("prefix", key), ("uploads", "")],
-                Vec::new(),
-            )
-            .await;
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "ListMultipartUploads {key:?}: {body}"
-        );
-        assert_eq!(
-            element(&body, "IsTruncated"),
-            Some("false"),
-            "ListMultipartUploads {key:?}: {body}"
-        );
-        body.split("<Upload>")
-            .skip(1)
-            .filter_map(|upload| {
-                let listed = |name| {
-                    element(upload, name).unwrap_or_else(|| panic!("Upload without {name}: {body}"))
-                };
-                (listed("Key") == key).then(|| listed("UploadId").to_owned())
-            })
-            .collect()
     }
 
     async fn send(
@@ -170,11 +115,6 @@ impl Bucket {
             .await
             .unwrap_or_else(|error| panic!("S3 request to {path}: {error}"))
     }
-}
-
-fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let (_, rest) = xml.split_once(&format!("<{name}>"))?;
-    rest.split_once(&format!("</{name}>")).map(|(text, _)| text)
 }
 
 fn query_encode(text: &str) -> String {

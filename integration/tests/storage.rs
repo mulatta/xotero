@@ -20,7 +20,6 @@ use crate::support::upload::Upload;
 const LIBRARY: Library = Library::User(OWNER);
 const GC_TIMEOUT: Duration = Duration::from_secs(30);
 const BLOB_LOCK_NAMESPACE: i64 = 1_481_593_922;
-const SDK_LARGE_BYTES: usize = 9 * 1024 * 1024;
 
 fn writer() -> ApiToken {
     ApiToken::new("StorageWriter23456789AB")
@@ -105,13 +104,6 @@ async fn authorize(
     Upload::parse(&authorized.json())
 }
 
-async fn upload(api: &Api, token: &str, content: &[u8]) -> Response {
-    api.post(&format!("/uploads/{token}"))
-        .body(content.to_vec())
-        .send()
-        .await
-}
-
 async fn register(api: &Api, item: ObjectKey, token: &str) -> StatusCode {
     api.post(&file_path(item))
         .key(&writer())
@@ -162,12 +154,11 @@ struct Candidate {
     md5: String,
 }
 
-async fn stage(
+async fn candidate(
     server: &Server<'_>,
     item: ObjectKey,
     content: &[u8],
     prior: Option<&str>,
-    blob: Option<&str>,
 ) -> Candidate {
     let api = server.api();
     let md5 = md5_hex(content);
@@ -180,12 +171,6 @@ async fn stage(
     };
     let upload = authorize(&api, item, precondition, declared).await;
     let token_hash = sha256_hex(upload.key.as_bytes());
-    if let Some(blob) = blob {
-        server.sql(&format!(
-            "update pending_uploads set blob_key = '{blob}' \
-             where token_hash = decode('{token_hash}', 'hex')"
-        ));
-    }
     let uploaded = upload.send(&api, content).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{item}: {uploaded:?}");
     let blob = server.sql(&format!(
@@ -198,15 +183,6 @@ async fn stage(
     }
 }
 
-async fn candidate(
-    server: &Server<'_>,
-    item: ObjectKey,
-    content: &[u8],
-    prior: Option<&str>,
-) -> Candidate {
-    stage(server, item, content, prior, None).await
-}
-
 fn registration_state(server: &Server, item: ObjectKey) -> Value {
     let state = server.sql(&format!(
         "select jsonb_build_object(
@@ -215,7 +191,7 @@ fn registration_state(server: &Server, item: ObjectKey) -> Value {
                     where library_id = {OWNER_LIBRARY} and item_key = '{item}'),
            'object', (select to_jsonb(o) from object o
                       where library_id = {OWNER_LIBRARY} and key = '{item}' and kind = 'item'),
-           'pending', (select coalesce(jsonb_agg(to_jsonb(p) order by token_hash), '[]')
+           'pending', (select coalesce(jsonb_agg(to_jsonb(p) - 'state' order by token_hash), '[]')
                        from pending_uploads p
                        where library_id = {OWNER_LIBRARY} and item_key = '{item}'),
            'retirements', (select coalesce(jsonb_agg(to_jsonb(r) order by blob_key), '[]')
@@ -406,202 +382,65 @@ fn file_count(server: &Server, item: ObjectKey) -> String {
 }
 
 #[tokio::test]
-async fn storage_sdk_round_trips_small_and_multipart_encoded_keys() {
-    let services = Services::shared().await;
-    let relay = StorageRelay::start(services.s3_endpoint());
-    let mut server = Server::start(services, relayed_config(&relay))
-        .await
-        .expect("server starts");
-    let bucket = server.bucket();
-    for (item, name, payload, multipart) in [
-        (
-            ObjectKey::new("SDKSMALL"),
-            "small",
-            b"sdk-small".to_vec(),
-            false,
-        ),
-        (
-            ObjectKey::new("SDKLARGE"),
-            "large",
-            vec![0; SDK_LARGE_BYTES],
-            true,
-        ),
-    ] {
-        let api = server.api();
-        let blob = format!("libraries/{OWNER_LIBRARY}/uploads/sdk space+%?#/{name}");
-        create_items(
-            &server,
-            json!([{"key": item.to_string(), "itemType": "attachment",
-                    "linkMode": "imported_file", "filename": "sdk.bin"}]),
-        )
-        .await;
-        let digest = md5_hex(&payload);
-        let declared = Declared {
-            md5: &digest,
-            filename: "sdk.bin",
-            size: payload.len(),
-            mtime: "1",
-        };
-        let token = authorize(&api, item, Precondition::Absent, declared)
-            .await
-            .key;
-        server.sql(&format!(
-            "update pending_uploads set blob_key = '{blob}' where item_key = '{item}'"
-        ));
-        let uploaded = upload(&api, &token, &payload).await;
-        assert_eq!(uploaded.status, StatusCode::CREATED, "{item}: {uploaded:?}");
-        let request = |method: &str| Event::Request {
-            method: method.to_owned(),
-            key: blob.clone(),
-        };
-        let events = relay.events();
-        assert_eq!(events.contains(&request("POST")), multipart, "{events:?}");
-        assert!(events.contains(&request("PUT")), "{events:?}");
-        assert_eq!(
-            server.sql(&format!(
-                "select state from pending_uploads where item_key = '{item}'"
-            )),
-            "uploaded"
-        );
-        let registered = api
-            .post(&file_path(item))
-            .key(&writer())
-            .header("If-None-Match", "*")
-            .form(&[("upload", token.as_str())])
-            .send()
-            .await;
-        assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
-        let location = signed(&api, item, &writer()).await;
-        let downloaded = api.url(Method::GET, &location).send().await;
-        assert_eq!(downloaded.status, StatusCode::OK, "{item}: {downloaded:?}");
-        assert_eq!(
-            downloaded.header("Content-Type"),
-            Some("application/octet-stream")
-        );
-        assert!(downloaded.body == payload, "{item} downloaded other bytes");
-
-        let declared = Declared {
-            md5: "00000000000000000000000000000000",
-            filename: "cleanup.bin",
-            size: payload.len(),
-            mtime: "2",
-        };
-        let cleanup = authorize(&api, item, Precondition::Matches(&digest), declared)
-            .await
-            .key;
-        let cleanup_blob = format!("{blob}-cleanup");
-        server.sql(&format!(
-            "update pending_uploads set blob_key = '{cleanup_blob}', upload_md5 = '{digest}' \
-             where item_key = '{item}'"
-        ));
-        let uploaded = upload(&api, &cleanup, &payload).await;
-        assert_eq!(uploaded.status, StatusCode::CREATED, "{item}: {uploaded:?}");
-        assert!(bucket.contains(&cleanup_blob).await, "{cleanup_blob}");
-        server.sql(&format!(
-            "update pending_uploads \
-             set created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' \
-             where item_key = '{item}'"
-        ));
-        server = server
-            .restart(relayed_config(&relay))
-            .await
-            .expect("server restarts");
-        assert_eq!(
-            server.sql(&format!(
-                "select count(*) from pending_uploads where item_key = '{item}'"
-            )),
-            "0"
-        );
-        assert!(!bucket.contains(&cleanup_blob).await, "{cleanup_blob}");
-        assert!(bucket.contains(&blob).await, "{blob}");
-    }
-}
-
-#[tokio::test]
 async fn provider_failures_never_publish_or_mark_uploads_complete() {
     let services = Services::dedicated().await;
     let server = Server::start(&services, config())
         .await
         .expect("server starts");
     let api = server.api();
-    let item = ObjectKey::new("SDKLARGE");
-    let payload = vec![0; SDK_LARGE_BYTES];
-    let digest = md5_hex(&payload);
+    let item = ObjectKey::new("PRVFAL22");
     create_attachment(&server, item).await;
-    let stored = candidate(&server, item, &payload, None).await;
+    let stored = candidate(&server, item, b"provider-baseline", None).await;
     assert_eq!(
         register(&api, item, &stored.token).await,
         StatusCode::NO_CONTENT
     );
+    let mut refused = Vec::new();
+    for status in [403, 503] {
+        let content = format!("refused-{status}");
+        let pending = candidate(&server, item, content.as_bytes(), Some(&stored.md5)).await;
+        refused.push((status, pending));
+    }
 
     services.stop_rustfs();
     let bucket = server.bucket_name();
     let provider = FakeProvider::bind(services.s3_endpoint(), bucket, Mode::Refuse(403));
-    for mode in [
-        Mode::Refuse(403),
-        Mode::Refuse(503),
-        Mode::MalformedCompletion,
-    ] {
-        provider.set_mode(mode);
-        let declared = Declared {
-            md5: &digest,
-            filename: "failed.bin",
-            size: payload.len(),
-            mtime: "3",
-        };
-        let token = authorize(&api, item, Precondition::Matches(&digest), declared)
-            .await
-            .key;
+    for (status, pending) in &refused {
+        provider.set_mode(Mode::Refuse(*status));
         let before = server.library_version(OWNER_LIBRARY);
-        let uploaded = upload(&api, &token, &payload).await;
+        let registration = spawn_register(&server, item, &pending.token)
+            .await
+            .expect("registration task");
         assert_eq!(
-            uploaded.status,
+            registration.status,
             StatusCode::INTERNAL_SERVER_ERROR,
-            "{uploaded:?}"
+            "{registration:?}"
         );
         assert_eq!(
             server.sql(&format!(
-                "select string_agg(distinct state, ',') || ' '
-                        || bool_and(expires_at = 'infinity'::timestamptz)::text
-                 from pending_uploads where item_key = '{item}'"
+                "select state || ' ' || (expires_at = 'infinity'::timestamptz)::text
+                 from pending_uploads where blob_key = '{}'",
+                pending.blob
             )),
             "discarded true"
         );
-        let registration = api
-            .post(&file_path(item))
-            .key(&writer())
-            .header("If-Match", &digest)
-            .form(&[("upload", token.as_str())])
-            .send()
-            .await;
         assert_eq!(
-            registration.status,
-            StatusCode::BAD_REQUEST,
-            "{registration:?}"
+            register(&api, item, &pending.token).await,
+            StatusCode::BAD_REQUEST
         );
         assert_eq!(server.library_version(OWNER_LIBRARY), before);
 
         let wire = provider.take_wire();
-        let initiated = wire
+        let copied = wire
             .iter()
-            .find(|exchange| exchange.method == "POST" && exchange.target.ends_with("?uploads"))
-            .unwrap_or_else(|| panic!("no multipart initiation reached the provider: {wire:?}"));
-        assert!(
-            initiated.target.starts_with(&format!("/{bucket}/")),
-            "{initiated:?}"
+            .find(|exchange| exchange.method == "PUT")
+            .unwrap_or_else(|| panic!("no copy reached the provider: {wire:?}"));
+        assert_eq!(
+            copied.target,
+            format!("/{bucket}/{}", pending.blob),
+            "{wire:?}"
         );
-        match mode {
-            Mode::Refuse(status) => assert_eq!(initiated.status, status, "{wire:?}"),
-            Mode::MalformedCompletion => {
-                assert_eq!(initiated.status, 200, "{wire:?}");
-                assert!(
-                    wire.iter().any(|exchange| exchange.method == "POST"
-                        && exchange.target.contains("uploadId=sdk-upload")
-                        && exchange.body == "<Error><Code>InternalError"),
-                    "no malformed completion reached the server: {wire:?}"
-                );
-            }
-        }
+        assert_eq!(copied.status, *status, "{wire:?}");
     }
 }
 
@@ -667,7 +506,7 @@ async fn overlapping_registrations_publish_one_candidate(server: &Server<'_>) {
                     "select 1 from pending_uploads where token_hash = decode('{}', 'hex') for update",
                     sha256_hex(candidates[0].token.as_bytes())
                 ),
-                "from pending_uploads",
+                "update pending_uploads",
             )
         } else {
             (
@@ -694,7 +533,7 @@ async fn overlapping_registrations_publish_one_candidate(server: &Server<'_>) {
             statuses.push(request.await.expect("registration task").status);
         }
         let loser = if same_token {
-            StatusCode::BAD_REQUEST
+            StatusCode::CONFLICT
         } else {
             StatusCode::PRECONDITION_FAILED
         };
@@ -1024,8 +863,7 @@ async fn failed_batches_restore_pointers(server: &Server<'_>) -> Batch {
     let mut blobs = Vec::new();
     for key in keys {
         create_attachment(server, key).await;
-        let blob = format!("libraries/{OWNER_LIBRARY}/uploads/checkpoint10-batch-{key}");
-        let staged = stage(server, key, key.to_string().as_bytes(), None, Some(&blob)).await;
+        let staged = candidate(server, key, key.to_string().as_bytes(), None).await;
         assert_eq!(
             register(&api, key, &staged.token).await,
             StatusCode::NO_CONTENT

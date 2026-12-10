@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
-use crate::support::raw::{self, Framing};
 use crate::support::seed::{self, admission_snapshot, BOB, BOB_LIBRARY};
 use crate::support::server::{Server, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
@@ -81,13 +80,6 @@ async fn authorize(
     upload
 }
 
-async fn upload(api: &Api, upload: &str, payload: &[u8]) -> Response {
-    api.post(&format!("/uploads/{upload}"))
-        .body(payload.to_vec())
-        .send()
-        .await
-}
-
 async fn register(api: &Api, path: &str, key: &ApiToken, upload: &str) -> Response {
     api.post(path)
         .key(key)
@@ -117,26 +109,6 @@ async fn download(api: &Api, path: &str, key: &ApiToken) -> Vec<u8> {
     let downloaded = api.url(Method::GET, location).send().await;
     assert_eq!(downloaded.status, StatusCode::OK, "{path}: {downloaded:?}");
     downloaded.body
-}
-
-fn assert_refused(server: &Server, upload_path: &str, refused: &Response, before: &str) {
-    assert_eq!(
-        refused.status,
-        StatusCode::FORBIDDEN,
-        "{upload_path}: {refused:?}"
-    );
-    assert_eq!(refused.body, DENIED_BODY, "{upload_path}: {refused:?}");
-    assert_eq!(admission_snapshot(server), before, "{upload_path}");
-}
-
-fn incomplete_upload(server: &Server, upload_path: &str) -> u16 {
-    raw::incomplete_body(
-        &server.address(),
-        "POST",
-        upload_path,
-        None,
-        Framing::ContentLength,
-    )
 }
 
 #[tokio::test]
@@ -190,6 +162,8 @@ async fn recovery_upload_cannot_cross_bootstrap_user_reconfiguration() {
         WORLD,
     )
     .await;
+    let uploaded = pending.send(&server.api(), WORLD).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let rebind = |user| {
         format!(
             "update pending_uploads set bootstrap_user_id = {user}
@@ -209,17 +183,16 @@ async fn recovery_upload_cannot_cross_bootstrap_user_reconfiguration() {
         .await
         .expect("server restarts");
     let api = server.api();
-    let upload_path = format!("/uploads/{}", pending.key);
 
-    let before = admission_snapshot(&server);
-    assert_eq!(incomplete_upload(&server, &upload_path), 403);
-    assert_eq!(admission_snapshot(&server), before);
-    let refused = upload(&api, &pending.key, WORLD).await;
-    assert_refused(&server, &upload_path, &refused, &before);
+    let refused = register(&api, &file, &recovery, &pending.key).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
+    assert_eq!(refused.body, DENIED_BODY, "{refused:?}");
+    assert_eq!(file_row(&server, OWNER_LIBRARY, item).0, hello_md5);
 
     server.sql(&rebind(OWNER));
-    let uploaded = upload(&api, &pending.key, WORLD).await;
-    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let registered = register(&api, &file, &recovery, &pending.key).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    assert_eq!(download(&api, &file, &keys.owner.token).await, WORLD);
 }
 
 #[tokio::test]
@@ -236,12 +209,13 @@ async fn revoked_key_cannot_finish_an_authorized_upload() {
         WORLD,
     )
     .await;
+    let uploaded = pending.send(&server.api(), WORLD).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let server = server
         .restart(seed::key_auth_config())
         .await
         .expect("server restarts");
     let api = server.api();
-    let upload_path = format!("/uploads/{}", pending.key);
     let set_revoked = |revoked_at| {
         format!(
             "update api_keys set revoked_at = {revoked_at} where id = {}",
@@ -251,14 +225,14 @@ async fn revoked_key_cannot_finish_an_authorized_upload() {
 
     server.sql(&set_revoked("now()"));
     let before = admission_snapshot(&server);
-    assert_eq!(incomplete_upload(&server, &upload_path), 403);
+    let refused = register(&api, &file, &keys.bob_full.token, &pending.key).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
     assert_eq!(admission_snapshot(&server), before);
-    let refused = upload(&api, &pending.key, WORLD).await;
-    assert_refused(&server, &upload_path, &refused, &before);
 
     server.sql(&set_revoked("null"));
-    let uploaded = upload(&api, &pending.key, WORLD).await;
-    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let registered = register(&api, &file, &keys.bob_full.token, &pending.key).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    assert_eq!(download(&api, &file, &keys.bob_full.token).await, WORLD);
 }
 
 const CRC_TABLE: [u32; 256] = {

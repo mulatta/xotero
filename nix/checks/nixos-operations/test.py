@@ -1204,6 +1204,19 @@ with subtest("liveness stays up while readiness tracks dependencies"):
     expect_probes("204")
 
 
+def post_upload(authorization, content):
+    body = (
+        authorization["prefix"].encode() + content + authorization["suffix"].encode()
+    )
+    encoded = base64.b64encode(body).decode()
+    content_type = f"Content-Type: {authorization['contentType']}"
+    return machine.succeed(
+        f"printf %s {shlex.quote(encoded)} | base64 -d | "
+        f"curl -s -o /dev/null -w '%{{http_code}}' -H {shlex.quote(content_type)} "
+        f"--data-binary @- {shlex.quote(authorization['url'])}"
+    ).strip()
+
+
 def register_attachment(
     item, filename, content, blob, *, compressed=False, replaces=None
 ):
@@ -1224,16 +1237,13 @@ def register_attachment(
         parameters.update(
             zipMD5=hashlib.md5(blob).hexdigest(), zipFilename=f"{item}.zip"
         )
-    token = json.loads(
+    authorization = json.loads(
         machine.succeed(
             f"curl -fsS {headers} -d {shlex.quote(urlencode(parameters))} {path}"
         )
-    )["uploadKey"]
-    encoded = base64.b64encode(blob).decode()
-    machine.succeed(
-        f"printf %s {shlex.quote(encoded)} | base64 -d | "
-        f"curl -fsS --data-binary @- {base}/uploads/{shlex.quote(token)}"
     )
+    assert post_upload(authorization, blob) == "201", authorization
+    token = authorization["uploadKey"]
     machine.succeed(f"curl -fsS {headers} -d {shlex.quote(f'upload={token}')} {path}")
 
 
@@ -1720,14 +1730,7 @@ def authorize_upload(token, item, filename, content):
             f"-H 'If-None-Match: *' -d {shlex.quote(urlencode(parameters))} "
             f"{base}/users/101/items/{item}/file"
         )
-    )["uploadKey"]
-
-
-def upload_status(token, body):
-    return machine.succeed(
-        f"curl -s -o /dev/null -w '%{{http_code}}' --data-binary {shlex.quote(body)} "
-        f"{base}/uploads/{token}"
-    ).strip()
+    )
 
 
 def register_status(token, item, upload):
@@ -1782,10 +1785,11 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
     login_key = completed["apiKey"]
 
     create_attachment(login_key, "JRNLSEC2", "journal.bin")
-    upload_token = authorize_upload(
+    authorization = authorize_upload(
         login_key, "JRNLSEC2", "journal.bin", upload_marker.encode()
     )
-    assert upload_status(upload_token, upload_marker) == "201"
+    upload_token = authorization["uploadKey"]
+    assert post_upload(authorization, upload_marker.encode()) == "201"
     post_items(
         login_key, [{"key": "LGSEC223", "itemType": "book", "title": json_marker}]
     )
@@ -1812,7 +1816,6 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
     for method, path in (
         ("POST", "/users/101/items/JRNLSEC2/file"),
         ("GET", "/keys/sessions/{token}"),
-        ("POST", "/uploads/{token}"),
     ):
         assert any(
             "request" in line and f"method={method}" in line and f"path={path}" in line
@@ -1828,7 +1831,9 @@ with subtest("drop-in key changes reach the deployed unit on restart"):
     )
     session_token, login_key = issue_login_key()
     create_attachment(recovery, "RCVR2222", "recovery.txt")
-    pending = authorize_upload(recovery, "RCVR2222", "recovery.txt", b"hello")
+    authorization = authorize_upload(recovery, "RCVR2222", "recovery.txt", b"hello")
+    pending = authorization["uploadKey"]
+    assert post_upload(authorization, b"hello") == "201"
     override = "/run/systemd/system/xotero.service.d/test-recovery.conf"
     machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
     try:
@@ -1843,7 +1848,7 @@ with subtest("drop-in key changes reach the deployed unit on restart"):
             )
             restart_xotero()
             before = body_admission_snapshot()
-            assert upload_status(pending, "hello") == "403", mode
+            assert register_status(recovery, "RCVR2222", pending) == "403", mode
             assert body_admission_snapshot() == before, mode
             if owner is None:
                 assert http_code("/keys/current", recovery) == "403", mode
@@ -1857,7 +1862,6 @@ with subtest("drop-in key changes reach the deployed unit on restart"):
     finally:
         machine.succeed(f"rm -f {override} && systemctl daemon-reload")
         restart_xotero()
-    assert upload_status(pending, "hello") == "201"
     assert register_status(recovery, "RCVR2222", pending) == "204"
     assert (
         machine.succeed(
@@ -1906,68 +1910,6 @@ pathlib.Path("/run/xotero-collision").write_bytes(bytes(key[:24]))
             f"rm -f {override} /run/xotero-collision && systemctl daemon-reload"
         )
         restart_xotero()
-
-
-with subtest("systemd stop of an in-flight upload leaves the row startup discards"):
-    assert (
-        machine.succeed("systemctl show -P KillSignal xotero.service").strip() == "15"
-    )
-    size = 1048576
-    create_attachment(recovery, "STPUPL22", "stopped.bin")
-    stalled = authorize_upload(recovery, "STPUPL22", "stopped.bin", bytes(size))
-    stalled_hash = hashlib.sha256(stalled.encode()).hexdigest()
-    pending_row = (
-        "select state || ' ' || (expires_at = 'infinity') || ' ' "
-        "|| (gc_attempted_at is not null) from pending_uploads "
-        f"where token_hash = decode('{stalled_hash}', 'hex')"
-    )
-    client = f"""
-import socket
-import time
-connection = socket.create_connection(("127.0.0.1", 8189))
-connection.sendall(
-    b"POST /uploads/{stalled} HTTP/1.1\\r\\nHost: localhost:8189\\r\\n"
-    b"Content-Length: {size}\\r\\n\\r\\n" + bytes(4096)
-)
-time.sleep(60)
-"""
-    python = machine.succeed("command -v python3").strip()
-    client_unit = "ops-stalled-upload.service"
-    machine.succeed(
-        shlex.join(
-            [
-                "systemd-run",
-                f"--unit={client_unit}",
-                "--collect",
-                "-p",
-                "RuntimeMaxSec=60s",
-                python,
-                "-c",
-                client,
-            ]
-        )
-    )
-    try:
-        machine.wait_until_succeeds(
-            f"sudo -u xotero psql -At -d xotero -c {shlex.quote(pending_row)} "
-            "| grep -qx 'uploading false false'",
-            timeout=timedelta(seconds=10),
-        )
-        cursor = journal_cursor()
-        machine.succeed("timeout 40s systemctl stop xotero.service")
-        journal = unit_journal(cursor)
-        assert "shutdown timed out while draining HTTP connections" in journal, journal
-        assert "exit-code\nexited\n1\n" in journal, journal
-        assert "timed out. Killing" not in journal, journal
-        assert psql(pending_row) == "uploading false false"
-        assert_port_closed()
-    finally:
-        machine.execute(f"systemctl stop {client_unit}")
-    start_xotero()
-    assert psql(pending_row) == "discarded true true"
-    assert register_status(recovery, "STPUPL22", stalled) == "400"
-    assert psql("select count(*) from file where item_key = 'STPUPL22'") == "0"
-    assert get_json("/users/101/items/STPUPL22", recovery)["data"]["key"] == "STPUPL22"
 
 
 with subtest("keyless OIDC starts without an implicit recovery credential"):

@@ -103,7 +103,8 @@ impl Attachment {
                         where library_id = {library} and item_key = '{key}'),
                'item', (select row_to_json(o) from object o
                         where library_id = {library} and kind = 'item' and key = '{key}'),
-               'pending', (select json_agg(p order by token_hash) from pending_uploads p
+               'pending', (select json_agg(to_jsonb(p) - 'state' order by token_hash)
+                           from pending_uploads p
                            where library_id = {library} and item_key = '{key}'))"
         ));
         serde_json::from_str(&snapshot).expect("registration snapshot is JSON")

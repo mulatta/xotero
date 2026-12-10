@@ -10,6 +10,7 @@ mod query;
 mod s3;
 mod store;
 mod stream;
+#[allow(dead_code)]
 mod upload;
 
 use crate::app::{router, AppState};

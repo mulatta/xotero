@@ -609,19 +609,47 @@ async fn zotero_zip_attachment_preserves_original_metadata_and_compressed_bytes(
     let authorized = send(form(Some(&zip_md5), Some("ZIPATT22.zip"))).await;
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
     let authorized = authorized.json();
-    assert_eq!(authorized["contentType"], "application/zip", "{authorized}");
-    let upload = Upload::parse(&authorized);
-    for (zip_md5, zip_filename) in [(Some(zip_md5.as_str()), None), (None, Some("ZIPATT22.zip"))] {
-        let half = send(form(zip_md5, zip_filename)).await;
-        assert_eq!(half.status, StatusCode::BAD_REQUEST, "{half:?}");
+    let content_type = authorized["contentType"].as_str().unwrap_or_default();
+    assert!(
+        content_type.starts_with("multipart/form-data; boundary="),
+        "{authorized}"
+    );
+    for field in ["prefix", "suffix"] {
+        let framing = authorized[field].as_str().unwrap_or_default();
+        assert!(!framing.is_empty(), "{field}: {authorized}");
+    }
+    let url = authorized["url"].as_str().unwrap_or_default();
+    assert_eq!(
+        url.trim_end_matches('/'),
+        storage_prefix(&server).await.trim_end_matches('/'),
+        "{authorized}"
+    );
+    let corrupted = Upload::parse(&authorized);
+    for (zip_md5, zip_filename) in [
+        (Some(zip_md5.as_str()), None),
+        (None, Some("ZIPATT22.zip")),
+        (Some("not-a-zip-md5"), Some("ZIPATT22.zip")),
+    ] {
+        let refused = send(form(zip_md5, zip_filename)).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
     }
 
     let server = restart(server).await;
     let api = server.api();
     let mut corrupt = zip.clone();
     corrupt[0] = b'X';
-    let refused = upload.send(&api, &corrupt).await;
+    let uploaded = corrupted.send(&api, &corrupt).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let refused = register(&api, ZIPPED, Precondition::New, &corrupted.key).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
+    let fields = form(Some(&zip_md5), Some("ZIPATT22.zip"));
+    let fields: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let authorized = authorize(&api, ZIPPED, Precondition::New, &fields).await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let upload = Upload::parse(&authorized.json());
     let uploaded = upload.send(&api, &zip).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
 
@@ -668,6 +696,21 @@ async fn zotero_zip_attachment_preserves_original_metadata_and_compressed_bytes(
 }
 
 #[tokio::test]
+async fn upload_endpoint_refuses_an_authorized_token() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let upload = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
+    let refused = api
+        .post(&format!("/uploads/{}", upload.key))
+        .body(HELLO.to_vec())
+        .send()
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{refused:?}");
+    assert_eq!(pending_count(&server, "state = 'authorized'"), "1");
+}
+
+#[tokio::test]
 async fn unregistered_replacement_cannot_change_the_live_attachment() {
     let server = start().await;
     create_attachment(&server, ATTACHMENT).await;
@@ -699,7 +742,7 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
         "discarded:true"
     );
     let late = abandoned.send(&api, WORLD).await;
-    assert_eq!(late.status, StatusCode::CONFLICT, "{late:?}");
+    assert_eq!(late.status, StatusCode::CREATED, "{late:?}");
     let registered = register(&api, ATTACHMENT, Precondition::Missing, &abandoned.key).await;
     assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
     assert_served(&server, ATTACHMENT, HELLO).await;
@@ -707,8 +750,6 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
     let replacement = authorize_upload(&api, ATTACHMENT, replacing, WORLD, "1700000000001").await;
     let uploaded = replacement.send(&api, WORLD).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
-    let repeated = replacement.send(&api, WORLD).await;
-    assert_eq!(repeated.status, StatusCode::CONFLICT, "{repeated:?}");
     assert_served(&server, ATTACHMENT, HELLO).await;
 
     let server = restart(server).await;
@@ -755,11 +796,14 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
     let uploaded = expired.send(&api, b"trash").await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let uploaded_rows = format!(
-        "library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}' and state = 'uploaded'"
+        "library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}' and state = 'authorized'"
     );
-    let expired_blob = server.sql(&format!(
-        "select blob_key from pending_uploads where {uploaded_rows}"
-    ));
+    let expired_blob = format!(
+        "{}.post",
+        server.sql(&format!(
+            "select blob_key from pending_uploads where {uploaded_rows}"
+        ))
+    );
     assert!(
         server.bucket().contains(&expired_blob).await,
         "{expired_blob}"
@@ -869,6 +913,37 @@ async fn file_endpoint_rejects_missing_preconditions_bad_hashes_and_keys() {
     );
     assert_eq!(pending_count(&server, "true"), "0");
 
+    let md5 = md5_hex(HELLO);
+    let size = HELLO.len().to_string();
+    let oversized = (256 * 1024 * 1024 + 1).to_string();
+    for (form, status) in [
+        (vec![("md5", md5.as_str())], StatusCode::BAD_REQUEST),
+        (
+            vec![("md5", md5.as_str()), ("filesize", "five")],
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            vec![("md5", md5.as_str()), ("filesize", oversized.as_str())],
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        (
+            vec![("md5", "deadbeef"), ("filesize", size.as_str())],
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            vec![
+                ("md5", md5.as_str()),
+                ("filesize", size.as_str()),
+                ("zip", "1"),
+            ],
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let refused = authorize(&api, ATTACHMENT, Precondition::New, &form).await;
+        assert_eq!(refused.status, status, "{form:?}: {refused:?}");
+    }
+    assert_eq!(pending_count(&server, "true"), "0");
+
     create_attachment(&server, "BADHASH2").await;
     let zero = "00000000000000000000000000000000";
     let size = HELLO.len().to_string();
@@ -887,7 +962,7 @@ async fn file_endpoint_rejects_missing_preconditions_bad_hashes_and_keys() {
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
     let upload = Upload::parse(&authorized.json());
     let mismatched = upload.send(&api, HELLO).await;
-    assert_eq!(mismatched.status, StatusCode::BAD_REQUEST, "{mismatched:?}");
+    assert_eq!(mismatched.status, StatusCode::CREATED, "{mismatched:?}");
     let registered = register(&api, "BADHASH2", Precondition::New, &upload.key).await;
     assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
 

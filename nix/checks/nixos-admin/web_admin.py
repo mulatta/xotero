@@ -129,6 +129,24 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
+def post_upload(authorization, content):
+    url = urllib.parse.urlsplit(authorization["url"])
+    body = (
+        authorization["prefix"].encode() + content + authorization["suffix"].encode()
+    )
+    with contextlib.closing(
+        http.client.HTTPConnection(url.hostname, url.port, timeout=25)
+    ) as client:
+        client.request(
+            "POST",
+            url.path or "/",
+            body,
+            {"Content-Type": authorization["contentType"]},
+        )
+        response = client.getresponse()
+        return response.status, response.read()
+
+
 def request(
     method,
     path,
@@ -1719,14 +1737,9 @@ try:
         {"If-None-Match": "*"},
     )
     assert status == 200, (status, body)
-    upload18 = json.loads(body)["uploadKey"]
-    with contextlib.closing(
-        http.client.HTTPConnection("127.0.0.1", 8189, timeout=25)
-    ) as client:
-        client.request("POST", "/uploads/" + upload18, content)
-        response = client.getresponse()
-        assert response.status == 201, response.read()
-        response.read()
+    authorization = json.loads(body)
+    upload18 = authorization["uploadKey"]
+    assert post_upload(authorization, content)[0] == 201
     transition("DELETE", "/members/202")
     for credential in (explicit18["token"], transition_key["token"]):
         assert transition_data("GET", "items", credential=credential)[0] == 403
@@ -2445,8 +2458,9 @@ try:
             credential,
         )
         assert status == 200, (status, body)
-        token = json.loads(body)["uploadKey"]
-        assert data_call("POST", "/uploads/" + token, content)[0] == 201
+        authorization = json.loads(body)
+        token = authorization["uploadKey"]
+        assert post_upload(authorization, content)[0] == 201
         blob = sql(
             "select blob_key from pending_uploads where token_hash=%s",
             (hashlib.sha256(token.encode()).digest(),),
@@ -3076,7 +3090,8 @@ try:
     ):
         assert time.monotonic() < deadline, "expired pending upload was not removed"
         time.sleep(0.25)
-    for blob in (pending_blob, uncertain_blob):
+    staged = (pending_blob + ".post", uncertain_blob + ".post")
+    for blob in (pending_blob, uncertain_blob, *staged):
         while True:
             status = subprocess.run(
                 [

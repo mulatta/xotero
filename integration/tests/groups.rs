@@ -977,7 +977,13 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
         StatusCode::CONFLICT
     );
     assert_eq!(count(&server, "file", "STALAT22"), "0");
-    assert_eq!(count(&server, "pending_uploads", "STALAT22"), "0");
+    assert_eq!(
+        server.sql(&format!(
+            "select string_agg(state, ',') from pending_uploads
+             where library_id = {GROUP_LIBRARY} and item_key = 'STALAT22'"
+        )),
+        "discarded"
+    );
 
     let refused = authorize_upload(&api, "XLDATT22", &writer).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
@@ -985,14 +991,6 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
     server.sql(&format!(
         "update groups set file_editing = 'members' where id = {GROUP}"
     ));
-    let revoked_before_put = upload_key(&api, "XLDATT22", &writer).await;
-    revoke_group_writer(&server);
-    assert_eq!(
-        upload(&api, &revoked_before_put).await,
-        StatusCode::FORBIDDEN
-    );
-    grant_group_writer(&server);
-
     let revoked_before_register = upload_key(&api, "XLDATT22", &writer).await;
     assert_eq!(
         upload(&api, &revoked_before_register).await,

@@ -98,20 +98,6 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn expect_continue(address: &str, path: &str, length: usize, timeout: Duration) -> Self {
-        Self::send(
-            address,
-            &[
-                format!("POST {path} HTTP/1.1"),
-                format!("Host: {address}"),
-                format!("Content-Length: {length}"),
-                "Expect: 100-continue".to_owned(),
-                "Connection: close".to_owned(),
-            ],
-            timeout,
-        )
-    }
-
     fn send(address: &str, lines: &[String], timeout: Duration) -> Self {
         let mut stream = TcpStream::connect(address).expect("connect to xotero");
         stream
@@ -125,12 +111,6 @@ impl Connection {
             request: lines[0].clone(),
             received: Vec::new(),
         }
-    }
-
-    pub fn write(&mut self, body: &[u8]) {
-        self.stream
-            .write_all(body)
-            .unwrap_or_else(|e| panic!("{} body: {e}", self.request));
     }
 
     pub fn head(&mut self) -> Head {

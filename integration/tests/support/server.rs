@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::api::Api;
 use super::ids::{ApiToken, LibraryId, LibraryVersion, UserId};
-use super::process::{Exit, NotReady, Probe, Process};
+use super::process::{NotReady, Probe, Process};
 use super::s3::Bucket;
 use super::services::{
     free_port, Services, Session, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY,
@@ -28,32 +28,12 @@ pub struct ServerConfig {
     pub presign_ttl: Option<u32>,
     pub s3_endpoint: Option<String>,
     pub database_socket_dir: Option<PathBuf>,
-    pub upload_limits: Option<UploadLimits>,
     pub database_pool_limits: Option<DatabasePoolLimits>,
 }
 
 pub struct DatabasePoolLimits {
     pub max_connections: u32,
     pub acquire_timeout_seconds: u32,
-}
-
-pub struct UploadLimits {
-    max_bytes: u64,
-    timeout_seconds: u64,
-}
-
-impl UploadLimits {
-    pub fn new(max_bytes: u64, timeout: Duration) -> Self {
-        assert!(max_bytes > 0, "the upload byte limit is positive");
-        assert!(
-            timeout.subsec_nanos() == 0 && timeout.as_secs() > 0,
-            "XOTERO_UPLOAD_TIMEOUT takes whole positive seconds, not {timeout:?}"
-        );
-        Self {
-            max_bytes,
-            timeout_seconds: timeout.as_secs(),
-        }
-    }
 }
 
 pub enum Keys {
@@ -88,7 +68,6 @@ impl ServerConfig {
             presign_ttl: None,
             s3_endpoint: None,
             database_socket_dir: None,
-            upload_limits: None,
             database_pool_limits: None,
         }
     }
@@ -142,10 +121,6 @@ impl ServerConfig {
                 "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
                 limits.acquire_timeout_seconds.to_string(),
             ));
-        }
-        if let Some(limits) = &self.upload_limits {
-            env.push(("XOTERO_UPLOAD_MAX_BYTES", limits.max_bytes.to_string()));
-            env.push(("XOTERO_UPLOAD_TIMEOUT", limits.timeout_seconds.to_string()));
         }
         if let Keys::Some(recovery) = &self.keys {
             let keys = std::iter::once(&recovery.keys.first).chain(&recovery.keys.rest);
@@ -258,21 +233,16 @@ impl<'s> Server<'s> {
             process,
             port,
         } = self;
-        let exit = process.terminate().await;
+        process.terminate().await;
         Stopped {
             services,
             tenant,
             port,
-            exit,
         }
     }
 
     pub async fn terminate(self) -> ExitStatus {
         self.process.terminate().await.status
-    }
-
-    pub fn log(&self) -> String {
-        self.process.log()
     }
 
     pub fn api(&self) -> Api {
@@ -402,7 +372,6 @@ pub struct Stopped<'s> {
     services: &'s Services,
     tenant: Tenant,
     port: u16,
-    exit: Exit,
 }
 
 pub struct Rejected {
@@ -421,10 +390,6 @@ impl Rejected {
 impl<'s> Stopped<'s> {
     pub fn dir(&self) -> &Path {
         &self.tenant.dir
-    }
-
-    pub fn exit(&self) -> &Exit {
-        &self.exit
     }
 
     pub async fn start(self, config: ServerConfig) -> Result<Server<'s>, StartFailure> {
