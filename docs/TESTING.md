@@ -261,8 +261,15 @@ to the translation host.
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
 SIGTERM and its drain deadline, and health
-checks during dependency outages. It restores a separate database and
-RustFS bucket with separate credentials. API-key reads verify metadata.
+checks during dependency outages. With RustFS frozen, liveness stays at `204`
+and readiness returns HTTP `503` within the probe's four-second limit. After
+thaw, readiness returns `204` again. A client-side timeout does not satisfy the
+readiness check. Separately, a signed download times out during the freeze and
+returns the expected bytes from the same URL after thaw without changing the
+attachment's stored object key.
+
+The VM restores a separate database and RustFS bucket with separate credentials.
+API-key reads verify metadata.
 In the pinned Web Library, the owner signs in, reloads the library, and
 uses Download Attachment to retrieve original, compressed, and replacement
 files. The test verifies the restored bucket and the SHA-256 of each download.
