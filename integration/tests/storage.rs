@@ -559,17 +559,23 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
         StatusCode::NO_CONTENT
     );
     let mut refused = Vec::new();
-    for status in [403, 503] {
-        let content = format!("refused-{status}");
+    for status in [None, Some(403), Some(503)] {
+        let content = format!("refused-{status:?}");
         let pending = candidate(&server, item, content.as_bytes(), Some(&stored.md5)).await;
         refused.push((status, pending));
     }
 
     services.stop_rustfs();
     let bucket = server.bucket_name();
-    let provider = FakeProvider::bind(services.s3_endpoint(), bucket, Mode::Refuse(403));
+    let mut provider = None;
     for (status, pending) in &refused {
-        provider.set_mode(Mode::Refuse(*status));
+        if let Some(status) = *status {
+            provider
+                .get_or_insert_with(|| {
+                    FakeProvider::bind(services.s3_endpoint(), bucket, Mode::Refuse(status))
+                })
+                .set_mode(Mode::Refuse(status));
+        }
         let before = server.library_version(OWNER_LIBRARY);
         let authorized_until = server.sql(&format!(
             "with shortened as (
@@ -586,7 +592,7 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
             StatusCode::INTERNAL_SERVER_ERROR,
             "{registration:?}"
         );
-        let retained = if *status == 403 {
+        let retained = if *status != Some(503) {
             format!("expires_at = '{authorized_until}'::timestamptz")
         } else {
             format!(
@@ -602,7 +608,7 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
                 pending.blob
             )),
             "discarded true",
-            "{status}"
+            "{status:?}"
         );
         assert_eq!(
             register(&api, item, &pending.token).await,
@@ -610,6 +616,9 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
         );
         assert_eq!(server.library_version(OWNER_LIBRARY), before);
 
+        let (Some(status), Some(provider)) = (status, &provider) else {
+            continue;
+        };
         let wire = provider.take_wire();
         let copied = wire
             .iter()
