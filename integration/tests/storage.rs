@@ -608,7 +608,7 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
                 2 * UPLOAD_TIMEOUT,
                 pending.blob
             )),
-            "discarded true",
+            "uploading true",
             "{status:?}"
         );
         assert_eq!(

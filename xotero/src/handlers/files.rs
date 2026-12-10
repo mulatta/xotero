@@ -489,7 +489,7 @@ pub(crate) async fn file_patch(
                 .await
         })
         .await;
-        let (response, uncertain) = match result {
+        match result {
             Ok(Ok(true)) => match store::register_file(
                 &state.pool,
                 &token_hash,
@@ -504,32 +504,19 @@ pub(crate) async fn file_patch(
             )
             .await
             {
-                Ok(store::FileRegistrationOutcome::Done(version)) => {
-                    return versioned_no_content(version);
-                }
-                Ok(store::FileRegistrationOutcome::Conflict(version)) => (conflict(version), false),
-                Ok(store::FileRegistrationOutcome::Denied) => {
-                    (StatusCode::FORBIDDEN.into_response(), false)
-                }
+                Ok(store::FileRegistrationOutcome::Done(version)) => versioned_no_content(version),
+                Ok(store::FileRegistrationOutcome::Conflict(version)) => conflict(version),
+                Ok(store::FileRegistrationOutcome::Denied) => StatusCode::FORBIDDEN.into_response(),
                 Ok(store::FileRegistrationOutcome::TimedOut) => {
-                    (StatusCode::REQUEST_TIMEOUT.into_response(), false)
+                    StatusCode::REQUEST_TIMEOUT.into_response()
                 }
-                Ok(_) => (StatusCode::CONFLICT.into_response(), false),
-                Err(error) => return server_error("register PDF delta", error),
+                Ok(_) => StatusCode::CONFLICT.into_response(),
+                Err(error) => server_error("register PDF delta", error),
             },
-            Ok(Ok(false)) => (StatusCode::BAD_GATEWAY.into_response(), false),
-            Ok(Err(error)) => (s3_error("store PDF delta", error), true),
-            Err(_) => (StatusCode::REQUEST_TIMEOUT.into_response(), true),
-        };
-        let retain = if uncertain {
-            state.config.upload_timeout
-        } else {
-            std::time::Duration::ZERO
-        };
-        if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, retain).await {
-            tracing::warn!(%error, "discard failed PDF delta");
+            Ok(Ok(false)) => StatusCode::BAD_GATEWAY.into_response(),
+            Ok(Err(error)) => s3_error("store PDF delta", error),
+            Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
         }
-        response
     });
     match task.await {
         Ok(response) => response,
@@ -797,11 +784,6 @@ async fn seal_upload(
         state.storage.copy_upload(&staging_key, &upload.blob_key),
     )
     .await;
-    let uncertain = match &copied {
-        Ok(Ok(_)) => false,
-        Ok(Err(error)) => !crate::s3::Storage::copy_refused(error),
-        Err(_) => true,
-    };
     let verified = match copied {
         Ok(Ok(true)) => {
             tokio::time::timeout_at(
@@ -833,14 +815,6 @@ async fn seal_upload(
         Ok(Err(error)) => s3_error("verify upload", error),
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
     };
-    let retain = if uncertain {
-        state.config.upload_timeout
-    } else {
-        std::time::Duration::ZERO
-    };
-    if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, retain).await {
-        tracing::warn!(%error, "discard failed upload");
-    }
     Err(failure.into())
 }
 

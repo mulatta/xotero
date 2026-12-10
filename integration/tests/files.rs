@@ -711,24 +711,20 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
         )),
         "t"
     );
+    let leased = format!(
+        "select string_agg(state || ':' || expires_at, ',')
+         from pending_uploads where {attachment_rows}"
+    );
     server.sql(&format!(
         "update pending_uploads
          set state = 'uploading', expires_at = clock_timestamp() + interval '1 minute'
          where {attachment_rows}"
     ));
+    let claimed = server.sql(&leased);
 
     let server = restart(server).await;
     let api = server.api();
-    assert_eq!(
-        server.sql(&format!(
-            "select string_agg(state || ':' || (expires_at
-               between clock_timestamp() + interval '{} seconds'
-                   and clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds')::text, ',')
-             from pending_uploads where {attachment_rows}",
-            UPLOAD_TIMEOUT - 60
-        )),
-        "discarded:true"
-    );
+    assert_eq!(server.sql(&leased), claimed);
     let late = abandoned.send(&api, WORLD).await;
     assert_eq!(late.status, StatusCode::CREATED, "{late:?}");
     let registered = register(&api, ATTACHMENT, Precondition::Missing, &abandoned.key).await;
@@ -752,7 +748,7 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
         server.sql(&format!(
             "select string_agg(state, ',') from pending_uploads where {attachment_rows}"
         )),
-        "discarded"
+        "uploading"
     );
     assert_served(&server, ATTACHMENT, WORLD).await;
     assert_eq!(

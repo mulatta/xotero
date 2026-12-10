@@ -444,7 +444,7 @@ async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes()
             2 * UPLOAD_TIMEOUT,
             late.blob
         )),
-        "discarded true"
+        "uploading true"
     );
 
     relay.release(Stage::Copy, &late.blob);

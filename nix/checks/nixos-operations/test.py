@@ -806,7 +806,7 @@ with subtest("active server excludes another server and migration"):
     assert status == 0, (status, output)
     assert psql(pending) == uploads
     start_xotero()
-    assert psql("select state from pending_uploads") == "discarded"
+    assert psql(pending) == uploads
 
 
 with subtest("systemd SIGTERM exits cleanly and preserves committed data"):

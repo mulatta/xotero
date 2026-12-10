@@ -663,23 +663,6 @@ pub async fn claim_pending_upload(
     Ok(changed == 1)
 }
 
-pub async fn discard_pending_upload(
-    pool: &PgPool,
-    token_hash: &[u8],
-    retain: std::time::Duration,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "update pending_uploads set state = 'discarded', gc_attempted_at = null, \
-             expires_at = greatest(expires_at, clock_timestamp() + make_interval(secs => $2)) \
-         where token_hash = $1 and state = 'uploading'",
-    )
-    .bind(token_hash)
-    .bind(retain.as_secs_f64())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 pub async fn mark_pending_upload_uploaded(
     pool: &PgPool,
     token_hash: &[u8],
@@ -714,21 +697,6 @@ pub async fn mark_pending_upload_uploaded(
     }
     tx.commit().await?;
     Ok(changed)
-}
-
-pub async fn reset_interrupted_pending_uploads(
-    connection: &mut sqlx::PgConnection,
-    retain: std::time::Duration,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "update pending_uploads set state = 'discarded', gc_attempted_at = null, \
-             expires_at = greatest(expires_at, clock_timestamp() + make_interval(secs => $1)) \
-         where state = 'uploading'",
-    )
-    .bind(retain.as_secs_f64())
-    .execute(connection)
-    .await?;
-    Ok(())
 }
 
 pub struct PendingUploadGarbage {

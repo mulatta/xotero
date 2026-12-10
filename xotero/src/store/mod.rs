@@ -22,10 +22,9 @@ mod web_sessions;
 pub use admin::{admin_audit, deny_admin, AdminMutation, AdminResult};
 pub use files::{
     claim_pending_upload, claim_pending_upload_garbage, claim_retired_blob, create_pending_upload,
-    delete_pending_upload_garbage, discard_pending_upload, due_blob_keys, file_for_signing,
-    file_meta, finish_retired_blob, mark_pending_upload_uploaded, pending_upload,
-    pending_upload_cleanup_cutoff, record_presign_ttl, register_file,
-    reset_interrupted_pending_uploads, stored_file_attachment_exists, upload_authorized, FileMeta,
+    delete_pending_upload_garbage, due_blob_keys, file_for_signing, file_meta, finish_retired_blob,
+    mark_pending_upload_uploaded, pending_upload, pending_upload_cleanup_cutoff,
+    record_presign_ttl, register_file, stored_file_attachment_exists, upload_authorized, FileMeta,
     FileRegistration, FileRegistrationOutcome, FileSigningOutcome, PendingUpload,
     PendingUploadState,
 };
