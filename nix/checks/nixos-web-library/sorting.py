@@ -1,3 +1,4 @@
+import re
 import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
@@ -170,6 +171,40 @@ def check_title_sort(page: Page) -> None:
             )
 
 
+def check_collection_creator_search(page: Page) -> None:
+    search = page.locator('input.search-input[type="search"]')
+    route = re.compile(
+        re.escape(f"{UI_ORIGIN}/reader/collections/SRTCQ222/search/Moss/titleCreatorYear")
+        + r"(?:/(?:item-list|library))?$"
+    )
+    rows = page.locator('.items-table-body [role="row"][data-key]')
+
+    def matches_search(response: Response) -> bool:
+        query = parse_qs(urlsplit(response.url).query)
+        return (
+            collection_listing(response)
+            and query.get("q") == ["Moss"]
+            and query.get("qmode") == ["titleCreatorYear"]
+            and query.get("format", ["json"]) == ["json"]
+        )
+
+    def check_result(response: Response) -> None:
+        assert response.status == 200, (response.url, response.status)
+        assert [item["key"] for item in response.json()] == ["SRTBK222"]
+        expect(page).to_have_url(route)
+        expect(search).to_have_value("Moss")
+        expect(rows).to_have_count(1)
+        expect(rows).to_have_attribute("data-key", "SRTBK222")
+        expect(rows.get_by_text("First", exact=True)).to_be_visible()
+
+    with page.expect_response(matches_search) as searched:
+        search.fill("Moss")
+    check_result(searched.value)
+    with page.expect_response(matches_search) as reloaded:
+        page.reload()
+    check_result(reloaded.value)
+
+
 with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     browser = launch_browser(playwright, data)
     page = browser.new_page(service_workers="block")
@@ -211,6 +246,7 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     check_listing(reloaded.value, "creator", "desc", descending)
     expect(creator).to_have_attribute("aria-sort", "descending")
     visible_order(descending)
+    check_collection_creator_search(page)
     paging_page = browser.new_page(service_workers="block")
     paging_page.goto(UI_ORIGIN)
     paging_page.get_by_role("button", name="Sign in").click()
