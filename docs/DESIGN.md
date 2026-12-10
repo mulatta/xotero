@@ -107,10 +107,11 @@ lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
 
 Clients send attachment bytes directly to a staging object using a signed
 multipart POST, for an API key and for a Web Library session. At registration
-the server copies that object to a separate key and reads the copy to verify
-its size and MD5. The transaction rechecks the authorizing key or session, file
-permissions and original upload precondition before publishing the file
-pointer.
+the server first checks the authorizing key or session and file permissions,
+and refuses without copying if either was revoked. It then copies the staged
+object to a separate key and reads the copy to verify its size and MD5. The
+transaction rechecks the authority and the original upload precondition before
+publishing the file pointer.
 
 For personal PDF edits, the server verifies the registered source bytes,
 applies the Web Library's VCDIFF patch with xdelta3, and checks the result
