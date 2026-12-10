@@ -316,9 +316,7 @@ pub(crate) fn router(state: AppState) -> Router {
                 )
                 .route(
                     "/groups/{id}/items/{key}/file",
-                    post(file_post)
-                        .patch(file_patch)
-                        .route_layer(web_write_auth.clone()),
+                    post(file_post).route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/users/{id}/settings/{key}",
@@ -1217,12 +1215,7 @@ mod body_tests {
             (
                 "PATCH",
                 "/xotero/web/api/groups/1/items/ATTACH22/file",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/groups/1/items/ATTACH22/file",
-                StatusCode::FORBIDDEN,
+                StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
                 "PUT",

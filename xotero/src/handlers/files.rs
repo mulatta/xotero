@@ -349,7 +349,7 @@ pub(crate) async fn file_patch(
     let RequestCredential::WebSession { proof, .. } = &context.credential else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if !access.file_write || proof.csrf.is_none() {
+    if access.group_id.is_some() || !access.file_write || proof.csrf.is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !valid_key(&key)
@@ -389,7 +389,7 @@ pub(crate) async fn file_patch(
         Err(error) => return server_error("pending delta lookup", error),
     };
     if upload.library_id != access.library_id
-        || upload.group_id != access.group_id
+        || upload.group_id.is_some()
         || upload.web_session_hash.as_deref() != Some(proof.token.as_slice())
     {
         return StatusCode::FORBIDDEN.into_response();
