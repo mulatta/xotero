@@ -268,6 +268,12 @@ readiness check. Separately, a signed download times out during the freeze and
 returns the expected bytes from the same URL after thaw without changing the
 attachment's stored object key.
 
+The [migration guard checks](../nix/checks/nixos-operations/test.py) distinguish
+an unknown migration version with a valid checksum from a bad checksum or an
+incomplete migration. They also reject a fresh database whose search path
+selects a nonpublic schema. In both cases, the tested commands leave the
+schema, data, and object listing unchanged and do not open the API listener.
+
 The VM restores a separate database and RustFS bucket with separate credentials.
 API-key reads verify metadata.
 In the pinned Web Library, the owner signs in, reloads the library, and
