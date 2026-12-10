@@ -6,14 +6,15 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
-use crate::support::api::{Api, Response};
+use crate::support::api::{Api, Request, Response};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::locks::{lock_waiters, Holder};
+use crate::support::login::identity;
 use crate::support::pg_relay::{CommitRelay, Outcome};
 use crate::support::process::Process;
 use crate::support::s3_stub::{Event, FakeProvider, Mode, Stage, StorageRelay};
 use crate::support::seed::sha256_hex;
-use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use crate::support::server::{KeySpec, Server, ServerConfig, OIDC_SUBJECT, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 use crate::support::upload::Upload;
 
@@ -379,6 +380,163 @@ fn file_count(server: &Server, item: ObjectKey) -> String {
     server.sql(&format!(
         "select count(*) from file where library_id = {OWNER_LIBRARY} and item_key = '{item}'"
     ))
+}
+
+fn set_cookie(response: &Response, name: &str) -> String {
+    response
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|value| {
+            let (token, _) = value
+                .to_str()
+                .ok()?
+                .strip_prefix(name)?
+                .strip_prefix('=')?
+                .split_once(';')?;
+            Some(token.to_owned())
+        })
+        .unwrap_or_else(|| panic!("{name}: {response:?}"))
+}
+
+fn vcdiff_int(mut value: usize) -> Vec<u8> {
+    let mut bytes = vec![(value & 127) as u8];
+    value >>= 7;
+    while value > 0 {
+        bytes.insert(0, 128 | (value & 127) as u8);
+        value >>= 7;
+    }
+    bytes
+}
+
+fn append_newline_delta(source_size: usize) -> Vec<u8> {
+    let copy_then_add = [vec![19], vcdiff_int(source_size), vec![2]].concat();
+    let window = [
+        vcdiff_int(source_size + 1),
+        vec![0, 1],
+        vcdiff_int(copy_then_add.len()),
+        vec![1, b'\n'],
+        copy_then_add,
+        vec![0],
+    ]
+    .concat();
+    [
+        vec![0xd6, 0xc3, 0xc4, 0, 0, 1],
+        vcdiff_int(source_size),
+        vec![0],
+        vcdiff_int(window.len()),
+        window,
+    ]
+    .concat()
+}
+
+#[tokio::test]
+async fn pdf_delta_stores_a_multipart_object_under_an_encoded_key() {
+    let services = Services::shared().await;
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let server = Server::start(services, relayed_config(&relay))
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let item = ObjectKey::new("PDFPATCH");
+    let filename = "delta.pdf";
+    create_items(
+        &server,
+        json!([{"key": item.to_string(), "itemType": "attachment", "linkMode": "imported_file",
+                "contentType": "application/pdf", "filename": filename}]),
+    )
+    .await;
+    let mut source = b"%PDF-1.4\n".to_vec();
+    source.resize(9 * 1024 * 1024, 0);
+    let source_md5 = md5_hex(&source);
+    let declared = Declared {
+        md5: &source_md5,
+        filename,
+        size: source.len(),
+        mtime: "1",
+    };
+    let upload = authorize(&api, item, Precondition::Absent, declared).await;
+    let uploaded = upload.send(&api, &source).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    assert_eq!(
+        register(&api, item, &upload.key).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let origin = server.public_url();
+    let challenge = api.get("/xotero/web/session").send().await;
+    assert_eq!(challenge.status, StatusCode::OK, "{challenge:?}");
+    let browser = format!(
+        "__Host-xotero-browser={}",
+        set_cookie(&challenge, "__Host-xotero-browser")
+    );
+    let login = identity(OIDC_SUBJECT)
+        .iter()
+        .fold(api.post("/xotero/web/session"), |request, (name, value)| {
+            request.header(name, value)
+        })
+        .header("Origin", &origin)
+        .header("Cookie", &browser)
+        .header(
+            "X-Xotero-CSRF",
+            challenge.json()["csrfToken"].as_str().expect("challenge"),
+        )
+        .send()
+        .await;
+    assert_eq!(login.status, StatusCode::OK, "{login:?}");
+    let cookies = format!(
+        "{browser}; __Host-xotero-session={}",
+        set_cookie(&login, "__Host-xotero-session")
+    );
+    let csrf = login.json()["csrfToken"]
+        .as_str()
+        .expect("session csrf")
+        .to_owned();
+    let web = |request: Request| {
+        request
+            .header("Origin", &origin)
+            .header("Cookie", &cookies)
+            .header("X-Xotero-CSRF", &csrf)
+            .header("If-Match", &source_md5)
+    };
+
+    let target = [source.as_slice(), b"\n"].concat();
+    let file = format!("/xotero/web/api{}", file_path(item));
+    let authorized = web(api.post(&file))
+        .form(&[
+            ("md5", md5_hex(&target).as_str()),
+            ("filename", filename),
+            ("filesize", target.len().to_string().as_str()),
+            ("mtime", "2"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let token = Upload::parse(&authorized.json()).key;
+    let blob = format!("libraries/{OWNER_LIBRARY}/uploads/sdk space+%?#/delta");
+    server.sql(&format!(
+        "update pending_uploads set blob_key = '{blob}' \
+         where token_hash = decode('{}', 'hex')",
+        sha256_hex(token.as_bytes())
+    ));
+    let patched = web(api.patch(&format!("{file}?algorithm=xdelta&upload={token}")))
+        .body(append_newline_delta(source.len()))
+        .send()
+        .await;
+    assert_eq!(patched.status, StatusCode::NO_CONTENT, "{patched:?}");
+
+    let events = relay.events();
+    for method in ["POST", "PUT"] {
+        let request = Event::Request {
+            method: method.to_owned(),
+            key: blob.clone(),
+        };
+        assert!(events.contains(&request), "{method} {blob}: {events:?}");
+    }
+    let location = signed(&api, item, &writer()).await;
+    let (status, downloaded) = download(&api, &location).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(downloaded == target, "{item} downloaded other bytes");
 }
 
 #[tokio::test]
