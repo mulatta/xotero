@@ -5,7 +5,6 @@ edition = "2021"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
-async-compression = { version = "0.4", features = ["tokio", "gzip"] }
 flate2 = "1"
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["io", "rt"] }
