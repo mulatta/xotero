@@ -55,13 +55,15 @@
         const deleteItems = method === "DELETE" && url.pathname === itemsPath &&
           url.searchParams.has("itemKey");
         const resource = url.pathname.slice(libraryPath.length);
-        const groupItemPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items\/[2-9A-NP-Z]{8}$/;
+        const groupItemPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items\/[2-9A-NP-Z]{8}(\/file)?$/;
+        const groupPostPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items(\/[2-9A-NP-Z]{8}\/file)?$/;
         if (csrfToken && url.origin === apiOrigin &&
             (deleteItems ||
              (["PUT", "DELETE"].includes(method) && url.pathname === libraryPath + "/settings/tagColors") ||
              (method === "DELETE" && url.pathname === libraryPath + "/tags") ||
              (method === "POST" && ([itemsPath, libraryPath + "/collections"].includes(url.pathname) ||
-               (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)))) ||
+               (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)) ||
+               groupPostPath.test(url.pathname))) ||
              (method === "DELETE" && url.pathname.startsWith(itemsPath + "/") &&
               /^\/items\/[2-9A-NP-Z]{8}$/.test(resource)) ||
              (method === "PATCH" &&

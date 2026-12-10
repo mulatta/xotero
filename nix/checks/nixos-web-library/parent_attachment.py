@@ -12,45 +12,45 @@ PAYLOAD = b"A file attached to the selected book.\n"
 
 
 def check_parent_upload(
-    page: Page, download: APIRequestContext, api_origin: str
+    page: Page,
+    download: APIRequestContext,
+    items: str,
+    parent_key: str,
+    parent_title: str,
+    existing_key: str,
+    existing_title: str,
 ) -> None:
-    items = api_origin + "/xotero/web/api/users/101/items"
-    page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in", exact=True).click()
-    parent = page.locator(f'[role="row"][data-key="{PARENT}"]')
-    parent.get_by_text("First source", exact=True).click()
+    parent = page.locator(f'[role="row"][data-key="{parent_key}"]')
+    parent.get_by_text(parent_title, exact=True).click()
     tab = page.get_by_role("tab", name="Attachments", exact=True)
     tab.click()
     attachments = page.get_by_role("list", name="Attachments")
-    expect(attachments.get_by_text("First source appendix", exact=True)).to_be_visible()
+    expect(attachments.get_by_text(existing_title, exact=True)).to_be_visible()
 
-    with (
-        page.expect_response(
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.startswith(items + "/")
+            and response.url.endswith("/file")
+            and (response.request.post_data or "").startswith("upload=")
+        )
+    ) as registered:
+        with page.expect_response(
             lambda response: (
                 response.request.method == "POST"
                 and response.url.partition("?")[0] == items
             )
-        ) as created,
-        page.expect_response(
-            lambda response: (
-                response.request.method == "POST"
-                and response.url.startswith(items + "/")
-                and response.url.endswith("/file")
-                and (response.request.post_data or "").startswith("upload=")
+        ) as created:
+            page.locator('input.add-attachment[type="file"]').set_input_files(
+                {"name": FILENAME, "mimeType": "text/plain", "buffer": PAYLOAD}
             )
-        ) as registered,
-    ):
-        page.locator('input.add-attachment[type="file"]').set_input_files(
-            {"name": FILENAME, "mimeType": "text/plain", "buffer": PAYLOAD}
-        )
-
-    assert created.value.status == 200, created.value.status
-    batch = created.value.json()
-    assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
-    child = batch["successful"]["0"]
-    assert child["data"]["parentItem"] == PARENT
-    key = child["key"]
-    file_url = f"{items}/{key}/file"
+        assert created.value.status == 200, created.value.status
+        batch = created.value.json()
+        assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
+        child = batch["successful"]["0"]
+        assert child["data"]["parentItem"] == parent_key
+        key = child["key"]
+        file_url = f"{items}/{key}/file"
     assert registered.value.url == file_url and registered.value.status == 204
     assert set(parse_qs(registered.value.request.post_data or "")) == {"upload"}
 
@@ -60,10 +60,10 @@ def check_parent_upload(
     expect(
         attachments.locator(f'[data-key="{key}"]').get_by_text(FILENAME, exact=True)
     ).to_be_visible()
-    children = web_get(page, f"{items}/{PARENT}/children", "include")
-    assert sorted(item["key"] for item in children) == sorted(("ATTACH22", key))
+    children = web_get(page, f"{items}/{parent_key}/children", "include")
+    assert sorted(item["key"] for item in children) == sorted((existing_key, key))
     saved = next(item for item in children if item["key"] == key)
-    assert saved["data"]["parentItem"] == PARENT
+    assert saved["data"]["parentItem"] == parent_key
     assert saved["data"]["filename"] == FILENAME
     assert (
         saved["data"]["md5"] == hashlib.md5(PAYLOAD, usedforsecurity=False).hexdigest()
@@ -85,6 +85,17 @@ if __name__ == "__main__":
         browser = launch_browser(playwright, data)
         context = browser.new_context(service_workers="block")
         download = playwright.request.new_context()
-        check_parent_upload(context.new_page(), download, sys.argv[1])
+        page = context.new_page()
+        page.goto(UI_ORIGIN)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        check_parent_upload(
+            page,
+            download,
+            sys.argv[1] + "/xotero/web/api/users/101/items",
+            PARENT,
+            "First source",
+            "ATTACH22",
+            "First source appendix",
+        )
         download.dispose()
         browser.close()

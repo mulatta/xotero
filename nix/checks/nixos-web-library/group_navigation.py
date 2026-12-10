@@ -3,13 +3,15 @@ import os
 import re
 import sys
 import tempfile
-from hashlib import sha256
+from hashlib import md5, sha256
 from pathlib import Path
 from time import monotonic, sleep
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser, web_get
+from parent_attachment import check_parent_upload
 from playwright.sync_api import (
+    APIRequestContext,
     Browser,
     Locator,
     Page,
@@ -19,6 +21,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 from psycopg import Connection, connect
+from replace_file import check_replacement
 
 
 def check_navigation(page: Page, api_origin: str) -> None:
@@ -407,7 +410,9 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     personal_access()
 
 
-def check_group_edit(browser: Browser, api_origin: str) -> None:
+def check_group_edit(
+    browser: Browser, api_origin: str, download: APIRequestContext
+) -> None:
     api = api_origin + "/xotero/web/api"
     editable_item = api + "/groups/909/items/GRPBQQK2"
     readonly_item = api + "/groups/910/items/GRPBQQK2"
@@ -484,19 +489,23 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         version: int,
         method: str = "PATCH",
         csrf: str | None = None,
-        payload: dict[str, object] | None = None,
+        payload: dict[str, object] | str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         page.evaluate(
-            """({url, version, method, csrf, payload}) => {
+            """({url, version, method, csrf, payload, headers}) => {
                 window.groupEditResponse = fetch(new Request(url, {
                     method,
                     credentials: "include",
                     headers: {
                         "Content-Type": "application/json",
                         "If-Unmodified-Since-Version": String(version),
-                        "X-Xotero-CSRF": csrf ?? sessionStorage.getItem("csrfToken")
+                        "X-Xotero-CSRF": csrf ?? sessionStorage.getItem("csrfToken"),
+                        ...headers
                     },
-                    body: JSON.stringify(payload ?? {title: "Unexpected write"})
+                    body: typeof payload === "string"
+                        ? payload
+                        : JSON.stringify(payload ?? {title: "Unexpected write"})
                 })).then(response => response.status);
             }""",
             {
@@ -505,6 +514,7 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
                 "method": method,
                 "csrf": csrf,
                 "payload": payload,
+                "headers": headers,
             },
         )
 
@@ -606,6 +616,33 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
             "update api_key_all_groups_permissions set write=true where api_key_id=%s",
             (key,),
         )
+
+        denied_item = api + "/groups/909/items/GRPTQP22"
+        denied_file = denied_item + "/file"
+        stored_md5 = fresh_item(editor, denied_item)["data"]["md5"]
+        uploads = "select token_hash, state from pending_uploads order by token_hash"
+        pending = db.execute(uploads).fetchall()
+        denied_bytes = b"Denied group replacement\n"
+        start_patch(
+            editor,
+            denied_file,
+            editor_version,
+            method="POST",
+            payload=urlencode(
+                {
+                    "md5": md5(denied_bytes, usedforsecurity=False).hexdigest(),
+                    "filename": "denied.txt",
+                    "filesize": len(denied_bytes),
+                    "mtime": 1,
+                }
+            ),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "If-Match": stored_md5,
+            },
+        )
+        assert patch_status(editor) == 403
+        assert db.execute(uploads).fetchall() == pending
 
         start_patch(owner, editable_item, editor_version, csrf="0" * 64)
         assert patch_status(owner) == 403
@@ -714,6 +751,31 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
         )
         assert cleared[100, "GRPBQQK2"] == stored[100, "GRPBQQK2"]
 
+    uploader = sign_in("owner", 202)
+    uploader.get_by_role("navigation", name="collection tree").locator(
+        '[role="treeitem"][data-key="g909"]'
+    ).click()
+    check_parent_upload(
+        uploader,
+        download,
+        api + "/groups/909/items",
+        "GRPBQQK2",
+        editor_title,
+        "GRPATT22",
+        "Shared notes",
+    )
+    uploader.context.close()
+
+    attachment = sign_in("owner", 202)
+    tree = attachment.get_by_role("navigation", name="collection tree")
+    tree.locator('[role="treeitem"][data-key="g909"]').click()
+    sibling_url = api + "/groups/909/items/GRPATT22"
+    sibling_before = fresh_item(attachment, sibling_url)
+    replacement = check_replacement(
+        attachment, api + "/groups/909/items/GRPTQP22", "GRPTQP22", b"group notes"
+    )
+    assert fresh_item(attachment, sibling_url) == sibling_before
+
     Path("/tmp/web-library-group-edit.json").write_text(
         json.dumps(
             {
@@ -727,9 +789,11 @@ def check_group_edit(browser: Browser, api_origin: str) -> None:
                 "stalePatch": 412,
                 "singleItemPost": 405,
                 "missingItemPatch": 404,
+                "fileEditingDeniedAuthorization": 403,
                 "inFlightRevocation": 403,
                 "afterRevocation": 403,
                 "databaseUnchangedByDenials": True,
+                "groupFileReplacement": replacement,
             }
         )
         + "\n"
@@ -744,7 +808,9 @@ if __name__ == "__main__":
             os.environ["XDG_CONFIG_HOME"] = data
         browser = launch_browser(playwright, data)
         if editing:
-            check_group_edit(browser, sys.argv[1])
+            download = playwright.request.new_context()
+            check_group_edit(browser, sys.argv[1], download)
+            download.dispose()
         else:
             context = browser.new_context(service_workers="block")
             member = context.new_page()

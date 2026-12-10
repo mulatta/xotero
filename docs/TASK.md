@@ -36,17 +36,17 @@ numbered task.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 22 | Listing envelopes, paging, query filters, tag listings, full-text indexing and per-item writes | Complete exact escaped-tag responses, record key-list sort and trashed-version evidence, and finish tag deletion and full-text wire proofs. |
-| 23 | Conditional single writes and mixed batch outcomes | Complete exact personal and group wire cases for single and batch operations. |
-| 24 | Children, nested collections, and personal publications scenarios | Finish hierarchy and publications wire proofs, indexes where needed, and group author metadata. |
+| 22 | Listing envelopes, paging, key-list ordering, trashed-version values, named tag deletion, and full-text read and write fixtures | Finish escaped-tag parity and reconcile the exact cases in the contract inventory. |
+| 23 | Conditional single writes, mixed batch outcomes, and full envelopes for successful writes | Complete the remaining exact personal and group cases. Keep distinct conflict responses separate. |
+| 24 | Children, nested collections, and personal Publications, including published child version maps | Finish remaining hierarchy and Publications representations and group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session gateway, origin and CSRF behavior, and personal and selected group edits | Complete the proxy and session contract proofs. |
-| 31 | Backend-only package and NixOS check | Prove a reproducible external UI deployment example. |
-| 32 | Shared and split HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
-| 35 | SIGTERM, in-flight drain, and drain deadline | Finish database, HTTP, and object storage limits. |
+| 31 | Backend-only closure check and a systemd boot with PostgreSQL and RustFS | Reproduce an external Web Library installation with TLS and an OIDC proxy. |
+| 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
+| 35 | SIGTERM drain, database pool saturation and recovery, and readiness during a RustFS stall | Finish HTTP and S3 operation deadlines and define retention for uncertain uploads. Readiness is not a deadline for ordinary requests. |
 | 37 | Separate database and bucket restore, signed attachment downloads, and first-page rendering of a restored PDF | Compare recovery time against a same-size baseline. |
-| 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including native personal streaming | Close the journey gaps and collect request and timing baselines. |
-| 40 and F1–F4 | Published support criteria and individual evidence | Complete the compatibility handoff, operations gates, and final audits. |
+| 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming | Close the remaining journey gaps and collect request and timing baselines. |
+| 40 and F1–F4 | Published support criteria and individual test evidence | Reconcile the alpha support scope once the API, browser, migration, and restore prerequisites are accounted for. Run the final handoff audits on the release candidate. |
 
 The pre-alpha installation starts with an empty database and bucket. The
 operations VM checks that earlier development databases are rejected before
@@ -55,10 +55,9 @@ requires a reproducible installation and recovery procedure.
 
 ## Work that can proceed in parallel
 
-- API. Continue 22b, the remaining full-text contract cases in 22c, and the
-  writes from 23 as their files become available. Only one change at a time
-  owns shared routes, contract data, or VM drivers. Record the verified
-  key-list sorts in the Task 22b inventory.
+- API. Reconcile the landed key-list, tag, full-text, and mixed-write fixtures
+  with the inventory, then fill the remaining cases in Tasks 22 and 23. Only
+  one change at a time owns a shared route, contract file, or VM driver.
 - External Web Library. The pinned UI exercises session edits and separate
   HTTPS origins in both [browser checks](TESTING.md#tier-2-real-browser-web-library).
   Complete the remaining feature coverage and request baselines in Task 39.
