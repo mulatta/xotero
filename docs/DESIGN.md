@@ -124,7 +124,8 @@ before deletion. Cleanup deletes the objects of an unregistered upload after
 its pending row expires, when its signed form has long expired. RustFS can
 finish a copy after xotero stops waiting for it. So when registration claims an
 upload, its pending row expires no earlier than two upload timeouts later: one
-for the registration's own deadline and one for a late write. After that,
+for the registration's own deadline and one for a late write. Registration
+sends no write to the bucket once its deadline has passed. After the lease,
 cleanup deletes the objects once and removes the row, whatever state the
 registration left it in.
 
@@ -164,8 +165,8 @@ startup. Every response carries `Zotero-Schema-Version`.
   and credentials. The collector claims each due blob in PostgreSQL before it
   deletes the object, so a run can overlap the server or another run.
 - Setup, serving, and migration acquire the same PostgreSQL advisory lock.
-  The server uses the locked connection for interrupted upload recovery and
-  holds it while serving. If a check of that connection fails, the process exits.
+  The server holds the locked connection while serving. If a check of that
+  connection fails, the process exits.
   Run one serving process per database and use a direct or session-pooled
   PostgreSQL connection.
 - SIGINT and SIGTERM close the listener and give active HTTP connections up to

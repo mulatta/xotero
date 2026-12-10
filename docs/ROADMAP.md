@@ -487,9 +487,9 @@ remain later milestones.
 - [ ] Configure database pool, request, and S3 timeouts. Uploads have a
   separate timeout and the HTTP shutdown deadline is 20 seconds. Plan Task 35.
 - [ ] Add request concurrency limits. Upload limits exist.
-- [x] Bound retention of pending uploads with an unknown remote outcome. Such
-  a row expires no earlier than one upload timeout after xotero gives up,
-  which outlasts the late RustFS copies measured under load.
+- [x] Bound retention of pending uploads with an unknown remote outcome. A
+  claimed upload's row expires two upload timeouts after the claim, which
+  outlasts the late RustFS copies measured under load.
 - [x] Move API-key uploads to signed S3 POST policies and remove
   `/uploads/{token}`. See [ADR 0003](adr/0003-direct-object-storage-uploads.md).
 
