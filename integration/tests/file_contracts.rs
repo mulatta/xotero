@@ -93,6 +93,115 @@ fn base64(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
 }
 
+fn decode_base64(value: &str) -> Vec<u8> {
+    assert!(base64(value) && value.len() % 4 == 0, "base64 {value:?}");
+    let digit = |byte: u8| -> u32 {
+        u32::from(match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("base64 {value:?}"),
+        })
+    };
+    let (mut bits, mut width, mut bytes) = (0u32, 0, Vec::new());
+    for byte in value.trim_end_matches('=').bytes() {
+        bits = (bits << 6 | digit(byte)) & 0xffff;
+        width += 6;
+        if width >= 8 {
+            width -= 8;
+            bytes.push((bits >> width) as u8);
+        }
+    }
+    bytes
+}
+
+fn policy_json(value: &str) -> Value {
+    serde_json::from_slice(&decode_base64(value))
+        .unwrap_or_else(|error| panic!("Policy {value:?}: {error}"))
+}
+
+fn iso_date(value: &str) -> bool {
+    value.len() == 20
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            10 => byte == b'T',
+            13 | 16 => byte == b':',
+            19 => byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+fn epoch_seconds(date: &str) -> i64 {
+    let digits: String = date.chars().filter(char::is_ascii_digit).collect();
+    let field = |range: std::ops::Range<usize>| -> i64 { digits[range].parse().expect("digits") };
+    let (month, day) = (field(4..6), field(6..8));
+    let year = field(0..4) - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    days * 86_400 + field(8..10) * 3_600 + field(10..12) * 60 + field(12..14)
+}
+
+fn staged_key(value: &str, staging: &str) -> bool {
+    value
+        .strip_prefix(staging)
+        .and_then(|rest| rest.strip_suffix(".post"))
+        .is_some_and(|candidate| hex(candidate, 32))
+}
+
+fn localize_policy(
+    live: &str,
+    fixture: &Value,
+    field: impl Fn(&str) -> String,
+    storage: &Storage,
+    staging: &str,
+) -> Value {
+    let mut policy = policy_json(live);
+    let date = field("x-amz-date");
+    let expiration = text(&policy, "expiration");
+    // rust-s3 0.38 reads the clock separately for x-amz-date and expiration.
+    if iso_date(expiration)
+        && amz_date(&date)
+        && (300..=301).contains(&(epoch_seconds(expiration) - epoch_seconds(&date)))
+    {
+        policy["expiration"] = fixture["expiration"].clone();
+    }
+    let expected = |name: &str| {
+        fixture["conditions"]
+            .as_array()
+            .and_then(|conditions| conditions.iter().find_map(|condition| condition.get(name)))
+            .cloned()
+            .unwrap_or_else(|| panic!("fixture Policy {name}: {fixture}"))
+    };
+    let conditions = policy["conditions"]
+        .as_array_mut()
+        .expect("Policy conditions");
+    for condition in conditions {
+        let Some((name, value)) = condition.as_object_mut().and_then(|map| {
+            let mut entries = map.iter_mut();
+            entries.next().filter(|_| entries.next().is_none())
+        }) else {
+            continue;
+        };
+        let value_text = value.as_str().unwrap_or_default();
+        let generated = match name.as_str() {
+            "bucket" => value_text == storage.bucket,
+            "key" => staged_key(value_text, staging) && value_text == field("key"),
+            "x-amz-credential" => value_text == field("x-amz-credential"),
+            "x-amz-date" => value_text == date,
+            _ => false,
+        };
+        if generated {
+            *value = expected(name);
+        }
+    }
+    policy
+}
+
 fn text<'v>(body: &'v Value, name: &str) -> &'v str {
     body[name]
         .as_str()
@@ -141,6 +250,7 @@ impl Storage {
 
 fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> Value {
     let (live_boundary, fixture_boundary) = (boundary(live), boundary(fixture));
+    assert!(hex(live_boundary, 32), "boundary: {live}");
     let (live_fields, live_file) = form_parts(text(live, "prefix"), live_boundary);
     let (fixture_fields, _) = form_parts(text(fixture, "prefix"), fixture_boundary);
     let names = |fields: &[(&str, &str)]| {
@@ -162,10 +272,7 @@ fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> V
         let value = live_field(name);
         let generated = match *name {
             "bucket" => value == storage.bucket,
-            "key" => value
-                .strip_prefix(staging.as_str())
-                .and_then(|rest| rest.strip_suffix(".post"))
-                .is_some_and(|candidate| hex(candidate, 32)),
+            "key" => staged_key(value, &staging),
             "x-amz-credential" => {
                 amz_date(date)
                     && value
@@ -173,7 +280,21 @@ fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> V
             }
             "x-amz-date" => amz_date(value),
             "x-amz-signature" => hex(value, 64),
-            "Policy" => base64(value),
+            "Policy" => {
+                let fixture_policy = policy_json(expected);
+                assert_eq!(
+                    localize_policy(
+                        value,
+                        &fixture_policy,
+                        |name| live_field(name).to_owned(),
+                        storage,
+                        &staging
+                    ),
+                    fixture_policy,
+                    "Policy: {live}"
+                );
+                true
+            }
             _ => false,
         };
         let value = if generated { expected } else { value };
