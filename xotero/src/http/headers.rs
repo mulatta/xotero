@@ -242,6 +242,38 @@ mod tests {
         assert!(body.is_empty());
     }
 
+    #[test]
+    fn object_preconditions_validate_both_version_sources() {
+        let cases = [
+            (None, None, Ok(None)),
+            (Some("0"), None, Ok(Some(0))),
+            (None, Some(serde_json::json!(0)), Ok(Some(0))),
+            (Some("3"), Some(serde_json::json!("3")), Ok(Some(3))),
+            (
+                Some("3"),
+                Some(serde_json::json!(4)),
+                Err("If-Unmodified-Since-Version and JSON version disagree"),
+            ),
+            (
+                Some("-1"),
+                Some(serde_json::json!(3)),
+                Err("Invalid If-Unmodified-Since-Version"),
+            ),
+            (
+                Some("3"),
+                Some(serde_json::json!(null)),
+                Err("Invalid JSON version"),
+            ),
+        ];
+        for (header, body, expected) in cases {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = header {
+                headers.insert("if-unmodified-since-version", header_value(value));
+            }
+            assert_eq!(object_precondition(&headers, body.as_ref()), expected);
+        }
+    }
+
     fn params(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
