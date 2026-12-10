@@ -7,9 +7,10 @@ use tokio::task::JoinHandle;
 
 use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, GroupId, Library, LibraryId, LibraryVersion, ObjectKey};
+use crate::support::s3_stub::{Event, StorageRelay};
 use crate::support::seed::{self, BOB, BOB_LIBRARY};
-use crate::support::server::{Server, OWNER};
-use crate::support::services::Session;
+use crate::support::server::{Server, ServerConfig, OWNER};
+use crate::support::services::{Services, Session};
 use crate::support::upload::Upload;
 
 const AUTHORITY_GROUP: GroupId = GroupId::new(808);
@@ -20,6 +21,7 @@ const ORIGINAL_GROUP: i64 = 6003;
 const REGISTRAR_GROUP: i64 = 6004;
 const DENIED_BODY: &[u8] = b"upload access revoked";
 const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const UPLOAD_TIMEOUT: u32 = 2;
 const KEY_DIGITS: &[u8] = b"23456789";
 
 struct Authority {
@@ -395,6 +397,137 @@ async fn registration_revalidates_original_authority_with_a_different_live_calle
         );
         assert_eq!(download(&api, &path, registrar).await, b"world", "{label}");
     }
+}
+
+#[tokio::test]
+async fn revoked_original_authority_is_refused_before_the_upload_is_copied() {
+    let (server, authority) = authority_server().await;
+    let relay = StorageRelay::start(Services::shared().await.s3_endpoint());
+    let server = server
+        .restart(ServerConfig {
+            s3_endpoint: Some(relay.endpoint()),
+            ..seed::key_auth_config()
+        })
+        .await
+        .expect("server restarts behind the storage relay");
+    let api = server.api();
+    let cases = [
+        (
+            "original-personal-files-removed",
+            Scope::Personal,
+            format!(
+                "update api_key_user_permissions set files = false \
+                 where api_key_id = {ORIGINAL_PERSONAL}"
+            ),
+            format!(
+                "update api_key_user_permissions set files = true \
+                 where api_key_id = {ORIGINAL_PERSONAL}"
+            ),
+        ),
+        (
+            "original-group-file-policy-denied",
+            Scope::Group,
+            format!("update groups set file_editing = 'admins' where id = {AUTHORITY_GROUP}"),
+            format!("update groups set file_editing = 'members' where id = {AUTHORITY_GROUP}"),
+        ),
+    ];
+    for (index, (label, scope, revoke, restore)) in cases.into_iter().enumerate() {
+        let attachment = Attachment::create(
+            &server,
+            scope,
+            &format!("T6SEAL{}2", char::from(KEY_DIGITS[index])),
+            "authority.txt",
+        );
+        let path = attachment.path();
+        let registrar = scope.registrar(&authority);
+        let pending = authorize(&api, &path, scope.original(&authority), "hello", None).await;
+        let blob = server.sql(&format!(
+            "select blob_key from pending_uploads where token_hash = decode('{}', 'hex')",
+            seed::sha256_hex(pending.as_bytes())
+        ));
+        let copy = Event::Request {
+            method: "PUT".to_owned(),
+            key: blob.clone(),
+        };
+        server.sql(&revoke);
+
+        let refused = register(&api, &path, registrar, &pending).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::FORBIDDEN,
+            "{label}: {refused:?}"
+        );
+        assert_eq!(refused.body, DENIED_BODY, "{label}: {refused:?}");
+        assert!(!relay.events().contains(&copy), "{label}: copied {blob}");
+        assert!(!server.bucket().contains(&blob).await, "{label}: {blob}");
+
+        server.sql(&restore);
+        let registered = register(&api, &path, registrar, &pending).await;
+        assert_eq!(
+            registered.status,
+            StatusCode::NO_CONTENT,
+            "{label}: {registered:?}"
+        );
+        assert!(relay.events().contains(&copy), "{label}: {blob}");
+        assert_eq!(download(&api, &path, registrar).await, b"hello", "{label}");
+    }
+}
+
+#[tokio::test]
+async fn an_authority_check_past_the_upload_deadline_times_out_before_the_copy() {
+    let (server, authority) = authority_server().await;
+    let relay = StorageRelay::start(Services::shared().await.s3_endpoint());
+    let server = server
+        .restart(ServerConfig {
+            s3_endpoint: Some(relay.endpoint()),
+            upload_timeout: Some(UPLOAD_TIMEOUT),
+            ..seed::key_auth_config()
+        })
+        .await
+        .expect("server restarts behind the storage relay");
+    let api = server.api();
+    let attachment = Attachment::create(&server, Scope::Personal, "T6WAIT22", "authority.txt");
+    let path = attachment.path();
+    let key = &authority.original_personal;
+    let pending = authorize(&api, &path, key, "hello", None).await;
+    let blob = server.sql(&format!(
+        "select blob_key from pending_uploads where token_hash = decode('{}', 'hex')",
+        seed::sha256_hex(pending.as_bytes())
+    ));
+    let state = format!("select state from pending_uploads where blob_key = '{blob}'");
+    let copy = Event::Request {
+        method: "PUT".to_owned(),
+        key: blob.clone(),
+    };
+
+    let mut blocker = server.session();
+    let blocker_pid = backend_pid(&mut blocker);
+    assert_eq!(
+        blocker.query(&format!(
+            "begin; select 'held' from library where id = {BOB_LIBRARY} for update;"
+        )),
+        "held"
+    );
+    let request = spawn_register(&server, &path, key, &pending);
+    lock_waiter(&server, blocker_pid, "from library", None).await;
+    let timed_out = tokio::time::timeout(LOCK_WAIT_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| panic!("registration still waited after {LOCK_WAIT_TIMEOUT:?}"))
+        .expect("registration task");
+    assert_eq!(
+        timed_out.status,
+        StatusCode::REQUEST_TIMEOUT,
+        "{timed_out:?}"
+    );
+    assert_eq!(server.sql(&state), "authorized");
+    assert!(!relay.events().contains(&copy), "copied {blob}");
+    assert!(!server.bucket().contains(&blob).await, "{blob}");
+
+    assert_eq!(blocker.query("rollback; select 'released';"), "released");
+    let registered = register(&api, &path, key, &pending).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    assert!(relay.events().contains(&copy), "{blob}");
+    assert_eq!(download(&api, &path, key).await, b"hello");
 }
 
 #[tokio::test]

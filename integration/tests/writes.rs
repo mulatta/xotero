@@ -3,11 +3,15 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Map, Value};
 
 use crate::support::api::{Api, HeaderError, Response};
-use crate::support::fixtures::{bob, listing_server, with_recovery_key, BobKey, Scope};
+use crate::support::fixtures::{
+    bob, listing_server, seed_listing, with_recovery_key, BobKey, Scope,
+};
 use crate::support::ids::{ApiToken, Library, LibraryId};
 use crate::support::locks::{blocked_by, Holder};
-use crate::support::seed::{BOB, GROUP};
-use crate::support::server::Server;
+use crate::support::s3_stub::{Event, Stage, StorageRelay};
+use crate::support::seed::{self, BOB, GROUP};
+use crate::support::server::{Keys, Server, ServerConfig};
+use crate::support::services::Services;
 use crate::support::upload::Upload;
 
 const BULK_OUTCOMES: &str = include_str!("../fixtures/bulk-outcomes.json");
@@ -1116,9 +1120,19 @@ fn sorted(keys: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version() {
-    let listing = listing_server().await;
-    let server = &listing.server;
-    let caller = Caller::new(server, &listing.key);
+    let services = Services::shared().await;
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let server = Server::start(
+        services,
+        ServerConfig {
+            s3_endpoint: Some(relay.endpoint()),
+            ..ServerConfig::new(Keys::None)
+        },
+    )
+    .await
+    .expect("server starts behind the storage relay");
+    let server = &server;
+    let caller = Caller::new(server, &seed_listing(server));
     let bob_token = ApiToken::new("bob-writer-key");
     let no_notes_token = ApiToken::new("bob-no-notes-writer");
     bob(
@@ -1342,6 +1356,22 @@ async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version(
     location(&caller, &file).await;
     file_editing(server, "members");
     let replacement = upload(&caller, &file, b"concurrent replacement", Some(body)).await;
+    let staged = server.sql(&format!(
+        "select blob_key from pending_uploads where token_hash = decode('{}', 'hex')",
+        seed::sha256_hex(replacement.as_bytes())
+    ));
+    relay.hold(Stage::Copy, &staged);
+    let registration = {
+        let (caller, file) = (caller.clone(), file.clone());
+        tokio::spawn(async move { register(&caller, &file, &replacement).await })
+    };
+    relay
+        .wait_for(&Event::Held {
+            stage: Stage::Copy,
+            key: staged.clone(),
+            bytes: 0,
+        })
+        .await;
 
     let holder = Holder::begin(
         server,
@@ -1364,12 +1394,15 @@ async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version(
                 .response
         })
     };
-    let delete_pid = blocked_by(server, holder.pid, &[&deleted]).await;
-    let registration = {
-        let (caller, file) = (caller.clone(), file.clone());
-        tokio::spawn(async move { register(&caller, &file, &replacement).await })
-    };
+    let delete_pid = blocked_by(server, holder.pid, &[&deleted, &registration]).await;
+    relay.release(Stage::Copy, &staged);
     blocked_by(server, delete_pid, &[&registration]).await;
+    assert_eq!(
+        server.sql(&format!(
+            "select state from pending_uploads where blob_key = '{staged}'"
+        )),
+        "uploaded"
+    );
     holder.commit();
     let deleted = deleted.await.expect("delete task");
     assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");

@@ -250,6 +250,12 @@ fn assert_retired_after(server: &Server, blob: &str, since: &str, seconds: i64) 
     );
 }
 
+fn upload_state(server: &Server, blob: &str) -> String {
+    server.sql(&format!(
+        "select state from pending_uploads where blob_key = '{blob}'"
+    ))
+}
+
 fn retirement(server: &Server, blob: &str) -> String {
     server.sql(&format!(
         "select state from blob_retirements where blob_key = '{blob}'"
@@ -666,7 +672,10 @@ async fn the_current_schema_enforces_blob_retirement_and_storage_policy_constrai
     }
 }
 
-async fn overlapping_registrations_publish_one_candidate(server: &Server<'_>) {
+async fn overlapping_registrations_publish_one_candidate(
+    server: &Server<'_>,
+    relay: &StorageRelay,
+) {
     let api = server.api();
     let bucket = server.bucket();
     for (same_token, item) in [
@@ -703,11 +712,28 @@ async fn overlapping_registrations_publish_one_candidate(server: &Server<'_>) {
                 "select version from library",
             )
         };
-        let holder = Holder::begin(server, &lock);
+        let copied: &[Candidate] = if same_token { &[] } else { &candidates };
+        for copy in copied {
+            relay.hold(Stage::Copy, &copy.blob);
+        }
+        let claimed = same_token.then(|| Holder::begin(server, &lock));
         let requests = [
             spawn_register(server, item, &candidates[0].token),
             spawn_register(server, item, &candidates[1].token),
         ];
+        for copy in copied {
+            relay
+                .wait_for(&Event::Held {
+                    stage: Stage::Copy,
+                    key: copy.blob.clone(),
+                    bytes: 0,
+                })
+                .await;
+        }
+        let holder = claimed.unwrap_or_else(|| Holder::begin(server, &lock));
+        for copy in copied {
+            relay.release(Stage::Copy, &copy.blob);
+        }
         lock_waiters(
             server,
             holder.pid,
@@ -716,6 +742,9 @@ async fn overlapping_registrations_publish_one_candidate(server: &Server<'_>) {
             &[&requests[0], &requests[1]],
         )
         .await;
+        for copy in copied {
+            assert_eq!(upload_state(server, &copy.blob), "uploaded");
+        }
         holder.rollback();
         let mut statuses = Vec::new();
         for request in requests {
@@ -787,11 +816,20 @@ async fn a_lost_commit_reply_leaves_the_committed_registration<'s>(
         "the signed URL bypassed the storage relay"
     );
 
+    relay.hold(Stage::Copy, &new.blob);
+    let request = spawn_register(&server, item, &new.token);
+    relay
+        .wait_for(&Event::Held {
+            stage: Stage::Copy,
+            key: new.blob.clone(),
+            bytes: 0,
+        })
+        .await;
     let holder = Holder::begin(
         &server,
         &format!("select 1 from library where id = {OWNER_LIBRARY} for update"),
     );
-    let request = spawn_register(&server, item, &new.token);
+    relay.release(Stage::Copy, &new.blob);
     let waiting = lock_waiters(
         &server,
         holder.pid,
@@ -1206,7 +1244,7 @@ async fn presign_ttl_changes_keep_the_issued_grace<'s>(
     let server = server
         .restart(ServerConfig {
             presign_ttl: Some(120),
-            ..config()
+            ..relayed_config(relay)
         })
         .await
         .expect("server restarts with a 120 s presign TTL");
@@ -1248,7 +1286,10 @@ struct Chain {
     latest: Candidate,
 }
 
-async fn registration_and_signing_hold_the_grace(server: &Server<'_>) -> Chain {
+async fn registration_and_signing_hold_the_grace(
+    server: &Server<'_>,
+    relay: &StorageRelay,
+) -> Chain {
     let api = server.api();
     let bucket = server.bucket();
     let item = ObjectKey::new("GCATAM22");
@@ -1289,10 +1330,19 @@ async fn registration_and_signing_hold_the_grace(server: &Server<'_>) -> Chain {
     );
 
     let delayed = candidate(server, item, b"delayed-new", Some(&new.md5)).await;
+    relay.hold(Stage::Copy, &delayed.blob);
+    let publisher = spawn_register(server, item, &delayed.token);
+    relay
+        .wait_for(&Event::Held {
+            stage: Stage::Copy,
+            key: delayed.blob.clone(),
+            bytes: 0,
+        })
+        .await;
     let holder = Holder::begin(server, "select 1 from storage_policy for update");
     let signer = spawn_file_request(server, item, &writer());
     let signing = lock_waiters(server, holder.pid, "update storage_policy", 1, &[&signer]).await;
-    let publisher = spawn_register(server, item, &delayed.token);
+    relay.release(Stage::Copy, &delayed.blob);
     lock_waiters(
         server,
         signing[0],
@@ -1301,6 +1351,7 @@ async fn registration_and_signing_hold_the_grace(server: &Server<'_>) -> Chain {
         &[&publisher],
     )
     .await;
+    assert_eq!(upload_state(server, &delayed.blob), "uploaded");
     let release = clock(server);
     holder.commit();
     let redirect = signer.await.expect("signing task");
@@ -1474,12 +1525,21 @@ async fn collection_rechecks_references_and_claims(
         claimed.blob
     ));
     relay.hold(Stage::BeforeDelete, &claimed.blob);
+    relay.hold(Stage::Copy, &claimed.blob);
     let version = server.library_version(OWNER_LIBRARY);
+    let publisher = spawn_register(server, item, &claimed.token);
+    relay
+        .wait_for(&Event::Held {
+            stage: Stage::Copy,
+            key: claimed.blob.clone(),
+            bytes: 0,
+        })
+        .await;
     let holder = Holder::begin(
         server,
         &format!("select 1 from library where id = {OWNER_LIBRARY} for update"),
     );
-    let publisher = spawn_register(server, item, &claimed.token);
+    relay.release(Stage::Copy, &claimed.blob);
     lock_waiters(
         server,
         holder.pid,
@@ -1488,6 +1548,7 @@ async fn collection_rechecks_references_and_claims(
         &[&publisher],
     )
     .await;
+    assert_eq!(upload_state(server, &claimed.blob), "uploaded");
     let collector = server.collect_garbage(&relayed);
     relay
         .wait_for(&Event::DeleteEntered(claimed.blob.clone()))
@@ -1607,11 +1668,11 @@ async fn collection_rechecks_references_and_claims(
 #[tokio::test]
 async fn registered_blob_retirement_observes_grace_locks_claims_and_durable_retry() {
     let services = Services::shared().await;
-    let server = Server::start(services, config())
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let server = Server::start(services, relayed_config(&relay))
         .await
         .expect("server starts");
-    let relay = StorageRelay::start(services.s3_endpoint());
-    overlapping_registrations_publish_one_candidate(&server).await;
+    overlapping_registrations_publish_one_candidate(&server, &relay).await;
     let server = a_lost_commit_reply_leaves_the_committed_registration(
         server,
         &relay,
@@ -1630,7 +1691,7 @@ async fn registered_blob_retirement_observes_grace_locks_claims_and_durable_retr
     stale_file_rows_extend_the_grace(&server, &batch).await;
 
     let server = presign_ttl_changes_keep_the_issued_grace(server, &relay).await;
-    let chain = registration_and_signing_hold_the_grace(&server).await;
+    let chain = registration_and_signing_hold_the_grace(&server, &relay).await;
     retirement_deadlines_never_move_earlier(&server).await;
     signing_rechecks_access_and_commits(&server, chain.item).await;
     collection_rechecks_references_and_claims(&server, &relay, &chain).await;

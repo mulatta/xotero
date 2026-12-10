@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{timeout_at, Instant};
 
-use crate::domain::{LibraryId, RequestContext, RequestCredential};
+use crate::domain::{LibraryAccess, LibraryId, RequestContext, RequestCredential};
 use crate::error::{s3_error, server_error};
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
@@ -86,8 +86,14 @@ pub(crate) async fn file_post(
         match upload.state {
             store::PendingUploadState::Uploaded => {}
             store::PendingUploadState::Authorized => {
-                let result =
-                    tokio::spawn(seal_upload(state.clone(), token_hash.clone(), upload)).await;
+                let result = tokio::spawn(seal_upload(
+                    state.clone(),
+                    token_hash.clone(),
+                    upload,
+                    access,
+                    context.clone(),
+                ))
+                .await;
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(response)) => return *response,
@@ -754,6 +760,8 @@ async fn seal_upload(
     state: AppState,
     token_hash: Vec<u8>,
     upload: store::PendingUpload,
+    access: LibraryAccess,
+    context: RequestContext,
 ) -> Result<(), Box<Response>> {
     let deadline = tokio::time::Instant::now() + state.config.upload_timeout;
     let _permit = tokio::time::timeout_at(deadline, state.uploads.acquire())
@@ -763,6 +771,18 @@ async fn seal_upload(
     let staging_key = upload.staging_key();
     let size =
         u64::try_from(upload.filesize).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let authorized = tokio::time::timeout_at(
+        deadline,
+        store::upload_authorized(&state.pool, access, &context, &upload, &state.config),
+    )
+    .await
+    .map_err(|_| StatusCode::REQUEST_TIMEOUT.into_response())?
+    .map_err(|error| server_error("upload authority", error))?;
+    if !authorized {
+        return Err((StatusCode::FORBIDDEN, "upload access revoked")
+            .into_response()
+            .into());
+    }
     let claimed = store::claim_pending_upload(&state.pool, &token_hash)
         .await
         .map_err(|error| server_error("claim upload", error))?;

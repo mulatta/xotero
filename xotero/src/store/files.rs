@@ -408,6 +408,21 @@ async fn lock_file_authorities(
     Ok(current_version)
 }
 
+pub async fn upload_authorized(
+    pool: &PgPool,
+    access: LibraryAccess,
+    context: &RequestContext,
+    upload: &PendingUpload,
+    config: &Config,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let allowed = lock_file_authorities(&mut tx, access, context, Some(upload), true, config)
+        .await?
+        .is_some();
+    tx.rollback().await?;
+    Ok(allowed)
+}
+
 pub enum FileSigningOutcome {
     Allowed(FileMeta),
     Missing,
