@@ -156,7 +156,14 @@ These instructions apply to installations initialized with
 `0001_baseline.sql`.
 
 Stop the serving process and pause scheduled blob collection before taking a
-backup. Wait for any running collector to exit. Keep the database dump and
+backup. Wait for any running collector to exit. The NixOS module runs the
+collector from `xotero-gc.timer`, hourly by default.
+`systemctl stop xotero-gc.timer xotero-gc.service` pauses the schedule and ends
+a running collector. A blob that collector claimed is deleted by the next run.
+Start the timer again after the backup. Set
+`services.xotero.blobCollection.schedule` to change the schedule, or set
+`services.xotero.blobCollection.enable` to false and run
+`xotero maintenance gc --once` yourself. Keep the database dump and
 bucket copy from the same maintenance window. Back up the deployment
 configuration and its login credential separately in the secret manager.
 

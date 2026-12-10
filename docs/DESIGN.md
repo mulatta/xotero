@@ -159,6 +159,10 @@ startup. Every response carries `Zotero-Schema-Version`.
   and a registered administrator. Run `xotero init` to prepare an empty
   database and register the administrator. A missing setup marker keeps the
   listener closed and prevents automatic restarts.
+- The NixOS module also runs `xotero maintenance gc --once` from
+  `xotero-gc.timer`, hourly by default, with the server's environment, user,
+  and credentials. The collector claims each due blob in PostgreSQL before it
+  deletes the object, so a run can overlap the server or another run.
 - Setup, serving, and migration acquire the same PostgreSQL advisory lock.
   The server uses the locked connection for interrupted upload recovery and
   holds it while serving. If a check of that connection fails, the process exits.

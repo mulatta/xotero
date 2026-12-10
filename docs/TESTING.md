@@ -110,6 +110,8 @@ The server VMs check:
     ledger is created and remains in its original schema
   - invalid migration history keeps the listener closed and observes the
     configured service start limit
+  - `xotero-gc.timer` is active, and `xotero-gc.service` deletes a due
+    retired blob from the database and bucket while the server keeps serving
 
 ### Tier 2. Real browser Web Library
 
