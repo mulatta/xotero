@@ -490,6 +490,9 @@ remain later milestones.
 - [ ] Bound retention of pending uploads with an unknown remote outcome. Each
   interrupted upload keeps a row forever, and cleanup retries its object
   deletion every minute. The bound must outlast any late remote write.
+- [ ] Move API-key uploads to signed S3 POST policies and remove
+  `/uploads/{token}`. Expired, unregistered uploads can then be deleted for
+  good. See [ADR 0003](adr/0003-direct-object-storage-uploads.md).
 
 ### P1: test and quality gates
 
@@ -546,4 +549,5 @@ remain later milestones.
 | Keep pure domain logic portable for optional client WASM later      | Accepted   | Complex deterministic logic may eventually be shared with browsers     |
 | Use nixpkgs RustFS for integration tests                            | Superseded | Upstream RustFS now supplies multipart listing storage classes         |
 | Use the upstream RustFS flake for integration tests                 | Accepted   | It shares the root nixpkgs input and needs no RustFS source patch       |
+| Upload every attachment directly to object storage                  | Accepted   | See ADR 0003                                                            |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |
