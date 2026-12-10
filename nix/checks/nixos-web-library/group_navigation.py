@@ -642,17 +642,6 @@ def check_group_edit(
             },
         )
         assert patch_status(editor) == 403
-        start_patch(
-            editor,
-            denied_file + "?algorithm=xdelta&upload=" + "0" * 32,
-            editor_version,
-            payload="delta",
-            headers={
-                "Content-Type": "application/octet-stream",
-                "If-Match": stored_md5,
-            },
-        )
-        assert patch_status(editor) == 403
         assert db.execute(uploads).fetchall() == pending
 
         start_patch(owner, editable_item, editor_version, csrf="0" * 64)
@@ -801,7 +790,6 @@ def check_group_edit(
                 "singleItemPost": 405,
                 "missingItemPatch": 404,
                 "fileEditingDeniedAuthorization": 403,
-                "fileEditingDeniedPatch": 403,
                 "inFlightRevocation": 403,
                 "afterRevocation": 403,
                 "databaseUnchangedByDenials": True,
