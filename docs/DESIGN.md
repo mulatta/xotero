@@ -106,8 +106,8 @@ Bytes live in object storage. `file` rows hold the current pointer, and
 `pending_uploads` holds in-flight upload state in PostgreSQL so restarts do not
 lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
 
-The Web Library sends personal attachment bytes directly to a staging object
-using a signed multipart POST. At registration the server copies that object
+Clients send attachment bytes directly to a staging object using a signed
+multipart POST, for an API key and for a Web Library session. At registration the server copies that object
 to a separate key and reads the copy to verify its size and MD5. The transaction
 rechecks the session, file permissions and original upload precondition before
 publishing the file pointer.
@@ -119,9 +119,10 @@ verifies the stored bytes before registering the replacement. Registration
 rechecks the original upload authority inside the transaction.
 
 Removed blobs enter `blob_retirements`, so issued pre-signed URLs can expire
-before deletion. API-key uploads stream through bounded hashing with concurrency, size,
-and time limits. An upload whose remote outcome is unknown keeps its pending row
-as a cleanup identity, so a late remote write is still deleted.
+before deletion. Cleanup deletes the objects of an unregistered upload after
+its pending row expires, when its signed form has long expired. A registration
+copy whose outcome is unknown keeps its pending row as a cleanup identity, so
+a late copy is still deleted.
 
 ## Schema metadata
 

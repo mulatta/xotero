@@ -386,25 +386,24 @@ With an API key, upload a file in three requests.
    `If-None-Match: *` for a new file or `If-Match: <old-md5>` for a
    replacement. A missing precondition returns `428`. A changed file
    returns `412`. An already present file can return `200` with
-   `{"exists":1}`. Otherwise `200` includes `url`, `contentType`,
-   `prefix`, `suffix`, and `uploadKey`.
-2. POST the bytes to `url` with the returned content type. xotero returns
-   empty `prefix` and `suffix`. The server rechecks authority, verifies byte
-   count and blob MD5, and streams the blob to a library-scoped S3 object.
-   Success returns `201`.
+   `{"exists":1}`. Otherwise `200` includes the storage `url`, a
+   `multipart/form-data` `contentType`, `prefix`, `suffix`, and `uploadKey`.
+   For a compressed upload, `filesize` is the ZIP size.
+2. POST `prefix`, the file bytes, and `suffix` to `url` with the returned
+   content type. The signed form expires after five minutes and permits one
+   object key and the declared size. Storage returns `201`.
 3. Register with `POST <prefix>/items/<key>/file` and form field
-   `upload=<uploadKey>`. The server rechecks the authorization and stored
-   precondition. Success returns `204` with `Last-Modified-Version`. The
-   attachment data records the original `md5` and `mtime`.
+   `upload=<uploadKey>`. The server copies the uploaded object, checks its
+   size and MD5, and rechecks the authorization and stored precondition.
+   Success returns `204` with `Last-Modified-Version`. The attachment data
+   records the original `md5` and `mtime`. `POST /uploads/<uploadKey>`
+   returns `409`.
 
 A Web Library session can upload an uncompressed personal attachment through
 `POST /xotero/web/api/users/<id>/items/<key>/file`. Send the same authorization
 form and file precondition, the session cookies, the configured UI origin and
-`X-Xotero-CSRF`. The authorization response supplies a storage URL, a multipart
-content type, a prefix, a suffix and an upload key. POST the prefix, file bytes
-and suffix to storage using that content type. The signed form expires after
-five minutes and permits one object key and the declared file size. Storage
-returns 201. Keep session cookies and the CSRF header on the API origin.
+`X-Xotero-CSRF`. The response and the storage POST are the same as for an API
+key. Keep session cookies and the CSRF header on the API origin.
 
 Register the file at the same API path with `upload=<uploadKey>` using the
 session that authorized it. The server copies the uploaded object, checks its
