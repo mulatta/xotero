@@ -240,6 +240,23 @@ Tasks 1 through 21, 22a, 25 through 28, 33, 34, 36, and 38 are merged.
 Open tasks include implemented behavior that still needs contract or browser
 proof. See [task order](TASK.md) for dispositions and dependencies.
 
+### Alpha readiness
+
+The project is still in pre-alpha. Data API contracts, Web Library workflows,
+and operations checks are advancing in parallel. Passing one PR or one VM
+scenario does not close the alpha gate.
+
+| Workstream | Evidence on main | What still blocks the alpha review |
+| --- | --- | --- |
+| Data API | Integration fixtures cover mixed batch writes, hierarchy and Publications cases, full-text reads and writes, and title and date ordering. Shared response helpers preserve the tested version headers and success envelopes. | Finish the remaining declared contract cases and verify isolation and migration criteria together on the candidate. |
+| Web Library | Both HTTPS VM deployments cover personal searches, selected group edits, group file uploads, PDF note and area annotation creation, and recovery from configured-service failures. | Reproduce the external TLS/OIDC deployment and reconcile the support matrix with browser and request evidence. |
+| Operations | Checks cover database pool saturation and recovery, readiness during a storage stall, rejection of incompatible databases, and restore to a separate database and bucket with browser download and PDF rendering. | Finish the migration and restore acceptance evidence, including matched recovery timing. Track broader HTTP/S3 deadlines and uncertain-upload retention separately; the readiness probe does not prove either. |
+
+Once those alpha prerequisites are accounted for, review the supported scope,
+verify the installation and upgrade guidance, and run the checks on one alpha
+candidate. Beta hardening, Profile B, MCP, OCI/Compose, and the 1.0 release
+remain later milestones.
+
 ### Wave D: browser API semantics
 
 - [x] 19. Correct deleted-tag wire representation
@@ -273,12 +290,15 @@ proof. See [task order](TASK.md) for dispositions and dependencies.
     page links in both scopes. Record the sort cases in the inventory.
     `selected_item_queries_intersect_filters_and_preserve_page_ordering`
     checks which keys `format=versions` returns with omitted, false, and true
-    `includeTrashed` in both scopes. It does not compare the version values.
-    Verify tag deletion fixtures for both libraries.
-    Task 19 exercises the personal route with the `tags` parameter.
+    `includeTrashed` in both scopes. Separately, `integration/tests/queries.rs`
+    checks the version values for trashed items, and `integration/tests/items.rs`
+    checks named tag deletion and library isolation. Task 19 exercises the
+    personal route with the `tags` parameter.
   - [ ] 22c. Preserve the verified group JSON, versions, paging and membership
-    behavior. The full-text index and per-item PUT are implemented. Finish
-    the partial version-list, per-item and bulk-write contract cases.
+    behavior. `integration/tests/fulltext.rs` checks the version-list and
+    per-item reads, per-item PUT, and bulk-write reports and stored counters.
+    Reconcile the exact case proofs in the contract inventory before closing
+    the task.
 - [ ] 23. Finish conditional object write contracts
   - The personal and group routes support conditional PUT, PATCH and DELETE.
     Object batch POST and PATCH now check library and entry versions and
