@@ -32,6 +32,12 @@ fn upload_storage_key(library_id: LibraryId, upload_token: &str) -> String {
     format!("libraries/{}/uploads/{upload_token}", library_id.get())
 }
 
+fn if_match_md5(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::IF_MATCH)?.to_str().ok()?;
+    let value = value.strip_prefix('"').unwrap_or(value);
+    Some(value.strip_suffix('"').unwrap_or(value))
+}
+
 fn key_hash(key: &str) -> Vec<u8> {
     Sha256::digest(key.as_bytes()).to_vec()
 }
@@ -134,10 +140,7 @@ pub(crate) async fn file_post(
     // for a new file, or `If-Match: <oldmd5>` to replace an existing one. Without
     // either, the version guard would be bypassed (428, as zfs.js expects).
     let if_none_match = headers.contains_key("if-none-match");
-    let if_match = headers
-        .get("if-match")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
+    let if_match = if_match_md5(&headers).map(String::from);
     if !if_none_match && if_match.is_none() {
         return (
             StatusCode::PRECONDITION_REQUIRED,
@@ -375,11 +378,7 @@ pub(crate) async fn file_patch(
     {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
-    let Some(if_match) = parts
-        .headers
-        .get(header::IF_MATCH)
-        .and_then(|value| value.to_str().ok())
-    else {
+    let Some(if_match) = if_match_md5(&parts.headers) else {
         return StatusCode::PRECONDITION_REQUIRED.into_response();
     };
     let token_hash = key_hash(&patch.upload);

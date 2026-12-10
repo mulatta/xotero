@@ -842,6 +842,17 @@ async fn serial_replacements_compare_and_swap_the_registered_md5() {
 }
 
 #[tokio::test]
+async fn replacement_accepts_a_quoted_md5_etag() {
+    let server = start().await;
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, WORLD).await;
+    let quoted = format!("\"{}\"", md5_hex(WORLD));
+    let replacing = Precondition::Replacing(&quoted);
+    store(&server, ATTACHMENT, replacing, b"replacement").await;
+    assert_served(&server, ATTACHMENT, b"replacement").await;
+}
+
+#[tokio::test]
 async fn file_endpoint_rejects_missing_preconditions_bad_hashes_and_keys() {
     let server = start().await;
     let api = server.api();
