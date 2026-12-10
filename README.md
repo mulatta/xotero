@@ -189,6 +189,11 @@ configure the identity proxy or forward API requests for you.
   `Origin`, cookies and `X-Xotero-CSRF` on these requests. Have the trusted proxy
   strip caller-provided OIDC identity headers and set them only from verified
   claims. Keep xotero's listener reachable only through the trusted proxy.
+- If the UI lets group owners remove members, also pass `/xotero/groups/` at
+  the API origin with the same header handling. The UI origin reads the group
+  with `GET /xotero/groups/<id>` and removes a member with
+  `DELETE /xotero/groups/<id>/members/<userId>`, as [the API notes](docs/API.md)
+  describe.
 - If streaming is enabled, forward `/xotero/web/stream` at the API origin
   with WebSocket upgrade support. Preserve the browser's `Origin` and session
   cookies. Use the `streamingApiUrl` returned by `/xotero/web/config`; an empty
@@ -197,16 +202,18 @@ configure the identity proxy or forward API requests for you.
   separate origins, bootstrap and client requests to the API origin need
   `credentials: "include"`. Configure object-storage CORS separately for the
   UI origin. The PDF reader fetches signed objects directly: allow `GET` and
-  `Range` and expose `Content-Range`. If browser uploads are enabled, allow
-  `POST` and `Content-Type` as exercised by the HTTPS VM. Direct uploads do
+  `Range` and expose `Content-Range`. If the boot page enables uploads with
+  `isFileUploadAllowed` in the client config, also allow `POST` and
+  `Content-Type` as exercised by the HTTPS VM. Direct uploads do
   not carry the API session cookies.
 
 For a split-origin deployment, the API and UI options fit together as shown
 below. This is the module configuration only: provide `bootHtml` (the UI
 bootstrap HTML), runtime credential file paths, TLS, and the trusted proxy
-routes described above. For a shared origin, omit `webLibraryOrigin` and use
-the same host for `publicUrl` and `services.web-library.hostName`. This
-example uses the module's default local PostgreSQL database and peer role.
+routes described above. `indexFile` accepts only a Nix store path, so build
+`bootHtml` with a helper such as `pkgs.writeText`. For a shared origin, omit
+`webLibraryOrigin` and use the same host for `publicUrl` and
+`services.web-library.hostName`. This example uses the module's default local PostgreSQL database and peer role.
 If you provision PostgreSQL separately, set `createLocalDatabase = false`
 and supply `services.xotero.database` for that database.
 
