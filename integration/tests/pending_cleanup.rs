@@ -438,9 +438,10 @@ async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes()
         server.sql(&format!(
             "select state || ' ' || (expires_at
                between '{authorized_until}'::timestamptz + interval '{} seconds'
-                   and clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds')::text
+                   and clock_timestamp() + interval '{} seconds')::text
              from pending_uploads where blob_key = '{}'",
             UPLOAD_TIMEOUT - 1,
+            2 * UPLOAD_TIMEOUT,
             late.blob
         )),
         "discarded true"
@@ -554,4 +555,76 @@ async fn one_upload_slot_holds_a_second_seal_until_the_first_finishes() {
     );
     assert_serves(&server, stream(), HELLO).await;
     assert_serves(&server, unrelated(), OTHER).await;
+}
+
+#[tokio::test]
+async fn an_upload_that_fails_after_its_claim_is_cleaned_once_its_lease_ends() {
+    let services = Services::dedicated().await;
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let server = start(
+        &services,
+        ServerConfig {
+            upload_timeout: Some(UPLOAD_TIMEOUT),
+            ..config(&relay)
+        },
+    )
+    .await;
+    let bucket = server.bucket();
+    server.sql(
+        "create function refuse_uploaded() returns trigger language plpgsql as $$
+         begin
+           raise exception 'refused uploaded state';
+         end $$;
+         create trigger refuse_uploaded before update of state on pending_uploads
+         for each row when (new.state = 'uploaded') execute function refuse_uploaded()",
+    );
+    let failed = authorize(&server, stream(), None, HELLO.len(), &md5_hex(HELLO)).await;
+    let uploaded = failed.form.send(&server.api(), HELLO).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let staged = format!("{}.post", failed.blob);
+    assert_eq!(bucket.md5(&staged).await, Some(md5_hex(HELLO)));
+    let before_claim = server.sql(&format!(
+        "with shortened as (
+           update pending_uploads
+           set expires_at = clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds'
+           where blob_key = '{}' returning clock_timestamp() as now)
+         select now::text from shortened",
+        failed.blob
+    ));
+    assert_eq!(
+        register(&server, stream(), &failed.token).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let lease = server.sql(&format!(
+        "select state || ' ' || (expires_at
+           between '{before_claim}'::timestamptz + interval '{lease} seconds'
+               and clock_timestamp() + interval '{lease} seconds')::text
+         from pending_uploads where blob_key = '{}'",
+        failed.blob,
+        lease = 2 * UPLOAD_TIMEOUT,
+    ));
+    assert_eq!(bucket.md5(&failed.blob).await, Some(md5_hex(HELLO)));
+
+    let started = Instant::now();
+    server.sql(&format!(
+        "update pending_uploads \
+         set created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' \
+         where blob_key = '{}'",
+        failed.blob
+    ));
+    while rows(&server, &failed.blob) != "0" {
+        assert!(
+            started.elapsed() < CLEANUP_TICK_TIMEOUT,
+            "{} stayed {}",
+            failed.blob,
+            state(&server, &failed.blob)
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(lease, "uploading true");
+    for key in [&failed.blob, &staged] {
+        assert!(!bucket.contains(key).await, "{key} outlived the cleanup");
+    }
+    assert!(backend_deleted(&relay, &failed.blob));
+    assert_serves(&server, unrelated(), FIRST).await;
 }

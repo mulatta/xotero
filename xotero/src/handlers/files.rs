@@ -461,7 +461,9 @@ pub(crate) async fn file_patch(
     };
     let task = tokio::spawn(async move {
         let _permit = permit;
-        match store::claim_pending_upload(&state.pool, &token_hash).await {
+        match store::claim_pending_upload(&state.pool, &token_hash, state.config.upload_timeout)
+            .await
+        {
             Ok(true) => {}
             Ok(false) => return StatusCode::CONFLICT.into_response(),
             Err(error) => return server_error("claim delta upload", error),
@@ -783,9 +785,10 @@ async fn seal_upload(
             .into_response()
             .into());
     }
-    let claimed = store::claim_pending_upload(&state.pool, &token_hash)
-        .await
-        .map_err(|error| server_error("claim upload", error))?;
+    let claimed =
+        store::claim_pending_upload(&state.pool, &token_hash, state.config.upload_timeout)
+            .await
+            .map_err(|error| server_error("claim upload", error))?;
     if !claimed {
         return Err(StatusCode::CONFLICT.into_response().into());
     }
