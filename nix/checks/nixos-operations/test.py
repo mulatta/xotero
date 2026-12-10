@@ -519,6 +519,19 @@ with subtest("incompatible databases are rejected before writes or listening"):
     machine.fail(f"aws s3api head-object --bucket zotero --key {witness_key}")
 
 
+with subtest("baseline installation requires public as the current schema"):
+    database = "nonpublic_baseline"
+    recreate_database(database)
+    psql("create schema legacy", database)
+    psql(f"alter database {database} set search_path = legacy, public", database)
+    assert psql("select current_schema()", database) == "legacy"
+    assert_baseline_rejected(
+        database, all_commands, "the database schema must resolve to public"
+    )
+    assert psql("select to_regclass('public._sqlx_migrations') is null", database) == "t"
+    assert psql("select to_regclass('legacy._sqlx_migrations') is null", database) == "t"
+
+
 with subtest("a misplaced trigram extension cannot leave a partial baseline"):
     database = "misplaced_trigram"
     recreate_database(database)
