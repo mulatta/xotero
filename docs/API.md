@@ -127,6 +127,13 @@ A signed-in group editor can update one item with
 The server checks the live session, group membership, editing policy, and
 write grant in the transaction that saves the edit. A missing group item
 returns 404, including when the client supplies version zero.
+The group gateway also accepts `POST /items` to create items and
+`POST /items/<key>/file` for upload authorization and registration, as the
+personal gateway does. A delta upload uses `PATCH /items/<key>/file`. File
+requests require the group's `fileEditing` policy to allow the user:
+`members` allows any member with write access, and `admins` allows the owner
+and admins. Otherwise the request returns 403 before the server records an
+upload.
 See `global.web.config` and
 `global.web.gateway` in the contract inventory.
 

@@ -231,12 +231,13 @@ index-status endpoint returns `{"status":"indexed"}`; the browser check
 asserts that searching committed content does not start polling. An in-progress
 rebuild and creation of annotation types other than a PDF note still need
 coverage. The browser checks that a group owner sees a file input on the
-Attachments tab and a read-only member
-does not. This checks the controls, not a file write. In both browser modes,
-a separate group upload test reached the Web Library gateway and got `405`
-on the group item creation request. During group file replacement, the client
-sends an item metadata edit before attempting file upload, but the gateway has
-no group file upload route. Group member self-removal is deferred.
+Attachments tab and a read-only member does not. In both browser modes, the
+group owner adds a file attachment to a group item and replaces the file of an
+existing group attachment. The check downloads both files and confirms that a
+sibling attachment is unchanged. A group member who can edit items but not
+files gets `403` on file upload authorization and on a delta upload. Those
+requests leave pending uploads and group items unchanged.
+Group member self-removal is deferred.
 
 The [PDF recognition check](../nix/checks/nixos-web-library/pdf_recognition.py)
 stops the recognizer service. It verifies the proxy returns `502` and the
