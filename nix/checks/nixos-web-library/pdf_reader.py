@@ -482,6 +482,8 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
                 box["y"] + box["height"] * 235 / 420,
                 steps=8,
             )
+            # The pinned reader throttles pointer moves to 50 ms before saving on release.
+            popup.wait_for_timeout(75)
             popup.mouse.up()
         assert area_created.value.status == 200, area_created.value.status
         [area] = area_created.value.request.post_data_json
