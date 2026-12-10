@@ -107,10 +107,11 @@ Bytes live in object storage. `file` rows hold the current pointer, and
 lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
 
 Clients send attachment bytes directly to a staging object using a signed
-multipart POST, for an API key and for a Web Library session. At registration the server copies that object
-to a separate key and reads the copy to verify its size and MD5. The transaction
-rechecks the session, file permissions and original upload precondition before
-publishing the file pointer.
+multipart POST, for an API key and for a Web Library session. At registration
+the server copies that object to a separate key and reads the copy to verify
+its size and MD5. The transaction rechecks the authorizing key or session, file
+permissions and original upload precondition before publishing the file
+pointer.
 
 For personal PDF edits, the server verifies the registered source bytes,
 applies the Web Library's VCDIFF patch with xdelta3, and checks the result
