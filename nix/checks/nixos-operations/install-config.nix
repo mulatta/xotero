@@ -38,6 +38,7 @@ let
     ];
 
   service = cfg: cfg.systemd.services.xotero;
+  collector = cfg: cfg.systemd.services.xotero-gc;
   env = cfg: (service cfg).environment;
   failures = cfg: map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
   rejectsAssertion =
@@ -52,6 +53,29 @@ let
     && (service cfg).serviceConfig.User == name
     && lib.elem "postgresql-setup.service" (service cfg).requires
     && lib.elem "postgresql-setup.service" (service cfg).after;
+
+  sharesServerUnit =
+    cfg:
+    let
+      server = (service cfg).serviceConfig;
+      gc = (collector cfg).serviceConfig;
+    in
+    (collector cfg).environment == env cfg
+    && (collector cfg).requires == (service cfg).requires
+    && lib.all (unit: lib.elem unit (collector cfg).after) (service cfg).requires
+    && gc.Type == "oneshot"
+    && lib.hasSuffix " maintenance gc --once" gc.ExecStart
+    && lib.all (name: gc.${name} == server.${name}) [
+      "User"
+      "Group"
+      "LoadCredential"
+      "ProtectSystem"
+      "ProtectHome"
+      "PrivateTmp"
+      "PrivateDevices"
+      "NoNewPrivileges"
+      "RestrictAddressFamilies"
+    ];
 
   disabled = evaluate [ xotero ];
   local = configure { } { };
@@ -94,7 +118,11 @@ let
   ];
 
   results = {
-    disabled = !(disabled.systemd.services ? xotero) && !disabled.services.postgresql.enable;
+    disabled =
+      !(disabled.systemd.services ? xotero)
+      && !(disabled.systemd.services ? xotero-gc)
+      && !(disabled.systemd.timers ? xotero-gc)
+      && !disabled.services.postgresql.enable;
     defaultLocalPeer =
       failures local == [ ]
       && hasPeerOwner "xotero" local
@@ -115,9 +143,26 @@ let
       failures custom == [ ]
       && hasPeerOwner "library" custom
       && (env custom).XOTERO_DATABASE_URL == customUrl;
+    blobCollection =
+      sharesServerUnit local
+      && local.systemd.timers.xotero-gc.timerConfig.OnCalendar == "hourly"
+      && lib.elem "timers.target" local.systemd.timers.xotero-gc.wantedBy
+      && !(lib.elem "multi-user.target" (collector local).wantedBy);
+    blobCollectionSchedule =
+      (configure { blobCollection.schedule = "daily"; } { })
+      .systemd.timers.xotero-gc.timerConfig.OnCalendar == "daily";
+    blobCollectionDisabled =
+      let
+        cfg = configure { blobCollection.enable = false; } { };
+      in
+      failures cfg == [ ]
+      && cfg.systemd.services ? xotero
+      && !(cfg.systemd.services ? xotero-gc)
+      && !(cfg.systemd.timers ? xotero-gc);
     customRoleWithoutDatabase = rejectsAssertion "createLocalDatabase" (configure customSettings { });
     externalDatabase =
       failures external == [ ]
+      && sharesServerUnit external
       && !external.services.postgresql.enable
       && !lib.elem "postgresql-setup.service" (service external).requires
       && !lib.elem "postgresql-setup.service" (service external).after

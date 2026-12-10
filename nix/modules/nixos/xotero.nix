@@ -103,6 +103,67 @@ let
   keyManifest = lib.concatStringsSep "," (
     lib.mapAttrsToList (name: k: "${if k.readOnly then "ro" else "rw"}:%d/${credName name}") cfg.keys
   );
+
+  localDatabaseUnits = lib.optional cfg.createLocalDatabase "postgresql-setup.service";
+
+  unitEnvironment = {
+    XOTERO_BIND = cfg.bind;
+    XOTERO_STREAMING = lib.boolToString cfg.streaming.enable;
+    XOTERO_PUBLIC_URL = cfg.publicUrl;
+    XOTERO_DATABASE_URL = cfg.database;
+    XOTERO_S3_ENDPOINT = cfg.s3.endpoint;
+    XOTERO_S3_REGION = cfg.s3.region;
+    XOTERO_S3_BUCKET = cfg.s3.bucket;
+    XOTERO_S3_PATH_STYLE = lib.boolToString cfg.s3.pathStyle;
+    XOTERO_S3_PRESIGN_TTL = toString cfg.s3.presignTtl;
+    XOTERO_UPLOAD_CONCURRENCY = toString cfg.uploadConcurrency;
+    XOTERO_UPLOAD_PARTS = toString cfg.uploadParts;
+    XOTERO_UPLOAD_MAX_BYTES = toString cfg.uploadMaxBytes;
+    XOTERO_UPLOAD_TIMEOUT = toString cfg.uploadTimeout;
+    # %d expands to the systemd credentials directory at runtime.
+    XOTERO_S3_ACCESS_KEY_FILE = "%d/s3-access-key";
+    XOTERO_S3_SECRET_KEY_FILE = "%d/s3-secret-key";
+    XOTERO_LOGIN_KDF_KEY_FILE = "%d/login-kdf-key";
+    RUST_LOG = "info";
+  }
+  // lib.optionalAttrs (cfg.databasePoolMaxConnections != null) {
+    XOTERO_DB_POOL_MAX_CONNECTIONS = toString cfg.databasePoolMaxConnections;
+  }
+  // lib.optionalAttrs (cfg.databasePoolAcquireTimeoutSeconds != null) {
+    XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS = toString cfg.databasePoolAcquireTimeoutSeconds;
+  }
+  // lib.optionalAttrs (cfg.webLibraryOrigin != null) {
+    XOTERO_WEB_LIBRARY_ORIGIN = cfg.webLibraryOrigin;
+  }
+  // lib.optionalAttrs (cfg.keys != { }) {
+    XOTERO_KEYS = keyManifest;
+  }
+  // lib.optionalAttrs (cfg.recoveryUserId != null) {
+    XOTERO_RECOVERY_USER_ID = toString cfg.recoveryUserId;
+  }
+  // lib.optionalAttrs cfg.translationServer.enable {
+    XOTERO_TRANSLATION_ADDR = "127.0.0.1:${toString translationPort}";
+  };
+
+  unitServiceConfig = {
+    User = cfg.user;
+    Group = cfg.user;
+    LoadCredential = (lib.mapAttrsToList (name: k: "${credName name}:${k.file}") cfg.keys) ++ [
+      "s3-access-key:${cfg.s3.accessKeyFile}"
+      "s3-secret-key:${cfg.s3.secretKeyFile}"
+      "login-kdf-key:${cfg.loginKdfKeyFile}"
+    ];
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateDevices = true;
+    NoNewPrivileges = true;
+    RestrictAddressFamilies = [
+      "AF_INET"
+      "AF_INET6"
+      "AF_UNIX"
+    ];
+  };
 in
 {
   options.services.xotero = {
@@ -302,6 +363,27 @@ in
     };
 
     streaming.enable = lib.mkEnableOption "personal item notifications over WebSocket";
+
+    blobCollection = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Run `xotero maintenance gc --once` from xotero-gc.timer to delete
+          retired attachment blobs once their grace period ends. The collector
+          uses the server's environment, user and credentials.
+        '';
+      };
+      schedule = lib.mkOption {
+        type = lib.types.str;
+        default = "hourly";
+        example = "*-*-* 03:00:00";
+        description = ''
+          systemd calendar expression (OnCalendar) for the blob collector.
+          Each run starts up to 10 minutes after the scheduled time.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -343,72 +425,37 @@ in
       after = [
         "network.target"
       ]
-      ++ lib.optional cfg.createLocalDatabase "postgresql-setup.service"
+      ++ localDatabaseUnits
       ++ lib.optional cfg.translationServer.enable "xotero-translation.service";
       wants = lib.optional cfg.translationServer.enable "xotero-translation.service";
-      requires = lib.optional cfg.createLocalDatabase "postgresql-setup.service";
+      requires = localDatabaseUnits;
+      environment = unitEnvironment;
 
-      environment = {
-        XOTERO_BIND = cfg.bind;
-        XOTERO_STREAMING = lib.boolToString cfg.streaming.enable;
-        XOTERO_PUBLIC_URL = cfg.publicUrl;
-        XOTERO_DATABASE_URL = cfg.database;
-        XOTERO_S3_ENDPOINT = cfg.s3.endpoint;
-        XOTERO_S3_REGION = cfg.s3.region;
-        XOTERO_S3_BUCKET = cfg.s3.bucket;
-        XOTERO_S3_PATH_STYLE = lib.boolToString cfg.s3.pathStyle;
-        XOTERO_S3_PRESIGN_TTL = toString cfg.s3.presignTtl;
-        XOTERO_UPLOAD_CONCURRENCY = toString cfg.uploadConcurrency;
-        XOTERO_UPLOAD_PARTS = toString cfg.uploadParts;
-        XOTERO_UPLOAD_MAX_BYTES = toString cfg.uploadMaxBytes;
-        XOTERO_UPLOAD_TIMEOUT = toString cfg.uploadTimeout;
-        # %d expands to the systemd credentials directory at runtime.
-        XOTERO_S3_ACCESS_KEY_FILE = "%d/s3-access-key";
-        XOTERO_S3_SECRET_KEY_FILE = "%d/s3-secret-key";
-        XOTERO_LOGIN_KDF_KEY_FILE = "%d/login-kdf-key";
-        RUST_LOG = "info";
-      }
-      // lib.optionalAttrs (cfg.databasePoolMaxConnections != null) {
-        XOTERO_DB_POOL_MAX_CONNECTIONS = toString cfg.databasePoolMaxConnections;
-      }
-      // lib.optionalAttrs (cfg.databasePoolAcquireTimeoutSeconds != null) {
-        XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS = toString cfg.databasePoolAcquireTimeoutSeconds;
-      }
-      // lib.optionalAttrs (cfg.webLibraryOrigin != null) {
-        XOTERO_WEB_LIBRARY_ORIGIN = cfg.webLibraryOrigin;
-      }
-      // lib.optionalAttrs (cfg.keys != { }) {
-        XOTERO_KEYS = keyManifest;
-      }
-      // lib.optionalAttrs (cfg.recoveryUserId != null) {
-        XOTERO_RECOVERY_USER_ID = toString cfg.recoveryUserId;
-      }
-      // lib.optionalAttrs cfg.translationServer.enable {
-        XOTERO_TRANSLATION_ADDR = "127.0.0.1:${toString translationPort}";
-      };
-
-      serviceConfig = {
+      serviceConfig = unitServiceConfig // {
         ExecStart = "${utils.escapeSystemdExecArg (lib.getExe cfg.package)} serve";
-        User = cfg.user;
-        Group = cfg.user;
-        LoadCredential = (lib.mapAttrsToList (name: k: "${credName name}:${k.file}") cfg.keys) ++ [
-          "s3-access-key:${cfg.s3.accessKeyFile}"
-          "s3-secret-key:${cfg.s3.secretKeyFile}"
-          "login-kdf-key:${cfg.loginKdfKeyFile}"
-        ];
         Restart = "on-failure";
         RestartPreventExitStatus = [ 78 ];
+      };
+    };
 
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        NoNewPrivileges = true;
-        RestrictAddressFamilies = [
-          "AF_INET"
-          "AF_INET6"
-          "AF_UNIX"
-        ];
+    systemd.services.xotero-gc = lib.mkIf cfg.blobCollection.enable {
+      description = "Collect retired xotero blobs";
+      after = [ "network.target" ] ++ localDatabaseUnits;
+      requires = localDatabaseUnits;
+      environment = unitEnvironment;
+
+      serviceConfig = unitServiceConfig // {
+        Type = "oneshot";
+        ExecStart = "${utils.escapeSystemdExecArg (lib.getExe cfg.package)} maintenance gc --once";
+      };
+    };
+
+    systemd.timers.xotero-gc = lib.mkIf cfg.blobCollection.enable {
+      description = "Collect retired xotero blobs on a schedule";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = cfg.blobCollection.schedule;
+        RandomizedDelaySec = "10m";
       };
     };
 

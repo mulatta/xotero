@@ -690,6 +690,29 @@ with subtest("first administrator is registered separately before serving"):
     assert http_code("/keys/current", recovery) == "200"
 
 
+with subtest("the scheduled collector deletes a due retired blob beside the server"):
+    timer = machine.succeed(
+        "systemctl show -p ActiveState -p TimersCalendar xotero-gc.timer"
+    )
+    assert "ActiveState=active" in timer, timer
+    assert "OnCalendar=*-*-* *:00:00" in timer, timer
+    retired_key = "libraries/1/uploads/33333333333333333333333333333333"
+    machine.succeed(
+        f"printf 'scheduled witness' | aws s3 cp - s3://zotero/{retired_key}"
+    )
+    psql(
+        f"insert into blob_retirements (blob_key, not_before) values ('{retired_key}', now())"
+    )
+    machine.succeed("systemctl start xotero-gc.service")
+    assert (
+        psql(f"select state from blob_retirements where blob_key='{retired_key}'")
+        == "deleted"
+    )
+    machine.fail(f"aws s3api head-object --bucket zotero --key {retired_key}")
+    machine.succeed("systemctl is-active xotero.service")
+    assert http_code("/keys/current", recovery) == "200"
+
+
 with subtest("a one-shot install reads only the external database credential"):
     recreate_database("external_install")
     credential_file = "/run/xotero-init-pgpass"
