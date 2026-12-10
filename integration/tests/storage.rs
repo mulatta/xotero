@@ -598,19 +598,14 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
             StatusCode::INTERNAL_SERVER_ERROR,
             "{registration:?}"
         );
-        let retained = if *status != Some(503) {
-            format!("expires_at = '{authorized_until}'::timestamptz")
-        } else {
-            format!(
-                "expires_at between clock_timestamp() + interval '{} seconds'
-                     and clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds'",
-                UPLOAD_TIMEOUT - 10
-            )
-        };
         assert_eq!(
             server.sql(&format!(
-                "select state || ' ' || ({retained})::text
+                "select state || ' ' || (expires_at
+                   between '{authorized_until}'::timestamptz + interval '{} seconds'
+                       and clock_timestamp() + interval '{} seconds')::text
                  from pending_uploads where blob_key = '{}'",
+                2 * UPLOAD_TIMEOUT - 10,
+                2 * UPLOAD_TIMEOUT,
                 pending.blob
             )),
             "discarded true",

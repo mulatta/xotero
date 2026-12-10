@@ -122,11 +122,11 @@ rechecks the original upload authority inside the transaction.
 Removed blobs enter `blob_retirements`, so issued pre-signed URLs can expire
 before deletion. Cleanup deletes the objects of an unregistered upload after
 its pending row expires, when its signed form has long expired. RustFS can
-finish a copy after xotero stops waiting for it. When a registration copy times
-out or fails in a way that does not rule out a write, its pending row expires
-no earlier than one upload timeout later, and cleanup then deletes the objects
-once. A copy refused with 403, or one that never reached the bucket, keeps the
-original expiry.
+finish a copy after xotero stops waiting for it. So when registration claims an
+upload, its pending row expires no earlier than two upload timeouts later: one
+for the registration's own deadline and one for a late write. After that,
+cleanup deletes the objects once and removes the row, whatever state the
+registration left it in.
 
 ## Schema metadata
 

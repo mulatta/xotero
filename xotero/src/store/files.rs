@@ -644,12 +644,19 @@ pub async fn pending_upload(
     Ok(row.map(pending_upload_from_row))
 }
 
-pub async fn claim_pending_upload(pool: &PgPool, token_hash: &[u8]) -> sqlx::Result<bool> {
+pub async fn claim_pending_upload(
+    pool: &PgPool,
+    token_hash: &[u8],
+    upload_timeout: std::time::Duration,
+) -> sqlx::Result<bool> {
+    // S3 may apply a request abandoned at the deadline up to one more timeout later.
     let changed = sqlx::query(
-        "update pending_uploads set state = 'uploading' \
+        "update pending_uploads set state = 'uploading', \
+             expires_at = greatest(expires_at, clock_timestamp() + make_interval(secs => $2)) \
          where token_hash = $1 and state = 'authorized' and expires_at > now()",
     )
     .bind(token_hash)
+    .bind((upload_timeout * 2).as_secs_f64())
     .execute(pool)
     .await?
     .rows_affected();
@@ -750,7 +757,7 @@ pub async fn claim_pending_upload_garbage(
              where created_at <= $2::text::timestamptz \
                and (gc_attempted_at is null or gc_attempted_at < $2::text::timestamptz) \
                and expires_at <= $2::text::timestamptz \
-               and (state in ('authorized', 'uploaded', 'discarded') \
+               and (state in ('authorized', 'uploading', 'uploaded', 'discarded') \
                 or (state = 'deleting' \
                     and coalesce(gc_attempted_at, '-infinity') \
                         < $2::text::timestamptz - interval '1 minute')) \
