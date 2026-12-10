@@ -224,7 +224,7 @@ async fn run(command: Command) {
     let config = Arc::new(Config::from_env());
     std::sync::LazyLock::force(&metadata::SCHEMA);
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
-    store::reset_interrupted_pending_uploads(&mut startup)
+    store::reset_interrupted_pending_uploads(&mut startup, config.upload_timeout)
         .await
         .expect("recover interrupted uploads");
     let pool = config

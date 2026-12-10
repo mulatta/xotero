@@ -20,6 +20,7 @@ use crate::support::upload::Upload;
 
 const LIBRARY: Library = Library::User(OWNER);
 const GC_TIMEOUT: Duration = Duration::from_secs(30);
+const UPLOAD_TIMEOUT: u32 = 60;
 const BLOB_LOCK_NAMESPACE: i64 = 1_481_593_922;
 
 fn writer() -> ApiToken {
@@ -542,7 +543,11 @@ async fn pdf_delta_stores_a_multipart_object_under_an_encoded_key() {
 #[tokio::test]
 async fn provider_failures_never_publish_or_mark_uploads_complete() {
     let services = Services::dedicated().await;
-    let server = Server::start(&services, config())
+    let config = ServerConfig {
+        upload_timeout: Some(UPLOAD_TIMEOUT),
+        ..config()
+    };
+    let server = Server::start(&services, config)
         .await
         .expect("server starts");
     let api = server.api();
@@ -566,6 +571,13 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
     for (status, pending) in &refused {
         provider.set_mode(Mode::Refuse(*status));
         let before = server.library_version(OWNER_LIBRARY);
+        let authorized_until = server.sql(&format!(
+            "with shortened as (
+               update pending_uploads set expires_at = clock_timestamp() + interval '10 seconds'
+               where blob_key = '{}' returning expires_at)
+             select expires_at::text from shortened",
+            pending.blob
+        ));
         let registration = spawn_register(&server, item, &pending.token)
             .await
             .expect("registration task");
@@ -574,13 +586,23 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
             StatusCode::INTERNAL_SERVER_ERROR,
             "{registration:?}"
         );
+        let retained = if *status == 403 {
+            format!("expires_at = '{authorized_until}'::timestamptz")
+        } else {
+            format!(
+                "expires_at between clock_timestamp() + interval '{} seconds'
+                     and clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds'",
+                UPLOAD_TIMEOUT - 10
+            )
+        };
         assert_eq!(
             server.sql(&format!(
-                "select state || ' ' || (expires_at = 'infinity'::timestamptz)::text
+                "select state || ' ' || ({retained})::text
                  from pending_uploads where blob_key = '{}'",
                 pending.blob
             )),
-            "discarded true"
+            "discarded true",
+            "{status}"
         );
         assert_eq!(
             register(&api, item, &pending.token).await,

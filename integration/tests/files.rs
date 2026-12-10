@@ -14,6 +14,7 @@ use crate::support::write_report::{Outcome, WriteReport};
 const PERSONAL: Library = Library::User(OWNER);
 const ATTACHMENT: &str = "ATTACH22";
 const PRESIGN_TTL: u32 = 120;
+const UPLOAD_TIMEOUT: u32 = 300;
 const HELLO: &[u8] = b"hello";
 const WORLD: &[u8] = b"world";
 const MTIME: &str = "1700000000000";
@@ -32,6 +33,7 @@ fn config() -> ServerConfig {
         vec![KeySpec::read_only(&reader())],
     );
     config.presign_ttl = Some(PRESIGN_TTL);
+    config.upload_timeout = Some(UPLOAD_TIMEOUT);
     config
 }
 
@@ -256,10 +258,6 @@ fn pending_count(server: &Server, filter: &str) -> String {
     server.sql(&format!(
         "select count(*) from pending_uploads where {filter}"
     ))
-}
-
-fn expiring_uploads(server: &Server) -> String {
-    pending_count(server, "expires_at <> 'infinity'::timestamptz")
 }
 
 #[tokio::test]
@@ -714,15 +712,20 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
         "t"
     );
     server.sql(&format!(
-        "update pending_uploads set state = 'uploading' where {attachment_rows}"
+        "update pending_uploads
+         set state = 'uploading', expires_at = clock_timestamp() + interval '1 minute'
+         where {attachment_rows}"
     ));
 
     let server = restart(server).await;
     let api = server.api();
     assert_eq!(
         server.sql(&format!(
-            "select string_agg(state || ':' || (expires_at = 'infinity'::timestamptz)::text, ',')
-             from pending_uploads where {attachment_rows}"
+            "select string_agg(state || ':' || (expires_at
+               between clock_timestamp() + interval '{} seconds'
+                   and clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds')::text, ',')
+             from pending_uploads where {attachment_rows}",
+            UPLOAD_TIMEOUT - 60
         )),
         "discarded:true"
     );
@@ -746,11 +749,10 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
     let registered = register(&api, ATTACHMENT, replacing, &replacement.key).await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
     assert_eq!(
-        pending_count(
-            &server,
-            &format!("{attachment_rows} and expires_at <> 'infinity'::timestamptz")
-        ),
-        "0"
+        server.sql(&format!(
+            "select string_agg(state, ',') from pending_uploads where {attachment_rows}"
+        )),
+        "discarded"
     );
     assert_served(&server, ATTACHMENT, WORLD).await;
     assert_eq!(
@@ -800,7 +802,7 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
     ));
 
     let server = restart(server).await;
-    assert_eq!(expiring_uploads(&server), "0");
+    assert_eq!(pending_count(&server, "true"), "0");
     assert!(
         !server.bucket().contains(&expired_blob).await,
         "{expired_blob}"
@@ -821,9 +823,9 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
                 now() - interval '2 hours', now() - interval '1 hour'
          from generate_series(1, 33) as i"
     ));
-    assert_eq!(expiring_uploads(&server), "33");
+    assert_eq!(pending_count(&server, "true"), "33");
     let server = restart(server).await;
-    assert_eq!(expiring_uploads(&server), "0");
+    assert_eq!(pending_count(&server, "true"), "0");
 }
 
 #[tokio::test]

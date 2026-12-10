@@ -20,6 +20,8 @@ const OTHER: &[u8] = b"other";
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(20);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(5);
 const CLEANUP_TICK_TIMEOUT: Duration = Duration::from_secs(90);
+const UPLOAD_TIMEOUT: u32 = 3;
+const SLOT_HOLD: Duration = Duration::from_secs(1);
 
 fn stream() -> ObjectKey {
     ObjectKey::new("STREAM22")
@@ -48,8 +50,8 @@ fn file_path(item: ObjectKey) -> String {
     LIBRARY.path(&format!("/items/{item}/file"))
 }
 
-async fn start<'s>(services: &'s Services, relay: &StorageRelay) -> Server<'s> {
-    let server = Server::start(services, config(relay))
+async fn start(services: &Services, config: ServerConfig) -> Server<'_> {
+    let server = Server::start(services, config)
         .await
         .expect("server starts");
     let version = server.library_version(OWNER_LIBRARY);
@@ -237,7 +239,7 @@ fn backend_deleted(relay: &StorageRelay, blob: &str) -> bool {
 async fn startup_cleanup_attempts_each_retained_candidate_once_per_pass() {
     let services = Services::dedicated().await;
     let relay = StorageRelay::start(services.s3_endpoint());
-    let server = start(&services, &relay).await;
+    let server = start(&services, config(&relay)).await;
     let tenant = server.bucket_name().to_owned();
     let prefix = format!("libraries/{OWNER_LIBRARY}/uploads/pass-");
     server.sql(
@@ -257,10 +259,13 @@ async fn startup_cleanup_attempts_each_retained_candidate_once_per_pass() {
          select decode(md5('pass-' || i) || md5('pass-' || i), 'hex'),
            {OWNER_LIBRARY}, decode(repeat('00', 32), 'hex'), {OWNER},
            '{item}', '{prefix}' || i, repeat('0', 32), repeat('0', 32), 'pass', 0, 0,
-           'discarded', now() - interval '2 hours', 'infinity'
+           'discarded', now() - interval '2 hours', now() - interval '1 hour'
          from generate_series(1, 33) as i",
         item = stream(),
     ));
+    for i in 1..=33 {
+        relay.refuse_deletes(&format!("{prefix}{i}"), true);
+    }
     let attempts = |events: &[Event]| -> Vec<String> {
         events
             .iter()
@@ -274,7 +279,7 @@ async fn startup_cleanup_attempts_each_retained_candidate_once_per_pass() {
             })
             .collect()
     };
-    relay.hold_nth_delete(&prefix, 65);
+    relay.hold_nth_delete(&prefix, 33);
     let restarted = server.restart(config(&relay));
     let advance = async {
         let events = relay
@@ -289,10 +294,10 @@ async fn startup_cleanup_attempts_each_retained_candidate_once_per_pass() {
                 &tenant,
                 &format!(
                     "select count(*) from pending_uploads \
-                     where blob_key like '{prefix}%' and state = 'discarded'"
+                     where blob_key like '{prefix}%' and state = 'deleting'"
                 )
             ),
-            "32"
+            "33"
         );
         services.psql(
             &tenant,
@@ -309,9 +314,22 @@ async fn startup_cleanup_attempts_each_retained_candidate_once_per_pass() {
     assert_eq!(
         server.sql(&format!(
             "select count(*) from pending_uploads \
-             where blob_key like '{prefix}%' and state = 'discarded' and expires_at = 'infinity'"
+             where blob_key like '{prefix}%' and state = 'deleting'"
         )),
         "33"
+    );
+    for i in 1..=33 {
+        relay.refuse_deletes(&format!("{prefix}{i}"), false);
+    }
+    let server = server
+        .restart(config(&relay))
+        .await
+        .expect("server listens after the retry pass");
+    assert_eq!(
+        server.sql(&format!(
+            "select count(*) from pending_uploads where blob_key like '{prefix}%'"
+        )),
+        "0"
     );
     server.sql("update clock_shift set shift = interval '0'");
     assert_serves(&server, unrelated(), FIRST).await;
@@ -321,7 +339,7 @@ async fn startup_cleanup_attempts_each_retained_candidate_once_per_pass() {
 async fn upload_approval_does_not_wait_for_expired_candidate_cleanup() {
     let services = Services::dedicated().await;
     let relay = StorageRelay::start(services.s3_endpoint());
-    let server = start(&services, &relay).await;
+    let server = start(&services, config(&relay)).await;
     let bucket = server.bucket();
     let hello = md5_hex(HELLO);
     store(&server, stream(), None, HELLO).await;
@@ -387,4 +405,153 @@ async fn upload_approval_does_not_wait_for_expired_candidate_cleanup() {
     assert!(!bucket.contains(&staged).await);
     assert_serves(&server, stream(), HELLO).await;
     assert_serves(&server, unrelated(), FIRST).await;
+}
+
+#[tokio::test]
+async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes() {
+    let services = Services::dedicated().await;
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let bounded = || ServerConfig {
+        upload_timeout: Some(UPLOAD_TIMEOUT),
+        ..config(&relay)
+    };
+    let server = start(&services, bounded()).await;
+    let bucket = server.bucket();
+    let late = authorize(&server, stream(), None, HELLO.len(), &md5_hex(HELLO)).await;
+    let uploaded = late.form.send(&server.api(), HELLO).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let staged = format!("{}.post", late.blob);
+    let authorized_until = server.sql(&format!(
+        "with shortened as (
+           update pending_uploads
+           set expires_at = clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds'
+           where blob_key = '{}' returning expires_at)
+         select expires_at::text from shortened",
+        late.blob
+    ));
+    relay.hold(Stage::Copy, &late.blob);
+    assert_eq!(
+        register(&server, stream(), &late.token).await,
+        StatusCode::REQUEST_TIMEOUT
+    );
+    assert_eq!(
+        server.sql(&format!(
+            "select state || ' ' || (expires_at
+               between '{authorized_until}'::timestamptz + interval '{} seconds'
+                   and clock_timestamp() + interval '{UPLOAD_TIMEOUT} seconds')::text
+             from pending_uploads where blob_key = '{}'",
+            UPLOAD_TIMEOUT - 1,
+            late.blob
+        )),
+        "discarded true"
+    );
+
+    relay.release(Stage::Copy, &late.blob);
+    relay
+        .wait_for(&Event::Late {
+            stage: Stage::Copy,
+            key: late.blob.clone(),
+            status: 200,
+        })
+        .await;
+    assert_eq!(bucket.md5(&late.blob).await, Some(md5_hex(HELLO)));
+    assert_eq!(
+        register(&server, stream(), &late.token).await,
+        StatusCode::BAD_REQUEST
+    );
+    let unpublished = server
+        .api()
+        .get(&file_path(stream()))
+        .key(&writer())
+        .send()
+        .await;
+    assert_eq!(unpublished.status, StatusCode::NOT_FOUND, "{unpublished:?}");
+
+    let deadline = Instant::now() + TRANSITION_TIMEOUT;
+    while server.sql(&format!(
+        "select count(*) from pending_uploads \
+         where blob_key = '{}' and expires_at > clock_timestamp()",
+        late.blob
+    )) != "0"
+    {
+        assert!(Instant::now() < deadline, "{} never expired", late.blob);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let server = server
+        .restart(bounded())
+        .await
+        .expect("server listens after the cleanup pass");
+    assert_eq!(rows(&server, &late.blob), "0");
+    for key in [&late.blob, &staged] {
+        assert!(!bucket.contains(key).await, "{key} outlived the cleanup");
+    }
+    assert!(backend_deleted(&relay, &late.blob));
+    assert_serves(&server, unrelated(), FIRST).await;
+}
+
+#[tokio::test]
+async fn one_upload_slot_holds_a_second_seal_until_the_first_finishes() {
+    let services = Services::dedicated().await;
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let server = start(
+        &services,
+        ServerConfig {
+            upload_concurrency: Some(1),
+            ..config(&relay)
+        },
+    )
+    .await;
+    let first = authorize(&server, stream(), None, HELLO.len(), &md5_hex(HELLO)).await;
+    let second = authorize(
+        &server,
+        unrelated(),
+        Some(&md5_hex(FIRST)),
+        OTHER.len(),
+        &md5_hex(OTHER),
+    )
+    .await;
+    for (upload, content) in [(&first, HELLO), (&second, OTHER)] {
+        let uploaded = upload.form.send(&server.api(), content).await;
+        assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    }
+    let held = Event::Held {
+        stage: Stage::Copy,
+        key: first.blob.clone(),
+        bytes: 0,
+    };
+    relay.hold(Stage::Copy, &first.blob);
+    let (first_status, second_status, ()) = tokio::join!(
+        register(&server, stream(), &first.token),
+        async {
+            relay.wait_for(&held).await;
+            register(&server, unrelated(), &second.token).await
+        },
+        async {
+            relay.wait_for(&held).await;
+            tokio::time::sleep(SLOT_HOLD).await;
+            assert_eq!(state(&server, &second.blob), "authorized");
+            relay.release(Stage::Copy, &first.blob);
+        },
+    );
+    assert_eq!(
+        (first_status, second_status),
+        (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT)
+    );
+    let events = relay.events();
+    let position = |wanted: &Event| events.iter().position(|event| event == wanted);
+    let first_copied = position(&Event::Late {
+        stage: Stage::Copy,
+        key: first.blob.clone(),
+        status: 200,
+    });
+    let second_copy = position(&Event::Request {
+        method: "PUT".to_owned(),
+        key: second.blob.clone(),
+    });
+    assert!(
+        matches!((first_copied, second_copy), (Some(first), Some(second)) if first < second),
+        "{events:?}"
+    );
+    assert_serves(&server, stream(), HELLO).await;
+    assert_serves(&server, unrelated(), OTHER).await;
 }

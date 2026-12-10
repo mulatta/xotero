@@ -29,6 +29,8 @@ pub struct ServerConfig {
     pub s3_endpoint: Option<String>,
     pub database_socket_dir: Option<PathBuf>,
     pub database_pool_limits: Option<DatabasePoolLimits>,
+    pub upload_timeout: Option<u32>,
+    pub upload_concurrency: Option<u32>,
 }
 
 pub struct DatabasePoolLimits {
@@ -69,6 +71,8 @@ impl ServerConfig {
             s3_endpoint: None,
             database_socket_dir: None,
             database_pool_limits: None,
+            upload_timeout: None,
+            upload_concurrency: None,
         }
     }
 
@@ -111,6 +115,12 @@ impl ServerConfig {
         ];
         if let Some(ttl) = self.presign_ttl {
             env.push(("XOTERO_S3_PRESIGN_TTL", ttl.to_string()));
+        }
+        if let Some(seconds) = self.upload_timeout {
+            env.push(("XOTERO_UPLOAD_TIMEOUT", seconds.to_string()));
+        }
+        if let Some(permits) = self.upload_concurrency {
+            env.push(("XOTERO_UPLOAD_CONCURRENCY", permits.to_string()));
         }
         if let Some(limits) = &self.database_pool_limits {
             env.push((

@@ -102,6 +102,16 @@ impl Storage {
         }
     }
 
+    /// A refused or unsent copy request cannot commit later. Any other failure
+    /// may: RustFS finishes a copy whose client went away.
+    pub fn copy_refused(error: &S3Error) -> bool {
+        match error {
+            S3Error::HttpFailWithBody(status, _) => *status == 403,
+            S3Error::Reqwest(error) => error.is_connect(),
+            _ => false,
+        }
+    }
+
     pub async fn put<R: tokio::io::AsyncRead + Unpin + Send + ?Sized>(
         &self,
         key: &str,

@@ -2897,7 +2897,7 @@ try:
     )
     uncertain, uncertain_blob = candidate("UNCERT22", b"uncertain candidate bytes")
     sql(
-        "update pending_uploads set state='discarded',expires_at='infinity' where token_hash=%s",
+        "update pending_uploads set state='discarded' where token_hash=%s",
         (hashlib.sha256(uncertain.encode()).digest(),),
     )
     before = sql("select version from library where id=%s", (glib,))
@@ -3059,13 +3059,13 @@ try:
     assert cleanup.returncode == 0, cleanup.stdout
     assert download(signed_url) == (200, b"registered group bytes")
     assert sql(
-        "select state,expires_at='infinity'::timestamptz from pending_uploads where blob_key=%s",
+        "select state,expires_at>clock_timestamp() from pending_uploads where blob_key=%s",
         (uncertain_blob,),
     ) == [("discarded", True)]
     sql(
         """update pending_uploads set created_at=clock_timestamp()-interval '2 hours',
-        expires_at=clock_timestamp()-interval '1 hour' where blob_key=%s""",
-        (pending_blob,),
+        expires_at=clock_timestamp()-interval '1 hour' where blob_key in (%s,%s)""",
+        (pending_blob, uncertain_blob),
     )
     status, body, _ = data_call(
         "POST",
@@ -3086,9 +3086,10 @@ try:
     assert isinstance(upload_key, str) and upload_key
     deadline = time.monotonic() + 90
     while sql(
-        "select blob_key from pending_uploads where blob_key=%s", (pending_blob,)
+        "select blob_key from pending_uploads where blob_key in (%s,%s)",
+        (pending_blob, uncertain_blob),
     ):
-        assert time.monotonic() < deadline, "expired pending upload was not removed"
+        assert time.monotonic() < deadline, "expired pending uploads were not removed"
         time.sleep(0.25)
     staged = (pending_blob + ".post", uncertain_blob + ".post")
     for blob in (pending_blob, uncertain_blob, *staged):

@@ -89,6 +89,7 @@ impl Request {
             "DELETE" if self.has_param("uploadId") => Forward::Abort,
             "POST" if self.has_param("uploads") => Forward::Gated(Stage::Initiation),
             "POST" if self.has_param("uploadId") => Forward::Gated(Stage::Completion),
+            "PUT" if self.header("x-amz-copy-source").is_some() => Forward::Gated(Stage::Copy),
             "PUT" if self.has_param("partNumber") => Forward::Part,
             _ => Forward::Plain,
         };
@@ -276,6 +277,7 @@ pub enum Stage {
     AfterDelete,
     Initiation,
     Completion,
+    Copy,
     PartReply,
 }
 

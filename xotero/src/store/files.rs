@@ -644,15 +644,15 @@ pub async fn claim_pending_upload(pool: &PgPool, token_hash: &[u8]) -> sqlx::Res
 pub async fn discard_pending_upload(
     pool: &PgPool,
     token_hash: &[u8],
-    uncertain: bool,
+    retain: std::time::Duration,
 ) -> sqlx::Result<()> {
     sqlx::query(
         "update pending_uploads set state = 'discarded', gc_attempted_at = null, \
-             expires_at = case when $2 then 'infinity'::timestamptz else expires_at end \
+             expires_at = greatest(expires_at, clock_timestamp() + make_interval(secs => $2)) \
          where token_hash = $1 and state = 'uploading'",
     )
     .bind(token_hash)
-    .bind(uncertain)
+    .bind(retain.as_secs_f64())
     .execute(pool)
     .await?;
     Ok(())
@@ -696,15 +696,14 @@ pub async fn mark_pending_upload_uploaded(
 
 pub async fn reset_interrupted_pending_uploads(
     connection: &mut sqlx::PgConnection,
+    retain: std::time::Duration,
 ) -> sqlx::Result<()> {
-    // Infinite expiry is a non-purgeable cleanup identity, never a live token:
-    // Discarded/Deleting cannot publish. Remote initiation may finish after a
-    // canceled request's first empty listing, so uncertain identities survive.
     sqlx::query(
-        "update pending_uploads set state = 'discarded', expires_at = 'infinity', \
-             gc_attempted_at = null \
-         where state = 'uploading' or expires_at = 'infinity'::timestamptz",
+        "update pending_uploads set state = 'discarded', gc_attempted_at = null, \
+             expires_at = greatest(expires_at, clock_timestamp() + make_interval(secs => $1)) \
+         where state = 'uploading'",
     )
+    .bind(retain.as_secs_f64())
     .execute(connection)
     .await?;
     Ok(())
@@ -727,20 +726,16 @@ pub async fn claim_pending_upload_garbage(
     limit: i64,
     cutoff: &str,
 ) -> sqlx::Result<Vec<PendingUploadGarbage>> {
-    // Retained identities recur, but a pass must not revisit its own attempts.
-    // The global fence also covers expired registration changing Deleting to
-    // Discarded; monotonic attempts preserve it across overlapping passes.
+    // A pass must not revisit its own attempts. The global fence also covers
+    // expired registration changing Deleting to Discarded; monotonic attempts
+    // preserve it across overlapping passes.
     let rows = sqlx::query(
         "with candidates as ( \
              select token_hash from pending_uploads \
              where created_at <= $2::text::timestamptz \
                and (gc_attempted_at is null or gc_attempted_at < $2::text::timestamptz) \
-               and (expires_at <= $2::text::timestamptz \
-                    or expires_at = 'infinity'::timestamptz) \
-               and ((state = 'discarded' and (expires_at <> 'infinity'::timestamptz \
-                    or gc_attempted_at is null \
-                    or gc_attempted_at < $2::text::timestamptz - interval '1 minute')) \
-                or (expires_at <= $2::text::timestamptz and state not in ('uploading', 'deleting')) \
+               and expires_at <= $2::text::timestamptz \
+               and (state in ('authorized', 'uploaded', 'discarded') \
                 or (state = 'deleting' \
                     and coalesce(gc_attempted_at, '-infinity') \
                         < $2::text::timestamptz - interval '1 minute')) \
@@ -770,19 +765,10 @@ pub async fn claim_pending_upload_garbage(
 }
 
 pub async fn delete_pending_upload_garbage(pool: &PgPool, token_hash: &[u8]) -> sqlx::Result<()> {
-    sqlx::query(
-        "with removed as ( \
-             delete from pending_uploads where token_hash = $1 and state = 'deleting' \
-                 and expires_at <> 'infinity'::timestamptz \
-         ) \
-         update pending_uploads set state = 'discarded', \
-             gc_attempted_at = greatest(gc_attempted_at, clock_timestamp()) \
-         where token_hash = $1 and state = 'deleting' \
-             and expires_at = 'infinity'::timestamptz",
-    )
-    .bind(token_hash)
-    .execute(pool)
-    .await?;
+    sqlx::query("delete from pending_uploads where token_hash = $1 and state = 'deleting'")
+        .bind(token_hash)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

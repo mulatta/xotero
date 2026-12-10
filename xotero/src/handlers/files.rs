@@ -513,8 +513,12 @@ pub(crate) async fn file_patch(
             Ok(Err(error)) => (s3_error("store PDF delta", error), true),
             Err(_) => (StatusCode::REQUEST_TIMEOUT.into_response(), true),
         };
-        if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, uncertain).await
-        {
+        let retain = if uncertain {
+            state.config.upload_timeout
+        } else {
+            std::time::Duration::ZERO
+        };
+        if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, retain).await {
             tracing::warn!(%error, "discard failed PDF delta");
         }
         response
@@ -765,26 +769,31 @@ async fn seal_upload(
     if !claimed {
         return Err(StatusCode::CONFLICT.into_response().into());
     }
-    let verified = tokio::time::timeout_at(deadline, async {
-        if !state
-            .storage
-            .copy_upload(&staging_key, &upload.blob_key)
-            .await?
-        {
-            return Ok(false);
-        }
-        state
-            .storage
-            .verify_object(
-                &upload.blob_key,
-                size,
-                &upload.upload_md5,
-                state.config.upload_timeout,
+    let copied = tokio::time::timeout_at(
+        deadline,
+        state.storage.copy_upload(&staging_key, &upload.blob_key),
+    )
+    .await;
+    let uncertain = match &copied {
+        Ok(Ok(_)) => false,
+        Ok(Err(error)) => !crate::s3::Storage::copy_refused(error),
+        Err(_) => true,
+    };
+    let verified = match copied {
+        Ok(Ok(true)) => {
+            tokio::time::timeout_at(
+                deadline,
+                state.storage.verify_object(
+                    &upload.blob_key,
+                    size,
+                    &upload.upload_md5,
+                    state.config.upload_timeout,
+                ),
             )
             .await
-    })
-    .await;
-    let uncertain = !matches!(verified, Ok(Ok(_)));
+        }
+        other => other,
+    };
     let failure = match verified {
         Ok(Ok(true)) => {
             match store::mark_pending_upload_uploaded(&state.pool, &token_hash, deadline).await {
@@ -801,7 +810,12 @@ async fn seal_upload(
         Ok(Err(error)) => s3_error("verify upload", error),
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
     };
-    if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, uncertain).await {
+    let retain = if uncertain {
+        state.config.upload_timeout
+    } else {
+        std::time::Duration::ZERO
+    };
+    if let Err(error) = store::discard_pending_upload(&state.pool, &token_hash, retain).await {
         tracing::warn!(%error, "discard failed upload");
     }
     Err(failure.into())
