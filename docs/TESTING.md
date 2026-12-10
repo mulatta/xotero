@@ -235,8 +235,8 @@ Attachments tab and a read-only member does not. In both browser modes, the
 group owner adds a file attachment to a group item and replaces the file of an
 existing group attachment. The check downloads both files and confirms that a
 sibling attachment is unchanged. A group member who can edit items but not
-files gets `403` on file upload authorization and on a delta upload. Those
-requests leave pending uploads and group items unchanged.
+files gets `403` on file upload authorization. The request leaves pending
+uploads and group items unchanged.
 Group member self-removal is deferred.
 
 The [PDF recognition check](../nix/checks/nixos-web-library/pdf_recognition.py)

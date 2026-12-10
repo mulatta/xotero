@@ -129,8 +129,9 @@ write grant in the transaction that saves the edit. A missing group item
 returns 404, including when the client supplies version zero.
 The group gateway also accepts `POST /items` to create items and
 `POST /items/<key>/file` for upload authorization and registration, as the
-personal gateway does. A delta upload uses `PATCH /items/<key>/file`. File
-requests require the group's `fileEditing` policy to allow the user:
+personal gateway does. A group file `PATCH` returns 405, as
+`private-group.file.patch.unsupported` records. File requests require the
+group's `fileEditing` policy to allow the user:
 `members` allows any member with write access, and `admins` allows the owner
 and admins. Otherwise the request returns 403 before the server records an
 upload.
