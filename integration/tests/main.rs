@@ -1,3 +1,4 @@
+mod file_contracts;
 mod files;
 mod fulltext;
 mod groups;
