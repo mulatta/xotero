@@ -10,6 +10,7 @@ use crate::support::ids::{ApiToken, GroupId, Library, LibraryId, LibraryVersion,
 use crate::support::seed::{self, BOB, BOB_LIBRARY};
 use crate::support::server::{Server, OWNER};
 use crate::support::services::Session;
+use crate::support::upload::Upload;
 
 const AUTHORITY_GROUP: GroupId = GroupId::new(808);
 const AUTHORITY_GROUP_LIBRARY: LibraryId = LibraryId::new(88);
@@ -188,17 +189,10 @@ async fn authorize(
         .send()
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{path}: {authorized:?}");
-    let upload = authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
-    let uploaded = api
-        .post(&format!("/uploads/{upload}"))
-        .body(payload.as_bytes().to_vec())
-        .send()
-        .await;
+    let upload = Upload::parse(&authorized.json());
+    let uploaded = upload.send(api, payload.as_bytes()).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{path}: {uploaded:?}");
-    upload
+    upload.key
 }
 
 async fn register(api: &Api, path: &str, key: &ApiToken, upload: &str) -> Response {

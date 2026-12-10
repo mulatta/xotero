@@ -8,6 +8,7 @@ use crate::support::seed::{self, BOB, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
 use crate::support::settings;
+use crate::support::upload::Upload;
 
 const GLOBAL_FIXTURES: &str = include_str!("../../contracts/data/global.json");
 const FIXTURE_ORIGIN: &str = "https://library.example.test";
@@ -920,21 +921,14 @@ async fn authorize_upload(api: &Api, item: &str, key: &ApiToken) -> Response {
         .await
 }
 
-async fn upload_key(api: &Api, item: &str, key: &ApiToken) -> String {
+async fn upload_key(api: &Api, item: &str, key: &ApiToken) -> Upload {
     let authorized = authorize_upload(api, item, key).await;
     assert_eq!(authorized.status, StatusCode::OK, "{item}: {authorized:?}");
-    authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned()
+    Upload::parse(&authorized.json())
 }
 
-async fn upload(api: &Api, upload: &str) -> StatusCode {
-    api.post(&format!("/uploads/{upload}"))
-        .body(b"hello".to_vec())
-        .send()
-        .await
-        .status
+async fn upload(api: &Api, upload: &Upload) -> StatusCode {
+    upload.send(api, b"hello").await.status
 }
 
 async fn register(api: &Api, item: &str, key: &ApiToken, upload: &str) -> StatusCode {
@@ -979,7 +973,7 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
            where library_id = {GROUP_LIBRARY} and kind = 'item' and key = 'STALAT22'"#
     ));
     assert_eq!(
-        register(&api, "STALAT22", owner, &stale_item).await,
+        register(&api, "STALAT22", owner, &stale_item.key).await,
         StatusCode::CONFLICT
     );
     assert_eq!(count(&server, "file", "STALAT22"), "0");
@@ -1011,7 +1005,7 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
     let api = server.api();
     revoke_group_writer(&server);
     assert_eq!(
-        register(&api, "XLDATT22", &writer, &revoked_before_register).await,
+        register(&api, "XLDATT22", &writer, &revoked_before_register.key).await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(count(&server, "file", "XLDATT22"), "0");
@@ -1023,7 +1017,7 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
     let owner_upload = upload_key(&api, "XLDATT22", owner).await;
     assert_eq!(upload(&api, &owner_upload).await, StatusCode::CREATED);
     assert_eq!(
-        register(&api, "XLDATT22", owner, &owner_upload).await,
+        register(&api, "XLDATT22", owner, &owner_upload.key).await,
         StatusCode::NO_CONTENT
     );
     assert_eq!(status(&api, &file, reader).await, StatusCode::FOUND);
@@ -1063,7 +1057,7 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
     let replacement = upload_key(&api, "XLDATT22", owner).await;
     assert_eq!(upload(&api, &replacement).await, StatusCode::CREATED);
     assert_eq!(
-        register(&api, "XLDATT22", owner, &replacement).await,
+        register(&api, "XLDATT22", owner, &replacement.key).await,
         StatusCode::NO_CONTENT
     );
 

@@ -8,6 +8,7 @@ use crate::support::ids::{ApiToken, Library, LibraryVersion};
 use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
+use crate::support::upload::Upload;
 use crate::support::write_report::{Outcome, WriteReport};
 
 const PERSONAL: Library = Library::User(OWNER);
@@ -146,7 +147,7 @@ async fn authorize_upload(
     precondition: Precondition<'_>,
     payload: &[u8],
     mtime: &str,
-) -> String {
+) -> Upload {
     let md5 = md5_hex(payload);
     let size = payload.len().to_string();
     let form = [
@@ -157,19 +158,13 @@ async fn authorize_upload(
     ];
     let authorized = authorize(api, item, precondition, &form).await;
     assert_eq!(authorized.status, StatusCode::OK, "{item}: {authorized:?}");
-    let token = authorized.json()["uploadKey"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{item}: {authorized:?}"))
-        .to_owned();
-    assert!(!token.is_empty() && token != item, "{item}: {token:?}");
-    token
-}
-
-async fn upload(api: &Api, token: &str, payload: &[u8]) -> Response {
-    api.post(&format!("/uploads/{token}"))
-        .body(payload.to_vec())
-        .send()
-        .await
+    let upload = Upload::parse(&authorized.json());
+    assert!(
+        !upload.key.is_empty() && upload.key != item,
+        "{item}: {:?}",
+        upload.key
+    );
+    upload
 }
 
 async fn register(api: &Api, item: &str, precondition: Precondition<'_>, token: &str) -> Response {
@@ -178,10 +173,10 @@ async fn register(api: &Api, item: &str, precondition: Precondition<'_>, token: 
 
 async fn store(server: &Server<'_>, item: &str, precondition: Precondition<'_>, payload: &[u8]) {
     let api = server.api();
-    let token = authorize_upload(&api, item, precondition, payload, MTIME).await;
-    let uploaded = upload(&api, &token, payload).await;
+    let upload = authorize_upload(&api, item, precondition, payload, MTIME).await;
+    let uploaded = upload.send(&api, payload).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{item}: {uploaded:?}");
-    let registered = register(&api, item, precondition, &token).await;
+    let registered = register(&api, item, precondition, &upload.key).await;
     assert_eq!(
         registered.status,
         StatusCode::NO_CONTENT,
@@ -315,8 +310,8 @@ async fn attachment_files_upload_register_and_expose_enclosures() {
     let item = get_json(&api, &item_path, &owner()).await;
     assert!(item["links"].get("enclosure").is_none(), "{item}");
 
-    let token = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
-    let uploaded = upload(&api, &token, HELLO).await;
+    let upload = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
+    let uploaded = upload.send(&api, HELLO).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let item = get_json(&api, &item_path, &owner()).await;
     assert!(item["links"].get("enclosure").is_none(), "{item}");
@@ -324,7 +319,7 @@ async fn attachment_files_upload_register_and_expose_enclosures() {
         get(&api, &file_path(ATTACHMENT), &owner()).await.status,
         StatusCode::NOT_FOUND
     );
-    let registered = register(&api, ATTACHMENT, Precondition::New, &token).await;
+    let registered = register(&api, ATTACHMENT, Precondition::New, &upload.key).await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
 
     let location = signed_location(&server, ATTACHMENT, HELLO).await;
@@ -615,10 +610,7 @@ async fn zotero_zip_attachment_preserves_original_metadata_and_compressed_bytes(
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
     let authorized = authorized.json();
     assert_eq!(authorized["contentType"], "application/zip", "{authorized}");
-    let token = authorized["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
+    let upload = Upload::parse(&authorized);
     for (zip_md5, zip_filename) in [(Some(zip_md5.as_str()), None), (None, Some("ZIPATT22.zip"))] {
         let half = send(form(zip_md5, zip_filename)).await;
         assert_eq!(half.status, StatusCode::BAD_REQUEST, "{half:?}");
@@ -628,14 +620,14 @@ async fn zotero_zip_attachment_preserves_original_metadata_and_compressed_bytes(
     let api = server.api();
     let mut corrupt = zip.clone();
     corrupt[0] = b'X';
-    let refused = upload(&api, &token, &corrupt).await;
+    let refused = upload.send(&api, &corrupt).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
-    let uploaded = upload(&api, &token, &zip).await;
+    let uploaded = upload.send(&api, &zip).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
 
     let server = restart(server).await;
     let api = server.api();
-    let registered = register(&api, ZIPPED, Precondition::New, &token).await;
+    let registered = register(&api, ZIPPED, Precondition::New, &upload.key).await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
     let redirect = get(&api, &file_path(ZIPPED), &owner()).await;
     assert_eq!(redirect.status, StatusCode::FOUND, "{redirect:?}");
@@ -687,8 +679,9 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
     let attachment_rows = format!("library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}'");
     assert_eq!(
         server.sql(&format!(
-            "select count(*) = 1 and bool_and(position('{abandoned}' in row_to_json(p)::text) = 0)
-             from pending_uploads p where {attachment_rows} and state = 'authorized'"
+            "select count(*) = 1 and bool_and(position('{}' in row_to_json(p)::text) = 0)
+             from pending_uploads p where {attachment_rows} and state = 'authorized'",
+            abandoned.key
         )),
         "t"
     );
@@ -705,16 +698,16 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
         )),
         "discarded:true"
     );
-    let late = upload(&api, &abandoned, WORLD).await;
+    let late = abandoned.send(&api, WORLD).await;
     assert_eq!(late.status, StatusCode::CONFLICT, "{late:?}");
-    let registered = register(&api, ATTACHMENT, Precondition::Missing, &abandoned).await;
+    let registered = register(&api, ATTACHMENT, Precondition::Missing, &abandoned.key).await;
     assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
     assert_served(&server, ATTACHMENT, HELLO).await;
 
     let replacement = authorize_upload(&api, ATTACHMENT, replacing, WORLD, "1700000000001").await;
-    let uploaded = upload(&api, &replacement, WORLD).await;
+    let uploaded = replacement.send(&api, WORLD).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
-    let repeated = upload(&api, &replacement, WORLD).await;
+    let repeated = replacement.send(&api, WORLD).await;
     assert_eq!(repeated.status, StatusCode::CONFLICT, "{repeated:?}");
     assert_served(&server, ATTACHMENT, HELLO).await;
 
@@ -724,7 +717,7 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
     let displaced = server.sql(&format!(
         "select blob_key from file where {attachment_rows}"
     ));
-    let registered = register(&api, ATTACHMENT, replacing, &replacement).await;
+    let registered = register(&api, ATTACHMENT, replacing, &replacement.key).await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
     assert_eq!(
         pending_count(
@@ -759,7 +752,7 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
         "1700000000002",
     )
     .await;
-    let uploaded = upload(&api, &expired, b"trash").await;
+    let uploaded = expired.send(&api, b"trash").await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let uploaded_rows = format!(
         "library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}' and state = 'uploaded'"
@@ -815,23 +808,23 @@ async fn serial_replacements_compare_and_swap_the_registered_md5() {
     let before = current(&server);
     let first = authorize_upload(&api, ATTACHMENT, replacing, b"first", "1700000000002").await;
     let other = authorize_upload(&api, ATTACHMENT, replacing, b"other", "1700000000003").await;
-    for (token, payload) in [(&first, b"first"), (&other, b"other")] {
-        let uploaded = upload(&api, token, payload).await;
+    for (upload, payload) in [(&first, b"first"), (&other, b"other")] {
+        let uploaded = upload.send(&api, payload).await;
         assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     }
 
-    let registered = register(&api, ATTACHMENT, replacing, &first).await;
+    let registered = register(&api, ATTACHMENT, replacing, &first.key).await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
     let after = LibraryVersion::new(before.get() + 1);
     assert_eq!(registered.version(), Ok(after));
     assert_eq!(current(&server), after);
 
-    let stale = register(&api, ATTACHMENT, replacing, &other).await;
+    let stale = register(&api, ATTACHMENT, replacing, &other.key).await;
     assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
     assert_eq!(stale.version(), Ok(after));
     assert_eq!(current(&server), after);
-    for token in [&other, &first] {
-        let spent = register(&api, ATTACHMENT, replacing, token).await;
+    for upload in [&other, &first] {
+        let spent = register(&api, ATTACHMENT, replacing, &upload.key).await;
         assert_eq!(spent.status, StatusCode::BAD_REQUEST, "{spent:?}");
         assert_eq!(current(&server), after);
     }
@@ -892,18 +885,15 @@ async fn file_endpoint_rejects_missing_preconditions_bad_hashes_and_keys() {
     )
     .await;
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
-    let token = authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
-    let mismatched = upload(&api, &token, HELLO).await;
+    let upload = Upload::parse(&authorized.json());
+    let mismatched = upload.send(&api, HELLO).await;
     assert_eq!(mismatched.status, StatusCode::BAD_REQUEST, "{mismatched:?}");
-    let registered = register(&api, "BADHASH2", Precondition::New, &token).await;
+    let registered = register(&api, "BADHASH2", Precondition::New, &upload.key).await;
     assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
 
     create_attachment(&server, "NQUPLQAD").await;
-    let token = authorize_upload(&api, "NQUPLQAD", Precondition::New, HELLO, "1").await;
-    let registered = register(&api, "NQUPLQAD", Precondition::New, &token).await;
+    let upload = authorize_upload(&api, "NQUPLQAD", Precondition::New, HELLO, "1").await;
+    let registered = register(&api, "NQUPLQAD", Precondition::New, &upload.key).await;
     assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
 
     for item in ["BADHASH2", "NQUPLQAD"] {
@@ -1095,16 +1085,13 @@ async fn group_enclosures_and_browser_attachment_urls_follow_the_current_read_gr
         .send()
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
-    let token = authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
-    let uploaded = upload(&api, &token, HELLO).await;
+    let upload = Upload::parse(&authorized.json());
+    let uploaded = upload.send(&api, HELLO).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let registered = api
         .post(&file)
         .key(key)
-        .form(&[("upload", token.as_str())])
+        .form(&[("upload", upload.key.as_str())])
         .send()
         .await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");

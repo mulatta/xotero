@@ -8,6 +8,7 @@ use crate::support::raw::{self, Framing};
 use crate::support::seed::{self, admission_snapshot, BOB, BOB_LIBRARY};
 use crate::support::server::{Server, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
+use crate::support::upload::Upload;
 
 const HELLO: &[u8] = b"hello";
 const WORLD: &[u8] = b"world";
@@ -59,7 +60,7 @@ async fn authorize(
     key: &ApiToken,
     condition: (&str, &str),
     payload: &[u8],
-) -> String {
+) -> Upload {
     let md5 = md5_hex(payload);
     let authorized = server
         .api()
@@ -75,11 +76,8 @@ async fn authorize(
         .send()
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{path}: {authorized:?}");
-    let upload = authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
-    assert_eq!(pending_md5(server, &upload), md5, "{path}");
+    let upload = Upload::parse(&authorized.json());
+    assert_eq!(pending_md5(server, &upload.key), md5, "{path}");
     upload
 }
 
@@ -102,9 +100,9 @@ async fn register(api: &Api, path: &str, key: &ApiToken, upload: &str) -> Respon
 async fn store_file(server: &Server<'_>, path: &str, key: &ApiToken, payload: &[u8]) {
     let api = server.api();
     let pending = authorize(server, path, key, ("If-None-Match", "*"), payload).await;
-    let uploaded = upload(&api, &pending, payload).await;
+    let uploaded = pending.send(&api, payload).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{path}: {uploaded:?}");
-    let registered = register(&api, path, key, &pending).await;
+    let registered = register(&api, path, key, &pending.key).await;
     assert_eq!(
         registered.status,
         StatusCode::NO_CONTENT,
@@ -211,16 +209,16 @@ async fn recovery_upload_cannot_cross_bootstrap_user_reconfiguration() {
         .await
         .expect("server restarts");
     let api = server.api();
-    let upload_path = format!("/uploads/{pending}");
+    let upload_path = format!("/uploads/{}", pending.key);
 
     let before = admission_snapshot(&server);
     assert_eq!(incomplete_upload(&server, &upload_path), 403);
     assert_eq!(admission_snapshot(&server), before);
-    let refused = upload(&api, &pending, WORLD).await;
+    let refused = upload(&api, &pending.key, WORLD).await;
     assert_refused(&server, &upload_path, &refused, &before);
 
     server.sql(&rebind(OWNER));
-    let uploaded = upload(&api, &pending, WORLD).await;
+    let uploaded = upload(&api, &pending.key, WORLD).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
 }
 
@@ -243,7 +241,7 @@ async fn revoked_key_cannot_finish_an_authorized_upload() {
         .await
         .expect("server restarts");
     let api = server.api();
-    let upload_path = format!("/uploads/{pending}");
+    let upload_path = format!("/uploads/{}", pending.key);
     let set_revoked = |revoked_at| {
         format!(
             "update api_keys set revoked_at = {revoked_at} where id = {}",
@@ -255,11 +253,11 @@ async fn revoked_key_cannot_finish_an_authorized_upload() {
     let before = admission_snapshot(&server);
     assert_eq!(incomplete_upload(&server, &upload_path), 403);
     assert_eq!(admission_snapshot(&server), before);
-    let refused = upload(&api, &pending, WORLD).await;
+    let refused = upload(&api, &pending.key, WORLD).await;
     assert_refused(&server, &upload_path, &refused, &before);
 
     server.sql(&set_revoked("null"));
-    let uploaded = upload(&api, &pending, WORLD).await;
+    let uploaded = upload(&api, &pending.key, WORLD).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
 }
 

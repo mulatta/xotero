@@ -8,6 +8,7 @@ use crate::support::ids::{ApiToken, Library, LibraryId};
 use crate::support::locks::{blocked_by, Holder};
 use crate::support::seed::{BOB, GROUP};
 use crate::support::server::Server;
+use crate::support::upload::Upload;
 
 const BULK_OUTCOMES: &str = include_str!("../fixtures/bulk-outcomes.json");
 
@@ -1052,19 +1053,10 @@ async fn upload(caller: &Caller, path: &str, payload: &[u8], replacing: Option<&
         .send()
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
-    let token = authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned();
-    let uploaded = caller
-        .api
-        .post(&format!("/uploads/{token}"))
-        .key(&caller.key)
-        .body(payload.to_vec())
-        .send()
-        .await;
+    let upload = Upload::parse(&authorized.json());
+    let uploaded = upload.send(&caller.api, payload).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
-    token
+    upload.key
 }
 
 async fn register(caller: &Caller, path: &str, token: &str) -> Response {

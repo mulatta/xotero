@@ -11,6 +11,7 @@ use crate::support::locks::{blocked_by, Holder};
 use crate::support::process::{NotReady, Probe, Process};
 use crate::support::server::{DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
+use crate::support::upload::Upload;
 
 const GLOBAL_FIXTURES: &str = include_str!("../../contracts/data/global.json");
 
@@ -80,20 +81,14 @@ async fn round_trip(api: &Api, key: &ApiToken, s3_endpoint: &str, bytes: &[u8]) 
         .send()
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
-    let authorization = authorized.json();
-    let upload_url = authorization["url"].as_str().expect("upload URL");
-    let upload_key = authorization["uploadKey"].as_str().expect("upload key");
-    let uploaded = api
-        .url(Method::POST, upload_url)
-        .body(bytes.to_vec())
-        .send()
-        .await;
-    assert!(uploaded.status.is_success(), "{uploaded:?}");
+    let upload = Upload::parse(&authorized.json());
+    let uploaded = upload.send(api, bytes).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let registered = api
         .post(&file)
         .key(key)
         .header("If-None-Match", "*")
-        .form(&[("upload", upload_key)])
+        .form(&[("upload", upload.key.as_str())])
         .send()
         .await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");

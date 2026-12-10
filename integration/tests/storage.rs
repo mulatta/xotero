@@ -15,6 +15,7 @@ use crate::support::s3_stub::{Event, FakeProvider, Mode, Stage, StorageRelay};
 use crate::support::seed::sha256_hex;
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
+use crate::support::upload::Upload;
 
 const LIBRARY: Library = Library::User(OWNER);
 const GC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,7 +84,7 @@ async fn authorize(
     item: ObjectKey,
     precondition: Precondition<'_>,
     declared: Declared<'_>,
-) -> String {
+) -> Upload {
     let (name, value) = match precondition {
         Precondition::Absent => ("If-None-Match", "*"),
         Precondition::Matches(md5) => ("If-Match", md5),
@@ -101,10 +102,7 @@ async fn authorize(
         .send()
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{item}: {authorized:?}");
-    authorized.json()["uploadKey"]
-        .as_str()
-        .expect("upload key")
-        .to_owned()
+    Upload::parse(&authorized.json())
 }
 
 async fn upload(api: &Api, token: &str, content: &[u8]) -> Response {
@@ -180,20 +178,24 @@ async fn stage(
         size: content.len(),
         mtime: "9",
     };
-    let token = authorize(&api, item, precondition, declared).await;
-    let token_hash = sha256_hex(token.as_bytes());
+    let upload = authorize(&api, item, precondition, declared).await;
+    let token_hash = sha256_hex(upload.key.as_bytes());
     if let Some(blob) = blob {
         server.sql(&format!(
             "update pending_uploads set blob_key = '{blob}' \
              where token_hash = decode('{token_hash}', 'hex')"
         ));
     }
-    let uploaded = upload(&api, &token, content).await;
+    let uploaded = upload.send(&api, content).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{item}: {uploaded:?}");
     let blob = server.sql(&format!(
         "select blob_key from pending_uploads where token_hash = decode('{token_hash}', 'hex')"
     ));
-    Candidate { token, blob, md5 }
+    Candidate {
+        token: upload.key,
+        blob,
+        md5,
+    }
 }
 
 async fn candidate(
@@ -440,7 +442,9 @@ async fn storage_sdk_round_trips_small_and_multipart_encoded_keys() {
             size: payload.len(),
             mtime: "1",
         };
-        let token = authorize(&api, item, Precondition::Absent, declared).await;
+        let token = authorize(&api, item, Precondition::Absent, declared)
+            .await
+            .key;
         server.sql(&format!(
             "update pending_uploads set blob_key = '{blob}' where item_key = '{item}'"
         ));
@@ -482,7 +486,9 @@ async fn storage_sdk_round_trips_small_and_multipart_encoded_keys() {
             size: payload.len(),
             mtime: "2",
         };
-        let cleanup = authorize(&api, item, Precondition::Matches(&digest), declared).await;
+        let cleanup = authorize(&api, item, Precondition::Matches(&digest), declared)
+            .await
+            .key;
         let cleanup_blob = format!("{blob}-cleanup");
         server.sql(&format!(
             "update pending_uploads set blob_key = '{cleanup_blob}', upload_md5 = '{digest}' \
@@ -543,7 +549,9 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
             size: payload.len(),
             mtime: "3",
         };
-        let token = authorize(&api, item, Precondition::Matches(&digest), declared).await;
+        let token = authorize(&api, item, Precondition::Matches(&digest), declared)
+            .await
+            .key;
         let before = server.library_version(OWNER_LIBRARY);
         let uploaded = upload(&api, &token, &payload).await;
         assert_eq!(
