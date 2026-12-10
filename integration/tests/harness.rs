@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use md5::{Digest, Md5};
 use reqwest::{Method, StatusCode};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::support::api::Api;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
@@ -11,6 +11,8 @@ use crate::support::locks::{blocked_by, Holder};
 use crate::support::process::{NotReady, Probe, Process};
 use crate::support::server::{DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
+
+const GLOBAL_FIXTURES: &str = include_str!("../../contracts/data/global.json");
 
 #[tokio::test]
 async fn healthy_endpoint_and_stale_log_do_not_mark_a_new_child_ready() {
@@ -185,6 +187,49 @@ async fn saturated_database_pool_times_out_and_recovers() {
     assert_eq!(recovered.body, before.body);
     let ready = api.get("/health/ready").send().await;
     assert_eq!(ready.status, StatusCode::NO_CONTENT, "{ready:?}");
+}
+
+#[tokio::test]
+async fn health_probes_match_the_global_fixtures() {
+    let key = ApiToken::new("probekey");
+    let server = Server::start(Services::shared().await, config(&key))
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let fixtures: Vec<Value> = serde_json::from_str(GLOBAL_FIXTURES).expect("global.json parses");
+    let probes: Vec<&Value> = fixtures
+        .iter()
+        .filter(|case| {
+            matches!(
+                case["contract"].as_str(),
+                Some("global.health.live" | "global.health.ready")
+            )
+        })
+        .collect();
+    assert_eq!(probes.len(), 2);
+    for case in probes {
+        let request = &case["request"];
+        let expected = &case["response"];
+        assert_eq!(request["method"], "GET");
+        let path = request["path"].as_str().expect("fixture path");
+        let response = api.get(path).send().await;
+        assert_eq!(
+            Value::from(response.status.as_u16()),
+            expected["status"],
+            "{path}: {response:?}"
+        );
+        let headers = expected["headers"].as_object().expect("fixture headers");
+        for (name, value) in headers {
+            assert_eq!(
+                response.single(name),
+                Ok(value.as_str().expect("fixture header value")),
+                "{path} {name}"
+            );
+        }
+        assert!(response.header("Content-Type").is_none(), "{response:?}");
+        assert_eq!(expected["body"], Value::Null);
+        assert!(response.body.is_empty(), "{response:?}");
+    }
 }
 
 #[tokio::test]
