@@ -468,6 +468,9 @@ pub(crate) async fn file_patch(
             Ok(false) => return StatusCode::CONFLICT.into_response(),
             Err(error) => return server_error("claim delta upload", error),
         }
+        if Instant::now() >= deadline {
+            return StatusCode::REQUEST_TIMEOUT.into_response();
+        }
         let result = timeout_at(deadline, async {
             state
                 .storage
@@ -778,6 +781,9 @@ async fn seal_upload(
             .map_err(|error| server_error("claim upload", error))?;
     if !claimed {
         return Err(StatusCode::CONFLICT.into_response().into());
+    }
+    if tokio::time::Instant::now() >= deadline {
+        return Err(StatusCode::REQUEST_TIMEOUT.into_response().into());
     }
     let copied = tokio::time::timeout_at(
         deadline,
