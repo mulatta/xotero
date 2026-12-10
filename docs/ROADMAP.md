@@ -250,7 +250,7 @@ scenario does not close the alpha gate.
 | --- | --- | --- |
 | Data API | Integration fixtures cover mixed batch writes, hierarchy and Publications cases, full-text reads and writes, and title and date ordering. Shared response helpers preserve the tested version headers and success envelopes. | Finish the remaining declared contract cases and verify isolation and migration criteria together on the candidate. |
 | Web Library | Both HTTPS VM deployments cover personal searches, selected group edits, group file uploads, PDF note and area annotation creation, and recovery from configured-service failures. | Reproduce the external TLS/OIDC deployment and reconcile the support matrix with browser and request evidence. |
-| Operations | Checks cover database pool saturation and recovery, readiness during a storage stall, rejection of incompatible databases, and restore to a separate database and bucket with browser download and PDF rendering. | Finish the migration and restore acceptance evidence, including matched recovery timing. Track broader HTTP/S3 deadlines and uncertain-upload retention separately; the readiness probe does not prove either. |
+| Operations | Checks cover database pool saturation and recovery, readiness during a storage stall, rejection of incompatible databases, and restore to a separate database and bucket with browser download and PDF rendering. | Finish the migration and restore acceptance evidence, including matched recovery timing. Track broader HTTP/S3 deadlines separately; the readiness probe does not prove them. |
 
 Once those alpha prerequisites are accounted for, review the supported scope,
 verify the installation and upgrade guidance, and run the checks on one alpha
@@ -487,12 +487,11 @@ remain later milestones.
 - [ ] Configure database pool, request, and S3 timeouts. Uploads have a
   separate timeout and the HTTP shutdown deadline is 20 seconds. Plan Task 35.
 - [ ] Add request concurrency limits. Upload limits exist.
-- [ ] Bound retention of pending uploads with an unknown remote outcome. Each
-  interrupted upload keeps a row forever, and cleanup retries its object
-  deletion every minute. The bound must outlast any late remote write.
-- [ ] Move API-key uploads to signed S3 POST policies and remove
-  `/uploads/{token}`. Expired, unregistered uploads can then be deleted for
-  good. See [ADR 0003](adr/0003-direct-object-storage-uploads.md).
+- [x] Bound retention of pending uploads with an unknown remote outcome. Such
+  a row expires no earlier than one upload timeout after xotero gives up,
+  which outlasts the late RustFS copies measured under load.
+- [x] Move API-key uploads to signed S3 POST policies and remove
+  `/uploads/{token}`. See [ADR 0003](adr/0003-direct-object-storage-uploads.md).
 
 ### P1: test and quality gates
 
