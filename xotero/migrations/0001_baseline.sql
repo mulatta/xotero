@@ -579,7 +579,7 @@ CREATE TABLE public.pending_uploads (
     web_session_hash bytea,
     CONSTRAINT pending_uploads_authorizer_key_hash_length CHECK ((octet_length(authorizer_key_hash) = 32)),
     CONSTRAINT pending_uploads_blob_key_nonempty CHECK ((btrim(blob_key) <> ''::text)),
-    CONSTRAINT pending_uploads_check CHECK (((web_session_hash IS NULL) OR ((octet_length(web_session_hash) = 32) AND (group_id IS NULL) AND (bootstrap_user_id IS NULL)))),
+    CONSTRAINT pending_uploads_check CHECK (((web_session_hash IS NULL) OR ((octet_length(web_session_hash) = 32) AND (bootstrap_user_id IS NULL)))),
     CONSTRAINT pending_uploads_expiry_valid CHECK ((expires_at > created_at)),
     CONSTRAINT pending_uploads_filesize_nonnegative CHECK ((filesize >= 0)),
     CONSTRAINT pending_uploads_item_key_nonempty CHECK ((btrim(item_key) <> ''::text)),
