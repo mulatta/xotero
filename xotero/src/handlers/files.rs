@@ -787,14 +787,7 @@ async fn seal_upload(
     let uncertain = !matches!(verified, Ok(Ok(_)));
     let failure = match verified {
         Ok(Ok(true)) => {
-            match store::mark_pending_upload_uploaded(
-                &state.pool,
-                &token_hash,
-                deadline,
-                std::future::pending(),
-            )
-            .await
-            {
+            match store::mark_pending_upload_uploaded(&state.pool, &token_hash, deadline).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => StatusCode::CONFLICT.into_response(),
                 Err(error) => return Err(server_error("complete upload", error).into()),
@@ -902,10 +895,6 @@ pub(crate) async fn cleanup_retired_blobs(
             }
         }
     }
-}
-
-pub(crate) async fn upload_put() -> StatusCode {
-    StatusCode::CONFLICT
 }
 
 /// The client reads md5/mtime from this response's headers and then downloads

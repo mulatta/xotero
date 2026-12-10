@@ -343,16 +343,8 @@ async fn authorization_denies_incomplete_bodies_without_continuation() {
             403
         );
     }
-    assert_eq!(
-        incomplete(
-            "POST",
-            "/uploads/unknown-capability",
-            None,
-            Framing::ContentLength
-        ),
-        409
-    );
     for path in [
+        "/uploads/unknown-capability",
         "/uploadsuffix/token",
         "/uploads/token/extra",
         "/keys/sessionssuffix",

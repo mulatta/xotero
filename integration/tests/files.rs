@@ -696,21 +696,6 @@ async fn zotero_zip_attachment_preserves_original_metadata_and_compressed_bytes(
 }
 
 #[tokio::test]
-async fn upload_endpoint_refuses_an_authorized_token() {
-    let server = start().await;
-    let api = server.api();
-    create_attachment(&server, ATTACHMENT).await;
-    let upload = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
-    let refused = api
-        .post(&format!("/uploads/{}", upload.key))
-        .body(HELLO.to_vec())
-        .send()
-        .await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{refused:?}");
-    assert_eq!(pending_count(&server, "state = 'authorized'"), "1");
-}
-
-#[tokio::test]
 async fn unregistered_replacement_cannot_change_the_live_attachment() {
     let server = start().await;
     create_attachment(&server, ATTACHMENT).await;

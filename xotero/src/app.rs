@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use tower_http::cors::CorsLayer;
 
 use crate::config::Config;
-use crate::handlers::files::{file_get, file_patch, file_post, file_view_url, upload_put};
+use crate::handlers::files::{file_get, file_patch, file_post, file_view_url};
 use crate::handlers::fulltext::{
     fulltext_index, fulltext_item, fulltext_item_put, fulltext_versions, fulltext_write,
 };
@@ -206,7 +206,7 @@ fn write_routes() -> Router<AppState> {
                 .or(MethodFilter::DELETE),
         )
     };
-    let mut routes = Router::new().route("/uploads/{key}", post(upload_put));
+    let mut routes = Router::new();
     for scope in ["users", "groups"] {
         let library = format!("/{scope}/{{id}}");
         routes = routes

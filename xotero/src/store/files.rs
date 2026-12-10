@@ -662,7 +662,6 @@ pub async fn mark_pending_upload_uploaded(
     pool: &PgPool,
     token_hash: &[u8],
     deadline: tokio::time::Instant,
-    cancelled: impl std::future::Future<Output = ()>,
 ) -> sqlx::Result<bool> {
     let prepare = async {
         let mut tx = pool.begin().await?;
@@ -685,7 +684,6 @@ pub async fn mark_pending_upload_uploaded(
     // never authority to compensate a possibly published candidate.
     let (tx, changed) = tokio::select! {
         biased;
-        _ = cancelled => return Ok(false),
         _ = tokio::time::sleep_until(deadline) => return Ok(false),
         result = prepare => result?,
     };

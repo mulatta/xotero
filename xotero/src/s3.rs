@@ -701,9 +701,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_backpressure_bounds_source_and_dropped_future_needs_cleanup() {
-        use axum::body::Body;
         use futures_util::stream;
-        use md5::{Digest, Md5};
         use std::sync::atomic::AtomicUsize;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -755,25 +753,13 @@ mod tests {
             .unwrap(),
         );
         let bytes = Bytes::from(vec![b'x'; 64 * 1024]);
-        let body = Body::from_stream(stream::poll_fn(move |_| {
+        let mut reader = tokio_util::io::StreamReader::new(stream::poll_fn(move |_| {
             if advanced.load(Ordering::SeqCst) == 32 * 1024 * 1024 {
                 return std::task::Poll::Ready(None);
             }
             advanced.fetch_add(bytes.len(), Ordering::SeqCst);
             std::task::Poll::Ready(Some(Ok::<_, std::io::Error>(bytes.clone())))
         }));
-        let mut hash = Md5::new();
-        for _ in 0..512 {
-            hash.update([b'x'; 64 * 1024]);
-        }
-        let mut reader = crate::upload::attachment_reader(
-            body,
-            &axum::http::HeaderMap::new(),
-            32 * 1024 * 1024,
-            32 * 1024 * 1024,
-            format!("{:x}", hash.finalize()),
-        )
-        .unwrap();
         let uploader = Arc::clone(&storage);
         let task = tokio::spawn(async move {
             uploader

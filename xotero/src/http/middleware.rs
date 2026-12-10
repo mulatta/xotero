@@ -391,12 +391,9 @@ pub(crate) async fn log_and_auth(
 
     let mut selected_access = None;
     let segments: Vec<_> = path.split('/').collect();
-    let is_upload = method == axum::http::Method::POST
-        && matches!(segments.as_slice(), ["", "uploads", token] if !token.is_empty());
     let is_public_metadata = is_public_metadata_path(&path)
         && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
-    let is_bootstrap = is_upload
-        || is_public_metadata
+    let is_bootstrap = is_public_metadata
         || (path == "/login"
             && matches!(
                 method,
@@ -445,22 +442,18 @@ pub(crate) async fn log_and_auth(
         parts.extensions.insert(context);
     }
 
-    let body = if is_upload {
-        body
+    let limit = if is_bootstrap {
+        MAX_PUBLIC_BODY
     } else {
-        let limit = if is_bootstrap {
-            MAX_PUBLIC_BODY
-        } else {
-            MAX_BODY
-        };
-        let bytes = match buffered_body(body, &parts.headers, limit).await {
-            Ok(bytes) => bytes,
-            Err(status) => return status.into_response(),
-        };
-        parts.headers.remove("content-encoding");
-        parts.headers.remove("content-length");
-        Body::from(bytes)
+        MAX_BODY
     };
+    let bytes = match buffered_body(body, &parts.headers, limit).await {
+        Ok(bytes) => bytes,
+        Err(status) => return status.into_response(),
+    };
+    parts.headers.remove("content-encoding");
+    parts.headers.remove("content-length");
+    let body = Body::from(bytes);
     let request = Request::from_parts(parts, body);
     let response = match selected_access {
         Some(access) => request_access_scope(access, next.run(request)).await,

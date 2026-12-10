@@ -188,17 +188,17 @@ in
     uploadConcurrency = lib.mkOption {
       type = lib.types.ints.positive;
       default = 4;
-      description = "Maximum admitted attachment uploads before reading request bodies.";
+      description = "Maximum concurrent attachment registrations and PDF delta writes.";
     };
     uploadParts = lib.mkOption {
       type = lib.types.ints.positive;
       default = 2;
-      description = "Maximum concurrent SDK multipart parts per attachment upload.";
+      description = "Maximum concurrent SDK multipart parts per PDF delta write.";
     };
     uploadMaxBytes = lib.mkOption {
       type = lib.types.ints.positive;
       default = 256 * 1024 * 1024;
-      description = "Maximum encoded and decoded attachment upload size in bytes.";
+      description = "Maximum authorized attachment size in bytes.";
     };
     uploadTimeout = lib.mkOption {
       type = lib.types.ints.positive;
