@@ -396,8 +396,7 @@ With an API key, upload a file in three requests.
    `upload=<uploadKey>`. The server copies the uploaded object, checks its
    size and MD5, and rechecks the authorization and stored precondition.
    Success returns `204` with `Last-Modified-Version`. The attachment data
-   records the original `md5` and `mtime`. `POST /uploads/<uploadKey>`
-   returns `409`.
+   records the original `md5` and `mtime`.
 
 A Web Library session can upload an uncompressed personal attachment through
 `POST /xotero/web/api/users/<id>/items/<key>/file`. Send the same authorization

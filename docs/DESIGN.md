@@ -35,7 +35,6 @@ browser or API client
 | `xotero/src/http/`    | middleware, request access, headers, validation          |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
-| `xotero/src/upload.rs` | bounded attachment upload path                          |
 | `xotero/migrations/`  | ordered SQL migrations                                   |
 | `nix/`                | package, NixOS module, checks and VM test scripts        |
 | `contracts/data/`     | API contract inventory                                   |

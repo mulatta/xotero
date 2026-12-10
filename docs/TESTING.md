@@ -59,10 +59,10 @@ The test files under `integration/tests/` cover these API areas:
   `fulltext.rs`, and `settings.rs`: metadata, settings, collections,
   searches, and full-text sync, conditional writes, conflicts, deletions,
   pagination, and query formats
-- `files.rs`, `uploads.rs`, `upload_stream.rs`, `registration.rs`, and
+- `files.rs`, `uploads.rs`, `pending_cleanup.rs`, `registration.rs`, and
   `storage.rs`: attachment authorization, upload, registration, download,
-  and cleanup, the compressed Zotero ZIP contract, and pending uploads across
-  restarts
+  and cleanup, the PDF delta write, the compressed Zotero ZIP contract, and
+  pending uploads across restarts
 - `metadata.rs`: schema bytes, metadata and template responses, and the
   schema version header
 - `keys.rs`, `login.rs`, and `groups.rs`: OIDC identity mapping, scoped keys

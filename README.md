@@ -138,8 +138,10 @@ If you use recovery keys, set `services.xotero.recoveryUserId` to the existing
 database user the keys should authorize. Set each key's secret file under
 `services.xotero.keys`.
 
-Attachment upload limits are set with `uploadConcurrency`, `uploadParts`,
-`uploadMaxBytes`, and `uploadTimeout`.
+`uploadMaxBytes` caps the authorized attachment size. `uploadConcurrency`
+bounds concurrent registrations and PDF delta writes, and `uploadTimeout` is
+their deadline. `uploadParts` sets the multipart parts in flight for a PDF
+delta write, the only upload xotero writes to the bucket itself.
 
 Use the backend listener for the health probes. `GET /health/live` returns
 `204` while the HTTP listener responds. `GET /health/ready` also runs a
