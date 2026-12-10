@@ -503,6 +503,10 @@ with subtest("incompatible databases are rejected before writes or listening"):
         f"insert into blob_retirements (blob_key, not_before) values ('{witness_key}', now())",
         database,
     )
+    unknown_version = migration_version + 1
+    psql(f"update _sqlx_migrations set version = {unknown_version}", database)
+    assert_baseline_rejected(database, all_commands, "unsupported migration history")
+    psql(f"update _sqlx_migrations set version = {migration_version}", database)
     psql("update _sqlx_migrations set checksum = decode('00','hex')", database)
     assert_baseline_rejected(database, all_commands, "invalid migration checksum")
     psql(
