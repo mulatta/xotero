@@ -47,7 +47,7 @@ pub(crate) async fn file_post(
     let (authorizer_key_hash, web_session_hash) = match &context.credential {
         RequestCredential::ApiKey(token) => (key_hash(token), None),
         RequestCredential::WebSession { proof, key_digest }
-            if access.group_id.is_none() && access.file_write && proof.csrf.is_some() =>
+            if access.file_write && proof.csrf.is_some() =>
         {
             (key_digest.to_vec(), Some(proof.token.to_vec()))
         }

@@ -2717,7 +2717,7 @@ try:
     )
     assert file_status == 415, file_status
     assert web_edit("DELETE", item_path, {})[0] == 428
-    assert web_edit("POST", f"/groups/{gid}/items", [])[0] == 405
+    assert web_edit("DELETE", f"/groups/{gid}/items?itemKey=WEBREAD2", {})[0] == 405
     status, body, _ = web_read(read_item_path)
     assert status == 200 and json.loads(body)[0]["version"] == 0
     status, _, headers = web_edit("PATCH", item_path, patch, extra=item_version)

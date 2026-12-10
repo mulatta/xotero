@@ -857,12 +857,10 @@ impl FileRegistrationOutcome {
         mtime: i64,
     ) -> sqlx::Result<Self> {
         let access = proof.access;
-        if access.group_id.is_some()
-            || !matches!(
-                proof.context.credential,
-                RequestCredential::WebSession { .. }
-            )
-        {
+        if !matches!(
+            proof.context.credential,
+            RequestCredential::WebSession { .. }
+        ) {
             return Ok(Self::Denied);
         }
         let mut tx = pool.begin().await?;

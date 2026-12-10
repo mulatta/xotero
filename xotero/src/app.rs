@@ -291,6 +291,10 @@ pub(crate) fn router(state: AppState) -> Router {
                     .route_layer(web_write_auth.clone()),
                 )
                 .route(
+                    "/groups/{id}/items",
+                    batch_write("item", MethodFilter::POST).route_layer(web_write_auth.clone()),
+                )
+                .route(
                     "/groups/{id}/items/{key}",
                     single_write(ListKind::Items, MethodFilter::PATCH)
                         .route_layer(web_write_auth.clone()),
@@ -309,6 +313,10 @@ pub(crate) fn router(state: AppState) -> Router {
                     post(file_post)
                         .patch(file_patch)
                         .route_layer(web_write_auth.clone()),
+                )
+                .route(
+                    "/groups/{id}/items/{key}/file",
+                    post(file_post).route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/users/{id}/settings/{key}",
@@ -1177,6 +1185,41 @@ mod body_tests {
             (
                 "DELETE",
                 "/xotero/web/api/groups/1/items/WEBBOOK2",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/groups/1/items",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/groups/1/items",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/items?itemKey=WEBBOOK2",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/groups/1/items/ATTACH22/file",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/xotero/web/api/groups/1/items/ATTACH22/file",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/groups/1/items/ATTACH22/file",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/groups/1/items/ATTACH22/file",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
