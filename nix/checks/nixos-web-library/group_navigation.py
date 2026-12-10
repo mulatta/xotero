@@ -3,10 +3,10 @@ import os
 import re
 import sys
 import tempfile
-from hashlib import sha256
+from hashlib import md5, sha256
 from pathlib import Path
 from time import monotonic, sleep
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser, web_get
 from parent_attachment import check_parent_upload
@@ -489,19 +489,23 @@ def check_group_edit(
         version: int,
         method: str = "PATCH",
         csrf: str | None = None,
-        payload: dict[str, object] | None = None,
+        payload: dict[str, object] | str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         page.evaluate(
-            """({url, version, method, csrf, payload}) => {
+            """({url, version, method, csrf, payload, headers}) => {
                 window.groupEditResponse = fetch(new Request(url, {
                     method,
                     credentials: "include",
                     headers: {
                         "Content-Type": "application/json",
                         "If-Unmodified-Since-Version": String(version),
-                        "X-Xotero-CSRF": csrf ?? sessionStorage.getItem("csrfToken")
+                        "X-Xotero-CSRF": csrf ?? sessionStorage.getItem("csrfToken"),
+                        ...headers
                     },
-                    body: JSON.stringify(payload ?? {title: "Unexpected write"})
+                    body: typeof payload === "string"
+                        ? payload
+                        : JSON.stringify(payload ?? {title: "Unexpected write"})
                 })).then(response => response.status);
             }""",
             {
@@ -510,6 +514,7 @@ def check_group_edit(
                 "method": method,
                 "csrf": csrf,
                 "payload": payload,
+                "headers": headers,
             },
         )
 
@@ -611,6 +616,44 @@ def check_group_edit(
             "update api_key_all_groups_permissions set write=true where api_key_id=%s",
             (key,),
         )
+
+        denied_item = api + "/groups/909/items/GRPTQP22"
+        denied_file = denied_item + "/file"
+        stored_md5 = fresh_item(editor, denied_item)["data"]["md5"]
+        uploads = "select token_hash, state from pending_uploads order by token_hash"
+        pending = db.execute(uploads).fetchall()
+        denied_bytes = b"Denied group replacement\n"
+        start_patch(
+            editor,
+            denied_file,
+            editor_version,
+            method="POST",
+            payload=urlencode(
+                {
+                    "md5": md5(denied_bytes, usedforsecurity=False).hexdigest(),
+                    "filename": "denied.txt",
+                    "filesize": len(denied_bytes),
+                    "mtime": 1,
+                }
+            ),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "If-Match": stored_md5,
+            },
+        )
+        assert patch_status(editor) == 403
+        start_patch(
+            editor,
+            denied_file + "?algorithm=xdelta&upload=" + "0" * 32,
+            editor_version,
+            payload="delta",
+            headers={
+                "Content-Type": "application/octet-stream",
+                "If-Match": stored_md5,
+            },
+        )
+        assert patch_status(editor) == 403
+        assert db.execute(uploads).fetchall() == pending
 
         start_patch(owner, editable_item, editor_version, csrf="0" * 64)
         assert patch_status(owner) == 403
@@ -757,6 +800,8 @@ def check_group_edit(
                 "stalePatch": 412,
                 "singleItemPost": 405,
                 "missingItemPatch": 404,
+                "fileEditingDeniedAuthorization": 403,
+                "fileEditingDeniedPatch": 403,
                 "inFlightRevocation": 403,
                 "afterRevocation": 403,
                 "databaseUnchangedByDenials": True,
