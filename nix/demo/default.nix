@@ -35,7 +35,7 @@ let
     substitute ${fixtures + "/host.html"} "$out" \
       --replace-fail '@apiOrigin@' "" \
       --replace-fail '@citationAssetOrigin@' '${origin}' \
-      --replace-fail '@recognizerOrigin@' '${origin}' \
+      --replace-fail '"@recognizerOrigin@/fixture"' '"${origin}/recognizer"' \
       --replace-fail '"https://translation.example.test"' '"${origin}/translate"'
   '';
 in
@@ -176,6 +176,7 @@ in
   };
 
   services.nginx = {
+    resolver.addresses = [ "10.0.2.3" ];
     commonHttpConfig = ''
       map $http_authorization $oidc_subject {
         default "";
@@ -200,6 +201,23 @@ in
         // {
           "/csl/".root = citationAssets;
           "/translate/".proxyPass = "http://127.0.0.1:1971/";
+          "= /recognizer/recognize" = {
+            proxyPass = "https://$recognizer/recognizer/recognize";
+            recommendedProxySettings = false;
+            extraConfig = ''
+              limit_except POST { deny all; }
+              set $recognizer services.zotero.org;
+              proxy_set_header Host services.zotero.org;
+              proxy_set_header Cookie "";
+              proxy_set_header Authorization "";
+              proxy_set_header X-Xotero-CSRF "";
+              proxy_set_header Origin "";
+              proxy_set_header Referer "";
+              proxy_ssl_server_name on;
+              proxy_ssl_verify on;
+              proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+            '';
+          };
         };
     };
   };
