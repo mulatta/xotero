@@ -117,3 +117,29 @@ version, so its 304 has no such header
 ([ApiController.php](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1051-L1062)).
 Clients read the version only from 200 responses. This is a source finding,
 not a runtime reproduction.
+
+### Collection parent checks
+
+At the pinned dataserver revision, the
+[collection validator](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collections.inc.php#L399-L405)
+accepts a string or an `empty()` value for `parentCollection`. The
+[collection save](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collection.inc.php#L97-L121)
+looks the parent up inside each object's transaction, which the
+[batch writer](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/DataObjects.inc.php#L317-L395)
+opens one at a time. A missing parent becomes the `409` failure that the
+[error mapper](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Errors.inc.php#L109-L126)
+writes. When the new parent is a descendant, the save first moves that
+descendant to the top. A move into itself raises `E_USER_ERROR`, which the
+[API controller's error handler](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1448-L1476)
+turns into a `500` for the whole request.
+
+xotero follows these rules with three differences. A move into itself returns
+`400` for that write, as the dataserver does for an item set as its own parent.
+PHP's `empty()` lets the dataserver treat `0`, `"0"`, `""`, and `[]` as no
+parent. xotero accepts only `false` and `null` for no parent, so `0` and `[]`
+return `400` and `"0"` and `""` return `409`. The dataserver checks the parent
+whenever a changed collection is saved. xotero checks it only when the write
+changes the parent, so collections stored before this check with a missing
+parent can still be renamed. These are source findings.
+[`collection_hierarchy.rs`](../integration/tests/collection_hierarchy.rs)
+replays the xotero rules in both library scopes.

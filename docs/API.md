@@ -310,6 +310,20 @@ object with a chosen key, use version zero. Omitting both the key and version
 lets the server assign a key. An empty batch returns `200` and the current
 library version.
 
+A collection's `parentCollection` is a collection key, `false`, or `null`.
+These rules apply to bulk writes, single-object writes and the browser gateway
+in both library scopes. Another value returns `400`. A key that names no
+collection in the library returns `409` with the message
+`Parent collection <key> not found` and `data.collection` set to the key. A bulk
+entry sees the collections that earlier entries of the same request wrote, so
+a batch that lists a parent before its child succeeds, and a child listed
+before its parent fails. A new collection that names itself as parent fails
+with `409`, because it does not exist yet. Moving an existing collection into
+itself returns `400`. Moving a collection into one of its own descendants first
+moves that descendant to the top, at the version of the write. A write that
+leaves the stored parent unchanged does not check the parent again. In a bulk
+write, a refused entry fails alone, and the other entries proceed.
+
 An object bulk DELETE without `If-Unmodified-Since-Version` deletes the listed
 keys and returns `204` with the new library version. A supplied version older
 than the current one returns `412` with the current library version, and a
