@@ -1161,7 +1161,7 @@ async fn delete_objects(
                     )) as stored_file,
                 coalesce(item_type = 'attachment' and link_mode is distinct from 'linked_url',
                          false) as file_attachment
-         from tree group by key, item_type, link_mode order by key",
+         from tree group by key, item_type, link_mode order by key collate \"C\"",
     )
     .bind(library_id.get())
     .bind(kind)

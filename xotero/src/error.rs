@@ -14,6 +14,7 @@ pub(crate) fn server_error(context: &str, error: sqlx::Error) -> Response {
 
 const QUERY_CANCELED: &str = "57014";
 const LOCK_NOT_AVAILABLE: &str = "55P03";
+const DEADLOCK_DETECTED: &str = "40P01";
 
 pub(crate) fn database_failure(
     error: &sqlx::Error,
@@ -28,6 +29,11 @@ pub(crate) fn database_failure(
             ) =>
         {
             tracing::warn!(%error, "database deadline exceeded");
+        }
+        sqlx::Error::Database(database)
+            if database.code().as_deref() == Some(DEADLOCK_DETECTED) =>
+        {
+            tracing::warn!(%error, "database deadlock");
         }
         _ => return otherwise(),
     }

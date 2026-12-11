@@ -1,8 +1,10 @@
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
+use tokio::task::JoinHandle;
 
 use crate::support::api::{Api, HeaderError, Response};
 use crate::support::ids::{ApiToken, GroupId, Library, LibraryId, LibraryVersion, UserId};
+use crate::support::locks::{blocked_by, lock_waiters, Holder};
 use crate::support::raw;
 use crate::support::seed::{self, BOB, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
@@ -1137,5 +1139,116 @@ async fn deleting_a_group_file_attachment_drops_every_members_page_setting() {
             seed::BOB_LIBRARY
         )),
         "0"
+    );
+}
+
+#[tokio::test]
+async fn a_bulk_page_settings_write_crossing_a_group_attachment_delete_never_answers_500() {
+    let body = json!({
+        format!("lastPageIndex_g{GROUP}_GPDFB222"): {"value": 5},
+        format!("lastPageIndex_g{GROUP}_GPDFA222"): {"value": 5},
+    });
+    page_settings_crossing_a_group_attachment_delete(Method::POST, String::new(), Some(body)).await;
+}
+
+#[tokio::test]
+async fn a_bulk_page_settings_delete_crossing_a_group_attachment_delete_never_answers_500() {
+    let query =
+        format!("?settingKey=lastPageIndex_g{GROUP}_GPDFB222,lastPageIndex_g{GROUP}_GPDFA222");
+    page_settings_crossing_a_group_attachment_delete(Method::DELETE, query, None).await;
+}
+
+async fn page_settings_crossing_a_group_attachment_delete(
+    method: Method,
+    query: String,
+    body: Option<Value>,
+) {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let bob_library = seed::BOB_LIBRARY;
+    server.sql(&format!(
+        r#"insert into object (library_id, kind, key, version, data) values
+        ({GROUP_LIBRARY}, 'item', 'GPDFA222', 17,
+         '{{"key":"GPDFA222","version":17,"itemType":"attachment","linkMode":"imported_file"}}'),
+        ({GROUP_LIBRARY}, 'item', 'GPDFB222', 17,
+         '{{"key":"GPDFB222","version":17,"itemType":"attachment","linkMode":"imported_file"}}');
+        insert into setting (library_id, key, version, value) values
+        ({bob_library}, 'lastPageIndex_g{GROUP}_GPDFA222', 1, '1'),
+        ({bob_library}, 'lastPageIndex_g{GROUP}_GPDFB222', 1, '1');
+        insert into deletion (library_id, kind, key, version)
+        values ({GROUP_LIBRARY}, 'item', 'GPDFB222', 1)"#
+    ));
+    let bob_before = server.library_version(bob_library);
+    let remove = {
+        let (api, key) = (api.clone(), keys.owner.token.clone());
+        move || {
+            let (api, key) = (api.clone(), key.clone());
+            tokio::spawn(async move {
+                let path = Library::Group(GROUP).path("/items?itemKey=GPDFA222,GPDFB222");
+                send(&api, Method::DELETE, &path, &key, Some("17"), None).await
+            })
+        }
+    };
+    let write = {
+        let (api, key) = (api.clone(), keys.bob_full.token.clone());
+        let path = Library::User(BOB).path(&format!("/settings{query}"));
+        move || {
+            let (api, key, path) = (api.clone(), key.clone(), path.clone());
+            let (method, body) = (method.clone(), body.clone());
+            tokio::spawn(async move { send(&api, method, &path, &key, None, body).await })
+        }
+    };
+
+    let holder = Holder::begin(
+        &server,
+        &format!(
+            "select 1 from deletion
+             where library_id = {GROUP_LIBRARY} and kind = 'item' and key = 'GPDFB222'
+             for update"
+        ),
+    );
+    let deleting = remove();
+    let delete_pid =
+        lock_waiters(&server, holder.pid, "insert into deletion", 1, &[&deleting]).await[0];
+    let writing = write();
+    blocked_by(&server, delete_pid, &[&deleting, &writing]).await;
+    holder.rollback();
+
+    let deleted = deleting.await.expect("delete task");
+    let written = writing.await.expect("settings task");
+    settled(&server, "attachment delete", deleted, remove).await;
+    settled(&server, "settings write", written, write).await;
+    assert_eq!(
+        server.sql(&format!(
+            "select count(*) from object
+             where library_id = {GROUP_LIBRARY} and key in ('GPDFA222', 'GPDFB222')"
+        )),
+        "0"
+    );
+    assert_eq!(
+        server.library_version(bob_library),
+        LibraryVersion::new(bob_before.get() + 1)
+    );
+    assert_eq!(server.sql_errors("40P01"), Vec::<String>::new());
+}
+
+async fn settled(
+    server: &Server<'_>,
+    name: &str,
+    answered: Response,
+    retry: impl FnOnce() -> JoinHandle<Response>,
+) {
+    let answered = if answered.status == StatusCode::SERVICE_UNAVAILABLE {
+        let delay = answered.single("Retry-After").map(str::parse::<u64>);
+        assert!(matches!(delay, Ok(Ok(1..))), "{name}: {answered:?}");
+        retry().await.expect("retry task")
+    } else {
+        answered
+    };
+    assert_eq!(
+        answered.status,
+        StatusCode::NO_CONTENT,
+        "{name}: {answered:?}; deadlocks: {:?}",
+        server.sql_errors("40P01")
     );
 }
