@@ -1369,6 +1369,7 @@ with subtest("creator sorting pages current items"):
 
 
 with subtest("restored database and bucket serve registered attachment bytes"):
+    restore.start()
     manifest_paths = (
         "/users/101/items?sort=creator&direction=asc",
         "/users/101/settings",
@@ -1402,6 +1403,8 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     )
     manifest = {path: get_json(path, fixture_key) for path in manifest_paths}
     machine.succeed("systemctl stop xotero.service")
+    restore.wait_for_unit("rustfs.service")
+    machine.wait_until_succeeds("curl -s --max-time 2 -o /dev/null http://restore:9000")
     restore_started = perf_counter()
     recreate_database("restored_library")
     machine.succeed("sudo -u xotero pg_dump -Fc xotero > /tmp/library.dump")
@@ -1409,8 +1412,6 @@ with subtest("restored database and bucket serve registered attachment bytes"):
         "sudo -u xotero pg_restore --exit-on-error -d restored_library /tmp/library.dump"
     )
     machine.succeed("aws s3 sync s3://zotero /tmp/library-blobs")
-    restore.wait_for_unit("rustfs.service")
-    machine.wait_until_succeeds("curl -s --max-time 2 -o /dev/null http://restore:9000")
     machine.fail("aws --endpoint-url http://restore:9000 s3 ls")
     restore_aws = "env AWS_CONFIG_FILE=/etc/xotero-test/restore-aws-config aws"
     machine.succeed(f"{restore_aws} s3 mb s3://restored-library")
@@ -1510,6 +1511,17 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     assert identity_snapshot("restored_library") == before
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
     signed_attachment("restored-library", f"-H 'Zotero-API-Key: {fixture_key}'")
+    backup_object_sizes = [
+        int(size)
+        for size in machine.succeed(
+            "find /tmp/library-blobs -type f -printf '%s\\n'"
+        ).split()
+    ]
+    dataset = {
+        "dump_bytes": int(machine.succeed("stat -c %s /tmp/library.dump")),
+        "object_count": len(backup_object_sizes),
+        "bucket_bytes": sum(backup_object_sizes),
+    }
     print(
         "O06_RESTORE "
         + json.dumps(
@@ -1519,12 +1531,12 @@ with subtest("restored database and bucket serve registered attachment bytes"):
                 "attachment_bytes": len(attachment),
                 "compressed_bytes": len(archive_bytes),
                 "replacement_bytes": len(replacement),
+                "dataset": dataset,
             },
             sort_keys=True,
         ),
         flush=True,
     )
-
     machine.succeed("systemctl stop xotero.service")
     web_origin = "http://localhost:8190"
     web_environment = shlex.quote(f"Environment=XOTERO_PUBLIC_URL={web_origin}\n")
@@ -1545,6 +1557,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
         )
     )
     browser_finished = perf_counter()
+    journey_seconds = browser_finished - browser_started
     object_sizes = json.loads(
         machine.succeed(
             f"{restore_aws} s3api list-objects-v2 --bucket restored-library "
@@ -1562,13 +1575,22 @@ with subtest("restored database and bucket serve registered attachment bytes"):
                 "browser_verified_seconds": round(
                     browser_finished - restore_started, 6
                 ),
-                "browser_journey_seconds": round(browser_finished - browser_started, 6),
+                "browser_journey_seconds": round(journey_seconds, 6),
                 "object_sizes_bytes": sorted(object_sizes),
                 "verified_object_copy": True,
             },
             sort_keys=True,
         ),
         flush=True,
+    )
+    ready_limit = 15
+    assert ready_seconds <= ready_limit, (
+        f"restore ready in {ready_seconds:.2f} s exceeds {ready_limit} s for {dataset}"
+    )
+    journey_limit = 25
+    assert journey_seconds <= journey_limit, (
+        f"restored browser journey in {journey_seconds:.2f} s exceeds "
+        f"{journey_limit} s for {dataset}"
     )
     machine.succeed("systemctl stop nginx.service xotero.service")
     machine.succeed(f"rm {drop_in}")
