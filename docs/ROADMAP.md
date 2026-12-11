@@ -542,6 +542,11 @@ remain later milestones.
   counts, but lets a large class such as `static` grow by hundreds unnoticed.
 - [ ] Make the deadlock test in `integration/tests/harness.rs` independent of
   PostgreSQL's `deadlock_timeout`.
+- [ ] Stabilize `sql_counts::filtered_item_listing_statement_count_does_not_grow_with_page_size`.
+  It failed in 2 of about 8 integration runs: one of two compared group
+  listings also recorded the connection setup `SET statement_timeout ...;
+  SET lock_timeout ...`, so the counts were 10 and 9. A rerun passed both
+  times.
 
 ### P2: dependencies and abstractions
 
