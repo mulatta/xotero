@@ -108,13 +108,20 @@ responses. Each mutation requires the session cookie, exact Origin and
 session CSRF token. For a rename, the client sends the new `name` in the
 body and the current collection version in `If-Unmodified-Since-Version`.
 An older version receives 412. Item edits use the current item version. The server checks the live session again inside the write transaction.
-Under the same personal library path, the client uses
-`PUT /settings/tagColors` to save the ordered tag colors and
-`DELETE /settings/tagColors` to remove them. The client sends the current setting version in
+Under the same personal library path, the gateway accepts `PUT` and
+`DELETE` on `/settings/<name>` for three kinds of setting. The client saves
+the ordered tag colors in `tagColors` and the Reader's custom themes in
+`readerCustomThemes`. The Reader saves the last-read page of an attachment in
+`lastPageIndex_u_<itemKey>` for a personal item and
+`lastPageIndex_g<groupID>_<itemKey>` for a group item. The group ID is a
+positive integer without leading zeros, and the item key is
+eight characters from `A-Z` and `0-9`. The Reader stores a group item's page
+in the user's personal library, not in the group. The client sends the current setting version in
 `If-Unmodified-Since-Version` on PUT. Creating the setting accepts a missing version or version zero.
 Updating an existing setting requires a version and returns 428 when it is
 missing or 412 when it is stale. DELETE ignores the version header.
-Other setting keys and group setting writes return 405 at the gateway.
+Other setting names and all group-library setting writes return 405 at the
+gateway.
 
 The personal gateway accepts `DELETE /tags?tag=<name>` for sessions with
 library write permission. Send the current library version in
