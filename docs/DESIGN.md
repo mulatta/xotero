@@ -210,8 +210,11 @@ NixOS module option.
 Request header reads and request body reads have no deadline, except the PDF
 delta body, which counts against the upload deadline. PostgreSQL enforces the
 statement and lock timeouts on server pool connections. It cancels the
-statement, and xotero rolls back the transaction. Pending upload cleanup also
-runs on the server pool. xotero sets no deadline on statements and lock waits
+statement, and xotero rolls back the transaction. xotero sets both timeouts
+with `SET` when the pool opens a connection, after the URL's `options` and the
+role and database defaults, so its settings win. A connection that cannot set
+them is closed and never used. The pool retries until the acquire timeout.
+Pending upload cleanup also runs on the server pool. xotero sets no deadline on statements and lock waits
 on the startup connection and the stream notification listener, or in `init`,
 `migrate`, and `maintenance gc`. `maintenance gc` connects with the sqlx
 pool defaults, not the server pool settings.

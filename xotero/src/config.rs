@@ -76,18 +76,23 @@ impl DatabasePool {
     }
 
     pub(crate) async fn connect(&self, url: &str) -> sqlx::Result<sqlx::PgPool> {
-        let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.options([
-            (
-                "statement_timeout",
-                format!("{}s", self.statement_timeout_seconds),
-            ),
-            ("lock_timeout", format!("{}s", self.lock_timeout_seconds)),
-        ]);
+        let options = url.parse::<sqlx::postgres::PgConnectOptions>()?;
+        let deadlines = format!(
+            "SET statement_timeout = '{}s'; SET lock_timeout = '{}s'",
+            self.statement_timeout_seconds, self.lock_timeout_seconds
+        );
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(self.max_connections)
             .acquire_timeout(std::time::Duration::from_secs(u64::from(
                 self.acquire_timeout_seconds,
             )))
+            .after_connect(move |connection, _| {
+                let deadlines = deadlines.clone();
+                Box::pin(async move {
+                    sqlx::Executor::execute(connection, sqlx::raw_sql(&deadlines)).await?;
+                    Ok(())
+                })
+            })
             .connect_with(options)
             .await
     }
