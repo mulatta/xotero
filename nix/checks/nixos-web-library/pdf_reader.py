@@ -18,6 +18,7 @@ FIRST_PAGE = "First reader page"
 SECOND_PAGE = "Second reader page"
 ANNOTATION = "Stored reader annotation"
 READER_ROOT = UI_ORIGIN + "/static/web-library/reader/"
+SERVER_ERROR = "Received error from Zotero server"
 
 
 def pdf_fixture() -> bytes:
@@ -140,6 +141,9 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
     attachment = f"{items}/{PDF_KEY}"
     file_url = attachment + "/file"
     view_url = file_url + "/view/url"
+    page_setting = (
+        f"{api_origin}/xotero/web/api/users/101/settings/lastPageIndex_u_{PDF_KEY}"
+    )
     credentials = "same-origin" if api_origin == UI_ORIGIN else "include"
     expect.set_options(timeout=15000)
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
@@ -461,10 +465,29 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         assert stored_item["data"]["filename"] == FILENAME
         assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
         expect(annotation.get_by_text(ANNOTATION, exact=True)).to_be_visible()
-        expect(reader.locator(f'[data-sidebar-annotation-id="{note_key}"]')).to_be_visible()
+        expect(
+            reader.locator(f'[data-sidebar-annotation-id="{note_key}"]')
+        ).to_be_visible()
         reader.get_by_role("tab", name="Show Thumbnails").click()
-        thumbnails.locator('[data-page-index="1"]').click()
+        with popup.expect_response(
+            lambda r: (
+                matches(r, page_setting, "PUT")
+                and r.request.post_data_json == {"value": 1}
+            )
+        ) as page_saved:
+            thumbnails.locator('[data-page-index="1"]').click()
         assert_page(viewer, 2, SECOND_PAGE, [0, 0, 255])
+        assert page_saved.value.status == 204, page_saved.value.status
+        expect(popup.get_by_text(SERVER_ERROR)).to_have_count(0)
+        stored_page = popup.evaluate(
+            """async ({url, credentials}) => {
+                const response = await fetch(url, {credentials, cache: "no-store"});
+                if (!response.ok) throw new Error(String(response.status));
+                return response.json();
+            }""",
+            {"url": page_setting, "credentials": credentials},
+        )
+        assert stored_page["value"] == 1, stored_page
 
         reader.locator("button.toolbar-button.area").click()
         canvas = viewer.locator('.page[data-page-number="2"] .canvasWrapper canvas')
@@ -524,7 +547,9 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         assert json.loads(stored_area["data"]["annotationPosition"]) == geometry
         popup.reload()
         reader.get_by_role("tab", name="Show Annotations").click()
-        expect(reader.locator(f'[data-sidebar-annotation-id="{area_key}"]')).to_be_visible()
+        expect(
+            reader.locator(f'[data-sidebar-annotation-id="{area_key}"]')
+        ).to_be_visible()
 
         revoked = popup.evaluate(
             """async ({fileURL, credentials, digest, filename}) => {
@@ -553,6 +578,36 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             },
         )
         assert revoked == [204, 401], revoked
+
+        fresh = browser.new_context(
+            service_workers="block", color_scheme="light", locale="en-US"
+        )
+        second = fresh.new_page()
+        second.goto(UI_ORIGIN)
+        second.get_by_role("button", name="Sign in").click()
+        with (
+            fresh.expect_event(
+                "response", predicate=lambda r: matches(r, page_setting)
+            ) as page_read,
+            second.expect_popup() as reopened,
+        ):
+            second.locator(f'[role="row"][data-key="{PDF_KEY}"]').get_by_text(
+                TITLE, exact=True
+            ).dblclick()
+        assert page_read.value.status == 200, page_read.value.status
+        assert page_read.value.json()["value"] == 1, page_read.value.json()
+        reopened_reader = reopened.value.frame_locator(".reader-wrapper iframe")
+        assert_page(
+            reopened_reader.frame_locator("#primary-view iframe"),
+            2,
+            SECOND_PAGE,
+            [0, 0, 255],
+        )
+        reopened_reader.get_by_role("tab", name="Show Thumbnails").click()
+        expect(
+            reopened_reader.locator('#thumbnailsView [data-page-index="1"]')
+        ).to_have_attribute("aria-selected", "true")
+        expect(reopened.value.get_by_text(SERVER_ERROR)).to_have_count(0)
         receipt = {
             "apiOrigin": api_origin,
             "readerAssets": assets,
@@ -570,6 +625,8 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             "rotationVersion": version,
             "rotatedBytesAfterReload": True,
             "negativeStatuses": [*rejected[:3], revoked[1]],
+            "lastPageIndexStatus": page_saved.value.status,
+            "reopenedPageIndex": page_read.value.json()["value"],
         }
         browser.close()
     return receipt

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::support::api::Api;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::locks::{blocked_by, Holder};
-use crate::support::login::web_session_cookies;
+use crate::support::login::web_session;
 use crate::support::process::{NotReady, Probe, Process};
 use crate::support::server::{
     DatabasePoolLimits, DatabaseTimeouts, KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY,
@@ -144,7 +144,7 @@ async fn saturated_database_pool_times_out_and_recovers() {
     let api = server.api();
     let before = api.get("/keys/current").key(&key).send().await;
     assert_eq!(before.status, StatusCode::OK, "{before:?}");
-    let cookies = web_session_cookies(&api, &server.public_url()).await;
+    let (cookies, _) = web_session(&api, &server.public_url()).await;
     let web_config = || api.get("/xotero/web/config").header("Cookie", &cookies);
     let web_before = web_config().send().await;
     assert_eq!(web_before.status, StatusCode::OK, "{web_before:?}");

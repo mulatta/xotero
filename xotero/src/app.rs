@@ -242,6 +242,26 @@ fn write_routes() -> Router<AppState> {
     routes
 }
 
+fn web_writable_setting(key: &str) -> bool {
+    if matches!(key, "tagColors" | "readerCustomThemes") {
+        return true;
+    }
+    let Some((library, item)) = key
+        .strip_prefix("lastPageIndex_")
+        .and_then(|rest| rest.split_once('_'))
+    else {
+        return false;
+    };
+    let group = library.strip_prefix('g').is_some_and(|id| {
+        id.starts_with(|c: char| ('1'..='9').contains(&c)) && id.bytes().all(|b| b.is_ascii_digit())
+    });
+    (library == "u" || group)
+        && item.len() == 8
+        && item
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
 async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
     let ready = tokio::time::timeout(Duration::from_secs(2), async {
         let (database, storage) = tokio::join!(
@@ -328,7 +348,7 @@ pub(crate) fn router(state: AppState) -> Router {
                             |Path((_id, key)): Path<(String, String)>,
                              request: Request,
                              next: middleware::Next| async move {
-                                if key != "tagColors" {
+                                if !web_writable_setting(&key) {
                                     return StatusCode::METHOD_NOT_ALLOWED.into_response();
                                 }
                                 next.run(request).await
@@ -1252,7 +1272,72 @@ mod body_tests {
             ),
             (
                 "PUT",
+                "/xotero/web/api/users/1/settings/readerCustomThemes",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/users/1/settings/readerCustomThemes",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_u_WEBPDF22",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_g12_WEBPDF22",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "PUT",
                 "/xotero/web/api/users/1/settings/other",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/feeds",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastRead_g12_WEBPDF22",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_g0_WEBPDF22",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_g_WEBPDF22",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_x_WEBPDF22",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_u_WEBPDF2",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_u_webpdf22",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/users/1/settings/lastPageIndex_u_WEBPDF22_",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/groups/1/settings/lastPageIndex_u_WEBPDF22",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (

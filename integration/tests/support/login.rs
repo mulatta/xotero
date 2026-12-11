@@ -101,7 +101,7 @@ fn set_cookie(response: &Response, name: &str) -> String {
         .unwrap_or_else(|| panic!("{name}: {response:?}"))
 }
 
-pub async fn web_session_cookies(api: &Api, origin: &str) -> String {
+pub async fn web_session(api: &Api, origin: &str) -> (String, String) {
     let challenge = api.get("/xotero/web/session").send().await;
     assert_eq!(challenge.status, StatusCode::OK, "{challenge:?}");
     let browser = format!(
@@ -123,8 +123,13 @@ pub async fn web_session_cookies(api: &Api, origin: &str) -> String {
         .send()
         .await;
     assert_eq!(login.status, StatusCode::OK, "{login:?}");
-    format!(
+    let cookies = format!(
         "{browser}; __Host-xotero-session={}",
         set_cookie(&login, "__Host-xotero-session")
-    )
+    );
+    let csrf = login.json()["csrfToken"]
+        .as_str()
+        .expect("session csrf")
+        .to_owned();
+    (cookies, csrf)
 }

@@ -57,9 +57,11 @@
         const resource = url.pathname.slice(libraryPath.length);
         const groupItemPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items\/[2-9A-NP-Z]{8}(\/file)?$/;
         const groupPostPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items(\/[2-9A-NP-Z]{8}\/file)?$/;
+        const settingPath = /^\/settings\/(tagColors|readerCustomThemes|lastPageIndex_(u|g[1-9][0-9]*)_[A-Z0-9]{8})$/;
         if (csrfToken && url.origin === apiOrigin &&
             (deleteItems ||
-             (["PUT", "DELETE"].includes(method) && url.pathname === libraryPath + "/settings/tagColors") ||
+             (["PUT", "DELETE"].includes(method) && url.pathname.startsWith(libraryPath + "/") &&
+              settingPath.test(resource)) ||
              (method === "DELETE" && url.pathname === libraryPath + "/tags") ||
              (method === "POST" && ([itemsPath, libraryPath + "/collections"].includes(url.pathname) ||
                (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)) ||

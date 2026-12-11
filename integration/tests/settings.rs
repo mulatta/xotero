@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, HeaderError, Response};
 use crate::support::fixtures::{listing_server, send_fixture, Fixture, Scope};
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion};
+use crate::support::login::web_session;
 use crate::support::seed::{digest, BOB, BOB_LIBRARY, GROUP};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
@@ -846,4 +847,91 @@ async fn single_settings_use_object_versions_and_isolate_personal_and_group_writ
         alice.delete(&protected_setting, None).await,
         written(StatusCode::NO_CONTENT, protected_version + 1)
     );
+}
+
+#[tokio::test]
+async fn web_gateway_writes_reader_settings_to_the_personal_library() {
+    let owner = ApiToken::new("testtoken");
+    let server = start(&owner).await;
+    let api = server.api();
+    let origin = server.public_url();
+    let (cookies, csrf) = web_session(&api, &origin).await;
+    let web = |method: Method, library: Library, key: &str| {
+        let path = library.path(&format!("/settings/{key}"));
+        api.request(method, &format!("/xotero/web/api{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookies)
+    };
+    let put = |library: Library, key: &str, value: &Value| {
+        web(Method::PUT, library, key)
+            .header("X-Xotero-CSRF", &csrf)
+            .unmodified_since(LibraryVersion::new(0))
+            .json(&json!({ "value": value }))
+            .send()
+    };
+    let themes = json!([{"id": "custom1", "label": "Sepia",
+                         "background": "#f4ecd8", "foreground": "#5b4636"}]);
+
+    for (key, value) in [
+        ("lastPageIndex_u_WEBPDF22", json!(1)),
+        ("lastPageIndex_g303_WEBPDF22", json!(4)),
+        ("readerCustomThemes", themes.clone()),
+    ] {
+        let written = put(PERSONAL, key, &value).await;
+        assert_eq!(written.status, StatusCode::NO_CONTENT, "{key}: {written:?}");
+        let stored = json!({"value": value, "version": written.version().expect("version").get()});
+        let read = web(Method::GET, PERSONAL, key).send().await;
+        assert_eq!(read.status, StatusCode::OK, "{key}: {read:?}");
+        assert_eq!(read.json(), stored, "{key}");
+        let path = format!("/settings/{key}");
+        assert_eq!(get_json(&api, &path, &owner).await, stored, "{key}");
+    }
+
+    let without_csrf = web(Method::PUT, PERSONAL, "lastPageIndex_u_WEBPDF22")
+        .unmodified_since(LibraryVersion::new(0))
+        .json(&json!({"value": 2}))
+        .send()
+        .await;
+    assert_eq!(
+        without_csrf.status,
+        StatusCode::FORBIDDEN,
+        "{without_csrf:?}"
+    );
+    for (library, key) in [
+        (PERSONAL, "other"),
+        (PERSONAL, "feeds"),
+        (PERSONAL, "lastRead_g303_WEBPDF22"),
+        (Library::Group(GROUP), "lastPageIndex_u_WEBPDF22"),
+    ] {
+        let refused = put(library, key, &json!(2)).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{key}: {refused:?}"
+        );
+    }
+    let page = get_json(&api, "/settings/lastPageIndex_u_WEBPDF22", &owner).await;
+    assert_eq!(page["value"], json!(1), "{page}");
+    for key in ["other", "feeds", "lastRead_g303_WEBPDF22"] {
+        let missing = send(
+            &api,
+            Method::GET,
+            &format!("/settings/{key}"),
+            &owner,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{key}: {missing:?}");
+    }
+
+    let removed = web(Method::DELETE, PERSONAL, "readerCustomThemes")
+        .header("X-Xotero-CSRF", &csrf)
+        .send()
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{removed:?}");
+    let gone = web(Method::GET, PERSONAL, "readerCustomThemes")
+        .send()
+        .await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND, "{gone:?}");
 }
