@@ -19,7 +19,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
 use crate::error::{database_failure, server_error};
 use crate::handlers::web_session;
-use crate::http::access::request_access_scope;
+use crate::http::access::{request_access_scope, request_library};
+use crate::http::headers::{if_modified_since, version_headers};
 use crate::http::validation::{
     is_attachment_permission_path, is_group_discovery_path, is_public_metadata_path,
     path_group_data_id, path_user_id, request_log_path,
@@ -383,6 +384,23 @@ async fn library_access(
         return Err(LibraryAccessError::Denied("file access denied"));
     }
     Ok(access)
+}
+
+pub(crate) async fn not_modified(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(since) = if_modified_since(request.headers()) else {
+        return next.run(request).await;
+    };
+    match store::current_version(&state.pool, request_library()).await {
+        Ok(current) if current <= since => {
+            (StatusCode::NOT_MODIFIED, version_headers(current)).into_response()
+        }
+        Ok(_) => next.run(request).await,
+        Err(error) => server_error("library version", error),
+    }
 }
 
 pub(crate) async fn web_read(

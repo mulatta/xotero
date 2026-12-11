@@ -157,7 +157,7 @@ pub(crate) async fn settings_read(
 ) -> Response {
     // The client may send the cursor as ?since= or the If-Modified-Since-Version
     // header; honour whichever is higher.
-    let since = since_of(&params).max(if_modified_since(&headers));
+    let since = since_of(&params).max(if_modified_since(&headers).unwrap_or(0));
     let (current, fresh) = match since_check(&state, since).await {
         Ok(result) => result,
         Err(error) => return server_error("settings version", error),

@@ -38,14 +38,11 @@ pub(crate) async fn since_check(state: &AppState, since: i64) -> sqlx::Result<(i
     Ok((current, since > 0 && since >= current))
 }
 
-/// The `If-Modified-Since-Version` request header (0 if absent/unparseable). The
-/// client uses it on reads that don't carry a `since` query param (e.g. settings).
-pub(crate) fn if_modified_since(headers: &HeaderMap) -> i64 {
+pub(crate) fn if_modified_since(headers: &HeaderMap) -> Option<i64> {
     headers
         .get("if-modified-since-version")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
 }
 
 pub(crate) fn header_value(text: &str) -> axum::http::HeaderValue {

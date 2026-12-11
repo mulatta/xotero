@@ -7,6 +7,7 @@ mod harness;
 mod history;
 mod items;
 mod keys;
+mod listing_conditions;
 mod login;
 mod metadata;
 mod pending_cleanup;

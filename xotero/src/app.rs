@@ -39,7 +39,9 @@ use crate::handlers::settings::{
 };
 use crate::handlers::tags::{tags_delete, tags_route};
 use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
-use crate::http::middleware::{log_and_auth, not_found, web_read, web_write, MAX_BODY};
+use crate::http::middleware::{
+    log_and_auth, not_found, not_modified, web_read, web_write, MAX_BODY,
+};
 use crate::query::{ListKind, Parent, TagScope};
 use crate::s3;
 
@@ -54,16 +56,19 @@ pub(crate) struct AppState {
     pub(crate) exporter: Option<Arc<crate::handlers::exports::Exporter>>,
 }
 
-fn read_routes() -> Router<AppState> {
+fn read_routes(state: &AppState) -> Router<AppState> {
+    let listing = |route: MethodRouter<AppState>| {
+        route.route_layer(middleware::from_fn_with_state(state.clone(), not_modified))
+    };
     let objects = |kind: &'static str| {
-        get(
+        listing(get(
             move |State(state): State<AppState>,
                   uri: Uri,
                   Query(p): Query<HashMap<String, String>>,
                   RawQuery(raw): RawQuery| async move {
                 read(&state, kind, p, raw.as_deref(), uri.path(), Parent::Any).await
             },
-        )
+        ))
     };
     let object = |kind| {
         get(
@@ -83,11 +88,17 @@ fn read_routes() -> Router<AppState> {
         .route("/itemTypeFields", get(item_type_fields))
         .route("/itemTypeCreatorTypes", get(item_type_creator_types))
         .route("/items/new", get(new_item))
-        .route("/users/{id}/publications/items", get(publications_items))
-        .route("/users/{id}/publications/items/top", get(publications_top))
+        .route(
+            "/users/{id}/publications/items",
+            listing(get(publications_items)),
+        )
+        .route(
+            "/users/{id}/publications/items/top",
+            listing(get(publications_top)),
+        )
         .route(
             "/users/{id}/publications/items/tags",
-            tags_route(TagScope::Publications),
+            listing(tags_route(TagScope::Publications)),
         )
         .route("/users/{id}/groups", get(groups))
         .route("/groups/{id}", get(group_get).head(group_get));
@@ -107,47 +118,53 @@ fn read_routes() -> Router<AppState> {
             .route(&format!("{library}/items/{{key}}"), object(ListKind::Items))
             .route(
                 &format!("{library}/items/{{key}}/children"),
-                get(item_children),
+                listing(get(item_children)),
             )
             .route(&format!("{library}/collections"), objects("collection"))
-            .route(&format!("{library}/collections/top"), get(collections_top))
+            .route(
+                &format!("{library}/collections/top"),
+                listing(get(collections_top)),
+            )
             .route(
                 &format!("{library}/collections/{{key}}/collections"),
-                get(collection_children),
+                listing(get(collection_children)),
             )
             .route(
                 &format!("{library}/collections/{{key}}/items"),
-                get(collection_items),
+                listing(get(collection_items)),
             )
             .route(
                 &format!("{library}/collections/{{key}}/items/top"),
-                get(collection_items_top),
+                listing(get(collection_items_top)),
             )
             .route(&format!("{library}/searches"), objects("search"))
-            .route(&format!("{library}/items"), get(items_get))
-            .route(&format!("{library}/items/top"), get(items_top))
-            .route(&format!("{library}/items/trash"), get(items_trash))
+            .route(&format!("{library}/items"), listing(get(items_get)))
+            .route(&format!("{library}/items/top"), listing(get(items_top)))
+            .route(&format!("{library}/items/trash"), listing(get(items_trash)))
             .route(
                 &format!("{library}/items/tags"),
-                tags_route(TagScope::Items),
+                listing(tags_route(TagScope::Items)),
             )
             .route(
                 &format!("{library}/items/top/tags"),
-                tags_route(TagScope::Top),
+                listing(tags_route(TagScope::Top)),
             )
             .route(
                 &format!("{library}/items/trash/tags"),
-                tags_route(TagScope::Trash),
+                listing(tags_route(TagScope::Trash)),
             )
             .route(
                 &format!("{library}/collections/{{key}}/items/tags"),
-                tags_route(TagScope::Collection),
+                listing(tags_route(TagScope::Collection)),
             )
             .route(
                 &format!("{library}/collections/{{key}}/items/top/tags"),
-                tags_route(TagScope::CollectionTop),
+                listing(tags_route(TagScope::CollectionTop)),
             )
-            .route(&format!("{library}/tags"), tags_route(TagScope::Library))
+            .route(
+                &format!("{library}/tags"),
+                listing(tags_route(TagScope::Library)),
+            )
             .route(&format!("{library}/fulltext"), get(fulltext_versions))
             .route(&format!("{library}/fulltext/index"), get(fulltext_index))
             .route(
@@ -293,7 +310,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route_layer(web_auth.clone())
         .nest(
             WEB_API_PREFIX,
-            read_routes()
+            read_routes(&web_state)
                 .route_layer(web_auth)
                 .route(
                     "/users/{id}/items",
@@ -474,7 +491,7 @@ pub(crate) fn router(state: AppState) -> Router {
             get(check_session).delete(cancel_session),
         )
         .route("/login", get(login_page).post(login_authorize))
-        .merge(read_routes())
+        .merge(read_routes(&state))
         .merge(write_routes())
         // Attachment uploads exceed the default 2 MiB extractor limit; raise it
         // to MAX_BODY; middleware and the capability handler enforce body bounds.
