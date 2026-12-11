@@ -186,9 +186,9 @@ nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-reference
 
 The verified workflows above run on both HTTPS deployments. Split-origin
 preflights and credential destinations have additional checks. For each
-journey below that the pinned client exposes, record the request count and
-p95 time to the visible result on both deployments. Record the API result
-and stored state for writes.
+journey below that the pinned client exposes, add it to the
+[journey baselines](#browser-journey-baselines) on both deployments. Record
+the API result and stored state for writes.
 
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
@@ -319,12 +319,140 @@ Collect samples with this procedure.
 A `--rebuild` run can exit with status 1 when the output differs from the
 first build. Read the test result from the log in that case.
 
+#### Browser journey baselines
+
+Both browser checks compare every journey with
+[`journey-baseline.json`](../nix/checks/nixos-web-library/journey-baseline.json)
+in their last subtest. A journey is one run of one script with its `--`
+flags, such as `identifiers-isbn`. `launch_browser` in `origin_links.py`
+watches every browser context it creates through Playwright events. It
+writes each finished or failed request and each WebSocket to a JSON-lines
+journal under `/tmp/web-library-requests`, one file per launch. Launches in
+one process add up to one run. `journey_metrics.py check` reads the journals
+and the receipts of the journeys, prints one `WEB_LIBRARY_JOURNEYS` line
+with the report, and fails
+on a regression past the bounds below. A deviation inside the bounds prints
+a `recorded:` line.
+
+Each run records three kinds of number.
+
+- Requests by route class. A request counts when the page issued it,
+  whether the server or the HTTP cache answered. The count includes `fetch`
+  calls that the journey itself makes from the page and requests that a
+  Playwright route fulfills. It excludes requests from Playwright's API
+  client and CORS preflights, which Playwright does not report. The
+  split-origin preflight limits in `browser.py` and the proxy's preflight
+  log still cover preflights.
+- Active seconds. For each browser launch, the time from the first to the
+  last counted request, summed over the launches. It leaves out Chromium
+  start-up and fixture setup and keeps every step and assertion in between.
+  It is the length of the journey, not the latency of one visible result.
+- Visible milliseconds, for the journeys that time a visible result: the
+  first private list, creating and titling a book, and saving the title in
+  `browser.py`, the Attachments tab in `attachment_exploration.py`, and the
+  first page of a large PDF in `large_pdf.py`. Playwright polls `expect` at
+  intervals of up to one second, so the first three have that resolution.
+  `large_pdf.py` polls every 20 ms.
+
+| Class | Requests |
+| --- | --- |
+| `document` | UI pages and frames outside `/static/` |
+| `static` | Web Library assets under `/static/` |
+| `session` | `/xotero/web/config` and `/xotero/web/session` |
+| `api-read`, `api-write` | `/xotero/web/api/` with GET or HEAD, and with other methods |
+| `stream` | the `/xotero/web/stream` WebSocket |
+| `storage` | signed RustFS reads and uploads |
+| `services` | the third, translation, and recognizer hosts |
+| `xotero-other` | other `/xotero/` paths |
+| `external` | anything else; recorded, never gated |
+
+The baseline holds, for each deployment, the range of every class and the
+active-second and visible samples. A check fails when a class exceeds the
+recorded maximum by more than the larger of 50% and 3 requests, when a
+class the baseline always saw drops to zero, or when the p95 of a timing
+exceeds twice the recorded p95 plus 5 s or 1000 ms. It also fails when a
+journey or visible metric is missing from either the run or the baseline,
+so a run that recorded nothing cannot pass.
+
+Some counts take one of two values between runs. `api-read` in
+`replace_file.py` was 15 or 23 on both deployments, in
+`identifiers-identifier` 14 or 18, and in `item_tags.py` 19 or 23. A
+baseline that saw only the lower value must still accept the higher one, so
+the count bound allows 50%. It catches a class that grows by more than half,
+such as one extra request per listed item, and reports smaller changes as
+`recorded:` lines. Active seconds moved by up to 8% between same-origin runs
+and up to 23% between cross-origin runs. Nothing measured load from parallel
+VM builds, which flaked viewport and stream assertions before, so the timing
+bounds allow a factor of two. They catch a journey that doubles, not one
+that slows by 20%.
+
+For each run, a baseline built from the other runs of its deployment
+accepted it. Raising `browser` `api-read` by 60%, `pdf_reader` active
+seconds by 2.3 times, or the large PDF reopen p95 by 2.4 times each failed.
+
+An earlier version counted requests from a Chromium NetLog. With
+`--log-net-log`, `item_trash.py` stopped responding in 3 of 4 cross-origin
+runs until the test driver's timeout, and it passed with the flag removed.
+The VM disk was 13% full during a NetLog run. With the same flag the large
+PDF storage read took about 400 ms, against about 265 ms with Playwright
+events alone.
+
+The committed baseline comes from three cross-origin runs and two
+same-origin runs on one x86_64-linux builder with 1 vCPU and 3072 MiB per
+VM. To replace the baseline, build each check once, then twice more with
+`--rebuild`, and pool the logs:
+
+```sh
+python3 nix/checks/nixos-web-library/journey_metrics.py baseline same-*.log cross-*.log \
+  > nix/checks/nixos-web-library/journey-baseline.json
+python3 nix/checks/nixos-web-library/journey_metrics.py summary \
+  nix/checks/nixos-web-library/journey-baseline.json
+```
+
+A new journey reports `no baseline` until the file includes it.
+
+#### Large PDF open
+
+`large_pdf.py` generates a 21,043,249-byte PDF in the VM: ten letter pages,
+each an uncompressed 1275 by 1650 grayscale noise image with a red square in
+the center. It opens the PDF eleven times from a dedicated collection, closing
+the reader popup in between. Each open runs from the double click to the
+first moment the canvas of page 1 shows red at its center. The phases come
+from Playwright request timing and page clocks. The journey fails when the
+phases are out of order by more than 50 ms.
+
+| Phase, ms | Same-origin first open, median | Same-origin reopen median, p95 | Cross-origin first open, median | Cross-origin reopen median, p95 |
+| --- | --- | --- | --- | --- |
+| Total | 4279 | 2934, 3230 | 4223 | 3000, 3441 |
+| Reader start to the signing request | 776 | 668, 706 | 776 | 685, 828 |
+| Signed URL request | 83 | 87, 101 | 78 | 91, 113 |
+| Storage request, including first byte | 283 | 264, 306 | 324 | 265, 310 |
+| Download end to painted page | 3098 | 1900, 2119 | 3033 | 1915, 2260 |
+
+Same-origin has 2 runs, 2 first opens, and 20 reopens. Cross-origin has 3
+runs, 3 first opens, and 30 reopens. Every open fetched a new signed URL and
+made one storage request. Playwright reports 21,043,249 transferred body
+bytes for each of them. A response from the HTTP cache reports 0. RustFS
+sends an `ETag` and `Last-Modified` but no `Cache-Control` or `Expires`, and
+each signed URL differs, so the browser cache never serves a reopen. The
+reader downloads the whole file before it renders, without range requests.
+
+In the VM the download is 9% of a reopen. Caching the bytes could save
+about 270 ms of a 3 s reopen on loopback. Rendering after the download
+takes about 1.9 s. That time covers handing the buffer to the reader,
+loading the PDF, and painting page 1 on 1 vCPU, and nothing profiled it
+further. `curl` reads the same object from RustFS in 47 to 59 ms, so the
+browser path, not RustFS, bounds the 265 ms. Over a real network the
+download grows with the link: 21 MB takes about 3.4 s at 50 Mbit/s.
+Loopback therefore understates what caching would save for remote users.
+
 ### Release verification
 
 Use the Tier 1 sandbox tests for backend and wire behavior, the Tier 1 VMs for
 deployment behavior, and Tier 2 for the browser workflows
-above. Task 39 still calls for a complete feature inventory and a request
-count and p95 baseline for each journey. The current browser checks search
+above. Task 39 still calls for a complete feature inventory. The
+[journey baselines](#browser-journey-baselines) cover the existing journeys.
+The current browser checks search
 committed full text and read stored annotations. During an Everything search,
 the pinned client can poll index status and refresh results after a
 server-reported rebuild. That flow does not initiate a rebuild. xotero's
@@ -467,4 +595,5 @@ authenticated HTTP service.
 
 ## Remaining release-gate work
 
-- Complete the browser feature inventory and request baselines in Task 39.
+- Complete the browser feature inventory in Task 39 and add each new journey
+  to the journey baselines.
