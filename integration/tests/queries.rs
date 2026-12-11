@@ -200,10 +200,10 @@ async fn query_filters_select_exactly_the_matching_items() {
         ("q=world", &[]),
         ("q=world&qmode=everything", &["ATTACH22"]),
         (
-            "tag=aa||bb&itemType=book||journalArticle",
+            "tag=aa%20||%20bb&itemType=book||journalArticle",
             &["CQVRA223", "CQVRB223"],
         ),
-        ("tag=aa||bb&direction=desc", &["CQVRB223", "CQVRA223"]),
+        ("tag=aa%20||%20bb&direction=desc", &["CQVRB223", "CQVRA223"]),
         (
             "tag=aa&direction=desc&includeTrashed=1",
             &["CQVRT223", "CQVRA223"],
