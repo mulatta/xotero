@@ -6,7 +6,9 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
 use crate::envelope::{AttachmentFile, Children, Library, LibraryKind};
-use crate::query::{Direction, Format, ItemQuery, ListKind, Listing, QMode, Sort, TrashFilter};
+use crate::query::{
+    Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
+};
 
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
@@ -479,7 +481,7 @@ pub async fn query_named(
     listing: &Listing,
     name_q: Option<&str>,
     keys: Option<&[String]>,
-    parent: Option<&str>,
+    parent: Parent<'_>,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
@@ -497,9 +499,17 @@ pub async fn query_named(
                 .push_bind(library_id.get())
                 .push(" and kind = ")
                 .push_bind(kind.to_string());
-            if let Some(parent) = parent {
-                sql.push(" and data->>'parentCollection' = ")
-                    .push_bind(parent.to_owned());
+            match parent {
+                Parent::Any => {}
+                Parent::Top => {
+                    sql.push(
+                        " and jsonb_typeof(data->'parentCollection') is distinct from 'string'",
+                    );
+                }
+                Parent::Key(parent) => {
+                    sql.push(" and data->>'parentCollection' = ")
+                        .push_bind(parent.to_owned());
+                }
             }
             if let Some(keys) = keys {
                 sql.push(" and key = any(")

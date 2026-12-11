@@ -211,7 +211,7 @@ pub(crate) async fn read(
     params: HashMap<String, String>,
     raw: Option<&str>,
     path: &str,
-    parent: Option<&str>,
+    parent: query::Parent<'_>,
 ) -> Response {
     let list_kind = match kind {
         "collection" => query::ListKind::Collections,
@@ -233,7 +233,7 @@ pub(crate) async fn read(
             .collect(),
         None => csv_of(&params, &format!("{kind}Key")),
     };
-    if parent.is_none()
+    if parent == query::Parent::Any
         && !keys.is_empty()
         && listing.format == query::Format::Json
         && !order_by_keys
@@ -253,7 +253,7 @@ pub(crate) async fn read(
         false,
         async |conn| {
             let library = request_library();
-            if let Some(parent) = parent {
+            if let query::Parent::Key(parent) = parent {
                 if store::ListedObject::by_key(conn, library, list_kind, parent, true, true)
                     .await?
                     .is_none()
@@ -261,7 +261,7 @@ pub(crate) async fn read(
                     return Err(ListingFailure::Missing);
                 }
             }
-            let selected = (order_by_keys || (parent.is_some() && !keys.is_empty()))
+            let selected = (order_by_keys || (parent != query::Parent::Any && !keys.is_empty()))
                 .then_some(keys.as_slice());
             Ok(store::query_named(conn, library, kind, &listing, name_q, selected, parent).await?)
         },
@@ -675,7 +675,24 @@ pub(crate) async fn collection_children(
         params,
         raw.as_deref(),
         uri.path(),
-        Some(&key),
+        query::Parent::Key(&key),
+    )
+    .await
+}
+
+pub(crate) async fn collections_top(
+    State(state): State<AppState>,
+    uri: Uri,
+    Query(params): Query<HashMap<String, String>>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    read(
+        &state,
+        "collection",
+        params,
+        raw.as_deref(),
+        uri.path(),
+        query::Parent::Top,
     )
     .await
 }

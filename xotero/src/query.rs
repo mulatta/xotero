@@ -125,6 +125,13 @@ pub enum ListKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parent<'a> {
+    Any,
+    Top,
+    Key(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
     DateModified,
     DateAdded,

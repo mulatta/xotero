@@ -218,6 +218,78 @@ async fn child_collection_listings_match_fixtures_in_both_scopes() {
     }
 }
 
+#[tokio::test]
+async fn top_collection_listings_match_fixtures_in_both_scopes() {
+    for scope in Scope::BOTH {
+        let listing = seeded(scope).await;
+        replay(&listing, &scope.fixtures().get("collections.top")).await;
+        insert_object(
+            &listing.server,
+            scope.id(),
+            "collection",
+            &json!({"key": "CQLT2222", "version": 18, "name": "Archive"}),
+        );
+        let api = listing.server.api();
+        let top = |query: &str| scope.library().path(&format!("/collections/top?{query}"));
+
+        let keys = api
+            .get(&top("format=keys&sort=title&direction=asc"))
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(keys.status, StatusCode::OK, "{keys:?}");
+        assert_eq!(keys.single("Total-Results"), Ok("2"));
+        assert_eq!(keys.single("Last-Modified-Version"), Ok("18"));
+        assert_eq!(keys.body, b"CQLT2222\nCQLL2222\n");
+
+        let versions = api
+            .get(&top("format=versions"))
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(versions.json(), json!({"CQLL2222": 15, "CQLT2222": 18}));
+
+        let first = api
+            .get(&top("format=keys&sort=title&direction=asc&limit=1"))
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(first.body, b"CQLT2222\n");
+        let next = next_link(first.header("Link").unwrap_or_default()).expect("next link");
+        let second = api
+            .url(Method::GET, &next)
+            .header("Zotero-API-Version", "3")
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(second.body, b"CQLL2222\n", "{next}");
+
+        let since = api
+            .get(&top("format=keys&since=15"))
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(since.body, b"CQLT2222\n");
+
+        let selected = api
+            .get(&top("collectionKey=CQLS2222,CQLL2222"))
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(selected.status, StatusCode::OK, "{selected:?}");
+        assert_eq!(selected.single("Total-Results"), Ok("1"));
+        assert_eq!(listed_keys("json", &selected), [ObjectKey::new("CQLL2222")]);
+
+        let anonymous = api.get(&top("format=keys")).send().await;
+        let library = api
+            .get(&scope.library().path("/collections?format=keys"))
+            .send()
+            .await;
+        assert_ne!(anonymous.status, StatusCode::OK, "{anonymous:?}");
+        assert_eq!(anonymous.status, library.status, "{anonymous:?}");
+    }
+}
+
 fn rejection_state(server: &Server) -> String {
     server.sql(
         "select json_build_array(

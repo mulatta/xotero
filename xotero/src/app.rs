@@ -29,8 +29,9 @@ use crate::handlers::metadata::{
     new_item, schema, stamp_schema_version,
 };
 use crate::handlers::objects::{
-    collection_children, collection_items, collection_items_top, delete, item_children, items_get,
-    items_top, items_trash, publications_items, publications_top, read, read_one, write, write_one,
+    collection_children, collection_items, collection_items_top, collections_top, delete,
+    item_children, items_get, items_top, items_trash, publications_items, publications_top, read,
+    read_one, write, write_one,
 };
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
@@ -39,7 +40,7 @@ use crate::handlers::settings::{
 use crate::handlers::tags::{tags_delete, tags_route};
 use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
 use crate::http::middleware::{log_and_auth, not_found, web_read, web_write, MAX_BODY};
-use crate::query::{ListKind, TagScope};
+use crate::query::{ListKind, Parent, TagScope};
 use crate::s3;
 
 #[derive(Clone)]
@@ -60,7 +61,7 @@ fn read_routes() -> Router<AppState> {
                   uri: Uri,
                   Query(p): Query<HashMap<String, String>>,
                   RawQuery(raw): RawQuery| async move {
-                read(&state, kind, p, raw.as_deref(), uri.path(), None).await
+                read(&state, kind, p, raw.as_deref(), uri.path(), Parent::Any).await
             },
         )
     };
@@ -109,6 +110,7 @@ fn read_routes() -> Router<AppState> {
                 get(item_children),
             )
             .route(&format!("{library}/collections"), objects("collection"))
+            .route(&format!("{library}/collections/top"), get(collections_top))
             .route(
                 &format!("{library}/collections/{{key}}/collections"),
                 get(collection_children),
