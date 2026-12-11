@@ -220,6 +220,85 @@ and 50 ms. An unstable baseline is inconclusive and needs a controlled
 rerun. Review added calls separately, including on paths that pass the
 latency gate.
 
+#### Restore timing
+
+The operations VM times two intervals in the restore subtest and fails when
+either exceeds its limit. Every CI run of
+`checks.x86_64-linux.nixos-operations` applies the limits to one sample.
+
+- `ready_seconds` in the `O06_RESTORE` line starts after the `restore` VM
+  runs RustFS and answers on port 9000. The VM starts the `restore` node at
+  the beginning of the subtest, so its boot stays outside the interval. The
+  interval covers the database dump and restore, the bucket copy into the
+  `restore` RustFS, the manifest comparison of every table and sequence, and
+  the xotero start against the restored database and bucket. It ends when
+  xotero listens on port 8189.
+- `browser_journey_seconds` in the `O06_RESTORE_BROWSER` line times the Web
+  Library check in `restored_library.py`: sign-in, reload, three downloads,
+  and the PDF viewer.
+
+`verified_seconds` and `browser_verified_seconds` run from the same start to
+the end of the authenticated session check and to the end of the browser
+check. They have no
+limit. The comparison of the restored copy with the backup runs after both
+intervals.
+
+`O06_RESTORE` also prints `dataset`, the size of the backup that the interval
+restores: `dump_bytes` of the `pg_dump -Fc` file, and `object_count` and
+`bucket_bytes` of the copied bucket. `O06_RESTORE_BROWSER` prints the size of
+each object in the restored bucket. Compare samples only when the dataset
+and the restore steps match.
+
+The baseline below comes from five consecutive runs on one x86_64-linux
+builder. Each VM has 1 vCPU. The `machine` node has 3072 MiB of memory, and
+the `restore` node has 1024 MiB. The dataset is a dump of about 155,630
+bytes and 10 objects of 2,840 bytes in total. The dump size varies by about
+20 bytes between runs.
+
+| Interval | Commit | Samples, s | Median, s | Min, s | Max, s |
+| --- | --- | --- | --- | --- | --- |
+| `ready_seconds` | gate change on `e396316` | 9.96, 8.89, 9.19, 9.16, 8.21 | 9.16 | 8.21 | 9.96 |
+| `browser_journey_seconds` | gate change on `e396316` | 14.00, 15.02, 15.29, 14.35, 13.98 | 14.35 | 13.98 | 15.29 |
+| `ready_seconds` without the boot | `31cff4f` | 9.11, 8.10, 8.37, 8.94, 9.21 | 8.94 | 8.10 | 9.21 |
+| `browser_journey_seconds` | `31cff4f` | 15.51, 13.95, 14.11, 15.42, 16.04 | 15.42 | 13.95 | 16.04 |
+
+On `31cff4f` the interval also contained the `restore` VM boot, and
+`ready_seconds` had a median of 25.3 s. The `31cff4f` rows subtract the
+logged wait for the `restore` RustFS unit from each sample.
+
+Process start-up bounds `ready_seconds`, not data size. About 60 `psql`,
+`pg_dump`, and `pg_restore` commands take 3.3 to 3.9 s together. Five `aws`
+commands take about 1 s each. Reloading systemd and starting xotero take
+about 0.4 s. The `ready_seconds` samples spread by 19% of the median.
+
+The limits are 15 s for `ready_seconds` and 25 s for
+`browser_journey_seconds`. A failure message prints the measured value, the
+limit, and the dataset. The `ready_seconds` limit is 1.6 times the median
+and 1.5 times the slowest sample. The `browser_journey_seconds` limit is 1.7
+times the median and 1.6 times the slowest sample. Scale the five
+`ready_seconds` samples of the gate change by a constant factor. At +50% all
+five pass, at +64% half fail, and at +83% all fail. For
+`browser_journey_seconds`, the same points are +63%, +74%, and +79%. One CI
+run therefore fails on a regression of +85% or more. It fails about half the
+time on a regression of +65%. Find a smaller regression with five samples
+compared against the table. A change to the dataset size or the restore
+steps needs five new samples and a new table row.
+
+Collect samples with this procedure.
+
+1. Build the check once without `--rebuild`.
+2. Build it four more times with `--rebuild`:
+
+   ```sh
+   nix build --no-link -L --rebuild .#checks.x86_64-linux.nixos-operations
+   ```
+
+3. Read `ready_seconds`, `browser_journey_seconds`, and `dataset` from the
+   `O06_RESTORE` and `O06_RESTORE_BROWSER` lines in each log.
+
+A `--rebuild` run can exit with status 1 when the output differs from the
+first build. Read the test result from the log in that case.
+
 ### Release verification
 
 Use the Tier 1 sandbox tests for backend and wire behavior, the Tier 1 VMs for
@@ -299,13 +378,10 @@ that the response matches the expected SHA-256, and that the first page has
 the expected text in its text layer and a visible canvas. The compressed and
 replacement files are checked as downloads, not rendered in the viewer.
 
-`O06_RESTORE` reports service readiness and authenticated API
-verification. `O06_RESTORE_BROWSER` separately reports elapsed restore time
-through the completed browser check, time spent running that browser check,
-and the sorted sizes of objects in the restored bucket. Before emitting the browser
-receipt, the VM compares the entire restored copy against the backup by
-path and bytes. This copy comparison is outside the timing interval. Compare
-measurements only with the same fixture and restore steps.
+Before emitting the browser receipt, the VM compares the entire restored
+copy against the backup by path and bytes. The
+[restore timing](#restore-timing) section describes the timed intervals and
+their limits.
 
 Production readiness also requires the remaining
 runtime limits and audits F1 to F4. See the

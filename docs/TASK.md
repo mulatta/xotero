@@ -49,7 +49,7 @@ header on file redirects that neither xotero nor the dataserver sends.
 | 31 | Backend-only closure check and a systemd boot with PostgreSQL and RustFS | Reproduce an external Web Library installation with TLS and an OIDC proxy. |
 | 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
 | 35 | SIGTERM drain, database pool saturation and recovery, and readiness during a RustFS stall | Finish HTTP and S3 operation deadlines. Readiness is not a deadline for ordinary requests. |
-| 37 | Separate database and bucket restore, signed attachment downloads, and first-page rendering of a restored PDF | Compare recovery time against a same-size baseline. |
+| 37 | Separate database and bucket restore, signed attachment downloads, first-page rendering of a restored PDF, and a restore timing gate against a same-size baseline | Restore a backup from an earlier schema version once a second one exists. |
 | 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming | Close the remaining journey gaps and collect request and timing baselines. |
 | 40 and F1–F4 | Published support criteria and individual test evidence | Reconcile the alpha support scope once the API, browser, migration, and restore prerequisites are accounted for. Run the final handoff audits on the release candidate. |
 

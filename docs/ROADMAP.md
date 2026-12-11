@@ -250,7 +250,7 @@ scenario does not close the alpha gate.
 | --- | --- | --- |
 | Data API | Integration fixtures cover mixed batch writes, hierarchy and Publications cases, full-text reads and writes, and title and date ordering. Shared response helpers preserve the tested version headers and success envelopes. | Finish the remaining declared contract cases and verify isolation and migration criteria together on the candidate. |
 | Web Library | Both HTTPS VM deployments cover personal searches, selected group edits, group file uploads, PDF note and area annotation creation, and recovery from configured-service failures. | Reproduce the external TLS/OIDC deployment and reconcile the support matrix with browser and request evidence. |
-| Operations | Checks cover database pool saturation and recovery, readiness during a storage stall, rejection of incompatible databases, and restore to a separate database and bucket with browser download and PDF rendering. | Finish the migration and restore acceptance evidence, including matched recovery timing. Track broader HTTP/S3 deadlines separately; the readiness probe does not prove them. |
+| Operations | Checks cover database pool saturation and recovery, readiness during a storage stall, rejection of incompatible databases, and restore to a separate database and bucket with browser download and PDF rendering. | Finish the migration and restore acceptance evidence across schema versions. Track broader HTTP/S3 deadlines separately; the readiness probe does not prove them. |
 
 Once those alpha prerequisites are accounted for, review the supported scope,
 verify the installation and upgrade guidance, and run the checks on one alpha
@@ -408,9 +408,14 @@ remain later milestones.
     compressed, and replacement files and renders the first page of a
     restored PDF. The VM checks the SHA-256 of both the downloads and the
     PDF response fetched by the viewer.
-  - Compare recovery time against a same-size baseline. The VM boots xotero
-    against a later backup generation and its own bucket, then boots the
-    original dump again.
+  - The VM boots xotero against a later backup generation and its own
+    bucket, then boots the original dump again.
+  - Every run of the operations VM fails when the restore takes longer than
+    15 s to readiness or the restored browser check takes longer than 25 s.
+    The [restore timing](TESTING.md#restore-timing) section records the
+    same-size baseline that sets both limits.
+  - No check restores a backup made by an earlier schema version into a
+    newer release, because only one schema version exists.
 - [x] 38. Verify standalone backend release outputs
   - The Linux backend, pinned schema and optional translation engine build as
     separate outputs. The backend closure installs independently of Web Library
@@ -500,8 +505,8 @@ remain later milestones.
   HTTPS origins. See Task 32 for remaining evidence.
 - [ ] Confirm two-user, two-library, same-object-key isolation coverage.
 - [ ] Complete the remaining backup and recovery checks in Task 37. The
-  operations VM already checks separate database and bucket recovery and
-  opens a restored PDF in Web Library.
+  operations VM already checks separate database and bucket recovery, opens
+  a restored PDF in Web Library, and gates restore time.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
 
