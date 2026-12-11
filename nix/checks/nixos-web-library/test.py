@@ -154,6 +154,26 @@ with subtest("HTTPS serves the pinned Web Library assets"):
             size,
         )
 
+if full_coverage:
+    with subtest("The proxy cuts slow and idle clients before xotero reads them"):
+        marker = f"/xotero/web/deadline-{uuid.uuid4().hex}"
+        api_host = urlsplit(api_origin).hostname or ""
+        timings = json.loads(
+            machine.succeed(
+                "cd /etc/xotero-test && "
+                + shlex.join(["python", "-m", "proxy_deadlines", api_host, marker])
+            )
+        )
+        print(timings, flush=True)
+        received = machine.succeed("journalctl -u xotero.service --no-pager -o cat")
+        assert f"{marker}-control" in received, "the control request never reached xotero"
+        assert f"{marker}-header" not in received, "a partial header reached xotero"
+        assert f"{marker}-body" not in received, "a partial body reached xotero"
+        assert 58 <= timings["header"] <= 62, timings
+        assert 58 <= timings["body_since_last_byte"] <= 62, timings
+        assert timings["body_since_headers"] >= 70, timings
+        assert 73 <= timings["keepalive"] <= 77, timings
+
 status, output = machine.execute(
     "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
     + shlex.join(["python", "-m", "browser", title, term, content, api_origin])
