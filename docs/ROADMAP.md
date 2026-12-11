@@ -499,6 +499,11 @@ remain later milestones.
   the extracted year. Verify full page order with the Task 22b fixtures.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
+- [ ] Match dataserver's `since` on settings reads. Dataserver returns only
+  the settings whose version is above `since` and answers `304` only to
+  `If-Modified-Since-Version`. xotero treats `since` like that header and
+  returns every setting. This is a source finding against the pinned
+  dataserver; no runtime comparison exists yet.
 
 ### P1: operations
 
@@ -528,6 +533,14 @@ remain later milestones.
   a restored PDF in Web Library, and gates restore time.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
+- [ ] Measure how often the same-origin sorting check fails its viewport
+  assertion on `main`. It failed in 2 of 7 runs while the journey baselines
+  were recorded, with and without NetLog.
+- [ ] Give each journey request class its own slack. The shared bound of the
+  larger of 50% and 3 requests suits classes that alternate between two
+  counts, but lets a large class such as `static` grow by hundreds unnoticed.
+- [ ] Make the deadlock test in `integration/tests/harness.rs` independent of
+  PostgreSQL's `deadlock_timeout`.
 
 ### P2: dependencies and abstractions
 
@@ -538,6 +551,13 @@ remain later milestones.
   identity schema or authorization refactors.
 - [ ] Introduce a narrow object-storage trait when attachment tests can define
   its required semantics; do not create a generic storage framework first.
+- [ ] Keep the first revocation time of a key. A login that replaces a
+  session whose key an administrator already revoked overwrites `revoked_at`.
+- [ ] Decide what Sign out shows when logout returns `403` for a live session
+  whose CSRF token the page lost. The page shows Sign in, and the server
+  session lasts until it expires or the next login replaces it.
+- [ ] Simplify the boot page's CSRF token copy in `sessionStorage` now that
+  `localStorage` holds the shared token. Many browser check scripts read it.
 - [ ] Keep pure deterministic domain logic portable, but add `wasm-bindgen` only
   after a custom client demonstrates enough shared logic to justify the boundary.
 - [ ] Consider gRPC only for a future independently deployed native service with
