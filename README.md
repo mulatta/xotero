@@ -61,6 +61,33 @@ with OIDC, removes any identity headers sent by the caller, and sets
 `X-Xotero-OIDC-Issuer` and `X-Xotero-OIDC-Subject` from verified claims. Expose
 the server only over HTTPS.
 
+xotero's listener has no header read timeout or idle timeout, and it reads most
+request bodies without a deadline, so the proxy must cut slow clients. It must
+close a connection whose request header does not finish, whose request body
+stops arriving, or that sits idle between requests. It must also read the whole
+request body before it sends the request to xotero. Nginx does this by
+default. The NixOS nginx module keeps these defaults, except that
+`recommendedOptimisation` sets `keepalive_timeout 65s`:
+
+- `client_header_timeout 60s` bounds the whole request header.
+- `client_body_timeout 60s` bounds each wait between two reads of the body. A
+  client that sends a byte every few seconds holds the nginx connection, but
+  xotero receives nothing until the body is complete.
+- `keepalive_timeout 75s` closes an idle client connection.
+- `proxy_request_buffering on` holds the request at nginx until its body is
+  complete.
+
+Keep `proxy_request_buffering` on for every location that forwards to xotero.
+Nginx 1.30 keeps up to 32 idle connections per worker to each `upstream` block
+by default and closes each after the block's `keepalive_timeout`, 60 s by
+default. A `proxy_pass` to a literal address opens a new connection for each
+request. The NixOS nginx module sets `client_max_body_size 10m`, and xotero
+accepts request bodies up to 256 MiB. Raise the limit on the locations that
+forward to xotero if clients send larger full-text or PDF delta bodies. The
+[HTTPS VM](nix/checks/nixos-web-library/proxy_deadlines.py) checks these bounds
+against the deployed nginx. With another proxy, set its header, body, and idle
+timeouts and make it buffer request bodies.
+
 **Generate the secrets** (one line each):
 
 ```sh
