@@ -246,6 +246,7 @@ pub async fn write_settings(
             Err(message) => return Ok(Err(message)),
         }
     }
+    values.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     for (key, value) in values {
         save_setting(&mut tx, library_id, &key, version, &value).await?;
     }
@@ -300,7 +301,9 @@ pub async fn delete_settings(
         Outcome::Conflict(current) => return Ok(Outcome::Conflict(current)),
         Outcome::Denied => return Ok(Outcome::Denied),
     };
-    for key in keys {
+    let mut ordered: Vec<&String> = keys.iter().collect();
+    ordered.sort_unstable();
+    for key in ordered {
         remove_setting(&mut tx, library_id, key, version).await?;
     }
     tx.commit().await?;
