@@ -923,6 +923,60 @@ async fn catalog_tag_exclusions_and_item_type_unions_match_fixtures() {
     }
 }
 
+#[tokio::test]
+async fn escaped_tag_listings_match_the_fixtures_in_both_scopes() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        for (key, version, title, tag) in [
+            ("ESCT2222", 17, "Literal", "-literal || delimiter"),
+            ("ESCH2222", 16, "Hyphen", "-literal"),
+            ("ESCD2222", 15, "Delimiter", "delimiter"),
+            ("ESCB2222", 14, "Backslash", r"-literal \|| delimiter"),
+            ("ESCA2222", 13, "Alpha", "aa"),
+            ("ESCU2222", 12, "Unspaced", "aa||bb"),
+        ] {
+            insert_object(
+                &listing.server,
+                scope.id(),
+                "item",
+                &json!({
+                    "key": key,
+                    "version": version,
+                    "itemType": "book",
+                    "title": title,
+                    "tags": [{"tag": tag, "type": 0}],
+                }),
+            );
+        }
+        listing.server.sql(&format!(
+            "update library set version = 18 where id = {}",
+            scope.id()
+        ));
+        replay(&listing, &scope.fixtures().get("items.escaped-tag")).await;
+
+        let api = listing.server.api();
+        for (tag, expected) in [
+            ("aa%7C%7Cbb", &["ESCU2222"][..]),
+            ("aa%20%7C%7C%20aa%7C%7Cbb", &["ESCA2222", "ESCU2222"]),
+        ] {
+            let path = scope
+                .library()
+                .path(&format!("/items?format=keys&sort=title&tag={tag}"));
+            let response = api.get(&path).key(&listing.key).send().await;
+            assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+            assert_eq!(
+                listed_keys("keys", &response),
+                expected
+                    .iter()
+                    .copied()
+                    .map(ObjectKey::new)
+                    .collect::<Vec<_>>(),
+                "{path}"
+            );
+        }
+    }
+}
+
 fn merged(base: &Value, overlay: &Value) -> Value {
     let mut object = base.as_object().expect("object data").clone();
     object.extend(overlay.as_object().expect("object data").clone());

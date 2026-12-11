@@ -40,7 +40,10 @@ The pinned client and its API client's URL builder emit
 `tag=%5C-literal%20%5C%7C%7C%20delimiter` for the tag `-literal || delimiter`.
 [xotero's query parser](../xotero/src/query.rs) decodes the escaped delimiter as
 part of the tag name in item lists and the `itemTag` filter. It still supports
-ordinary OR, repeated-parameter AND, and leading-hyphen negation.
+ordinary OR, repeated-parameter AND, and leading-hyphen negation. As in the
+pinned dataserver, `||` separates alternatives only with whitespace on both
+sides, so `a||b` is one tag name; the `\||` unescape follows
+[dataserver PR 143](https://github.com/zotero/dataserver/pull/143).
 
 ### Annotation subtype
 

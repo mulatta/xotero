@@ -289,7 +289,7 @@ remain later milestones.
   - [ ] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
     `itemKey`, `includeTrashed`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs are
-    covered in both scopes. Prove the escaped `tag` expression in both scopes.
+    covered in both scopes, including the escaped `tag` expression.
     `integration/tests/selection.rs` checks `itemKeyList` across the fixed
     100-item page boundary and follows `collectionKeyList` and `searchKeyList`
     page links in both scopes. Record the sort cases in the inventory.

@@ -504,37 +504,53 @@ pub struct TagFilter {
 }
 
 fn tag_names(group: &str) -> Vec<String> {
+    let space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r');
+    let bytes = group.as_bytes();
     let mut names = Vec::new();
-    let mut name = String::new();
-    let mut parts = group.split("||").peekable();
-    while let Some(part) = parts.next() {
-        if let Some(literal) = part.strip_suffix('\\').filter(|_| parts.peek().is_some()) {
-            name.push_str(literal);
-            name.push_str("||");
-            continue;
+    let mut start = 0;
+    let mut from = 0;
+    while let Some(offset) = group[from..].find("||") {
+        let bar = from + offset;
+        let mut lead = bar;
+        while lead > start && space(bytes[lead - 1]) {
+            lead -= 1;
         }
-        name.push_str(part);
-        if !name.trim().is_empty() {
-            names.push(name.trim().to_owned());
+        let mut end = bar + 2;
+        while end < bytes.len() && space(bytes[end]) {
+            end += 1;
         }
-        name.clear();
+        if lead < bar && end > bar + 2 {
+            names.push(&group[start..lead]);
+            start = end;
+            from = end;
+        } else {
+            from = bar + 1;
+        }
     }
+    names.push(&group[start..]);
     names
+        .into_iter()
+        .map(|name| name.replace(r"\||", "||"))
+        .collect()
 }
 
+// Follows dataserver Zotero_API::getSearchParamValues plus the unescape in zotero/dataserver#143.
 fn tag_groups(groups: Vec<&str>) -> Vec<TagFilter> {
     groups
         .into_iter()
-        .filter_map(|group| {
-            let group = group.trim();
+        .map(|group| group.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0B']))
+        .filter(|group| !group.is_empty())
+        .map(|group| {
             let negated = group.starts_with('-');
             let group = if negated || group.starts_with(r"\-") {
                 &group[1..]
             } else {
                 group
             };
-            let names = tag_names(group);
-            (!names.is_empty()).then_some(TagFilter { names, negated })
+            TagFilter {
+                names: tag_names(group),
+                negated,
+            }
         })
         .collect()
 }
@@ -699,7 +715,7 @@ impl TagQuery {
             } else {
                 &mut include_types
             };
-            for name in group.names {
+            for name in group.names.iter().filter(|name| !name.is_empty()) {
                 types.push(name.parse().map_err(|_| Unsupported)?);
             }
         }
@@ -816,6 +832,14 @@ mod tests {
 
     fn query(raw: &str) -> ItemQuery {
         ItemQuery::from_params(&Params::parse(Some(raw))).unwrap()
+    }
+
+    #[test]
+    fn a_bare_tag_type_negation_filters_nothing() {
+        let params = Params::parse(Some("tagType=-&tagType=1"));
+        let q = TagQuery::parse(&params, TagScope::Library, None).unwrap();
+        assert_eq!(q.include_types, [1]);
+        assert!(q.exclude_types.is_empty());
     }
 
     #[test]
@@ -954,6 +978,28 @@ mod tests {
         let items = q.items.unwrap();
         assert_eq!(items.tags[0].names, ["-literal || delimiter"]);
         assert!(!items.tags[0].negated);
+    }
+
+    #[test]
+    fn or_needs_surrounding_whitespace_and_blank_names_stay() {
+        let q = query("tag=aa||bb&tag=-&tag=%20&tag=aa%20||%20b%5C||c");
+        assert_eq!(
+            q.tags,
+            [
+                TagFilter {
+                    names: vec!["aa||bb".into()],
+                    negated: false,
+                },
+                TagFilter {
+                    names: vec!["".into()],
+                    negated: true,
+                },
+                TagFilter {
+                    names: vec!["aa".into(), "b||c".into()],
+                    negated: false,
+                },
+            ]
+        );
     }
 
     #[test]

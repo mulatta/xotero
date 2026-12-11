@@ -4,9 +4,7 @@ use reqwest::{Method, StatusCode, Url};
 use serde_json::{json, Value};
 
 use crate::support::api::{HeaderError, Response};
-use crate::support::fixtures::{
-    bob, listing_server, send_fixture, with_recovery_key, BobKey, Listing, Scope,
-};
+use crate::support::fixtures::{bob, listing_server, with_recovery_key, BobKey, Listing, Scope};
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
 use crate::support::seed::{digest, BOB};
 use crate::support::server::{Server, OWNER, OWNER_LIBRARY};
@@ -527,31 +525,6 @@ async fn standalone_note_titles_sort_with_book_titles() {
                 &[("q", "'Zulu"), ("qmode", "titleCreatorYear")],
             )
             .await;
-    }
-}
-
-#[tokio::test]
-async fn escaped_tag_fixture_matches_only_the_literal_tag_in_both_scopes() {
-    let listing = listing_server().await;
-    let server = &listing.server;
-    let key = &listing.key;
-    let rows = json!([
-        {"key": "SELAAA22", "itemType": "book", "tags": [{"tag": "-literal"}]},
-        {"key": "SELBBB22", "itemType": "book", "tags": [{"tag": "-literal || delimiter"}]},
-        {"key": "SELCCC22", "itemType": "book", "tags": [{"tag": "delimiter"}]},
-    ]);
-    for scope in Scope::BOTH {
-        let version = guarded_write(server, key, scope, "/items", &rows).await;
-        let fixture = scope.fixtures().get("items.escaped-tag");
-        let response = send_fixture(server, &fixture, key).await;
-        assert_eq!(response.status, StatusCode::OK);
-        assert_eq!(response.version(), Ok(version));
-        assert_eq!(
-            response.single("Content-Type"),
-            Ok(Format::Json.content_type())
-        );
-        assert_eq!(total(&response), 1);
-        assert_eq!(listed(Format::Json, &response), ["SELBBB22"]);
     }
 }
 
