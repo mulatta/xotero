@@ -1,3 +1,7 @@
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -203,16 +207,71 @@ async fn saturated_database_pool_times_out_and_recovers() {
     assert_eq!(ready.status, StatusCode::NO_CONTENT, "{ready:?}");
 }
 
+const POSTGRES_SOCKET: &str = ".s.PGSQL.5432";
+
+fn drop_startup_options(dir: &Path, upstream: &Path) {
+    std::fs::create_dir(dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
+    let listener = UnixListener::bind(dir.join(POSTGRES_SOCKET)).expect("bind pooler socket");
+    let upstream = upstream.join(POSTGRES_SOCKET);
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let upstream = upstream.clone();
+            std::thread::spawn(move || relay_without_options(client, &upstream));
+        }
+    });
+}
+
+fn relay_without_options(mut client: UnixStream, upstream: &Path) -> std::io::Result<()> {
+    let mut length = [0; 4];
+    client.read_exact(&mut length)?;
+    let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+    client.read_exact(&mut startup)?;
+    let (protocol, parameters) = startup.split_at(4);
+    assert_eq!(protocol, 196_608u32.to_be_bytes(), "a plain 3.0 startup");
+    let mut kept = protocol.to_vec();
+    let mut fields = parameters.split(|&byte| byte == 0);
+    while let (Some(name), Some(value)) = (fields.next(), fields.next()) {
+        if name.is_empty() {
+            break;
+        }
+        if name != b"options" {
+            for field in [name, value] {
+                kept.extend_from_slice(field);
+                kept.push(0);
+            }
+        }
+    }
+    kept.push(0);
+    let mut server = UnixStream::connect(upstream)?;
+    server.write_all(&(kept.len() as u32 + 4).to_be_bytes())?;
+    server.write_all(&kept)?;
+    let (mut from_client, mut to_server) = (client.try_clone()?, server.try_clone()?);
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut from_client, &mut to_server);
+        let _ = to_server.shutdown(Shutdown::Both);
+    });
+    std::io::copy(&mut server, &mut client)?;
+    client.shutdown(Shutdown::Both)
+}
+
 async fn held_library_lock_answers_503(timeouts: DatabaseTimeouts, sqlstate: &str, message: &str) {
     let deadline = Duration::from_secs(u64::from(
         timeouts.statement_seconds.min(timeouts.lock_seconds),
     ));
     let key = ApiToken::new("deadline-fixture-key");
-    let mut config = config(&key);
-    config.database_timeouts = Some(timeouts);
-    let server = Server::start(Services::shared().await, config)
+    let services = Services::shared().await;
+    let server = Server::start(services, config(&key))
         .await
         .expect("server starts");
+    let pooler = server.dir().join("pooler");
+    drop_startup_options(&pooler, services.socket_dir());
+    let mut config = config(&key);
+    config.database_timeouts = Some(timeouts);
+    config.database_socket_dir = Some(pooler);
+    let server = server
+        .restart(config)
+        .await
+        .expect("server restarts behind a pooler that drops startup options");
     let api = server.api();
     let before = server.library_version(OWNER_LIBRARY);
     let objects = format!("select count(*) from object where library_id = {OWNER_LIBRARY}");
