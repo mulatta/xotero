@@ -14,6 +14,7 @@ use axum::{
 use sha2::{Digest, Sha256};
 use tower_http::cors::CorsLayer;
 
+use crate::error::database_failure;
 use crate::{config::Config, domain::RequestContext};
 use crate::{store, AppState};
 
@@ -230,7 +231,7 @@ fn same_origin(state: &AppState, headers: &HeaderMap) -> bool {
 async fn forbidden(state: &AppState, action: store::WebSessionAction) -> Response {
     match store::deny_web_session(&state.pool, action).await {
         Ok(()) => StatusCode::FORBIDDEN.into_response(),
-        Err(_) => failure(),
+        Err(error) => database_failure(&error, failure),
     }
 }
 
@@ -274,16 +275,15 @@ pub(crate) async fn challenge(State(state): State<AppState>, headers: HeaderMap)
         Ok(token) => token,
         Err(_) => return failure(),
     };
-    if store::create_web_challenge(
+    if let Err(error) = store::create_web_challenge(
         &state.pool,
         &digest(&browser),
         &digest(&csrf),
         &state.config.web_origin,
     )
     .await
-    .is_err()
     {
-        return failure();
+        return database_failure(&error, failure);
     }
     let mut response = Json(serde_json::json!({"csrfToken":csrf})).into_response();
     set_cookie(
@@ -354,7 +354,7 @@ pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap) -> 
             private(response)
         }
         Ok(None) => StatusCode::FORBIDDEN.into_response(),
-        Err(_) => failure(),
+        Err(error) => database_failure(&error, failure),
     }
 }
 
@@ -390,7 +390,7 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) ->
             private(response)
         }
         Ok(false) => StatusCode::FORBIDDEN.into_response(),
-        Err(_) => failure(),
+        Err(error) => database_failure(&error, failure),
     }
 }
 

@@ -83,3 +83,48 @@ pub async fn login(api: &Api) -> (SessionToken, ApiToken) {
     let key = minted_key(&completed(api, &session).await);
     (session, key)
 }
+
+fn set_cookie(response: &Response, name: &str) -> String {
+    response
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|value| {
+            let (token, _) = value
+                .to_str()
+                .ok()?
+                .strip_prefix(name)?
+                .strip_prefix('=')?
+                .split_once(';')?;
+            Some(token.to_owned())
+        })
+        .unwrap_or_else(|| panic!("{name}: {response:?}"))
+}
+
+pub async fn web_session_cookies(api: &Api, origin: &str) -> String {
+    let challenge = api.get("/xotero/web/session").send().await;
+    assert_eq!(challenge.status, StatusCode::OK, "{challenge:?}");
+    let browser = format!(
+        "__Host-xotero-browser={}",
+        set_cookie(&challenge, "__Host-xotero-browser")
+    );
+    let csrf = challenge.json()["csrfToken"]
+        .as_str()
+        .expect("challenge csrf")
+        .to_owned();
+    let login = identity(OIDC_SUBJECT)
+        .iter()
+        .fold(api.post("/xotero/web/session"), |request, (name, value)| {
+            request.header(name, value)
+        })
+        .header("Origin", origin)
+        .header("Cookie", &browser)
+        .header("X-Xotero-CSRF", &csrf)
+        .send()
+        .await;
+    assert_eq!(login.status, StatusCode::OK, "{login:?}");
+    format!(
+        "{browser}; __Host-xotero-session={}",
+        set_cookie(&login, "__Host-xotero-session")
+    )
+}

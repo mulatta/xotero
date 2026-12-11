@@ -9,6 +9,7 @@ use super::web_session::session_proof;
 use crate::domain::{
     AdminAction, AdminAudit, CreateUser, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
+use crate::error::database_failure;
 use crate::http::middleware::buffered_body;
 use crate::{store, AppState};
 
@@ -21,7 +22,7 @@ fn failure() -> Response {
 async fn deny(state: &AppState, event: (AdminAction, &AdminAudit), status: StatusCode) -> Response {
     match store::deny_admin(&state.pool, event.0, event.1).await {
         Ok(()) => status.into_response(),
-        Err(_) => failure(),
+        Err(error) => database_failure(&error, failure),
     }
 }
 
@@ -81,7 +82,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     };
     let mut audit = match store::admin_audit(&state.pool).await {
         Ok(audit) => audit,
-        Err(_) => return failure(),
+        Err(error) => return database_failure(&error, failure),
     };
     audit.subject = match raw_target {
         Some(id) => match id.parse::<i64>().ok().and_then(UserId::new) {
@@ -101,16 +102,16 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let guard = match store::admin_guard(&state.pool, &proof, &mut audit).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return deny(state, (action, &audit), denial_status(denial)).await,
-        Err(_) => return failure(),
+        Err(error) => return database_failure(&error, failure),
     };
     if matches!(action, AdminAction::List) {
         return match guard.list().await {
             Ok(users) => Json(users).into_response(),
-            Err(_) => failure(),
+            Err(error) => database_failure(&error, failure),
         };
     }
-    if guard.admit().await.is_err() {
-        return failure();
+    if let Err(error) = guard.admit().await {
+        return database_failure(&error, failure);
     }
     // Admission precedes even the first body poll, but is not authorization for
     // a later mutation. No locks or database transaction span body collection.
@@ -125,7 +126,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let guard = match store::admin_guard(&state.pool, &proof, &mut audit).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return deny(state, (action, &audit), denial_status(denial)).await,
-        Err(_) => return failure(),
+        Err(error) => return database_failure(&error, failure),
     };
     match guard.mutate(audit.subject, mutation).await {
         Ok(store::AdminResult::Created { user, library }) => (
@@ -136,7 +137,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
         Ok(store::AdminResult::Changed) => StatusCode::NO_CONTENT.into_response(),
         Ok(store::AdminResult::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(store::AdminResult::Conflict) => StatusCode::CONFLICT.into_response(),
-        Err(_) => failure(),
+        Err(error) => database_failure(&error, failure),
     }
 }
 

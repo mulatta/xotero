@@ -10,7 +10,7 @@ use super::web_session::{digest, session_proof, singleton};
 use crate::domain::{
     AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, RequestContext, UserId,
 };
-use crate::error::server_error;
+use crate::error::{database_failure, server_error};
 use crate::{store, AppState};
 
 /// Zotero omits false permission fields and empty access families.
@@ -92,7 +92,7 @@ async fn denied(
     };
     match store::deny_key(&state.pool, audit, action, target).await {
         Ok(()) => status.into_response(),
-        Err(_) => failure(),
+        Err(error) => database_failure(&error, failure),
     }
 }
 
@@ -134,7 +134,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     };
     let mut audit = match store::admin_audit(&state.pool).await {
         Ok(audit) => audit,
-        Err(_) => return failure(),
+        Err(error) => return database_failure(&error, failure),
     };
     let mut target = if current {
         store::ApiKeyTarget::Current
@@ -199,22 +199,22 @@ async fn handle(state: &AppState, request: Request) -> Response {
         Ok(Err(reason)) => {
             return denied(state, &audit, action, target, denial_status(reason)).await
         }
-        Err(_) => return failure(),
+        Err(error) => return database_failure(&error, failure),
     };
     match action {
         KeyAction::List => match guard.list().await {
             Ok(Some(keys)) => Json(keys).into_response(),
             Ok(None) => StatusCode::NOT_FOUND.into_response(),
-            Err(_) => failure(),
+            Err(error) => database_failure(&error, failure),
         },
         KeyAction::Revoke => match guard.revoke().await {
             Ok(true) => StatusCode::NO_CONTENT.into_response(),
             Ok(false) => StatusCode::NOT_FOUND.into_response(),
-            Err(_) => failure(),
+            Err(error) => database_failure(&error, failure),
         },
         KeyAction::Create => {
-            if guard.admit().await.is_err() {
-                return failure();
+            if let Err(error) = guard.admit().await {
+                return database_failure(&error, failure);
             }
             let bytes =
                 match crate::http::middleware::buffered_body(body, &parts.headers, 1024 * 1024)
@@ -234,7 +234,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
                 Ok(Err(reason)) => {
                     return denied(state, &audit, action, target, denial_status(reason)).await
                 }
-                Err(_) => return failure(),
+                Err(error) => return database_failure(&error, failure),
             };
             use tokio::io::AsyncReadExt;
             let mut random = [0u8; 32];
@@ -250,7 +250,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
                     metadata["token"] = Value::String(token);
                     (StatusCode::CREATED, Json(metadata)).into_response()
                 }
-                Err(_) => failure(),
+                Err(error) => database_failure(&error, failure),
             }
         }
     }

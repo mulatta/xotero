@@ -12,7 +12,7 @@ use axum::{
 use sha2::{Digest, Sha256};
 
 use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
-use crate::error::server_error;
+use crate::error::{database_failure, server_error};
 use crate::handlers::web_session;
 use crate::http::access::request_access_scope;
 use crate::http::validation::{
@@ -277,7 +277,7 @@ pub(crate) async fn web_read(
     let context = match store::authenticate_web_read(&state.pool, proof).await {
         Ok(Some((context, _))) => context,
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
-        Err(_) => return web_session::failure(),
+        Err(error) => return database_failure(&error, web_session::failure),
     };
     let access = if is_public_metadata_path(path) || path == web_session::WEB_CONFIG_PATH {
         None
@@ -313,7 +313,7 @@ pub(crate) async fn web_write(
         Ok(Some((context, true))) => context,
         Ok(Some((_, false))) => return StatusCode::FORBIDDEN.into_response(),
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
-        Err(_) => return web_session::failure(),
+        Err(error) => return database_failure(&error, web_session::failure),
     };
     let access = match library_access(&state, parts.uri.path(), &context).await {
         Ok(Some(access)) if access.permissions.write => access,

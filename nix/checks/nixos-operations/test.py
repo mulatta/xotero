@@ -1133,7 +1133,7 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
             blocked_before = json.loads(psql(occupants))
             assert len(blocked_before) == 10, blocked_before
             cursor = journal_cursor()
-            status, elapsed, size = machine.succeed(
+            status, elapsed, size, retry_after = machine.succeed(
                 shlex.join(
                     [
                         *curl,
@@ -1142,16 +1142,18 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
                         "--output",
                         "/dev/null",
                         "--write-out",
-                        "%{http_code} %{time_total} %{size_download}",
+                        "%{http_code} %{time_total} %{size_download} %header{retry-after}",
                         url,
                     ]
                 )
-            ).split()
-            assert status == "500" and int(size) == 0, (status, elapsed, size)
+            ).split(" ")
+            outcome = (status, elapsed, size, retry_after)
+            assert status == "503" and int(size) == 0, outcome
+            assert retry_after.isdigit() and int(retry_after) > 0, outcome
             machine.succeed("journalctl --sync")
             journal = unit_journal(cursor)
             assert any(
-                "API key authentication" in line
+                "database connection unavailable" in line
                 and "pool timed out while waiting for an open connection" in line
                 for line in journal.splitlines()
             ), journal
@@ -1187,6 +1189,7 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
                 "queued_http_status": int(status),
                 "queued_http_seconds": float(elapsed),
                 "queued_response_bytes": int(size),
+                "queued_retry_after_seconds": int(retry_after),
                 "resumed_waiters": 10,
                 "recovery_http_status": 200,
                 "same_main_pid": True,

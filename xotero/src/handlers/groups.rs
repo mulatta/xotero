@@ -7,7 +7,7 @@ use axum::{
 use serde_json::{json, Map, Value};
 
 use crate::domain::{GroupId, RequestContext, UserId};
-use crate::error::server_error;
+use crate::error::{database_failure, server_error};
 use crate::http::headers::{header_value, link_header, version_headers};
 use crate::query::{Format, ListKind, Listing, Params};
 use crate::{store, AppState};
@@ -38,7 +38,7 @@ async fn deny_management(
 ) -> Response {
     match store::deny_group(&state.pool, audit, target).await {
         Ok(()) => status.into_response(),
-        Err(_) => management_failure(),
+        Err(error) => database_failure(&error, management_failure),
     }
 }
 
@@ -179,7 +179,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     };
     let mut audit = match store::admin_audit(&state.pool).await {
         Ok(audit) => audit,
-        Err(_) => return management_failure(),
+        Err(error) => return database_failure(&error, management_failure),
     };
     let mut target = GroupTarget {
         admin,
@@ -219,7 +219,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let guard = match store::group_guard(&state.pool, &proof, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial).into_response(),
-        Err(_) => return management_failure(),
+        Err(error) => return database_failure(&error, management_failure),
     };
     if !action.mutation() {
         return match guard.read().await {
@@ -244,11 +244,11 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
                 | GroupAction::RemoveMember
                 | GroupAction::TransferOwner => management_failure(),
             },
-            Err(_) => management_failure(),
+            Err(error) => database_failure(&error, management_failure),
         };
     }
-    if guard.admit().await.is_err() {
-        return management_failure();
+    if let Err(error) = guard.admit().await {
+        return database_failure(&error, management_failure);
     }
     let bytes =
         match crate::http::middleware::buffered_body(body, &parts.headers, 1024 * 1024).await {
@@ -294,13 +294,13 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let guard = match store::group_guard(&state.pool, &proof, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial).into_response(),
-        Err(_) => return management_failure(),
+        Err(error) => return database_failure(&error, management_failure),
     };
     match guard.mutate(&proof, changes).await {
         Ok(Ok(Some(created))) => (StatusCode::CREATED, Json(created)).into_response(),
         Ok(Ok(None)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(denial)) => group_denial(denial).into_response(),
-        Err(_) => management_failure(),
+        Err(error) => database_failure(&error, management_failure),
     }
 }
 
