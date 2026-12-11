@@ -128,7 +128,10 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     expect(second.get_by_role("button", name="Sign in")).to_be_visible()
     result["firstTabSaveAfterSignOut"] = save(first, "Saved after sign-out")
     assert result["firstTabSaveAfterSignOut"] == 401, result
-    first.reload()
+    with first.expect_response(SESSION + "/logout") as logout:
+        first.get_by_role("button", name="Sign out").click()
+    result["revokedTabSignOut"] = logout.value.status
+    assert result["revokedTabSignOut"] == 403, result
     expect(first.get_by_role("button", name="Sign in")).to_be_visible()
 
     stale = browser.new_context(storage_state=stale_state, service_workers="block")

@@ -142,7 +142,7 @@
         method: "POST",
         headers: { "X-Xotero-CSRF": csrfToken() },
       });
-      if (!response.ok) {
+      if (!response.ok && response.status !== 403) {
         throw new Error(`${response.status} for ${sessionPath}/logout`);
       }
       storeToken(null);
