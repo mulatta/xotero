@@ -222,7 +222,6 @@ pub(crate) async fn read(
         Ok(listing) => listing,
         Err(query::Unsupported) => return reject(state).await,
     };
-    let order_by_keys = listing.sort.key_parameter().is_some();
     let keys = match listing.sort.key_parameter() {
         Some(key) => query_params
             .get(key)
@@ -236,7 +235,7 @@ pub(crate) async fn read(
     if parent == query::Parent::Any
         && !keys.is_empty()
         && listing.format == query::Format::Json
-        && !order_by_keys
+        && key_only(&query_params, &[])
     {
         return batch_read(state, kind, &keys, true).await;
     }
@@ -261,13 +260,19 @@ pub(crate) async fn read(
                     return Err(ListingFailure::Missing);
                 }
             }
-            let selected = (order_by_keys || (parent != query::Parent::Any && !keys.is_empty()))
-                .then_some(keys.as_slice());
+            let selected = (!keys.is_empty()).then_some(keys.as_slice());
             Ok(store::query_named(conn, library, kind, &listing, name_q, selected, parent).await?)
         },
     )
     .await
     .unwrap_or_else(IntoResponse::into_response)
+}
+
+fn key_only(params: &query::Params, names: &[&str]) -> bool {
+    ["q", "since", "sort", "order", "direction", "limit", "start"]
+        .iter()
+        .chain(names)
+        .all(|name| params.get(name).is_none())
 }
 
 async fn reject(state: &AppState) -> Response {
@@ -590,21 +595,7 @@ pub(crate) async fn items_top(
     let batch_keys = q.item_keys.as_ref().filter(|_| {
         q.listing.format == query::Format::Json
             && q.listing.export.is_none()
-            && [
-                "q",
-                "qmode",
-                "itemType",
-                "tag",
-                "includeTrashed",
-                "since",
-                "sort",
-                "order",
-                "direction",
-                "limit",
-                "start",
-            ]
-            .iter()
-            .all(|name| params.get(name).is_none())
+            && key_only(&params, &["qmode", "itemType", "tag", "includeTrashed"])
     });
     if let Some(keys) = batch_keys {
         return batch_read(&state, "item", keys, request_permissions().notes).await;
