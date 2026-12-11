@@ -124,6 +124,11 @@ verifies OIDC claims, and xotero enforces the session, origin, CSRF and library
 permissions. Verify both deployments in Chromium.
 See [ADR 0002](adr/0002-web-library-client.md).
 
+Web Library's PDF metadata recognition needs a recognizer service that xotero
+does not provide. A local recognizer that finds DOI, arXiv, and ISBN
+identifiers is a candidate after beta. Until then the demo VM relays to
+Zotero's service; deployments of the NixOS modules have no relay.
+
 ## MCP integration
 
 Evaluate an existing Zotero MCP adapter against the same public HTTP API with
@@ -493,9 +498,9 @@ remain later milestones.
 - [x] Configure database pool, statement, lock, and S3 timeouts. The
   [deadline table](DESIGN.md#deadlines) lists each one. The reverse proxy
   owns client header, body, and idle deadlines.
-- [ ] Add request concurrency limits. Uploads, exports, stream sockets, the
-  database pool, and buffered body bytes are bounded. The number of requests
-  in flight is not.
+- [ ] Revisit a limit on requests in flight with the Task 39 request and
+  timing baselines. Uploads, exports, stream sockets, the database pool, and
+  buffered body bytes are bounded; alpha adds no separate limit.
 - [x] Bound retention of pending uploads with an unknown remote outcome. A
   claimed upload's row expires two upload timeouts after the claim, which
   outlasts the late RustFS copies measured under load.
