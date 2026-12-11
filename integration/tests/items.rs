@@ -297,6 +297,33 @@ fn counts(expected: &[(&str, i64)]) -> Vec<(String, i64)> {
 }
 
 #[tokio::test]
+async fn tag_deletion_splits_names_only_on_a_spaced_or() {
+    let server = start().await;
+    let api = server.api();
+    let created = report(
+        &api,
+        Method::POST,
+        "/items",
+        Some(current(&server)),
+        &json!([
+            {"key": "TAGSPL23", "itemType": "book", "title": "tagged",
+             "tags": [{"tag": "aa"}, {"tag": "bb"}, {"tag": "aa||bb"}, {"tag": "cc"},
+                      {"tag": "lit || eral"}, {"tag": "dd"}]},
+        ]),
+    )
+    .await;
+    changed(&created, &["TAGSPL23"]);
+
+    delete(&server, "/tags?tag=aa%7C%7Cbb%20%7C%7C%20cc", &owner()).await;
+    delete(&server, "/tags?tag=lit%20%5C%7C%7C%20eral", &owner()).await;
+
+    assert_eq!(
+        tag_counts(&get_json(&api, "/tags", &owner()).await),
+        counts(&[("aa", 1), ("bb", 1), ("dd", 1)])
+    );
+}
+
+#[tokio::test]
 async fn deleted_tag_feed_returns_tag_names_as_strings() {
     let server = start().await;
     let api = server.api();

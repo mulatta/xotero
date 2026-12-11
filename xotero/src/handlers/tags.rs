@@ -105,8 +105,8 @@ async fn tags_listing(
 /// `DELETE /tags?tags=a || b` — remove tags library-wide under the version
 /// guard: strip them from every item and record each in the deletion log. Tags
 /// are not objects (no key), so they are addressed by name and split on the
-/// Zotero `||` separator. The sync client sends `tags`; the public API documents
-/// `tag`, so accept either.
+/// Zotero ` || ` separator, with `\||` standing for a literal `||`. The sync
+/// client sends `tags`; the public API documents `tag`, so accept either.
 pub(crate) async fn tags_delete(
     State(state): State<AppState>,
     Extension(context): Extension<crate::domain::RequestContext>,
@@ -121,9 +121,9 @@ pub(crate) async fn tags_delete(
         .get("tags")
         .or_else(|| params.get("tag"))
         .map(|raw| {
-            raw.split("||")
-                .map(|t| t.trim().to_string())
+            raw.split(" || ")
                 .filter(|t| !t.is_empty())
+                .map(|t| t.replace(r"\||", "||"))
                 .collect()
         })
         .unwrap_or_default();
