@@ -376,6 +376,34 @@ See [`docs/TESTING.md`](docs/TESTING.md) for the verification tiers. For example
 `nix build .#checks.x86_64-linux.integration` runs the API tests against
 PostgreSQL and RustFS in the build sandbox.
 
+### Demo VM
+
+`nix run .#demo` boots an x86_64-linux QEMU VM built from the current tree.
+It runs PostgreSQL, RustFS, xotero, and Web Library behind nginx, with the
+boot page from the Web Library test fixture. Use it to try Web Library by hand.
+
+> **Warning.** The demo signs in every visitor as one fixture user with a fixed
+> bearer token, and its console logs in as root without a password. Its TLS
+> key, S3 credentials, and login key sit in the Nix store. Never expose it
+> beyond your machine or use it for production.
+
+Open <https://localhost:8443/>, accept the self-signed certificate, and press
+Sign in. The VM forwards two ports on the host's `127.0.0.1`: 8443 to nginx and
+19000 to RustFS. The browser downloads attachments straight from RustFS, so it
+needs both. The disk image `xotero-demo.qcow2` lands in the directory you run
+the command from and keeps the library across restarts. Delete it to start
+over, and also after you check out an older commit, since xotero refuses a
+database from a newer schema. The VM console runs in your terminal, and
+`poweroff` stops the VM. PDF metadata recognition has no service in the demo
+and fails.
+
+To use the demo from another machine, forward both ports over SSH and open the
+same URL there:
+
+```sh
+ssh -L 8443:127.0.0.1:8443 -L 19000:127.0.0.1:19000 <demo-host>
+```
+
 ## License
 
 [MIT](LICENSE).
