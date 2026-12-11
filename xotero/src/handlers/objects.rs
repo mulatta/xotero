@@ -141,6 +141,11 @@ pub(crate) async fn write_one(
         Ok(SingleObjectMutation::FileWriteDenied) => {
             (StatusCode::FORBIDDEN, "group file editing denied").into_response()
         }
+        Ok(SingleObjectMutation::Rejected(failure)) => (
+            StatusCode::from_u16(failure.code).unwrap_or(StatusCode::BAD_REQUEST),
+            Json(json!({ "error": failure.message })),
+        )
+            .into_response(),
         Err(error) => server_error("single object write", error),
     }
 }
@@ -730,6 +735,7 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
         key,
         code: 400,
         message: message.into(),
+        data: None,
     };
     let Value::Object(mut fields) = object else {
         return Err(failure(None, "Expected a JSON object"));
@@ -962,6 +968,7 @@ mod tests {
             key: Some("STALE222".into()),
             code: 412,
             message: "Object has been modified since specified version".into(),
+            data: None,
         });
         assert_eq!(
             batch_report(vec![changed, unchanged, failed], None),

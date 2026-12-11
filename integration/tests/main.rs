@@ -1,4 +1,5 @@
 mod body_budget;
+mod collection_hierarchy;
 mod file_contracts;
 mod files;
 mod fulltext;

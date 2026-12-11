@@ -99,6 +99,7 @@ pub enum SingleObjectMutation {
     MissingVersion,
     FileWriteDenied,
     Denied,
+    Rejected(BatchFailure),
 }
 
 fn object_kind(kind: ListKind) -> &'static str {
@@ -629,6 +630,120 @@ pub struct BatchFailure {
     pub key: Option<String>,
     pub code: u16,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<FailureData>,
+}
+
+#[derive(serde::Serialize)]
+pub struct FailureData {
+    collection: String,
+}
+
+enum ParentRefusal {
+    Invalid(&'static str),
+    Missing(String),
+    Itself(String),
+}
+
+impl ParentRefusal {
+    fn failure(self, key: Option<String>) -> BatchFailure {
+        let (code, message, data) = match self {
+            Self::Invalid(kind) => (
+                400,
+                format!("'parentCollection' must be a collection key or FALSE ({kind})"),
+                None,
+            ),
+            Self::Missing(parent) => (
+                409,
+                format!("Parent collection {parent} not found"),
+                Some(FailureData { collection: parent }),
+            ),
+            Self::Itself(collection) => (
+                400,
+                format!("Collection {collection} cannot be a child of itself"),
+                None,
+            ),
+        };
+        BatchFailure {
+            key,
+            code,
+            message,
+            data,
+        }
+    }
+}
+
+fn parent_type_refusal(fields: &Map<String, Value>) -> Option<ParentRefusal> {
+    let kind = match fields.get("parentCollection")? {
+        Value::Null | Value::Bool(false) | Value::String(_) => return None,
+        Value::Bool(true) => "boolean",
+        Value::Number(number) if number.is_f64() => "double",
+        Value::Number(_) => "integer",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    Some(ParentRefusal::Invalid(kind))
+}
+
+/// Upstream `Zotero_Collection::save` refuses a missing parent and lifts a descendant chosen as parent.
+async fn collection_parent(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    key: &str,
+    previous: Option<&Value>,
+    object: &Value,
+) -> sqlx::Result<Result<Option<String>, ParentRefusal>> {
+    let parent = match &object["parentCollection"] {
+        Value::String(parent)
+            if previous.map(|data| &data["parentCollection"])
+                != Some(&object["parentCollection"]) =>
+        {
+            parent
+        }
+        _ => return Ok(Ok(None)),
+    };
+    if previous.is_some() && parent == key {
+        return Ok(Err(ParentRefusal::Itself(key.into())));
+    }
+    let ancestors: Vec<Option<String>> = sqlx::query_scalar(
+        "with recursive up(key, parent) as ( \
+           select key, data->>'parentCollection' from object \
+           where library_id = $1 and kind = 'collection' and key = $2 \
+           union \
+           select object.key, object.data->>'parentCollection' from object join up \
+           on object.key = up.parent \
+           where object.library_id = $1 and object.kind = 'collection') \
+         select parent from up",
+    )
+    .bind(library_id.get())
+    .bind(parent)
+    .fetch_all(conn)
+    .await?;
+    if ancestors.is_empty() {
+        return Ok(Err(ParentRefusal::Missing(parent.clone())));
+    }
+    let below = ancestors
+        .iter()
+        .any(|ancestor| ancestor.as_deref() == Some(key));
+    Ok(Ok(below.then(|| parent.clone())))
+}
+
+async fn lift_to_top(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    key: &str,
+    version: i64,
+) -> sqlx::Result<Value> {
+    sqlx::query_scalar(
+        "update object set version = $3, \
+         data = data || jsonb_build_object('parentCollection', false, 'version', $3) \
+         where library_id = $1 and kind = 'collection' and key = $2 returning data",
+    )
+    .bind(library_id.get())
+    .bind(key)
+    .bind(version)
+    .fetch_one(conn)
+    .await
 }
 
 pub enum BatchOutcome {
@@ -771,6 +886,7 @@ pub async fn write(
                 key: provided.key.clone(),
                 code,
                 message: message.into(),
+                data: None,
             })
         };
         match (provided.version, current) {
@@ -797,6 +913,12 @@ pub async fn write(
                 continue;
             }
             _ => {}
+        }
+        if kind == "collection" {
+            if let Some(refusal) = parent_type_refusal(&provided.fields) {
+                results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
+                continue;
+            }
         }
 
         let previous = current.and_then(|(_, data)| data.as_object());
@@ -829,12 +951,31 @@ pub async fn write(
         if kind == "item" && current.is_none() {
             super::fulltext::remove_fulltext(&mut tx, library_id, &key).await?;
         }
+        let lifted = if kind == "collection" {
+            let previous = current.map(|(_, data)| data);
+            match collection_parent(&mut tx, library_id, &key, previous, &object).await? {
+                Ok(lifted) => lifted,
+                Err(refusal) => {
+                    results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
 
         version += 1;
         if unchanged {
             results.push(BatchOutcome::Unchanged(key));
             continue;
         }
+        let lifted = match lifted {
+            Some(lifted) => {
+                let data = lift_to_top(&mut tx, library_id, &lifted, version).await?;
+                Some((lifted, data))
+            }
+            None => None,
+        };
         object["key"] = Value::from(key.as_str());
         object["version"] = Value::from(version);
         save_object(
@@ -855,6 +996,11 @@ pub async fn write(
             ));
         }
         existing.insert(key.clone(), (version, object.clone()));
+        if let Some((lifted, data)) = lifted {
+            if let Some(entry) = existing.get_mut(&lifted) {
+                *entry = (version, data);
+            }
+        }
         results.push(BatchOutcome::Changed {
             key,
             version,
@@ -954,7 +1100,9 @@ pub async fn write_one(
     key: &str,
     mutation: SingleObjectWrite,
 ) -> sqlx::Result<SingleObjectMutation> {
-    use SingleObjectMutation::{Conflict, Denied, Done, FileWriteDenied, Missing, MissingVersion};
+    use SingleObjectMutation::{
+        Conflict, Denied, Done, FileWriteDenied, Missing, MissingVersion, Rejected,
+    };
 
     let mut tx = pool.begin().await?;
     let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
@@ -1011,6 +1159,11 @@ pub async fn write_one(
         SingleObjectWrite::Update {
             fields, replace, ..
         } => {
+            if kind == "collection" {
+                if let Some(refusal) = parent_type_refusal(&fields) {
+                    return Ok(Rejected(refusal.failure(Some(key.into()))));
+                }
+            }
             let mut previous = match existing {
                 Some(Value::Object(ref fields)) => Some(fields.clone()),
                 _ => None,
@@ -1040,6 +1193,15 @@ pub async fn write_one(
     if updated_file && !allow_file_write {
         return Ok(FileWriteDenied);
     }
+    let lifted = match &updated {
+        Some((object, false)) if kind == "collection" => {
+            match collection_parent(&mut tx, library_id, key, existing.as_ref(), object).await? {
+                Ok(lifted) => lifted,
+                Err(refusal) => return Ok(Rejected(refusal.failure(Some(key.into())))),
+            }
+        }
+        _ => None,
+    };
 
     let version = super::advance_version(&mut tx, library_id).await?;
     let response_version = match updated {
@@ -1050,6 +1212,9 @@ pub async fn write_one(
             }
             if is_item && current_version.is_none() {
                 super::fulltext::remove_fulltext(&mut tx, library_id, key).await?;
+            }
+            if let Some(lifted) = &lifted {
+                lift_to_top(&mut tx, library_id, lifted, version).await?;
             }
             object["key"] = Value::from(key);
             object["version"] = Value::from(version);
