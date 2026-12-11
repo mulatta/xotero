@@ -30,14 +30,6 @@ let
       ln -s "$style" "$out/csl/$(basename "$style" .csl)"
     done
   '';
-
-  indexFile = pkgs.runCommand "xotero-demo-index.html" { } ''
-    substitute ${fixtures + "/host.html"} "$out" \
-      --replace-fail '@apiOrigin@' "" \
-      --replace-fail '@citationAssetOrigin@' '${origin}' \
-      --replace-fail '"@recognizerOrigin@/fixture"' '"${origin}/recognizer"' \
-      --replace-fail '"https://translation.example.test"' '"${origin}/translate"'
-  '';
 in
 {
   imports = [
@@ -172,21 +164,19 @@ in
   services.web-library = {
     enable = true;
     hostName = "localhost";
-    inherit indexFile;
+    settings = {
+      userSlug = "reader";
+      translateUrl = "${origin}/translate";
+      recognizerUrl = "${origin}/recognizer";
+      stylesSourceUrl = "${origin}/csl/catalog.json";
+      stylesBaseUrl = "${origin}/csl/";
+      citeprocURL = "${origin}/static/web-library/js/citeproc.js";
+      localesURL = "${origin}/static/web-library/locales/";
+    };
   };
 
   services.nginx = {
     resolver.addresses = [ "10.0.2.3" ];
-    commonHttpConfig = ''
-      map $http_authorization $oidc_subject {
-        default "";
-        "Bearer fixture-reader-auth" ${subject};
-      }
-      map $oidc_subject $oidc_issuer {
-        default "";
-        ${subject} ${issuer};
-      }
-    '';
     virtualHosts.localhost = {
       onlySSL = true;
       sslCertificate = "${tls}/cert.pem";
@@ -195,8 +185,7 @@ in
       locations =
         common.xoteroLocations {
           upstream = "http://${cfg.bind}";
-          issuer = "$oidc_issuer";
-          subject = "$oidc_subject";
+          inherit issuer subject;
         }
         // {
           "/csl/".root = citationAssets;

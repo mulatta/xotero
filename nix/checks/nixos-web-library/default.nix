@@ -32,12 +32,6 @@ let
       ln -s "$style" "$out/csl/$(basename "$style" .csl)"
     done
   '';
-  indexFile = testPkgs.runCommand "web-library-test-index.html" { } ''
-    substitute ${./host.html} "$out" \
-      --replace-fail '@apiOrigin@' '${testPkgs.lib.optionalString crossOrigin "https://${apiHost}"}' \
-      --replace-fail '@citationAssetOrigin@' 'https://${thirdHost}' \
-      --replace-fail '@recognizerOrigin@' 'https://${recognizerHost}'
-  '';
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-web-library${testPkgs.lib.optionalString crossOrigin "-cross-origin"}";
@@ -73,7 +67,17 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       package = testPkgs.web-library;
       hostName = host;
-      inherit indexFile;
+      apiOrigin = if crossOrigin then "https://${apiHost}" else null;
+      includeUserGroups = false;
+      settings = {
+        userSlug = "reader";
+        translateUrl = "https://translation.example.test";
+        recognizerUrl = "https://${recognizerHost}/fixture";
+        stylesSourceUrl = "https://${thirdHost}/csl/catalog.json";
+        stylesBaseUrl = "https://${thirdHost}/csl/";
+        citeprocURL = "https://${thirdHost}/static/web-library/js/citeproc.js";
+        localesURL = "https://${thirdHost}/static/web-library/locales/";
+      };
     };
 
     services.xotero = {
@@ -128,6 +132,7 @@ testPkgs.testers.runNixOSTest {
         log_format web_group_request '$request_method $uri $status';
         map $http_authorization $oidc_subject {
           default "";
+          "" reader;
           "Bearer fixture-reader-auth" reader;
           include /run/web-library-tls/*.map;
           "Bearer fixture-owner-auth" group-owner;

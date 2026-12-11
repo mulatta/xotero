@@ -107,17 +107,28 @@ let
     bind = "[::1]:8189";
     s3.presignTtl = 604800;
   } { };
-  webOnly = evaluate [
-    web-library
-    {
-      services.web-library = {
-        enable = true;
-        package = pkgs.hello;
-        hostName = "library.example.test";
-        indexFile = pkgs.writeText "index.html" "<title>Test</title>";
-      };
-    }
-  ];
+  webLibrary =
+    settings:
+    evaluate [
+      web-library
+      {
+        services.web-library = {
+          enable = true;
+          package = pkgs.hello;
+          hostName = "library.example.test";
+        }
+        // settings;
+      }
+    ];
+  webOnly = webLibrary {
+    apiOrigin = "https://api.example.test";
+    signInUrl = "https://api.example.test/oauth2/start";
+  };
+  rejectsWebLibrary =
+    settings:
+    !(builtins.tryEval
+      (webLibrary settings).services.nginx.virtualHosts."library.example.test".root.drvPath
+    ).success;
 
   results = {
     disabled =
@@ -202,6 +213,9 @@ let
       && webOnly.services.nginx.virtualHosts ? "library.example.test"
       && !(webOnly.systemd.services ? xotero)
       && !webOnly.services.postgresql.enable;
+    webLibraryApiOriginPath = rejectsWebLibrary { apiOrigin = "https://api.example.test/path"; };
+    webLibraryApiOriginScheme = rejectsWebLibrary { apiOrigin = "http://api.example.test"; };
+    webLibraryUserSlug = rejectsWebLibrary { settings.userSlug = "a/b"; };
     malformedLoopback = rejectsEnv "XOTERO_BIND" { bind = "127.invalid:8189"; };
     nonLoopback = rejectsEnv "XOTERO_BIND" { bind = "[::]:8189"; };
     publicUrlScheme = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "ftp://api.example.test"; };

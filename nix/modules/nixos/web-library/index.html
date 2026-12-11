@@ -10,23 +10,46 @@
   <button id="sign-in" type="button" hidden>Sign in</button>
   <button id="sign-out" type="button" hidden>Sign out</button>
   <div id="zotero-web-library"></div>
+  <script id="xotero-host-config" type="application/json">@hostConfig@</script>
   <script id="zotero-web-library-config" type="application/json"></script>
   <script id="zotero-web-library-menu-config" type="application/json">
     {"desktop": [], "mobile": []}
   </script>
   <script type="module">
-    const apiOrigin = "@apiOrigin@" || location.origin;
+    const host = JSON.parse(document.getElementById("xotero-host-config").textContent);
+    const apiOrigin = host.apiOrigin ? new URL(host.apiOrigin).origin : location.origin;
     const credentials = apiOrigin === location.origin ? "same-origin" : "include";
     const send = window.fetch.bind(window);
     const sessionPath = "/xotero/web/session";
+    const pendingKey = "xotero.signInPending";
     const signIn = document.getElementById("sign-in");
     const signOut = document.getElementById("sign-out");
+
+    const tokenKey = "csrfToken";
+    const csrfToken = () => sessionStorage.getItem(tokenKey);
+    function keepToken(storage, token) {
+      if (token) {
+        storage.setItem(tokenKey, token);
+      } else {
+        storage.removeItem(tokenKey);
+      }
+    }
+    function storeToken(token) {
+      keepToken(localStorage, token);
+      keepToken(sessionStorage, token);
+    }
+    window.addEventListener("storage", (event) => {
+      if (event.key === tokenKey) {
+        keepToken(sessionStorage, event.newValue);
+      }
+    });
+    keepToken(sessionStorage, localStorage.getItem(tokenKey) ?? csrfToken());
 
     function apiFetch(path, options) {
       return send(apiOrigin + path, { ...options, credentials, redirect: "error" });
     }
 
-    function configureLibraryFetch(userID, csrfToken) {
+    function configureLibraryFetch(userID) {
       const apiPath = "/xotero/web/api";
       const libraryPath = apiPath + "/users/" + userID;
       const itemsPath = libraryPath + "/items";
@@ -58,7 +81,8 @@
         const groupItemPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items\/[2-9A-NP-Z]{8}(\/file)?$/;
         const groupPostPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items(\/[2-9A-NP-Z]{8}\/file)?$/;
         const settingPath = /^\/settings\/(tagColors|readerCustomThemes|lastPageIndex_(u|g[1-9][0-9]*)_[A-Z0-9]{8})$/;
-        if (csrfToken && url.origin === apiOrigin &&
+        const token = csrfToken();
+        if (token && url.origin === apiOrigin &&
             (deleteItems ||
              (["PUT", "DELETE"].includes(method) && url.pathname.startsWith(libraryPath + "/") &&
               settingPath.test(resource)) ||
@@ -76,7 +100,7 @@
           if (deleteItems && libraryVersion && !headers.has("If-Unmodified-Since-Version")) {
             headers.set("If-Unmodified-Since-Version", libraryVersion);
           }
-          headers.set("X-Xotero-CSRF", csrfToken);
+          headers.set("X-Xotero-CSRF", token);
           const response = apiFetch(url.pathname + url.search, { ...init, headers });
           return url.pathname.startsWith(libraryPath + "/") ? response.then(rememberVersion) : response;
         }
@@ -92,69 +116,74 @@
       };
     }
 
-    async function checkedFetch(path, options) {
-      const response = await apiFetch(path, options);
-      if (!response.ok) {
-        throw new Error(`${response.status} for ${path}`);
+    async function startSession(resumed) {
+      const challenge = await apiFetch(sessionPath);
+      const session = challenge.ok && await apiFetch(sessionPath, {
+        method: "POST",
+        headers: { "X-Xotero-CSRF": (await challenge.json()).csrfToken },
+      });
+      const status = (session || challenge).status;
+      if (session?.ok) {
+        storeToken((await session.json()).csrfToken);
+        location.assign("/");
+      } else if (status === 401 && host.signInUrl && !resumed) {
+        sessionStorage.setItem(pendingKey, "true");
+        location.assign(host.signInUrl);
+      } else {
+        signIn.hidden = false;
+        throw new Error(`${status} for ${sessionPath}`);
       }
-      return response;
     }
 
-    signIn.addEventListener("click", async () => {
-      const { csrfToken } = await (await checkedFetch(sessionPath)).json();
-      const session = await checkedFetch(sessionPath, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer fixture-reader-auth",
-          "X-Xotero-CSRF": csrfToken,
-        },
-      });
-      sessionStorage.setItem("csrfToken", (await session.json()).csrfToken);
-      location.assign("/");
-    });
+    signIn.addEventListener("click", () => startSession(false));
 
     signOut.addEventListener("click", async () => {
-      await checkedFetch(sessionPath + "/logout", {
+      const response = await apiFetch(sessionPath + "/logout", {
         method: "POST",
-        headers: { "X-Xotero-CSRF": sessionStorage.getItem("csrfToken") },
+        headers: { "X-Xotero-CSRF": csrfToken() },
       });
-      sessionStorage.removeItem("csrfToken");
+      if (!response.ok) {
+        throw new Error(`${response.status} for ${sessionPath}/logout`);
+      }
+      storeToken(null);
       location.assign("/");
     });
 
+    const resumed = sessionStorage.getItem(pendingKey) === "true";
+    sessionStorage.removeItem(pendingKey);
     const response = await apiFetch("/xotero/web/config");
     if (response.status === 401) {
+      if (resumed) {
+        await startSession(true);
+      } else {
+        signIn.hidden = false;
+      }
+    } else if (response.ok && !csrfToken()) {
       signIn.hidden = false;
     } else if (response.ok) {
       const { userID, ...config } = await response.json();
-      const csrfToken = sessionStorage.getItem("csrfToken");
-      configureLibraryFetch(userID, csrfToken);
+      configureLibraryFetch(userID);
+      const groups = sessionStorage.getItem("includeUserGroups");
       document.getElementById("zotero-web-library-config").textContent =
         JSON.stringify({
+          ...host.settings,
           ...config,
           streamingApiUrl: sessionStorage.getItem("disableStreaming") === "true" ? "" : config.streamingApiUrl,
           userId: String(userID),
-          userSlug: "reader",
           libraries: {
             includeMyLibrary: false,
-            includeUserGroups: sessionStorage.getItem("includeUserGroups") === "true",
+            includeUserGroups: groups === null ? host.includeUserGroups : groups === "true",
             include: [{
               key: "u" + userID,
               name: "My Library",
-              slug: "reader",
+              slug: host.settings.userSlug,
               isMyLibrary: true,
               isExternal: false,
               isPublic: false,
-              isReadOnly: !csrfToken,
-              isFileUploadAllowed: Boolean(csrfToken),
+              isReadOnly: false,
+              isFileUploadAllowed: true,
             }],
           },
-          translateUrl: "https://translation.example.test",
-          recognizerUrl: "@recognizerOrigin@/fixture",
-          stylesSourceUrl: "@citationAssetOrigin@/csl/catalog.json",
-          stylesBaseUrl: "@citationAssetOrigin@/csl/",
-          citeprocURL: "@citationAssetOrigin@/static/web-library/js/citeproc.js",
-          localesURL: "@citationAssetOrigin@/static/web-library/locales/",
         });
       signOut.hidden = false;
       const bundle = document.createElement("script");

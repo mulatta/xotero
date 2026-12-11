@@ -65,7 +65,7 @@
 
       overlays.default = import ./nix/packages;
 
-      nixosModules.web-library = ./nix/modules/nixos/web-library.nix;
+      nixosModules.web-library = ./nix/modules/nixos/web-library;
       nixosModules.xotero = ./nix/modules/nixos/xotero.nix;
       nixosModules.default = ./nix/modules/nixos/xotero.nix;
 

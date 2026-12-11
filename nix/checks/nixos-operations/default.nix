@@ -7,12 +7,6 @@ let
     inherit inputs;
     pkgs = testPkgs;
   };
-  restoreIndex = testPkgs.runCommand "restored-web-library-index.html" { } ''
-    substitute ${../nixos-web-library/host.html} "$out" \
-      --replace-fail '@apiOrigin@' "" \
-      --replace-fail '@citationAssetOrigin@' "" \
-      --replace-fail '@recognizerOrigin@' ""
-  '';
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-operations";
@@ -28,11 +22,12 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       hostName = "localhost";
       package = testPkgs.web-library;
-      indexFile = restoreIndex;
+      includeUserGroups = false;
     };
     services.nginx.commonHttpConfig = ''
       map $http_authorization $restore_subject {
         default "";
+        "" alice-subject;
         "Bearer fixture-reader-auth" alice-subject;
         "Bearer fixture-restore-outsider" restore-outsider-subject;
       }
