@@ -95,7 +95,8 @@ user can create personal items with `POST /items`, edit one with
 with `PATCH /collections/<key>`. A personal attachment uses
 `POST /items/<key>/file` for upload authorization and registration.
 The personal gateway also accepts `DELETE /items?itemKey=<keys>` with the
-observed library version in `If-Unmodified-Since-Version`. The Web Library
+observed library version in `If-Unmodified-Since-Version`. The version is
+optional; without it the deletion is unconditional, as on the API route. The Web Library
 host uses the latest library version observed in a trash listing or a successful
 personal write when the user chooses Delete Permanently. A stale version returns 412. A
 successful deletion returns 204 and records the removed keys in the deletion feed.
@@ -242,9 +243,9 @@ objects whose version exceeds `v`. A version listing with no changes returns
 `200` and an empty map. Settings can return `304` based on their version
 cursor. A full-text item read reports the full-text row's version.
 
-Object batch POST and PATCH accept an optional library version. Bulk object
-DELETE, settings mutations at the library route, tag deletion, and full-text
-POST require `If-Unmodified-Since-Version`. On those routes, a missing or
+Object batch POST, PATCH and DELETE accept an optional library version.
+Settings mutations at the library route, tag deletion, and full-text POST
+require `If-Unmodified-Since-Version`. On those routes, a missing or
 malformed header returns `428`, and a version mismatch returns `412` with the
 current library version. File authorization uses an MD5 precondition as
 described in [Attachments](#attachments).
@@ -300,6 +301,11 @@ Without the header, a keyed entry needs a JSON `version`. To create a new
 object with a chosen key, use version zero. Omitting both the key and version
 lets the server assign a key. An empty batch returns `200` and the current
 library version.
+
+An object bulk DELETE without `If-Unmodified-Since-Version` deletes the listed
+keys and returns `204` with the new library version. A supplied version older
+than the current one returns `412` with the current library version, and a
+malformed version header returns `400`.
 
 Bulk settings POST and DELETE accept an optional `If-Unmodified-Since-Version`
 header. A supplied version must match the current library version. A mismatch

@@ -42,7 +42,7 @@ header on file redirects that neither xotero nor the dataserver sends.
 | Task | Available now | Next work |
 | --- | --- | --- |
 | 22 | Listing envelopes, paging, key-list ordering, trashed-version values, named tag deletion, and full-text read and write fixtures | Record the sort cases in the contract inventory. |
-| 23 | Conditional single writes, mixed batch outcomes, and full envelopes for successful writes | Complete the remaining exact personal and group cases. Accept collection and search bulk writes and bulk deletes without a library precondition, as the dataserver does. Keep distinct conflict responses separate. |
+| 23 | Conditional single writes, mixed batch outcomes, full envelopes for successful writes, and bulk writes and deletes without a library precondition | Complete the remaining exact personal and group cases. |
 | 24 | Children, nested collections, top-level collections, and personal Publications, including published child version maps | Finish remaining hierarchy and Publications representations and group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session gateway, origin and CSRF behavior, and personal and selected group edits | Complete the proxy and session contract proofs. |

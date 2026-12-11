@@ -307,7 +307,10 @@ remain later milestones.
 - [ ] 23. Finish conditional object write contracts
   - The personal and group routes support conditional PUT, PATCH and DELETE.
     Object batch POST and PATCH now check library and entry versions and
-    report mixed outcomes. Complete the remaining partial contract proofs.
+    report mixed outcomes. Bulk POST and DELETE accept a request without a
+    library version, as the dataserver does, and
+    `integration/tests/history.rs` replays the bulk delete fixtures in both
+    scopes. Complete the remaining partial contract proofs.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. Pinned
     single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Finish children, publications and collection hierarchy contracts
