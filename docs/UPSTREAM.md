@@ -93,7 +93,9 @@ from source inspection. Hosted Zotero behavior remains unverified.
 
 At the pinned dataserver revision, the [file authorization](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ItemsController.php#L903-L906)
 accepts an `If-Match` md5 with or without surrounding double quotes. xotero
-compares the raw header with the stored md5, so a quoted md5 gets `412`
-instead of an upload authorization. The pinned fixtures for
-`personal.file.replace` and `private-group.file.replace` send the quoted
-form. This is a source finding. No runtime test sends a quoted md5 yet.
+accepts both forms. The pinned fixtures for `personal.file.replace` and
+`private-group.file.replace` send the quoted form, and
+[`file_contracts.rs`](../integration/tests/file_contracts.rs) replays them.
+[`files.rs`](../integration/tests/files.rs) also replaces a stored file with
+a quoted md5 and downloads the new bytes. The dataserver finding comes from
+source inspection.

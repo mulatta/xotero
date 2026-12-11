@@ -35,12 +35,9 @@ state for each API case. The table identifies the next work for each open
 numbered task.
 
 Merged tasks can still own open cases. Tasks 3, 8, 14 to 19, and 21 have
-`partial` proofs whose tests check only part of the fixture. Task 26 has
-`pending` file cases. Most of those fixtures expect a `Last-Modified-Version`
-header on file redirects and upload authorization that neither xotero nor
-the dataserver sends. File replacement also rejects a quoted `If-Match` md5
-that the dataserver accepts. See
-[File replacement precondition](UPSTREAM.md#file-replacement-precondition).
+`partial` proofs whose tests check only part of the fixture. Task 26 has four
+`pending` file redirect cases. Their fixtures expect a `Last-Modified-Version`
+header on file redirects that neither xotero nor the dataserver sends.
 
 | Task | Available now | Next work |
 | --- | --- | --- |

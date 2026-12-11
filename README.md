@@ -111,6 +111,9 @@ sudo systemctl start xotero.service
 `init` applies the database baseline and then registers the first administrator
 in an account transaction. It prints the allocated user ID. Run it once per
 database. The service exits with status 78 if registration is incomplete.
+Until `init` or `xotero migrate` applies the database baseline, each scheduled
+`xotero-gc.service` run fails and logs that the database schema is not
+installed. The collector does not wait for the first administrator.
 With the service stopped, a repeat `init` exits with status 78 and leaves the
 original account intact. A database restored from an initialized backup made
 with the current baseline can start directly.
