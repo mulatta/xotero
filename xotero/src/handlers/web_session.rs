@@ -302,7 +302,7 @@ pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap) -> 
     }
     let claims = singleton(&headers, "x-xotero-oidc-issuer")
         .zip(singleton(&headers, "x-xotero-oidc-subject"));
-    let (Some((issuer, subject)), Some(challenge), Ok(Some(browser)), Ok(previous)) = (
+    let (Some((issuer, subject)), Some(challenge), Ok(Some(browser)), Ok(_)) = (
         claims,
         singleton(&headers, "x-xotero-csrf").filter(|v| valid_token(v)),
         cookie(&headers, BROWSER),
@@ -317,13 +317,11 @@ pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap) -> 
     ) else {
         return failure();
     };
-    let previous = previous.as_deref().map(digest);
     let result = store::complete_web_login(
         &state.pool,
         store::WebLogin {
             browser: &digest(&browser),
             challenge: &digest(challenge),
-            previous: previous.as_ref(),
             issuer,
             subject,
             origin: &state.config.web_origin,

@@ -819,24 +819,30 @@ async fn web_login_replaces_an_expired_session_whatever_cookie_it_carries() {
 }
 
 #[tokio::test]
-async fn web_login_refuses_to_replace_a_live_session_without_its_cookie() {
+async fn web_login_without_the_session_cookie_replaces_the_live_session() {
     let server = web_server().await;
     let api = server.api();
     let origin = server.public_url();
     let (browser, first) = web_login(&api, &origin, &[]).await;
     assert_eq!(first.status, StatusCode::OK, "{first:?}");
-    let live = session_cookie(&first);
 
+    let (_, lost) = web_login(&api, &origin, &[browser.clone()]).await;
     let (_, forged) = web_login(
         &api,
         &origin,
         &[browser.clone(), UNKNOWN_SESSION.to_owned()],
     )
     .await;
-    let (_, missing) = web_login(&api, &origin, &[browser.clone()]).await;
-    let (_, renewed) = web_login(&api, &origin, &[browser, live]).await;
 
-    assert_eq!(forged.status, StatusCode::FORBIDDEN, "{forged:?}");
-    assert_eq!(missing.status, StatusCode::FORBIDDEN, "{missing:?}");
-    assert_eq!(renewed.status, StatusCode::OK, "{renewed:?}");
+    assert_eq!(lost.status, StatusCode::OK, "{lost:?}");
+    assert_eq!(forged.status, StatusCode::OK, "{forged:?}");
+    assert_eq!(
+        signed_in(&api, &browser, &first).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        signed_in(&api, &browser, &lost).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(signed_in(&api, &browser, &forged).await, StatusCode::OK);
 }

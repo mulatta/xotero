@@ -146,7 +146,8 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     returning.reload()
     expect(returning.get_by_role("button", name="Sign in")).to_be_visible()
     result["lostSessionCookieSignIn"] = sign_in_with_proxy_login(returning)
-    assert result["lostSessionCookieSignIn"] == 403, result
+    assert result["lostSessionCookieSignIn"] == 200, result
+    expect(returning.get_by_text(SEEDED_TITLE, exact=True)).to_be_visible()
     RESULT.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
     browser.close()

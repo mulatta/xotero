@@ -468,12 +468,12 @@ try:
             wait_edge(blocker.info.backend_pid, 2)
             blocker.commit()
             outcomes = [future.result()[0] for future in futures]
-    assert sorted(outcomes) == [200, 403], outcomes
+    assert outcomes == [200, 200], outcomes
     assert sql(
         "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
         (hashlib.sha256(jar["__Host-xotero-browser"].encode()).digest(),),
     ) == [(1,)]
-    receipts["same_old_session_single_rotation"] = True
+    receipts["same_old_session_one_live_session"] = True
     jar, csrf = login()
     key = sql(
         "select api_key_id from web_sessions where token_hash=%s", (token_hash(jar),)
@@ -601,9 +601,13 @@ try:
                 (token_hash(jar),),
             )
             blocker.commit()
-            assert future.result(timeout=25)[0] == 403
-    assert sql("select count(*) from api_keys")[0][0] == before
-    receipts["rotation_revoked_credential_after_discovery_no_mint"] = True
+            assert future.result(timeout=25)[0] == 200
+    assert sql("select count(*) from api_keys")[0][0] == before + 1
+    assert sql(
+        "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
+        (hashlib.sha256(jar["__Host-xotero-browser"].encode()).digest(),),
+    ) == [(1,)]
+    receipts["rotation_after_revoked_credential_one_live_session"] = True
     with connect(autocommit=True) as ddl:
         ddl.execute("""create function checkpoint14_fail() returns trigger language plpgsql as
             $$begin raise exception 'fixture constraint failure'; end$$""")
@@ -669,26 +673,17 @@ try:
     assert logout(jar, csrf) == 204
     receipts["expired_cookie_retained_browser_relogin"] = True
     jar, csrf = login()
+    old_key = sql(
+        "select api_key_id from web_sessions where token_hash=%s", (token_hash(jar),)
+    )[0][0]
     retained = {k: v for k, v in jar.items() if k != "__Host-xotero-session"}
-    retained, challenge_csrf = challenge(retained)
-    before = sql("select count(*) from api_keys")[0][0]
-    assert request("POST", "/xotero/web/session", retained, challenge_csrf)[0] == 403
-    assert sql("select count(*) from api_keys")[0][0] == before
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        with connect() as blocker:
-            blocker.execute("select id from library where id=1 for update")
-            future = executor.submit(
-                request, "POST", "/xotero/web/session", retained, challenge_csrf
-            )
-            wait_edge(blocker.info.backend_pid)
-            blocker.execute(
-                """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
-                expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-                (token_hash(jar),),
-            )
-            blocker.commit()
-            assert future.result(timeout=25)[0] == 200
-    receipts["live_cookie_required_expiry_after_wait_relogin"] = True
+    retained, csrf = login(retained)
+    assert sql(
+        "select revoked_at is not null from api_keys where id=%s", (old_key,)
+    ) == [(True,)]
+    assert request("GET", "/xotero/web/config", jar, user=None)[0] == 401
+    assert logout(retained, csrf) == 204
+    receipts["lost_cookie_relogin_revokes_live_session"] = True
     jar, csrf = challenge()
     baseline = sql("select coalesce(max(id),0) from audit_events")[0][0]
     assert request("POST", "/xotero/web/session", jar, csrf, user="unknown")[0] == 403

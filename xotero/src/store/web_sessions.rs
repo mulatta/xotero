@@ -180,7 +180,6 @@ async fn valid_binding(conn: &mut PgConnection, binding: &Binding) -> sqlx::Resu
 pub struct WebLogin<'a> {
     pub browser: &'a [u8; 32],
     pub challenge: &'a [u8; 32],
-    pub previous: Option<&'a [u8; 32]>,
     pub issuer: &'a str,
     pub subject: &'a str,
     pub origin: &'a str,
@@ -241,32 +240,6 @@ pub async fn complete_web_login(pool: &PgPool, login: WebLogin<'_>) -> sqlx::Res
             .bind(old.get::<Vec<u8>, _>("token_hash"))
             .fetch_optional(&mut *tx)
             .await?;
-    }
-    if let Some(old) = &old {
-        let current = sqlx::query(
-            "select s.expires_at<=clock_timestamp() as expired, \
-             s.revoked_at is null and s.origin=$2 and s.api_key_id=$3 \
-             and k.user_id=s.user_id and k.revoked_at is null as credential_live \
-             from web_sessions s join api_keys k on k.id=s.api_key_id \
-             where s.token_hash=$1",
-        )
-        .bind(old.get::<Vec<u8>, _>("token_hash"))
-        .bind(login.origin)
-        .bind(old.get::<i64, _>("api_key_id"))
-        .fetch_one(&mut *tx)
-        .await?;
-        let expired: bool = current.get("expired");
-        let matches = login
-            .previous
-            .is_some_and(|previous| old.get::<Vec<u8>, _>("token_hash") == previous.as_slice());
-        if !expired
-            && (!matches
-                || !current.get::<bool, _>("credential_live")
-                || !valid_binding(&mut tx, &bindings[1]).await?)
-        {
-            denied(tx, WebSessionAction::Login).await?;
-            return Ok(None);
-        }
     }
     let challenge_live: bool = sqlx::query_scalar(
         "select expires_at>clock_timestamp() and origin=$2 from web_challenges where token_hash=$1",
