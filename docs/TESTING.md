@@ -424,30 +424,38 @@ first moment the canvas of page 1 shows red at its center. The phases come
 from Playwright request timing and page clocks. The journey fails when the
 phases are out of order by more than 50 ms.
 
-| Phase, ms | Same-origin first open, median | Same-origin reopen median, p95 | Cross-origin first open, median | Cross-origin reopen median, p95 |
+The subtest restarts xotero with a 300-second signing TTL, since the VM's
+4-second TTL leaves nothing to reuse, and restores it afterwards. Chromium
+runs with a persistent profile and a 256 MiB disk cache. The journey fails
+unless the first open downloads the whole file and every reopen gets the
+same signed URL and reads 0 body bytes from the network. See
+[ADR 0005](adr/0005-reused-signed-downloads.md).
+
+| Phase, ms | Same-origin first open | Same-origin reopen median, p95 | Cross-origin first open | Cross-origin reopen median, p95 |
 | --- | --- | --- | --- | --- |
-| Total | 4279 | 2934, 3230 | 4223 | 3000, 3441 |
-| Reader start to the signing request | 776 | 668, 706 | 776 | 685, 828 |
-| Signed URL request | 83 | 87, 101 | 78 | 91, 113 |
-| Storage request, including first byte | 283 | 264, 306 | 324 | 265, 310 |
-| Download end to painted page | 3098 | 1900, 2119 | 3033 | 1915, 2260 |
+| Total | 4674 | 3149, 3474 | 4637 | 3105, 3412 |
+| Reader start to the signing request | 902 | 684, 749 | 884 | 684, 709 |
+| Signed URL request | 99 | 100, 114 | 63 | 104, 124 |
+| First byte | 44 | 4, 4 | 84 | 4, 6 |
+| Body read | 642 | 513, 523 | 712 | 512, 518 |
+| Download end to painted page | 3011 | 1821, 2165 | 2933 | 1798, 2105 |
 
-Same-origin has 2 runs, 2 first opens, and 20 reopens. Cross-origin has 3
-runs, 3 first opens, and 30 reopens. Every open fetched a new signed URL and
-made one storage request. Playwright reports 21,043,249 transferred body
-bytes for each of them. A response from the HTTP cache reports 0. RustFS
-sends an `ETag` and `Last-Modified` but no `Cache-Control` or `Expires`, and
-each signed URL differs, so the browser cache never serves a reopen. The
-reader downloads the whole file before it renders, without range requests.
+Each column has one run: one first open and ten reopens. Every reopen read
+the PDF from the disk cache. Before this change, every open fetched a new
+signed URL and downloaded the file again. Over 50 such reopens the storage
+request took a median of 265 ms on both deployments, and a whole reopen
+2934 ms same-origin and 3000 ms cross-origin.
 
-In the VM the download is 9% of a reopen. Caching the bytes could save
-about 270 ms of a 3 s reopen on loopback. Rendering after the download
-takes about 1.9 s. That time covers handing the buffer to the reader,
-loading the PDF, and painting page 1 on 1 vCPU, and nothing profiled it
-further. `curl` reads the same object from RustFS in 47 to 59 ms, so the
-browser path, not RustFS, bounds the 265 ms. Over a real network the
-download grows with the link: 21 MB takes about 3.4 s at 50 Mbit/s.
-Loopback therefore understates what caching would save for remote users.
+In the VM the cache does not make a reopen faster. Reading 21 MB from the
+disk cache takes about 510 ms, against about 265 ms over loopback from
+RustFS. The likely cause is the VM's disk on 1 vCPU, and nothing profiled it
+further. The first open's body read also takes longer, 642 and 712 ms
+against a median of 283 and 324 ms for the whole storage request before,
+which is consistent with writing the cache while downloading. Rendering
+after the download still takes about 1.8 s. Over a real network the download
+grows with the link, and 21 MB takes about 3.4 s at 50 Mbit/s, so the cache
+saves a remote reader about 3 s per reopen. That figure is an estimate, not
+a measurement.
 
 ### Release verification
 

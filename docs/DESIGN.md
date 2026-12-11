@@ -129,7 +129,10 @@ verifies the stored bytes before registering the replacement. Registration
 rechecks the original upload authority inside the transaction.
 
 Removed blobs enter `blob_retirements`, so issued pre-signed URLs can expire
-before deletion. Cleanup deletes the objects of an unregistered upload after
+before deletion. Each server process keeps the download URL it signed for a
+blob key and content type, and hands it out again until 120 seconds before
+it expires. The map holds at most 4,096 entries. Reuse never extends a URL's
+lifetime, so the retirement wait still covers it. Cleanup deletes the objects of an unregistered upload after
 its pending row expires, when its signed form has long expired. RustFS can
 finish a copy after xotero stops waiting for it. So when registration claims an
 upload, its pending row expires no earlier than two upload timeouts later: one

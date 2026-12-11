@@ -459,8 +459,9 @@ remain later milestones.
     counts and p95 for each journey with its baseline before the handoff.
   - Both browser checks compare request counts by route class and journey
     timings with the [journey baselines](TESTING.md#browser-journey-baselines).
-    The [large PDF open](TESTING.md#large-pdf-open) shows that every reopen
-    downloads the whole file again under a new signed URL.
+    The [large PDF open](TESTING.md#large-pdf-open) checks that a reopen
+    reuses the signed URL and reads the PDF from the browser cache. See
+    [ADR 0005](adr/0005-reused-signed-downloads.md).
 - [ ] 40. Publish the supported API and verify the release criteria
   - Reconcile the supported contract list with the actual checks and outputs.
     Record Web Library compatibility separately from production readiness.

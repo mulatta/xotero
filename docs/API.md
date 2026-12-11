@@ -522,6 +522,11 @@ short-lived, pre-signed object storage URL. A missing file returns `404`.
 `200 text/plain` with `Cache-Control: no-store`. Both routes check the
 current file grant before issuing a URL. Revoking the grant prevents
 issuance of another URL. A URL already issued remains valid until expiry.
+Requests for the same stored object and media type return the same URL
+while at least 120 seconds of its life remain, unless the signing TTL is 120
+seconds or less. Storage answers the URL with
+`Cache-Control: private, max-age=<TTL>`, so a browser may keep the bytes. See
+[ADR 0005](adr/0005-reused-signed-downloads.md).
 
 Send the storage GET without API or session credentials. A satisfiable
 byte range returns `206` with `Content-Range`. An unsatisfiable range
