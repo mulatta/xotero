@@ -137,3 +137,6 @@ in
     crossOrigin = true;
   };
 }
+// pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+  demo = inputs.self.nixosConfigurations.demo.config.system.build.toplevel;
+}

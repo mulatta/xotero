@@ -69,7 +69,21 @@
       nixosModules.xotero = ./nix/modules/nixos/xotero.nix;
       nixosModules.default = ./nix/modules/nixos/xotero.nix;
 
-      packages = eachSystem ({ pkgs, ... }: lib.fix (final: self.overlays.default final pkgs));
+      nixosConfigurations.demo = nixpkgs.lib.nixosSystem {
+        specialArgs = { inherit inputs; };
+        modules = [
+          ./nix/demo
+          { nixpkgs.hostPlatform = "x86_64-linux"; }
+        ];
+      };
+
+      packages = eachSystem (
+        { system, pkgs }:
+        lib.fix (final: self.overlays.default final pkgs)
+        // lib.optionalAttrs (system == "x86_64-linux") {
+          demo = self.nixosConfigurations.demo.config.system.build.vm;
+        }
+      );
 
       checks = eachSystem (
         { system, pkgs, ... }:
