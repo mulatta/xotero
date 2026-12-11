@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::support::api::Api;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
-use crate::support::locks::{blocked_by, Holder};
+use crate::support::locks::{blocked_by, lock_waiters, Holder};
 use crate::support::login::web_session;
 use crate::support::process::{NotReady, Probe, Process};
 use crate::support::server::{
@@ -343,6 +343,64 @@ async fn a_write_past_the_statement_timeout_answers_503_and_applies_nothing() {
         "canceling statement due to statement timeout",
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_write_canceled_as_a_deadlock_victim_answers_503_and_applies_nothing() {
+    let key = ApiToken::new("deadlock-fixture-key");
+    let server = Server::start(Services::shared().await, config(&key))
+        .await
+        .expect("server starts");
+    let api = server.api();
+    server.sql(&format!(
+        r##"insert into setting (library_id, key, version, value)
+           values ({OWNER_LIBRARY}, 'tagColors', 1, '[{{"name":"old","color":"#000"}}]')"##
+    ));
+    let before = server.library_version(OWNER_LIBRARY);
+    let stored = format!(
+        "select value from setting where library_id = {OWNER_LIBRARY} and key = 'tagColors'"
+    );
+    let stored_before = server.sql(&stored);
+    let write = || {
+        let (api, key) = (api.clone(), key.clone());
+        tokio::spawn(async move {
+            api.post(&Library::User(OWNER).path("/settings"))
+                .key(&key)
+                .json(&json!({"tagColors": {"value": [{"name": "new", "color": "#fff"}]}}))
+                .send()
+                .await
+        })
+    };
+
+    let mut holder = Holder::begin(
+        &server,
+        &format!(
+            "select 1 from setting where library_id = {OWNER_LIBRARY} and key = 'tagColors' \
+             for update"
+        ),
+    );
+    let writing = write();
+    lock_waiters(&server, holder.pid, "insert into setting", 1, &[&writing]).await;
+    holder.run(&format!(
+        "select id from library where id = {OWNER_LIBRARY} for update"
+    ));
+    holder.rollback();
+
+    let victim = writing.await.expect("settings task");
+    assert_eq!(victim.status, StatusCode::SERVICE_UNAVAILABLE, "{victim:?}");
+    let retry_after = victim.single("Retry-After").map(str::parse::<u64>);
+    assert!(matches!(retry_after, Ok(Ok(1..))), "{victim:?}");
+    assert!(victim.body.is_empty(), "{victim:?}");
+    assert_eq!(server.sql_errors("40P01"), ["deadlock detected"]);
+    assert_eq!(server.library_version(OWNER_LIBRARY), before);
+    assert_eq!(server.sql(&stored), stored_before);
+
+    let retried = write().await.expect("retry task");
+    assert_eq!(retried.status, StatusCode::NO_CONTENT, "{retried:?}");
+    assert_eq!(
+        server.library_version(OWNER_LIBRARY),
+        LibraryVersion::new(before.get() + 1)
+    );
 }
 
 #[tokio::test]
