@@ -44,6 +44,11 @@ ordinary OR, repeated-parameter AND, and leading-hyphen negation. As in the
 pinned dataserver, `||` separates alternatives only with whitespace on both
 sides, so `a||b` is one tag name; the `\||` unescape follows
 [dataserver PR 143](https://github.com/zotero/dataserver/pull/143).
+`DELETE /tags` splits names only on ` || `, as the dataserver's `explode`
+does, and applies the same PR 143 unescape. The pinned Web Library sends
+names to delete unescaped, so a tag whose name contains ` || ` still cannot
+be deleted from it, as upstream
+([dataserver issue 118](https://github.com/zotero/dataserver/issues/118)).
 
 ### Annotation subtype
 

@@ -291,7 +291,7 @@ deletion feed. A denied descendant note or stored-file deletion returns
 | --- | --- |
 | `POST` or `PATCH <prefix>/{collections,searches,items}` | `200` with batch results. The request is an array of objects. For an existing key, supplied top-level fields replace stored values and omitted fields stay intact. A keyless new object gets a generated key. |
 | `DELETE <prefix>/{collections,searches,items}?{objectKey}=k1,k2` | `204`. Use `collectionKey`, `searchKey`, or `itemKey`. |
-| `DELETE <prefix>/tags?tags=t1\|\|t2` | `204`. Tag names appear as strings in the deletion feed. |
+| `DELETE <prefix>/tags?tag=t1 \|\| t2` | `204`. Only `  \|\|  ` with a space on each side separates names, and `\\|\|` stands for a literal `\|\|` in a name. `tags` is accepted in place of `tag`. Tag names appear as strings in the deletion feed. |
 | `POST <prefix>/settings` | `204`. Send a mapping from setting name to `{"value": ...}`. |
 | `DELETE <prefix>/settings?settingKey=k1,k2` | `204`. |
 
