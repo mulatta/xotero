@@ -226,7 +226,6 @@ async fn run(command: Command) {
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
     let pool = config
         .database_pool
-        .options()
         .connect(&config.database_url)
         .await
         .expect("connect to database");

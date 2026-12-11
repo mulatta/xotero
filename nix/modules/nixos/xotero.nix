@@ -135,6 +135,12 @@ let
   // lib.optionalAttrs (cfg.requestBodyBudgetBytes != null) {
     XOTERO_REQUEST_BODY_BUDGET_BYTES = toString cfg.requestBodyBudgetBytes;
   }
+  // lib.optionalAttrs (cfg.databaseStatementTimeoutSeconds != null) {
+    XOTERO_DB_STATEMENT_TIMEOUT_SECONDS = toString cfg.databaseStatementTimeoutSeconds;
+  }
+  // lib.optionalAttrs (cfg.databaseLockTimeoutSeconds != null) {
+    XOTERO_DB_LOCK_TIMEOUT_SECONDS = toString cfg.databaseLockTimeoutSeconds;
+  }
   // lib.optionalAttrs (cfg.webLibraryOrigin != null) {
     XOTERO_WEB_LIBRARY_ORIGIN = cfg.webLibraryOrigin;
   }
@@ -244,6 +250,18 @@ in
       type = lib.types.nullOr (lib.types.ints.between 536870912 2305843009213693951);
       default = null;
       description = "Bytes of request bodies the server buffers at once across all requests. A body that cannot fit within 2 seconds answers 503. Must hold the largest body of 256 MiB and its gzip-decoded copy, 512 MiB in all. Null uses the server default of 1 GiB.";
+    };
+
+    databaseStatementTimeoutSeconds = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 2147483);
+      default = null;
+      description = "Maximum seconds PostgreSQL runs one statement from the server pool before it cancels the statement and the request answers 503. Null uses the server default of 30. Maintenance commands have no limit.";
+    };
+
+    databaseLockTimeoutSeconds = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 2147483);
+      default = null;
+      description = "Maximum seconds a statement from the server pool waits for one lock before PostgreSQL cancels it and the request answers 503. Null uses the server default of 10. Maintenance commands have no limit.";
     };
 
     loginKdfKeyFile = lib.mkOption {

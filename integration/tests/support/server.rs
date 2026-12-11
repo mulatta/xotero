@@ -29,6 +29,7 @@ pub struct ServerConfig {
     pub s3_endpoint: Option<String>,
     pub database_socket_dir: Option<PathBuf>,
     pub database_pool_limits: Option<DatabasePoolLimits>,
+    pub database_timeouts: Option<DatabaseTimeouts>,
     pub upload_timeout: Option<u32>,
     pub upload_concurrency: Option<u32>,
     pub request_body_budget_bytes: Option<usize>,
@@ -37,6 +38,11 @@ pub struct ServerConfig {
 pub struct DatabasePoolLimits {
     pub max_connections: u32,
     pub acquire_timeout_seconds: u32,
+}
+
+pub struct DatabaseTimeouts {
+    pub statement_seconds: u32,
+    pub lock_seconds: u32,
 }
 
 pub enum Keys {
@@ -72,6 +78,7 @@ impl ServerConfig {
             s3_endpoint: None,
             database_socket_dir: None,
             database_pool_limits: None,
+            database_timeouts: None,
             upload_timeout: None,
             upload_concurrency: None,
             request_body_budget_bytes: None,
@@ -135,6 +142,16 @@ impl ServerConfig {
             env.push((
                 "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
                 limits.acquire_timeout_seconds.to_string(),
+            ));
+        }
+        if let Some(timeouts) = &self.database_timeouts {
+            env.push((
+                "XOTERO_DB_STATEMENT_TIMEOUT_SECONDS",
+                timeouts.statement_seconds.to_string(),
+            ));
+            env.push((
+                "XOTERO_DB_LOCK_TIMEOUT_SECONDS",
+                timeouts.lock_seconds.to_string(),
             ));
         }
         if let Keys::Some(recovery) = &self.keys {

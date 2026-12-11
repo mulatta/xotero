@@ -10,7 +10,9 @@ use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::locks::{blocked_by, Holder};
 use crate::support::login::web_session_cookies;
 use crate::support::process::{NotReady, Probe, Process};
-use crate::support::server::{DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER};
+use crate::support::server::{
+    DatabasePoolLimits, DatabaseTimeouts, KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY,
+};
 use crate::support::services::Services;
 use crate::support::upload::Upload;
 
@@ -199,6 +201,89 @@ async fn saturated_database_pool_times_out_and_recovers() {
     assert_eq!(recovered.body, before.body);
     let ready = api.get("/health/ready").send().await;
     assert_eq!(ready.status, StatusCode::NO_CONTENT, "{ready:?}");
+}
+
+async fn held_library_lock_answers_503(timeouts: DatabaseTimeouts, sqlstate: &str, message: &str) {
+    let deadline = Duration::from_secs(u64::from(
+        timeouts.statement_seconds.min(timeouts.lock_seconds),
+    ));
+    let key = ApiToken::new("deadline-fixture-key");
+    let mut config = config(&key);
+    config.database_timeouts = Some(timeouts);
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let before = server.library_version(OWNER_LIBRARY);
+    let objects = format!("select count(*) from object where library_id = {OWNER_LIBRARY}");
+    let objects_before = server.sql(&objects);
+    let write = || {
+        api.post(&Library::User(OWNER).path("/items"))
+            .key(&key)
+            .unmodified_since(before)
+            .json(&json!([{"key": "DEADLN22", "itemType": "book"}]))
+    };
+
+    let holder = Holder::begin(
+        &server,
+        &format!("select id from library where id = {OWNER_LIBRARY} for update"),
+    );
+    let started = Instant::now();
+    let blocked = tokio::time::timeout(deadline + Duration::from_secs(5), write().send()).await;
+    let elapsed = started.elapsed();
+    holder.rollback();
+
+    let blocked = blocked.expect("the write answers by the database deadline");
+    assert_eq!(
+        blocked.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{blocked:?}"
+    );
+    let retry_after = blocked.single("Retry-After").map(str::parse::<u64>);
+    assert!(matches!(retry_after, Ok(Ok(1..))), "{blocked:?}");
+    assert!(blocked.body.is_empty(), "{blocked:?}");
+    assert!(elapsed >= deadline, "{elapsed:?}");
+    assert_eq!(server.sql_errors(sqlstate), [message]);
+    assert_eq!(server.library_version(OWNER_LIBRARY), before);
+    assert_eq!(server.sql(&objects), objects_before);
+
+    let retried = write().send().await;
+    assert_eq!(retried.status, StatusCode::OK, "{retried:?}");
+    assert_eq!(
+        retried.json()["successful"]["0"]["key"],
+        "DEADLN22",
+        "{retried:?}"
+    );
+    assert_eq!(
+        server.library_version(OWNER_LIBRARY),
+        LibraryVersion::new(before.get() + 1)
+    );
+}
+
+#[tokio::test]
+async fn a_write_past_the_lock_timeout_answers_503_and_applies_nothing() {
+    held_library_lock_answers_503(
+        DatabaseTimeouts {
+            statement_seconds: 60,
+            lock_seconds: 2,
+        },
+        "55P03",
+        "canceling statement due to lock timeout",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_write_past_the_statement_timeout_answers_503_and_applies_nothing() {
+    held_library_lock_answers_503(
+        DatabaseTimeouts {
+            statement_seconds: 2,
+            lock_seconds: 60,
+        },
+        "57014",
+        "canceling statement due to statement timeout",
+    )
+    .await;
 }
 
 #[tokio::test]

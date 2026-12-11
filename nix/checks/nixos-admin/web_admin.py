@@ -1902,7 +1902,7 @@ try:
             )
             assert len(blocked) == 1, blocked
             assert sql("select pg_cancel_backend(%s)", (blocked[0][0],)) == [(True,)]
-            assert future.result(timeout=25)[0] == 500
+            assert future.result(timeout=25)[0] == 503
             blocker.commit()
     assert sql(
         "select role from group_memberships where group_id=%s and user_id=202",

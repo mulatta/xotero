@@ -12,8 +12,8 @@ use crate::support::login::{
 };
 use crate::support::seed::{self, BOB, BOB_LIBRARY};
 use crate::support::server::{
-    KeySpec, Keys, Server, ServerConfig, LOGIN_KDF_KEY, OIDC_ISSUER, OIDC_SUBJECT, OWNER,
-    OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
+    DatabaseTimeouts, KeySpec, Keys, Server, ServerConfig, LOGIN_KDF_KEY, OIDC_ISSUER,
+    OIDC_SUBJECT, OWNER, OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
 };
 use crate::support::services::Services;
 
@@ -449,7 +449,16 @@ async fn expired_login_sessions_are_terminal_without_minting_a_key() {
 
 #[tokio::test]
 async fn login_approval_expires_while_waiting_for_library_authority() {
-    let server = key_auth_server().await;
+    let config = ServerConfig {
+        database_timeouts: Some(DatabaseTimeouts {
+            statement_seconds: 30,
+            lock_seconds: 30,
+        }),
+        ..seed::key_auth_config()
+    };
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
     let api = server.api();
     let session = create_session(&api).await;
     let keys_before = owner_key_count(&server);

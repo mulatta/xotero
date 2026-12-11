@@ -35,6 +35,8 @@ pub(crate) struct Config {
 pub(crate) struct DatabasePool {
     max_connections: u32,
     acquire_timeout_seconds: u32,
+    statement_timeout_seconds: u32,
+    lock_timeout_seconds: u32,
 }
 
 impl Default for DatabasePool {
@@ -42,9 +44,13 @@ impl Default for DatabasePool {
         Self {
             max_connections: 10,
             acquire_timeout_seconds: 30,
+            statement_timeout_seconds: 30,
+            lock_timeout_seconds: 10,
         }
     }
 }
+
+const POSTGRES_MAX_TIMEOUT_SECONDS: u32 = i32::MAX as u32 / 1000;
 
 impl DatabasePool {
     fn from_env() -> Self {
@@ -58,16 +64,42 @@ impl DatabasePool {
                 "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
                 defaults.acquire_timeout_seconds,
             ),
+            statement_timeout_seconds: postgres_timeout_env(
+                "XOTERO_DB_STATEMENT_TIMEOUT_SECONDS",
+                defaults.statement_timeout_seconds,
+            ),
+            lock_timeout_seconds: postgres_timeout_env(
+                "XOTERO_DB_LOCK_TIMEOUT_SECONDS",
+                defaults.lock_timeout_seconds,
+            ),
         }
     }
 
-    pub(crate) fn options(&self) -> sqlx::postgres::PgPoolOptions {
+    pub(crate) async fn connect(&self, url: &str) -> sqlx::Result<sqlx::PgPool> {
+        let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.options([
+            (
+                "statement_timeout",
+                format!("{}s", self.statement_timeout_seconds),
+            ),
+            ("lock_timeout", format!("{}s", self.lock_timeout_seconds)),
+        ]);
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(self.max_connections)
             .acquire_timeout(std::time::Duration::from_secs(u64::from(
                 self.acquire_timeout_seconds,
             )))
+            .connect_with(options)
+            .await
     }
+}
+
+fn postgres_timeout_env(name: &str, default: u32) -> u32 {
+    let seconds = positive_env(name, default);
+    assert!(
+        seconds <= POSTGRES_MAX_TIMEOUT_SECONDS,
+        "{name} must be at most {POSTGRES_MAX_TIMEOUT_SECONDS}"
+    );
+    seconds
 }
 
 #[derive(Clone)]
@@ -566,6 +598,8 @@ mod tests {
         for name in [
             "XOTERO_DB_POOL_MAX_CONNECTIONS",
             "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
+            "XOTERO_DB_STATEMENT_TIMEOUT_SECONDS",
+            "XOTERO_DB_LOCK_TIMEOUT_SECONDS",
         ] {
             for value in ["0", "-1", "", "invalid", "4294967296"] {
                 let result = key_loader_child(Some((name, value.as_ref())));
@@ -574,6 +608,15 @@ mod tests {
             assert!(key_loader_child(Some((name, "1".as_ref())))
                 .status
                 .success());
+        }
+        for name in [
+            "XOTERO_DB_STATEMENT_TIMEOUT_SECONDS",
+            "XOTERO_DB_LOCK_TIMEOUT_SECONDS",
+        ] {
+            let largest = key_loader_child(Some((name, "2147483".as_ref())));
+            assert!(largest.status.success(), "{name} rejected 2147483");
+            let overflow = key_loader_child(Some((name, "2147484".as_ref())));
+            assert!(!overflow.status.success(), "{name} accepted 2147484");
         }
     }
 

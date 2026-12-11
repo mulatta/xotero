@@ -82,6 +82,8 @@ let
   boundedPool = configure {
     databasePoolMaxConnections = 3;
     databasePoolAcquireTimeoutSeconds = 7;
+    databaseStatementTimeoutSeconds = 45;
+    databaseLockTimeoutSeconds = 12;
   } { };
   customUrl = "postgresql:///library?host=%2Frun%2Fpostgresql&application_name=xotero";
   customSettings = {
@@ -129,12 +131,22 @@ let
       && (env local).XOTERO_DATABASE_URL == "postgres:///xotero?host=/run/postgresql"
       && (env local).XOTERO_BIND == "127.0.0.1:8189"
       && !(env local ? XOTERO_DB_POOL_MAX_CONNECTIONS)
-      && !(env local ? XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS);
+      && !(env local ? XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS)
+      && !(env local ? XOTERO_DB_STATEMENT_TIMEOUT_SECONDS)
+      && !(env local ? XOTERO_DB_LOCK_TIMEOUT_SECONDS);
     databasePoolOverrides =
       (env boundedPool).XOTERO_DB_POOL_MAX_CONNECTIONS == "3"
-      && (env boundedPool).XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS == "7";
+      && (env boundedPool).XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS == "7"
+      && (env boundedPool).XOTERO_DB_STATEMENT_TIMEOUT_SECONDS == "45"
+      && (env boundedPool).XOTERO_DB_LOCK_TIMEOUT_SECONDS == "12";
     databasePoolRejectsZero = rejectsEnv "XOTERO_DB_POOL_MAX_CONNECTIONS" {
       databasePoolMaxConnections = 0;
+    };
+    databaseDeadlinesRejectZero = rejectsEnv "XOTERO_DB_LOCK_TIMEOUT_SECONDS" {
+      databaseLockTimeoutSeconds = 0;
+    };
+    databaseDeadlinesRejectOverflow = rejectsEnv "XOTERO_DB_STATEMENT_TIMEOUT_SECONDS" {
+      databaseStatementTimeoutSeconds = 2147484;
     };
     databasePoolRejectsOverflow = rejectsEnv "XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS" {
       databasePoolAcquireTimeoutSeconds = 4294967296;

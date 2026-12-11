@@ -855,8 +855,33 @@ def wait_for_user_lock(mode, granted):
     )
 
 
+deadline_override = "/run/systemd/system/xotero.service.d/database-deadlines.conf"
+
+
+def serve_with_database_deadlines(statement=None, lock=None):
+    settings = [
+        f"Environment=XOTERO_DB_{name}_TIMEOUT_SECONDS={seconds}"
+        for name, seconds in (("STATEMENT", statement), ("LOCK", lock))
+        if seconds is not None
+    ]
+    if settings:
+        machine.succeed(
+            "mkdir -p /run/systemd/system/xotero.service.d && "
+            f"printf '%s\\n' '[Service]' {shlex.join(settings)} > {deadline_override}"
+        )
+    else:
+        machine.succeed(f"rm -f {deadline_override}")
+    machine.succeed("systemctl daemon-reload")
+    machine.succeed("systemctl reset-failed xotero.service")
+    machine.succeed("systemctl restart xotero.service")
+    machine.wait_for_unit("xotero.service")
+    machine.wait_for_open_port(8189)
+
+
 for outcome in ("completed", "expired"):
     with subtest(f"SIGTERM leaves the waiting HTTP request {outcome}"):
+        if outcome == "expired":
+            serve_with_database_deadlines(statement=60, lock=60)
         release = f"/tmp/release-draining-{outcome}"
         response = f"/tmp/draining-response-{outcome}"
         barrier = (
@@ -902,7 +927,10 @@ for outcome in ("completed", "expired"):
             )
             machine.succeed("systemctl stop xotero.service")
         assert_port_closed()
-        start_xotero()
+        if outcome == "expired":
+            serve_with_database_deadlines()
+        else:
+            start_xotero()
 
 
 with subtest("ordinary authenticated reads record serial and concurrent latency"):
@@ -1015,6 +1043,7 @@ with subtest("ordinary authenticated reads record serial and concurrent latency"
 
 
 with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"):
+    serve_with_database_deadlines(statement=60, lock=60)
     url = f"{base}/keys/current"
     curl = [
         "curl",
@@ -1200,6 +1229,58 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
         ),
         flush=True,
     )
+    serve_with_database_deadlines()
+
+
+with subtest("a request behind a held lock answers 503 at the database deadline"):
+    for statement, lock, deadline, cause in (
+        (None, None, 10, "canceling statement due to lock timeout"),
+        (3, 60, 3, "canceling statement due to statement timeout"),
+    ):
+        serve_with_database_deadlines(statement, lock)
+        environment = machine.succeed("systemctl show -p Environment xotero.service")
+        for name, seconds in (("STATEMENT", statement), ("LOCK", lock)):
+            setting = f"XOTERO_DB_{name}_TIMEOUT_SECONDS="
+            if seconds is None:
+                assert setting not in environment, environment
+            else:
+                assert f"{setting}{seconds} " in f"{environment.strip()} ", environment
+        release = f"/tmp/release-deadline-{deadline}"
+        lock_file = f"/tmp/ops-deadline-lock-{deadline}.sql"
+        barrier = (
+            "begin;\nlock table users in access exclusive mode;\n"
+            rf"\! while test ! -f {release}; do sleep 0.1; done"
+            "\ncommit;\n"
+        )
+        machine.succeed(f"printf %s {shlex.quote(barrier)} > {lock_file}")
+        machine.succeed(
+            f"systemd-run --unit=ops-deadline-lock-{deadline} --collect -p RuntimeMaxSec=40s "
+            "--setenv=PATH=/run/current-system/sw/bin --uid=xotero "
+            f"psql -v ON_ERROR_STOP=1 -d xotero -f {lock_file}"
+        )
+        wait_for_user_lock("AccessExclusiveLock", "true")
+        cursor = journal_cursor()
+        try:
+            status, elapsed, size, retry_after = machine.succeed(
+                f"curl -sS --max-time 25 -o /dev/null {api_headers} "
+                f"-H 'Zotero-API-Key: {recovery}' -w "
+                "'%{http_code} %{time_total} %{size_download} %header{retry-after}' "
+                f"{base}/keys/current"
+            ).split(" ")
+        finally:
+            machine.succeed(f"touch {release}")
+        outcome = (deadline, status, elapsed, size, retry_after)
+        assert status == "503" and int(size) == 0, outcome
+        assert retry_after.isdigit() and int(retry_after) > 0, outcome
+        assert deadline <= float(elapsed) < deadline + 5, outcome
+        machine.succeed("journalctl --sync")
+        journal = unit_journal(cursor)
+        assert any(
+            "database deadline exceeded" in line and cause in line
+            for line in journal.splitlines()
+        ), journal
+        assert http_code("/keys/current", recovery) == "200"
+    serve_with_database_deadlines()
 
 
 with subtest("liveness stays up while readiness tracks dependencies"):

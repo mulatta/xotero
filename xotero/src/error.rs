@@ -12,14 +12,25 @@ pub(crate) fn server_error(context: &str, error: sqlx::Error) -> Response {
     })
 }
 
+const QUERY_CANCELED: &str = "57014";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
 pub(crate) fn database_failure(
     error: &sqlx::Error,
     otherwise: impl FnOnce() -> Response,
 ) -> Response {
-    if !matches!(error, sqlx::Error::PoolTimedOut) {
-        return otherwise();
+    match error {
+        sqlx::Error::PoolTimedOut => tracing::warn!(%error, "database connection unavailable"),
+        sqlx::Error::Database(database)
+            if matches!(
+                database.code().as_deref(),
+                Some(QUERY_CANCELED | LOCK_NOT_AVAILABLE)
+            ) =>
+        {
+            tracing::warn!(%error, "database deadline exceeded");
+        }
+        _ => return otherwise(),
     }
-    tracing::warn!(%error, "database connection unavailable");
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [(header::RETRY_AFTER, "1")],
