@@ -307,6 +307,9 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/streaming.py".source = ./streaming.py;
     environment.etc."xotero-test/native_stream.py".source = ./native_stream.py;
     environment.etc."xotero-test/first_stream_update.py".source = ./first_stream_update.py;
+    environment.etc."xotero-test/journey_metrics.py".source = ./journey_metrics.py;
+    environment.etc."xotero-test/journey-baseline.json".source = ./journey-baseline.json;
+    environment.etc."xotero-test/large_pdf.py".source = ./large_pdf.py;
     environment.systemPackages = [
       testPkgs.chromium
       testPkgs.nss.tools

@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -6,21 +7,27 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import TypedDict
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import (
     Browser,
+    BrowserContext,
     Page,
     Playwright,
+    Request,
     Response,
+    WebSocket,
     expect,
     sync_playwright,
 )
 
 UI_ORIGIN = "https://library.example.test"
 BLOB_KEY = "origin-links/WEBFULL2"
+JOURNAL_DIR = Path("/tmp/web-library-requests")
+browser_launches = itertools.count()
 
 
 class NetworkResponse(TypedDict):
@@ -116,6 +123,46 @@ def web_get(page: Page, url: str, credentials: str, *, json_body: bool = True):
     )
 
 
+class RequestJournal:
+    def __init__(self) -> None:
+        flags = [argument[2:] for argument in sys.argv[1:] if argument.startswith("--")]
+        journey = "-".join([Path(sys.argv[0]).stem, *flags])
+        launch = next(browser_launches)
+        self.path = JOURNAL_DIR / f"{journey}.{os.getpid()}.{launch}.jsonl"
+
+    def append(self, entry: dict[str, object]) -> None:
+        if JOURNAL_DIR.is_dir():
+            with self.path.open("a") as journal:
+                journal.write(json.dumps(entry) + "\n")
+
+    def request(self, request: Request) -> None:
+        timing = request.timing
+        now = time.time() * 1000
+        start = timing["startTime"] if timing["startTime"] > 0 else now
+        end = start + timing["responseEnd"] if timing["responseEnd"] >= 0 else now
+        self.append(
+            {
+                "method": request.method,
+                "url": request.url,
+                "start": start,
+                "end": max(start, end),
+            }
+        )
+
+    def websocket(self, socket: WebSocket) -> None:
+        now = time.time() * 1000
+        self.append({"method": "GET", "url": socket.url, "start": now, "end": now})
+
+    def watch_page(self, page: Page) -> None:
+        page.on("websocket", self.websocket)
+
+    def watch(self, context: BrowserContext) -> BrowserContext:
+        context.on("requestfinished", self.request)
+        context.on("requestfailed", self.request)
+        context.on("page", self.watch_page)
+        return context
+
+
 def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
     db = Path(browser_data) / "pki/nssdb"
     db.mkdir(parents=True)
@@ -134,7 +181,7 @@ def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
         ],
         check=True,
     )
-    return playwright.chromium.launch(
+    browser = playwright.chromium.launch(
         executable_path="/run/current-system/sw/bin/chromium",
         env=os.environ | {"XDG_DATA_HOME": browser_data},
         args=[
@@ -142,6 +189,21 @@ def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
             "--proxy-bypass-list=library.example.test;api.example.test;third.example.test;translation.example.test;recognizer.example.test",
         ],
     )
+    journal = RequestJournal()
+    new_context, new_page = browser.new_context, browser.new_page
+
+    def watched_context(**options) -> BrowserContext:
+        return journal.watch(new_context(**options))
+
+    def watched_page(**options) -> Page:
+        page = new_page(**options)
+        journal.watch(page.context)
+        journal.watch_page(page)
+        return page
+
+    browser.new_context = watched_context
+    browser.new_page = watched_page
+    return browser
 
 
 def check_links(api_origin: str) -> None:

@@ -1,0 +1,2001 @@
+{
+  "cross-origin": {
+    "journeys": {
+      "attachment_exploration": {
+        "requests": {
+          "api-read": [
+            5,
+            5
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            50,
+            50
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          4.31,
+          3.9,
+          3.95
+        ]
+      },
+      "browser": {
+        "requests": {
+          "api-read": [
+            115,
+            119
+          ],
+          "api-write": [
+            25,
+            26
+          ],
+          "document": [
+            19,
+            19
+          ],
+          "services": [
+            2,
+            2
+          ],
+          "session": [
+            23,
+            24
+          ],
+          "static": [
+            704,
+            704
+          ],
+          "storage": [
+            4,
+            4
+          ],
+          "stream": [
+            16,
+            16
+          ]
+        },
+        "seconds": [
+          50.34,
+          48.75,
+          46.35
+        ]
+      },
+      "citation_clipboard": {
+        "requests": {
+          "api-read": [
+            9,
+            9
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "services": [
+            5,
+            5
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            64,
+            64
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          8.36,
+          7.82,
+          7.65
+        ]
+      },
+      "collection_membership": {
+        "requests": {
+          "api-read": [
+            24,
+            24
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            138,
+            138
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          9.84,
+          9.04,
+          8.57
+        ]
+      },
+      "collection_trash": {
+        "requests": {
+          "api-read": [
+            9,
+            9
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            99,
+            99
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          5.9,
+          5.47,
+          5.19
+        ]
+      },
+      "edit_conflict": {
+        "requests": {
+          "api-read": [
+            19,
+            19
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            9,
+            9
+          ],
+          "static": [
+            164,
+            164
+          ]
+        },
+        "seconds": [
+          10.92,
+          9.84,
+          9.8
+        ]
+      },
+      "file_import": {
+        "requests": {
+          "api-read": [
+            13,
+            14
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            108,
+            108
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          10.76,
+          10.27,
+          9.91
+        ]
+      },
+      "first_stream_update": {
+        "requests": {
+          "api-read": [
+            39,
+            39
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            7,
+            7
+          ],
+          "static": [
+            121,
+            121
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          12.62,
+          10.5,
+          10.58
+        ]
+      },
+      "group_navigation": {
+        "requests": {
+          "api-read": [
+            65,
+            65
+          ],
+          "document": [
+            8,
+            8
+          ],
+          "session": [
+            14,
+            14
+          ],
+          "static": [
+            246,
+            246
+          ],
+          "storage": [
+            7,
+            7
+          ],
+          "stream": [
+            6,
+            6
+          ],
+          "xotero-other": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          16.77,
+          14.63,
+          14.48
+        ]
+      },
+      "group_navigation-edit": {
+        "requests": {
+          "api-read": [
+            107,
+            107
+          ],
+          "api-write": [
+            18,
+            18
+          ],
+          "document": [
+            15,
+            15
+          ],
+          "session": [
+            25,
+            25
+          ],
+          "static": [
+            446,
+            446
+          ],
+          "storage": [
+            3,
+            3
+          ],
+          "stream": [
+            10,
+            10
+          ]
+        },
+        "seconds": [
+          32.09,
+          30.6,
+          28.19
+        ]
+      },
+      "identifiers-doi-arxiv": {
+        "requests": {
+          "api-read": [
+            21,
+            21
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            7,
+            7
+          ],
+          "static": [
+            208,
+            208
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          13.91,
+          12.79,
+          12.58
+        ]
+      },
+      "identifiers-identifier": {
+        "requests": {
+          "api-read": [
+            15,
+            15
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "services": [
+            2,
+            2
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            143,
+            143
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          8.35,
+          7.5,
+          7.38
+        ]
+      },
+      "identifiers-isbn": {
+        "requests": {
+          "api-read": [
+            14,
+            14
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "services": [
+            1,
+            1
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            90,
+            90
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          6.59,
+          5.88,
+          5.88
+        ]
+      },
+      "item_tags": {
+        "requests": {
+          "api-read": [
+            18,
+            19
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            141,
+            141
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          8.78,
+          8.34,
+          8.39
+        ]
+      },
+      "item_tags-colors": {
+        "requests": {
+          "api-read": [
+            24,
+            24
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            8,
+            8
+          ],
+          "session": [
+            14,
+            14
+          ],
+          "static": [
+            201,
+            212
+          ],
+          "stream": [
+            5,
+            5
+          ]
+        },
+        "seconds": [
+          21.14,
+          19.47,
+          19.35
+        ]
+      },
+      "item_tags-delete": {
+        "requests": {
+          "api-read": [
+            11,
+            13
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            88,
+            88
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          6.37,
+          5.77,
+          5.78
+        ]
+      },
+      "item_trash": {
+        "requests": {
+          "api-read": [
+            77,
+            81
+          ],
+          "api-write": [
+            10,
+            10
+          ],
+          "document": [
+            12,
+            12
+          ],
+          "session": [
+            16,
+            16
+          ],
+          "static": [
+            444,
+            455
+          ],
+          "stream": [
+            10,
+            10
+          ]
+        },
+        "seconds": [
+          29.77,
+          25.02,
+          25.22
+        ]
+      },
+      "large_pdf": {
+        "requests": {
+          "api-read": [
+            73,
+            73
+          ],
+          "document": [
+            13,
+            13
+          ],
+          "session": [
+            15,
+            15
+          ],
+          "static": [
+            182,
+            182
+          ],
+          "storage": [
+            11,
+            11
+          ],
+          "stream": [
+            12,
+            12
+          ]
+        },
+        "seconds": [
+          46.74,
+          42.31,
+          41.9
+        ]
+      },
+      "native_stream": {
+        "requests": {
+          "api-read": [
+            62,
+            62
+          ],
+          "api-write": [
+            8,
+            8
+          ],
+          "document": [
+            13,
+            13
+          ],
+          "session": [
+            21,
+            22
+          ],
+          "static": [
+            200,
+            200
+          ],
+          "stream": [
+            8,
+            8
+          ]
+        },
+        "seconds": [
+          23.67,
+          20.48,
+          20.0
+        ]
+      },
+      "native_stream-disabled": {
+        "requests": {
+          "api-read": [
+            4,
+            4
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            41,
+            41
+          ]
+        },
+        "seconds": [
+          3.79,
+          3.24,
+          3.19
+        ]
+      },
+      "origin_links": {
+        "requests": {
+          "api-read": [
+            10,
+            10
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            40,
+            40
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          4.23,
+          3.76,
+          3.47
+        ]
+      },
+      "parent_attachment": {
+        "requests": {
+          "api-read": [
+            19,
+            19
+          ],
+          "api-write": [
+            2,
+            3
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            104,
+            104
+          ],
+          "storage": [
+            1,
+            1
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          7.6,
+          6.39,
+          6.43
+        ]
+      },
+      "pdf_reader": {
+        "requests": {
+          "api-read": [
+            81,
+            81
+          ],
+          "api-write": [
+            13,
+            13
+          ],
+          "document": [
+            11,
+            11
+          ],
+          "session": [
+            18,
+            18
+          ],
+          "static": [
+            203,
+            203
+          ],
+          "storage": [
+            8,
+            8
+          ],
+          "stream": [
+            8,
+            8
+          ]
+        },
+        "seconds": [
+          43.85,
+          38.95,
+          38.55
+        ]
+      },
+      "pdf_recognition": {
+        "requests": {
+          "api-read": [
+            37,
+            41
+          ],
+          "api-write": [
+            6,
+            6
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            178,
+            178
+          ],
+          "storage": [
+            5,
+            5
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          18.18,
+          16.75,
+          16.85
+        ]
+      },
+      "personal_notes": {
+        "requests": {
+          "api-read": [
+            25,
+            29
+          ],
+          "api-write": [
+            3,
+            3
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            136,
+            136
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          11.71,
+          10.52,
+          10.64
+        ]
+      },
+      "replace_file": {
+        "requests": {
+          "api-read": [
+            15,
+            23
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            77,
+            77
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          7.2,
+          6.52,
+          5.83
+        ]
+      },
+      "selected_exports-csl-only": {
+        "requests": {
+          "api-read": [
+            5,
+            5
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            46,
+            46
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          4.38,
+          4.09,
+          4.06
+        ]
+      },
+      "style_installer": {
+        "requests": {
+          "api-read": [
+            12,
+            12
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "services": [
+            8,
+            8
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            104,
+            104
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          9.25,
+          8.52,
+          8.8
+        ]
+      }
+    },
+    "visible": {
+      "attachment_exploration.openAttachments": [
+        293.1,
+        248.2,
+        255.9
+      ],
+      "browser.createAndEdit": [
+        1016.4,
+        989.5,
+        939.6
+      ],
+      "browser.firstPage": [
+        2500.2,
+        2588.6,
+        2478.2
+      ],
+      "browser.save": [
+        164.3,
+        154.2,
+        139.9
+      ],
+      "large_pdf.firstOpen": [
+        4658.6,
+        4223.0,
+        4166.2
+      ],
+      "large_pdf.reopen": [
+        3147.9,
+        3156.9,
+        3012.7,
+        3437.2,
+        3440.8,
+        3706.3,
+        3274.7,
+        3251.9,
+        3371.1,
+        3088.9,
+        2990.8,
+        2938.9,
+        2786.4,
+        2974.3,
+        2768.1,
+        3056.2,
+        3139.5,
+        2918.4,
+        2968.5,
+        2843.6,
+        2941.8,
+        2734.6,
+        2881.9,
+        2982.7,
+        2890.5,
+        2832.8,
+        3169.9,
+        3009.0,
+        2783.3,
+        3040.8
+      ]
+    }
+  },
+  "same-origin": {
+    "journeys": {
+      "attachment_exploration": {
+        "requests": {
+          "api-read": [
+            5,
+            5
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            50,
+            50
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          3.89,
+          3.86,
+          3.86,
+          3.86,
+          3.85,
+          3.84,
+          3.83,
+          3.83,
+          3.89,
+          3.88
+        ]
+      },
+      "browser": {
+        "requests": {
+          "api-read": [
+            114,
+            118
+          ],
+          "api-write": [
+            25,
+            26
+          ],
+          "document": [
+            19,
+            19
+          ],
+          "session": [
+            24,
+            24
+          ],
+          "static": [
+            696,
+            704
+          ],
+          "storage": [
+            4,
+            4
+          ],
+          "stream": [
+            16,
+            16
+          ]
+        },
+        "seconds": [
+          45.45,
+          45.55
+        ]
+      },
+      "citation_clipboard": {
+        "requests": {
+          "api-read": [
+            9,
+            9
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "services": [
+            5,
+            5
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            63,
+            63
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          7.62,
+          7.82
+        ]
+      },
+      "collection_membership": {
+        "requests": {
+          "api-read": [
+            24,
+            24
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            138,
+            138
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          8.65,
+          8.51
+        ]
+      },
+      "collection_trash": {
+        "requests": {
+          "api-read": [
+            9,
+            9
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            96,
+            96
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          5.32,
+          5.21
+        ]
+      },
+      "edit_conflict": {
+        "requests": {
+          "api-read": [
+            19,
+            19
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            9,
+            9
+          ],
+          "static": [
+            164,
+            164
+          ]
+        },
+        "seconds": [
+          9.89,
+          9.7
+        ]
+      },
+      "file_import": {
+        "requests": {
+          "api-read": [
+            14,
+            14
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            99,
+            99
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          9.91,
+          10.05
+        ]
+      },
+      "first_stream_update": {
+        "requests": {
+          "api-read": [
+            39,
+            39
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            7,
+            7
+          ],
+          "static": [
+            121,
+            121
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          10.73,
+          10.77
+        ]
+      },
+      "group_navigation": {
+        "requests": {
+          "api-read": [
+            65,
+            65
+          ],
+          "document": [
+            8,
+            8
+          ],
+          "session": [
+            14,
+            14
+          ],
+          "static": [
+            246,
+            246
+          ],
+          "storage": [
+            7,
+            7
+          ],
+          "stream": [
+            6,
+            6
+          ],
+          "xotero-other": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          14.77,
+          14.46
+        ]
+      },
+      "group_navigation-edit": {
+        "requests": {
+          "api-read": [
+            107,
+            107
+          ],
+          "api-write": [
+            18,
+            18
+          ],
+          "document": [
+            15,
+            15
+          ],
+          "session": [
+            25,
+            25
+          ],
+          "static": [
+            445,
+            445
+          ],
+          "storage": [
+            3,
+            3
+          ],
+          "stream": [
+            10,
+            10
+          ]
+        },
+        "seconds": [
+          28.08,
+          30.23
+        ]
+      },
+      "identifiers-doi-arxiv": {
+        "requests": {
+          "api-read": [
+            22,
+            22
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            7,
+            7
+          ],
+          "static": [
+            191,
+            191
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          12.84,
+          12.67
+        ]
+      },
+      "identifiers-identifier": {
+        "requests": {
+          "api-read": [
+            14,
+            18
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "services": [
+            2,
+            2
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            130,
+            130
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          7.32,
+          7.29
+        ]
+      },
+      "identifiers-isbn": {
+        "requests": {
+          "api-read": [
+            14,
+            14
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "services": [
+            1,
+            1
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            84,
+            84
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          5.75,
+          5.91
+        ]
+      },
+      "item_tags": {
+        "requests": {
+          "api-read": [
+            19,
+            23
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            141,
+            141
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          8.65,
+          8.36
+        ]
+      },
+      "item_tags-colors": {
+        "requests": {
+          "api-read": [
+            24,
+            24
+          ],
+          "api-write": [
+            2,
+            2
+          ],
+          "document": [
+            8,
+            8
+          ],
+          "session": [
+            14,
+            14
+          ],
+          "static": [
+            196,
+            196
+          ],
+          "stream": [
+            5,
+            5
+          ]
+        },
+        "seconds": [
+          19.32,
+          19.28
+        ]
+      },
+      "item_tags-delete": {
+        "requests": {
+          "api-read": [
+            13,
+            13
+          ],
+          "api-write": [
+            1,
+            1
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            86,
+            86
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          5.7,
+          5.74
+        ]
+      },
+      "item_trash": {
+        "requests": {
+          "api-read": [
+            73,
+            77
+          ],
+          "api-write": [
+            10,
+            10
+          ],
+          "document": [
+            12,
+            12
+          ],
+          "session": [
+            16,
+            16
+          ],
+          "static": [
+            444,
+            447
+          ],
+          "stream": [
+            10,
+            10
+          ]
+        },
+        "seconds": [
+          25.31,
+          24.74
+        ]
+      },
+      "large_pdf": {
+        "requests": {
+          "api-read": [
+            73,
+            73
+          ],
+          "document": [
+            13,
+            13
+          ],
+          "session": [
+            15,
+            15
+          ],
+          "static": [
+            181,
+            181
+          ],
+          "storage": [
+            11,
+            11
+          ],
+          "stream": [
+            12,
+            12
+          ]
+        },
+        "seconds": [
+          42.12,
+          41.72
+        ]
+      },
+      "native_stream": {
+        "requests": {
+          "api-read": [
+            59,
+            59
+          ],
+          "api-write": [
+            7,
+            8
+          ],
+          "document": [
+            13,
+            13
+          ],
+          "session": [
+            22,
+            22
+          ],
+          "static": [
+            200,
+            200
+          ],
+          "stream": [
+            8,
+            8
+          ]
+        },
+        "seconds": [
+          20.09,
+          20.15
+        ]
+      },
+      "native_stream-disabled": {
+        "requests": {
+          "api-read": [
+            4,
+            4
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            41,
+            41
+          ]
+        },
+        "seconds": [
+          3.17,
+          3.16
+        ]
+      },
+      "parent_attachment": {
+        "requests": {
+          "api-read": [
+            19,
+            19
+          ],
+          "api-write": [
+            3,
+            3
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            104,
+            104
+          ],
+          "storage": [
+            1,
+            1
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          6.47,
+          6.39
+        ]
+      },
+      "pdf_reader": {
+        "requests": {
+          "api-read": [
+            81,
+            84
+          ],
+          "api-write": [
+            13,
+            13
+          ],
+          "document": [
+            11,
+            11
+          ],
+          "session": [
+            18,
+            18
+          ],
+          "static": [
+            203,
+            203
+          ],
+          "storage": [
+            8,
+            8
+          ],
+          "stream": [
+            8,
+            8
+          ]
+        },
+        "seconds": [
+          38.42,
+          38.49
+        ]
+      },
+      "pdf_recognition": {
+        "requests": {
+          "api-read": [
+            37,
+            41
+          ],
+          "api-write": [
+            6,
+            6
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            178,
+            178
+          ],
+          "storage": [
+            5,
+            5
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          16.71,
+          16.66
+        ]
+      },
+      "personal_notes": {
+        "requests": {
+          "api-read": [
+            29,
+            29
+          ],
+          "api-write": [
+            3,
+            3
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            136,
+            136
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          10.7,
+          10.63
+        ]
+      },
+      "replace_file": {
+        "requests": {
+          "api-read": [
+            15,
+            23
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            77,
+            77
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          6.34,
+          6.05
+        ]
+      },
+      "selected_exports": {
+        "requests": {
+          "api-read": [
+            7,
+            7
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            46,
+            46
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          4.68,
+          4.63
+        ]
+      },
+      "sorting": {
+        "requests": {
+          "api-read": [
+            42,
+            42
+          ],
+          "document": [
+            8,
+            8
+          ],
+          "session": [
+            12,
+            12
+          ],
+          "static": [
+            250,
+            250
+          ],
+          "stream": [
+            6,
+            6
+          ]
+        },
+        "seconds": [
+          15.28,
+          15.22
+        ]
+      },
+      "style_installer": {
+        "requests": {
+          "api-read": [
+            12,
+            12
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "services": [
+            8,
+            8
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            103,
+            103
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          8.38,
+          8.51
+        ]
+      }
+    },
+    "visible": {
+      "attachment_exploration.openAttachments": [
+        250.6,
+        258.1,
+        259.4,
+        256.8,
+        250.9,
+        262.1,
+        246.5,
+        236.2,
+        265.0,
+        267.5
+      ],
+      "browser.createAndEdit": [
+        946.7,
+        921.7
+      ],
+      "browser.firstPage": [
+        2545.0,
+        2490.0
+      ],
+      "browser.save": [
+        151.3,
+        145.3
+      ],
+      "large_pdf.firstOpen": [
+        4315.9,
+        4242.5
+      ],
+      "large_pdf.reopen": [
+        2990.6,
+        2766.6,
+        2869.6,
+        2975.6,
+        2936.2,
+        2746.4,
+        3539.5,
+        2940.6,
+        2786.2,
+        3113.5,
+        2988.0,
+        2909.5,
+        2932.3,
+        2780.2,
+        3087.9,
+        2923.4,
+        3230.0,
+        3061.9,
+        2924.2,
+        2783.7
+      ]
+    }
+  }
+}

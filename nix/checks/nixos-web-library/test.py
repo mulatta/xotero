@@ -93,6 +93,7 @@ machine.succeed(
 )
 machine.succeed("systemctl start nginx.service")
 machine.wait_for_open_port(443)
+machine.succeed("install -d -m 1777 /tmp/web-library-requests")
 
 with subtest("Web Library serves the configured page at root and browser routes"):
     for route in ("/", "/groups/909/items"):
@@ -829,3 +830,22 @@ with subtest("Deleting a personal tag updates its book and note together"):
     machine.succeed(
         f"NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)} --delete"
     )
+
+with subtest("The Zotero Reader renders the first page of a large PDF"):
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m large_pdf {shlex.quote(api_origin)} 11"
+    )
+    print(output, flush=True)
+    assert status == 0, output
+    machine.copy_from_machine("/tmp/web-library-large-pdf.json")
+
+with subtest("Journey request counts and timings stay within the recorded baseline"):
+    deployment = (
+        "same-origin" if api_origin == "https://library.example.test" else "cross-origin"
+    )
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m journey_metrics check {deployment}"
+    )
+    print(output, flush=True)
+    machine.copy_from_machine("/tmp/web-library-journeys.json")
+    assert status == 0, output
