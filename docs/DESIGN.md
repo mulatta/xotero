@@ -203,6 +203,7 @@ NixOS module option.
 | Stream sockets, answered with 503 when none is free | 128 | Fixed |
 | Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
+| Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
 
 Request header reads and request body reads have no deadline, except the PDF
 delta body, which counts against the upload deadline. Outside the rows above,

@@ -201,6 +201,7 @@ return `408`. These three responses have an empty body.
 | Status | When | `Retry-After` | Safe to retry |
 | --- | --- | --- | --- |
 | `503` | The server could not get a database connection in time: every connection stayed in use, or PostgreSQL did not accept a new one. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. A repeated file registration or PDF delta `PATCH` can return `400`; see below. |
+| `503` | Request bodies already held the server's buffering budget for two seconds. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. |
 | `408` | File registration or a PDF delta `PATCH` passed the server's upload deadline. | No. | Yes, after you authorize the file again. |
 | `500` | Any other internal error, such as a failed database query. | No. | Repeat a read. Read the library version before you repeat a library write. |
 

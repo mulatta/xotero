@@ -172,6 +172,9 @@ database user the keys should authorize. Set each key's secret file under
 bounds concurrent registrations and PDF delta writes, and `uploadTimeout` is
 their deadline. `uploadParts` sets the multipart parts in flight for a PDF
 delta write, the only upload xotero writes to the bucket itself.
+`requestBodyBudgetBytes` bounds the memory all buffered request bodies share,
+1 GiB by default. A request that cannot get its bytes within two seconds gets
+`503` with `Retry-After`.
 
 Use the backend listener for the health probes. `GET /health/live` returns
 `204` while the HTTP listener responds. `GET /health/ready` also runs a
