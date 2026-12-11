@@ -386,7 +386,10 @@ boot page from the Web Library test fixture. Use it to try Web Library by hand.
 > **Warning.** The demo signs in every visitor as one fixture user with a fixed
 > bearer token, and its console logs in as root without a password. Its TLS
 > key, S3 credentials, and login key sit in the Nix store. Never expose it
-> beyond your machine or use it for production.
+> beyond your machine or use it for production. PDF metadata recognition
+> sends the file name, the document properties, and the text of the first
+> five pages of each PDF it reads to Zotero's recognizer at
+> `services.zotero.org`.
 
 Open <https://localhost:8443/>, accept the self-signed certificate, and press
 Sign in. The VM forwards two ports on the host's `127.0.0.1`: 8443 to nginx and
@@ -395,8 +398,13 @@ needs both. The disk image `xotero-demo.qcow2` lands in the directory you run
 the command from and keeps the library across restarts. Delete it to start
 over, and also after you check out an older commit, since xotero refuses a
 database from a newer schema. The VM console runs in your terminal, and
-`poweroff` stops the VM. PDF metadata recognition has no service in the demo
-and fails.
+`poweroff` stops the VM.
+
+xotero has no recognizer of its own, so the demo's nginx relays recognition
+to Zotero's service without the browser's cookies or credentials. That
+service is not offered for third-party servers and may refuse the demo at
+any time; recognition then fails and nothing else changes. Deployments of
+the NixOS modules have no relay.
 
 To use the demo from another machine, forward both ports over SSH and open the
 same URL there:
