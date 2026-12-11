@@ -32,6 +32,59 @@ in
       );
     };
 
+  xoteroLocations =
+    {
+      upstream,
+      issuer,
+      subject,
+    }:
+    {
+      "= /xotero/web/stream" = {
+        proxyPass = upstream;
+        proxyWebsockets = true;
+      };
+      "= /xotero/web/session" = {
+        proxyPass = upstream;
+        extraConfig = ''
+          proxy_set_header Authorization "";
+          proxy_set_header X-Xotero-OIDC-Issuer ${issuer};
+          proxy_set_header X-Xotero-OIDC-Subject ${subject};
+        '';
+      };
+      "/xotero/groups/" = {
+        proxyPass = upstream;
+        extraConfig = ''
+          proxy_set_header Authorization "";
+          proxy_set_header X-Xotero-OIDC-Issuer "";
+          proxy_set_header X-Xotero-OIDC-Subject "";
+        '';
+      };
+      "/xotero/web/" = {
+        proxyPass = upstream;
+        extraConfig = ''
+          proxy_set_header X-Xotero-OIDC-Issuer "";
+          proxy_set_header X-Xotero-OIDC-Subject "";
+        '';
+      };
+    };
+
+  bucketCors = origins: {
+    CORSRules = [
+      {
+        AllowedOrigins = origins;
+        AllowedMethods = [
+          "GET"
+          "POST"
+        ];
+        AllowedHeaders = [
+          "Range"
+          "Content-Type"
+        ];
+        ExposeHeaders = [ "Content-Range" ];
+      }
+    ];
+  };
+
   awsClient = {
     # Stock CLI uploads otherwise add checksum trailers the tests do not exercise.
     environment.etc."aws-config".text = ''

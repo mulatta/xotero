@@ -17,7 +17,6 @@ let
   recognizerHost = "recognizer.example.test";
   thirdHost = "third.example.test";
   userId = 101;
-  streamPath = "/xotero/web/stream";
   appKeyFile = testPkgs.writeText "xotero-app-key" "testtoken";
   credentialReport = "access_log /var/log/nginx/web-public-requests.log web_public_request;";
   tls = {
@@ -217,36 +216,17 @@ testPkgs.testers.runNixOSTest {
             '';
             locations."/".return = "404";
           };
-          ${apiHost} = {
-            locations."= ${streamPath}" = {
-              proxyPass = "http://127.0.0.1:8189";
-              proxyWebsockets = true;
-            };
-            locations."= /xotero/web/session" = {
-              proxyPass = "http://127.0.0.1:8189";
-              extraConfig = ''
-                proxy_set_header Authorization "";
-                proxy_set_header X-Xotero-OIDC-Issuer $oidc_issuer;
-                proxy_set_header X-Xotero-OIDC-Subject $oidc_subject;
-              '';
-            };
-            locations."/xotero/groups/" = {
-              proxyPass = "http://127.0.0.1:8189";
-              extraConfig = ''
-                access_log /var/log/nginx/web-group-management.log web_group_request;
-                proxy_set_header Authorization "";
-                proxy_set_header X-Xotero-OIDC-Issuer "";
-                proxy_set_header X-Xotero-OIDC-Subject "";
-              '';
-            };
-            locations."/xotero/web/" = {
-              proxyPass = "http://127.0.0.1:8189";
-              extraConfig = ''
-                proxy_set_header X-Xotero-OIDC-Issuer "";
-                proxy_set_header X-Xotero-OIDC-Subject "";
-              '';
-            };
-          };
+          ${apiHost}.locations = testPkgs.lib.mkMerge [
+            {
+              "/xotero/groups/".extraConfig =
+                testPkgs.lib.mkBefore "access_log /var/log/nginx/web-group-management.log web_group_request;";
+            }
+            (common.xoteroLocations {
+              upstream = "http://127.0.0.1:8189";
+              issuer = "$oidc_issuer";
+              subject = "$oidc_subject";
+            })
+          ];
         }
         {
           ${thirdHost} = tls // {
@@ -290,6 +270,9 @@ testPkgs.testers.runNixOSTest {
     systemd.services.nginx.wantedBy = testPkgs.lib.mkForce [ ];
     systemd.services.xotero.after = [ "rustfs.service" ];
 
+    environment.etc."xotero-test/cors.json".text = builtins.toJSON (
+      common.bucketCors [ "https://${host}" ]
+    );
     environment.etc."xotero-test/selected_exports.py".source = ./selected_exports.py;
     environment.etc."xotero-test/attachment_exploration.py".source = ./attachment_exploration.py;
     environment.etc."xotero-test/browser.py".source = ./browser.py;

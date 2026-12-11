@@ -14,20 +14,10 @@ machine.wait_for_unit("rustfs.service")
 machine.wait_for_unit("xotero.service")
 machine.wait_for_open_port(8189)
 
-cors = {
-    "CORSRules": [
-        {
-            "AllowedOrigins": ["https://library.example.test"],
-            "AllowedMethods": ["GET", "POST"],
-            "AllowedHeaders": ["Range", "Content-Type"],
-            "ExposeHeaders": ["Content-Range"],
-        }
-    ]
-}
 machine.succeed("aws s3 mb s3://zotero")
 machine.succeed(
-    "aws s3api put-bucket-cors --bucket zotero --cors-configuration "
-    + shlex.quote(json.dumps(cors))
+    "aws s3api put-bucket-cors --bucket zotero "
+    "--cors-configuration file:///etc/xotero-test/cors.json"
 )
 machine.succeed("printf notes | aws s3 cp - s3://zotero/notes.txt")
 
