@@ -849,7 +849,7 @@ async fn group_mutations_enforce_key_grants_role_policy_and_file_policy() {
             settings.clone(),
             &writer,
             next(0),
-            Some(json!({"memberSetting": {"value": "allowed"}})),
+            Some(json!({"tagColors": {"value": [{"name": "allowed", "color": "#fff"}]}})),
             StatusCode::NO_CONTENT,
         ),
         (

@@ -141,6 +141,7 @@ async fn apply_setting_edit(
         Ok(SettingEditResult::Denied) => {
             setting_error(StatusCode::FORBIDDEN, "Setting write denied")
         }
+        Ok(SettingEditResult::Invalid(message)) => setting_error(StatusCode::BAD_REQUEST, &message),
         Err(error) => server_error("setting edit", error),
     }
 }
@@ -193,9 +194,10 @@ pub(crate) async fn settings_write(
     )
     .await
     {
-        Ok(store::Outcome::Done(version)) => versioned_no_content(version),
-        Ok(store::Outcome::Conflict(current)) => conflict(current),
-        Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
+        Ok(Ok(store::Outcome::Done(version))) => versioned_no_content(version),
+        Ok(Ok(store::Outcome::Conflict(current))) => conflict(current),
+        Ok(Ok(store::Outcome::Denied)) => StatusCode::FORBIDDEN.into_response(),
+        Ok(Err(message)) => setting_error(StatusCode::BAD_REQUEST, &message),
         Err(error) => server_error("settings write", error),
     }
 }

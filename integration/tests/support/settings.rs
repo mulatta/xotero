@@ -37,7 +37,7 @@ async fn version(api: &Api, path: &str, key: &ApiToken) -> LibraryVersion {
 
 pub async fn verify_bulk_settings(api: &Api, library: Library, key: &ApiToken) {
     let settings_path = library.path("/settings");
-    let delete_path = library.path("/settings?settingKey=bulkSetting");
+    let delete_path = library.path("/settings?settingKey=attachmentRenameTemplate");
 
     let before_write = version(api, &settings_path, key).await;
     let saved = send(
@@ -46,7 +46,7 @@ pub async fn verify_bulk_settings(api: &Api, library: Library, key: &ApiToken) {
         &settings_path,
         key,
         None,
-        Some(json!({"bulkSetting": {"value": "saved"}})),
+        Some(json!({"attachmentRenameTemplate": {"value": "saved"}})),
     )
     .await;
     assert_eq!(saved.status, StatusCode::NO_CONTENT, "{saved:?}");
@@ -54,7 +54,7 @@ pub async fn verify_bulk_settings(api: &Api, library: Library, key: &ApiToken) {
     assert_eq!(bulk_version.get(), before_write.get() + 1);
     let settings = read(api, &settings_path, key).await.json();
     assert_eq!(
-        settings["bulkSetting"],
+        settings["attachmentRenameTemplate"],
         json!({"value": "saved", "version": bulk_version.get()})
     );
 
@@ -67,7 +67,7 @@ pub async fn verify_bulk_settings(api: &Api, library: Library, key: &ApiToken) {
             (
                 Method::POST,
                 &settings_path,
-                Some(json!({"bulkSetting": {"value": "rejected"}})),
+                Some(json!({"attachmentRenameTemplate": {"value": "rejected"}})),
             ),
             (Method::DELETE, &delete_path, None),
         ] {
@@ -94,7 +94,10 @@ pub async fn verify_bulk_settings(api: &Api, library: Library, key: &ApiToken) {
         bulk_version.get() + 1
     );
     let remaining = read(api, &settings_path, key).await.json();
-    assert!(remaining.get("bulkSetting").is_none(), "{remaining}");
+    assert!(
+        remaining.get("attachmentRenameTemplate").is_none(),
+        "{remaining}"
+    );
     let deleted = read(
         api,
         &library.path(&format!("/deleted?since={bulk_version}")),
@@ -102,5 +105,5 @@ pub async fn verify_bulk_settings(api: &Api, library: Library, key: &ApiToken) {
     )
     .await
     .json();
-    assert_eq!(deleted["settings"], json!(["bulkSetting"]));
+    assert_eq!(deleted["settings"], json!(["attachmentRenameTemplate"]));
 }
