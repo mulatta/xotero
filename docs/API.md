@@ -243,6 +243,14 @@ objects whose version exceeds `v`. A version listing with no changes returns
 `200` and an empty map. Settings can return `304` based on their version
 cursor. A full-text item read reports the full-text row's version.
 
+A listing of items, collections, searches, or tags returns `304` with
+`Last-Modified-Version` and no body when the request carries
+`If-Modified-Since-Version` and the library version is not greater than it.
+This holds in every format and in My Publications. The check runs before query
+parameters are parsed. A missing or non-integer header never returns `304`,
+and `since` alone never returns `304` on these routes. Single-object reads
+ignore the header.
+
 Object batch POST, PATCH and DELETE accept an optional library version.
 Settings mutations at the library route, tag deletion, and full-text POST
 require `If-Unmodified-Since-Version`. On those routes, a missing or
@@ -577,6 +585,8 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   when another page exists. The page size is 100 even if the request supplies
   a different `limit`. Use `includeTrashed=1` to include selected items
   in the trash.
+- On `/collections` and `/searches`, `collectionKey` and `searchKey` limit
+  the listing to the given keys in `json`, `keys`, and `versions`.
 - `itemKey=` or a list containing only invalid keys returns `Total-Results: 0`
   on `/items`. Upstream Zotero drops the key filter when no valid keys remain
   and lists items subject to the other filters and a page size of 100.
@@ -625,7 +635,10 @@ of the response body.
 
 A key-only JSON request on `/items/top` returns `{key, version, data}` entries.
 A downloadable attachment in either library also includes `links.enclosure`.
-Collection and search batch reads use the same three-field response shape.
+A key-only JSON request on `/collections` or `/searches` returns the same
+three-field shape. Adding `q`, `since`, `sort`, `order`, `direction`, `limit`,
+or `start` to a `collectionKey` or `searchKey` request returns the listing
+envelope with those parameters applied.
 
 ## Query filters
 

@@ -107,3 +107,13 @@ accepts both forms. The pinned fixtures for `personal.file.replace` and
 [`files.rs`](../integration/tests/files.rs) also replaces a stored file with
 a quoted md5 and downloads the new bytes. The dataserver finding comes from
 source inspection.
+
+### Listing 304 headers
+
+A multi-object read answered with 304 for `If-Modified-Since-Version`
+carries `Last-Modified-Version` with the current library version. The pinned
+dataserver answers 304 from its request setup before it sets the library
+version, so its 304 has no such header
+([ApiController.php](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1051-L1062)).
+Clients read the version only from 200 responses. This is a source finding,
+not a runtime reproduction.
