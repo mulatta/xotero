@@ -143,7 +143,8 @@ in through Dex, and the check verifies these rules:
   subject.
 - A tab opened after sign-in saves through the page's adapter, and so does a
   tab whose token another tab's sign-in replaced.
-- Sign out in one tab ends the session for all tabs.
+- Sign out in one tab ends the session for all tabs, and Sign out in a tab
+  whose session already ended returns it to the sign-in screen.
 - A browser that kept the cookie of a revoked session signs in again.
 - The API proxy forwards preflights to xotero, and the UI host receives no
   cookie, `Authorization` header, or CSRF token.
