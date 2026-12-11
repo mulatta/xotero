@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use sqlx::{PgConnection, PgExecutor, PgPool, Row};
 
-use crate::domain::LibraryId;
+use crate::domain::{LibraryAccess, LibraryId};
+use crate::envelope::LibraryKind;
 
 use super::{guarded_version, no_change, Outcome};
 
@@ -63,6 +64,7 @@ pub(crate) enum SettingEditResult {
     Missing,
     VersionRequired,
     Denied,
+    Invalid(String),
 }
 
 pub(crate) async fn edit_setting(
@@ -114,11 +116,16 @@ pub(crate) async fn edit_setting(
                 return Ok(SettingEditResult::Missing);
             }
         }
-        (SettingEdit::Put { value, .. }, Some((_, stored))) if value == stored => {
+        _ => {}
+    }
+    if let SettingEdit::Put { value, .. } = &edit {
+        if let Err(message) = check_setting(key, value, library_kind(access)) {
+            return Ok(SettingEditResult::Invalid(message));
+        }
+        if current.as_ref().is_some_and(|(_, stored)| stored == value) {
             let version = super::current_version(&mut *tx, library_id).await?;
             return Ok(SettingEditResult::Done(version));
         }
-        _ => {}
     }
 
     let version = match guarded_version(&mut tx, library_id, None).await? {
@@ -191,36 +198,63 @@ pub async fn write_settings(
     proof: super::MutationProof<'_>,
     body: Value,
     expected: Option<i64>,
-) -> sqlx::Result<Outcome<i64>> {
+) -> sqlx::Result<Result<Outcome<i64>, String>> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
     let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
     else {
-        return Ok(Outcome::Denied);
+        return Ok(Ok(Outcome::Denied));
     };
     if body.as_object().is_some_and(|entries| {
         entries
             .keys()
             .any(|key| super::mutation_authority::protected_setting(access, key))
     }) {
-        return Ok(Outcome::Denied);
+        return Ok(Ok(Outcome::Denied));
     }
-    if body.as_object().is_none_or(|m| m.is_empty()) {
-        return no_change(&mut tx, library_id, expected).await;
-    }
+    let entries = match body {
+        Value::Object(entries) if !entries.is_empty() => entries,
+        _ => return no_change(&mut tx, library_id, expected).await.map(Ok),
+    };
     let version = match guarded_version(&mut tx, library_id, expected).await? {
         Outcome::Done(version) => version,
-        Outcome::Conflict(current) => return Ok(Outcome::Conflict(current)),
-        Outcome::Denied => return Ok(Outcome::Denied),
+        Outcome::Conflict(current) => return Ok(Ok(Outcome::Conflict(current))),
+        Outcome::Denied => return Ok(Ok(Outcome::Denied)),
     };
-    if let Value::Object(entries) = body {
-        for (key, entry) in entries {
-            let value = entry.get("value").cloned().unwrap_or(entry);
-            save_setting(&mut tx, library_id, &key, version, &value).await?;
+    let library = library_kind(access);
+    let mut values = Vec::with_capacity(entries.len());
+    for (key, entry) in entries {
+        match bulk_value(&key, entry, library) {
+            Ok(value) => values.push((key, value)),
+            Err(message) => return Ok(Err(message)),
         }
     }
+    for (key, value) in values {
+        save_setting(&mut tx, library_id, &key, version, &value).await?;
+    }
     tx.commit().await?;
-    Ok(Outcome::Done(version))
+    Ok(Ok(Outcome::Done(version)))
+}
+
+fn bulk_value(name: &str, entry: Value, library: LibraryKind) -> Result<Value, String> {
+    let Value::Object(mut entry) = entry else {
+        return Err(format!(
+            "Invalid property '{name}'; expected JSON setting object"
+        ));
+    };
+    let value = entry
+        .remove("value")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| "'value' property not provided".to_owned())?;
+    check_setting(name, &value, library)?;
+    Ok(value)
+}
+
+fn library_kind(access: LibraryAccess) -> LibraryKind {
+    match access.group_id {
+        Some(_) => LibraryKind::Group,
+        None => LibraryKind::User,
+    }
 }
 
 pub async fn delete_settings(
@@ -254,4 +288,158 @@ pub async fn delete_settings(
     }
     tx.commit().await?;
     Ok(Outcome::Done(version))
+}
+
+const MAX_VALUE_LENGTH: usize = 30000;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    String,
+    Boolean,
+    Integer,
+    Object,
+    NonEmptyArray,
+    PageIndex,
+}
+
+const NAMED: [(&str, Kind); 6] = [
+    ("attachmentRenameTemplate", Kind::String),
+    ("autoRenameFiles", Kind::Boolean),
+    ("autoRenameFilesFileTypes", Kind::String),
+    ("feeds", Kind::Object),
+    ("tagColors", Kind::NonEmptyArray),
+    ("readerCustomThemes", Kind::NonEmptyArray),
+];
+
+struct ItemSetting {
+    base: &'static str,
+    personal_items: bool,
+    kind: Kind,
+    user_library_only: bool,
+}
+
+const PER_ITEM: [ItemSetting; 3] = [
+    ItemSetting {
+        base: "lastPageIndex",
+        personal_items: true,
+        kind: Kind::PageIndex,
+        user_library_only: true,
+    },
+    ItemSetting {
+        base: "lastRead",
+        personal_items: false,
+        kind: Kind::Integer,
+        user_library_only: true,
+    },
+    ItemSetting {
+        base: "lastReadAloudPosition",
+        personal_items: true,
+        kind: Kind::Object,
+        user_library_only: false,
+    },
+];
+
+fn check_setting(name: &str, value: &Value, library: LibraryKind) -> Result<(), String> {
+    let (kind, user_library_only) =
+        rule(name).ok_or_else(|| format!("Invalid setting '{name}'"))?;
+    check_value(kind, value)?;
+    if user_library_only && library == LibraryKind::Group {
+        let base = name.split('_').next().unwrap_or(name);
+        return Err(format!("{base} can only be set in user library"));
+    }
+    Ok(())
+}
+
+fn rule(name: &str) -> Option<(Kind, bool)> {
+    if let Some((_, kind)) = NAMED.iter().find(|(named, _)| *named == name) {
+        return Some((*kind, false));
+    }
+    let (base, rest) = name.split_once('_')?;
+    let setting = PER_ITEM.iter().find(|setting| setting.base == base)?;
+    let (library, item) = rest.split_once('_')?;
+    let library_ok = (setting.personal_items && library == "u")
+        || library
+            .strip_prefix('g')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    let item_ok = item.len() == 8
+        && item
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    (library_ok && item_ok).then_some((setting.kind, setting.user_library_only))
+}
+
+fn check_value(kind: Kind, value: &Value) -> Result<(), String> {
+    let length = match value {
+        Value::String(text) => text.chars().count(),
+        other => php_json_length(other),
+    };
+    if length > MAX_VALUE_LENGTH {
+        return Err(format!(
+            "'value' cannot be longer than {MAX_VALUE_LENGTH} characters"
+        ));
+    }
+    let problem = match (kind, value) {
+        (Kind::Object, Value::Object(_)) | (Kind::Boolean, Value::Bool(_)) => None,
+        (Kind::Object, _) => Some("'value' must be an object"),
+        (Kind::Boolean, _) => Some("'value' must be a boolean"),
+        (Kind::NonEmptyArray, Value::Array(items)) if items.is_empty() => {
+            Some("'value' array cannot be empty")
+        }
+        (Kind::NonEmptyArray, Value::Array(_)) => None,
+        (Kind::NonEmptyArray, _) => Some("'value' must be an array"),
+        (Kind::Integer, Value::Number(number)) if number.is_i64() => None,
+        (Kind::Integer, _) => Some("'value' must be an integer"),
+        (Kind::PageIndex, Value::Number(number)) => page_fraction(number),
+        (Kind::PageIndex | Kind::String, Value::String(text)) if text.is_empty() => {
+            Some("'value' cannot be empty")
+        }
+        (Kind::PageIndex | Kind::String, Value::String(_)) => None,
+        (Kind::PageIndex, _) => Some("'value' must be an integer, string, or decimal"),
+        (Kind::String, _) => Some("'value' must be a string"),
+    };
+    problem.map_or(Ok(()), |message| Err(message.to_owned()))
+}
+
+fn page_fraction(number: &Number) -> Option<&'static str> {
+    if number.as_i64().is_some() {
+        return None;
+    }
+    let fraction = number.as_f64()?;
+    if !(0.0..=100.0).contains(&fraction) {
+        Some("Decimal value must be between 0 and 100")
+    } else if (fraction * 10.0).round() / 10.0 != fraction {
+        Some("Decimal value must be to one decimal place")
+    } else {
+        None
+    }
+}
+
+// dataserver measures non-string values with PHP json_encode, which escapes '/' and every non-ASCII character.
+fn php_json_length(value: &Value) -> usize {
+    match value {
+        Value::String(text) => php_string_length(text),
+        Value::Array(items) => {
+            2 + items.len().saturating_sub(1) + items.iter().map(php_json_length).sum::<usize>()
+        }
+        Value::Object(entries) => {
+            2 + entries.len().saturating_sub(1)
+                + entries
+                    .iter()
+                    .map(|(key, value)| php_string_length(key) + 1 + php_json_length(value))
+                    .sum::<usize>()
+        }
+        other => other.to_string().len(),
+    }
+}
+
+fn php_string_length(text: &str) -> usize {
+    2 + text
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '/' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
+            '\0'..='\u{1f}' => 6,
+            c if c.is_ascii() => 1,
+            c => 6 * c.len_utf16(),
+        })
+        .sum::<usize>()
 }

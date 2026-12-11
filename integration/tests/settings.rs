@@ -510,7 +510,7 @@ async fn single_settings_use_object_versions_and_isolate_personal_and_group_writ
 
     let personal_version = seed_through_api(&alice, &personal, key, personal_colors.clone()).await;
     let group_version = seed_through_api(&alice, &group, key, group_colors.clone()).await;
-    let library = seed_through_api(&alice, &group, "unrelated", json!(true)).await;
+    let library = seed_through_api(&alice, &group, "autoRenameFiles", json!(true)).await;
     assert_eq!(
         (personal_version, group_version, library),
         (15, 15, 16),
@@ -693,7 +693,10 @@ async fn single_settings_use_object_versions_and_isolate_personal_and_group_writ
     let remaining = alice.get(&group).await;
     assert_eq!(remaining.head(), (StatusCode::OK, at(library + 2)));
     assert_eq!(remaining.body.get(key), None, "{remaining:?}");
-    assert_eq!(remaining.body["unrelated"]["value"], true, "{remaining:?}");
+    assert_eq!(
+        remaining.body["autoRenameFiles"]["value"], true,
+        "{remaining:?}"
+    );
     let deleted_since = Scope::PrivateGroup
         .library()
         .path(&format!("/deleted?since={}", library + 1));
@@ -787,7 +790,7 @@ async fn single_settings_use_object_versions_and_isolate_personal_and_group_writ
         alice
             .put(
                 &personal_setting,
-                json!({"value": []}),
+                json!({"value": group_colors}),
                 guard(personal_version)
             )
             .await,
@@ -934,4 +937,232 @@ async fn web_gateway_writes_reader_settings_to_the_personal_library() {
         .send()
         .await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND, "{gone:?}");
+}
+
+fn library_settings(server: &Server, library: LibraryId) -> Value {
+    serde_json::from_str(&server.sql(&format!(
+        "select jsonb_build_object('library', l.version, 'settings',
+           coalesce((select jsonb_object_agg(s.key, s.value) from setting s
+                     where s.library_id = l.id), '{{}}'::jsonb))
+         from library l where l.id = {library}"
+    )))
+    .expect("library settings are JSON")
+}
+
+fn tag_colors(name: &str) -> Value {
+    json!([{"name": name, "color": "#fff"}])
+}
+
+fn refused_personal_settings() -> Vec<(&'static str, Value)> {
+    vec![
+        ("other", json!("x")),
+        ("lastPageIndex_u_SHORT", json!(1)),
+        ("lastPageIndex_u_abcd2345", json!(1)),
+        ("lastPageIndex_g_ABCD2345", json!(1)),
+        ("lastRead_u_ABCD2345", json!(1)),
+        ("tagColors", json!([])),
+        ("tagColors", json!({"name": "x"})),
+        ("readerCustomThemes", json!("dark")),
+        ("feeds", json!([1])),
+        ("lastReadAloudPosition_u_ABCD2345", json!(3)),
+        ("lastRead_g12_ABCD2345", json!(1.5)),
+        ("lastRead_g12_ABCD2345", json!("1700000000")),
+        ("autoRenameFiles", json!("true")),
+        ("attachmentRenameTemplate", json!("")),
+        ("attachmentRenameTemplate", json!(1)),
+        ("attachmentRenameTemplate", Value::Null),
+        ("lastPageIndex_u_ABCD2345", json!(100.5)),
+        ("lastPageIndex_u_ABCD2345", json!(-0.5)),
+        ("lastPageIndex_u_ABCD2345", json!(12.34)),
+        ("lastPageIndex_u_ABCD2345", json!(u64::MAX)),
+        ("lastPageIndex_u_ABCD2345", json!("")),
+        ("lastPageIndex_u_ABCD2345", json!(true)),
+        ("attachmentRenameTemplate", json!("a".repeat(30001))),
+        ("tagColors", tag_colors(&"가".repeat(4996))),
+    ]
+}
+
+fn accepted_personal_settings() -> Vec<(&'static str, Value)> {
+    vec![
+        ("lastPageIndex_u_ABCD2345", json!(3)),
+        ("lastPageIndex_g12_ABCD2345", json!("epubcfi(/6/4)")),
+        ("lastPageIndex_u_SNAP2345", json!(12.5)),
+        ("lastPageIndex_g12_SNAP2345", json!(100.0)),
+        ("lastRead_g12_ABCD2345", json!(1700000000)),
+        ("lastReadAloudPosition_u_ABCD2345", json!({"pageIndex": 0})),
+        ("feeds", json!({})),
+        ("autoRenameFiles", json!(false)),
+        ("attachmentRenameTemplate", json!("a".repeat(30000))),
+        ("autoRenameFilesFileTypes", json!("application/pdf")),
+        ("tagColors", tag_colors(&"가".repeat(4995))),
+        (
+            "readerCustomThemes",
+            json!([{"id": "custom1", "label": "Sepia"}]),
+        ),
+    ]
+}
+
+async fn assert_refused(
+    caller: &Caller<'_>,
+    server: &Server<'_>,
+    scope: Scope,
+    name: &str,
+    value: &Value,
+) {
+    let settings = scope.library().path("/settings");
+    let before = library_settings(server, scope.id());
+    let single = caller
+        .put(&format!("{settings}/{name}"), json!({"value": value}), None)
+        .await;
+    assert_eq!(single.head(), (StatusCode::BAD_REQUEST, None), "PUT {name}");
+    single.error();
+    let companion = "autoRenameFilesFileTypes";
+    let bulk = caller
+        .send(
+            Method::POST,
+            &settings,
+            Some(json!({companion: {"value": "application/pdf"}, name: {"value": value}})),
+            None,
+        )
+        .await;
+    assert_eq!(bulk.head(), (StatusCode::BAD_REQUEST, None), "POST {name}");
+    bulk.error();
+    assert_eq!(library_settings(server, scope.id()), before, "{name}");
+}
+
+#[tokio::test]
+async fn api_key_setting_writes_refuse_names_and_values_the_dataserver_refuses() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    let caller = Caller {
+        api: &api,
+        key: &listing.key,
+    };
+    for (name, value) in refused_personal_settings() {
+        assert_refused(&caller, server, Scope::Personal, name, &value).await;
+    }
+
+    let settings = Scope::Personal.library().path("/settings");
+    for (name, value) in accepted_personal_settings() {
+        let path = format!("{settings}/{name}");
+        let written = caller.put(&path, json!({"value": value}), None).await;
+        assert_eq!(
+            written.status,
+            StatusCode::NO_CONTENT,
+            "{name}: {written:?}"
+        );
+        let read = caller.get(&path).await;
+        assert_eq!(read.body["value"], value, "{name}");
+    }
+    let before = library_settings(server, Scope::Personal.id());
+    let bulk: serde_json::Map<String, Value> = accepted_personal_settings()
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), json!({"value": value})))
+        .collect();
+    let written = caller
+        .send(Method::POST, &settings, Some(Value::Object(bulk)), None)
+        .await;
+    assert_eq!(written.status, StatusCode::NO_CONTENT, "{written:?}");
+    assert_eq!(
+        library_settings(server, Scope::Personal.id())["settings"],
+        before["settings"]
+    );
+
+    for entry in [json!("bare"), json!({"version": 0}), json!({"value": null})] {
+        let before = library_settings(server, Scope::Personal.id());
+        let refused = caller
+            .send(
+                Method::POST,
+                &settings,
+                Some(json!({"attachmentRenameTemplate": entry})),
+                None,
+            )
+            .await;
+        assert_eq!(refused.head(), (StatusCode::BAD_REQUEST, None), "{entry}");
+        assert_eq!(library_settings(server, Scope::Personal.id()), before);
+    }
+}
+
+#[tokio::test]
+async fn group_libraries_refuse_reader_positions_and_keep_shared_settings() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    let caller = Caller {
+        api: &api,
+        key: &listing.key,
+    };
+    for (name, value) in [
+        ("lastPageIndex_u_ABCD2345", json!(1)),
+        ("lastPageIndex_g303_ABCD2345", json!(1)),
+        ("lastRead_g303_ABCD2345", json!(1700000000)),
+        ("tagColors", json!([])),
+        ("other", json!("x")),
+    ] {
+        assert_refused(&caller, server, Scope::PrivateGroup, name, &value).await;
+    }
+    let settings = Scope::PrivateGroup.library().path("/settings");
+    for (name, value) in [
+        (
+            "lastReadAloudPosition_g303_ABCD2345",
+            json!({"pageIndex": 1}),
+        ),
+        ("tagColors", tag_colors("shared")),
+    ] {
+        let written = caller
+            .put(&format!("{settings}/{name}"), json!({"value": value}), None)
+            .await;
+        assert_eq!(
+            written.status,
+            StatusCode::NO_CONTENT,
+            "{name}: {written:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn web_gateway_setting_writes_refuse_invalid_values() {
+    let owner = ApiToken::new("testtoken");
+    let server = start(&owner).await;
+    let api = server.api();
+    let origin = server.public_url();
+    let (cookies, csrf) = web_session(&api, &origin).await;
+    let put = |key: &str, value: &Value| {
+        api.request(
+            Method::PUT,
+            &format!(
+                "/xotero/web/api{}",
+                PERSONAL.path(&format!("/settings/{key}"))
+            ),
+        )
+        .header("Origin", &origin)
+        .header("Cookie", &cookies)
+        .header("X-Xotero-CSRF", &csrf)
+        .json(&json!({ "value": value }))
+        .send()
+    };
+    for (key, value) in [
+        ("lastPageIndex_u_WEBPDF22", json!(100.5)),
+        ("lastPageIndex_u_WEBPDF22", json!(0.25)),
+        ("lastPageIndex_u_WEBPDF22", json!("")),
+        ("lastPageIndex_u_WEBPDF22", json!({"page": 1})),
+        ("tagColors", json!([])),
+        ("readerCustomThemes", json!({"id": "custom1"})),
+    ] {
+        let before = library_settings(&server, OWNER_LIBRARY);
+        let refused = put(key, &value).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{key} {value}: {refused:?}"
+        );
+        assert_eq!(library_settings(&server, OWNER_LIBRARY), before, "{key}");
+    }
+    let written = put("lastPageIndex_u_WEBPDF22", &json!(12.5)).await;
+    assert_eq!(written.status, StatusCode::NO_CONTENT, "{written:?}");
+    assert_eq!(
+        get_json(&api, "/settings/lastPageIndex_u_WEBPDF22", &owner).await["value"],
+        json!(12.5)
+    );
 }

@@ -306,6 +306,29 @@ header. A supplied version must match the current library version. A mismatch
 returns `412`, and a malformed header returns `400`. A successful write returns
 `Last-Modified-Version` with the resulting library version.
 
+Setting writes accept the names and values that the Zotero dataserver accepts.
+The rules apply to single PUT, bulk POST and the browser gateway. A refused
+write returns `400` with an `error` message and stores nothing. In a bulk POST,
+one refused entry refuses the whole request. Each bulk entry must be an object
+with a non-null `value`.
+
+| Setting name | Accepted value |
+| --- | --- |
+| `tagColors`, `readerCustomThemes` | A non-empty array. |
+| `feeds` | An object. |
+| `autoRenameFiles` | A boolean. |
+| `attachmentRenameTemplate`, `autoRenameFilesFileTypes` | A non-empty string. |
+| `lastPageIndex_u_<itemKey>`, `lastPageIndex_g<groupID>_<itemKey>` | An integer, a non-empty string, or a decimal from 0 to 100 with at most one decimal place. |
+| `lastRead_g<groupID>_<itemKey>` | An integer. |
+| `lastReadAloudPosition_u_<itemKey>`, `lastReadAloudPosition_g<groupID>_<itemKey>` | An object. |
+
+An item key is eight characters from `A-Z` and `0-9`, and a group ID is one or
+more digits. A string value can have at most 30000 characters. Any other value
+can have at most 30000 characters after PHP `json_encode`, which writes `/` as
+two characters and each non-ASCII UTF-16 unit as six. Group libraries refuse
+`lastPageIndex_*` and `lastRead_*` settings. Settings stored before these rules
+existed stay readable as they are.
+
 An HTTP 200 object batch reports an outcome for each submitted index.
 `successful` contains the saved object and `success` repeats its key for older
 clients. `unchanged` contains keys. Each `failed` entry contains a code and a

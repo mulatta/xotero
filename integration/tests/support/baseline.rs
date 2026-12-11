@@ -11,7 +11,7 @@ use super::services::Services;
 
 pub const WARMUPS: usize = 5;
 pub const PAGE_SIZES: [usize; 2] = [1, 25];
-pub const SETTING_KEYS: [&str; 2] = ["a06BulkSettingA", "a06BulkSettingB"];
+pub const SETTING_KEYS: [&str; 2] = ["attachmentRenameTemplate", "autoRenameFilesFileTypes"];
 
 const FILTERED_BOOKS: [&str; 26] = [
     "BKA32222", "BKA42222", "BKA52222", "BKA62222", "BKA72222", "BKA82222", "BKA92222", "BKAA2222",
