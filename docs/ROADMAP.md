@@ -408,8 +408,9 @@ remain later milestones.
     compressed, and replacement files and renders the first page of a
     restored PDF. The VM checks the SHA-256 of both the downloads and the
     PDF response fetched by the viewer.
-  - Compare recovery time against a same-size baseline. The later backup
-    generation is retained separately but has not been booted in the VM.
+  - Compare recovery time against a same-size baseline. The VM boots xotero
+    against a later backup generation and its own bucket, then boots the
+    original dump again.
 - [x] 38. Verify standalone backend release outputs
   - The Linux backend, pinned schema and optional translation engine build as
     separate outputs. The backend closure installs independently of Web Library

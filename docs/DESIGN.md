@@ -173,6 +173,43 @@ startup. Every response carries `Zotero-Schema-Version`.
   20 seconds to finish. The process exits with status 1 if that deadline
   expires.
 
+## Deadlines
+
+The table lists every wait that xotero bounds and every slot limit it sets.
+Lifetimes of signed URLs, pending uploads, and sessions are not waits and are
+not listed. A setting names the environment variable and, in parentheses, the
+NixOS module option.
+"Fixed" means that only a code change alters the value.
+
+| Wait | Bound | Setting |
+| --- | --- | --- |
+| HTTP connections and stream tasks finish after SIGINT or SIGTERM | 20 s, then exit 1 | Fixed |
+| Stream tasks stop, inside the 20 s drain | 6 s, then a warning | Fixed |
+| Startup connects and tries the advisory lock | 30 s, then exit 1 | Fixed |
+| Ping of the locked startup connection, once a second | 5 s, then exit 1 | Fixed |
+| Connection acquire from the server pool | 30 s | `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` (`databasePoolAcquireTimeoutSeconds`) |
+| Server pool size | 10 connections | `XOTERO_DB_POOL_MAX_CONNECTIONS` (`databasePoolMaxConnections`) |
+| Staged upload sealing at registration (slot wait, authority check, copy, verification) or PDF delta write, slot wait included, mostly answered with 408 | 300 s | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
+| Upload slots, waited for under the upload deadline | 4 | `XOTERO_UPLOAD_CONCURRENCY` (`uploadConcurrency`) |
+| Pending upload row after registration claims it | At least twice the upload timeout after the claim | Follows `XOTERO_UPLOAD_TIMEOUT` |
+| Object deletes in pending upload cleanup and `maintenance gc` | The upload timeout per pending upload (both its objects) or per retired blob, then a warning and a later retry | Follows `XOTERO_UPLOAD_TIMEOUT` |
+| `/health/ready` runs `SELECT 1` and a one-key bucket listing, answered with 503 | 2 s for both | Fixed |
+| Translation export request to the local translation server | 30 s, no retry, then 503 | Fixed |
+| Translation export slots, answered with 503 when none is free | 2 | Fixed |
+| Stream database steps: listener connect, authorization, version read; the last two share 4 slots and wait for them within the bound | 3 s each, then 503 or close | Fixed |
+| Stream WebSocket send | 2 s | Fixed |
+| Stream subscription message after connect | 10 s | Fixed |
+| Stream heartbeat | Ping after 20 s, close if no pong in 10 s | Fixed |
+| Stream sockets, answered with 503 when none is free | 128 | Fixed |
+| Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
+| gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
+
+Request header reads and request body reads have no deadline, except the PDF
+delta body, which counts against the upload deadline. Outside the rows above,
+database statements and lock waits have no deadline, and only the connection
+acquire bounds a database call. `maintenance gc` connects with the sqlx pool
+defaults, not the server pool settings.
+
 ## Personal item notifications
 
 xotero serves the browser stream on its existing HTTP listener. Committed
