@@ -242,34 +242,28 @@ pub async fn complete_web_login(pool: &PgPool, login: WebLogin<'_>) -> sqlx::Res
             .fetch_optional(&mut *tx)
             .await?;
     }
-    match (&old, login.previous) {
-        (Some(old), previous) => {
-            let current = sqlx::query(
-                "select s.expires_at<=clock_timestamp() as expired, \
-                 s.revoked_at is null and s.origin=$2 and s.api_key_id=$3 \
-                 and k.user_id=s.user_id and k.revoked_at is null as credential_live \
-                 from web_sessions s join api_keys k on k.id=s.api_key_id \
-                 where s.token_hash=$1",
-            )
-            .bind(old.get::<Vec<u8>, _>("token_hash"))
-            .bind(login.origin)
-            .bind(old.get::<i64, _>("api_key_id"))
-            .fetch_one(&mut *tx)
-            .await?;
-            let expired: bool = current.get("expired");
-            let matches = previous
-                .is_some_and(|previous| old.get::<Vec<u8>, _>("token_hash") == previous.as_slice());
-            if (!matches && !(expired && previous.is_none()))
-                || (!expired
-                    && (!current.get::<bool, _>("credential_live")
-                        || !valid_binding(&mut tx, &bindings[1]).await?))
-            {
-                denied(tx, WebSessionAction::Login).await?;
-                return Ok(None);
-            }
-        }
-        (None, None) => {}
-        (None, Some(_)) => {
+    if let Some(old) = &old {
+        let current = sqlx::query(
+            "select s.expires_at<=clock_timestamp() as expired, \
+             s.revoked_at is null and s.origin=$2 and s.api_key_id=$3 \
+             and k.user_id=s.user_id and k.revoked_at is null as credential_live \
+             from web_sessions s join api_keys k on k.id=s.api_key_id \
+             where s.token_hash=$1",
+        )
+        .bind(old.get::<Vec<u8>, _>("token_hash"))
+        .bind(login.origin)
+        .bind(old.get::<i64, _>("api_key_id"))
+        .fetch_one(&mut *tx)
+        .await?;
+        let expired: bool = current.get("expired");
+        let matches = login
+            .previous
+            .is_some_and(|previous| old.get::<Vec<u8>, _>("token_hash") == previous.as_slice());
+        if !expired
+            && (!matches
+                || !current.get::<bool, _>("credential_live")
+                || !valid_binding(&mut tx, &bindings[1]).await?)
+        {
             denied(tx, WebSessionAction::Login).await?;
             return Ok(None);
         }

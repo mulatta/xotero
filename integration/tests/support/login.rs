@@ -84,7 +84,7 @@ pub async fn login(api: &Api) -> (SessionToken, ApiToken) {
     (session, key)
 }
 
-fn set_cookie(response: &Response, name: &str) -> String {
+pub fn set_cookie(response: &Response, name: &str) -> String {
     response
         .headers
         .get_all("set-cookie")
@@ -101,8 +101,14 @@ fn set_cookie(response: &Response, name: &str) -> String {
         .unwrap_or_else(|| panic!("{name}: {response:?}"))
 }
 
-pub async fn web_session(api: &Api, origin: &str) -> (String, String) {
-    let challenge = api.get("/xotero/web/session").send().await;
+pub async fn web_login(api: &Api, origin: &str, cookies: &[String]) -> (String, Response) {
+    let challenge = cookies
+        .iter()
+        .fold(api.get("/xotero/web/session"), |request, cookie| {
+            request.header("Cookie", cookie)
+        })
+        .send()
+        .await;
     assert_eq!(challenge.status, StatusCode::OK, "{challenge:?}");
     let browser = format!(
         "__Host-xotero-browser={}",
@@ -112,16 +118,30 @@ pub async fn web_session(api: &Api, origin: &str) -> (String, String) {
         .as_str()
         .expect("challenge csrf")
         .to_owned();
+    let sent = std::iter::once(browser.clone())
+        .chain(
+            cookies
+                .iter()
+                .filter(|cookie| !cookie.starts_with("__Host-xotero-browser="))
+                .cloned(),
+        )
+        .collect::<Vec<_>>()
+        .join("; ");
     let login = identity(OIDC_SUBJECT)
         .iter()
         .fold(api.post("/xotero/web/session"), |request, (name, value)| {
             request.header(name, value)
         })
         .header("Origin", origin)
-        .header("Cookie", &browser)
+        .header("Cookie", &sent)
         .header("X-Xotero-CSRF", &csrf)
         .send()
         .await;
+    (browser, login)
+}
+
+pub async fn web_session(api: &Api, origin: &str) -> (String, String) {
+    let (browser, login) = web_login(api, origin, &[]).await;
     assert_eq!(login.status, StatusCode::OK, "{login:?}");
     let cookies = format!(
         "{browser}; __Host-xotero-session={}",

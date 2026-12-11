@@ -475,6 +475,9 @@ try:
     ) == [(1,)]
     receipts["same_old_session_single_rotation"] = True
     jar, csrf = login()
+    key = sql(
+        "select api_key_id from web_sessions where token_hash=%s", (token_hash(jar),)
+    )[0][0]
     rotating, challenge_csrf = challenge(jar)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         with connect() as blocker:
@@ -486,8 +489,15 @@ try:
             wait_edge(blocker.info.backend_pid, 2)
             blocker.commit()
             outcomes = [rotating_future.result()[0], logout_future.result()]
-    assert sorted(outcomes) in ([200, 403], [204, 403]), outcomes
-    receipts["logout_rotation_single_winner"] = True
+    assert sorted(outcomes) in ([200, 403], [200, 204]), outcomes
+    assert sql("select revoked_at is not null from api_keys where id=%s", (key,)) == [
+        (True,)
+    ]
+    assert sql(
+        "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
+        (hashlib.sha256(jar["__Host-xotero-browser"].encode()).digest(),),
+    ) == [(1,)]
+    receipts["logout_rotation_one_live_session"] = True
     for extras in (
         [("Content-Length", "1048576")],
         [("Origin", origin), ("Origin", origin), ("Content-Length", "1048576")],

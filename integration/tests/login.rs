@@ -5,10 +5,11 @@ use reqwest::{Method, StatusCode};
 use serde_json::json;
 use sha2::Sha256;
 
-use crate::support::api::Api;
+use crate::support::api::{Api, Response};
 use crate::support::ids::ApiToken;
 use crate::support::login::{
-    approve, completed, create_session, identity, minted_key, poll, SessionToken, KEY_ALPHABET,
+    approve, completed, create_session, identity, minted_key, poll, set_cookie, web_login,
+    SessionToken, KEY_ALPHABET,
 };
 use crate::support::seed::{self, BOB, BOB_LIBRARY};
 use crate::support::server::{
@@ -735,4 +736,107 @@ async fn the_login_consent_endpoint_validates_the_session_token() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(poll(&api, &unknown).await.status, StatusCode::NOT_FOUND);
+}
+
+const UNKNOWN_SESSION: &str =
+    "__Host-xotero-session=0000000000000000000000000000000000000000000000000000000000000000";
+
+fn session_cookie(login: &Response) -> String {
+    format!(
+        "__Host-xotero-session={}",
+        set_cookie(login, "__Host-xotero-session")
+    )
+}
+
+async fn signed_in(api: &Api, browser: &str, login: &Response) -> StatusCode {
+    api.get("/xotero/web/config")
+        .header("Cookie", &format!("{browser}; {}", session_cookie(login)))
+        .send()
+        .await
+        .status
+}
+
+async fn web_server() -> Server<'static> {
+    Server::start(Services::shared().await, ServerConfig::new(Keys::None))
+        .await
+        .expect("server starts")
+}
+
+#[tokio::test]
+async fn web_login_ignores_a_session_cookie_the_server_does_not_know() {
+    let server = web_server().await;
+    let api = server.api();
+
+    let (browser, login) =
+        web_login(&api, &server.public_url(), &[UNKNOWN_SESSION.to_owned()]).await;
+
+    assert_eq!(login.status, StatusCode::OK, "{login:?}");
+    assert_eq!(signed_in(&api, &browser, &login).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn web_login_after_logout_accepts_the_revoked_session_cookie() {
+    let server = web_server().await;
+    let api = server.api();
+    let origin = server.public_url();
+    let (browser, first) = web_login(&api, &origin, &[]).await;
+    assert_eq!(first.status, StatusCode::OK, "{first:?}");
+    let revoked = session_cookie(&first);
+    let logout = api
+        .post("/xotero/web/session/logout")
+        .header("Origin", &origin)
+        .header("Cookie", &format!("{browser}; {revoked}"))
+        .header(
+            "X-Xotero-CSRF",
+            first.json()["csrfToken"].as_str().expect("session csrf"),
+        )
+        .send()
+        .await;
+    assert_eq!(logout.status, StatusCode::NO_CONTENT, "{logout:?}");
+
+    let (browser, login) = web_login(&api, &origin, &[browser, revoked]).await;
+
+    assert_eq!(login.status, StatusCode::OK, "{login:?}");
+    assert_eq!(signed_in(&api, &browser, &login).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn web_login_replaces_an_expired_session_whatever_cookie_it_carries() {
+    let server = web_server().await;
+    let api = server.api();
+    let origin = server.public_url();
+    let (browser, first) = web_login(&api, &origin, &[]).await;
+    assert_eq!(first.status, StatusCode::OK, "{first:?}");
+    server.sql(
+        "update web_sessions set created_at = now() - interval '9 hours', \
+         expires_at = now() - interval '1 hour'",
+    );
+
+    let (browser, login) = web_login(&api, &origin, &[browser, UNKNOWN_SESSION.to_owned()]).await;
+
+    assert_eq!(login.status, StatusCode::OK, "{login:?}");
+    assert_eq!(signed_in(&api, &browser, &login).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn web_login_refuses_to_replace_a_live_session_without_its_cookie() {
+    let server = web_server().await;
+    let api = server.api();
+    let origin = server.public_url();
+    let (browser, first) = web_login(&api, &origin, &[]).await;
+    assert_eq!(first.status, StatusCode::OK, "{first:?}");
+    let live = session_cookie(&first);
+
+    let (_, forged) = web_login(
+        &api,
+        &origin,
+        &[browser.clone(), UNKNOWN_SESSION.to_owned()],
+    )
+    .await;
+    let (_, missing) = web_login(&api, &origin, &[browser.clone()]).await;
+    let (_, renewed) = web_login(&api, &origin, &[browser, live]).await;
+
+    assert_eq!(forged.status, StatusCode::FORBIDDEN, "{forged:?}");
+    assert_eq!(missing.status, StatusCode::FORBIDDEN, "{missing:?}");
+    assert_eq!(renewed.status, StatusCode::OK, "{renewed:?}");
 }
