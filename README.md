@@ -149,7 +149,9 @@ For an external PostgreSQL instance, use a PostgreSQL password file in a
 one-shot unit. SQLx requires that the group and other users have no access
 to the password file. The unit copies the systemd credential to a private
 runtime directory, which systemd removes when the unit exits. Replace the
-binary path with the configured package's binary.
+binary path with the configured package's binary. Connect directly or through
+a session-mode pooler that passes the `options` startup parameter, which
+carries the statement and lock timeouts.
 
 ```sh
 sudo systemd-run --wait --pipe --collect --uid=xotero --unit=xotero-init \

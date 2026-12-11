@@ -189,6 +189,8 @@ NixOS module option.
 | Ping of the locked startup connection, once a second | 5 s, then exit 1 | Fixed |
 | Connection acquire from the server pool | 30 s | `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` (`databasePoolAcquireTimeoutSeconds`) |
 | Server pool size | 10 connections | `XOTERO_DB_POOL_MAX_CONNECTIONS` (`databasePoolMaxConnections`) |
+| A statement on a server pool connection, its lock waits included, answered with 503 | 30 s | `XOTERO_DB_STATEMENT_TIMEOUT_SECONDS` (`databaseStatementTimeoutSeconds`) |
+| Each lock wait of a statement on a server pool connection, answered with 503 | 10 s | `XOTERO_DB_LOCK_TIMEOUT_SECONDS` (`databaseLockTimeoutSeconds`) |
 | Staged upload sealing at registration (slot wait, authority check, copy, verification) or PDF delta write, slot wait included, mostly answered with 408 | 300 s | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
 | Upload slots, waited for under the upload deadline | 4 | `XOTERO_UPLOAD_CONCURRENCY` (`uploadConcurrency`) |
 | Pending upload row after registration claims it | At least twice the upload timeout after the claim | Follows `XOTERO_UPLOAD_TIMEOUT` |
@@ -206,10 +208,13 @@ NixOS module option.
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
 
 Request header reads and request body reads have no deadline, except the PDF
-delta body, which counts against the upload deadline. Outside the rows above,
-database statements and lock waits have no deadline, and only the connection
-acquire bounds a database call. `maintenance gc` connects with the sqlx pool
-defaults, not the server pool settings.
+delta body, which counts against the upload deadline. PostgreSQL enforces the
+statement and lock timeouts on server pool connections. It cancels the
+statement, and xotero rolls back the transaction. Pending upload cleanup also
+runs on the server pool. xotero sets no deadline on statements and lock waits
+on the startup connection and the stream notification listener, or in `init`,
+`migrate`, and `maintenance gc`. `maintenance gc` connects with the sqlx
+pool defaults, not the server pool settings.
 
 ## Personal item notifications
 

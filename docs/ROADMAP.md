@@ -490,9 +490,12 @@ remain later milestones.
   service test. See Task 35 for remaining runtime timeouts.
 - [x] Add liveness and readiness endpoints with documented PostgreSQL and object
   storage semantics. See Task 36.
-- [ ] Configure database pool, request, and S3 timeouts. Uploads have a
-  separate timeout and the HTTP shutdown deadline is 20 seconds. Plan Task 35.
-- [ ] Add request concurrency limits. Upload limits exist.
+- [x] Configure database pool, statement, lock, and S3 timeouts. The
+  [deadline table](DESIGN.md#deadlines) lists each one. The reverse proxy
+  owns client header, body, and idle deadlines.
+- [ ] Add request concurrency limits. Uploads, exports, stream sockets, the
+  database pool, and buffered body bytes are bounded. The number of requests
+  in flight is not.
 - [x] Bound retention of pending uploads with an unknown remote outcome. A
   claimed upload's row expires two upload timeouts after the claim, which
   outlasts the late RustFS copies measured under load.
