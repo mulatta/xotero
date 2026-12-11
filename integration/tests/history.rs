@@ -1205,6 +1205,216 @@ async fn assert_bulk_trash_fixture(suffix: &str, initially_deleted: u8) {
     }
 }
 
+fn assert_fixture_headers(response: &Response, fixture: &Fixture) {
+    for name in ["Content-Type", "Last-Modified-Version"] {
+        assert_eq!(
+            response.single(name),
+            fixture.header(name),
+            "{} {name}",
+            fixture.contract
+        );
+    }
+}
+
+async fn bulk_request(
+    listing: &Listing,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    guard: Option<&str>,
+) -> Response {
+    let mut request = listing.server.api().request(method, path).key(&listing.key);
+    if let Some(guard) = guard {
+        request = request.header("If-Unmodified-Since-Version", guard);
+    }
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    request.send().await
+}
+
+#[tokio::test]
+async fn personal_and_private_group_bulk_deletes_match_fixtures_without_library_version() {
+    for scope in Scope::BOTH {
+        for (suffix, kind, parameter, seed) in [
+            (
+                "collections.bulk.delete",
+                "collection",
+                "collectionKey",
+                json!({}),
+            ),
+            ("searches.bulk.delete", "search", "searchKey", json!({})),
+            (
+                "items.bulk.delete",
+                "item",
+                "itemKey",
+                json!({"itemType": "book"}),
+            ),
+        ] {
+            let listing = listing_server().await;
+            let server = &listing.server;
+            let fixture = scope.fixtures().get(suffix);
+            let contract = &fixture.contract;
+            let key = fixture
+                .request
+                .query
+                .iter()
+                .find(|(name, _)| name == parameter)
+                .map(|(_, key)| key.clone())
+                .unwrap_or_else(|| panic!("{contract} has no {parameter}"));
+            let version = fixture.response_version();
+            let previous = version - 1;
+            let mut seed = seed;
+            seed["key"] = json!(key);
+            seed["version"] = json!(previous);
+            insert_object(server, scope.id(), kind, &seed);
+            server.sql(&format!(
+                "update library set version = {previous} where id = {}",
+                scope.id()
+            ));
+
+            let response = send_fixture(server, &fixture, &listing.key).await;
+            assert_eq!(
+                response.status, fixture.response.status,
+                "{contract}: {response:?}"
+            );
+            assert!(response.body.is_empty(), "{contract}: {response:?}");
+            assert_fixture_headers(&response, &fixture);
+            let deleted = json!({
+                "library": version, "version": null, "data": null, "deleted": version,
+            });
+            assert_eq!(
+                object_state(server, scope.id(), kind, &key),
+                deleted,
+                "{contract}"
+            );
+
+            let path = format!("{}?{parameter}={key}", fixture.request.path);
+            let stale = previous.to_string();
+            let stale = bulk_request(&listing, Method::DELETE, &path, None, Some(&stale)).await;
+            assert_eq!(
+                stale.status,
+                StatusCode::PRECONDITION_FAILED,
+                "{contract}: {stale:?}"
+            );
+            assert_eq!(
+                stale.version(),
+                Ok(LibraryVersion::new(version)),
+                "{contract}"
+            );
+            let invalid =
+                bulk_request(&listing, Method::DELETE, &path, None, Some("invalid")).await;
+            assert_eq!(
+                invalid.status,
+                StatusCode::BAD_REQUEST,
+                "{contract}: {invalid:?}"
+            );
+            assert_eq!(
+                object_state(server, scope.id(), kind, &key),
+                deleted,
+                "{contract} refused deletes changed the library"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_bulk_posts_match_fixtures_without_library_version() {
+    for scope in Scope::BOTH {
+        for (suffix, kind, fields) in [
+            (
+                "collections.bulk.post",
+                "collection",
+                ["name", "parentCollection"],
+            ),
+            ("searches.bulk.post", "search", ["name", "conditions"]),
+        ] {
+            let listing = listing_server().await;
+            let server = &listing.server;
+            let fixture = scope.fixtures().get(suffix);
+            let contract = &fixture.contract;
+            let entry = &fixture.request.body[0];
+            let key = entry["key"].as_str().expect("fixture entry key");
+            let seeded = entry["version"].as_i64().expect("fixture entry version");
+            insert_object(
+                server,
+                scope.id(),
+                kind,
+                &json!({"key": key, "version": seeded, "name": "Original"}),
+            );
+            server.sql(&format!(
+                "update library set version = {seeded} where id = {}",
+                scope.id()
+            ));
+
+            let response = send_fixture(server, &fixture, &listing.key).await;
+            assert_eq!(
+                response.status, fixture.response.status,
+                "{contract}: {response:?}"
+            );
+            assert_fixture_headers(&response, &fixture);
+            let version = fixture.response_version();
+            let report = response.json();
+            let expected = &fixture.response.body;
+            for section in ["success", "unchanged", "failed"] {
+                assert_eq!(report[section], expected[section], "{contract} {section}");
+            }
+            let written = &report["successful"]["0"];
+            assert_eq!(written["key"], key, "{contract}");
+            assert_eq!(written["version"], version, "{contract}");
+            let state = object_state(server, scope.id(), kind, key);
+            assert_eq!(state["library"], version, "{contract}");
+            assert_eq!(state["version"], version, "{contract}");
+            for field in fields {
+                let wanted = &expected["successful"]["0"]["data"][field];
+                assert_eq!(&written["data"][field], wanted, "{contract} {field}");
+                assert_eq!(&state["data"][field], wanted, "{contract} stored {field}");
+            }
+
+            let path = &fixture.request.path;
+            for (entry, code) in [
+                (json!({"key": key, "name": "Unversioned"}), 428),
+                (json!({"key": key, "version": seeded, "name": "Stale"}), 412),
+            ] {
+                let response =
+                    bulk_request(&listing, Method::POST, path, Some(&json!([entry])), None).await;
+                assert_eq!(
+                    response.status,
+                    StatusCode::OK,
+                    "{contract} {entry}: {response:?}"
+                );
+                assert_eq!(response.version(), Ok(LibraryVersion::new(version)));
+                let report = response.json();
+                assert_eq!(report["successful"], json!({}), "{contract} {entry}");
+                assert_eq!(
+                    report["failed"]["0"]["code"], code,
+                    "{contract} {entry}: {report}"
+                );
+            }
+            let late = json!([{"key": key, "version": version, "name": "Late"}]);
+            let refused = bulk_request(
+                &listing,
+                Method::POST,
+                path,
+                Some(&late),
+                Some(&seeded.to_string()),
+            )
+            .await;
+            assert_eq!(
+                refused.status,
+                StatusCode::PRECONDITION_FAILED,
+                "{contract}: {refused:?}"
+            );
+            assert_eq!(refused.version(), Ok(LibraryVersion::new(version)));
+            assert_eq!(
+                object_state(server, scope.id(), kind, key),
+                state,
+                "{contract} refused writes changed the object"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn personal_and_private_group_item_patch_success_matches_fixtures() {
     for scope in Scope::BOTH {

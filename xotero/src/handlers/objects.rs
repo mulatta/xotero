@@ -14,7 +14,7 @@ use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
     conflict, csv_of, current_headers, header_value, json_version, link_header,
-    object_precondition, optional_version_header, precondition, version_headers, versioned_json,
+    object_precondition, optional_version_header, version_headers, versioned_json,
     versioned_no_content,
 };
 use crate::http::validation::valid_object_key;
@@ -879,9 +879,9 @@ pub(crate) async fn delete(
     headers: HeaderMap,
     params: HashMap<String, String>,
 ) -> Response {
-    let expected = match precondition(&headers) {
-        Ok(v) => v,
-        Err(rejection) => return rejection.into_response(),
+    let expected = match optional_version_header(&headers) {
+        Ok(version) => version,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
     let keys = csv_of(&params, &format!("{kind}Key"));
     let access = request_access();
@@ -894,7 +894,7 @@ pub(crate) async fn delete(
         },
         kind,
         &keys,
-        Some(expected),
+        expected,
     )
     .await
     {
