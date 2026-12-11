@@ -9,7 +9,7 @@ from pathlib import Path
 
 from playwright.sync_api import Response, expect, sync_playwright
 
-from origin_links import UI_ORIGIN, launch_browser
+from origin_links import UI_ORIGIN, launch_persistent_context
 
 KEY = "LRGPDF22"
 COLLECTION_KEY = "LRGCQQ22"
@@ -184,9 +184,13 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
     expect.set_options(timeout=60000)
     measured: list[dict[str, object]] = []
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
-        browser = launch_browser(playwright, data)
-        context = browser.new_context(
-            service_workers="block", color_scheme="light", locale="en-US"
+        context = launch_persistent_context(
+            playwright,
+            data,
+            args=["--disk-cache-size=268435456"],
+            service_workers="block",
+            color_scheme="light",
+            locale="en-US",
         )
         storage: list[str] = []
         context.on(
@@ -249,7 +253,7 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
                 name: download.value.header_value(name)
                 for name in ("cache-control", "etag", "last-modified", "expires")
             }
-            transferred = download.value.request.sizes()["responseBodySize"]
+            transferred = max(0, download.value.request.sizes()["responseBodySize"])
             measured.append(
                 {
                     **phases(clicked, issued.value, download.value, painted),
@@ -260,10 +264,15 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
                 }
             )
             popup.close()
-        browser.close()
+        context.close()
     urls = [entry.pop("signedUrl") for entry in measured]
     for entry, url, previous in zip(measured, urls, [None, *urls]):
         entry["signedUrlChanged"] = previous is not None and url != previous
+        if previous is None:
+            assert entry["fromNetwork"], entry
+        else:
+            assert not entry["signedUrlChanged"], entry
+            assert entry["transferredBytes"] == 0, entry
     return {
         "apiOrigin": api_origin,
         "pdfBytes": len(pdf),

@@ -13,7 +13,7 @@ use crate::support::write_report::{Outcome, WriteReport};
 
 const PERSONAL: Library = Library::User(OWNER);
 const ATTACHMENT: &str = "ATTACH22";
-const PRESIGN_TTL: u32 = 120;
+const PRESIGN_TTL: u32 = 300;
 const UPLOAD_TIMEOUT: u32 = 300;
 const HELLO: &[u8] = b"hello";
 const WORLD: &[u8] = b"world";
@@ -468,6 +468,10 @@ async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
     assert_eq!(whole.body, HELLO);
     assert_eq!(whole.single("Content-Type"), Ok("application/pdf"));
     assert_eq!(whole.single("Content-Length"), Ok("5"));
+    assert_eq!(
+        whole.single("Cache-Control"),
+        Ok(format!("private, max-age={PRESIGN_TTL}").as_str())
+    );
 
     let head = api.url(Method::HEAD, &view_url).send().await;
     assert_eq!(head.status, StatusCode::FORBIDDEN, "{head:?}");
@@ -523,6 +527,51 @@ async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
         .send()
         .await;
     assert_eq!(patch.status, StatusCode::METHOD_NOT_ALLOWED, "{patch:?}");
+}
+
+#[tokio::test]
+async fn download_url_is_renewed_with_less_than_two_minutes_remaining() {
+    let mut options = config();
+    options.presign_ttl = Some(121);
+    let server = Server::start(Services::shared().await, options)
+        .await
+        .expect("server starts");
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    let original = signed_location(&server, ATTACHMENT, HELLO).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_ne!(signed_location(&server, ATTACHMENT, HELLO).await, original);
+}
+
+#[tokio::test]
+async fn attachment_view_url_is_reused_until_the_file_is_replaced() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    let view_path = format!("{}/view/url", file_path(ATTACHMENT));
+    let view_url = || async {
+        let response = get(&api, &view_path, &owner()).await;
+        assert_eq!(response.status, StatusCode::OK, "{response:?}");
+        String::from_utf8(response.body).expect("signed URL")
+    };
+
+    let original = view_url().await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(view_url().await, original);
+
+    store(
+        &server,
+        ATTACHMENT,
+        Precondition::Replacing(&md5_hex(HELLO)),
+        WORLD,
+    )
+    .await;
+    let replacement = view_url().await;
+    assert_ne!(replacement, original);
+    let downloaded = api.url(Method::GET, &replacement).send().await;
+    assert_eq!(downloaded.status, StatusCode::OK, "{downloaded:?}");
+    assert_eq!(downloaded.body, WORLD);
 }
 
 fn crc32(bytes: &[u8]) -> u32 {

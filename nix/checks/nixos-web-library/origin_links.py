@@ -163,7 +163,15 @@ class RequestJournal:
         return context
 
 
-def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
+class ChromiumLaunchOptions(TypedDict):
+    executable_path: str
+    env: dict[str, str | float | bool]
+    args: list[str]
+
+
+def chromium_launch_options(
+    browser_data: str, *extra_args: str
+) -> ChromiumLaunchOptions:
     db = Path(browser_data) / "pki/nssdb"
     db.mkdir(parents=True)
     certutil = ["certutil", "-d", f"sql:{db}"]
@@ -181,14 +189,19 @@ def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
         ],
         check=True,
     )
-    browser = playwright.chromium.launch(
+    return ChromiumLaunchOptions(
         executable_path="/run/current-system/sw/bin/chromium",
         env=os.environ | {"XDG_DATA_HOME": browser_data},
         args=[
             "--proxy-server=http://127.0.0.1:9",
             "--proxy-bypass-list=library.example.test;api.example.test;third.example.test;translation.example.test;recognizer.example.test",
+            *extra_args,
         ],
     )
+
+
+def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
+    browser = playwright.chromium.launch(**chromium_launch_options(browser_data))
     journal = RequestJournal()
     new_context, new_page = browser.new_context, browser.new_page
 
@@ -204,6 +217,21 @@ def launch_browser(playwright: Playwright, browser_data: str) -> Browser:
     browser.new_context = watched_context
     browser.new_page = watched_page
     return browser
+
+
+def launch_persistent_context(
+    playwright: Playwright, browser_data: str, *, args: list[str], **options
+) -> BrowserContext:
+    context = playwright.chromium.launch_persistent_context(
+        Path(browser_data) / "profile",
+        **chromium_launch_options(browser_data, *args),
+        **options,
+    )
+    journal = RequestJournal()
+    journal.watch(context)
+    for page in context.pages:
+        journal.watch_page(page)
+    return context
 
 
 def check_links(api_origin: str) -> None:

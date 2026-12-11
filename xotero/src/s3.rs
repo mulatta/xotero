@@ -1,9 +1,14 @@
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use s3::creds::Credentials;
 use s3::{Bucket, Region};
 
 pub use s3::error::S3Error;
+
+const SIGNED_DOWNLOAD_CAPACITY: usize = 4096;
+const MIN_REMAINING_LIFETIME: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct Config {
@@ -19,6 +24,22 @@ pub struct Config {
 pub struct Storage {
     bucket: Box<Bucket>,
     presign_ttl: u32,
+    signed_downloads: Mutex<HashMap<(String, String), SignedDownload>>,
+}
+
+struct SignedDownload {
+    url: String,
+    expires_at: Instant,
+}
+
+impl SignedDownload {
+    fn reusable_at(&self, now: Instant) -> bool {
+        self.expires_at.saturating_duration_since(now) >= MIN_REMAINING_LIFETIME
+    }
+
+    fn reusable_url(&self) -> Option<String> {
+        self.reusable_at(Instant::now()).then(|| self.url.clone())
+    }
 }
 
 impl Storage {
@@ -42,6 +63,7 @@ impl Storage {
         Ok(Storage {
             bucket,
             presign_ttl: cfg.presign_ttl,
+            signed_downloads: Mutex::new(HashMap::new()),
         })
     }
 
@@ -181,10 +203,61 @@ impl Storage {
     }
 
     pub async fn presign_get(&self, key: &str, content_type: &str) -> Result<String, S3Error> {
-        let query = HashMap::from([("response-content-type".into(), content_type.into())]);
-        self.bucket
+        let cache_key = (key.to_owned(), content_type.to_owned());
+        if let Some(url) = self
+            .signed_downloads
+            .lock()
+            .unwrap()
+            .get(&cache_key)
+            .and_then(SignedDownload::reusable_url)
+        {
+            return Ok(url);
+        }
+
+        let ttl = Duration::from_secs(self.presign_ttl.into());
+        let query = HashMap::from([
+            ("response-content-type".into(), content_type.into()),
+            (
+                "response-cache-control".into(),
+                format!("private, max-age={}", self.presign_ttl),
+            ),
+        ]);
+        let expires_at = Instant::now() + ttl;
+        let url = self
+            .bucket
             .presign_get(key, self.presign_ttl, Some(query))
-            .await
+            .await?;
+        if ttl <= MIN_REMAINING_LIFETIME {
+            return Ok(url);
+        }
+
+        let mut downloads = self.signed_downloads.lock().unwrap();
+        if let Some(url) = downloads
+            .get(&cache_key)
+            .and_then(SignedDownload::reusable_url)
+        {
+            return Ok(url);
+        }
+        if downloads.len() == SIGNED_DOWNLOAD_CAPACITY {
+            let now = Instant::now();
+            downloads.retain(|_, download| download.reusable_at(now));
+            if downloads.len() == SIGNED_DOWNLOAD_CAPACITY {
+                let (soonest, _) = downloads
+                    .iter()
+                    .min_by_key(|(_, download)| download.expires_at)
+                    .unwrap();
+                let soonest = soonest.clone();
+                downloads.remove(&soonest);
+            }
+        }
+        downloads.insert(
+            cache_key,
+            SignedDownload {
+                url: url.clone(),
+                expires_at,
+            },
+        );
+        Ok(url)
     }
 
     /// Verify exact stored bytes, never ETag or expanded attachment content.

@@ -832,12 +832,27 @@ with subtest("Deleting a personal tag updates its book and note together"):
     )
 
 with subtest("The Zotero Reader renders the first page of a large PDF"):
-    status, output = machine.execute(
-        f"cd /etc/xotero-test && python -m large_pdf {shlex.quote(api_origin)} 11"
+    override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
+    machine.succeed(
+        "install -d /run/systemd/system/xotero.service.d && "
+        "printf '[Service]\nEnvironment=XOTERO_S3_PRESIGN_TTL=300\n' > " + override
     )
-    print(output, flush=True)
-    assert status == 0, output
-    machine.copy_from_machine("/tmp/web-library-large-pdf.json")
+    try:
+        machine.succeed("systemctl daemon-reload && systemctl restart xotero.service")
+        machine.wait_for_open_port(8189)
+        status, output = machine.execute(
+            f"cd /etc/xotero-test && python -m large_pdf {shlex.quote(api_origin)} 11"
+        )
+        print(output, flush=True)
+        assert status == 0, output
+        machine.copy_from_machine("/tmp/web-library-large-pdf.json")
+    finally:
+        machine.succeed(
+            "rm "
+            + override
+            + " && systemctl daemon-reload && systemctl restart xotero.service"
+        )
+        machine.wait_for_open_port(8189)
 
 with subtest("Journey request counts and timings stay within the recorded baseline"):
     deployment = (
