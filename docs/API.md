@@ -192,6 +192,35 @@ domain support separate origins while keeping cookies in a same-site context.
   An unavailable group returns `404`. Group list fixtures exercise sorting,
   pagination and membership removal.
 
+## Responses common to every request
+
+A route that uses the database can return `503` or `500` in place of its
+documented response. File registration and a PDF delta `PATCH` can also
+return `408`. These three responses have an empty body.
+
+| Status | When | `Retry-After` | Safe to retry |
+| --- | --- | --- | --- |
+| `503` | The server could not get a database connection in time: every connection stayed in use, or PostgreSQL did not accept a new one. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. A repeated file registration or PDF delta `PATCH` can return `400`; see below. |
+| `408` | File registration or a PDF delta `PATCH` passed the server's upload deadline. | No. | Yes, after you authorize the file again. |
+| `500` | Any other internal error, such as a failed database query. | No. | Repeat a read. Read the library version before you repeat a library write. |
+
+A write that returns `500` can have applied. A repeat of a write that sends
+`If-Unmodified-Since-Version` returns `412` when the earlier attempt changed
+the library. After a registration applied, authorizing the same file again
+returns `412` with `If-Match` and the replaced MD5, or `200` with
+`{"exists":1}` with `If-None-Match: *`.
+
+File registration and a PDF delta `PATCH` claim the `uploadKey` before they
+copy or store the object. After that claim, a repeat with the same `uploadKey`
+returns `400`, also after a `408`, `500`, or `503`. Authorize the file again
+to get a new `uploadKey`.
+
+[Item exports](#item-exports) return their own `503` with a JSON body when
+the translator is busy or unavailable. The `/xotero/web/stream` WebSocket
+handshake returns `503` without `Retry-After` for any database failure or
+delay. A group list request with `start` above 1000 returns an empty `503`
+without `Retry-After`.
+
 ## Data requests and versions
 
 In the following routes, `<prefix>` means `/users/<userID>` or
