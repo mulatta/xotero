@@ -26,6 +26,8 @@ against the code when the task starts, and update this file when it changes.
 - 26 serves short-lived URLs for stored attachments. Chromium reads a
   byte range directly from the bucket and checks that the URL expires.
 - 27 supplies the pinned translation engine.
+- 31 ships `nixosModules.web-library` with its boot page. The reference VM
+  installs xotero and the UI on separate hosts behind oauth2-proxy and Dex.
 - 33, 34, and 36 are verified in `nixos-operations`. The VM covers the
   database-only migration command, systemd retry limits, single-server
   startup, and readiness during dependency outages.
@@ -46,7 +48,6 @@ header on file redirects that neither xotero nor the dataserver sends.
 | 24 | Children, nested collections, top-level collections, and personal Publications, including published child version maps | Finish remaining hierarchy and Publications representations and group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session gateway, origin and CSRF behavior, and personal and selected group edits | Complete the proxy and session contract proofs. |
-| 31 | Backend-only closure check and a systemd boot with PostgreSQL and RustFS | Reproduce an external Web Library installation with TLS and an OIDC proxy. |
 | 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight beyond the existing bounds. Revisit it with the Task 39 baselines. |
 | 37 | Separate database and bucket restore, signed attachment downloads, first-page rendering of a restored PDF, and a restore timing gate against a same-size baseline | Restore a backup from an earlier schema version once a second one exists. |
@@ -79,8 +80,6 @@ requires a reproducible installation and recovery procedure.
 - Task 32 already exercises version-checked editing and stale-edit recovery.
   Finish the remaining Task 23 contract proofs before closing the gateway and
   browser evidence.
-- 31 needs the routes in 30 for its external UI example. Its backend-only
-  install check can proceed independently.
 - The browser portion of 37 uses the sign-in flow verified in 32.
 - 39 needs both deployment checks from 32 and the remaining Wave D
   contracts used by the pinned client. Finish navigation and editing before

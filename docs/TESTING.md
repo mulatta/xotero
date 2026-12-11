@@ -129,6 +129,25 @@ third host carry no credentials. Both checks verify secure,
 HTTP-only cookies with `SameSite=Lax` for the shared origin and `SameSite=None`
 for the split origin.
 
+Both browser checks, the operations check, and the demo serve the boot page
+that `nixosModules.web-library` builds. Their fixture proxies sign in a session request without an
+`Authorization` header as the default fixture user.
+
+`nixos-web-library-reference` installs xotero and the UI module on two
+machines with TLS. The API host runs oauth2-proxy in front of
+`/xotero/web/session` with Dex as the OpenID Connect provider. Chromium signs
+in through Dex, and the check verifies these rules:
+
+- The page sends the browser to the identity provider once and finishes the
+  sign-in when it returns. xotero stores the session under Dex's issuer and
+  subject.
+- A tab opened after sign-in saves through the page's adapter, and so does a
+  tab whose token another tab's sign-in replaced.
+- Sign out in one tab ends the session for all tabs.
+- A browser that kept the cookie of a revoked session signs in again.
+- The API proxy forwards preflights to xotero, and the UI host receives no
+  cookie, `Authorization` header, or CSRF token.
+
 The first private listing makes four application requests. Creating a book
 and saving its title makes three. A cold split session allows up to five
 browser preflights for sign-in and listing, and two for creation and editing.
@@ -155,11 +174,12 @@ upstream wire coverage for each case.
 | Personal exports, citations, and styles | Export selected items as BibTeX, RIS, and CSL JSON. Copy MLA and Turabian citations and bibliographies as text and HTML, copy a two-item MLA bibliography from the collection menu, and install a style from the configured catalog. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Configured services | Add personal items by PMID, DOI, arXiv ID, and ISBN using local metadata fixtures. Import RIS and report invalid input. Recognize a personal PDF, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 
-Run the two browser checks from the repository root:
+Run the browser checks from the repository root:
 
 ```sh
 nix build --no-link -L .#checks.x86_64-linux.nixos-web-library
 nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-cross-origin
+nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-reference
 ```
 
 #### Remaining browser journeys
@@ -427,6 +447,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-web-library`
 - `checks.x86_64-linux.nixos-web-library-cross-origin`
+- `checks.x86_64-linux.nixos-web-library-reference`
 
 Structure status:
 

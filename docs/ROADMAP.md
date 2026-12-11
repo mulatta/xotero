@@ -117,8 +117,9 @@ Potential Profile C features:
 ### Web Library
 
 The `web-library` package builds pinned upstream assets from source. The
-`nixosModules.web-library` module hosts the assets and a deployer-supplied
-entry page with Nginx. Support a reverse proxy under one HTTPS origin and independent
+`nixosModules.web-library` module hosts the assets and its boot page with
+Nginx. The deployer supplies the API origin and the identity proxy's sign-in
+URL. Support a reverse proxy under one HTTPS origin and independent
 HTTPS origins for the UI and API. The host supplies the API address. The proxy
 verifies OIDC claims, and xotero enforces the session, origin, CSRF and library
 permissions. Verify both deployments in Chromium.
@@ -371,16 +372,19 @@ remain later milestones.
     Exercise origin and CSRF checks, exact OIDC identity mapping, and
     revocation. Verify the configuration and the gateway against
     `global.web.config` and `global.web.gateway` in the inventory.
-- [ ] 31. Document standalone server installation and external UI routing
-  - Verify the server package and NixOS module install without a UI package.
-    Document an HTTPS reverse proxy that sends UI and static assets to the
-    external host and session, configuration, and API requests to xotero.
-    The UI host configures the pinned client's API address and credential
-    mode (`include` for separate origins). The release's template helper
-    uses a default client targeting api.zotero.org. A host-side adapter routes
-    template requests to the configured API and adds the CSRF token on writes.
-    In split deployments the proxy forwards OPTIONS to xotero. Task 27
-    supplies the export engine.
+- [x] 31. Document standalone server installation and external UI routing
+  - `nixos-backend-boot` starts the server module without the UI module.
+    `nixos-web-library-reference` installs xotero and
+    `nixosModules.web-library` on separate hosts with TLS. Its API host runs
+    oauth2-proxy with Dex, maps the verified `sub` claim to xotero's identity
+    headers, answers an unauthenticated session request with a `401` the page
+    can read, and forwards preflights to xotero. The README documents the
+    routes and the proxy duties.
+  - The module builds the boot page from the API origin and the sign-in URL.
+    The page sets the credential mode, routes the template request to the
+    API, adds the CSRF token to writes, and shares the token across tabs. The
+    browser checks, the operations check, and the demo serve the same page.
+    See [ADR 0004](adr/0004-web-library-boot-page.md).
 - [ ] 32. Complete the browser compatibility evidence
   - Both HTTPS deployments exercise sign-in, private listing, item creation,
     editing, reload, logout, revocation, and signed attachment reads. The
@@ -491,6 +495,9 @@ remain later milestones.
   the extracted year. Verify full page order with the Task 22b fixtures.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
+- [ ] Let a browser that lost only its session cookie sign in again. While its
+  server session is live, the login is refused until the session expires, up
+  to eight hours later. The reference VM records the 403.
 
 ### P1: operations
 

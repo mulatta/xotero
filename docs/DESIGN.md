@@ -26,6 +26,15 @@ browser or API client
     -> S3-compatible object store (attachment bytes)
 ```
 
+The Web Library runs from its own Nginx host, which can share the API origin
+or use a separate one. `nixosModules.web-library` serves the pinned assets and
+a boot page built from the module's options. The page asks xotero for a
+session through the identity proxy and loads the client with the
+configuration that `/xotero/web/config` returns. It routes the client's
+template request to xotero and adds the session CSRF token to writes. The
+tabs of one browser share that token through `localStorage`. See
+[ADR 0004](adr/0004-web-library-boot-page.md).
+
 ## Repository layout
 
 | Path                  | Contents                                                 |

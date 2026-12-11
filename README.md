@@ -49,6 +49,7 @@ The browser-approved `/keys/sessions` flow can issue keys. See the
 | --- | --- |
 | `packages.<system>.xotero` | Server binary |
 | `nixosModules.xotero` | systemd service, local PostgreSQL, and credentials |
+| `nixosModules.web-library` | Nginx host for the pinned Web Library and its boot page |
 | `packages.<system>.zotero-schema` | Schema served by `/schema`, pinned via Web Library |
 | `packages.<system>.translation-server` | Optional local translation engine for item exports |
 | `overlays.default` | Adds `pkgs.xotero`, `pkgs.zotero-schema`, and `pkgs.translation-server` |
@@ -224,9 +225,13 @@ and create and edit personal items. See the
 [session origin contract](docs/API.md#web-library-session-origins).
 
 On NixOS, use `nixosModules.xotero` for the API and
-`nixosModules.web-library` for the static UI. The latter takes the pinned
-Web Library package and an `indexFile` that boots the client. It does not
-configure the identity proxy or forward API requests for you.
+`nixosModules.web-library` for the UI host. The UI module serves the pinned
+Web Library and a boot page built from its options. The page signs in,
+loads the client configuration from xotero, routes template requests to the
+API, and adds the session CSRF token to writes. Tabs of one browser share the
+token, so a new tab can edit and sign out. The module does not configure TLS,
+the identity proxy, or the API routes. Set TLS on
+`services.nginx.virtualHosts.<hostName>`.
 
 - Serve `/` and `/static/web-library/` at the UI origin. The public entry page
   must not contain an API key or an object storage credential.
@@ -240,6 +245,17 @@ configure the identity proxy or forward API requests for you.
   with `GET /xotero/groups/<id>` and removes a member with
   `DELETE /xotero/groups/<id>/members/<userId>`, as [the API notes](docs/API.md)
   describe.
+- Put the identity proxy's login only in front of `/xotero/web/session`. Set
+  `X-Xotero-OIDC-Subject` to the verified `sub` claim and
+  `X-Xotero-OIDC-Issuer` to the issuer. Answer an unauthenticated request there
+  with `401`. With separate origins, add the UI origin's
+  `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true`
+  to that `401` so the page can read it. The page then opens
+  `services.web-library.signInUrl` and finishes the sign-in when the browser
+  returns.
+- Forward `OPTIONS` requests to xotero without the proxy login. Browsers send
+  preflights without cookies, so a proxy that demands its login there blocks
+  sign-in and every write.
 - If streaming is enabled, forward `/xotero/web/stream` at the API origin
   with WebSocket upgrade support. Preserve the browser's `Origin` and session
   cookies. Use the `streamingApiUrl` returned by `/xotero/web/config`; an empty
@@ -254,17 +270,16 @@ configure the identity proxy or forward API requests for you.
   not carry the API session cookies.
 
 For a split-origin deployment, the API and UI options fit together as shown
-below. This is the module configuration only: provide `bootHtml` (the UI
-bootstrap HTML), runtime credential file paths, TLS, and the trusted proxy
-routes described above. `indexFile` accepts only a Nix store path, so build
-`bootHtml` with a helper such as `pkgs.writeText`. For a shared origin, omit
-`webLibraryOrigin` and use the same host for `publicUrl` and
-`services.web-library.hostName`. This example uses the module's default local PostgreSQL database and peer role.
-If you provision PostgreSQL separately, set `createLocalDatabase = false`
-and supply `services.xotero.database` for that database.
+below. This is the module configuration only. Provide runtime credential file
+paths, TLS, the identity proxy, and the API routes described above. For a
+shared origin, omit `webLibraryOrigin` and `apiOrigin` and use the same host
+for `publicUrl` and `services.web-library.hostName`. This example uses the
+module's default local PostgreSQL database and peer role. If you provision
+PostgreSQL separately, set `createLocalDatabase = false` and supply
+`services.xotero.database` for that database.
 
 ```nix
-{ inputs, bootHtml, credentialFiles, ... }:
+{ inputs, credentialFiles, ... }:
 {
   imports = [ inputs.xotero.nixosModules.xotero inputs.xotero.nixosModules.web-library ];
   nixpkgs.overlays = [ inputs.xotero.overlays.default ];
@@ -287,22 +302,19 @@ and supply `services.xotero.database` for that database.
   services.web-library = {
     enable = true;
     hostName = "library.example.org";
-    indexFile = bootHtml;
+    apiOrigin = "https://api.example.org";
+    signInUrl = "https://api.example.org/oauth2/start?rd=https%3A%2F%2Flibrary.example.org%2F";
   };
 }
 ```
 
-The boot page should load the Web Library bundle only after it has an
-authenticated config response. On `401`, send the user through your identity
-proxy's sign-in flow. Keep the session POST separate from the config GET;
-identity headers belong on the trusted proxy's upstream request, not in the
-page. The [VM boot page](nix/checks/nixos-web-library/host.html) shows the
-config element and bundle load order, with a fixture sign-in flow that must
-not be copied to production.
-
-The [HTTPS VM setup](nix/checks/nixos-web-library/default.nix) exercises both
-origin modes. Its sign-in headers are fixtures, not an OIDC proxy
-configuration for deployment.
+The UI and API hosts can be separate machines. The
+[reference VM](nix/checks/nixos-web-library-reference/default.nix) installs
+xotero on one host and the UI module on another, with TLS on both. Its API
+host runs oauth2-proxy in front of `/xotero/web/session` with Dex as the
+identity provider, and its Nginx configuration shows the claim mapping, the
+`401` answer, and the forwarded preflights. Dex uses a fixture password
+connector there, so take only the routing from it.
 
 ### Personal item updates
 
@@ -381,10 +393,10 @@ PostgreSQL and RustFS in the build sandbox.
 
 `nix run .#demo` boots an x86_64-linux QEMU VM built from the current tree.
 It runs PostgreSQL, RustFS, xotero, and Web Library behind nginx, with the
-boot page from the Web Library test fixture. Use it to try Web Library by hand.
+boot page from `nixosModules.web-library`. Use it to try Web Library by hand.
 
-> **Warning.** The demo signs in every visitor as one fixture user with a fixed
-> bearer token, and its console logs in as root without a password. Its TLS
+> **Warning.** The demo's proxy signs in every visitor as one fixture user, and
+> its console logs in as root without a password. Its TLS
 > key, S3 credentials, and login key sit in the Nix store. Never expose it
 > beyond your machine or use it for production. PDF metadata recognition
 > sends the file name, the document properties, and the text of the first
