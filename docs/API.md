@@ -78,7 +78,7 @@ curl --fail-with-body -H "Zotero-API-Key: ${XOTERO_READ_KEY}" \
 | Request | Current response |
 | --- | --- |
 | `GET /xotero/web/session` | Set the browser binding cookie and return a challenge `csrfToken`. |
-| `POST /xotero/web/session` | Exchange the challenge, browser cookie, exact `Origin`, and verified OIDC claims for a server-side session. Send the challenge as `X-Xotero-CSRF`. The response sets a session cookie and returns `userID` and the session's `csrfToken`. |
+| `POST /xotero/web/session` | Exchange the challenge, browser cookie, exact `Origin`, and verified OIDC claims for a server-side session. Send the challenge as `X-Xotero-CSRF`. The response sets a session cookie and returns `userID` and the session's `csrfToken`. A browser has at most one live session: a login revokes the browser's earlier session and its key, whether or not the request carries that session's cookie. |
 | `POST /xotero/web/session/logout` | Revoke the session and clear the session cookie. Send both cookies, the exact `Origin`, and the session `X-Xotero-CSRF`. |
 | `GET /xotero/me/keys`, `POST /xotero/me/keys`, `DELETE /xotero/me/keys/<id>` | List, issue, or revoke user-owned keys. Creation returns the raw token in `token`. |
 | `/xotero/groups` and `/xotero/groups/<id>/…` | Group management under the caller's session and group authority, including membership and ownership. |

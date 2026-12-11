@@ -499,9 +499,6 @@ remain later milestones.
   the extracted year. Verify full page order with the Task 22b fixtures.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
-- [ ] Let a browser that lost only its session cookie sign in again. While its
-  server session is live, the login is refused until the session expires, up
-  to eight hours later. The reference VM records the 403.
 
 ### P1: operations
 
