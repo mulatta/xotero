@@ -408,6 +408,75 @@ async fn upload_approval_does_not_wait_for_expired_candidate_cleanup() {
 }
 
 #[tokio::test]
+async fn a_conflicting_registration_does_not_wait_for_expired_candidate_cleanup() {
+    let services = Services::dedicated().await;
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let server = start(&services, config(&relay)).await;
+    let hello = md5_hex(HELLO);
+    store(&server, stream(), None, HELLO).await;
+    let expired = authorize(
+        &server,
+        stream(),
+        Some(&hello),
+        OTHER.len(),
+        &md5_hex(OTHER),
+    )
+    .await;
+    let uploaded = expired.form.send(&server.api(), OTHER).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let stale = authorize(
+        &server,
+        stream(),
+        Some(&hello),
+        OTHER.len(),
+        &md5_hex(OTHER),
+    )
+    .await;
+    let uploaded = stale.form.send(&server.api(), OTHER).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    store(&server, stream(), Some(&hello), FIRST).await;
+    relay.hold(Stage::BeforeDelete, &expired.blob);
+    let mark = transition_mark(&server);
+    expire(&server, &expired.blob);
+    let started = Instant::now();
+    let conflict = server
+        .api()
+        .post(&file_path(stream()))
+        .key(&writer())
+        .form(&[("upload", stale.token.as_str())])
+        .timeout(APPROVAL_TIMEOUT)
+        .try_send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "the conflict waited {:?} for the cleanup: {error}",
+                started.elapsed()
+            )
+        });
+    assert_eq!(
+        conflict.status,
+        StatusCode::PRECONDITION_FAILED,
+        "{conflict:?}"
+    );
+    let entered = Event::DeleteEntered(expired.blob.clone());
+    assert!(
+        !relay.events().contains(&entered),
+        "the conflict started the cleanup delete"
+    );
+    relay
+        .wait_until(
+            CLEANUP_TICK_TIMEOUT.saturating_sub(started.elapsed()),
+            "the periodic cleanup delete",
+            |events| events.contains(&entered),
+        )
+        .await;
+    relay.release(Stage::BeforeDelete, &expired.blob);
+    await_transition(&server, mark, "deleted", &expired.blob).await;
+    assert_eq!(rows(&server, &expired.blob), "0");
+    assert_serves(&server, stream(), FIRST).await;
+}
+
+#[tokio::test]
 async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes() {
     let services = Services::dedicated().await;
     let relay = StorageRelay::start(services.s3_endpoint());

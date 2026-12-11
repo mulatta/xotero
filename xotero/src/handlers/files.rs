@@ -117,12 +117,8 @@ pub(crate) async fn file_post(
         .await;
         return match outcome {
             Ok(store::FileRegistrationOutcome::Done(version)) => versioned_no_content(version),
-            Ok(store::FileRegistrationOutcome::Conflict(current)) => {
-                cleanup_pending_uploads(&state).await;
-                conflict(current)
-            }
+            Ok(store::FileRegistrationOutcome::Conflict(current)) => conflict(current),
             Ok(store::FileRegistrationOutcome::InvalidItem) => {
-                cleanup_pending_uploads(&state).await;
                 (StatusCode::CONFLICT, "attachment item changed").into_response()
             }
             Ok(store::FileRegistrationOutcome::InvalidUpload) => {
