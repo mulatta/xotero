@@ -333,7 +333,11 @@ more digits. A string value can have at most 30000 characters. Any other value
 can have at most 30000 characters after PHP `json_encode`, which writes `/` as
 two characters and each non-ASCII UTF-16 unit as six. Group libraries refuse
 `lastPageIndex_*` and `lastRead_*` settings. Settings stored before these rules
-existed stay readable as they are.
+existed stay readable as they are. Deleting an attachment other than a linked
+URL, alone or with its parent, removes its page setting without a deletion
+entry or a library version change: the owner's `lastPageIndex_u_<itemKey>`
+for a personal attachment, and `lastPageIndex_g<groupID>_<itemKey>` from every
+current group member's personal library for a group attachment.
 
 An HTTP 200 object batch reports an outcome for each submitted index.
 `successful` contains the saved object and `success` repeats its key for older
