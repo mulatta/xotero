@@ -5,7 +5,7 @@ use crate::support::api::{Api, HeaderError, Response};
 use crate::support::ids::{ApiToken, GroupId, Library, LibraryId, LibraryVersion, UserId};
 use crate::support::raw;
 use crate::support::seed::{self, BOB, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
-use crate::support::server::{KeySpec, Server, ServerConfig, OWNER};
+use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 use crate::support::settings;
 use crate::support::upload::Upload;
@@ -1077,4 +1077,65 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
 async fn private_group_bulk_settings_accept_an_omitted_version_guard() {
     let (server, keys) = seed::key_auth_server().await;
     settings::verify_bulk_settings(&server.api(), Library::Group(GROUP), &keys.owner.token).await;
+}
+
+#[tokio::test]
+async fn deleting_a_group_file_attachment_drops_every_members_page_setting() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    server.sql(&format!(
+        r#"insert into object (library_id, kind, key, version, data) values
+        ({GROUP_LIBRARY}, 'item', 'GPDF2222', 17,
+         '{{"key":"GPDF2222","version":17,"itemType":"attachment","linkMode":"imported_file"}}'),
+        ({GROUP_LIBRARY}, 'item', 'GLNK2222', 17,
+         '{{"key":"GLNK2222","version":17,"itemType":"attachment","linkMode":"linked_url"}}');
+        insert into setting (library_id, key, version, value)
+        select library_id, key, 1, '1'
+        from (values ({OWNER_LIBRARY}), ({BOB_LIBRARY})) as libraries (library_id)
+        cross join (values ('lastPageIndex_g{GROUP}_GPDF2222'),
+                           ('lastPageIndex_g{GROUP}_GLNK2222'),
+                           ('lastPageIndex_u_GPDF2222')) as keys (key)"#,
+        BOB_LIBRARY = seed::BOB_LIBRARY,
+    ));
+    let personal = || {
+        server.sql(&format!(
+            "select string_agg(id || ':' || version, ',' order by id) from library
+             where id in ({OWNER_LIBRARY}, {})",
+            seed::BOB_LIBRARY
+        ))
+    };
+    let before = personal();
+
+    let deleted = send(
+        &api,
+        Method::DELETE,
+        &Library::Group(GROUP).path("/items?itemKey=GPDF2222,GLNK2222"),
+        &keys.owner.token,
+        Some("17"),
+        None,
+    )
+    .await;
+
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert_eq!(
+        server.sql(&format!(
+            "select string_agg(library_id || ':' || key, ',' order by library_id, key)
+             from setting where library_id in ({OWNER_LIBRARY}, {})",
+            seed::BOB_LIBRARY
+        )),
+        format!(
+            "{o}:lastPageIndex_g{GROUP}_GLNK2222,{o}:lastPageIndex_u_GPDF2222,\
+             {b}:lastPageIndex_g{GROUP}_GLNK2222,{b}:lastPageIndex_u_GPDF2222",
+            b = seed::BOB_LIBRARY,
+            o = OWNER_LIBRARY,
+        )
+    );
+    assert_eq!(personal(), before);
+    assert_eq!(
+        server.sql(&format!(
+            "select count(*) from deletion where library_id in ({OWNER_LIBRARY}, {})",
+            seed::BOB_LIBRARY
+        )),
+        "0"
+    );
 }

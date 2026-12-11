@@ -1200,8 +1200,16 @@ async fn delete_objects(
     }
     for target in targets {
         delete_object(conn, library_id, kind, &target.key, version).await?;
-        if kind == "item" && target.file_attachment && access.group_id.is_none() {
-            super::settings::remove_personal_last_page(conn, library_id, &target.key).await?;
+        if kind == "item" && target.file_attachment {
+            match access.group_id {
+                None => {
+                    super::settings::remove_personal_last_page(conn, library_id, &target.key)
+                        .await?
+                }
+                Some(group_id) => {
+                    super::settings::remove_member_last_pages(conn, group_id, &target.key).await?
+                }
+            }
         }
     }
     Ok(None)

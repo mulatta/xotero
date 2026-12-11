@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use serde_json::{Map, Number, Value};
 use sqlx::{PgConnection, PgExecutor, PgPool, Row};
 
-use crate::domain::{LibraryAccess, LibraryId};
+use crate::domain::{GroupId, LibraryAccess, LibraryId};
 use crate::envelope::LibraryKind;
 
 use super::{guarded_version, no_change, Outcome};
@@ -18,6 +18,23 @@ pub(super) async fn remove_personal_last_page(
         .bind(item_key)
         .execute(conn)
         .await?;
+    Ok(())
+}
+
+pub(super) async fn remove_member_last_pages(
+    conn: &mut PgConnection,
+    group_id: GroupId,
+    item_key: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "delete from setting s using group_memberships m, personal_libraries p
+         where m.group_id = $1 and p.user_id = m.user_id and s.library_id = p.library_id
+           and s.key = 'lastPageIndex_g' || $1 || '_' || $2",
+    )
+    .bind(group_id.get())
+    .bind(item_key)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
