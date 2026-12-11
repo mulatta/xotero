@@ -528,7 +528,7 @@ tags for visible published items.
 Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
 `/items/trash`, `/items/<key>/children`, `/collections/<key>/items`,
 `/collections/<key>/items/top`,
-`/collections`, `/searches`.
+`/collections`, `/collections/top`, `/searches`.
 
 - Listings accept `format=json` (default), `keys` or `versions`. Item listings
   also accept `biblatex`, `bibtex`, `bookmarks`, `coins`, `csljson`, `csv`,
@@ -637,6 +637,10 @@ attachment with an unsupported content type returns 400. A missing parent
 returns 404. A key without note access also receives 404 for a note parent,
 matching xotero's single-item read. Upstream allows that key to list the
 note's attachments.
+
+`/collections/top` lists collections without a parent collection. It accepts
+the `/collections` parameters, and a `collectionKey` selection returns only
+the selected top-level collections.
 
 Collection listings use `/collections/<key>/items` and
 `/collections/<key>/items/top`. These routes accept the item search, filter,
