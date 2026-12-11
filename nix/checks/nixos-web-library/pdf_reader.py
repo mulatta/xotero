@@ -19,6 +19,9 @@ SECOND_PAGE = "Second reader page"
 ANNOTATION = "Stored reader annotation"
 READER_ROOT = UI_ORIGIN + "/static/web-library/reader/"
 SERVER_ERROR = "Received error from Zotero server"
+GROUP_ID = 911
+GROUP_PDF_KEY = "GRPPDF22"
+GROUP_FILENAME = "group-reader-fixture.pdf"
 
 
 def pdf_fixture() -> bytes:
@@ -74,9 +77,8 @@ def seed_reader(pdf: bytes, digest: str) -> None:
         input=pdf,
         check=True,
     )
-    subprocess.run(
-        ["sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-d", "xotero"],
-        input=f"""
+    psql(
+        f"""
             begin;
             insert into object (library_id, kind, key, version, data)
             select library_id, 'item', '{PDF_KEY}', 0, jsonb_build_object(
@@ -101,7 +103,41 @@ def seed_reader(pdf: bytes, digest: str) -> None:
                    {len(pdf)}, 1, 0, '{FILENAME}'
             from personal_libraries where user_id = 101;
             commit;
-        """,
+        """
+    )
+
+
+def seed_group_reader(pdf: bytes, digest: str) -> None:
+    subprocess.run(
+        ["aws", "s3", "cp", "-", f"s3://zotero/{GROUP_FILENAME}"],
+        input=pdf,
+        check=True,
+    )
+    psql(f"""
+        begin;
+        insert into library (id, kind) values ({GROUP_ID}, 'group');
+        insert into groups (id, library_id, owner_user_id, name)
+            values ({GROUP_ID}, {GROUP_ID}, 202, 'Reader group');
+        insert into group_memberships (group_id, user_id, role)
+            values ({GROUP_ID}, 202, 'owner'), ({GROUP_ID}, 101, 'member');
+        insert into object (library_id, kind, key, version, data)
+            values ({GROUP_ID}, 'item', '{GROUP_PDF_KEY}', 0, jsonb_build_object(
+                'key', '{GROUP_PDF_KEY}', 'version', 0, 'itemType', 'attachment',
+                'linkMode', 'imported_file', 'title', '{TITLE}',
+                'filename', '{GROUP_FILENAME}', 'contentType', 'application/pdf',
+                'md5', '{digest}', 'tags', jsonb_build_array()));
+        insert into file (library_id, item_key, md5, blob_md5, filename,
+                          filesize, mtime, version, blob_key)
+            values ({GROUP_ID}, '{GROUP_PDF_KEY}', '{digest}', '{digest}',
+                    '{GROUP_FILENAME}', {len(pdf)}, 1, 0, '{GROUP_FILENAME}');
+        commit;
+    """)
+
+
+def psql(script: str) -> None:
+    subprocess.run(
+        ["sudo", "-u", "xotero", "psql", "-v", "ON_ERROR_STOP=1", "-d", "xotero"],
+        input=script,
         text=True,
         check=True,
     )
@@ -632,10 +668,64 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
     return receipt
 
 
+def check_group_page(api_origin: str) -> int:
+    page_setting = (
+        f"{api_origin}/xotero/web/api/users/101/settings/"
+        f"lastPageIndex_g{GROUP_ID}_{GROUP_PDF_KEY}"
+    )
+    credentials = "same-origin" if api_origin == UI_ORIGIN else "include"
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        library = browser.new_context(
+            service_workers="block", color_scheme="light", locale="en-US"
+        ).new_page()
+        library.goto(UI_ORIGIN)
+        library.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
+        library.get_by_role("button", name="Sign in").click()
+        library.get_by_role("navigation", name="collection tree").locator(
+            f'[role="treeitem"][data-key="g{GROUP_ID}"]'
+        ).click()
+        with library.expect_popup() as opened:
+            library.locator(f'[role="row"][data-key="{GROUP_PDF_KEY}"]').get_by_text(
+                TITLE, exact=True
+            ).dblclick()
+        popup = opened.value
+        reader = popup.frame_locator(".reader-wrapper iframe")
+        viewer = reader.frame_locator("#primary-view iframe")
+        assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0])
+        reader.get_by_role("tab", name="Show Thumbnails").click()
+        with popup.expect_response(
+            lambda r: (
+                matches(r, page_setting, "PUT")
+                and r.request.post_data_json == {"value": 1}
+            )
+        ) as page_saved:
+            reader.locator('#thumbnailsView [data-page-index="1"]').click()
+        assert_page(viewer, 2, SECOND_PAGE, [0, 0, 255])
+        status = page_saved.value.status
+        assert status == 204, status
+        expect(popup.get_by_text(SERVER_ERROR)).to_have_count(0)
+        stored_page = popup.evaluate(
+            """async ({url, credentials}) => {
+                const response = await fetch(url, {credentials, cache: "no-store"});
+                if (!response.ok) throw new Error(String(response.status));
+                return response.json();
+            }""",
+            {"url": page_setting, "credentials": credentials},
+        )
+        assert stored_page["value"] == 1, stored_page
+        browser.close()
+    psql(f"delete from group_memberships where group_id = {GROUP_ID} and user_id = 101")
+    return status
+
+
 if __name__ == "__main__":
     payload = pdf_fixture()
     md5 = hashlib.md5(payload, usedforsecurity=False).hexdigest()
     seed_reader(payload, md5)
-    receipt = json.dumps(check_reader(sys.argv[1], payload, md5))
+    result = check_reader(sys.argv[1], payload, md5)
+    seed_group_reader(payload, md5)
+    result["groupLastPageIndexStatus"] = check_group_page(sys.argv[1])
+    receipt = json.dumps(result)
     Path("/tmp/web-library-pdf-reader.json").write_text(receipt + "\n")
     print(receipt, flush=True)
