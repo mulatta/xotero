@@ -250,6 +250,7 @@ async fn run(command: Command) {
     let state = AppState {
         stream: stream.clone(),
         uploads: Arc::new(tokio::sync::Semaphore::new(config.upload_concurrency)),
+        request_bodies: Arc::new(tokio::sync::Semaphore::new(config.request_body_budget)),
         exporter: config
             .translation_addr
             .map(crate::handlers::exports::Exporter::new)

@@ -1,3 +1,4 @@
+mod body_budget;
 mod file_contracts;
 mod files;
 mod fulltext;

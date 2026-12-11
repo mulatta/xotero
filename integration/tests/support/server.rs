@@ -31,6 +31,7 @@ pub struct ServerConfig {
     pub database_pool_limits: Option<DatabasePoolLimits>,
     pub upload_timeout: Option<u32>,
     pub upload_concurrency: Option<u32>,
+    pub request_body_budget_bytes: Option<usize>,
 }
 
 pub struct DatabasePoolLimits {
@@ -73,6 +74,7 @@ impl ServerConfig {
             database_pool_limits: None,
             upload_timeout: None,
             upload_concurrency: None,
+            request_body_budget_bytes: None,
         }
     }
 
@@ -121,6 +123,9 @@ impl ServerConfig {
         }
         if let Some(permits) = self.upload_concurrency {
             env.push(("XOTERO_UPLOAD_CONCURRENCY", permits.to_string()));
+        }
+        if let Some(bytes) = self.request_body_budget_bytes {
+            env.push(("XOTERO_REQUEST_BODY_BUDGET_BYTES", bytes.to_string()));
         }
         if let Some(limits) = &self.database_pool_limits {
             env.push((

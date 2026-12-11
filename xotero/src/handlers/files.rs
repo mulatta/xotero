@@ -424,6 +424,7 @@ pub(crate) async fn file_patch(
     let patch = match timeout_at(
         deadline,
         crate::http::middleware::buffered_body(
+            &state.request_bodies,
             body,
             &parts.headers,
             MAX_PDF_DELTA_BYTES.min(limit as usize),
@@ -432,7 +433,7 @@ pub(crate) async fn file_patch(
     .await
     {
         Ok(Ok(patch)) => patch,
-        Ok(Err(status)) => return status.into_response(),
+        Ok(Err(error)) => return error.into_response(),
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     if !bounded_delta(&patch, source_size as usize, target_size as usize) {

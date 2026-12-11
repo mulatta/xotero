@@ -10,7 +10,7 @@ use crate::domain::{
     AdminAction, AdminAudit, CreateUser, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
 use crate::error::database_failure;
-use crate::http::middleware::buffered_body;
+use crate::http::middleware::{buffered_body, BodyError};
 use crate::{store, AppState};
 
 fn failure() -> Response {
@@ -115,9 +115,11 @@ async fn handle(state: &AppState, request: Request) -> Response {
     }
     // Admission precedes even the first body poll, but is not authorization for
     // a later mutation. No locks or database transaction span body collection.
-    let bytes = match buffered_body(body, &parts.headers, 1024 * 1024).await {
+    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, 1024 * 1024).await
+    {
         Ok(bytes) => bytes,
-        Err(status) => return deny(state, (action, &audit), status).await,
+        Err(BodyError::Rejected(status)) => return deny(state, (action, &audit), status).await,
+        Err(busy) => return busy.into_response(),
     };
     let mutation = match parse(action, &bytes) {
         Ok(mutation) => mutation,

@@ -49,6 +49,7 @@ pub(crate) struct AppState {
     pub(crate) stream: Option<Arc<crate::stream::Stream>>,
     pub(crate) storage: Arc<s3::Storage>,
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
+    pub(crate) request_bodies: Arc<tokio::sync::Semaphore>,
     pub(crate) exporter: Option<Arc<crate::handlers::exports::Exporter>>,
 }
 
@@ -535,6 +536,7 @@ mod body_tests {
             upload_parts: 2,
             upload_max_bytes: 256 * 1024 * 1024,
             upload_timeout: Duration::from_secs(300),
+            request_body_budget: 1024 * 1024 * 1024,
             translation_addr: None,
             streaming: false,
         };
@@ -546,6 +548,7 @@ mod body_tests {
                 .unwrap(),
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
+            request_bodies: Arc::new(tokio::sync::Semaphore::new(1024 * 1024 * 1024)),
             exporter: None,
         }
     }

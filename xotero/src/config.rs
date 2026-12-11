@@ -28,6 +28,7 @@ pub(crate) struct Config {
     pub(crate) upload_parts: usize,
     pub(crate) upload_max_bytes: u64,
     pub(crate) upload_timeout: std::time::Duration,
+    pub(crate) request_body_budget: usize,
 }
 
 #[derive(Clone)]
@@ -164,8 +165,21 @@ impl Config {
                 "XOTERO_UPLOAD_TIMEOUT",
                 300,
             )),
+            request_body_budget: request_body_budget(),
         }
     }
+}
+
+fn request_body_budget() -> usize {
+    let name = "XOTERO_REQUEST_BODY_BUDGET_BYTES";
+    let bytes = positive_env(name, 1024 * 1024 * 1024);
+    let body_and_decoded = 2 * crate::http::middleware::MAX_BODY;
+    assert!(
+        (body_and_decoded..=tokio::sync::Semaphore::MAX_PERMITS).contains(&bytes),
+        "{name} must be from {body_and_decoded} to {} bytes",
+        tokio::sync::Semaphore::MAX_PERMITS
+    );
+    bytes
 }
 
 pub(crate) fn database_url() -> String {
@@ -533,6 +547,7 @@ mod tests {
         }
         let keys = load_keys();
         DatabasePool::from_env();
+        request_body_budget();
         for name in [
             "XOTERO_UPLOAD_CONCURRENCY",
             "XOTERO_UPLOAD_PARTS",
@@ -578,6 +593,21 @@ mod tests {
                 .status
                 .success());
         }
+    }
+
+    #[test]
+    fn request_body_budget_holds_the_largest_body_and_its_decoded_copy() {
+        let name = "XOTERO_REQUEST_BODY_BUDGET_BYTES";
+        let floor = 2 * crate::http::middleware::MAX_BODY;
+        let below = (floor - 1).to_string();
+        let above = (tokio::sync::Semaphore::MAX_PERMITS + 1).to_string();
+        for value in ["0", "-1", "", "invalid", below.as_str(), above.as_str()] {
+            let result = key_loader_child(Some((name, value.as_ref())));
+            assert!(!result.status.success(), "{name} accepted {value:?}");
+        }
+        assert!(key_loader_child(Some((name, floor.to_string().as_ref())))
+            .status
+            .success());
     }
 
     #[test]

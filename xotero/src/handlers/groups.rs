@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use crate::domain::{GroupId, RequestContext, UserId};
 use crate::error::{database_failure, server_error};
 use crate::http::headers::{header_value, link_header, version_headers};
+use crate::http::middleware::{buffered_body, BodyError};
 use crate::query::{Format, ListKind, Listing, Params};
 use crate::{store, AppState};
 
@@ -250,11 +251,14 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     if let Err(error) = guard.admit().await {
         return database_failure(&error, management_failure);
     }
-    let bytes =
-        match crate::http::middleware::buffered_body(body, &parts.headers, 1024 * 1024).await {
-            Ok(bytes) => bytes,
-            Err(status) => return deny_management(state, &audit, target, status).await,
-        };
+    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, 1024 * 1024).await
+    {
+        Ok(bytes) => bytes,
+        Err(BodyError::Rejected(status)) => {
+            return deny_management(state, &audit, target, status).await
+        }
+        Err(busy) => return busy.into_response(),
+    };
     let changes = match action {
         GroupAction::SetMember => {
             let Ok(input) = serde_json::from_slice::<MembershipChange>(&bytes) else {

@@ -11,6 +11,7 @@ use crate::domain::{
     AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, RequestContext, UserId,
 };
 use crate::error::{database_failure, server_error};
+use crate::http::middleware::{buffered_body, BodyError};
 use crate::{store, AppState};
 
 /// Zotero omits false permission fields and empty access families.
@@ -217,11 +218,13 @@ async fn handle(state: &AppState, request: Request) -> Response {
                 return database_failure(&error, failure);
             }
             let bytes =
-                match crate::http::middleware::buffered_body(body, &parts.headers, 1024 * 1024)
-                    .await
+                match buffered_body(&state.request_bodies, body, &parts.headers, 1024 * 1024).await
                 {
                     Ok(bytes) => bytes,
-                    Err(status) => return denied(state, &audit, action, target, status).await,
+                    Err(BodyError::Rejected(status)) => {
+                        return denied(state, &audit, action, target, status).await
+                    }
+                    Err(busy) => return busy.into_response(),
                 };
             let input: CreateKey = match serde_json::from_slice::<CreateKey>(&bytes) {
                 Ok(input) if input.valid() => input,
