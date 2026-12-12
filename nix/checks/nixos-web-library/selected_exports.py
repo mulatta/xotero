@@ -10,7 +10,7 @@ from origin_links import UI_ORIGIN, check_session_read, launch_browser
 from playwright.sync_api import expect, sync_playwright
 
 
-def books(fmt: str, body: bytes) -> list[tuple[str, str, str]]:
+def books(fmt: str, body: bytes, ids: dict[str, str]) -> list[tuple[str, str, str]]:
     text = body.decode("utf-8-sig")
     result = []
     if fmt == "csljson":
@@ -18,6 +18,7 @@ def books(fmt: str, body: bytes) -> list[tuple[str, str, str]]:
         assert isinstance(rows, list)
         for row in rows:
             assert row["type"] == "book"
+            assert row["id"] == ids[row["title"]], (row["title"], row["id"])
             (author,) = row["author"]
             ((year,),) = row["issued"]["date-parts"]
             result.append(
@@ -67,6 +68,10 @@ def main(api_origin: str, csl_only: bool, group: bool) -> None:
         ]
     )
     library = "groups/910" if group else "users/101"
+    ids = {
+        expected[0][0]: f"{api_origin}/{library}/items/PARENT22",
+        expected[1][0]: f"{api_origin}/{library}/items/PARENT33",
+    }
     endpoint = f"{api_origin}/xotero/web/api/{library}/items"
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
@@ -164,14 +169,8 @@ def main(api_origin: str, csl_only: bool, group: bool) -> None:
                 response.url,
             )
             assert body and body == bytes(wire), fmt
-            actual = books(fmt, body)
+            actual = books(fmt, body, ids)
             assert actual == expected, (fmt, actual)
-            if fmt == "csljson":
-                ids = sorted(row["id"] for row in json.loads(body))
-                assert ids == [
-                    f"{api_origin}/{library}/items/{key}"
-                    for key in ("PARENT22", "PARENT33")
-                ], ids
             print(download.suggested_filename, len(body), actual)
         browser.close()
 
