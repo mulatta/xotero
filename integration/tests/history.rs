@@ -206,6 +206,12 @@ pub(super) async fn replay(listing: &Listing, fixture: &Fixture) {
     query.push(("start".to_owned(), "0".to_owned()));
     let version = response.version().expect("listing version");
     let total = sequence.len().to_string();
+    let limit = query
+        .iter()
+        .find(|(name, _)| name == "limit")
+        .map(|(_, limit)| limit.parse::<usize>().expect("numeric page size"))
+        .filter(|limit| *limit > 0)
+        .unwrap_or(sequence.len());
     let mut page = Some(url(&query));
     let mut seen = Vec::new();
     while let Some(next) = page {
@@ -224,7 +230,11 @@ pub(super) async fn replay(listing: &Listing, fixture: &Fixture) {
             "{contract} {next}"
         );
         let keys = listed_keys(format, &response);
-        assert!(!keys.is_empty() || sequence.is_empty(), "{contract} {next}");
+        assert_eq!(
+            keys.len(),
+            limit.min(sequence.len() - seen.len()),
+            "{contract} {next}"
+        );
         seen.extend(keys);
         page = next_link(response.header("Link").unwrap_or_default()).map(|next| {
             Url::parse(&next).unwrap_or_else(|error| panic!("{contract} next {next}: {error}"))

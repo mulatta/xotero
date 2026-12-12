@@ -538,7 +538,7 @@ async fn standalone_note_titles_sort_with_book_titles() {
     }
 }
 
-async fn check_item_order(rows: Value, sort: &str, expected: &[&str]) {
+async fn check_item_order(rows: Value, sort: &str, name: &str, expected: &[&str]) {
     let listing = listing_server().await;
     let server = &listing.server;
     let key = &listing.key;
@@ -556,6 +556,7 @@ async fn check_item_order(rows: Value, sort: &str, expected: &[&str]) {
             &[("sort", sort), ("direction", "asc")],
         )
         .await;
+        replay_order(&listing, scope, name).await;
     }
 }
 
@@ -570,6 +571,7 @@ async fn mapped_titles_sort_with_book_titles() {
     check_item_order(
         rows,
         "title",
+        "mapped-titles",
         &["BKRT2222", "CASE2222", "STAT2222", "EMAIL222"],
     )
     .await;
@@ -586,6 +588,7 @@ async fn mapped_dates_sort_with_book_dates() {
     check_item_order(
         rows,
         "date",
+        "mapped-dates",
         &["BKRT2222", "CASE2222", "STAT2222", "PTNT2222"],
     )
     .await;
@@ -605,6 +608,7 @@ async fn dates_within_a_year_sort_by_month_and_day() {
     check_item_order(
         rows,
         "date",
+        "month-day",
         &[
             "UNDT2222", "PAST2222", "YEAR2222", "EARL2222", "LATE2222", "FEBR2222", "FALL2222",
         ],
