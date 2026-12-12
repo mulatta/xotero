@@ -331,6 +331,15 @@ The [selection tests](../integration/tests/selection.rs) check the
 lists and across page boundaries. Free-form dates such as `March 2009`
 still sort by year in xotero.
 
+For `sort=addedBy`, the pinned dataserver
+[looks up group creators](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L286-L319)
+by [display name](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Users.inc.php#L238-L246)
+and [falls back to the date added](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L583-L590)
+when it finds none. This is a source finding. xotero used the date for
+every group. The [group tests](../integration/tests/groups.rs) distinguish
+display names from usernames and check unknown creators, filtered results,
+page offsets and the personal library fallback.
+
 ### Publications listings
 
 The personal fixture used to include a next link for a single result

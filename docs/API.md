@@ -701,6 +701,11 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   be `asc` or `desc`; otherwise the same `400`. Without `direction`, date
   fields sort descending and other fields ascending. Ties order by object
   version, then key, in the same direction.
+- For group items, `sort=addedBy` uses the display name in
+  `meta.createdByUser.name`. Items without a known creator come last in
+  ascending order and first in descending order. Personal libraries and
+  groups with no known creators use `dateAdded` instead. The default
+  direction for `addedBy` remains ascending in both cases.
 - For item `sort=title`, cases use `caseName`, email uses `subject`, and
   statutes use `nameOfAct`. A note without a title uses the first line of its
   text, capped at 79 UTF-8 bytes. For an untitled letter, the sort key uses
