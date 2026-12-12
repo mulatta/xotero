@@ -4,12 +4,105 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from group_navigation import sign_in_group_user
 from guest_sql import sql
-from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser
-from playwright.sync_api import Page, Response, expect, sync_playwright
+from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser, web_get
+from playwright.sync_api import Browser, Page, Response, expect, sync_playwright
 
 KEY = "TRSHBK22"
 TITLE = "Book for Trash and Restore"
+
+
+def observe_other_group_version(page: Page, api_origin: str, version: int) -> None:
+    group_item = api_origin + "/xotero/web/api/groups/909/items/GRPBQQK2"
+    group_version = str(version + 100)
+    page.route(
+        group_item,
+        lambda route: route.fulfill(
+            status=204,
+            headers={
+                "Access-Control-Allow-Origin": UI_ORIGIN,
+                "Access-Control-Allow-Credentials": "true",
+                "Access-Control-Expose-Headers": "Last-Modified-Version",
+                "Last-Modified-Version": group_version,
+            },
+        ),
+    )
+    version_after_group_edit = page.evaluate(
+        """async url => {
+            const response = await fetch(url, {method: "PATCH"});
+            return [response.status, response.headers.get("Last-Modified-Version")];
+        }""",
+        group_item,
+    )
+    assert version_after_group_edit == [204, group_version], version_after_group_edit
+    page.unroute(group_item)
+
+
+def check_group_trash(browser: Browser, api_origin: str) -> None:
+    version = int(
+        sql(f"""
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', '{KEY}', l.version, jsonb_build_object(
+            'key', '{KEY}', 'version', l.version, 'itemType', 'book',
+            'title', '{TITLE}', 'deleted', 0)
+        from groups g join library l on l.id = g.library_id
+        where g.id = 910 returning version;
+    """)
+    )
+    page = sign_in_group_user(browser, api_origin, "owner", 202)
+    items = api_origin + "/xotero/web/api/groups/910/items"
+    tree = page.get_by_role("navigation", name="collection tree")
+    group = tree.locator('[role="treeitem"][data-key="g910"]')
+    book = page.locator(f'[role="row"][data-key="{KEY}"]')
+    for deleted in (1, 0, 1):
+        if deleted:
+            group.click()
+            action = "Move To Trash"
+        else:
+            action = "Restore to Library"
+        book.get_by_text(TITLE, exact=True).click()
+        with page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.partition("?")[0] == items
+        ) as saved:
+            page.get_by_title(action, exact=True).click()
+        response = saved.value
+        assert response.status == 200, response.status
+        assert response.request.post_data_json == [{"key": KEY, "deleted": deleted}]
+        assert response.request.header_value("if-unmodified-since-version") == str(
+            version
+        )
+        version += 1
+        assert int(response.headers["last-modified-version"]) == version
+        assert response.json()["successful"]["0"]["data"]["deleted"] == deleted
+        expect(book).to_have_count(0)
+        if deleted:
+            if group.get_attribute("aria-expanded") == "false":
+                group.get_by_title("Expand", exact=True).click()
+            tree.locator(f'[id="{group.get_attribute("aria-owns")}"]').get_by_role(
+                "treeitem", name="Trash", exact=True
+            ).click()
+    with page.expect_response(
+        lambda r: r.url.partition("?")[0] == items + "/trash"
+    ) as listing:
+        page.reload()
+    assert listing.value.header_value("last-modified-version") == str(version)
+    observe_other_group_version(page, api_origin, version)
+    book.get_by_text(TITLE, exact=True).click()
+    with page.expect_response(
+        lambda r: r.request.method == "DELETE" and r.url.partition("?")[0] == items
+    ) as removed:
+        page.get_by_title("Delete Permanently", exact=True).click()
+    response = removed.value
+    assert response.status == 204, response.status
+    assert response.header_value("last-modified-version") == str(version + 1)
+    assert response.request.header_value("if-unmodified-since-version") == str(version)
+    assert parse_qs(urlsplit(response.url).query)["itemKey"] == [KEY]
+    expect(book).to_have_count(0)
+    deleted_items = web_get(
+        page, items.removesuffix("/items") + f"/deleted?since={version}", "include"
+    )
+    assert deleted_items["items"] == [KEY]
 
 
 def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
@@ -293,29 +386,7 @@ def check_consecutive_deletes(page: Page, api_origin: str) -> None:
     ) as listing:
         page.get_by_role("treeitem", name="Trash", exact=True).click()
     version = int(listing.value.headers["last-modified-version"])
-    group_item = api_origin + "/xotero/web/api/groups/909/items/GRPBQQK2"
-    group_version = str(version + 100)
-    page.route(
-        group_item,
-        lambda route: route.fulfill(
-            status=204,
-            headers={
-                "Access-Control-Allow-Origin": UI_ORIGIN,
-                "Access-Control-Allow-Credentials": "true",
-                "Access-Control-Expose-Headers": "Last-Modified-Version",
-                "Last-Modified-Version": group_version,
-            },
-        ),
-    )
-    version_after_group_edit = page.evaluate(
-        """async url => {
-            const response = await fetch(url, {method: "PATCH"});
-            return [response.status, response.headers.get("Last-Modified-Version")];
-        }""",
-        group_item,
-    )
-    assert version_after_group_edit == [204, group_version], version_after_group_edit
-    page.unroute(group_item)
+    observe_other_group_version(page, api_origin, version)
     for key in ("TWQDEL22", "TWQDEL23"):
         row = page.locator(f'[role="row"][data-key="{key}"]')
         row.click()
@@ -332,15 +403,18 @@ def check_consecutive_deletes(page: Page, api_origin: str) -> None:
 
 
 if __name__ == "__main__":
-    receipt: list[dict] = []
-    try:
-        with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
-            browser = launch_browser(playwright, data)
-            context = browser.new_context(service_workers="block")
-            check_item_trash(context.new_page(), sys.argv[1], receipt)
-            check_consecutive_deletes(browser.new_page(), sys.argv[1])
-            browser.close()
-    finally:
-        Path("/tmp/web-library-item-trash.json").write_text(
-            json.dumps(receipt, indent=2) + "\n"
-        )
+    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        browser = launch_browser(playwright, data)
+        if sys.argv[2:] == ["--group"]:
+            check_group_trash(browser, sys.argv[1])
+        else:
+            receipt: list[dict] = []
+            try:
+                context = browser.new_context(service_workers="block")
+                check_item_trash(context.new_page(), sys.argv[1], receipt)
+                check_consecutive_deletes(browser.new_page(), sys.argv[1])
+            finally:
+                Path("/tmp/web-library-item-trash.json").write_text(
+                    json.dumps(receipt, indent=2) + "\n"
+                )
+        browser.close()

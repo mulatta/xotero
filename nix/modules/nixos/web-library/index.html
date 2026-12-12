@@ -52,16 +52,7 @@
     function configureLibraryFetch(userID) {
       const apiPath = "/xotero/web/api";
       const libraryPath = apiPath + "/users/" + userID;
-      const itemsPath = libraryPath + "/items";
-      let libraryVersion;
-      function rememberVersion(response) {
-        const version = response.headers.get("Last-Modified-Version");
-        if (response.ok && version !== null && /^\d+$/.test(version) &&
-            (libraryVersion === undefined || BigInt(version) > BigInt(libraryVersion))) {
-          libraryVersion = version;
-        }
-        return response;
-      }
+      const versions = new Map();
       window.fetch = (input, init) => {
         if (typeof input !== "string") {
           return send(input, init);
@@ -72,14 +63,24 @@
             url.pathname === "/items/new") {
           return apiFetch(apiPath + url.pathname + url.search, init);
         }
-        if (method === "GET" && url.origin === apiOrigin && url.pathname === itemsPath + "/trash") {
+        const personal = url.pathname.startsWith(libraryPath + "/");
+        const library = personal ? libraryPath :
+          url.pathname.match(/^\/xotero\/web\/api\/groups\/[1-9][0-9]*(?=\/)/)?.[0];
+        const resource = library ? url.pathname.slice(library.length) : "";
+        function rememberVersion(response) {
+          const version = response.headers.get("Last-Modified-Version");
+          const previous = versions.get(library);
+          if (response.ok && version !== null && /^\d+$/.test(version) &&
+              (previous === undefined || BigInt(version) > BigInt(previous))) {
+            versions.set(library, version);
+          }
+          return response;
+        }
+        if (method === "GET" && url.origin === apiOrigin && resource === "/items/trash") {
           return send(input, init).then(rememberVersion);
         }
-        const deleteItems = method === "DELETE" && url.pathname === itemsPath &&
+        const deleteItems = method === "DELETE" && resource === "/items" &&
           url.searchParams.has("itemKey");
-        const personal = url.pathname.startsWith(libraryPath + "/");
-        const resource = personal ? url.pathname.slice(libraryPath.length) :
-          url.pathname.match(/^\/xotero\/web\/api\/groups\/[1-9][0-9]*(\/.*)$/)?.[1] ?? "";
         const readerSetting = /^\/settings\/(readerCustomThemes|lastPageIndex_(u|g[1-9][0-9]*)_[A-Z0-9]{8})$/;
         const token = csrfToken();
         if (token && url.origin === apiOrigin &&
@@ -94,12 +95,13 @@
              (method === "PATCH" &&
               /^\/(items\/[2-9A-NP-Z]{8}(\/file)?|collections\/[2-9A-NP-Z]{8})$/.test(resource)))) {
           const headers = new Headers(init?.headers);
+          const libraryVersion = versions.get(library);
           if (deleteItems && libraryVersion && !headers.has("If-Unmodified-Since-Version")) {
             headers.set("If-Unmodified-Since-Version", libraryVersion);
           }
           headers.set("X-Xotero-CSRF", token);
           const response = apiFetch(url.pathname + url.search, { ...init, headers });
-          return personal ? response.then(rememberVersion) : response;
+          return response.then(rememberVersion);
         }
         if (method === "POST" && init?.body instanceof ArrayBuffer) {
           const headers = new Headers();

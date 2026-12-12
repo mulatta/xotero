@@ -854,6 +854,11 @@ with subtest("A group member sees the tag color an owner assigns and removes"):
         f"cd /etc/xotero-test && python -m item_tags {shlex.quote(api_origin)} --group"
     )
 
+with subtest("A group owner restores and permanently deletes a book"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m item_trash {shlex.quote(api_origin)} --group"
+    )
+
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
     machine.succeed(

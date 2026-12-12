@@ -652,6 +652,39 @@
           25.22
         ]
       },
+      "item_trash-group": {
+        "requests": {
+          "api-read": [
+            17,
+            17
+          ],
+          "api-write": [
+            5,
+            5
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            99,
+            99
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          8.97,
+          8.48,
+          7.57
+        ]
+      },
       "large_pdf": {
         "requests": {
           "api-read": [
@@ -812,38 +845,38 @@
       "pdf_reader": {
         "requests": {
           "api-read": [
-            69,
-            69
+            83,
+            89
           ],
           "api-write": [
-            15,
-            15
+            19,
+            19
           ],
           "document": [
-            11,
-            11
+            13,
+            13
           ],
           "session": [
-            18,
-            18
+            20,
+            20
           ],
           "static": [
-            198,
-            198
+            222,
+            222
           ],
           "storage": [
-            8,
-            8
+            10,
+            10
           ],
           "stream": [
-            8,
-            8
+            10,
+            10
           ]
         },
         "seconds": [
-          49.32,
-          49.12,
-          47.78
+          57.58,
+          58.68,
+          55.71
         ]
       },
       "pdf_recognition": {
@@ -1752,6 +1785,39 @@
           24.74
         ]
       },
+      "item_trash-group": {
+        "requests": {
+          "api-read": [
+            17,
+            17
+          ],
+          "api-write": [
+            5,
+            5
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            98,
+            99
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          8.68,
+          8.45,
+          7.54
+        ]
+      },
       "large_pdf": {
         "requests": {
           "api-read": [
@@ -1879,38 +1945,38 @@
       "pdf_reader": {
         "requests": {
           "api-read": [
-            69,
-            72
+            86,
+            89
           ],
           "api-write": [
-            15,
-            15
+            19,
+            19
           ],
           "document": [
-            11,
-            11
+            13,
+            13
           ],
           "session": [
-            18,
-            18
+            20,
+            20
           ],
           "static": [
-            198,
-            198
+            222,
+            222
           ],
           "storage": [
-            8,
-            8
+            10,
+            10
           ],
           "stream": [
-            8,
-            8
+            10,
+            10
           ]
         },
         "seconds": [
-          47.6,
-          48.09,
-          47.06
+          57.09,
+          56.83,
+          55.01
         ]
       },
       "pdf_recognition": {

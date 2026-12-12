@@ -7,7 +7,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from origin_links import UI_ORIGIN, launch_browser, web_get
-from playwright.sync_api import FrameLocator, Request, Response, expect, sync_playwright
+from playwright.sync_api import (
+    BrowserContext,
+    FrameLocator,
+    Page,
+    Request,
+    Response,
+    expect,
+    sync_playwright,
+)
 
 PDF_KEY = "WEBPDF22"
 ANNOTATION_KEY = "WEBANN22"
@@ -130,6 +138,11 @@ def seed_group_reader(pdf: bytes, digest: str) -> None:
                           filesize, mtime, version, blob_key)
             values ({GROUP_ID}, '{GROUP_PDF_KEY}', '{digest}', '{digest}',
                     '{GROUP_FILENAME}', {len(pdf)}, 1, 0, '{GROUP_FILENAME}');
+        insert into object (library_id, kind, key, version, created_by_user_id, data)
+            select {GROUP_ID}, 'item', key, version, 202,
+                   jsonb_set(data, '{{parentItem}}', '"{GROUP_PDF_KEY}"')
+            from object join personal_libraries using (library_id)
+            where user_id = 101 and kind = 'item' and key = '{ANNOTATION_KEY}';
         commit;
     """)
 
@@ -170,6 +183,27 @@ def assert_page(
 
 def matches(response: Response, url: str, method: str = "GET") -> bool:
     return response.url.split("?", 1)[0] == url and response.request.method == method
+
+
+def saves_comment(response: Response, items: str, key: str, comment: str) -> bool:
+    if not matches(response, items, "POST"):
+        return False
+    changes = response.request.post_data_json
+    return isinstance(changes, list) and any(
+        change.get("key") == key and change.get("annotationComment") == comment
+        for change in changes
+    )
+
+
+def watch_item_deletions(
+    context: Page | BrowserContext, items: str, keys: list[list[str]]
+) -> None:
+    def record(request: Request) -> None:
+        if request.method == "DELETE" and request.url.partition("?")[0] == items:
+            query = parse_qs(urlsplit(request.url).query, keep_blank_values=True)
+            keys.append(query.get("itemKey", []))
+
+    context.on("request", record)
 
 
 def posted_annotation(response: Response) -> dict:
@@ -333,12 +367,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
 
         deletion_keys: list[list[str]] = []
 
-        def record_deletion(request: Request) -> None:
-            if request.method == "DELETE" and request.url.partition("?")[0] == items:
-                query = parse_qs(urlsplit(request.url).query, keep_blank_values=True)
-                deletion_keys.append(query.get("itemKey", []))
-
-        popup.on("request", record_deletion)
+        watch_item_deletions(popup, items, deletion_keys)
         reader.locator("button.toolbar-button.note").click()
         with popup.expect_response(lambda r: matches(r, items, "POST")) as created:
             viewer.locator('.page[data-page-number="1"] .textLayer').click()
@@ -643,7 +672,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         fresh = browser.new_context(
             service_workers="block", color_scheme="light", locale="en-US"
         )
-        fresh.on("request", record_deletion)
+        watch_item_deletions(fresh, items, deletion_keys)
         second = fresh.new_page()
         second.goto(UI_ORIGIN)
         second.get_by_role("button", name="Sign in").click()
@@ -717,6 +746,96 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
     return receipt
 
 
+def check_group_annotations(popup: Page, api_origin: str, credentials: str) -> None:
+    reader = popup.frame_locator(".reader-wrapper iframe")
+    viewer = reader.frame_locator("#primary-view iframe")
+    items = f"{api_origin}/xotero/web/api/groups/{GROUP_ID}/items"
+    deletions: list[list[str]] = []
+    watch_item_deletions(popup, items, deletions)
+    other = reader.locator(f'[data-sidebar-annotation-id="{ANNOTATION_KEY}"]')
+    expect(other.get_by_text(ANNOTATION, exact=True)).to_be_visible()
+    other.locator("header").click()
+    expect(
+        reader.locator(f'[data-sidebar-annotation-id="{ANNOTATION_KEY}"].selected')
+    ).to_be_visible()
+    expect(other.locator(".author")).to_have_text("Zoe Owner")
+    expect(other.locator("button.more")).to_be_disabled()
+    expect(other.locator(".comment [aria-readonly=true]")).to_be_visible()
+    popup.keyboard.press("Delete")
+    expect(other).to_be_visible()
+
+    reader.locator("button.toolbar-button.note").click()
+    with popup.expect_response(lambda r: matches(r, items, "POST")) as created:
+        viewer.locator('.page[data-page-number="1"] .textLayer').click()
+    assert created.value.status == 200, created.value.status
+    batch = created.value.json()
+    assert not batch["failed"]
+    saved = batch["successful"]["0"]
+    key = saved["key"]
+    assert saved["data"]["annotationType"] == "note"
+    assert saved["data"]["parentItem"] == GROUP_PDF_KEY
+    assert saved["meta"]["createdByUser"]["id"] == 101
+    assert not deletions, deletions
+    own = reader.locator(f'[data-sidebar-annotation-id="{key}"]')
+    expect(own.locator("button.more")).to_be_enabled()
+    comment = "Review this section"
+    with popup.expect_response(
+        lambda r: saves_comment(r, items, key, comment)
+    ) as edited:
+        own.locator(".comment [contenteditable=true]").fill(comment)
+    assert edited.value.status == 200, edited.value.status
+    changes = edited.value.json()
+    assert not changes["failed"], changes["failed"]
+    update = changes["successful"]["0"]
+    assert update["key"] == key and update["version"] > saved["version"]
+
+    psql(f"update groups set library_editing='admins' where id={GROUP_ID}")
+    popup.reload()
+    expect(own.get_by_text(comment, exact=True)).to_be_visible()
+    expect(own.locator(".comment [aria-readonly=true]")).to_be_visible()
+    expect(own.locator("button.more")).to_be_disabled()
+    for tool in ("highlight", "underline", "note", "text", "area", "ink"):
+        expect(reader.locator(f"button.toolbar-button.{tool}")).to_be_disabled()
+    own.locator("header").click()
+    expect(
+        reader.locator(f'[data-sidebar-annotation-id="{key}"].selected')
+    ).to_be_visible()
+    popup.keyboard.press("Delete")
+    expect(own).to_be_visible()
+
+    psql(f"update groups set library_editing='members' where id={GROUP_ID}")
+    popup.reload()
+    expect(own.get_by_text(comment, exact=True)).to_be_visible()
+    expect(own.locator("button.more")).to_be_enabled()
+    expect(other.get_by_text(ANNOTATION, exact=True)).to_be_visible()
+    assert not deletions, deletions
+    own.locator("header").click()
+    expect(
+        reader.locator(f'[data-sidebar-annotation-id="{key}"].selected')
+    ).to_be_visible()
+    with popup.expect_response(
+        lambda r: (
+            matches(r, items, "DELETE")
+            and parse_qs(urlsplit(r.url).query).get("itemKey") == [key]
+        )
+    ) as deleted:
+        popup.keyboard.press("Delete")
+    assert deleted.value.status == 204, deleted.value.status
+    expect(own).to_have_count(0)
+    expect(other.get_by_text(ANNOTATION, exact=True)).to_be_visible()
+    assert deletions == [[key]], deletions
+    [preserved] = web_get(popup, items + f"/{GROUP_PDF_KEY}/children", credentials)
+    assert preserved["key"] == ANNOTATION_KEY
+    assert preserved["meta"]["createdByUser"]["id"] == 202
+    assert preserved["data"]["annotationComment"] == ANNOTATION
+    feed = web_get(
+        popup,
+        f"{api_origin}/xotero/web/api/groups/{GROUP_ID}/deleted?since={update['version']}",
+        credentials,
+    )
+    assert feed["items"] == [key]
+
+
 def check_group_page(api_origin: str) -> int:
     page_setting = (
         f"{api_origin}/xotero/web/api/users/101/settings/"
@@ -742,6 +861,7 @@ def check_group_page(api_origin: str) -> int:
         reader = popup.frame_locator(".reader-wrapper iframe")
         viewer = reader.frame_locator("#primary-view iframe")
         assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0])
+        check_group_annotations(popup, api_origin, credentials)
         reader.get_by_role("tab", name="Show Thumbnails").click()
         with popup.expect_response(
             lambda r: (
