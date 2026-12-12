@@ -9,7 +9,7 @@ from time import monotonic, sleep
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from column_order import check_column_order
-from origin_links import UI_ORIGIN, launch_browser, web_get
+from origin_links import UI_ORIGIN, check_session_read, launch_browser, web_get
 from parent_attachment import FILENAME, check_parent_upload
 from personal_notes import EDITOR_PATH
 from playwright.sync_api import (
@@ -432,9 +432,59 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
             file,
         )
 
+    def session_cookie(page: Page) -> str:
+        return next(
+            cookie["value"]
+            for cookie in page.context.cookies(api_origin)
+            if cookie["name"] == "__Host-xotero-session"
+        )
+
+    def denied_access(page: Page, expected: int) -> None:
+        for url in (item, file, file + "/view/url"):
+            with page.expect_request(
+                lambda request, url=url: request.url == url and request.method == "GET"
+            ) as sent:
+                status, disclosed = page.evaluate(
+                    """async url => {
+                        const response = await fetch(url, {
+                            cache: "no-store", redirect: "manual", credentials: "include"
+                        });
+                        const body = await response.text();
+                        return [response.status, response.headers.has("Location") ||
+                            ["Shared reading", "GRPBQQK2", "X-Amz-Signature"].some(s => body.includes(s))];
+                    }""",
+                    url,
+                )
+            check_session_read(sent.value, api_origin)
+            assert status == expected and not disclosed, (url, status)
+
     personal_access()
     shared_access(member)
     shared_access(owner)
+    previous = member.context.storage_state()
+    retired = session_cookie(member)
+    with member.expect_response(
+        lambda r: r.url == session + "/logout" and r.request.method == "POST"
+    ) as logout:
+        member.get_by_role("button", name="Sign out").click()
+    assert logout.value.status == 204
+    expect(member.get_by_role("button", name="Sign in")).to_be_visible()
+    browser = member.context.browser
+    assert browser is not None
+    stale = browser.new_context(storage_state=previous, service_workers="block")
+    replay = stale.new_page()
+    replay.goto(UI_ORIGIN)
+    expect(replay.get_by_role("button", name="Sign in")).to_be_visible()
+    assert session_cookie(replay) == retired
+    denied_access(replay, 401)
+    stale.close()
+    shared_access(owner)
+    sign_in_group_page(member, api_origin, "reader", 101)
+    assert session_cookie(member) != retired
+    group_row = member.locator('[role="treeitem"][data-key="g909"]')
+    expect(group_row).to_be_visible()
+    personal_access()
+    shared_access(member)
     group = web_get(owner, api + "/groups/909", "include")
     assert group["data"]["owner"] == 202
     status = owner.evaluate(
@@ -466,19 +516,7 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     tree = member.get_by_role("navigation", name="collection tree")
     expect(tree.locator('[role="treeitem"][data-key="u101"]')).to_be_visible()
     expect(tree.locator('[role="treeitem"][data-key="g909"]')).to_have_count(0)
-    for url in (item, file, file + "/view/url"):
-        status, disclosed = member.evaluate(
-            """async url => {
-                const response = await fetch(url, {
-                    cache: "no-store", redirect: "manual", credentials: "include"
-                });
-                const body = await response.text();
-                return [response.status, response.headers.has("Location") ||
-                    ["Shared reading", "GRPBQQK2", "X-Amz-Signature"].some(s => body.includes(s))];
-            }""",
-            url,
-        )
-        assert status == 403 and not disclosed, (url, status)
+    denied_access(member, 403)
     shared_access(owner)
     personal_access()
 

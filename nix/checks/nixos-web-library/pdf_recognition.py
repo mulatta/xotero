@@ -18,8 +18,7 @@ JOURNAL = "Journal of Fixture Studies"
 FIXTURES = (("PDFERR22", "unavailable.pdf", 503), ("PDFREC22", "accepted.pdf", 200))
 
 
-def handmade_pdf(group: bool) -> bytes:
-    label = "group" if group else "personal"
+def handmade_pdf(label: str) -> bytes:
     stream = f"BT /F1 18 Tf 40 140 Td (Paperfixture {label} sample) Tj ET\n".encode()
     objects = (
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -172,7 +171,9 @@ def recognize(
     page.on("response", record)
     if group:
         sign_in_group_page(page, api_origin, "owner", 202)
-        page.locator('[role="treeitem"][data-key="g910"]').click()
+        library = page.locator('[role="treeitem"][data-key="g910"]')
+        library.click()
+        expect(library).to_have_attribute("aria-selected", "true")
     else:
         page.goto(UI_ORIGIN)
         page.get_by_role("button", name="Sign in").click()
@@ -417,8 +418,14 @@ if __name__ == "__main__":
         if group
         else personal_id
     )
-    personal = snapshot(personal_id) if group else None
-    pdf = handmade_pdf(group)
+    other_libraries: dict[int, str] = {}
+    if group:
+        owner_id = int(
+            sql("select library_id from personal_libraries where user_id = 202")
+        )
+        seed(handmade_pdf("owner"), owner_id)
+        other_libraries = {i: snapshot(i) for i in (personal_id, owner_id)}
+    pdf = handmade_pdf("group" if group else "personal")
     seed(pdf, library_id)
     with (
         tempfile.TemporaryDirectory() as data,
@@ -437,5 +444,5 @@ if __name__ == "__main__":
             viewer.context.close()
         page = browser.new_page(service_workers="block")
         recognize(page, api_origin, pdf, library_id, group)
-    if group:
-        assert snapshot(personal_id) == personal
+    for other_id, before in other_libraries.items():
+        assert snapshot(other_id) == before, other_id
