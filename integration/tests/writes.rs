@@ -1297,6 +1297,146 @@ async fn item_types_are_required_on_creation_and_replacement() {
 }
 
 #[tokio::test]
+async fn attachment_modes_cannot_detach_registered_files() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let items = library.path("/items");
+        let path = format!("{items}/FMDH2222");
+        let file = format!("{path}/file");
+        let body = b"Keep the registered file";
+        let attachment = json!({
+            "itemType": "attachment",
+            "linkMode": "imported_file",
+            "filename": "original.txt"
+        });
+        write_all(&caller, library, "items", &[("FMDH2222", attachment)]).await;
+        let token = upload(&caller, &file, body, None).await;
+        let registered = register(&caller, &file, &token).await;
+        assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+        assert_eq!(
+            download(&caller.api, &location(&caller, &file).await).await,
+            body
+        );
+        let before = caller.read(&path).await;
+        let version = caller.current(library).await;
+        for (method, fields, reason) in [
+            (
+                Method::PATCH,
+                json!({"linkMode": "linked_url"}),
+                "Cannot change attachment linkMode",
+            ),
+            (
+                Method::PUT,
+                json!({"itemType": "attachment"}),
+                "'linkMode' property not provided",
+            ),
+            (
+                Method::PUT,
+                json!({"itemType": "attachment", "linkMode": null}),
+                "'linkMode' property not provided",
+            ),
+            (
+                Method::PATCH,
+                json!({"linkMode": null}),
+                "'' is not a valid linkMode",
+            ),
+            (
+                Method::PATCH,
+                json!({"linkMode": "invented"}),
+                "'invented' is not a valid linkMode",
+            ),
+        ] {
+            let refused = caller
+                .expect(
+                    method,
+                    &path,
+                    Some(&fields),
+                    Some(before.0),
+                    StatusCode::BAD_REQUEST,
+                )
+                .await;
+            assert_eq!(refused.response.json()["error"], reason);
+        }
+        let batch = json!([
+            {"key": "FMDH2222", "linkMode": "imported_url"},
+            {"key": "FMDH2223", "itemType": "attachment"},
+            {"key": "FMDH2224", "itemType": "attachment", "linkMode": "invented"}
+        ]);
+        let (latest, report) = caller
+            .report(Method::POST, &items, &batch, Some(version))
+            .await;
+        assert_eq!(
+            codes(&report["failed"]),
+            json!({"0": 400, "1": 400, "2": 400})
+        );
+        assert_eq!(latest, version);
+        assert_eq!(caller.current(library).await, version);
+        assert_eq!(caller.read(&path).await, before);
+        assert_eq!(
+            download(&caller.api, &location(&caller, &file).await).await,
+            body
+        );
+        caller
+            .expect(
+                Method::PATCH,
+                &path,
+                Some(&json!({"linkMode": "IMPORTED_FILE"})),
+                Some(before.0),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        assert_eq!(caller.read(&path).await, before);
+        caller
+            .expect(
+                Method::PATCH,
+                &path,
+                Some(&json!({"title": "Revised"})),
+                Some(before.0),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        let revised = caller.read(&path).await.1;
+        assert_eq!(revised["title"], "Revised");
+        assert_eq!(revised["linkMode"], "imported_file");
+        assert_eq!(
+            download(&caller.api, &location(&caller, &file).await).await,
+            body
+        );
+    }
+}
+
+#[tokio::test]
+async fn attachment_modes_apply_group_file_permissions_after_normalization() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    file_editing(&listing.server, "none");
+    let library = Scope::PrivateGroup.library();
+    let items = library.path("/items");
+    let version = caller.current(library).await;
+    let batch = json!([
+        {"key": "FMDH2225", "itemType": "attachment", "linkMode": "IMPORTED_FILE"},
+        {"key": "FMDH2226", "itemType": "attachment", "linkMode": "Linked_URL", "url": "https://example.test"}
+    ]);
+    let (latest, report) = caller
+        .report(Method::POST, &items, &batch, Some(version))
+        .await;
+    assert_eq!(codes(&report["failed"]), json!({"0": 403}));
+    assert_eq!(report["successful"]["1"]["data"]["linkMode"], "linked_url");
+    assert_eq!(latest, version + 1);
+    caller
+        .expect(
+            Method::GET,
+            &format!("{items}/FMDH2225"),
+            None,
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn invalid_item_dates_leave_the_item_and_library_unchanged() {
     let listing = listing_server().await;
     let caller = Caller::new(&listing.server, &listing.key);

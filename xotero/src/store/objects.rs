@@ -7,7 +7,7 @@ use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
 use crate::envelope::{is_trashed, AttachmentFile, Children, ItemAuthors, Library, LibraryKind};
-use crate::metadata::SCHEMA;
+use crate::metadata::{LINK_MODES, SCHEMA};
 use crate::query::{
     Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
 };
@@ -726,25 +726,33 @@ pub struct FailureData {
 
 enum WriteRefusal {
     Item(&'static str),
-    InvalidItemType(String),
+    InvalidItemField(&'static str, Value),
     InvalidDate(&'static str, Value),
     Invalid(&'static str),
     Missing(String),
     Itself(String),
 }
 
+fn field_value(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        Value::Number(number) => number.to_string(),
+        Value::Bool(true) => "1".into(),
+        _ => String::new(),
+    }
+}
+
 impl WriteRefusal {
     fn failure(self, key: Option<String>) -> BatchFailure {
         let (code, message, data) = match self {
             Self::Item(message) => (400, message.into(), None),
-            Self::InvalidItemType(name) => (400, format!("'{name}' is not a valid itemType"), None),
+            Self::InvalidItemField(field, value) => (
+                400,
+                format!("'{}' is not a valid {field}", field_value(value)),
+                None,
+            ),
             Self::InvalidDate(field, value) => {
-                let value = match value {
-                    Value::String(text) => text,
-                    Value::Number(number) => number.to_string(),
-                    Value::Bool(true) => "1".into(),
-                    _ => String::new(),
-                };
+                let value = field_value(value);
                 (
                     400,
                     format!("'{field}' must be in ISO 8601 or UTC 'YYYY-MM-DD hh:mm:ss' format ({value})"),
@@ -950,17 +958,52 @@ async fn write_snapshot(
     .await
 }
 
-fn validate_item_type(data: &Value, complete: bool) -> Result<(), WriteRefusal> {
+fn validate_item_type(data: &mut Value, complete: bool) -> Result<(), WriteRefusal> {
     match data.get("itemType") {
         None | Some(Value::Null) if complete => {
-            Err(WriteRefusal::Item("'itemType' property not provided"))
+            return Err(WriteRefusal::Item("'itemType' property not provided"));
         }
         Some(Value::String(name)) if !SCHEMA.has_item_type(name) => {
-            Err(WriteRefusal::InvalidItemType(name.clone()))
+            return Err(WriteRefusal::InvalidItemField(
+                "itemType",
+                data["itemType"].take(),
+            ));
         }
-        None | Some(Value::String(_)) => Ok(()),
-        Some(_) => Err(WriteRefusal::Item("'itemType' must be a string")),
+        None | Some(Value::String(_)) => {}
+        Some(_) => return Err(WriteRefusal::Item("'itemType' must be a string")),
     }
+    Ok(())
+}
+
+fn normalize_link_mode(
+    data: &mut Value,
+    previous: Option<&Value>,
+    replace: bool,
+) -> Result<(), WriteRefusal> {
+    if (previous.is_none() || replace)
+        && data["itemType"] == "attachment"
+        && data["linkMode"].is_null()
+    {
+        return Err(WriteRefusal::Item("'linkMode' property not provided"));
+    }
+    if let Some(mode) = data.get_mut("linkMode") {
+        let Some(name) = mode.as_str().and_then(|name| {
+            LINK_MODES
+                .iter()
+                .find(|valid| valid.eq_ignore_ascii_case(name))
+        }) else {
+            return Err(WriteRefusal::InvalidItemField("linkMode", mode.take()));
+        };
+        if *mode != *name {
+            *mode = Value::from(*name);
+        }
+        if let Some(item) = previous {
+            if item["itemType"] == "attachment" && *mode != item["linkMode"] {
+                return Err(WriteRefusal::Item("Cannot change attachment linkMode"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_item_collections(
@@ -976,11 +1019,6 @@ fn validate_item_collections(
             return Err(WriteRefusal::Item(
                 "Child items cannot be assigned to collections",
             ))
-        }
-    }
-    if let (Some(item), Some(mode)) = (previous, fields.get("linkMode")) {
-        if item["itemType"] == "attachment" && mode != &item["linkMode"] {
-            return Err(WriteRefusal::Item("Cannot change attachment linkMode"));
         }
     }
     for item in previous.into_iter().chain([fields]) {
@@ -1032,7 +1070,8 @@ fn updated_data(
     }
     let mut data = Value::Object(fields);
     if kind == "item" {
-        validate_item_type(&data, previous.is_none() || replace)?;
+        validate_item_type(&mut data, previous.is_none() || replace)?;
+        normalize_link_mode(&mut data, previous, replace)?;
     }
     let assigns_collections = kind == "item"
         && data["collections"]

@@ -11,7 +11,7 @@ pub(crate) static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 });
 
 const DEFAULT_LOCALE: &str = "en-US";
-const LINK_MODES: [&str; 5] = [
+pub(crate) const LINK_MODES: [&str; 5] = [
     "imported_file",
     "imported_url",
     "linked_file",
