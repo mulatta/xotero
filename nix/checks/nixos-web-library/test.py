@@ -503,6 +503,11 @@ with subtest("The Zotero Reader renders an authorized PDF and its stored annotat
     )
     machine.copy_from_machine("/tmp/web-library-pdf-reader.json")
 
+with subtest("A reader highlights, underlines, draws and adds text to a PDF"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m reader_annotations {shlex.quote(api_origin)}"
+    )
+
 with subtest("The first stream update reaches empty and loading personal libraries"):
     first_stream_sql = """
         insert into users (id, username, display_name)

@@ -302,6 +302,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/personal_notes.py".source = ./personal_notes.py;
     environment.etc."xotero-test/pdf_recognition.py".source = ./pdf_recognition.py;
     environment.etc."xotero-test/pdf_reader.py".source = ./pdf_reader.py;
+    environment.etc."xotero-test/reader_annotations.py".source = ./reader_annotations.py;
     environment.etc."xotero-test/proxy_deadlines.py".source = ./proxy_deadlines.py;
     environment.etc."xotero-test/replace_file.py".source = ./replace_file.py;
     environment.etc."xotero-test/column_order.py".source = ./column_order.py;

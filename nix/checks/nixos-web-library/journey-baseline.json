@@ -953,6 +953,43 @@
           10.64
         ]
       },
+      "reader_annotations": {
+        "requests": {
+          "api-read": [
+            58,
+            61
+          ],
+          "api-write": [
+            7,
+            7
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            65,
+            65
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          23.02,
+          22.95,
+          22.54
+        ]
+      },
       "replace_file": {
         "requests": {
           "api-read": [
@@ -2049,6 +2086,43 @@
         "seconds": [
           10.7,
           10.63
+        ]
+      },
+      "reader_annotations": {
+        "requests": {
+          "api-read": [
+            58,
+            59
+          ],
+          "api-write": [
+            7,
+            7
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            65,
+            65
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          22.96,
+          22.39,
+          22.56
         ]
       },
       "replace_file": {
