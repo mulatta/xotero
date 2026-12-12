@@ -5,9 +5,8 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Make the deadlock test independent of the server's default timeout.
-2. Reproduce the sorting journey on both browser deployments.
-3. Check required version headers on tag deletion and full-text writes.
+1. Reproduce the sorting journey on both browser deployments.
+2. Check required version headers on tag deletion and full-text writes.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or

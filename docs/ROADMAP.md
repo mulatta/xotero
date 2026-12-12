@@ -566,8 +566,10 @@ needs, MCP, OCI and Compose follow alpha entry.
 - [ ] Give each journey request class its own slack. The shared bound of the
   larger of 50% and 3 requests suits classes that alternate between two
   counts, but lets a large class such as `static` grow by hundreds unnoticed.
-- [ ] Make the deadlock test in `integration/tests/harness.rs` independent of
-  PostgreSQL's `deadlock_timeout`.
+- [x] The [deadlock test](../integration/tests/harness.rs) sets its own
+  detection timeouts and checks the lock order before it closes the cycle.
+  It verifies that the API write rolls back, the other transaction acquires
+  the row and a retry saves the new value exactly once.
 - [x] Stabilize the [listing statement counts](../integration/tests/sql_counts.rs).
   A new pool connection used to add its timeout settings to the count.
   Both page sizes still require eight statements for a personal library
