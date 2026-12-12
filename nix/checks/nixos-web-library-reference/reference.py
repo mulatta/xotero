@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import (
     Browser,
@@ -63,9 +64,9 @@ def open_library(context: BrowserContext) -> Page:
     return page
 
 
-def signed_out(context: BrowserContext) -> Page:
+def signed_out(context: BrowserContext, path: str = "/") -> Page:
     page = context.new_page()
-    page.goto(UI_ORIGIN + "/")
+    page.goto(UI_ORIGIN + path)
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()
     return page
 
@@ -85,7 +86,9 @@ def sign_in_at_identity_provider(page: Page) -> None:
     page.locator("#password").fill("reader-password")
     page.locator("#submit-login").click()
     try:
-        expect(page.get_by_text(SEEDED_TITLE, exact=True)).to_be_visible()
+        book = page.locator('[role="row"][data-key="REFBQQK2"]')
+        expect(book.get_by_text(SEEDED_TITLE, exact=True)).to_be_visible()
+        expect(book).to_have_attribute("aria-selected", "true")
     except AssertionError:
         print("\n".join(hops), page.url, page.content()[:2000], sep="\n", flush=True)
         raise
@@ -99,12 +102,24 @@ def sign_in_with_proxy_login(page: Page) -> int:
     return login.value.status
 
 
+def open_another_link_during_sign_in(page: Page) -> None:
+    start = API_ORIGIN + "/oauth2/start?*"
+    page.route(start, lambda route: route.fulfill(status=204), times=1)
+    with page.expect_response(start):
+        page.get_by_role("button", name="Sign in").click()
+    destination = UI_ORIGIN + "/library/users/101"
+    page.goto(destination)
+    expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    expect(page).to_have_url(destination)
+
+
 result: dict[str, object] = {}
 with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     browser = launch(playwright, data)
     context = browser.new_context(service_workers="block")
-    first = signed_out(context)
-    idle = signed_out(context)
+    first = signed_out(context, "/library/users/101/items/REFBQQK2")
+    idle = signed_out(context, "/library/users/202")
+    open_another_link_during_sign_in(idle)
 
     sign_in_at_identity_provider(first)
     result["firstTabSave"] = save(first, "Saved from the first tab")
@@ -114,6 +129,23 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     result["secondTabSave"] = save(second, "Saved from a second tab")
     assert result["secondTabSave"] == 200, result
 
+    [tag] = second.evaluate(
+        """async url => (await fetch(url, { credentials: "include" })).json()""",
+        API_ORIGIN + "/xotero/web/api/users/101/tags",
+    )
+    assert tag["tag"] == "100%, R&D / A+B"
+    with second.expect_response(
+        lambda r: (
+            r.url.startswith(ITEMS + "/top?")
+            and parse_qs(urlsplit(r.url).query).get("tag") == [tag["tag"]]
+        )
+    ) as filtered:
+        second.goto(tag["links"]["alternate"]["href"])
+    assert filtered.value.status == 200
+    rows = second.locator('[role="row"][data-key]:visible')
+    expect(rows).to_have_count(1)
+    expect(rows).to_have_attribute("data-key", "REFBQQK2")
+
     result["idleTabSignIn"] = sign_in_with_proxy_login(idle)
     assert result["idleTabSignIn"] == 200, result
     expect(idle.get_by_text(SEEDED_TITLE, exact=True)).to_be_visible()
@@ -121,11 +153,18 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     assert result["firstTabSaveAfterAnotherSignIn"] == 200, result
 
     stale_state = context.storage_state()
+    other_library = UI_ORIGIN + "/library/users/202/items/REFBQQK2"
+    second.goto(other_library)
+    expect(
+        second.get_by_text("Sign in with the account that owns this library.")
+    ).to_be_visible()
+    expect(second.get_by_text(SEEDED_TITLE, exact=True)).to_have_count(0)
     with second.expect_response(SESSION + "/logout") as logout:
         second.get_by_role("button", name="Sign out").click()
     result["secondTabSignOut"] = logout.value.status
     assert result["secondTabSignOut"] == 204, result
     expect(second.get_by_role("button", name="Sign in")).to_be_visible()
+    expect(second).to_have_url(other_library)
     result["firstTabSaveAfterSignOut"] = save(first, "Saved after sign-out")
     assert result["firstTabSaveAfterSignOut"] == 401, result
     with first.expect_response(SESSION + "/logout") as logout:

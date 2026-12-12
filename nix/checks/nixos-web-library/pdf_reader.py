@@ -581,10 +581,19 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         ):
             assert stored_area["data"][field] == area[field]
         assert json.loads(stored_area["data"]["annotationPosition"]) == geometry
-        popup.reload()
+        alternate = stored_area["links"]["alternate"]
+        assert alternate == {
+            "href": f"{UI_ORIGIN}/library/users/101/items/{PDF_KEY}/annotations/{area_key}",
+            "type": "text/html",
+        }
+        document = popup.goto(alternate["href"])
+        assert document is not None and document.ok
+        expect(popup).to_have_url(
+            f"{UI_ORIGIN}/reader/items/{PDF_KEY}/reader/annotationID/{area_key}"
+        )
         reader.get_by_role("tab", name="Show Annotations").click()
         expect(
-            reader.locator(f'[data-sidebar-annotation-id="{area_key}"]')
+            reader.locator(f'[data-sidebar-annotation-id="{area_key}"].selected')
         ).to_be_visible()
 
         revoked = popup.evaluate(

@@ -74,9 +74,22 @@ in
       type = lib.types.submodule {
         freeformType = settingsFormat.type;
         options.userSlug = lib.mkOption {
-          type = lib.types.strMatching "[A-Za-z0-9_-]+";
+          type =
+            lib.types.addCheck (lib.types.strMatching "[A-Za-z0-9_-]+") (
+              slug:
+              !lib.elem slug [
+                "groups"
+                "static"
+              ]
+            )
+            // {
+              description = "a URL segment of letters, digits, underscores and hyphens excluding groups and static";
+            };
           default = "library";
-          description = "Path segment of My Library in Web Library URLs.";
+          description = ''
+            Path segment of My Library in Web Library URLs. The group and
+            asset routes reserve `groups` and `static`.
+          '';
         };
       };
       default = { };

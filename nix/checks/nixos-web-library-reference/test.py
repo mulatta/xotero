@@ -17,9 +17,10 @@ library.wait_for_open_port(443)
 
 seed = f"""
     insert into object (library_id, kind, key, version, data)
-    select library_id, 'item', 'REFBOOK2', 0,
-           jsonb_build_object('key', 'REFBOOK2', 'version', 0, 'itemType', 'book',
-                              'title', '{title}', 'creators', jsonb_build_array())
+    select library_id, 'item', 'REFBQQK2', 0,
+           jsonb_build_object('key', 'REFBQQK2', 'version', 0, 'itemType', 'book',
+                              'title', '{title}', 'creators', jsonb_build_array(),
+                              'tags', jsonb_build_array(jsonb_build_object('tag', '100%, R&D / A+B')))
     from personal_libraries where user_id = 101;
 """
 api.succeed(f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(seed)}")

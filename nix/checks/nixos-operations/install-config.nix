@@ -216,6 +216,8 @@ let
     webLibraryApiOriginPath = rejectsWebLibrary { apiOrigin = "https://api.example.test/path"; };
     webLibraryApiOriginScheme = rejectsWebLibrary { apiOrigin = "http://api.example.test"; };
     webLibraryUserSlug = rejectsWebLibrary { settings.userSlug = "a/b"; };
+    webLibraryGroupRoute = rejectsWebLibrary { settings.userSlug = "groups"; };
+    webLibraryStaticRoute = rejectsWebLibrary { settings.userSlug = "static"; };
     malformedLoopback = rejectsEnv "XOTERO_BIND" { bind = "127.invalid:8189"; };
     nonLoopback = rejectsEnv "XOTERO_BIND" { bind = "[::]:8189"; };
     publicUrlScheme = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "ftp://api.example.test"; };

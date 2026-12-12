@@ -116,6 +116,10 @@
       };
     }
 
+    const libraryLink = /^\/library\/(users|groups)\/([1-9][0-9]*)(\/.*)?$/;
+    const returnPath = () =>
+      libraryLink.test(location.pathname) ? location.pathname + location.search : "/";
+
     async function startSession(resumed) {
       const challenge = await apiFetch(sessionPath);
       const session = challenge.ok && await apiFetch(sessionPath, {
@@ -125,9 +129,9 @@
       const status = (session || challenge).status;
       if (session?.ok) {
         storeToken((await session.json()).csrfToken);
-        location.assign("/");
+        location.assign(returnPath());
       } else if (status === 401 && host.signInUrl && !resumed) {
-        sessionStorage.setItem(pendingKey, "true");
+        sessionStorage.setItem(pendingKey, returnPath());
         location.assign(host.signInUrl);
       } else {
         signIn.hidden = false;
@@ -146,22 +150,32 @@
         throw new Error(`${response.status} for ${sessionPath}/logout`);
       }
       storeToken(null);
-      location.assign("/");
+      location.assign(returnPath());
     });
 
-    const resumed = sessionStorage.getItem(pendingKey) === "true";
-    sessionStorage.removeItem(pendingKey);
-    const response = await apiFetch("/xotero/web/config");
-    if (response.status === 401) {
-      if (resumed) {
-        await startSession(true);
-      } else {
-        signIn.hidden = false;
+    function clientPath(resource) {
+      if (resource === "/tags") {
+        const tag = new URLSearchParams(location.search).get("tag");
+        if (!tag) return "/library";
+        const name = encodeURIComponent(tag).replaceAll(".", "%2E");
+        return "/tags/" + encodeURIComponent(name);
       }
-    } else if (response.ok && !csrfToken()) {
-      signIn.hidden = false;
-    } else if (response.ok) {
-      const { userID, ...config } = await response.json();
+      return resource.replace(/\/annotations\/([A-Z0-9]{8})$/, "/reader/annotationID/$1");
+    }
+
+    function loadLibrary({ userID, ...config }) {
+      signOut.hidden = false;
+      const link = libraryLink.exec(location.pathname);
+      if (link) {
+        const [, kind, id, resource = ""] = link;
+        if (kind === "users" && id !== String(userID)) {
+          document.getElementById("zotero-web-library").textContent =
+            "Sign in with the account that owns this library.";
+          return;
+        }
+        const root = kind === "users" ? "/" + host.settings.userSlug : "/groups/" + id + "/library";
+        history.replaceState(null, "", root + clientPath(resource || "/library"));
+      }
       configureLibraryFetch(userID);
       const groups = sessionStorage.getItem("includeUserGroups");
       document.getElementById("zotero-web-library-config").textContent =
@@ -185,10 +199,23 @@
             }],
           },
         });
-      signOut.hidden = false;
       const bundle = document.createElement("script");
       bundle.src = "/static/web-library/zotero-web-library.js";
       document.body.append(bundle);
+    }
+
+    const pending = sessionStorage.getItem(pendingKey);
+    sessionStorage.removeItem(pendingKey);
+    if (pending && libraryLink.test(pending) && !libraryLink.test(location.pathname)) {
+      history.replaceState(null, "", pending);
+    }
+    const response = await apiFetch("/xotero/web/config");
+    if (response.status === 401 && pending === returnPath()) {
+      await startSession(true);
+    } else if (response.status === 401 || (response.ok && !csrfToken())) {
+      signIn.hidden = false;
+    } else if (response.ok) {
+      loadLibrary(await response.json());
     } else {
       throw new Error(`${response.status} for Web Library config`);
     }

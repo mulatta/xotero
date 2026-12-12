@@ -95,11 +95,19 @@ def check_navigation(page: Page, api_origin: str) -> None:
         "sort": ["dateModified"],
         "direction": ["desc"],
     }
-    groups = {entry["id"]: entry["data"]["name"] for entry in discovered.json()}
+    group_entries = discovered.json()
+    groups = {entry["id"]: entry["data"]["name"] for entry in group_entries}
     expected_groups = {909: "Reading Group"}
     if api_origin != UI_ORIGIN:
         expected_groups[808] = "Origin links"
     assert groups == expected_groups, groups
+    [reading_group] = [entry for entry in group_entries if entry["id"] == 909]
+    group_links = reading_group["links"]
+    assert group_links["self"]["href"] == api + "/groups/909"
+    assert group_links["alternate"] == {
+        "href": UI_ORIGIN + "/library/groups/909",
+        "type": "text/html",
+    }, group_links
     group_nodes = tree.locator('[role="treeitem"][data-key^="g"]')
     expect(group_nodes).to_have_count(len(groups))
     visible_groups = group_nodes.evaluate_all(
@@ -283,6 +291,24 @@ def check_navigation(page: Page, api_origin: str) -> None:
     body = downloaded.value.body()
     assert body == b"group notes", body
     downloaded.value.frame.page.close()
+
+    [shared] = [item for item in entries if item["key"] == "GRPBQQK2"]
+    assert shared["library"]["links"]["alternate"] == group_links["alternate"]
+    for item, path, library, row in (
+        (control, "/users/101/items/PRVREAD2", personal, personal_control),
+        (shared, "/groups/909/items/GRPBQQK2", group, group_book),
+    ):
+        links = item["links"]
+        assert links["self"]["href"] == api + path, links
+        assert links.get("alternate") == {
+            "href": UI_ORIGIN + "/library" + path,
+            "type": "text/html",
+        }, links
+        document = page.goto(links["alternate"]["href"])
+        assert document is not None and document.ok
+        expect(library).to_have_attribute("aria-selected", "true")
+        expect(row).to_have_attribute("aria-selected", "true")
+
     page.goto(back_url)
     assert personal_view() == restored_keys
 
