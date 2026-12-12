@@ -200,8 +200,14 @@ The pinned dataserver [validates each item before saving it](https://github.com/
 If a request supplies `dateAdded` or `dateModified`, the
 [date check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2515-L2520)
 requires a SQL timestamp or an ISO 8601 date and time. An empty string or
-`null` fails that check before the insert runs. xotero keeps both values as
-supplied.
+`null` fails that check before the insert runs. The pinned
+[date tests](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote-php/tests/API/3/ItemTest.php#L283-L340)
+expect UTC output for SQL timestamps and ISO 8601 values with an offset.
+xotero used to store the input unchanged. Its
+[write tests](../integration/tests/writes.rs) now check rejection and UTC
+conversion for personal and group libraries. The supported
+[timestamp formats](API.md#item-dates-and-collections) use whole seconds
+and valid calendar dates.
 
 The [collection check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2170-L2182)
 rejects a nonempty `collections` array when the item will remain a child.

@@ -5,11 +5,9 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check [supplied item dates](UPSTREAM.md#item-write-validation) against
-   the pinned validator. Keep omitted, empty and null inputs separate.
-2. Check that an equivalent tag representation does not change the item
+1. Check that an equivalent tag representation does not change the item
    version or modification time.
-3. Complete Task 22b, then reconcile the Publications and file fixtures in
+2. Complete Task 22b, then reconcile the Publications and file fixtures in
    Tasks 24 and 26. Address group author metadata separately. The settings
    `since` comparison can proceed independently.
 

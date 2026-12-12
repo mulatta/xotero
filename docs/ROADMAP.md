@@ -526,10 +526,10 @@ needs, MCP, OCI and Compose follow alpha entry.
 - [x] Validate [child collection assignments](UPSTREAM.md#item-write-validation).
   The [write tests](../integration/tests/writes.rs) cover rejection, empty
   arrays and partial updates that make a child top-level in both scopes.
-- [ ] Check explicit empty and null `dateAdded` and `dateModified` against
-  the dataserver's input validation. Keep the write time for omitted dates
-  on creation. Verify that changes in spelling alone, such as an explicit
-  manual tag `type: 0`, leave the object version and modification time intact.
+- [x] Validate [supplied item dates](UPSTREAM.md#item-write-validation).
+  Empty and null values fail. On creation, omitted dates use the write time.
+- [ ] Verify that changes in spelling alone, such as an explicit manual
+  tag `type: 0`, leave the object version and modification time intact.
 - [ ] Measure a long collection batch. Each written collection costs one
   count query inside the write transaction.
 

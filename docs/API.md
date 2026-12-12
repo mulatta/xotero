@@ -392,13 +392,21 @@ write access receives a plain-text `403` with the body `Write access denied`.
 In a writable group library, an attachment that requires a missing file-edit
 grant receives a per-entry 403 and other eligible entries can succeed.
 
+### Item dates and collections
+
 Item writes, single and batch, stamp dates with the time the write
 transaction started, in UTC seconds such as `2024-03-02T00:00:00Z`. Every
 entry of one batch gets the same time. A new item without `dateAdded` gets
 it. An item without a supplied `dateModified` gets it when any field other
-than `collections`, `inPublications`, or `relations` changed. A supplied
-date is kept as sent, including an empty string or `null`. A PUT that
+than `collections`, `inPublications`, or `relations` changed. A PUT that
 leaves out `dateAdded` keeps the stored value.
+
+Supply `dateAdded` and `dateModified` as UTC `YYYY-MM-DD hh:mm:ss` or
+as an ISO 8601 timestamp with whole seconds and a zone such as `Z`,
+`-0400` or `+09:00`. xotero converts the timestamp to UTC before comparing
+or storing it. An invalid timestamp, including an empty string or `null`,
+returns `400` for that item. The free-form bibliographic `date` field is
+independent of these timestamps.
 
 A write that supplies both a parent key and a nonempty `collections` array
 fails with `400` and `Child items cannot be assigned to collections`. In a
