@@ -8,6 +8,11 @@ from urllib.parse import quote, unquote, urlsplit
 STATIC = Path("/etc/xotero-test/static")
 PINS = Path("/etc/xotero-test/assets.json")
 CITATION_HOST = "third.example.test"
+DIRECTORY_FORMATS = {
+    "pdf_cmaps": {".bcmap"},
+    "pdf_fonts": {".pfb", ".ttf"},
+    "locales": {".xml"},
+}
 JAVASCRIPT = {"text/javascript", "application/javascript"}
 MEDIA_TYPES = {
     ".bcmap": {"application/octet-stream"},
@@ -52,13 +57,13 @@ def check_assets(
         if path.is_file()
     }
     pins = json.loads(PINS.read_text())
+    for name, formats in DIRECTORY_FORMATS.items():
+        prefix = pins[name]
+        assert prefix.endswith("/"), (name, prefix)
+        found = {file.suffix for key, file in files.items() if key.startswith(prefix)}
+        assert formats <= found, (name, prefix, formats - found)
     for name, path in pins.items():
-        if path.endswith("/"):
-            assert any(
-                key.startswith(path) and files[key].suffix in MEDIA_TYPES
-                for key in files
-            ), (name, path)
-        else:
+        if name not in DIRECTORY_FORMATS:
             assert path in files, (name, path)
 
     origins = {
