@@ -470,8 +470,11 @@ needs, MCP, OCI and Compose follow alpha entry.
     and the attachment still appear after reload.
   - Both deployments verify group collection moves and restores, and
     permanent collection deletion in both library types.
+  - The group owner assigns a tag color and deletes the tag. A read-only
+    member sees the color after reload and the tag disappears after deletion.
+    The deletion feed records both the setting and the tag.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check group tags, reader actions, search
+    to check reader actions, search
     refresh after reindexing, group exports and configured services.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments

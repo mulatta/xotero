@@ -5,9 +5,8 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check group tag colors and tag deletion through the session gateway.
-   Keep Reader preferences in the user's personal library.
-2. Check reader actions and full-text search after indexing.
+1. Check Reader annotation edits and deletions in personal and group libraries.
+2. Check full-text search after indexing.
 3. Check group exports, citations and recovery after a configured service fails.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)

@@ -143,27 +143,30 @@ a write grant and permission under the group's library editing policy.
 | `PATCH /collections/<key>` | Send `name` to rename or `parentCollection` to move. The current collection version goes in `If-Unmodified-Since-Version`. An older version returns 412. Root collections use `false` for `parentCollection`. |
 | `DELETE /collections?collectionKey=<keys>` | Permanently delete the comma-separated keys. The pinned client omits the optional library version. A stale version returns 412. Success returns 204 and records the removed keys in `GET /deleted`. |
 
-The personal gateway accepts `PUT` and
-`DELETE` on `/settings/<name>` for three kinds of setting. The client saves
-the ordered tag colors in `tagColors` and the Reader's custom themes in
-`readerCustomThemes`. The Reader saves the last-read page of an attachment in
+The personal and group gateways accept `PUT` and `DELETE` on
+`/settings/tagColors` for the library's ordered tag colors. A group editor
+needs the same write access as for a collection. Only the personal gateway
+accepts Reader settings. The Reader saves custom themes in
+`readerCustomThemes` and the last-read page of an attachment in
 `lastPageIndex_u_<itemKey>` for a personal item and
 `lastPageIndex_g<groupID>_<itemKey>` for a group item. The group ID is a
 positive integer without leading zeros, and the item key is
 eight characters from `A-Z` and `0-9`. The Reader stores a group item's page
-in the user's personal library, not in the group. The client sends the current setting version in
-`If-Unmodified-Since-Version` on PUT. Creating the setting accepts a missing version or version zero.
+in the user's personal library. Other setting names return 405.
+
+The client sends the current setting version in `If-Unmodified-Since-Version`
+on PUT. Creating the setting accepts a missing version or version zero.
 Updating an existing setting requires a version and returns 428 when it is
 missing or 412 when it is stale. DELETE ignores the version header.
-Other setting names and all group-library setting writes return 405 at the
-gateway.
 
-The personal gateway accepts `DELETE /tags?tag=<name>` for sessions with
+Both gateways accept `DELETE /tags?tag=<name>` for sessions with
 library write permission. Send the current library version in
 `If-Unmodified-Since-Version`. A missing header returns 428, a malformed
 value returns 400 and a version mismatch returns 412. A successful deletion
 returns 204, removes the tag from items in the library and records the tag
-name in the deletion feed.
+name in the deletion feed. When the Web Library deletes the last colored
+tag, it first deletes `tagColors`. It uses the library version returned by
+that request to delete the tag.
 
 A signed-in group editor can update one item with
 `PATCH /xotero/web/api/groups/<id>/items/<key>` and the current item version.
