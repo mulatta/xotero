@@ -129,6 +129,14 @@ def recognize(
     worker_responses: list[Response] = []
     requests: list[Request] = []
 
+    def check_submission(request: Request) -> None:
+        headers = request.all_headers()
+        assert CREDENTIALS.isdisjoint(headers), headers.keys()
+        label = "group" if group else "personal"
+        payload = request.post_data_json
+        assert isinstance(payload, dict)
+        assert json.dumps(label) in json.dumps(payload["pages"])
+
     def route_request(route: Route) -> None:
         request = route.request
         url = urlsplit(request.url)
@@ -214,7 +222,7 @@ def recognize(
             lambda request: request.url == RECOGNIZER and request.method == "POST",
         ) as failed:
             retrieve.click()
-        assert CREDENTIALS.isdisjoint(failed.value.all_headers())
+        check_submission(failed.value)
         failed_row = dialog.get_by_role("row", name="accepted.pdf", exact=True)
         expect(failed_row.get_by_text("Error", exact=True)).to_be_visible()
         assert not library_writes()
@@ -264,8 +272,7 @@ def recognize(
             if r.url.partition("?")[0] == f"{items}/{key}/file/view/url" and r.ok
         ]
         assert signed and signed[-1].text() == stored_pdf[-1].url
-        headers = result.value.request.all_headers()
-        assert CREDENTIALS.isdisjoint(headers), headers.keys()
+        check_submission(result.value.request)
         if expected_status == 503:
             assert not writes, writes
             assert snapshot(library_id) == before
