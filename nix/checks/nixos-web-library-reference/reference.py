@@ -102,12 +102,12 @@ def sign_in_with_proxy_login(page: Page) -> int:
     return login.value.status
 
 
-def open_another_link_during_sign_in(page: Page) -> None:
+def open_another_link_during_sign_in(page: Page, path: str) -> None:
     start = API_ORIGIN + "/oauth2/start?*"
     page.route(start, lambda route: route.fulfill(status=204), times=1)
     with page.expect_response(start):
         page.get_by_role("button", name="Sign in").click()
-    destination = UI_ORIGIN + "/library/users/101"
+    destination = UI_ORIGIN + path
     page.goto(destination)
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()
     expect(page).to_have_url(destination)
@@ -119,7 +119,8 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     context = browser.new_context(service_workers="block")
     first = signed_out(context, "/library/users/101/items/REFBQQK2")
     idle = signed_out(context, "/library/users/202")
-    open_another_link_during_sign_in(idle)
+    open_another_link_during_sign_in(idle, "/library/users/101")
+    open_another_link_during_sign_in(idle, "/groups/909/library/items/GRPBQQK2")
 
     sign_in_at_identity_provider(first)
     result["firstTabSave"] = save(first, "Saved from the first tab")

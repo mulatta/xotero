@@ -206,7 +206,7 @@
 
     const pending = sessionStorage.getItem(pendingKey);
     sessionStorage.removeItem(pendingKey);
-    if (pending && libraryLink.test(pending) && !libraryLink.test(location.pathname)) {
+    if (location.pathname === "/" && pending && libraryLink.test(pending)) {
       history.replaceState(null, "", pending);
     }
     const response = await apiFetch("/xotero/web/config");
