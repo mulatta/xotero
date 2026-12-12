@@ -677,6 +677,173 @@ fn failures(report: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn group_items_show_the_creator_and_only_a_different_last_editor() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let owner = &keys.owner.token;
+    let bob = group_writer(&server);
+    server.sql(&format!(
+        "update groups set library_editing = 'members' where id = {GROUP}"
+    ));
+    let group = Library::Group(GROUP);
+    let existing = group.path("/items/GRPBKK22");
+    let item = group.path("/items/AUTHBK22");
+    let initial = LibraryVersion::new(17);
+    let before = get_json(&api, &existing, owner).await;
+    assert!(before["meta"].get("createdByUser").is_none());
+    assert!(before["meta"].get("lastModifiedByUser").is_none());
+
+    let created = group_batch(
+        &api,
+        &bob,
+        initial,
+        json!([{"key": "AUTHBK22", "itemType": "book", "title": "First"}]),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{created:?}");
+    let report = created.json();
+    let submitted = &report["successful"]["0"];
+    assert_eq!(submitted["key"], "AUTHBK22");
+
+    let patch = async |path: &str, key: &ApiToken, version, title: &str| {
+        let body = json!({"title": title});
+        write(&api, Method::PATCH, path, key, version, Some(body)).await
+    };
+    let version = |response: &Response| response.version().expect("item version");
+    let edited = patch(&item, owner, version(&created), "Second").await;
+    assert_eq!(edited.status, StatusCode::NO_CONTENT, "{edited:?}");
+    let single = get_json(&api, &item, &bob).await;
+    let page = get_json(&api, &group.path("/items?itemKey=AUTHBK22"), owner).await;
+    let compact = get_json(&api, &group.path("/items/top?itemKey=AUTHBK22"), owner).await;
+    assert_eq!(compact[0]["key"], "AUTHBK22");
+    assert!(compact[0].get("meta").is_none());
+
+    let updated = patch(&existing, owner, initial, "Edited").await;
+    assert_eq!(updated.status, StatusCode::NO_CONTENT, "{updated:?}");
+    let legacy = get_json(&api, &existing, &bob).await;
+
+    let returned = patch(&item, &bob, version(&edited), "Third").await;
+    assert_eq!(returned.status, StatusCode::NO_CONTENT, "{returned:?}");
+    server.sql(&format!(
+        "delete from group_memberships where group_id = {GROUP} and user_id = {BOB}"
+    ));
+    let denied = patch(&item, &bob, version(&returned), "Rejected").await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{denied:?}");
+    assert_eq!(status(&api, &item, &bob).await, StatusCode::FORBIDDEN);
+    let latest = get_json(&api, &item, owner).await;
+    assert_eq!(latest["data"]["title"], "Third");
+
+    let user = |id: UserId, username: &str, name: &str| {
+        json!({
+            "id": id.get(), "username": username, "name": name,
+            "links": {"alternate": {
+                "type": "text/html",
+                "href": format!("{}/library/users/{id}", server.public_url()),
+            }},
+        })
+    };
+    let creator = user(BOB, "bob", "Bob");
+    let editor = user(OWNER, "owner", "Owner");
+    for item in [submitted, &latest] {
+        assert_eq!(item["meta"]["createdByUser"], creator);
+        assert!(item["meta"].get("lastModifiedByUser").is_none());
+    }
+    for item in [&single, &page[0]] {
+        assert_eq!(item["meta"]["createdByUser"], creator);
+        assert_eq!(item["meta"]["lastModifiedByUser"], editor);
+    }
+    assert!(legacy["meta"].get("createdByUser").is_none());
+    assert_eq!(legacy["meta"]["lastModifiedByUser"], editor);
+
+    server.sql(&format!(
+        "update users set display_name = 'Robert' where id = {BOB}"
+    ));
+    let renamed = get_json(&api, &item, owner).await;
+    assert_eq!(renamed["meta"]["createdByUser"], user(BOB, "bob", "Robert"));
+}
+
+#[tokio::test]
+async fn group_item_editors_follow_content_changes_in_batch_order() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let owner = &keys.owner.token;
+    let bob = group_writer(&server);
+    server.sql(&format!(
+        "update groups set library_editing = 'members' where id = {GROUP}"
+    ));
+    let group = Library::Group(GROUP);
+    let item = group.path("/items/AUTHBK23");
+    let book = json!({"itemType": "book", "title": "First"});
+    let create = write(
+        &api,
+        Method::PUT,
+        &item,
+        owner,
+        LibraryVersion::new(0),
+        Some(book.clone()),
+    )
+    .await;
+    assert_eq!(create.status, StatusCode::NO_CONTENT, "{create:?}");
+    let batch = group_batch(
+        &api,
+        &bob,
+        create.version().unwrap(),
+        json!([
+            {"key":"AUTHBK23","relations":{"dc:relation":"https://example.test/related"}},
+            {"key":"AUTHBK23","title":"Second"},
+            {"key":"AUTHBK23","relations":{}},
+            {"key":"AUTHBK23","title":"Second"}
+        ]),
+    )
+    .await;
+    assert_eq!(batch.status, StatusCode::OK, "{batch:?}");
+    let report = batch.json();
+    assert_eq!(report["failed"], json!({}));
+    assert_eq!(report["unchanged"], json!({"3": "AUTHBK23"}));
+    let written = &report["successful"];
+    for index in ["0", "1", "2"] {
+        assert_eq!(written[index]["meta"]["createdByUser"]["id"], OWNER.get());
+    }
+    assert!(written["0"]["meta"].get("lastModifiedByUser").is_none());
+    for index in ["1", "2"] {
+        assert_eq!(
+            written[index]["meta"]["lastModifiedByUser"]["id"],
+            BOB.get()
+        );
+    }
+
+    let revision = LibraryVersion::new(written["2"]["version"].as_i64().unwrap());
+    let unchanged = write(
+        &api,
+        Method::PATCH,
+        &item,
+        owner,
+        revision,
+        Some(json!({"title":"Second"})),
+    )
+    .await;
+    assert_eq!(unchanged.status, StatusCode::NO_CONTENT);
+    let saved = get_json(&api, &item, owner).await;
+    assert_eq!(saved["meta"]["lastModifiedByUser"]["id"], BOB.get());
+
+    let removed = write(&api, Method::DELETE, &item, owner, revision, None).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{removed:?}");
+    let restored = write(
+        &api,
+        Method::PUT,
+        &item,
+        &bob,
+        LibraryVersion::new(0),
+        Some(book),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::NO_CONTENT, "{restored:?}");
+    let saved = get_json(&api, &item, owner).await;
+    assert_eq!(saved["meta"]["createdByUser"]["id"], OWNER.get());
+    assert_eq!(saved["meta"]["lastModifiedByUser"]["id"], BOB.get());
+}
+
+#[tokio::test]
 async fn group_mutations_enforce_key_grants_role_policy_and_file_policy() {
     let (server, keys) = seed::key_auth_server().await;
     let api = server.api();

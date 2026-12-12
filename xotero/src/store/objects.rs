@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
-use crate::envelope::{is_trashed, AttachmentFile, Children, Library, LibraryKind};
+use crate::envelope::{is_trashed, AttachmentFile, Children, ItemAuthors, Library, LibraryKind};
 use crate::query::{
     Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
 };
@@ -341,13 +341,53 @@ pub(super) fn push_item_filters(
     }
 }
 
+const ITEM_AUTHORS: &str = "
+    (select (id, username, display_name) from users where id = created_by_user_id) as creator,
+    (select (id, username, display_name) from users where id = last_modified_by_user_id
+     and id is distinct from created_by_user_id) as editor";
+
+fn item_authors(row: &PgRow) -> ItemAuthors {
+    ItemAuthors {
+        creator: row.get("creator"),
+        editor: row.get("editor"),
+    }
+}
+
 pub struct ListedObject {
     pub key: String,
     pub version: i64,
     pub data: Option<Value>,
+    pub authors: ItemAuthors,
 }
 
 impl ListedObject {
+    fn select(kind: &str, with_data: bool) -> String {
+        let mut sql = String::from("select key, version");
+        if with_data {
+            sql.push_str(", data");
+            if kind == "item" {
+                sql.push_str(", ");
+                sql.push_str(ITEM_AUTHORS);
+            }
+        }
+        sql.push_str(" from object where ");
+        sql
+    }
+
+    fn read(row: PgRow, kind: &str, with_data: bool) -> Self {
+        let version = row.get("version");
+        Self {
+            key: row.get("key"),
+            version,
+            data: with_data.then(|| read_data(kind, row.get("data"), version)),
+            authors: if with_data && kind == "item" {
+                item_authors(&row)
+            } else {
+                ItemAuthors::default()
+            },
+        }
+    }
+
     pub async fn by_key(
         conn: &mut PgConnection,
         library_id: LibraryId,
@@ -357,28 +397,19 @@ impl ListedObject {
         with_data: bool,
     ) -> sqlx::Result<Option<Self>> {
         let kind = object_kind(kind);
-        let row = sqlx::query(
-            "select key, version, case when $5 then data end as data from object \
-             where library_id = $1 and kind = $2 and key = $3 \
+        let mut sql = Self::select(kind, with_data);
+        sql.push_str(
+            "library_id = $1 and kind = $2 and key = $3 \
              and ($4 or kind <> 'item' or item_type is distinct from 'note')",
-        )
-        .bind(library_id.get())
-        .bind(kind)
-        .bind(key)
-        .bind(include_notes)
-        .bind(with_data)
-        .fetch_optional(conn)
-        .await?;
-        Ok(row.map(|row| {
-            let version = row.get("version");
-            ListedObject {
-                key: row.get("key"),
-                version,
-                data: row
-                    .get::<Option<Value>, _>("data")
-                    .map(|data| read_data(kind, data, version)),
-            }
-        }))
+        );
+        let row = sqlx::query(&sql)
+            .bind(library_id.get())
+            .bind(kind)
+            .bind(key)
+            .bind(include_notes)
+            .fetch_optional(conn)
+            .await?;
+        Ok(row.map(|row| Self::read(row, kind, with_data)))
     }
 
     pub async fn attachment_files<'a>(
@@ -435,11 +466,7 @@ async fn fetch_page(
     let total: i64 = count.build().fetch_one(&mut *conn).await?.get(0);
 
     let with_data = listing.format == Format::Json;
-    let mut sql: QueryBuilder<Postgres> = QueryBuilder::new(if with_data {
-        "select key, version, data from object where "
-    } else {
-        "select key, version from object where "
-    });
+    let mut sql = QueryBuilder::new(ListedObject::select(kind, with_data));
     filters(&mut sql);
     sql.push(" order by ");
     order(&mut sql);
@@ -453,14 +480,7 @@ async fn fetch_page(
         .fetch_all(conn)
         .await?
         .into_iter()
-        .map(|row| {
-            let version = row.get("version");
-            ListedObject {
-                key: row.get("key"),
-                version,
-                data: with_data.then(|| read_data(kind, row.get("data"), version)),
-            }
-        })
+        .map(|row| ListedObject::read(row, kind, with_data))
         .collect();
     Ok((objects, total))
 }
@@ -806,6 +826,7 @@ pub enum BatchOutcome {
         key: String,
         version: i64,
         data: Value,
+        authors: ItemAuthors,
     },
     Unchanged(String),
     Failed(BatchFailure),
@@ -951,13 +972,18 @@ fn item_date(value: &str) -> Option<String> {
     date.format(utc).ok()
 }
 
+struct ObjectUpdate {
+    data: Value,
+    content_changed: bool,
+}
+
 fn updated_data(
     kind: &str,
     previous: Option<&Value>,
     fields: Map<String, Value>,
     replace: bool,
     timestamp: Option<&str>,
-) -> Result<Value, WriteRefusal> {
+) -> Result<ObjectUpdate, WriteRefusal> {
     if kind == "collection" {
         if let Some(refusal) = parent_type_refusal(&fields) {
             return Err(refusal);
@@ -998,6 +1024,7 @@ fn updated_data(
         fields.shift_remove("parentItem");
     }
     normalize_data(kind, &mut data);
+    let mut content_changed = false;
     if let Some(timestamp) = timestamp {
         let fields = data.as_object_mut().unwrap();
         if previous.is_none() {
@@ -1005,18 +1032,20 @@ fn updated_data(
                 .entry("dateAdded")
                 .or_insert_with(|| timestamp.into());
         }
-        if !supplied_modified
-            && previous.is_none_or(|previous| {
-                previous.keys().chain(fields.keys()).any(|key| {
-                    !matches!(key.as_str(), "collections" | "inPublications" | "relations")
-                        && previous.get(key) != fields.get(key)
-                })
+        content_changed = previous.is_none_or(|previous| {
+            previous.keys().chain(fields.keys()).any(|key| {
+                !matches!(key.as_str(), "collections" | "inPublications" | "relations")
+                    && previous.get(key) != fields.get(key)
             })
-        {
+        });
+        if content_changed && !supplied_modified {
             fields.insert("dateModified".into(), timestamp.into());
         }
     }
-    Ok(data)
+    Ok(ObjectUpdate {
+        data,
+        content_changed,
+    })
 }
 
 pub async fn write(
@@ -1119,7 +1148,7 @@ pub async fn write(
             }
             _ => {}
         }
-        let mut object = match updated_data(
+        let mut update = match updated_data(
             kind,
             current.map(|(_, data)| data),
             provided.fields,
@@ -1132,10 +1161,10 @@ pub async fn write(
                 continue;
             }
         };
-        let unchanged = current.is_some_and(|(_, stored)| stored == &object);
+        let unchanged = current.is_some_and(|(_, stored)| stored == &update.data);
         let existing_is_stored_file =
             current.is_some_and(|(_, data)| is_stored_file_attachment(data));
-        let object_is_stored_file = is_stored_file_attachment(&object);
+        let object_is_stored_file = is_stored_file_attachment(&update.data);
         if kind == "item"
             && !allow_stored_file_write
             && (existing_is_stored_file || object_is_stored_file)
@@ -1148,7 +1177,7 @@ pub async fn write(
         }
         let lifted = if kind == "collection" {
             let previous = current.map(|(_, data)| data);
-            match collection_parent(&mut tx, library_id, &key, previous, &object).await? {
+            match collection_parent(&mut tx, library_id, &key, previous, &update.data).await? {
                 Ok(lifted) => lifted,
                 Err(refusal) => {
                     results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
@@ -1171,18 +1200,19 @@ pub async fn write(
             }
             None => None,
         };
-        object["key"] = Value::from(key.as_str());
-        object["version"] = Value::from(version);
-        save_object(
+        update.data["key"] = Value::from(key.as_str());
+        update.data["version"] = Value::from(version);
+        let authors = save_object(
             &mut tx,
-            library_id,
+            &proof,
             kind,
             &key,
             version,
-            &object,
+            &update,
             existing_is_stored_file && object_is_stored_file,
         )
         .await?;
+        let object = update.data;
         if kind == "item" {
             child_changes.push((
                 results.len(),
@@ -1204,6 +1234,7 @@ pub async fn write(
             key,
             version,
             data: read_data(kind, object, version),
+            authors,
         });
     }
     if version != current {
@@ -1378,7 +1409,7 @@ pub async fn write_one(
                 Ok(object) => object,
                 Err(refusal) => return Ok(Rejected(refusal.failure(Some(key.into())))),
             };
-            let unchanged = existing.as_ref() == Some(&object);
+            let unchanged = existing.as_ref() == Some(&object.data);
             Some((object, unchanged))
         }
         SingleObjectWrite::Delete { .. } => None,
@@ -1386,13 +1417,15 @@ pub async fn write_one(
     let updated_file = is_item
         && updated
             .as_ref()
-            .is_some_and(|(data, _)| is_stored_file_attachment(data));
+            .is_some_and(|(object, _)| is_stored_file_attachment(&object.data));
     if updated_file && !allow_file_write {
         return Ok(FileWriteDenied);
     }
     let lifted = match &updated {
         Some((object, false)) if kind == "collection" => {
-            match collection_parent(&mut tx, library_id, key, existing.as_ref(), object).await? {
+            match collection_parent(&mut tx, library_id, key, existing.as_ref(), &object.data)
+                .await?
+            {
                 Ok(lifted) => lifted,
                 Err(refusal) => return Ok(Rejected(refusal.failure(Some(key.into())))),
             }
@@ -1413,11 +1446,11 @@ pub async fn write_one(
             if let Some(lifted) = &lifted {
                 lift_to_top(&mut tx, library_id, lifted, version).await?;
             }
-            object["key"] = Value::from(key);
-            object["version"] = Value::from(version);
+            object.data["key"] = Value::from(key);
+            object.data["version"] = Value::from(version);
             save_object(
                 &mut tx,
-                library_id,
+                &proof,
                 kind,
                 key,
                 version,
@@ -1444,36 +1477,48 @@ pub async fn write_one(
 
 async fn save_object(
     conn: &mut PgConnection,
-    library_id: LibraryId,
+    proof: &super::MutationProof<'_>,
     kind: &str,
     key: &str,
     version: i64,
-    object: &Value,
+    update: &ObjectUpdate,
     preserve_file_reference: bool,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "insert into object (library_id, kind, key, version, data) \
-         values ($1, $2, $3, $4, $5) \
-         on conflict (library_id, kind, key) \
-         do update set version = $4, data = $5",
+) -> sqlx::Result<ItemAuthors> {
+    let library_id = proof.access.library_id;
+    let editor = (proof.access.group_id.is_some() && update.content_changed)
+        .then_some(proof.context.principal.user_id.get());
+    let creator = sqlx::query_scalar::<_, Option<i64>>(
+        "delete from deletion where library_id = $1 and kind = $2 and key = $3 \
+         returning created_by_user_id",
     )
     .bind(library_id.get())
     .bind(kind)
     .bind(key)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten()
+    .or(editor);
+    let row = sqlx::query(&format!(
+        "insert into object (library_id, kind, key, version, data, created_by_user_id, last_modified_by_user_id)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         on conflict (library_id, kind, key)
+         do update set version = $4, data = $5,
+             last_modified_by_user_id = coalesce($7, object.last_modified_by_user_id)
+         returning {ITEM_AUTHORS}",
+    ))
+    .bind(library_id.get())
+    .bind(kind)
+    .bind(key)
     .bind(version)
-    .bind(object)
-    .execute(&mut *conn)
+    .bind(&update.data)
+    .bind(creator)
+    .bind(editor)
+    .fetch_one(&mut *conn)
     .await?;
     if kind == "item" && !preserve_file_reference {
         super::files::remove_file_reference(conn, library_id, key).await?;
     }
-    sqlx::query("delete from deletion where library_id = $1 and kind = $2 and key = $3")
-        .bind(library_id.get())
-        .bind(kind)
-        .bind(key)
-        .execute(conn)
-        .await?;
-    Ok(())
+    Ok(item_authors(&row))
 }
 
 enum DeleteDenied {
@@ -1584,24 +1629,27 @@ async fn delete_object(
     key: &str,
     version: i64,
 ) -> sqlx::Result<()> {
-    sqlx::query("delete from object where library_id = $1 and kind = $2 and key = $3")
+    let creator = sqlx::query_scalar::<_, Option<i64>>(
+        "delete from object where library_id = $1 and kind = $2 and key = $3 returning created_by_user_id",
+    )
         .bind(library_id.get())
         .bind(kind)
         .bind(key)
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await?;
     if kind == "item" {
         super::files::remove_file_reference(conn, library_id, key).await?;
         super::fulltext::remove_fulltext(conn, library_id, key).await?;
     }
     sqlx::query(
-        "insert into deletion (library_id, kind, key, version) values ($1, $2, $3, $4) \
+        "insert into deletion (library_id, kind, key, version, created_by_user_id) values ($1, $2, $3, $4, $5) \
          on conflict (library_id, kind, key) do update set version = $4",
     )
     .bind(library_id.get())
     .bind(kind)
     .bind(key)
     .bind(version)
+    .bind(creator)
     .execute(conn)
     .await?;
     Ok(())

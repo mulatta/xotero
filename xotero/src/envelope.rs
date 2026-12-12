@@ -3,6 +3,8 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::metadata::SCHEMA;
+
 #[derive(Clone, Copy)]
 pub struct LinkBases<'a> {
     pub api: &'a str,
@@ -128,9 +130,12 @@ fn json_link(href: String) -> Value {
     json!({"href": href, "type": "application/json"})
 }
 
-/// Upstream `Zotero_Item::toJSON` envelope for one item. `primary` is the
-/// item type's primary creator type from the schema. Group
-/// `createdByUser`/`lastModifiedByUser` and `links.attachment` are not emitted.
+#[derive(Debug, Default)]
+pub struct ItemAuthors {
+    pub creator: Option<(i64, String, String)>,
+    pub editor: Option<(i64, String, String)>,
+}
+
 pub fn item(
     library: &Library,
     bases: LinkBases<'_>,
@@ -138,7 +143,7 @@ pub fn item(
     data: Value,
     children: Children,
     can_read_notes: bool,
-    primary: Option<&str>,
+    authors: ItemAuthors,
 ) -> Value {
     let field = |name: &str| data.get(name).and_then(Value::as_str).unwrap_or("");
     let key = field("key").to_string();
@@ -146,6 +151,22 @@ pub fn item(
     let links = library.object_links(bases, "items", &data, "parentItem");
 
     let mut meta = Map::new();
+    if library.kind == LibraryKind::Group {
+        for (field, user) in [
+            ("createdByUser", authors.creator),
+            ("lastModifiedByUser", authors.editor),
+        ] {
+            if let Some((id, username, name)) = user {
+                meta.insert(
+                    field.into(),
+                    json!({
+                        "id": id, "username": username, "name": name,
+                        "links": {"alternate": bases.alternate(&format!("/users/{id}"))},
+                    }),
+                );
+            }
+        }
+    }
     match item_type {
         "note" => {
             meta.insert("numChildren".into(), children.attachments.into());
@@ -155,7 +176,7 @@ pub fn item(
         }
         "attachment" | "annotation" => {}
         _ => {
-            let summary = creator_summary(&data, primary);
+            let summary = creator_summary(&data, SCHEMA.primary_creator_type(item_type));
             if !summary.is_empty() {
                 meta.insert("creatorSummary".into(), summary.into());
             }
@@ -500,7 +521,7 @@ mod tests {
             data.clone(),
             children,
             true,
-            Some("author"),
+            Default::default(),
         );
         assert_eq!(
             value,
@@ -535,7 +556,7 @@ mod tests {
             book("BQQK2222", json!({})),
             children,
             false,
-            Some("author"),
+            Default::default(),
         );
         assert_eq!(value["meta"]["numChildren"], 1);
         let value = item(
@@ -545,7 +566,7 @@ mod tests {
             book("BQQK2222", json!({})),
             children,
             true,
-            Some("author"),
+            Default::default(),
         );
         assert_eq!(value["meta"]["numChildren"], 3);
     }
@@ -556,7 +577,15 @@ mod tests {
             "key": "LINK2222", "version": 17, "itemType": "attachment",
             "linkMode": "linked_url", "parentItem": "BQQK2222", "contentType": "",
         });
-        let value = item(&alice(), BASES, 17, data, Children::default(), true, None);
+        let value = item(
+            &alice(),
+            BASES,
+            17,
+            data,
+            Children::default(),
+            true,
+            Default::default(),
+        );
         assert_eq!(
             value["links"],
             json!({
@@ -576,7 +605,15 @@ mod tests {
             "inPublications": true, "deleted": false, "collections": ["CQLL2222"],
             "tags": [], "relations": {}, "dateAdded": "2020", "dateModified": "2021",
         });
-        let mut value = item(&library, BASES, 18, data, Children::default(), true, None);
+        let mut value = item(
+            &library,
+            BASES,
+            18,
+            data,
+            Children::default(),
+            true,
+            Default::default(),
+        );
         publication(&mut value, &library, BASES);
         assert_eq!(
             value["data"],
@@ -602,7 +639,7 @@ mod tests {
             annotations: 0,
         };
         assert_eq!(
-            item(&alice(), BASES, 1, note, children, true, None)["meta"],
+            item(&alice(), BASES, 1, note, children, true, Default::default())["meta"],
             json!({"numChildren": 2})
         );
 
@@ -614,11 +651,19 @@ mod tests {
             annotations: 4,
         };
         assert_eq!(
-            item(&alice(), BASES, 1, pdf.clone(), children, true, None)["meta"],
+            item(
+                &alice(),
+                BASES,
+                1,
+                pdf.clone(),
+                children,
+                true,
+                Default::default()
+            )["meta"],
             json!({"numChildren": 4})
         );
         assert_eq!(
-            item(&alice(), BASES, 1, pdf, children, false, None)["meta"],
+            item(&alice(), BASES, 1, pdf, children, false, Default::default())["meta"],
             json!({})
         );
     }

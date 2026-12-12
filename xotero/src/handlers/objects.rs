@@ -18,7 +18,6 @@ use crate::http::headers::{
     versioned_no_content,
 };
 use crate::http::validation::valid_object_key;
-use crate::metadata::SCHEMA;
 use crate::{envelope, query, store, AppState};
 
 use store::{SingleObjectMutation, SingleObjectWrite};
@@ -442,10 +441,6 @@ async fn envelopes(
                     if let (Some(url), Some(fields)) = (&export_items_url, data.as_object_mut()) {
                         fields.insert("uri".into(), format!("{url}/{}", item.key).into());
                     }
-                    let primary = data
-                        .get("itemType")
-                        .and_then(Value::as_str)
-                        .and_then(|t| SCHEMA.primary_creator_type(t));
                     let mut value = envelope::item(
                         &library,
                         bases,
@@ -453,7 +448,7 @@ async fn envelopes(
                         data,
                         children.get(&item.key).copied().unwrap_or_default(),
                         access.permissions.notes,
-                        primary,
+                        item.authors,
                     );
                     if publications {
                         envelope::publication(&mut value, &library, bases);
@@ -782,27 +777,26 @@ fn batch_report(
     for (position, outcome) in outcomes.into_iter().enumerate() {
         let index = position.to_string();
         match outcome {
-            store::BatchOutcome::Changed { key, version, data } => {
+            store::BatchOutcome::Changed {
+                key,
+                version,
+                data,
+                authors,
+            } => {
                 let object = match metadata.expect("changed object has batch metadata") {
                     store::BatchMetadata::Items {
                         library,
                         children,
                         notes,
-                    } => {
-                        let primary = data
-                            .get("itemType")
-                            .and_then(Value::as_str)
-                            .and_then(|kind| SCHEMA.primary_creator_type(kind));
-                        envelope::item(
-                            library,
-                            bases,
-                            version,
-                            data,
-                            children[&position],
-                            *notes,
-                            primary,
-                        )
-                    }
+                    } => envelope::item(
+                        library,
+                        bases,
+                        version,
+                        data,
+                        children[&position],
+                        *notes,
+                        authors,
+                    ),
                     store::BatchMetadata::Collections { library, counts } => {
                         let (collections, items) = counts[&position];
                         envelope::collection(library, bases, version, data, collections, items)
@@ -982,6 +976,7 @@ mod tests {
             key: "FRESH222".into(),
             version: 13,
             data: data.clone(),
+            authors: Default::default(),
         };
         let unchanged = store::BatchOutcome::Unchanged("SAME2222".into());
         let failed = store::BatchOutcome::Failed(store::BatchFailure {

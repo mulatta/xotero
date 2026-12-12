@@ -413,7 +413,8 @@ CREATE TABLE public.deletion (
     library_id bigint NOT NULL,
     kind text NOT NULL,
     key text NOT NULL,
-    version bigint NOT NULL
+    version bigint NOT NULL,
+    created_by_user_id bigint
 );
 
 CREATE TABLE public.external_identities (
@@ -538,6 +539,8 @@ CREATE TABLE public.object (
     key text NOT NULL,
     version bigint NOT NULL,
     data jsonb NOT NULL,
+    created_by_user_id bigint,
+    last_modified_by_user_id bigint,
     item_type text GENERATED ALWAYS AS ((data ->> 'itemType'::text)) STORED,
     is_top boolean GENERATED ALWAYS AS ((COALESCE((data ->> 'parentItem'::text), ''::text) = ANY (ARRAY[''::text, 'false'::text]))) STORED,
     deleted boolean GENERATED ALWAYS AS ((COALESCE((data ->> 'deleted'::text), '0'::text) = ANY (ARRAY['1'::text, 'true'::text]))) STORED,
@@ -822,6 +825,9 @@ ALTER TABLE ONLY public.api_keys
     ADD CONSTRAINT api_keys_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.deletion
+    ADD CONSTRAINT deletion_created_by_user_id_fkey FOREIGN KEY (created_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.deletion
     ADD CONSTRAINT deletion_library_id_fkey FOREIGN KEY (library_id) REFERENCES public.library(id);
 
 ALTER TABLE ONLY public.external_identities
@@ -856,6 +862,12 @@ ALTER TABLE ONLY public.login_sessions
 
 ALTER TABLE ONLY public.login_sessions
     ADD CONSTRAINT login_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.object
+    ADD CONSTRAINT object_created_by_user_id_fkey FOREIGN KEY (created_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.object
+    ADD CONSTRAINT object_last_modified_by_user_id_fkey FOREIGN KEY (last_modified_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.object
     ADD CONSTRAINT object_library_id_fkey FOREIGN KEY (library_id) REFERENCES public.library(id);
