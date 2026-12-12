@@ -5,8 +5,8 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check full-text search after indexing.
-2. Check group exports, citations and recovery after a configured service fails.
+1. Check group exports and citations.
+2. Check group imports and PDF recognition after a configured service fails.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or

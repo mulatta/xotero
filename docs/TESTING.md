@@ -195,6 +195,7 @@ upstream wire coverage for each case.
 | Personal sign-in, navigation, and session writes | Open the private list, fetch a template, create a book, edit the title, and read the saved version after reload. Logout and revocation prevent further writes. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
 | [Web Library links](API.md#web-library-links) | Follow the HTML links for a personal item and a group item. Check the selected library and row in each case. [Navigation](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. The [sorting and paging check](../nix/checks/nixos-web-library/sorting.py) verifies title and creator order. It sorts by Date and Year in both directions and checks the selected item after reload. It reloads the first item on the second page with normal and delayed timers. It checks the row number, selection and visibility before reopening two selected rows across the page boundary. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
+| Full-text refresh | Reload an empty Everything search after indexing a personal attachment. Check the search term, item key and version. The same-origin test also simulates a rebuild signal and checks automatic refresh. [Search scenario](../nix/checks/nixos-web-library/fulltext_refresh.py) |
 | Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Private group trash | Move a book to Trash, restore it, trash it again and reload. A higher version from another group leaves the deletion guard unchanged. The owner deletes the book permanently and checks its key in the deletion feed. [Trash scenario](../nix/checks/nixos-web-library/item_trash.py) |
 | Collection trash and deletion | Move a personal collection to Trash and delete it permanently. In a private group, the owner creates and renames a parent, moves a child to the root and back, then trashes and restores the tree. A second trip to Trash ends with permanent deletion. Compare the deleted keys with the deletion feed and the remaining list. A read-only member cannot add a collection. [Collection checks](../nix/checks/nixos-web-library/collection_trash.py) |
@@ -234,7 +235,7 @@ the API result and stored state for writes.
 | --- | --- | --- |
 | Sign-in and sessions | Keep the existing sign-in, sign-out and revocation checks. | Check group access after a session change. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Keep group edit, tag and collection checks in the matrix. Member self-removal is deferred. |
-| Attachments and reader | Check search refresh after a server-reported rebuild. | Keep the group annotation and editing policy checks in the matrix. |
+| Attachments and reader | Keep the annotation and full-text refresh checks in the matrix. | Keep the group annotation and editing policy checks in the matrix. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
 | Lookup and recognition | The recognizer outage and recovery are covered. Check remaining configured-service failures, recovery, and destinations. | Check which configured actions the client offers in a group. |
 | Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
@@ -514,15 +515,19 @@ Use the Tier 1 sandbox tests for backend and wire behavior, the Tier 1 VMs for
 deployment behavior, and Tier 2 for the browser workflows
 above. Task 39 still calls for a complete feature inventory. The
 [journey baselines](#browser-journey-baselines) cover the existing journeys.
-The current browser checks search
-committed full text and read stored annotations. During an Everything search,
-the pinned client can poll index status and refresh results after a
-server-reported rebuild. That flow does not initiate a rebuild. xotero's
-index-status endpoint returns `{"status":"indexed"}`; the browser check
-asserts that searching committed content does not start polling. An in-progress
-rebuild still needs coverage. The browser checks that a group owner sees a
-file input on the Attachments tab and a read-only member does not.
-Group member self-removal is deferred.
+
+Both deployments verify that an Everything search finds committed content
+without polling. They also reload an empty search after writing matching
+attachment text. The result must carry the version returned by the write.
+
+xotero reports `{"status":"indexed"}` and does not start a background
+rebuild. The same-origin test adds `Zotero-Full-Text-Reindexing: 1` to
+one empty search response. It holds the client's status request while
+writing the text, then lets the request reach xotero. The client must
+repeat the search and display the matching row without a reload.
+
+The Attachments tab offers a file input to the group owner and hides it
+from a read-only member. Group member self-removal is deferred.
 
 The [PDF recognition check](../nix/checks/nixos-web-library/pdf_recognition.py)
 stops the recognizer service. It verifies the proxy returns `502` and the

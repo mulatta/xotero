@@ -479,9 +479,11 @@ needs, MCP, OCI and Compose follow alpha entry.
   - Both deployments save all six annotation types on a personal PDF.
     After reload, the tests compare the saved positions, selected words
     and text with what the reader submitted.
+  - Both deployments find newly indexed text after reloading an empty
+    Everything search. The same-origin check also simulates the start of
+    a rebuild to exercise the client's automatic refresh.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check search refresh after reindexing, group exports and configured
-    services.
+    to check group exports, citations and configured services.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments
     check group uploads and replacements. They also check that a member
