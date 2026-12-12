@@ -91,7 +91,7 @@
              (method === "DELETE" && resource === "/tags") ||
              (method === "POST" && (resource === "/collections" ||
                /^\/items(\/[2-9A-NP-Z]{8}\/file)?$/.test(resource))) ||
-             (personal && method === "DELETE" && /^\/items\/[2-9A-NP-Z]{8}$/.test(resource)) ||
+             (method === "DELETE" && /^\/items\/[2-9A-NP-Z]{8}$/.test(resource)) ||
              (method === "PATCH" &&
               /^\/(items\/[2-9A-NP-Z]{8}(\/file)?|collections\/[2-9A-NP-Z]{8})$/.test(resource)))) {
           const headers = new Headers(init?.headers);

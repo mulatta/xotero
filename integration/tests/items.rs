@@ -150,6 +150,19 @@ async fn web_group_item_deletion_checks_the_current_role_and_file_policy() {
     assert_eq!(shared.status, StatusCode::OK, "{shared:?}");
     assert_eq!(shared.json()["meta"]["createdByUser"]["id"], OWNER.get());
     let version = server.library_version(GROUP_LIBRARY);
+    let remove_book = || web(Method::DELETE, group, "/GRPBKK22");
+    let book = || web(Method::GET, group, "/GRPBKK22").send();
+    let original = book().await;
+    assert_eq!(original.status, StatusCode::OK, "{original:?}");
+    let book_version = original.version().expect("group book version");
+    assert_eq!(
+        remove_book()
+            .unmodified_since(book_version)
+            .send()
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(remove().send().await.status, StatusCode::FORBIDDEN);
     server.sql(&format!(
         "update groups set library_editing='members' where id = {GROUP}"
@@ -159,6 +172,11 @@ async fn web_group_item_deletion_checks_the_current_role_and_file_policy() {
         .send()
         .await;
     assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
+    let attachment = web(Method::DELETE, group, "/PRIVATCH")
+        .unmodified_since(LibraryVersion::new(3))
+        .send()
+        .await;
+    assert_eq!(attachment.status, StatusCode::FORBIDDEN, "{attachment:?}");
     let mixed = web(Method::DELETE, group, "?itemKey=PRIVANN2,PRIVATCH")
         .unmodified_since(version)
         .send()
@@ -175,6 +193,22 @@ async fn web_group_item_deletion_checks_the_current_role_and_file_policy() {
         StatusCode::OK
     );
     assert_eq!(annotation(personal).await.json(), private.json());
+
+    assert_eq!(
+        remove_book().send().await.status,
+        StatusCode::PRECONDITION_REQUIRED
+    );
+    let stale = remove_book()
+        .unmodified_since(LibraryVersion::new(0))
+        .send()
+        .await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
+    assert_eq!(book().await.json(), original.json());
+    assert_eq!(server.library_version(GROUP_LIBRARY), next(version));
+    let deleted = remove_book().unmodified_since(book_version).send().await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert_eq!(deleted.version(), Ok(next(next(version))));
+    assert_eq!(book().await.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

@@ -307,6 +307,11 @@ pub(crate) fn router(state: AppState) -> Router {
     let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_write);
     let web_items =
         batch_write_and_delete("item", MethodFilter::POST).route_layer(web_write_auth.clone());
+    let web_item = single_write(
+        ListKind::Items,
+        MethodFilter::PATCH.or(MethodFilter::DELETE),
+    )
+    .route_layer(web_write_auth.clone());
     let web_collections = batch_write_and_delete("collection", MethodFilter::POST)
         .route_layer(web_write_auth.clone());
     let web_collection = single_write(ListKind::Collections, MethodFilter::PATCH)
@@ -338,19 +343,8 @@ pub(crate) fn router(state: AppState) -> Router {
                 .route("/groups/{id}/items", web_items)
                 .route("/users/{id}/collections", web_collections.clone())
                 .route("/groups/{id}/collections", web_collections)
-                .route(
-                    "/users/{id}/items/{key}",
-                    single_write(
-                        ListKind::Items,
-                        MethodFilter::PATCH.or(MethodFilter::DELETE),
-                    )
-                    .route_layer(web_write_auth.clone()),
-                )
-                .route(
-                    "/groups/{id}/items/{key}",
-                    single_write(ListKind::Items, MethodFilter::PATCH)
-                        .route_layer(web_write_auth.clone()),
-                )
+                .route("/users/{id}/items/{key}", web_item.clone())
+                .route("/groups/{id}/items/{key}", web_item)
                 .route("/users/{id}/collections/{key}", web_collection.clone())
                 .route("/groups/{id}/collections/{key}", web_collection)
                 .route("/users/{id}/tags", web_tags.clone())
@@ -990,6 +984,7 @@ mod body_tests {
                 false,
             ),
             ("/xotero/web/api/users/1/items/WEBBOOK2", "DELETE", false),
+            ("/xotero/web/api/groups/1/items/WEBBOOK2", "DELETE", false),
         ] {
             let request = Request::builder()
                 .method("OPTIONS")
@@ -1230,7 +1225,12 @@ mod body_tests {
             (
                 "DELETE",
                 "/xotero/web/api/groups/1/items/WEBBOOK2",
-                StatusCode::METHOD_NOT_ALLOWED,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/items/WEBBOOK2",
+                StatusCode::FORBIDDEN,
             ),
             (
                 "POST",
