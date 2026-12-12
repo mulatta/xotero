@@ -476,9 +476,12 @@ needs, MCP, OCI and Compose follow alpha entry.
   - A group member creates, edits and deletes a PDF note. The Reader
     disables editing when the group restricts changes to admins. The
     owner can restore a book from Trash and delete it permanently.
+  - Both deployments save all six annotation types on a personal PDF.
+    After reload, the tests compare the saved positions, selected words
+    and text with what the reader submitted.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check reader actions, search
-    refresh after reindexing, group exports and configured services.
+    to check search refresh after reindexing, group exports and configured
+    services.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments
     check group uploads and replacements. They also check that a member
