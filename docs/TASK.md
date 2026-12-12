@@ -5,9 +5,11 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check manual parent changes in personal and group libraries. Verify
-   that the client sends valid item types before enforcing them on writes.
-2. Check copies between libraries and PDF downloads with annotations.
+1. Require a valid item type on creation and replacement. Check that
+   partial updates can omit the type and keep registered files attached.
+2. Verify images pasted into notes and new compressed uploads from
+   browser sessions. Test copies between libraries and PDF downloads
+   with annotations.
 3. Match each browser workflow to its evidence on both deployments.
 4. Set request count limits by route class and check for missing timings.
 5. Verify write batch limits in personal and group libraries.

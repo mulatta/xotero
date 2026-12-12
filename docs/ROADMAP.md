@@ -497,6 +497,9 @@ needs, MCP, OCI and Compose follow alpha entry.
     the owner revokes both again. Reloading a selected item in that
     group shows a link back to the personal library. The owner's
     session keeps working. Voluntary departure remains deferred.
+  - Both deployments verify linked URLs, related books and manual parent
+    changes in personal and private group libraries. A read-only member
+    cannot add a link, relate books or create a parent.
   - Both deployments open the [HTML links](API.md#web-library-links) from
     personal and private group item responses and check the selected rows.
   - Both browser checks compare request counts by route class and journey
