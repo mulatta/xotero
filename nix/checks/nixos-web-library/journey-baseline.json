@@ -586,6 +586,72 @@
           5.88
         ]
       },
+      "item_links": {
+        "requests": {
+          "api-read": [
+            35,
+            39
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            165,
+            165
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          12.42,
+          13.05,
+          12.9
+        ]
+      },
+      "item_links-group": {
+        "requests": {
+          "api-read": [
+            45,
+            45
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            6,
+            6
+          ],
+          "session": [
+            10,
+            10
+          ],
+          "static": [
+            187,
+            187
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          16.58,
+          17.04,
+          16.71
+        ]
+      },
       "item_tags": {
         "requests": {
           "api-read": [
@@ -1956,6 +2022,72 @@
         "seconds": [
           5.75,
           5.91
+        ]
+      },
+      "item_links": {
+        "requests": {
+          "api-read": [
+            35,
+            39
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            4,
+            4
+          ],
+          "session": [
+            6,
+            6
+          ],
+          "static": [
+            165,
+            165
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          12.91,
+          12.88,
+          12.85
+        ]
+      },
+      "item_links-group": {
+        "requests": {
+          "api-read": [
+            45,
+            45
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            6,
+            6
+          ],
+          "session": [
+            10,
+            10
+          ],
+          "static": [
+            186,
+            187
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          16.65,
+          17.31,
+          17.4
         ]
       },
       "item_tags": {

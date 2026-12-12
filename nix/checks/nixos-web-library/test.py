@@ -982,6 +982,16 @@ with subtest(
 with subtest("A group owner recognizes a PDF and undoes the metadata change"):
     check_recognition(group=True)
 
+with subtest("A reader links a URL and relates two books"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m item_links {shlex.quote(api_origin)}"
+    )
+
+with subtest("An editor without file access links a URL and relates two books"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m item_links {shlex.quote(api_origin)} --group"
+    )
+
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
     machine.succeed(
