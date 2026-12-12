@@ -77,7 +77,11 @@ def check_annotations(popup: Page, api_origin: str) -> None:
     assert len(path) >= 6 and len(path) % 2 == 0
     assert abs(path[0] - 40) < 3 and abs(path[1] - 315) < 3
     assert abs(path[-2] - 98) < 3 and abs(path[-1] - 328) < 3
-    assert min(path[1::2]) < 300
+    xs, ys = path[::2], path[1::2]
+    assert min(xs) > 37 and max(xs) < 101 and min(ys) > 278 and max(ys) < 331
+    assert any(
+        abs(x - 63) < 5 and abs(y - 281) < 5 for x, y in zip(xs, ys, strict=True)
+    ), path
 
     reader.locator("button.toolbar-button.text").click()
     with popup.expect_response(lambda r: matches(r, items, "POST")) as created:
@@ -94,7 +98,11 @@ def check_annotations(popup: Page, api_origin: str) -> None:
     assert not result["failed"] and set(result["successful"]) == {"0"}
     written = result["successful"]["0"]
     assert written["key"] == text["key"] and written["version"] > text["version"]
+    changes = edited.value.request.post_data_json
+    assert isinstance(changes, list)
+    [change] = changes
     text_position = json.loads(written["data"]["annotationPosition"])
+    assert text_position == json.loads(change["annotationPosition"])
     assert text_position["pageIndex"] == 1 and text_position["fontSize"] > 0
     [[left, bottom, right, top]] = text_position["rects"]
     assert left < 75 < right and bottom < 122 < top
@@ -133,7 +141,7 @@ def check_annotations(popup: Page, api_origin: str) -> None:
     assert abs((painted["x"] - surface["x"]) * 300 / surface["width"] - 40) < 3
     assert abs((painted["y"] - surface["y"]) * 420 / surface["height"] - 92) < 3
     assert abs(painted["width"] * 300 / surface["width"] - 58) < 4
-    assert painted["height"] * 420 / surface["height"] > 28
+    assert abs(painted["height"] * 420 / surface["height"] - (max(ys) - min(ys))) < 4
     assert not deletions, deletions
     expect(popup.get_by_text(SERVER_ERROR)).to_have_count(0)
 
