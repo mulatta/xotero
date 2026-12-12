@@ -3,19 +3,19 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from file_import import import_ris
+from file_import import IMPORT_URL, import_ris
 from group_navigation import sign_in_group_user
 from guest_sql import sql
-from identifiers import add_doi_arxiv, add_identifier
+from identifiers import SEARCH_URL, add_doi_arxiv, add_identifier
 from origin_links import CREDENTIALS, launch_browser
 from playwright.sync_api import Request, expect, sync_playwright
 
 
 def items() -> dict:
     rows = sql("""
-        select coalesce(jsonb_object_agg(key, data), '{}')
-        from object join groups using (library_id)
-        where groups.id = 910 and kind = 'item'
+        select coalesce(jsonb_object_agg(o.key, to_jsonb(o)), '{}')
+        from object o join groups using (library_id)
+        where groups.id = 910 and o.kind = 'item'
     """)
     return json.loads(rows)
 
@@ -56,10 +56,11 @@ def check_imports(api_origin: str) -> None:
         writes: list[Request] = []
 
         def record(request: Request) -> None:
-            if request.url.startswith(
-                api_origin + "/xotero/web/api/"
-            ) and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                writes.append(request)
+            if request.method in {"GET", "HEAD", "OPTIONS"}:
+                return
+            if request.method == "POST" and request.url in {SEARCH_URL, IMPORT_URL}:
+                return
+            writes.append(request)
 
         page.on("request", record)
         journal, preprint = add_doi_arxiv(page, endpoint)
@@ -100,8 +101,10 @@ def check_imports(api_origin: str) -> None:
             key = item["key"]
             assert key not in before
             stored = after.pop(key)
+            assert stored["created_by_user_id"] == 202
+            assert stored["version"] == item["version"]
             for field in ("key", "title", "itemType", "collections", "version"):
-                assert stored[field] == item[field], (field, key)
+                assert stored["data"][field] == item[field], (field, key)
         assert after == before
         assert other_items() == others
         browser.close()

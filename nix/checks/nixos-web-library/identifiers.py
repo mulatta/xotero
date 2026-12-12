@@ -22,6 +22,7 @@ from playwright.sync_api import (
 )
 
 ITEMS_PATH = "/xotero/web/api/users/101/items"
+SEARCH_URL = "https://translation.example.test/search"
 
 
 def _fill_identifier(page: Page, identifier: str) -> Locator:
@@ -33,7 +34,6 @@ def _fill_identifier(page: Page, identifier: str) -> Locator:
 
 
 def _save_isbn(page: Page, api_origin: str, isbn: str, fields: dict[str, str]) -> dict:
-    service_url = "https://translation.example.test/search"
     field = _fill_identifier(page, isbn)
 
     def matches_write(request: Request) -> bool:
@@ -44,7 +44,7 @@ def _save_isbn(page: Page, api_origin: str, isbn: str, fields: dict[str, str]) -
 
     with page.expect_response(lambda r: matches_write(r.request)) as write:
         with page.expect_response(
-            lambda r: r.url == service_url and r.request.method == "POST"
+            lambda r: r.url == SEARCH_URL and r.request.method == "POST"
         ) as lookup:
             field.press("Enter")
         assert lookup.value.request.post_data == isbn
@@ -75,13 +75,12 @@ def _save_isbn(page: Page, api_origin: str, isbn: str, fields: dict[str, str]) -
 def add_identifier(
     page: Page, items_url: str, identifier: str, article: str, item_type: str
 ) -> dict:
-    service_url = "https://translation.example.test/search"
     field = _fill_identifier(page, identifier)
     with (
         page.expect_response(
             lambda r: r.request.method == "POST" and r.url.split("?")[0] == items_url
         ) as write,
-        page.expect_response(service_url) as lookup,
+        page.expect_response(SEARCH_URL) as lookup,
     ):
         field.press("Enter")
     assert lookup.value.request.post_data == identifier.removeprefix("arXiv:")
@@ -107,7 +106,6 @@ def check_pmid(api_origin: str) -> None:
         if entry is not None:
             network.append(entry)
 
-    service_url = "https://translation.example.test/search"
     article = "Local identifier lookup article"
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
@@ -122,7 +120,7 @@ def check_pmid(api_origin: str) -> None:
         context.on("response", record)
         add.click()
         field.fill("12345672")
-        with page.expect_response(service_url) as missing:
+        with page.expect_response(SEARCH_URL) as missing:
             field.press("Enter")
         assert missing.value.request.post_data == "12345672"
         assert missing.value.status == 501, missing.value.status
@@ -192,13 +190,12 @@ def check_isbn(api_origin: str) -> None:
 def add_doi_arxiv(page: Page, items_url: str) -> tuple[dict, dict]:
     doi = "10.1234/local-fixture"
     unit = "identifier-translation.service"
-    service_url = "https://translation.example.test/search"
     subprocess.run(["systemctl", "stop", unit], check=True)
     try:
         field = _fill_identifier(page, doi)
         with page.expect_event(
             "requestfailed",
-            lambda request: request.url == service_url and request.method == "POST",
+            lambda request: request.url == SEARCH_URL and request.method == "POST",
         ) as failed:
             field.press("Enter")
         assert failed.value.post_data == doi
