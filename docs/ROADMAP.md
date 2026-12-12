@@ -305,13 +305,14 @@ remain later milestones.
     per-item reads, per-item PUT, and bulk-write reports and stored counters.
     Reconcile the exact case proofs in the contract inventory before closing
     the task.
-- [ ] 23. Finish conditional object write contracts
+- [x] 23. Finish conditional object write contracts
   - The personal and group routes support conditional PUT, PATCH and DELETE.
-    Object batch POST and PATCH now check library and entry versions and
-    report mixed outcomes. Bulk POST and DELETE accept a request without a
-    library version, as the dataserver does, and
-    `integration/tests/history.rs` replays the bulk delete fixtures in both
-    scopes. Complete the remaining partial contract proofs.
+    Object batch POST and PATCH check library and entry versions and report
+    mixed outcomes. Bulk POST and DELETE accept a request without a library
+    version, as the dataserver does. `integration/tests/history.rs` replays
+    every bulk write and delete fixture in both scopes and compares the whole
+    report and a read of each written object. All 66 Task 23 cases in the
+    contract inventory are covered.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. Pinned
     single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Finish children, publications and collection hierarchy contracts
@@ -505,6 +506,17 @@ remain later milestones.
   `If-Modified-Since-Version`. xotero treats `since` like that header and
   returns every setting. This is a source finding against the pinned
   dataserver; no runtime comparison exists yet.
+- [ ] Decide on the object fields the contract inventory leaves out. The
+  pinned dataserver adds an `alternate` link to the website and, in groups,
+  `createdByUser` and `lastModifiedByUser`. It also drops a manual tag's
+  explicit `type: 0`, which xotero keeps. These are source findings.
+- [ ] Match the dataserver on item fields that xotero now normalizes. A child
+  item with `collections` should get 400 rather than lose them. An empty
+  `dateAdded` or `dateModified` on create should take the write time. A
+  value that differs only in form, such as a tag's `type: 0`, should not
+  count as a change. These are source findings.
+- [ ] Measure a long collection batch. Each written collection costs one
+  count query inside the write transaction.
 
 ### P1: operations
 

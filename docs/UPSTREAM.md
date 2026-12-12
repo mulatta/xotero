@@ -143,3 +143,53 @@ changes the parent, so collections stored before this check with a missing
 parent can still be renamed. These are source findings.
 [`collection_hierarchy.rs`](../integration/tests/collection_hierarchy.rs)
 replays the xotero rules in both library scopes.
+
+### Bulk write envelopes
+
+At the pinned dataserver revision, the
+[batch writer](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/DataObjects.inc.php#L317-L368)
+saves each object and serializes it in place, the same way a read does. A
+[collection](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collection.inc.php#L636-L699)
+carries `library`, `links`, and `meta` with `numCollections` and
+`numItems`. A [search](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Search.inc.php#L222-L255)
+carries `library` and `links` and has no `meta`. The `up` link of a
+[child note or annotation](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4374-L4384)
+names its parent, and its
+[`meta`](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4436-L4455)
+has no creator summary. A key without write access gets the message
+[`Write access denied`](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/CollectionsController.php#L36-L40)
+from every object, settings, and full-text controller. The controller sets
+no content type for it.
+
+An item [insert](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L1095-L1135)
+fills a missing or empty `dateAdded` and `dateModified` with the
+transaction time. An
+[update](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1915-L1932)
+sets `dateModified` to that time when a field other than `collections`,
+`inPublications`, or `relations` changed, unless the client supplied it.
+A supplied value counts only from a
+[Zotero or Firefox client](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1702-L1709)
+or when it differs from the stored one. The
+[item JSON](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4894-L4940)
+includes `tags`, `relations`, and, for top-level items, `collections`,
+except on an embedded image attachment.
+
+xotero answered collection and search writes with only `key`, `version`,
+and `data`, and denied a write with `read-only API key`. It stored item data
+as sent, so an item the Web Library created had no `dateAdded` or
+`dateModified`, and an item without tags had no `tags` field. All of these
+now match the dataserver, with these differences. xotero sends the denial
+as `text/plain`. It takes one time for a whole batch, where the dataserver
+opens a transaction for each object. It keeps any supplied `dateModified`,
+whatever the client.
+
+The [contract inventory](../contracts/data/web-api.json) records four
+fixture corrections as discrepancies. The book writes did not match the
+seeded book at the version they were recorded against. The collection and
+search carried an item's `meta`. The child note and annotation carried a
+book's `meta` and no `up` link, and the annotation's parent was a book
+rather than a PDF attachment. The denied write expected a JSON body.
+`integration/tests/history.rs` replays every corrected fixture in both
+scopes and checks server-chosen dates against the request's time window.
+These are source findings checked by replay against xotero, not runs of the
+dataserver.

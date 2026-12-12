@@ -22,6 +22,7 @@ against the code when the task starts, and update this file when it changes.
 ## Available features and remaining checks
 
 - 21 and 22a serve pinned metadata, templates, and listing envelopes.
+- 23 proves every conditional single and bulk write case in both scopes.
 - 25 serves settings in both scopes and proves every settings contract case.
 - 26 serves short-lived URLs for stored attachments. Chromium reads a
   byte range directly from the bucket and checks that the URL expires.
@@ -44,7 +45,6 @@ header on file redirects that neither xotero nor the dataserver sends.
 | Task | Available now | Next work |
 | --- | --- | --- |
 | 22 | Listing envelopes, paging, key-list ordering, trashed-version values, named tag deletion, and full-text read and write fixtures | Record the sort cases in the contract inventory. |
-| 23 | Conditional single writes, mixed batch outcomes, full envelopes for successful writes, and bulk writes and deletes without a library precondition | Complete the remaining exact personal and group cases. |
 | 24 | Children, nested collections, top-level collections, and personal Publications, including published child version maps | Finish remaining hierarchy and Publications representations and group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session gateway, origin and CSRF behavior, and personal and selected group edits | Complete the proxy and session contract proofs. |
@@ -62,7 +62,7 @@ requires a reproducible installation and recovery procedure.
 ## Work that can proceed in parallel
 
 - API. Reconcile the landed key-list, tag, full-text, and mixed-write fixtures
-  with the inventory, then fill the remaining cases in Tasks 22 and 23. Only
+  with the inventory, then fill the remaining cases in Task 22. Only
   one change at a time owns a shared route, contract file, or VM driver.
 - External Web Library. The pinned UI exercises session edits and separate
   HTTPS origins in both [browser checks](TESTING.md#tier-2-real-browser-web-library).
@@ -78,8 +78,7 @@ requires a reproducible installation and recovery procedure.
 - 24 uses the single-object reads and query filters already in main. Its
   attachment `enclosure` links use the file-view route from 26.
 - Task 32 already exercises version-checked editing and stale-edit recovery.
-  Finish the remaining Task 23 contract proofs before closing the gateway and
-  browser evidence.
+  The Task 23 contract proofs it waited on are complete.
 - The browser portion of 37 uses the sign-in flow verified in 32.
 - 39 needs both deployment checks from 32 and the remaining Wave D
   contracts used by the pinned client. Finish navigation and editing before

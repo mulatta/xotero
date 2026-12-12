@@ -362,9 +362,14 @@ for a personal attachment, and `lastPageIndex_g<groupID>_<itemKey>` from every
 current group member's personal library for a group attachment.
 
 An HTTP 200 object batch reports an outcome for each submitted index.
-`successful` contains the saved object and `success` repeats its key for older
-clients. `unchanged` contains keys. Each `failed` entry contains a code and a
-message. One input can fail while another in the same batch is stored.
+`successful` contains the saved object in the envelope a read returns:
+`key`, `version`, `library`, `links`, and `data`, and `meta` for items and
+collections. An item's or collection's `meta` counts its children right after
+that entry is written, so a later entry in the same batch does not change it.
+The example shortens each saved object to its key, version, and data.
+`success` repeats the key for older clients. `unchanged` contains keys. Each
+`failed` entry contains a code and a message. One input can fail while
+another in the same batch is stored.
 
 ```json
 {
@@ -378,9 +383,21 @@ message. One input can fail while another in the same batch is stored.
 A successful or unchanged entry advances the library version. An unchanged
 object keeps its own version. A failed entry consumes no version. The
 `Last-Modified-Version` response header carries the final library version.
-A rejected library or key grant prevents the entire batch. In a writable
-group library, an attachment that requires a missing file-edit grant receives
-a per-entry 403 and other eligible entries can succeed.
+A rejected library or key grant prevents the entire batch. A key without
+write access receives a plain-text `403` with the body `Write access denied`.
+In a writable group library, an attachment that requires a missing file-edit
+grant receives a per-entry 403 and other eligible entries can succeed.
+
+Item writes, single and batch, stamp dates with the time the write
+transaction started, in UTC seconds such as `2024-03-02T00:00:00Z`. Every
+entry of one batch gets the same time. A new item without `dateAdded` gets
+it. An item without a supplied `dateModified` gets it when any field other
+than `collections`, `inPublications`, or `relations` changed. A supplied
+date is kept as sent, and a PUT that leaves out `dateAdded` keeps the stored
+one. Item reads and write responses carry `tags` and `relations`, and
+top-level items also `collections`, empty when unset. An embedded image
+attachment carries none of the three, and the Publications routes leave
+them and the dates out.
 
 ## Full-text sync
 
