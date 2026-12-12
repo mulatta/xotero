@@ -179,6 +179,7 @@ upstream wire coverage for each case.
 
 | Library and workflow | Verified behavior |
 | --- | --- |
+| Packaged assets | Both deployments check the [pinned paths](../contracts/data/web-api.json) against the built package. The [asset check](../nix/checks/nixos-web-library/web_assets.py) fetches every static file from the UI and the citation processor and locales from the citation host over HTTPS. It checks status, bytes and the media types used by the browser. |
 | Personal sign-in, navigation, and session writes | Open the private list, fetch a template, create a book, edit the title, and read the saved version after reload. Logout and revocation prevent further writes. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
 | [Web Library links](API.md#web-library-links) | Follow the HTML links for a personal item and a group item. Check the selected library and row in each case. [Navigation](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. The same-origin [sorting and paging check](../nix/checks/nixos-web-library/sorting.py) verifies title and creator order, then reloads the first item on the second page with normal and delayed timers. It checks the row number, selection and visibility before reopening two selected rows across the page boundary. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
@@ -208,7 +209,6 @@ the API result and stored state for writes.
 
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
-| Assets and routing | Verify all required assets beyond the representative files already tested. | Use the same asset checks for group deep links. |
 | Sign-in and sessions | Replay the unfiltered gateway listing and reconcile the current-key contract with the direct and session routes. | Check group access after a session or role change. |
 | Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
@@ -351,6 +351,14 @@ and the receipts of the journeys, prints one `WEB_LIBRARY_JOURNEYS` line
 with the report, and fails
 on a regression past the bounds below. A deviation inside the bounds prints
 a `recorded:` line.
+
+The `assets` field in `web-library-journeys.json` lists the distinct
+origins and paths requested under `/static/` by each journey. The check
+matches even failed requests to the package and the expected host. It
+discards query strings. The separate HTTPS probes run after the journeys
+and do not count toward request or time limits. They verify what the
+server delivers on a fresh request, including files the browser cached
+or stopped loading.
 
 Each run records three kinds of number.
 

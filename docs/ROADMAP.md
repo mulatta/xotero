@@ -256,7 +256,7 @@ scenario does not close the alpha gate.
 | Workstream | Evidence on main | What still blocks the alpha review |
 | --- | --- | --- |
 | Data API | The inventory covers conditional writes, group listings, full-text reads and writes, and settings in both library scopes where applicable. | Reconcile response headers, listing, Publications, file and session cases with Profile A and the calls the pinned client uses. Verify role and library isolation on the candidate. |
-| Web Library | Both HTTPS deployments exercise edits, file uploads, PDF annotations and service recovery. A separate reference deployment uses TLS, oauth2-proxy and Dex. | Complete the asset and proxy checks. Match each required personal and group workflow to browser evidence and a request and timing baseline. |
+| Web Library | Both HTTPS deployments verify the packaged assets and exercise edits, file uploads, PDF annotations and service recovery. A separate reference deployment uses TLS, oauth2-proxy and Dex. | Verify the proxy trust boundary. Match each required personal and group workflow to browser evidence and a request and timing baseline. |
 | Operations | The operations VM checks fresh installation, rejection of incompatible databases and recovery from a current-format backup, including PDF rendering. | Follow the installation and recovery instructions on the candidate. Check migration safeguards and verify the restored metadata and files. |
 
 Use [the alpha entry criteria](#pre-alpha-server-compatibility-construction)
@@ -370,11 +370,10 @@ needs, MCP, OCI and Compose follow alpha entry.
     items, and library top items in personal and private group libraries.
   - The VM also checks both libraries' 503 status, JSON media type, and error
     body when the translator is stopped and when exports are disabled.
-- [ ] 29. Verify the pinned Web Library asset closure
-  - The source package and the static NixOS module are merged. Both browser
-    checks load representative pinned reader, editor, worker, locale, and
-    font assets. Verify the required assets across their full workflows and
-    reconcile the inventory pins with the built output.
+- [x] 29. Verify the pinned Web Library assets
+  - Both browser VMs [check the inventory and HTTPS responses](TESTING.md#verified-web-library-workflows)
+    against the package and verify the origin and path of each static
+    request across all journeys.
 - [ ] 30. Complete session gateway and proxy proofs
   - The [session gateway](API.md#browser-sessions-and-administration)
     supports personal edits, group item creation and editing, and authorized

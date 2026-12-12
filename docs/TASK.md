@@ -5,9 +5,9 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Verify the packaged assets used by Web Library workflows.
-2. Reconcile the direct key and session gateway cases.
-3. Configure which proxy the API trusts to supply verified identities.
+1. Reconcile the direct key and session gateway cases.
+2. Configure which proxy the API trusts to supply verified identities.
+3. Extend search, ordering and paging checks in both deployments.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -43,6 +43,8 @@ VM driver in one change at a time.
   ranges and the XML range error. Chromium reads a byte range directly
   from the bucket and checks that the URL expires.
 - 27 supplies the pinned translation engine.
+- 29 checks the [packaged assets](TESTING.md#verified-web-library-workflows)
+  over HTTPS and records the files each browser journey requests.
 - 31 ships `nixosModules.web-library` with its boot page. The reference VM
   installs xotero and the UI on separate hosts behind oauth2-proxy and Dex.
   It follows a personal item link through sign-in and checks a tag filter.
@@ -55,7 +57,6 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Define the trusted proxy configuration and finish the current-key and gateway cases. |
 | 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
@@ -82,8 +83,8 @@ conditional group update independently of the Task 39 browser checks.
 
 ## Work that can proceed in parallel
 
-- **Web Library.** Compare assets in Task 29 with the workflows in Task 39.
-  Use the reference deployment for the Task 30 proxy checks. Extend the
+- **Web Library.** Use the reference deployment for the Task 30 proxy
+  checks. Extend the
   [browser journeys](TESTING.md#remaining-browser-journeys) in both
   deployment modes and add each new journey to its baseline.
 - **Operations.** Review the migration safeguards and
