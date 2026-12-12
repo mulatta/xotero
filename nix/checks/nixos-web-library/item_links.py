@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 
 from group_navigation import sign_in_group_user
 from guest_sql import sql
@@ -109,7 +110,17 @@ def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> No
     related = open_tab(page, "Related")
     related.get_by_role("button", name="Add Related Item").click()
     dialog = page.get_by_role("dialog", name="Add Related Items")
-    dialog.get_by_text(f"Reference in {library}", exact=True).click()
+    reference = f"Reference in {library}"
+    with page.expect_response(
+        lambda r: (
+            r.url.startswith(items + "/top?")
+            and parse_qs(urlsplit(r.url).query).get("q") == [reference]
+        )
+    ) as results:
+        dialog.locator('input[type="search"]').fill(reference)
+    assert results.value.status == 200
+    expect(dialog.locator('[role="row"][data-key]')).to_have_count(1)
+    dialog.get_by_text(reference, exact=True).click()
     with page.expect_response(posted) as connected:
         dialog.get_by_role("button", name="Add", exact=True).click()
     assert connected.value.status == 200
@@ -117,13 +128,17 @@ def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> No
         BOOK,
         REFERENCE,
     }
-    expect(related.get_by_text(f"Reference in {library}", exact=True)).to_be_visible()
+    expect(related.get_by_text(reference, exact=True)).to_be_visible()
     check_relations(BOOK, REFERENCE)
     check_relations(REFERENCE, BOOK)
     assert other_books(library_id) == before
 
     page.reload()
-    page.locator(f'[role="row"][data-key="{REFERENCE}"]').click()
+    related = open_tab(page, "Related")
+    related.get_by_text(reference, exact=True).click()
+    expect(page.locator(f'[role="row"][data-key="{REFERENCE}"]')).to_have_attribute(
+        "aria-selected", "true"
+    )
     related = open_tab(page, "Related")
     expect(related.get_by_text(f"Book in {library}", exact=True)).to_be_visible()
 
