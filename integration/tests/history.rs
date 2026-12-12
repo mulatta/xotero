@@ -170,7 +170,7 @@ pub(super) async fn replay(listing: &Listing, fixture: &Fixture) {
             "{contract} {name}"
         );
     }
-    for name in ["Link", "Total-Results"] {
+    for name in ["Link", "Total-Results", "Last-Modified-Version"] {
         if !fixture
             .response
             .headers
@@ -494,12 +494,30 @@ async fn personal_my_publications_listings_match_the_fixtures() {
     ));
     let fixtures = Scope::Personal.fixtures();
     for suffix in [
+        "publications.json",
         "publications-top.json",
         "publications-top.keys",
         "tags.publications",
         "publications.keys",
         "publications.versions",
         "publications-top.versions",
+    ] {
+        replay(&listing, &fixtures.get(suffix)).await;
+    }
+}
+
+#[tokio::test]
+async fn group_publications_routes_return_not_found() {
+    let listing = seeded(Scope::PrivateGroup).await;
+    let fixtures = Scope::PrivateGroup.fixtures();
+    for suffix in [
+        "publications.json",
+        "publications.keys",
+        "publications.versions",
+        "publications-top.json",
+        "publications-top.keys",
+        "publications-top.versions",
+        "tags.publications",
     ] {
         replay(&listing, &fixtures.get(suffix)).await;
     }
