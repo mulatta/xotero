@@ -5,13 +5,10 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Stabilize the [SQL count test](../integration/tests/sql_counts.rs).
-   Separate connection setup from listing statements while preserving the
-   page-size comparison. This can proceed independently of item writes.
-2. Check [supplied item dates](UPSTREAM.md#item-write-validation) against
+1. Check [supplied item dates](UPSTREAM.md#item-write-validation) against
    the pinned validator. Keep omitted, empty and null inputs separate.
-   Then check that an equivalent tag representation does not change the
-   item version or modification time.
+2. Check that an equivalent tag representation does not change the item
+   version or modification time.
 3. Complete Task 22b, then reconcile the Publications and file fixtures in
    Tasks 24 and 26. Address group author metadata separately. The settings
    `since` comparison can proceed independently.

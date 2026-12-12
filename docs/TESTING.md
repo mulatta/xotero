@@ -239,7 +239,9 @@ nix store delete "$(nix eval --raw .#checks.x86_64-linux.integration.perf.outPat
 ```
 
 `integration/tests/sql_counts.rs` asserts the SQL statement count of the same
-request shapes in every `integration` run. A changed count fails the test.
+request shapes in every `integration` run. The counter excludes the exact
+statement that sets both timeouts on a new pool connection. It counts
+that statement if it includes another query. A changed count fails the test.
 Update the expected count in the same commit and review the added or removed
 statements.
 
