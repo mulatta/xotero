@@ -225,3 +225,16 @@ stored parent into the request and silently drop the assignment. It now
 checks the submitted fields first. The [write tests](../integration/tests/writes.rs)
 verify the error, stored parent, collections and version in personal and
 private group libraries. The dataserver findings come from source inspection.
+
+### Manual tag types
+
+The pinned dataserver [defaults an omitted type to zero](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L3843-L3862)
+and [omits zero from item responses](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4915-L4921).
+The setter also marks a nonempty tag list as changed on resubmission.
+These findings come from source inspection.
+
+xotero follows the [API rule for unchanged objects](https://www.zotero.org/support/dev/web_api/v3/write_requests)
+when the only difference is an explicit zero. It used to treat that
+as an edit. The [write tests](../integration/tests/writes.rs) check both
+stored spellings, including older items with an explicit zero. They also
+check that switching to an automatic tag changes the item version.

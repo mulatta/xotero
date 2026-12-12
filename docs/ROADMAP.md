@@ -521,15 +521,14 @@ needs, MCP, OCI and Compose follow alpha entry.
   dataserver; no runtime comparison exists yet.
 - [ ] Decide on the object fields the contract inventory leaves out. The
   pinned dataserver adds an `alternate` link to the website and, in groups,
-  `createdByUser` and `lastModifiedByUser`. It also drops a manual tag's
-  explicit `type: 0`, which xotero keeps. These are source findings.
+  `createdByUser` and `lastModifiedByUser`. These are source findings.
 - [x] Validate [child collection assignments](UPSTREAM.md#item-write-validation).
   The [write tests](../integration/tests/writes.rs) cover rejection, empty
   arrays and partial updates that make a child top-level in both scopes.
 - [x] Validate [supplied item dates](UPSTREAM.md#item-write-validation).
   Empty and null values fail. On creation, omitted dates use the write time.
-- [ ] Verify that changes in spelling alone, such as an explicit manual
-  tag `type: 0`, leave the object version and modification time intact.
+- [x] Preserve the item version and modification time when the only
+  change is an explicit [manual tag type](UPSTREAM.md#manual-tag-types).
 - [ ] Measure a long collection batch. Each written collection costs one
   count query inside the write transaction.
 

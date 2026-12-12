@@ -424,6 +424,12 @@ top-level items also `collections`, empty when unset. An embedded image
 attachment carries none of the three, and the Publications routes leave
 them and the dates out.
 
+In an item's `tags` array, omitting `type` and sending `"type": 0` both
+mean a manual tag. Responses omit the manual type and keep `"type": 1`
+for automatic tags. Switching between the two manual spellings leaves
+the item version and `dateModified` intact. The library version still
+advances. Tag listings report both types in `meta.type`.
+
 ## Full-text sync
 
 Use `/users/<userID>` for a personal library and `/groups/<groupID>` for a group

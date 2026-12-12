@@ -5,11 +5,10 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check that an equivalent tag representation does not change the item
-   version or modification time.
-2. Complete Task 22b, then reconcile the Publications and file fixtures in
-   Tasks 24 and 26. Address group author metadata separately. The settings
-   `since` comparison can proceed independently.
+1. Complete Task 22b on title and date ordering across pages.
+2. Reconcile the Publications and file fixtures in Tasks 24 and 26.
+3. Address group author metadata separately. The settings `since`
+   comparison can proceed independently.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
