@@ -6,7 +6,7 @@ use crate::support::api::{Api, HeaderError, Response};
 use crate::support::ids::{ApiToken, GroupId, Library, LibraryId, LibraryVersion, UserId};
 use crate::support::locks::{blocked_by, lock_waiters, Holder};
 use crate::support::raw;
-use crate::support::seed::{self, BOB, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
+use crate::support::seed::{self, BOB, BOB_LIBRARY, DISABLED_MEMBER, GROUP, GROUP_LIBRARY};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 use crate::support::settings;
@@ -1227,6 +1227,79 @@ fn count(server: &Server, table: &str, item: &str) -> String {
     server.sql(&format!(
         "select count(*) from {table} where library_id = {GROUP_LIBRARY} and item_key = '{item}'"
     ))
+}
+
+#[tokio::test]
+async fn all_groups_file_access_follows_the_live_role_and_membership() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let key = &keys.bob_full.token;
+    let group = Library::Group(GROUP);
+    let item = group.path("/items/PRIVATCH");
+    let file = format!("{item}/file");
+    let view = format!("{file}/view/url");
+    let membership = format!("where group_id = {GROUP} and user_id = {BOB}");
+    server.sql(&format!(
+        "insert into api_key_all_groups_permissions (api_key_id, library, write)
+         values ({}, true, true);
+         insert into object (library_id, kind, key, version, data)
+         select {GROUP_LIBRARY}, kind, key, version, data - 'collections'
+         from object where library_id = {BOB_LIBRARY} and kind = 'item' and key = 'PRIVATCH'",
+        keys.bob_full.id
+    ));
+    let authorize = || authorize_upload(&api, "PRIVATCH", key);
+    assert_eq!(authorize().await.status, StatusCode::FORBIDDEN);
+
+    server.sql(&format!(
+        "update group_memberships set role = 'admin' {membership}"
+    ));
+    let pending = upload_key(&api, "PRIVATCH", key).await;
+    assert_eq!(upload(&api, &pending).await, StatusCode::CREATED);
+    assert_eq!(
+        register(&api, "PRIVATCH", key, &pending.key).await,
+        StatusCode::NO_CONTENT
+    );
+
+    server.sql(&format!(
+        "update group_memberships set role = 'member' {membership}"
+    ));
+    let before = seed::admission_snapshot(&server);
+    assert_eq!(authorize().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(status(&api, &item, key).await, StatusCode::OK);
+    let view_url = get(&api, &view, key).await;
+    assert_eq!(view_url.status, StatusCode::OK);
+    let view_href = std::str::from_utf8(&view_url.body).expect("file view URL");
+    let redirect = get(&api, &file, key).await;
+    assert_eq!(redirect.status, StatusCode::FOUND);
+    let url = redirect.single("Location").expect("signed download");
+    let response = api.url(Method::GET, view_href).send().await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, b"hello");
+
+    server.sql(&format!("delete from group_memberships {membership}"));
+    assert_eq!(
+        status(&api, &group.path(""), key).await,
+        StatusCode::NOT_FOUND
+    );
+    for path in [&item, &file, &view] {
+        let denied = get(&api, path, key).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(denied.header("Location"), None);
+        assert_eq!(denied.body, b"group access denied");
+    }
+    let denied = api.request(Method::HEAD, &file).key(key).send().await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(denied.header("Location"), None);
+    assert!(denied.body.is_empty());
+    assert_eq!(authorize().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(seed::admission_snapshot(&server), before);
+    let original = api.url(Method::GET, url).send().await;
+    assert_eq!(original.status, StatusCode::OK);
+    assert_eq!(original.body, response.body);
+    assert_eq!(
+        status(&api, &file, &keys.owner.token).await,
+        StatusCode::FOUND
+    );
 }
 
 #[tokio::test]

@@ -53,17 +53,15 @@ fn file_row(server: &Server, library: LibraryId, item: ObjectKey) -> (String, St
     (md5.to_owned(), blob_key.to_owned())
 }
 
-async fn authorize(
-    server: &Server<'_>,
+async fn request_upload(
+    api: &Api,
     path: &str,
     key: &ApiToken,
     condition: (&str, &str),
     payload: &[u8],
-) -> Upload {
+) -> Response {
     let md5 = md5_hex(payload);
-    let authorized = server
-        .api()
-        .post(path)
+    api.post(path)
         .key(key)
         .header(condition.0, condition.1)
         .form(&[
@@ -73,10 +71,20 @@ async fn authorize(
             ("mtime", "1"),
         ])
         .send()
-        .await;
+        .await
+}
+
+async fn authorize(
+    server: &Server<'_>,
+    path: &str,
+    key: &ApiToken,
+    condition: (&str, &str),
+    payload: &[u8],
+) -> Upload {
+    let authorized = request_upload(&server.api(), path, key, condition, payload).await;
     assert_eq!(authorized.status, StatusCode::OK, "{path}: {authorized:?}");
     let upload = Upload::parse(&authorized.json());
-    assert_eq!(pending_md5(server, &upload.key), md5, "{path}");
+    assert_eq!(pending_md5(server, &upload.key), md5_hex(payload), "{path}");
     upload
 }
 
@@ -139,6 +147,50 @@ async fn same_attachment_key_stays_isolated_across_personal_libraries() {
     let (_, seeded_blob) = file_row(&server, OWNER_LIBRARY, ObjectKey::new("CHKATT22"));
     assert_ne!(bob_blob, seeded_blob);
     assert_ne!(bob_blob, owner_blob);
+    let before = admission_snapshot(&server);
+    for (path, owner, other, md5, replacement) in [
+        (
+            &owner_file,
+            &keys.owner.token,
+            &keys.bob_full.token,
+            owner_md5,
+            WORLD,
+        ),
+        (
+            &bob_file,
+            &keys.bob_full.token,
+            &keys.owner.token,
+            bob_md5,
+            HELLO,
+        ),
+    ] {
+        let object = path.strip_suffix("/file").unwrap();
+        let own = api.get(object).key(owner).send().await;
+        assert_eq!(own.status, StatusCode::OK);
+        assert_eq!(own.json()["data"]["md5"], md5);
+        for (method, target) in [
+            (Method::GET, object.to_owned()),
+            (Method::GET, path.clone()),
+            (Method::HEAD, path.clone()),
+            (Method::GET, format!("{path}/view/url")),
+        ] {
+            let response = api.request(method.clone(), &target).key(other).send().await;
+            assert_eq!(response.status, StatusCode::FORBIDDEN, "{target}");
+            assert_eq!(response.header("Location"), None);
+            if method == Method::HEAD {
+                assert!(response.body.is_empty());
+            } else {
+                assert_eq!(response.body, b"user access denied");
+            }
+        }
+        let denied = request_upload(&api, path, other, ("If-Match", &md5), replacement).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(denied.body, b"user access denied");
+        assert_eq!(admission_snapshot(&server), before);
+        let after = api.get(object).key(owner).send().await;
+        assert_eq!(after.status, StatusCode::OK);
+        assert_eq!(after.json(), own.json());
+    }
     assert_eq!(download(&api, &owner_file, &keys.owner.token).await, HELLO);
     assert_eq!(download(&api, &bob_file, &keys.bob_full.token).await, WORLD);
 }
