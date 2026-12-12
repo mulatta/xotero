@@ -383,8 +383,9 @@ needs, MCP, OCI and Compose follow alpha entry.
   - The admin VM covers `global.web.config`. Replay the unfiltered
     `global.web.gateway` listing. Reconcile `global.key.current` with the
     direct key response and the gateway's `404`.
-  - Define which proxy can supply verified OIDC identity headers. Check
-    origin, CSRF, identity mapping and revocation against that configuration.
+  - Configure which proxy can supply verified OIDC identity headers on the
+    API host. Keep that trust decision independent of where Web Library runs.
+    Check origin, CSRF, identity mapping and revocation in both deployments.
 - [x] 31. Document standalone server installation and external UI routing
   - `nixos-backend-boot` starts the server module without the UI module.
     `nixos-web-library-reference` installs xotero and
@@ -468,9 +469,8 @@ needs, MCP, OCI and Compose follow alpha entry.
     check group uploads and replacements. They also check that a member
     removed by the owner loses access to group data and new file URLs.
     Voluntary departure remains deferred.
-  - Separately, reconcile the admin API fixtures for
-    `global.admin.groups.list` and `global.admin.groups.patch`. Check the
-    list envelope and a successful conditional update.
+  - Both deployments open the [HTML links](API.md#web-library-links) from
+    personal and private group item responses and check the selected rows.
   - Both browser checks compare request counts by route class and journey
     timings with the [journey baselines](TESTING.md#browser-journey-baselines).
     The [large PDF open](TESTING.md#large-pdf-open) checks that a reopen
@@ -521,9 +521,8 @@ needs, MCP, OCI and Compose follow alpha entry.
   `If-Modified-Since-Version`. xotero treats `since` like that header and
   returns every setting. This is a source finding against the pinned
   dataserver; no runtime comparison exists yet.
-- [ ] Decide on the object fields the contract inventory leaves out. The
-  pinned dataserver adds an `alternate` link to the website and, in groups,
-  `createdByUser` and `lastModifiedByUser`. These are source findings.
+- [x] Return self-hosted [Web Library links](API.md#web-library-links) in
+  `links.alternate`. Task 24 tracks group creators and last editors.
 - [x] Validate [child collection assignments](UPSTREAM.md#item-write-validation).
   The [write tests](../integration/tests/writes.rs) cover rejection, empty
   arrays and partial updates that make a child top-level in both scopes.

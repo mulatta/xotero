@@ -144,6 +144,28 @@ parent can still be renamed. These are source findings.
 [`collection_hierarchy.rs`](../integration/tests/collection_hierarchy.rs)
 replays the xotero rules in both library scopes.
 
+### HTML links in JSON responses
+
+The pinned dataserver puts an HTML link in each
+[library](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Libraries.inc.php#L460-L502)
+and in the links of an
+[item](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4343-L4356),
+[collection](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collection.inc.php#L663-L682),
+[tag](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Tag.inc.php#L471-L485)
+or [group](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Group.inc.php#L780-L789).
+A [saved search](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Search.inc.php#L227-L243)
+has only the library's HTML link. These are source findings.
+
+xotero previously built group links with local IDs under `www.zotero.org`
+and omitted other HTML links. Its [Web Library links](API.md#web-library-links) now use
+the configured UI origin. The [boot page](../nix/modules/nixos/web-library/index.html)
+encodes a tag as one name because the pinned client decodes the
+[route parameters](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/common/state.js#L70-L80)
+before it splits and decodes the
+[tag list](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/common/navigation.js#L10-L12).
+The [two-host test](../nix/checks/nixos-web-library-reference/reference.py)
+opens a tag containing a comma and a literal percent sign in Chromium.
+
 ### Bulk write envelopes
 
 At the pinned dataserver revision, the

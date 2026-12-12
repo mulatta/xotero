@@ -87,6 +87,19 @@ curl --fail-with-body -H "Zotero-API-Key: ${XOTERO_READ_KEY}" \
 Session-authenticated mutations require the configured UI origin and the
 session CSRF header. The UI origin defaults to the origin of `XOTERO_PUBLIC_URL`. Regular API keys
 authenticate data requests.
+
+`GET /xotero/admin/groups` returns an array of group records. Each record
+contains `groupID`, `libraryID`, `ownerUserID`, `version`, `name`, `description`,
+`url`, `type`, `libraryReading`, `libraryEditing` and `fileEditing`.
+`Total-Results` gives the number of records. These administration responses
+carry `Cache-Control: no-store`.
+
+Read `GET /xotero/admin/groups/<id>` before editing a group. Copy its `ETag`
+into `If-Match` on `PATCH /xotero/admin/groups/<id>`, including the quotes.
+For example, `If-Match: "4"` matches version 4. A bare `4` returns `400`.
+A successful update returns `204` with an empty body. Read the group again
+to get the new version.
+
 `GET /xotero/web/config` returns the browser's API configuration after login.
 The session gateway at `/xotero/web/api/…` supports library GET and HEAD
 requests subject to the user's permissions. A request to
@@ -176,8 +189,8 @@ The host requests a challenge and signs in through the trusted identity proxy
 at the API origin. It fetches `/xotero/web/config` there and gives the returned
 `apiConfig` to the client. The client and host must use `credentials: "include"`
 for requests to the separate API, including templates. Session writes send the
-CSRF token to the API. The API uses its own origin for pagination and resource
-links. Credentialed CORS applies to the session, config and Web Library API
+CSRF token to the API. Pagination, `self`, `up` and `enclosure` links use the
+API address. Credentialed CORS applies to the session, config and Web Library API
 paths for the configured UI origin. The same origin can read the group ETag
 with `GET /xotero/groups/<id>` and use it in `If-Match` when the owner sends
 `DELETE /xotero/groups/<id>/members/<userId>` with the session CSRF token.
@@ -187,6 +200,48 @@ deployment uses SameSite=Lax. The separate-origin configuration uses
 SameSite=None. Browsers that block third-party cookies may still block a
 deployment across different sites. Two HTTPS hosts under the same registrable
 domain support separate origins while keeping cookies in a same-site context.
+
+### Web Library links
+
+`links.alternate` gives the HTML view of a record. Its `type` is `text/html`
+and its `href` uses the configured UI origin. If `webLibraryOrigin` is unset,
+the server takes the scheme, host and port from `publicUrl`. The request's
+`Host` and `Origin` headers do not set the link destination.
+
+For example, a browser using separate hosts can receive these links for a
+personal item.
+
+```json
+{
+  "self": {
+    "href": "https://api.example.test/xotero/web/api/users/101/items/PRVREAD2",
+    "type": "application/json"
+  },
+  "alternate": {
+    "href": "https://library.example.test/library/users/101/items/PRVREAD2",
+    "type": "text/html"
+  }
+}
+```
+
+The library path is `/library/users/<userId>` or `/library/groups/<groupId>`.
+Group records link to the group library. Full item, collection and saved
+search responses include `library.links.alternate`. A saved search has no
+separate HTML view. The other records add these paths to the library path.
+
+| Record | Path |
+| --- | --- |
+| Item | `/items/<key>` |
+| Trashed item | `/trash/items/<key>` |
+| Item in a Publications response | `/publications/items/<key>` |
+| Annotation | `/items/<attachmentKey>/annotations/<key>` |
+| Collection | `/collections/<key>` |
+| Tag | `/tags?tag=<form-encoded name>` |
+
+The Web Library host translates these paths to client routes after sign-in.
+It checks the personal library ID against the signed-in account before
+loading the client. Opening a link grants no permissions. An item's
+`data.url` still identifies the source described by the item.
 
 ## Public metadata and group discovery
 
@@ -653,8 +708,10 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   full match count.
 - `Link` lists non-default parameters in name order. Repeated `tag` parameters
   remain separate so following a page link preserves the intersection.
-  `first` and `last` appear only when they differ from the requested page. xotero has no website, so it never
-  emits `rel="alternate"`. A single-page listing has no `Link`.
+  `first` and `last` appear only when they differ from the requested page.
+  Item, collection and search listings use this header for pagination only.
+  Single-page listings of these objects have no `Link`. The JSON body carries
+  [Web Library links](#web-library-links).
 - `keys` is `text/plain`, one key per line with a trailing newline.
   `versions` is a `{key: version}` object.
 - `/items` excludes trashed items in every format unless `includeTrashed` is

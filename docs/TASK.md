@@ -40,6 +40,7 @@ VM driver in one change at a time.
 - 27 supplies the pinned translation engine.
 - 31 ships `nixosModules.web-library` with its boot page. The reference VM
   installs xotero and the UI on separate hosts behind oauth2-proxy and Dex.
+  It follows a personal item link through sign-in and checks a tag filter.
 - 33, 34, and 36 are verified in `nixos-operations`. The VM covers the
   database-only migration command, systemd retry limits, single-server
   startup, and readiness during dependency outages.
@@ -67,14 +68,13 @@ requires a reproducible installation and recovery procedure.
 
 The [inventory](../contracts/data/web-api.json) records proof per case.
 Use the [support levels](API.md#support-levels) when reviewing each task.
-Tasks 3, 14 to 19 and 21 still have partial proofs.
+Tasks 3, 14 to 19, 21 and 30 still have partial proofs. The
+[admin VM](TESTING.md#nixos-vm-checks) verifies the group list and a
+conditional group update independently of the Task 39 browser checks.
 
 - **30.** The admin VM covers `global.web.config`. Reconcile
   `global.key.current` with the gateway's refusal to expose the key.
   Replay `global.web.gateway` without a filter.
-- **39.** Check the expected group list shape and the quoted `If-Match`
-  value for a successful group update. These admin API cases have separate
-  evidence from Web Library journeys.
 
 ## Work that can proceed in parallel
 

@@ -93,6 +93,9 @@ The server VMs check:
   - instance authority, one-time administrator registration and audit
   - web sessions and CSRF
   - user, identity, key, group, membership, and ownership administration
+  - `global.admin.groups.list` checks the array, group fields and count.
+    `global.admin.groups.patch` rejects an unquoted version and verifies
+    the saved changes after an update with the group's quoted ETag.
 - `checks.x86_64-linux.nixos-backend-boot`
   - after administrator fixture setup, systemd starts xotero on normal boot
     without the Web Library module or a manual service start
@@ -138,9 +141,13 @@ machines with TLS. The API host runs oauth2-proxy in front of
 `/xotero/web/session` with Dex as the OpenID Connect provider. Chromium signs
 in through Dex, and the check verifies these rules:
 
-- The page sends the browser to the identity provider once and finishes the
-  sign-in when it returns. xotero stores the session under Dex's issuer and
-  subject.
+- A personal item link survives the round trip through the identity provider.
+  The browser signs in once and selects the linked row. xotero stores the
+  session under Dex's issuer and subject. If a reader opens a different link
+  after interrupting sign-in, the new destination takes precedence.
+- A link to a different personal library prompts the user to switch
+  accounts. Sign-out keeps the destination. A tag link containing a comma,
+  percent sign, slash and plus sign filters by the entire tag name.
 - A tab opened after sign-in saves through the page's adapter, and so does a
   tab whose token another tab's sign-in replaced.
 - Sign out in one tab ends the session for all tabs, and Sign out in a tab
@@ -173,12 +180,13 @@ upstream wire coverage for each case.
 | Library and workflow | Verified behavior |
 | --- | --- |
 | Personal sign-in, navigation, and session writes | Open the private list, fetch a template, create a book, edit the title, and read the saved version after reload. Logout and revocation prevent further writes. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
+| [Web Library links](API.md#web-library-links) | Follow the HTML links for a personal item and a group item. Check the selected library and row in each case. [Navigation](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. Reopen selected items after reload, including a two-item selection across virtual pages. Verify title and creator sort order. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [sorting and paging](../nix/checks/nixos-web-library/sorting.py) |
 | Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Private group reads and edits | Open and filter an authorized group. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Private group files | The owner adds and replaces files. The browser downloads both files and checks that a sibling attachment stays unchanged. An item editor without file permission gets `403` on upload authorization and creates no pending upload. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal files | Upload a standalone attachment or attach it to a selected book, and replace a registered file. Reload to check registration and download the original or replacement bytes. Read signed byte ranges and verify URL expiry. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [Add File](../nix/checks/nixos-web-library/parent_attachment.py), [replacement](../nix/checks/nixos-web-library/replace_file.py) |
-| Personal PDF Reader | Open a PDF, render a stored highlight, and verify a new first-page note after rotation and reload. Draw a second-page area annotation, compare its saved rectangle with the creation request, and verify it in the sidebar after reload. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
+| Personal PDF Reader | Open a PDF, render a stored highlight, and verify a new first-page note after rotation and reload. Draw a second-page area annotation, compare its saved rectangle with the creation request, then follow its HTML link and check that the Reader selects it in the sidebar. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
 | Personal exports, citations, and styles | Export selected items as BibTeX, RIS, and CSL JSON. Copy MLA and Turabian citations and bibliographies as text and HTML, copy a two-item MLA bibliography from the collection menu, and install a style from the configured catalog. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Configured services | Add personal items by PMID, DOI, arXiv ID, and ISBN using local metadata fixtures. Import RIS and report invalid input. Recognize a personal PDF, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 

@@ -218,11 +218,12 @@ switching traffic.
 ### Web Library deployment
 
 Deploy the UI host and API together or at separate HTTPS origins. Set
-`services.xotero.publicUrl` to the public API address. If the UI has its own
-origin, set `services.xotero.webLibraryOrigin` to that exact HTTPS origin and
-configure the UI host to send credentialed API requests there. The trusted
-proxy verifies OIDC claims. With a live session, users can read their library
-and create and edit personal items. See the
+`services.xotero.publicUrl` to the public API address. For separate origins,
+set `services.xotero.webLibraryOrigin` on the API host to the UI's HTTPS
+origin and `services.web-library.apiOrigin` on the UI host to the API's
+HTTPS origin. xotero uses the UI origin for HTML links and the API origin
+for data requests. The trusted proxy verifies OIDC claims. With a live
+session, users can read their library and create and edit personal items. See the
 [session origin contract](docs/API.md#web-library-session-origins).
 
 On NixOS, use `nixosModules.xotero` for the API and
@@ -234,8 +235,11 @@ token, so a new tab can edit and sign out. The module does not configure TLS,
 the identity proxy, or the API routes. Set TLS on
 `services.nginx.virtualHosts.<hostName>`.
 
-- Serve `/` and `/static/web-library/` at the UI origin. The public entry page
-  must not contain an API key or an object storage credential.
+- Serve the entry page at `/` and for [library links](docs/API.md#web-library-links)
+  under `/library/`. Serve the assets at `/static/web-library/`. The UI module
+  configures these routes. The personal library slug cannot be `groups` or
+  `static`, which have their own routes. Keep API keys and object storage
+  credentials out of the public page.
 - On the API origin, pass `/xotero/web/session`, `/xotero/web/session/logout`,
   `/xotero/web/config`, and `/xotero/web/api/` to xotero. Preserve the browser's
   `Origin`, cookies and `X-Xotero-CSRF` on these requests. Have the trusted proxy

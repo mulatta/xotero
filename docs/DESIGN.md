@@ -35,6 +35,12 @@ template request to xotero and adds the session CSRF token to writes. The
 tabs of one browser share that token through `localStorage`. See
 [ADR 0004](adr/0004-web-library-boot-page.md).
 
+The API builds [HTML links](API.md#web-library-links) with the configured
+UI origin, the library owner or group ID and the resource identifier.
+The boot page keeps the destination through sign-in and maps it to a client
+route. Only the UI host needs the personal library slug or the Reader's
+route syntax.
+
 ## Repository layout
 
 | Path                  | Contents                                                 |
