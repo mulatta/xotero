@@ -274,7 +274,7 @@ impl Sort {
     pub fn order_expr(self) -> Option<&'static str> {
         Some(match self {
             Sort::DateModified | Sort::ServerDateModified => "data->>'dateModified'",
-            Sort::DateAdded | Sort::AddedBy => "data->>'dateAdded'",
+            Sort::DateAdded => "data->>'dateAdded'",
             Sort::Title => ITEM_TITLE_ORDER,
             Sort::Creator => "sort_creator",
             Sort::Date => ITEM_DATE_ORDER,
@@ -288,7 +288,9 @@ impl Sort {
             Sort::CallNumber => "data->>'callNumber'",
             Sort::Rights => "data->>'rights'",
             Sort::Extra => "data->>'extra'",
-            Sort::ItemKeyList | Sort::CollectionKeyList | Sort::SearchKeyList => return None,
+            Sort::AddedBy | Sort::ItemKeyList | Sort::CollectionKeyList | Sort::SearchKeyList => {
+                return None
+            }
         })
     }
 }

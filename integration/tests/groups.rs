@@ -677,6 +677,65 @@ fn failures(report: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn added_by_orders_group_items_by_display_name_and_falls_back_per_library() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let group = Library::Group(GROUP);
+    let personal = Library::User(OWNER);
+    server.sql(&format!(
+        "insert into object (library_id, kind, key, version, data)
+         select id, 'item', key, 4, jsonb_build_object('itemType', 'book', 'dateAdded', added)
+         from (values ({GROUP_LIBRARY}), ({OWNER_LIBRARY})) libraries(id)
+         cross join (values ('ADDBY222', '2024-01-03T00:00:00Z'),
+                            ('ADDBY333', '2024-01-04T00:00:00Z'),
+                            ('ADDBY444', '2024-01-02T00:00:00Z'),
+                            ('ADDBY555', '2024-01-01T00:00:00Z')) items(key, added)"
+    ));
+    let ordered = async |library: Library, items: &str, options: &str| {
+        let path = library.path(&format!(
+            "/items?sort=addedBy&format=keys&itemKey={items}{options}"
+        ));
+        let response = get(&api, &path, &keys.owner.token).await;
+        assert_eq!(response.status, StatusCode::OK, "{path}: {response:?}");
+        std::str::from_utf8(&response.body)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let all = "ADDBY222,ADDBY333,ADDBY444,ADDBY555";
+    let by_date = ["ADDBY555", "ADDBY444", "ADDBY222", "ADDBY333"];
+    assert_eq!(ordered(group, all, "").await, by_date);
+    server.sql(&format!(
+        "update users set display_name = 'Ada' where id = {OWNER};
+         update object set created_by_user_id = case key
+             when 'ADDBY222' then {BOB} when 'ADDBY333' then {OWNER} end
+         where library_id = {GROUP_LIBRARY} and key in ('ADDBY222', 'ADDBY333')"
+    ));
+    assert_eq!(ordered(personal, all, "").await, by_date);
+    assert_eq!(
+        ordered(group, all, "").await,
+        ["ADDBY333", "ADDBY222", "ADDBY444", "ADDBY555"]
+    );
+    assert_eq!(
+        ordered(group, all, "&direction=desc").await,
+        ["ADDBY555", "ADDBY444", "ADDBY222", "ADDBY333"]
+    );
+    assert_eq!(
+        ordered(group, "ADDBY444,ADDBY555", "").await,
+        ["ADDBY444", "ADDBY555"]
+    );
+    let page = get_json(
+        &api,
+        &group.path("/items/top?sort=addedBy&start=1&limit=1"),
+        &keys.owner.token,
+    )
+    .await;
+    assert_eq!(page.as_array().unwrap().len(), 1);
+    assert_eq!(page[0]["meta"]["createdByUser"]["name"], "Bob");
+}
+
+#[tokio::test]
 async fn group_items_show_the_creator_and_only_a_different_last_editor() {
     let (server, keys) = seed::key_auth_server().await;
     let api = server.api();

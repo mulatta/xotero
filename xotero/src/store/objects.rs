@@ -376,7 +376,7 @@ impl ListedObject {
                 sql.push_str(ITEM_AUTHORS);
             }
         }
-        sql.push_str(" from object where ");
+        sql.push_str(" from object");
         sql
     }
 
@@ -405,7 +405,7 @@ impl ListedObject {
         let kind = object_kind(kind);
         let mut sql = Self::select(kind, with_data);
         sql.push_str(
-            "library_id = $1 and kind = $2 and key = $3 \
+            " where library_id = $1 and kind = $2 and key = $3 \
              and ($4 or kind <> 'item' or item_type is distinct from 'note')",
         );
         let row = sqlx::query(&sql)
@@ -473,6 +473,10 @@ async fn fetch_page(
 
     let with_data = listing.format == Format::Json;
     let mut sql = QueryBuilder::new(ListedObject::select(kind, with_data));
+    if kind == "item" && listing.sort == Sort::AddedBy {
+        sql.push(" left join users adder on adder.id = object.created_by_user_id");
+    }
+    sql.push(" where ");
     filters(&mut sql);
     sql.push(" order by ");
     order(&mut sql);
@@ -498,6 +502,19 @@ fn order_by_key_list(sql: &mut QueryBuilder<'_, Postgres>, keys: &[String], dire
         .push(direction.sql());
 }
 
+fn order_by_adder(sql: &mut QueryBuilder<'_, Postgres>, library_id: LibraryId, listing: &Listing) {
+    sql.push("case when exists (select 1 from object where library_id = ")
+        .push_bind(library_id.get())
+        .push(
+            " and kind = 'item' and created_by_user_id is not null)
+             then adder.display_name
+             else nullif(data->>'dateAdded', '') end collate public.xotero_item_sort ",
+        )
+        .push(listing.direction.sql())
+        .push(", ")
+        .push(listing.order_by(None));
+}
+
 pub async fn query_items(
     conn: &mut PgConnection,
     library_id: LibraryId,
@@ -512,6 +529,8 @@ pub async fn query_items(
         |sql| {
             if let (Sort::ItemKeyList, Some(keys)) = (q.listing.sort, &q.item_keys) {
                 order_by_key_list(sql, keys, q.listing.direction);
+            } else if q.listing.sort == Sort::AddedBy {
+                order_by_adder(sql, library_id, &q.listing);
             } else {
                 let order_expr = q.listing.sort.order_expr();
                 if let (Sort::Title, Some(expr), true) = (q.listing.sort, order_expr, include_notes)
