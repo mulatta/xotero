@@ -143,9 +143,10 @@ gateway.
 
 The personal gateway accepts `DELETE /tags?tag=<name>` for sessions with
 library write permission. Send the current library version in
-`If-Unmodified-Since-Version`. A missing version returns 428 and a stale
-version returns 412. A successful deletion returns 204, removes the tag from
-items in the library, and records the tag name in the deletion feed.
+`If-Unmodified-Since-Version`. A missing header returns 428, a malformed
+value returns 400 and a version mismatch returns 412. A successful deletion
+returns 204, removes the tag from items in the library and records the tag
+name in the deletion feed.
 
 A signed-in group editor can update one item with
 `PATCH /xotero/web/api/groups/<id>/items/<key>` and the current item version.
@@ -310,12 +311,14 @@ parameters are parsed. A missing or non-integer header never returns `304`,
 and `since` alone never returns `304` on these routes. Single-object reads
 ignore the header.
 
-Object batch POST, PATCH and DELETE accept an optional library version.
-Settings mutations at the library route, tag deletion, and full-text POST
-require `If-Unmodified-Since-Version`. On those routes, a missing or
-malformed header returns `428`, and a version mismatch returns `412` with the
-current library version. File authorization uses an MD5 precondition as
-described in [Attachments](#attachments).
+The library version is optional for object batches (POST, PATCH and DELETE)
+and bulk settings (POST and DELETE). Tag deletion and full-text POST require
+`If-Unmodified-Since-Version`. On these two routes a missing header returns
+`428` and a value that cannot be parsed as a signed 64-bit integer returns
+`400`. Neither response includes `Last-Modified-Version`. A version mismatch
+returns `412` with the current library version in `Last-Modified-Version`.
+File authorization uses an MD5 precondition as described in
+[Attachments](#attachments).
 
 ### Reads
 
@@ -545,11 +548,11 @@ in the batch and includes their full-text versions in the versions map. The item
 GET and PUT return `404` for those attachments. A version entry for a linked
 URL therefore does not guarantee that the item endpoint can return its text.
 
-Set `If-Unmodified-Since-Version` to the current library version. A missing or
-unparseable header returns `428`. A version mismatch returns `412` with the
-current library version in `Last-Modified-Version`. An unsupported content type
-or a body that is not a JSON array returns `400`. More than 10 entries returns
-`413`.
+Set `If-Unmodified-Since-Version` to the current library version. A missing
+header returns `428` and a malformed value returns `400`. A version mismatch
+returns `412` with the current library version in `Last-Modified-Version`.
+An unsupported content type or a body that is not a JSON array returns
+`400`. A batch with more than 10 entries returns `413`.
 
 The report uses zero-based input indexes as JSON object keys. Each stored entry
 appears in `successful` as an object with `key`, and in `success` as the key

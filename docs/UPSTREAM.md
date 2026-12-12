@@ -124,6 +124,20 @@ accepts both forms. The pinned fixtures for `personal.file.replace` and
 a quoted md5 and downloads the new bytes. The dataserver finding comes from
 source inspection.
 
+### Required library versions
+
+The pinned [tag deletion](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/TagsController.php#L40-L45)
+and [full-text POST](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/FullTextController.php#L49-L58)
+handlers require a library version. The [version check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1025-L1043)
+distinguishes an absent header (428), a nonnumeric value (400) and an
+older version (412). Of these errors, only the [412 response](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1140-L1148)
+keeps the version header.
+
+xotero used to return 428 for a nonnumeric value. The [write tests](../integration/tests/writes.rs)
+now check all three outcomes in both library scopes. The dataserver source
+accepts numeric values at least as large as the current version. xotero
+requires an integer equal to the current version on these routes.
+
 ### Listing 304 headers
 
 A multi-object read answered with 304 for `If-Modified-Since-Version`

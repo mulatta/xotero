@@ -5,9 +5,9 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check required version headers on tag deletion and full-text writes.
-2. Verify the packaged assets used by Web Library workflows.
-3. Reconcile the direct key and session gateway cases.
+1. Verify the packaged assets used by Web Library workflows.
+2. Reconcile the direct key and session gateway cases.
+3. Configure which proxy the API trusts to supply verified identities.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or

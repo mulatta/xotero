@@ -511,6 +511,9 @@ needs, MCP, OCI and Compose follow alpha entry.
 
 - [ ] Centralize Zotero error, version-header, pagination, and conditional-write
   responses so handlers cannot silently omit contract details.
+  Tag deletion and full-text batches share the [required version check](UPSTREAM.md#required-library-versions).
+  The [write tests](../integration/tests/writes.rs) verify which rejections
+  carry the current version.
 - [ ] Inventory API-version, schema-version, content-negotiation, conditional
   request, pagination, and output-format edge cases. Plan Task 22.
 - [x] Compare alternate title and date fields in Task 22b.
