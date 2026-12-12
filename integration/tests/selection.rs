@@ -538,6 +538,80 @@ async fn standalone_note_titles_sort_with_book_titles() {
     }
 }
 
+async fn check_item_order(rows: Value, sort: &str, expected: &[&str]) {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let key = &listing.key;
+    for scope in Scope::BOTH {
+        let version = guarded_write(server, key, scope, "/items", &rows).await;
+        Selection {
+            server,
+            key,
+            version,
+        }
+        .expect(
+            &scope.library().path("/items"),
+            Format::Keys,
+            expected,
+            &[("sort", sort), ("direction", "asc")],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn mapped_titles_sort_with_book_titles() {
+    let rows = json!([
+        {"key": "EMAIL222", "itemType": "email", "subject": "Zulu"},
+        {"key": "STAT2222", "itemType": "statute", "nameOfAct": "Gamma"},
+        {"key": "CASE2222", "itemType": "case", "caseName": "Beta"},
+        {"key": "BKRT2222", "itemType": "book", "title": "Alpha"}
+    ]);
+    check_item_order(
+        rows,
+        "title",
+        &["BKRT2222", "CASE2222", "STAT2222", "EMAIL222"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn mapped_dates_sort_with_book_dates() {
+    let rows = json!([
+        {"key": "PTNT2222", "itemType": "patent", "issueDate": "2009-09-02"},
+        {"key": "STAT2222", "itemType": "statute", "dateEnacted": "2009-09-01"},
+        {"key": "CASE2222", "itemType": "case", "dateDecided": "2009-01-01"},
+        {"key": "BKRT2222", "itemType": "book", "date": "2008"}
+    ]);
+    check_item_order(
+        rows,
+        "date",
+        &["BKRT2222", "CASE2222", "STAT2222", "PTNT2222"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn dates_within_a_year_sort_by_month_and_day() {
+    let rows = json!([
+        {"key": "FALL2222", "itemType": "book", "date": "2009-12-01"},
+        {"key": "LATE2222", "itemType": "book", "date": "2009-01-31"},
+        {"key": "FEBR2222", "itemType": "book", "date": "2009-02"},
+        {"key": "EARL2222", "itemType": "book", "date": "2009-01-02"},
+        {"key": "YEAR2222", "itemType": "book", "date": "2009"},
+        {"key": "PAST2222", "itemType": "book", "date": "circa 1990"},
+        {"key": "UNDT2222", "itemType": "book"}
+    ]);
+    check_item_order(
+        rows,
+        "date",
+        &[
+            "UNDT2222", "PAST2222", "YEAR2222", "EARL2222", "LATE2222", "FEBR2222", "FALL2222",
+        ],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn selected_item_queries_intersect_filters_and_preserve_page_ordering() {
     let listing = listing_server().await;
