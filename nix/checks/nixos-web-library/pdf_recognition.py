@@ -1,12 +1,13 @@
+import argparse
 import hashlib
 import json
 import subprocess
-import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from group_navigation import sign_in_group_page, sign_in_group_user
 from guest_sql import sql
-from origin_links import UI_ORIGIN, launch_browser, web_get
+from origin_links import CREDENTIALS, UI_ORIGIN, launch_browser, web_get
 from playwright.sync_api import Page, Request, Response, Route, expect, sync_playwright
 
 RECOGNIZER = "https://recognizer.example.test/fixture/recognize"
@@ -17,8 +18,9 @@ JOURNAL = "Journal of Fixture Studies"
 FIXTURES = (("PDFERR22", "unavailable.pdf", 503), ("PDFREC22", "accepted.pdf", 200))
 
 
-def handmade_pdf() -> bytes:
-    stream = b"BT /F1 18 Tf 40 140 Td (Paperfixture metadata sample) Tj ET\n"
+def handmade_pdf(group: bool) -> bytes:
+    label = "group" if group else "personal"
+    stream = f"BT /F1 18 Tf 40 140 Td (Paperfixture {label} sample) Tj ET\n".encode()
     objects = (
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -42,9 +44,9 @@ def handmade_pdf() -> bytes:
     return bytes(pdf)
 
 
-def seed(pdf: bytes) -> None:
+def seed(pdf: bytes, library_id: int) -> None:
     subprocess.run(
-        ["aws", "s3", "cp", "-", "s3://zotero/recognition.pdf"],
+        ["aws", "s3", "cp", "-", f"s3://zotero/recognition-{library_id}.pdf"],
         input=pdf,
         check=True,
     )
@@ -57,24 +59,24 @@ def seed(pdf: bytes) -> None:
                 'linkMode', 'imported_file', 'title', '{filename}',
                 'filename', '{filename}', 'contentType', 'application/pdf',
                 'md5', '{digest}', 'collections', '[]'::jsonb)
-            from library join personal_libraries on library_id = id where user_id = 101;
+            from library where id = {library_id};
             insert into file (library_id, item_key, md5, blob_md5, filename,
                               filesize, mtime, version, blob_key)
             select id, '{key}', '{digest}', '{digest}', '{filename}', {len(pdf)},
-                   1, version, 'recognition.pdf'
-            from library join personal_libraries on library_id = id where user_id = 101;
+                   1, version, 'recognition-{library_id}.pdf'
+            from library where id = {library_id};
         """)
 
 
-def snapshot() -> str:
-    return sql("""
+def snapshot(library_id: int) -> str:
+    return sql(f"""
         select jsonb_build_object(
             'version', library.version,
             'items', (select jsonb_agg(to_jsonb(o) order by o.key) from object o
                       where o.library_id = library.id and o.kind = 'item'),
             'files', (select jsonb_agg(to_jsonb(f) order by f.item_key) from file f
                       where f.library_id = library.id))
-        from library join personal_libraries on library_id = id where user_id = 101
+        from library where id = {library_id}
     """)
 
 
@@ -117,8 +119,12 @@ def check_renamed_file(
     return child
 
 
-def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
-    items = api_origin + "/xotero/web/api/users/101/items"
+def recognize(
+    page: Page, api_origin: str, pdf: bytes, library_id: int, group: bool
+) -> None:
+    target = "groups/910" if group else "users/101"
+    api = api_origin + "/xotero/web/api/"
+    items = f"{api}{target}/items"
     denied: list[str] = []
     responses: list[Response] = []
     worker_responses: list[Response] = []
@@ -164,16 +170,20 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
     page.context.on("response", record_worker)
     page.on("request", lambda request: requests.append(request))
     page.on("response", record)
-    page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    if group:
+        sign_in_group_page(page, api_origin, "owner", 202)
+        page.locator('[role="treeitem"][data-key="g910"]').click()
+    else:
+        page.goto(UI_ORIGIN)
+        page.get_by_role("button", name="Sign in").click()
     retrieve = page.get_by_title("Retrieve Metadata", exact=True)
     dialog = page.get_by_role("dialog", name="Metadata Retrieval")
+
     def library_writes() -> list[tuple[str, str]]:
         return [
             (r.method, r.url.partition("?")[0])
             for r in requests
-            if r.url.startswith(items)
-            and r.method in {"POST", "PUT", "PATCH", "DELETE"}
+            if r.url.startswith(api) and r.method in {"POST", "PUT", "PATCH", "DELETE"}
         ]
 
     preflight = [
@@ -186,7 +196,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         RECOGNIZER,
     ]
     unit = "web-library-recognizer.service"
-    before = snapshot()
+    before = snapshot(library_id)
     subprocess.run(["systemctl", "stop", unit], check=True)
     try:
         status = subprocess.check_output(
@@ -203,13 +213,11 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
             lambda request: request.url == RECOGNIZER and request.method == "POST",
         ) as failed:
             retrieve.click()
-        assert {"cookie", "authorization", "x-xotero-csrf", "zotero-api-key"}.isdisjoint(
-            failed.value.all_headers()
-        )
+        assert CREDENTIALS.isdisjoint(failed.value.all_headers())
         failed_row = dialog.get_by_role("row", name="accepted.pdf", exact=True)
         expect(failed_row.get_by_text("Error", exact=True)).to_be_visible()
         assert not library_writes()
-        assert snapshot() == before
+        assert snapshot(library_id) == before
         dialog.get_by_title("Close Dialog").click()
         expect(dialog).to_be_hidden()
     finally:
@@ -220,7 +228,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
     page.reload()
 
     for key, filename, expected_status in FIXTURES:
-        before = snapshot()
+        before = snapshot(library_id)
         responses.clear()
         requests.clear()
         page.locator(f'[role="row"][data-key="{key}"]').get_by_text(
@@ -244,7 +252,9 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         stored_pdf = [
             r
             for r in responses
-            if r.url.partition("?")[0] == STORAGE + "/zotero/recognition.pdf" and r.ok
+            if r.url.partition("?")[0]
+            == f"{STORAGE}/zotero/recognition-{library_id}.pdf"
+            and r.ok
         ]
         assert stored_pdf and stored_pdf[-1].body() == pdf
         signed = [
@@ -254,15 +264,10 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         ]
         assert signed and signed[-1].text() == stored_pdf[-1].url
         headers = result.value.request.all_headers()
-        assert {
-            "cookie",
-            "authorization",
-            "x-xotero-csrf",
-            "zotero-api-key",
-        }.isdisjoint(headers), headers.keys()
+        assert CREDENTIALS.isdisjoint(headers), headers.keys()
         if expected_status == 503:
             assert not writes, writes
-            assert snapshot() == before
+            assert snapshot(library_id) == before
             print(
                 "Recognizer HTTP 503, UI Error, items and files unchanged", flush=True
             )
@@ -300,7 +305,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
             ("PATCH", item_url, 204),
             ("POST", item_url + "/file", 200),
         ], writes_seen
-        stored = json.loads(snapshot())
+        stored = json.loads(snapshot(library_id))
         parents = [
             o["data"] for o in stored["items"] if o["data"].get("title") == TITLE
         ]
@@ -330,6 +335,7 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         toolbar = page.get_by_role("toolbar", name="items toolbar")
         toolbar.get_by_role("button", name="More", exact=True).click()
         responses.clear()
+        requests.clear()
         with page.expect_response(
             lambda r, url=items + "/" + parent_key: (
                 r.request.method == "DELETE" and r.url.partition("?")[0] == url
@@ -337,24 +343,36 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
         ) as removed:
             page.get_by_role("menuitem", name="Undo Retrieve Metadata").click()
         assert removed.value.status == 204, (removed.value.status, removed.value.text())
+        guard = removed.value.request.header_value("if-unmodified-since-version")
+        assert guard == str(parent["version"]), (guard, parent["version"])
+        headers = removed.value.request.all_headers()
+        assert CREDENTIALS & headers.keys() == {"cookie", "x-xotero-csrf"}
+        assert (
+            "__Host-xotero-session=" in headers["cookie"] and headers["x-xotero-csrf"]
+        )
+        assert "key" not in parse_qs(
+            urlsplit(removed.value.url).query, keep_blank_values=True
+        )
         restored_row = page.locator(f'[role="row"][data-key="{key}"]')
         expect(restored_row.get_by_text(filename, exact=True)).to_be_visible()
         expect(parent_row).to_have_count(0)
         writes_after_undo = [
             r
             for r in responses
-            if r.url.startswith(items)
+            if r.url.startswith(api)
             and r.request.method in {"POST", "PATCH", "DELETE", "PUT"}
         ]
-        assert [
-            (r.request.method, r.url.partition("?")[0], r.status)
-            for r in writes_after_undo
-        ] == [
-            ("PATCH", item_url, 204),
-            ("POST", item_url + "/file", 200),
-            ("DELETE", items + "/" + parent_key, 204),
+        undo = [
+            ("PATCH", item_url),
+            ("POST", item_url + "/file"),
+            ("DELETE", items + "/" + parent_key),
         ]
-        restored = json.loads(snapshot())
+        assert library_writes() == undo, library_writes()
+        assert [
+            (r.request.method, r.url.partition("?")[0]) for r in writes_after_undo
+        ] == undo
+        assert [r.status for r in writes_after_undo] == [204, 200, 204]
+        restored = json.loads(snapshot(library_id))
         assert [o for o in restored["items"] if o["key"] != key] == [
             o for o in previous["items"] if o["key"] != key
         ]
@@ -385,10 +403,39 @@ def recognize(page: Page, api_origin: str, pdf: bytes) -> None:
 
 
 if __name__ == "__main__":
-    pdf = handmade_pdf()
-    seed(pdf)
-    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
-        browser = launch_browser(playwright, data)
-        context = browser.new_context(service_workers="block")
-        recognize(context.new_page(), sys.argv[1], pdf)
-        browser.close()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("api_origin")
+    parser.add_argument("--group", action="store_true")
+    args = parser.parse_args()
+    api_origin = args.api_origin
+    group = args.group
+    personal_id = int(
+        sql("select library_id from personal_libraries where user_id = 101")
+    )
+    library_id = (
+        int(sql("select library_id from groups where id = 910"))
+        if group
+        else personal_id
+    )
+    personal = snapshot(personal_id) if group else None
+    pdf = handmade_pdf(group)
+    seed(pdf, library_id)
+    with (
+        tempfile.TemporaryDirectory() as data,
+        sync_playwright() as playwright,
+        launch_browser(playwright, data) as browser,
+    ):
+        if group:
+            viewer = sign_in_group_user(browser, api_origin, "viewer", 303)
+            viewer.locator('[role="treeitem"][data-key="g910"]').click()
+            row = viewer.locator('[role="row"][data-key="PDFREC22"]')
+            row.get_by_text("accepted.pdf", exact=True).click()
+            expect(row).to_have_attribute("aria-selected", "true")
+            expect(viewer.get_by_title("Retrieve Metadata", exact=True)).to_have_count(
+                0
+            )
+            viewer.context.close()
+        page = browser.new_page(service_workers="block")
+        recognize(page, api_origin, pdf, library_id, group)
+    if group:
+        assert snapshot(personal_id) == personal

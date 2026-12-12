@@ -1019,6 +1019,47 @@
           16.85
         ]
       },
+      "pdf_recognition-group": {
+        "requests": {
+          "api-read": [
+            34,
+            34
+          ],
+          "api-write": [
+            6,
+            6
+          ],
+          "document": [
+            6,
+            6
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            10,
+            10
+          ],
+          "static": [
+            172,
+            175
+          ],
+          "storage": [
+            5,
+            5
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          21.75,
+          21.71,
+          21.91
+        ]
+      },
       "personal_notes": {
         "requests": {
           "api-read": [
@@ -2310,6 +2351,47 @@
         "seconds": [
           16.71,
           16.66
+        ]
+      },
+      "pdf_recognition-group": {
+        "requests": {
+          "api-read": [
+            34,
+            34
+          ],
+          "api-write": [
+            6,
+            6
+          ],
+          "document": [
+            6,
+            6
+          ],
+          "services": [
+            3,
+            3
+          ],
+          "session": [
+            10,
+            10
+          ],
+          "static": [
+            174,
+            175
+          ],
+          "storage": [
+            5,
+            5
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          20.95,
+          22.2,
+          21.86
         ]
       },
       "personal_notes": {

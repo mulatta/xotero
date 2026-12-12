@@ -526,19 +526,25 @@ with subtest("A stale title edit shows the conflict and preserves the first save
         == f"Title saved by editor A|{final_version}|{final_version}|{final_version}"
     ), stored
 
-with subtest(
-    "PDF recognition renames the attachment and undo restores the original file"
-):
+
+def check_recognition(*, group: bool) -> None:
     machine.wait_for_unit("web-library-recognizer.service")
     machine.wait_for_open_port(8092)
-    status, output = machine.execute(
-        f"cd /etc/xotero-test && python -m pdf_recognition {shlex.quote(api_origin)}"
-    )
+    args = ["python", "-m", "pdf_recognition", api_origin]
+    if group:
+        args.append("--group")
+    status, output = machine.execute("cd /etc/xotero-test && " + shlex.join(args))
     print(output, flush=True)
     print(
         machine.succeed("journalctl -u web-library-recognizer --no-pager"), flush=True
     )
     assert status == 0, output
+
+
+with subtest(
+    "PDF recognition renames the attachment and undo restores the original file"
+):
+    check_recognition(group=False)
 
 with subtest("The Zotero Reader renders an authorized PDF and its stored annotation"):
     machine.succeed(
@@ -972,6 +978,9 @@ with subtest(
         received = log_entries(name)[offsets[name] :]
         assert received == expected, received
     check_isbn_lookup(log_entries("isbn")[offsets["isbn"] :])
+
+with subtest("A group owner recognizes a PDF and undoes the metadata change"):
+    check_recognition(group=True)
 
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
