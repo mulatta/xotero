@@ -493,6 +493,27 @@ write access receives a plain-text `403` with the body `Write access denied`.
 In a writable group library, an attachment that requires a missing file-edit
 grant receives a per-entry 403 and other eligible entries can succeed.
 
+### Item types and attachment modes
+
+Use an `itemType` name from `/schema` when creating an item or replacing
+one with `PUT`. Use `webpage` for a web page. A partial update of an
+existing item can omit the type. An unknown name, a number or an explicit
+`null` returns `400`.
+
+Creating or replacing an attachment also requires `linkMode`. xotero
+accepts `imported_file`, `imported_url`, `linked_file`, `linked_url` and
+`embedded_image` in any letter case. It uses the lowercase mode for group
+file permissions and storage. A partial update can omit the mode if
+the item already has one. Changing the mode of an existing attachment
+returns `400` and leaves the item and its file intact.
+
+Changing `itemType` from `attachment` to a regular type removes the file
+registration. Switching back does not restore the file. In a group,
+these changes to stored files require permission to edit files.
+
+A batch reports these errors in `failed` for each invalid entry. Other
+entries can succeed.
+
 ### Item dates and collections
 
 Item writes, single and batch, stamp dates with the time the write

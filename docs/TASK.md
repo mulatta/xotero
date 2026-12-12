@@ -5,14 +5,14 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Require a valid item type on creation and replacement. Check that
-   partial updates can omit the type and keep registered files attached.
-2. Verify images pasted into notes and new compressed uploads from
-   browser sessions. Test copies between libraries and PDF downloads
-   with annotations.
-3. Match each browser workflow to its evidence on both deployments.
-4. Set request count limits by route class and check for missing timings.
-5. Verify write batch limits in personal and group libraries.
+1. Verify images pasted into personal and group notes.
+2. Support new compressed uploads from browser sessions.
+3. Expose the preferred attachment on regular items so the browser can
+   check file permissions before copying between libraries.
+4. Test copies between libraries and PDF downloads with annotations.
+5. Match each browser workflow to its evidence on both deployments.
+6. Set request count limits by route class and check for missing timings.
+7. Verify write batch limits in personal and group libraries.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or

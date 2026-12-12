@@ -310,6 +310,29 @@ checks the submitted fields first. The [write tests](../integration/tests/writes
 verify the error, stored parent, collections and version in personal and
 private group libraries. The dataserver findings come from source inspection.
 
+### Item types and attachment modes
+
+The pinned dataserver [requires the type on creation and replacement](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2038-L2069).
+It [checks the supplied type](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2106-L2115)
+as a string. Its [lookup](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/ItemTypes.inc.php#L37-L61)
+also searches numeric IDs. xotero accepts schema names only. The dataserver
+requires more fields on some replacements, including `tags` and
+`relations` on regular items. xotero still allows those fields to be absent.
+
+The dataserver [normalizes each mode and rejects changes](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2382-L2395).
+Its [five mode names](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Attachments.inc.php#L30-L53)
+match the attachment template options. These comparisons come from source.
+
+xotero accepted `website` from the unpatched Manual Entry action. It also
+allowed a change from `imported_file` to `linked_url` without a collection
+assignment. The write returned `204` and the next download returned `404`
+in both library types. Uppercase file modes skipped the group file check.
+The [group tests](../integration/tests/groups.rs) also exercise an explicit
+type change from attachment to book and back. The owner can change the
+type. The old file registration is gone after conversion.
+The [write tests](../integration/tests/writes.rs) cover rejection, partial
+updates, permissions and downloading the original bytes after a refusal.
+
 ### Manual tag types
 
 The pinned dataserver [defaults an omitted type to zero](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L3843-L3862)
