@@ -9,7 +9,7 @@ let
     (inputs.nixpkgs.lib.nixosSystem {
       modules = [
         {
-          nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
+          nixpkgs.pkgs = pkgs;
           boot.isContainer = true;
           system.stateVersion = "26.05";
         }
