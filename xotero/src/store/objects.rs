@@ -21,6 +21,10 @@ fn object_json(row: PgRow, kind: &str) -> Value {
     })
 }
 
+fn is_embedded_image(data: &Value) -> bool {
+    data["itemType"] == "attachment" && data["linkMode"] == "embedded_image"
+}
+
 fn normalize_data(kind: &str, data: &mut Value) {
     if kind == "collection" && data.is_object() && data["parentCollection"].is_null() {
         data["parentCollection"] = Value::Bool(false);
@@ -28,7 +32,7 @@ fn normalize_data(kind: &str, data: &mut Value) {
     if kind != "item" {
         return;
     }
-    let embedded = data["itemType"] == "attachment" && data["linkMode"] == "embedded_image";
+    let embedded = is_embedded_image(data);
     let child = matches!(
         data["itemType"].as_str(),
         Some("note" | "attachment" | "annotation")
@@ -667,6 +671,7 @@ pub struct FailureData {
 }
 
 enum ParentRefusal {
+    Item(&'static str),
     Invalid(&'static str),
     Missing(String),
     Itself(String),
@@ -675,6 +680,7 @@ enum ParentRefusal {
 impl ParentRefusal {
     fn failure(self, key: Option<String>) -> BatchFailure {
         let (code, message, data) = match self {
+            Self::Item(message) => (400, message.into(), None),
             Self::Invalid(kind) => (
                 400,
                 format!("'parentCollection' must be a collection key or FALSE ({kind})"),
@@ -876,13 +882,60 @@ async fn write_snapshot(
     .await
 }
 
+fn validate_item_collections(
+    fields: &Value,
+    previous: Option<&Value>,
+    replace: bool,
+) -> Result<(), ParentRefusal> {
+    match fields.get("parentItem") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Null)
+            if !replace && previous.is_some_and(|item| item["parentItem"].is_string()) => {}
+        _ => {
+            return Err(ParentRefusal::Item(
+                "Child items cannot be assigned to collections",
+            ))
+        }
+    }
+    if let (Some(item), Some(mode)) = (previous, fields.get("linkMode")) {
+        if item["itemType"] == "attachment" && mode != &item["linkMode"] {
+            return Err(ParentRefusal::Item("Cannot change attachment linkMode"));
+        }
+    }
+    for item in previous.into_iter().chain([fields]) {
+        if item["itemType"] == "annotation" {
+            return Err(ParentRefusal::Item("Annotation must have a parent item"));
+        }
+        if is_embedded_image(item) {
+            return Err(ParentRefusal::Item(
+                "Cannot change parent item of embedded-image attachment",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn updated_data(
     kind: &str,
     previous: Option<&Value>,
-    mut fields: Map<String, Value>,
+    fields: Map<String, Value>,
     replace: bool,
     timestamp: Option<&str>,
-) -> Value {
+) -> Result<Value, ParentRefusal> {
+    if kind == "collection" {
+        if let Some(refusal) = parent_type_refusal(&fields) {
+            return Err(refusal);
+        }
+    }
+    let mut data = Value::Object(fields);
+    let assigns_collections = kind == "item"
+        && data["collections"]
+            .as_array()
+            .is_some_and(|keys| !keys.is_empty());
+    if assigns_collections {
+        validate_item_collections(&data, previous, replace)?;
+    }
+    let fields = data.as_object_mut().unwrap();
     let supplied_modified = fields.contains_key("dateModified");
     let previous = previous.and_then(Value::as_object);
     if let Some(previous) = previous {
@@ -895,7 +948,9 @@ fn updated_data(
             }
         }
     }
-    let mut data = Value::Object(fields);
+    if assigns_collections {
+        fields.shift_remove("parentItem");
+    }
     normalize_data(kind, &mut data);
     if let Some(timestamp) = timestamp {
         let fields = data.as_object_mut().unwrap();
@@ -915,7 +970,7 @@ fn updated_data(
             fields.insert("dateModified".into(), timestamp.into());
         }
     }
-    data
+    Ok(data)
 }
 
 pub async fn write(
@@ -1018,20 +1073,19 @@ pub async fn write(
             }
             _ => {}
         }
-        if kind == "collection" {
-            if let Some(refusal) = parent_type_refusal(&provided.fields) {
-                results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
-                continue;
-            }
-        }
-
-        let mut object = updated_data(
+        let mut object = match updated_data(
             kind,
             current.map(|(_, data)| data),
             provided.fields,
             false,
             snapshot.item_timestamp.as_deref(),
-        );
+        ) {
+            Ok(object) => object,
+            Err(refusal) => {
+                results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
+                continue;
+            }
+        };
         let unchanged = current.is_some_and(|(_, stored)| stored == &object);
         let existing_is_stored_file =
             current.is_some_and(|(_, data)| is_stored_file_attachment(data));
@@ -1268,18 +1322,16 @@ pub async fn write_one(
         SingleObjectWrite::Update {
             fields, replace, ..
         } => {
-            if kind == "collection" {
-                if let Some(refusal) = parent_type_refusal(&fields) {
-                    return Ok(Rejected(refusal.failure(Some(key.into()))));
-                }
-            }
-            let object = updated_data(
+            let object = match updated_data(
                 kind,
                 existing.as_ref(),
                 fields,
                 replace,
                 snapshot.item_timestamp.as_deref(),
-            );
+            ) {
+                Ok(object) => object,
+                Err(refusal) => return Ok(Rejected(refusal.failure(Some(key.into())))),
+            };
             let unchanged = existing.as_ref() == Some(&object);
             Some((object, unchanged))
         }
