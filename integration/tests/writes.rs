@@ -1779,26 +1779,38 @@ async fn parent_type_changes_keep_existing_children_reachable() {
     let items = library.path("/items");
     let book = format!("{items}/CNVBKK22");
     let attachment = format!("{items}/CNVAT222");
-    write_all(&caller,library,"items",&[
-        ("CNVBKK22",json!({"itemType": "book"})),
-        ("CNVNT222",json!({"itemType": "note", "parentItem": "CNVBKK22"})),
-        ("CNVIMG22",image_attachment("CNVIMG22","CNVNT222")),
-        ("CNVAT222",json!({
+    write_all(&caller, library, "items", &[
+        ("CNVBKK22", json!({"itemType": "book"})),
+        ("CNVNT222", json!({"itemType": "note", "parentItem": "CNVBKK22"})),
+        ("CNVIMG22", image_attachment("CNVIMG22", "CNVNT222")),
+        ("CNVAT222", json!({
             "itemType": "attachment", "contentType": "application/pdf", "linkMode": "imported_file"
         })),
-        ("CNVANN22",json!({"itemType": "annotation", "annotationType": "note", "parentItem": "CNVAT222"}))
+        ("CNVANN22", json!({"itemType": "annotation", "parentItem": "CNVAT222"})),
+        ("CNVRAW22", json!({"itemType": "attachment", "linkMode": "imported_file"})),
+        ("CNVRAWAN", json!({"itemType": "annotation", "parentItem": "CNVRAW22"})),
+        ("CNVFREE2", json!({"itemType": "attachment", "linkMode": "imported_file"})),
     ]).await;
     let batch = json!([
         {"key": "CNVBKK22", "itemType": "note"},
         {"key": "CNVAT222", "itemType": "book"},
+        {"key": "CNVRAW22", "itemType": "book"},
+        {"key": "CNVFREE2", "itemType": "book"},
         {"key": "CNVBKK22", "itemType": "report"}
     ]);
     let before = caller.current(library).await;
     let (after, report) = caller
         .report(Method::POST, &items, &batch, Some(before))
         .await;
-    assert_eq!(codes(&report["failed"]), json!({"0": 400, "1": 400}));
-    assert_eq!(after, before + 1);
+    assert_eq!(
+        codes(&report["failed"]),
+        json!({"0": 400, "1": 400, "2": 400})
+    );
+    assert_eq!(after, before + 2);
+    for (key, kind) in [("CNVRAW22", "attachment"), ("CNVFREE2", "book")] {
+        let path = format!("{items}/{key}");
+        assert_eq!(caller.read(&path).await.1["itemType"], kind);
+    }
     assert_eq!(caller.read(&book).await.1["itemType"], "report");
     assert_eq!(caller.read(&attachment).await.1["itemType"], "attachment");
     for key in ["CNVBKK22", "CNVNT222", "CNVAT222"] {
