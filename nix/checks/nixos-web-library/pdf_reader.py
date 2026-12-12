@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import UI_ORIGIN, launch_browser
-from playwright.sync_api import FrameLocator, Response, expect, sync_playwright
+from origin_links import UI_ORIGIN, launch_browser, web_get
+from playwright.sync_api import FrameLocator, Request, Response, expect, sync_playwright
 
 PDF_KEY = "WEBPDF22"
 ANNOTATION_KEY = "WEBANN22"
@@ -172,6 +172,14 @@ def matches(response: Response, url: str, method: str = "GET") -> bool:
     return response.url.split("?", 1)[0] == url and response.request.method == method
 
 
+def posted_annotation(response: Response) -> dict:
+    batch = response.request.post_data_json
+    assert isinstance(batch, list)
+    [annotation] = batch
+    assert annotation["itemType"] == "annotation"
+    return annotation
+
+
 def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
     items = f"{api_origin}/xotero/web/api/users/101/items"
     attachment = f"{items}/{PDF_KEY}"
@@ -323,14 +331,22 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         expect(annotation.get_by_text(FIRST_PAGE, exact=True)).to_be_visible()
         assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0])
 
+        deletion_keys: list[list[str]] = []
+
+        def record_deletion(request: Request) -> None:
+            if request.method == "DELETE" and request.url.partition("?")[0] == items:
+                query = parse_qs(urlsplit(request.url).query, keep_blank_values=True)
+                deletion_keys.append(query.get("itemKey", []))
+
+        popup.on("request", record_deletion)
         reader.locator("button.toolbar-button.note").click()
         with popup.expect_response(lambda r: matches(r, items, "POST")) as created:
             viewer.locator('.page[data-page-number="1"] .textLayer').click()
         assert created.value.status == 200, created.value.status
-        [note] = created.value.request.post_data_json
+        note = posted_annotation(created.value)
         note_key = note["key"]
         assert note_key != ANNOTATION_KEY
-        assert note["itemType"] == "annotation" and note["annotationType"] == "note"
+        assert note["annotationType"] == "note"
         assert note["parentItem"] == PDF_KEY
         batch = created.value.json()
         assert not batch["failed"] and set(batch["successful"]) == {"0"}
@@ -545,10 +561,10 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             popup.wait_for_timeout(75)
             popup.mouse.up()
         assert area_created.value.status == 200, area_created.value.status
-        [area] = area_created.value.request.post_data_json
+        area = posted_annotation(area_created.value)
         area_key = area["key"]
         assert area_key not in {ANNOTATION_KEY, note_key}
-        assert area["itemType"] == "annotation" and area["annotationType"] == "image"
+        assert area["annotationType"] == "image"
         assert area["parentItem"] == PDF_KEY and area["annotationPageLabel"] == "2"
         geometry = json.loads(area["annotationPosition"])
         assert geometry["pageIndex"] == 1
@@ -596,6 +612,22 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             reader.locator(f'[data-sidebar-annotation-id="{area_key}"].selected')
         ).to_be_visible()
 
+        assert not deletion_keys, deletion_keys
+        note_row = reader.locator(f'[data-sidebar-annotation-id="{note_key}"]')
+        note_row.locator("header").click()
+        expect(
+            reader.locator(f'[data-sidebar-annotation-id="{note_key}"].selected')
+        ).to_be_visible()
+        with popup.expect_response(lambda r: matches(r, items, "DELETE")) as deleted:
+            popup.keyboard.press("Delete")
+        assert deleted.value.status == 204, deleted.value.status
+        expect(note_row).to_have_count(0)
+        stored_keys = [
+            item["key"]
+            for item in web_get(popup, attachment + "/children", credentials)
+        ]
+        assert set(stored_keys) == {ANNOTATION_KEY, area_key}, stored_keys
+
         revoked = popup.evaluate(
             """async ({fileURL, credentials, digest, filename}) => {
                 const response = await fetch(fileURL, {
@@ -627,6 +659,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         fresh = browser.new_context(
             service_workers="block", color_scheme="light", locale="en-US"
         )
+        fresh.on("request", record_deletion)
         second = fresh.new_page()
         second.goto(UI_ORIGIN)
         second.get_by_role("button", name="Sign in").click()
@@ -662,6 +695,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             "pages": [FIRST_PAGE, SECOND_PAGE],
             "annotation": ANNOTATION,
             "createdNoteVersion": saved_note["version"],
+            "deletedNoteStatus": deleted.value.status,
             "rotationDegrees": 90,
             "rotationAuthorizationStatus": authorize.value.status,
             "rotationPatchStatus": patch.status,
@@ -674,6 +708,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             "reopenedPageIndex": page_read.value.json()["value"],
         }
         browser.close()
+        assert deletion_keys == [[note_key]], deletion_keys
     return receipt
 
 

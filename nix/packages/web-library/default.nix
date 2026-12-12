@@ -102,6 +102,7 @@ buildNpmPackage {
     ../../patches/web-library-first-stream-update.patch
     ../../patches/web-library-selected-row.patch
     ../../patches/web-library-server-sort.patch
+    ../../patches/web-library-reader-deletion.patch
   ];
   inherit (WEB) version;
   nodejs = nodejs_24;

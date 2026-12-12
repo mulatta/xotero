@@ -1,0 +1,7 @@
+--- a/src/js/component/reader.jsx
++++ b/src/js/component/reader.jsx
+@@ -346 +346,3 @@ onDeleteAnnotations: (annotationIds) => {
+-				dispatch(deleteItems(annotationIds));
++				if (annotationIds.length) {
++					dispatch(deleteItems(annotationIds));
++				}
