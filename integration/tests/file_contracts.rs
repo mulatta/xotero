@@ -1,8 +1,10 @@
-use reqwest::{StatusCode, Url};
+use reqwest::{Method, StatusCode, Url};
 use serde_json::{json, Map, Value};
 
 use crate::support::api::{HeaderError, Response};
-use crate::support::fixtures::{fixture_request, listing_server, Fixture, Listing, Scope};
+use crate::support::fixtures::{
+    fixture_request, listing_server, send_fixture, Fixture, Listing, Scope,
+};
 use crate::support::services::{Services, S3_ACCESS_KEY, S3_REGION};
 use crate::support::upload::Upload;
 
@@ -364,18 +366,87 @@ async fn register(listing: &Listing, scope: Scope, upload: &Upload) {
     );
 }
 
+async fn registered_attachment(scope: Scope) -> Listing {
+    let listing = listing_server().await;
+    seed_attachment(&listing, scope);
+    let authorize = scope.fixtures().get("file.authorize");
+    let response = send(&listing, &authorize, form(&authorize)).await;
+    let upload = assert_policy(&listing, scope, &authorize, &response).await;
+    post_through(&listing, &upload, HELLO, &authorize.contract).await;
+    register(&listing, scope, &upload).await;
+    listing
+}
+
+fn normalized_download_url(raw: &str, storage: &Storage, scope: Scope) -> String {
+    let url = Url::parse(raw).expect("signed download URL");
+    let prefix = format!("{}/libraries/{}/uploads/", storage.url, scope.id());
+    let (blob, _) = raw
+        .strip_prefix(&prefix)
+        .and_then(|path| path.split_once('?'))
+        .expect("download in the library upload directory");
+    assert!(hex(blob, 32));
+    let parameter = |name: &str| {
+        let mut values = url.query_pairs().filter(|(key, _)| key == name);
+        let (_, value) = values.next().unwrap_or_else(|| panic!("missing {name}"));
+        assert!(values.next().is_none(), "duplicate {name}");
+        value.into_owned()
+    };
+    assert!(hex(&parameter("X-Amz-Signature"), 64));
+    format!(
+        "https://storage.example.test/zotero/libraries/{}/uploads/cccccccccccccccccccccccccccccccc?X-Amz-Expires={}",
+        scope.id(),
+        parameter("X-Amz-Expires")
+    )
+}
+
+#[tokio::test]
+async fn attachment_redirects_and_view_urls_match_the_fixtures() {
+    for scope in Scope::BOTH {
+        let listing = registered_attachment(scope).await;
+        let fixtures = scope.fixtures();
+        let storage = Storage::of(&listing).await;
+        for suffix in ["file.get", "file.head", "file.url"] {
+            let fixture = fixtures.get(suffix);
+            let mut response = send_fixture(&listing.server, &fixture, &listing.key).await;
+            let signed = if suffix == "file.url" {
+                assert_eq!(response.single("Location"), Err(HeaderError::Missing));
+                let signed = std::str::from_utf8(&response.body).unwrap();
+                assert_eq!(
+                    normalized_download_url(signed, &storage, scope),
+                    fixture.response.body
+                );
+                signed.to_owned()
+            } else {
+                assert!(response.body.is_empty());
+                let signed = response.single("Location").unwrap().to_owned();
+                let normalized = normalized_download_url(&signed, &storage, scope);
+                response
+                    .headers
+                    .insert("location", normalized.parse().unwrap());
+                signed
+            };
+            assert_wire(&response, &fixture);
+            if fixture.request.method == Method::GET {
+                let range = listing
+                    .server
+                    .api()
+                    .url(Method::GET, &signed)
+                    .header("Range", "bytes=0-2")
+                    .send()
+                    .await;
+                assert_eq!(range.status, StatusCode::PARTIAL_CONTENT);
+                assert_eq!(range.single("Content-Range"), Ok("bytes 0-2/5"));
+                assert_eq!(range.body, b"hel");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn upload_fixtures_authorize_register_and_replace_through_the_post_policy() {
     for scope in Scope::BOTH {
-        let listing = listing_server().await;
-        seed_attachment(&listing, scope);
+        let listing = registered_attachment(scope).await;
         let fixtures = scope.fixtures();
-
-        let authorize = fixtures.get("file.authorize");
-        let response = send(&listing, &authorize, form(&authorize)).await;
-        let upload = assert_policy(&listing, scope, &authorize, &response).await;
-        post_through(&listing, &upload, HELLO, &authorize.contract).await;
-        register(&listing, scope, &upload).await;
 
         let exists = fixtures.get("file.register-only");
         let response = send(&listing, &exists, form(&exists)).await;
