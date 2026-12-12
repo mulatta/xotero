@@ -295,9 +295,10 @@ needs, MCP, OCI and Compose follow alpha entry.
     covered in both scopes, including the escaped `tag` expression.
     `integration/tests/selection.rs` checks `itemKeyList` across the fixed
     100-item page boundary and follows `collectionKeyList` and `searchKeyList`
-    page links in both scopes. Add inventory cases for the note, letter,
-    interview and equal-date ordering tests. Compare alternate title fields
-    and date order across pages with the pinned dataserver.
+    page links in both scopes. The inventory covers note titles, generated
+    letter and interview titles and equal dates. Each case follows one-item
+    pages in both directions. Compare alternate title fields and date order
+    across pages with the pinned dataserver.
     `selected_item_queries_intersect_filters_and_preserve_page_ordering`
     checks which keys `format=versions` returns with omitted, false, and true
     `includeTrashed` in both scopes. Separately, `integration/tests/queries.rs`
@@ -510,8 +511,8 @@ needs, MCP, OCI and Compose follow alpha entry.
 - [ ] Inventory API-version, schema-version, content-negotiation, conditional
   request, pagination, and output-format edge cases. Plan Task 22.
 - [ ] Finish the Task 22b comparisons for alternate title fields and dates.
-  [Selection tests](../integration/tests/selection.rs) already cover note
-  titles, generated letter and interview titles, and equal-date page order.
+  [Selection tests](../integration/tests/selection.rs) replay the registered
+  cases for note, letter and interview titles and equal dates.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
 - [ ] Match dataserver's `since` on settings reads. Dataserver returns only

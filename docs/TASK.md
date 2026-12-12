@@ -47,7 +47,7 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 22 | The registered cases have proofs, including group listings and full-text reads and writes. | Record the additional ordering cases and compare alternate titles and date order across pages. |
+| 22 | The inventory covers note, letter and interview titles and equal dates in both sort directions and both libraries. | Compare alternate titles and dates within a year across pages. |
 | 24 | Children, nested and top-level collections, personal Publications tags and published child version maps | Resolve the full personal JSON listing, group error responses and group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Define the trusted proxy configuration and finish the current-key and gateway cases. |
