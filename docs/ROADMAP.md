@@ -463,8 +463,10 @@ needs, MCP, OCI and Compose follow alpha entry.
     result for each feature in personal and private group libraries wherever
     the UI offers it. Check rendered data against the API response and stored
     state. Test the permission denial for actions the user cannot perform.
+  - The group checks combine a tag with a search, reload the empty
+    result and clear one filter at a time on both deployments.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check group filters, group edits by role, reader actions, search
+    to check group edits by role, reader actions, search
     refresh after reindexing, group exports and configured services.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments

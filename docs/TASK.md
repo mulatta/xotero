@@ -5,8 +5,10 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Combine search and tag filters in a private group on both deployments.
-2. Verify group edits before and after role changes.
+1. Verify group edits and attachment controls before and after an owner
+   promotes or demotes a member. Check child notes in both deployments.
+2. Enable the group collection and tag actions that the pinned client offers.
+   Check authorization and persisted changes with each route.
 3. Check reader actions and full-text search after indexing.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
