@@ -612,22 +612,6 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             reader.locator(f'[data-sidebar-annotation-id="{area_key}"].selected')
         ).to_be_visible()
 
-        assert not deletion_keys, deletion_keys
-        note_row = reader.locator(f'[data-sidebar-annotation-id="{note_key}"]')
-        note_row.locator("header").click()
-        expect(
-            reader.locator(f'[data-sidebar-annotation-id="{note_key}"].selected')
-        ).to_be_visible()
-        with popup.expect_response(lambda r: matches(r, items, "DELETE")) as deleted:
-            popup.keyboard.press("Delete")
-        assert deleted.value.status == 204, deleted.value.status
-        expect(note_row).to_have_count(0)
-        stored_keys = [
-            item["key"]
-            for item in web_get(popup, attachment + "/children", credentials)
-        ]
-        assert set(stored_keys) == {ANNOTATION_KEY, area_key}, stored_keys
-
         revoked = popup.evaluate(
             """async ({fileURL, credentials, digest, filename}) => {
                 const response = await fetch(fileURL, {
@@ -686,6 +670,27 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             reopened_reader.locator('#thumbnailsView [data-page-index="1"]')
         ).to_have_attribute("aria-selected", "true")
         expect(reopened.value.get_by_text(SERVER_ERROR)).to_have_count(0)
+        assert not deletion_keys, deletion_keys
+        reopened_reader.get_by_role("tab", name="Show Annotations").click()
+        note_row = reopened_reader.locator(f'[data-sidebar-annotation-id="{note_key}"]')
+        note_row.locator("header").click()
+        expect(
+            reopened_reader.locator(
+                f'[data-sidebar-annotation-id="{note_key}"].selected'
+            )
+        ).to_be_visible()
+        with reopened.value.expect_response(
+            lambda r: matches(r, items, "DELETE")
+        ) as deleted:
+            reopened.value.keyboard.press("Delete")
+        assert deleted.value.status == 204, deleted.value.status
+        expect(note_row).to_have_count(0)
+        stored_keys = [
+            item["key"]
+            for item in web_get(reopened.value, attachment + "/children", credentials)
+        ]
+        assert set(stored_keys) == {ANNOTATION_KEY, area_key}, stored_keys
+
         receipt = {
             "apiOrigin": api_origin,
             "readerAssets": assets,
