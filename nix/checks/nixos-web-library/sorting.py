@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 import tempfile
@@ -82,19 +83,33 @@ def check_paging(page: Page) -> None:
     permalink = UI_ORIGIN + f"/reader/collections/{collection}/items/{key}/collection"
     expect(page).to_have_url(permalink)
     expect(selected).to_have_attribute("aria-selected", "true")
-    url = page.url
-    with page.expect_response(
-        lambda response: listing_format(response, "keys")
-    ) as lookup:
-        document = page.reload()
-    assert document is not None and document.ok
-    assert lookup.value.ok
-    assert lookup.value.text().splitlines() == keys
-    expect(page).to_have_url(url)
-    expect(table).to_have_attribute("aria-rowcount", str(len(keys)))
-    expect(selected).to_be_in_viewport()
-    expect(selected).to_have_attribute("aria-selected", "true")
-    expect(selected).to_have_attribute("aria-rowindex", str(boundary + 1))
+
+    def reload_selection(url: str) -> None:
+        with page.expect_response(
+            lambda response: listing_format(response, "keys")
+        ) as lookup:
+            document = page.reload()
+        assert document is not None and document.ok
+        assert lookup.value.ok
+        assert lookup.value.text().splitlines() == keys
+        expect(page).to_have_url(url)
+        expect(table).to_have_attribute("aria-rowcount", str(len(keys)))
+
+    def check_selected_row() -> None:
+        reload_selection(permalink)
+        expect(selected).to_be_in_viewport()
+        expect(selected).to_have_attribute("aria-selected", "true")
+        expect(selected).to_have_attribute("aria-rowindex", str(boundary + 1))
+
+    check_selected_row()
+    page.add_init_script(f"""
+        if (location.href === {json.dumps(permalink)}) {{
+            const schedule = window.setTimeout;
+            window.setTimeout = (callback, delay, ...args) =>
+                schedule(callback, delay === 0 ? 250 : delay, ...args);
+        }}
+    """)
+    check_selected_row()
 
     previous = table.locator(f'[role="row"][data-key="{keys[boundary - 1]}"]')
     previous.click(modifiers=["Control"])
@@ -103,15 +118,7 @@ def check_paging(page: Page) -> None:
     selected_keys = {key, keys[boundary - 1]}
     path = urlsplit(page.url).path.split("/")
     assert set(path[path.index("items") + 1].split(",")) == selected_keys, path
-    multi_selection_url = page.url
-    with page.expect_response(
-        lambda response: listing_format(response, "keys")
-    ) as reopened:
-        document = page.reload()
-    assert document is not None and document.ok
-    assert reopened.value.ok and reopened.value.text().splitlines() == keys
-    expect(page).to_have_url(multi_selection_url)
-    expect(table).to_have_attribute("aria-rowcount", str(len(keys)))
+    reload_selection(page.url)
     body.hover()
     page.mouse.wheel(0, -len(keys) * box["height"])
     expect(first_row).to_be_in_viewport()
@@ -174,7 +181,9 @@ def check_title_sort(page: Page) -> None:
 def check_collection_creator_search(page: Page) -> None:
     search = page.locator('input.search-input[type="search"]')
     route = re.compile(
-        re.escape(f"{UI_ORIGIN}/reader/collections/SRTCQ222/search/Moss/titleCreatorYear")
+        re.escape(
+            f"{UI_ORIGIN}/reader/collections/SRTCQ222/search/Moss/titleCreatorYear"
+        )
         + r"(?:/(?:item-list|library))?$"
     )
     rows = page.locator('.items-table-body [role="row"][data-key]')

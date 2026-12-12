@@ -1,0 +1,7 @@
+--- a/src/js/component/common/react-window-list.jsx
++++ b/src/js/component/common/react-window-list.jsx
+@@ -55,2 +55,2 @@ const handleRowsRendered = useCallback(args => {
+-		if(initialScrollToRow && !isScrollCompleted.current) {
+-			// ignore calls to onRowsRendered until after the initial scroll
++		if (initialScrollToRow && !isScrollCompleted.current &&
++			(initialScrollToRow < args.startIndex || initialScrollToRow > args.stopIndex)) {

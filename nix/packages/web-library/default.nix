@@ -98,7 +98,10 @@ in
 buildNpmPackage {
   pname = "web-library";
   inherit src;
-  patches = [ ../../patches/web-library-first-stream-update.patch ];
+  patches = [
+    ../../patches/web-library-first-stream-update.patch
+    ../../patches/web-library-selected-row.patch
+  ];
   inherit (WEB) version;
   nodejs = nodejs_24;
   npmDepsHash = "sha256-vCSajjqch1PmlbXxHadylS46c6ol5gVgyqtm19Tk9qg=";
