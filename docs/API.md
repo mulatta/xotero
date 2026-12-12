@@ -122,16 +122,25 @@ Under `/xotero/web/api/users/<id>`, a signed-in user can create personal
 items with `POST /items` and edit one with `PATCH /items/<key>` and the
 current item version. A personal attachment uses
 `POST /items/<key>/file` for upload authorization and registration.
-The personal gateway also accepts `DELETE /items?itemKey=<keys>` with the
-observed library version in `If-Unmodified-Since-Version`. The version is
-optional; without it the deletion is unconditional, as on the API route. The Web Library
-host uses the latest library version observed in a trash listing or a successful
-personal write when the user chooses Delete Permanently. A stale version returns 412. A
-successful deletion returns 204 and records the removed keys in the deletion feed.
+
+The personal and group gateways accept `DELETE /items?itemKey=<keys>`.
+Send the library version in `If-Unmodified-Since-Version` to reject a
+stale deletion with 412. Without the header the server checks permissions
+and skips the version check. The Web Library host tracks the latest version
+from trash listings and successful writes separately for each library.
+It supplies that version when available unless the caller sent one.
+
+A successful deletion returns 204 and records the keys in the deletion
+feed. A group member needs a write grant and permission to edit the
+library. If the batch includes a stored attachment the member cannot
+delete, the whole batch fails with 403. The Reader makes an annotation
+read-only when its known creator is another member. The server checks
+the editor's group permissions for deletion regardless of the creator.
+
 A personal item can also be removed with `DELETE /items/<key>` and its
 current version in `If-Unmodified-Since-Version`. The Web Library uses
 this route to remove the parent item when the user undoes PDF metadata
-retrieval.
+retrieval. The group gateway returns 405 for this single-item deletion.
 
 The gateway accepts collection writes under both `/xotero/web/api/users/<id>`
 and `/xotero/web/api/groups/<id>`. Group writes require current membership,

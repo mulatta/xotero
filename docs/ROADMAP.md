@@ -473,6 +473,9 @@ needs, MCP, OCI and Compose follow alpha entry.
   - The group owner assigns a tag color and deletes the tag. A read-only
     member sees the color after reload and the tag disappears after deletion.
     The deletion feed records both the setting and the tag.
+  - A group member creates, edits and deletes a PDF note. The Reader
+    disables editing when the group restricts changes to admins. The
+    owner can restore a book from Trash and delete it permanently.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
     to check reader actions, search
     refresh after reindexing, group exports and configured services.
