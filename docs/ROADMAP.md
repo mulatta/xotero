@@ -515,9 +515,12 @@ remain later milestones.
 - [x] Configure database pool, statement, lock, and S3 timeouts. The
   [deadline table](DESIGN.md#deadlines) lists each one. The reverse proxy
   owns client header, body, and idle deadlines.
-- [ ] Revisit a limit on requests in flight with the Task 39 request and
-  timing baselines. Uploads, exports, stream sockets, the database pool, and
-  buffered body bytes are bounded; alpha adds no separate limit.
+- [x] Revisit a limit on requests in flight with the Task 39 request and
+  timing baselines. One browser overlapped at most 7 requests to xotero in
+  every journey but native stream, and 11 there, so alpha adds no limit. See
+  [ADR 0006](adr/0006-no-request-in-flight-limit.md).
+- [ ] Measure several users at once before beta, with pool use recorded, and
+  size the database pool or add a limit per session from it.
 - [x] Bound retention of pending uploads with an unknown remote outcome. A
   claimed upload's row expires two upload timeouts after the claim, which
   outlasts the late RustFS copies measured under load.
