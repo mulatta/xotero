@@ -2546,6 +2546,7 @@ try:
         {"key": key, "itemType": "attachment", "linkMode": "imported_file"}
         for key in ("GRUPPF22", "PENDNG22", "UNCERT22")
     ]
+    items.append({"key": "WEBREAD2", "itemType": "book", "title": "Group copy"})
     status, body, _ = data_call(
         "POST",
         f"/groups/{gid}/items",
@@ -2810,7 +2811,25 @@ try:
     )
     assert file_status == 415, file_status
     assert web_edit("DELETE", item_path, {})[0] == 428
-    assert web_edit("DELETE", f"/groups/{gid}/items?itemKey=WEBREAD2", {})[0] == 405
+    group_copy = f"/groups/{gid}/items?itemKey=WEBREAD2"
+    status, body, headers = web_read(group_copy)
+    (group_item,) = json.loads(body)
+    assert status == 200 and group_item["data"]["title"] == "Group copy"
+    group_version = headers["Last-Modified-Version"]
+    assert web_edit("DELETE", group_copy, {}, token=None)[0] == 403
+    assert web_edit("DELETE", group_copy, {}, web_owner, web_owner_csrf)[0] == 403
+    assert json.loads(web_read(group_copy)[1]) == [group_item]
+    status, _, headers = web_edit(
+        "DELETE",
+        group_copy,
+        {},
+        extra=(("If-Unmodified-Since-Version", group_version),),
+    )
+    assert (
+        status == 204
+        and int(headers["Last-Modified-Version"]) == int(group_version) + 1
+    )
+    assert json.loads(web_read(group_copy)[1]) == []
     status, body, _ = web_read(read_item_path)
     assert status == 200 and json.loads(body)[0]["version"] == 0
     status, _, headers = web_edit("PATCH", item_path, patch, extra=item_version)
