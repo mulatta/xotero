@@ -987,7 +987,7 @@ with subtest("A reader links a URL and relates two books"):
         f"cd /etc/xotero-test && python -m item_links {shlex.quote(api_origin)}"
     )
 
-with subtest("An editor without file access links a URL and relates two books"):
+with subtest("An editor without upload permission links a URL and relates two books"):
     machine.succeed(
         f"cd /etc/xotero-test && python -m item_links {shlex.quote(api_origin)} --group"
     )

@@ -11,14 +11,14 @@ BOOK = "BRANCK22"
 REFERENCE = "SRCPQR22"
 
 
-def seed(library_id: int) -> None:
+def seed(library_id: int, library: str) -> None:
     sql(f"""
         insert into object (library_id, kind, key, version, data)
         select id, 'item', key, version, jsonb_build_object(
             'key', key, 'version', version, 'itemType', 'book', 'title', title,
             'creators', '[]'::jsonb, 'tags', '[]'::jsonb, 'relations', '{{}}'::jsonb)
         from library cross join (values
-            ('{BOOK}', 'A book for linking'), ('{REFERENCE}', 'A reference book')
+            ('{BOOK}', 'Book in {library}'), ('{REFERENCE}', 'Reference in {library}')
         ) fixture(key, title) where id = {library_id}
     """)
 
@@ -34,7 +34,7 @@ def other_books(library_id: int) -> str:
 def open_book(page: Page, library: str) -> None:
     page.locator(f'[role="treeitem"][data-key="{library}"]').click()
     page.locator(f'[role="row"][data-key="{BOOK}"]').get_by_text(
-        "A book for linking", exact=True
+        f"Book in {library}", exact=True
     ).click()
 
 
@@ -68,6 +68,7 @@ def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> No
         for book in (item, stored):
             assert book["relations"].get("dc:relation", []) == expected
 
+    before = other_books(library_id)
     open_book(page, library)
     pane = open_tab(page, "Attachments")
     if group:
@@ -103,11 +104,12 @@ def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> No
         where library_id = {library_id} and item_key = '{child["key"]}'
     """)
     assert not uploads
+    assert other_books(library_id) == before
 
     related = open_tab(page, "Related")
     related.get_by_role("button", name="Add Related Item").click()
     dialog = page.get_by_role("dialog", name="Add Related Items")
-    dialog.get_by_text("A reference book", exact=True).click()
+    dialog.get_by_text(f"Reference in {library}", exact=True).click()
     with page.expect_response(posted) as connected:
         dialog.get_by_role("button", name="Add", exact=True).click()
     assert connected.value.status == 200
@@ -115,14 +117,15 @@ def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> No
         BOOK,
         REFERENCE,
     }
-    expect(related.get_by_text("A reference book", exact=True)).to_be_visible()
+    expect(related.get_by_text(f"Reference in {library}", exact=True)).to_be_visible()
     check_relations(BOOK, REFERENCE)
     check_relations(REFERENCE, BOOK)
+    assert other_books(library_id) == before
 
     page.reload()
     page.locator(f'[role="row"][data-key="{REFERENCE}"]').click()
     related = open_tab(page, "Related")
-    expect(related.get_by_text("A book for linking", exact=True)).to_be_visible()
+    expect(related.get_by_text(f"Book in {library}", exact=True)).to_be_visible()
 
     def patched(response: Response, key: str) -> bool:
         return (
@@ -136,9 +139,10 @@ def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> No
     ):
         related.get_by_role("button", name="remove related").click()
     assert left.value.status == right.value.status == 204
-    expect(related.get_by_text("A book for linking", exact=True)).to_have_count(0)
+    expect(related.get_by_text(f"Book in {library}", exact=True)).to_have_count(0)
     check_relations(BOOK, None)
     check_relations(REFERENCE, None)
+    assert other_books(library_id) == before
 
 
 if __name__ == "__main__":
@@ -149,15 +153,16 @@ if __name__ == "__main__":
         if group
         else int(sql("select library_id from personal_libraries where user_id=101"))
     )
-    seed(library_id)
+    seed(library_id, "g909" if group else "u101")
+    if group:
+        seed(100, "g910")
+    else:
+        seed(22, "u202")
     with sync_playwright() as playwright, tempfile.TemporaryDirectory() as directory:
         browser = launch_browser(playwright, directory)
         reader = sign_in_group_user(browser, api_origin, "reader", 101)
-        before = other_books(library_id)
         check_links(reader, api_origin, library_id, group)
-        assert other_books(library_id) == before
         if group:
-            seed(100)
             viewer = sign_in_group_user(browser, api_origin, "viewer", 303)
             open_book(viewer, "g910")
             for tab, button, empty in (
