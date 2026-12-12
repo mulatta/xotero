@@ -276,6 +276,13 @@ settings request returns `403`, the packaged client shows an access
 message and a link to the personal library. An item's `data.url` still
 identifies the source described by the item.
 
+The pinned Web Library identifies related items by the URI
+`http://zotero.org/users/<userId>/items/<key>` or
+`http://zotero.org/groups/<groupId>/items/<key>` in `data.relations`.
+It stores each end of a related pair under `dc:relation`. Rewriting that
+identifier to the Web Library host would break the client's lookup.
+Use `links.alternate` to open the hosted page.
+
 ## Public metadata and group discovery
 
 - `GET /schema` returns the pinned schema. `/itemTypes`, `/itemFields`,
