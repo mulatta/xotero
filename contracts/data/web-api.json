@@ -501,12 +501,27 @@
       "tasks": [
         23
       ],
-      "correction": "Bulk item POST returns the updated object. At version 17 the seeded book has one child, a creator, a parseable date and no tags. Title updates retain the seeded fields. The fixtures supply a fixed dateModified on updates so the expected timestamp is reproducible. A new book without a creator, date or children has only numChildren: 0 in its item metadata.",
+      "correction": "Bulk item POST and GET return the same item data. At version 17 the seeded book has one child, a creator, a parseable date and no tags. The title updates retain the seeded fields and honor the dateModified supplied by the fixtures. Changes confined to collections, inPublications and relations preserve dateModified. Creating a book without dates sets both to the transaction time in UTC. Its data includes empty tags, collections and relations when the client omits them. The fixtures use 2024-03-02T00:00:00Z for a server-chosen date. The replay checks it against the request window and expects the same value throughout the xotero batch.",
       "sources": [
         {
           "source": "DATA",
           "path": "model/DataObjects.inc.php",
           "lines": "348-368"
+        },
+        {
+          "source": "DATA",
+          "path": "controllers/ItemsController.php",
+          "lines": "247-251"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Item.inc.php",
+          "lines": "1113-1135"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Date.inc.php",
+          "lines": "318-337"
         },
         {
           "source": "DATA",
@@ -521,12 +536,12 @@
         {
           "source": "DATA",
           "path": "model/Item.inc.php",
-          "lines": "4436-4455"
+          "lines": "4492-4494"
         },
         {
           "source": "DATA",
           "path": "model/Item.inc.php",
-          "lines": "4925-4940"
+          "lines": "4905-4940"
         }
       ]
     },
@@ -564,12 +579,17 @@
       "tasks": [
         23
       ],
-      "correction": "A child item links to its parent through links.up. A note with no embedded images has numChildren: 0. An annotation has no creator summary or child count. The highlight fixtures name a PDF file attachment as parent and supply a PDF sort index.",
+      "correction": "A child item links to its parent through links.up. A note counts its child attachments. The fixture note has none. An annotation omits the creator summary and child count. The highlight fixtures use a PDF parent and PDF sort index. Both child fixtures return empty tags and relations, omit collections and use the transaction time for both dates. Embedded image attachments omit tags and relations too.",
       "sources": [
         {
           "source": "DATA",
           "path": "model/Item.inc.php",
           "lines": "1488-1514"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Item.inc.php",
+          "lines": "2593-2595"
         },
         {
           "source": "DATA",
@@ -590,6 +610,16 @@
           "source": "DATA",
           "path": "model/Item.inc.php",
           "lines": "4404-4455"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Item.inc.php",
+          "lines": "1123-1125"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Item.inc.php",
+          "lines": "4905-4940"
         }
       ]
     },

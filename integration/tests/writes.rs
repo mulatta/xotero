@@ -608,7 +608,9 @@ async fn single_object_writes_honor_version_conditions_and_roll_back_failures() 
             (
                 "items",
                 "item",
-                json!({"itemType": "book", "title": "Seed", "date": "2024"}),
+                json!({"itemType": "book", "title": "Seed", "date": "2024",
+                    "tags": [], "collections": [], "relations": {},
+                    "dateAdded": "2024-01-01T00:00:00Z", "dateModified": "2024-01-02T00:00:00Z"}),
                 "title",
                 "date",
             ),
@@ -777,12 +779,16 @@ async fn single_object_writes_honor_version_conditions_and_roll_back_failures() 
             assert_eq!(caller.current(library).await, newer);
             assert_eq!(caller.read(&path).await, (created, stored(created)));
 
+            let mut patch = json!({field: "Patched", "version": created});
+            if let Some(modified) = seed.get("dateModified") {
+                patch["dateModified"] = modified.clone();
+            }
             let patched = changed(
                 &caller,
                 &path,
                 Method::PATCH,
                 None,
-                Some(&json!({field: "Patched", "version": created})),
+                Some(&patch),
                 Some(newer + 1),
             )
             .await;

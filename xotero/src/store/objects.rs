@@ -21,14 +21,41 @@ fn object_json(row: PgRow, kind: &str) -> Value {
     })
 }
 
-fn normalize_collection_parent(kind: &str, data: &mut Value) {
+fn normalize_data(kind: &str, data: &mut Value) {
     if kind == "collection" && data.is_object() && data["parentCollection"].is_null() {
         data["parentCollection"] = Value::Bool(false);
+    }
+    if kind != "item" {
+        return;
+    }
+    let embedded = data["itemType"] == "attachment" && data["linkMode"] == "embedded_image";
+    let child = matches!(
+        data["itemType"].as_str(),
+        Some("note" | "attachment" | "annotation")
+    ) && !matches!(&data["parentItem"], Value::Null | Value::Bool(false))
+        && data["parentItem"] != "";
+    if let Some(fields) = data.as_object_mut() {
+        if embedded {
+            fields.shift_remove("tags");
+            fields.shift_remove("relations");
+        } else {
+            fields.entry("tags").or_insert_with(|| Value::Array(vec![]));
+            fields
+                .entry("relations")
+                .or_insert_with(|| Value::Object(Map::new()));
+        }
+        if embedded || child {
+            fields.shift_remove("collections");
+        } else {
+            fields
+                .entry("collections")
+                .or_insert_with(|| Value::Array(vec![]));
+        }
     }
 }
 
 fn read_data(kind: &str, mut data: Value, version: i64) -> Value {
-    normalize_collection_parent(kind, &mut data);
+    normalize_data(kind, &mut data);
     if let Some(stored_version) = data.get_mut("version") {
         *stored_version = Value::from(version);
     }
@@ -820,6 +847,77 @@ impl CountedChild {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct WriteSnapshot {
+    library_version: i64,
+    item_timestamp: Option<String>,
+    object_version: Option<i64>,
+    data: Option<Value>,
+}
+
+async fn write_snapshot(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    kind: &str,
+    key: Option<&str>,
+) -> sqlx::Result<WriteSnapshot> {
+    sqlx::query_as(
+        r#"select l.version as library_version, o.version as object_version, o.data,
+               case when $2 = 'item' then
+                   to_char(transaction_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+               end as item_timestamp
+           from library l left join object o on o.library_id = l.id and o.kind = $2 and o.key = $3
+           where l.id = $1"#,
+    )
+    .bind(library_id.get())
+    .bind(kind)
+    .bind(key)
+    .fetch_one(conn)
+    .await
+}
+
+fn updated_data(
+    kind: &str,
+    previous: Option<&Value>,
+    mut fields: Map<String, Value>,
+    replace: bool,
+    timestamp: Option<&str>,
+) -> Value {
+    let supplied_modified = fields.contains_key("dateModified");
+    let previous = previous.and_then(Value::as_object);
+    if let Some(previous) = previous {
+        for (key, value) in previous {
+            if !replace
+                || matches!(key.as_str(), "key" | "version")
+                || (kind == "item" && matches!(key.as_str(), "dateAdded" | "dateModified"))
+            {
+                fields.entry(key).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    let mut data = Value::Object(fields);
+    normalize_data(kind, &mut data);
+    if let Some(timestamp) = timestamp {
+        let fields = data.as_object_mut().unwrap();
+        if previous.is_none() {
+            fields
+                .entry("dateAdded")
+                .or_insert_with(|| timestamp.into());
+        }
+        if !supplied_modified
+            && previous.is_none_or(|previous| {
+                previous.keys().chain(fields.keys()).any(|key| {
+                    !matches!(key.as_str(), "collections" | "inPublications" | "relations")
+                        && previous.get(key) != fields.get(key)
+                })
+            })
+        {
+            fields.insert("dateModified".into(), timestamp.into());
+        }
+    }
+    data
+}
+
 pub async fn write(
     pool: &PgPool,
     proof: super::MutationProof<'_>,
@@ -833,10 +931,8 @@ pub async fn write(
         return Ok(ObjectMutation::Denied);
     };
     let library_id = access.library_id;
-    let current: i64 = sqlx::query_scalar("select version from library where id = $1")
-        .bind(library_id.get())
-        .fetch_one(&mut *tx)
-        .await?;
+    let snapshot = write_snapshot(&mut tx, library_id, kind, None).await?;
+    let current = snapshot.library_version;
     if expected.is_some_and(|expected| current > expected) {
         return Ok(ObjectMutation::Conflict(current));
     }
@@ -870,7 +966,7 @@ pub async fn write(
         .await?
         .into_iter()
         .map(|(key, version, mut data)| {
-            normalize_collection_parent(kind, &mut data);
+            normalize_data(kind, &mut data);
             (key, (version, data))
         })
         .collect();
@@ -929,22 +1025,13 @@ pub async fn write(
             }
         }
 
-        let previous = current.and_then(|(_, data)| data.as_object());
-        let mut fields = previous.cloned().unwrap_or_default();
-        fields.extend(provided.fields);
-        if kind == "item"
-            && current.is_none()
-            && matches!(
-                proof.context.credential,
-                crate::domain::RequestCredential::WebSession { .. }
-            )
-        {
-            fields
-                .entry("tags")
-                .or_insert_with(|| serde_json::json!([]));
-        }
-        let mut object = Value::Object(fields);
-        normalize_collection_parent(kind, &mut object);
+        let mut object = updated_data(
+            kind,
+            current.map(|(_, data)| data),
+            provided.fields,
+            false,
+            snapshot.item_timestamp.as_deref(),
+        );
         let unchanged = current.is_some_and(|(_, stored)| stored == &object);
         let existing_is_stored_file =
             current.is_some_and(|(_, data)| is_stored_file_attachment(data));
@@ -1129,20 +1216,23 @@ pub async fn write_one(
         return Ok(Denied);
     };
     let library_id = access.library_id;
-    let current = ListedObject::by_key(&mut tx, library_id, kind, key, true, true).await?;
+    let is_item = kind == ListKind::Items;
+    let kind = object_kind(kind);
+    let snapshot = write_snapshot(&mut tx, library_id, kind, Some(key)).await?;
+    let current_version = snapshot.object_version;
     if access.group_id.is_some()
         && matches!(
             &proof.context.credential,
             RequestCredential::WebSession { .. }
         )
-        && current.is_none()
+        && current_version.is_none()
     {
         return Ok(Missing);
     }
-    let current_version = current.as_ref().map(|object| object.version);
-    let existing = current.and_then(|object| object.data);
-    let is_item = kind == ListKind::Items;
-    let kind = object_kind(kind);
+    let existing = snapshot
+        .data
+        .zip(current_version)
+        .map(|(data, version)| read_data(kind, data, version));
     if is_item
         && !access.permissions.notes
         && existing
@@ -1183,24 +1273,14 @@ pub async fn write_one(
                     return Ok(Rejected(refusal.failure(Some(key.into()))));
                 }
             }
-            let mut previous = match existing {
-                Some(Value::Object(ref fields)) => Some(fields.clone()),
-                _ => None,
-            };
-            if let Some(previous) = &mut previous {
-                previous.shift_remove("key");
-                previous.shift_remove("version");
-            }
-            let next = if replace {
-                fields
-            } else {
-                let mut next = previous.clone().unwrap_or_default();
-                next.extend(fields);
-                next
-            };
-            let mut object = Value::Object(next);
-            normalize_collection_parent(kind, &mut object);
-            let unchanged = previous.as_ref() == object.as_object();
+            let object = updated_data(
+                kind,
+                existing.as_ref(),
+                fields,
+                replace,
+                snapshot.item_timestamp.as_deref(),
+            );
+            let unchanged = existing.as_ref() == Some(&object);
             Some((object, unchanged))
         }
         SingleObjectWrite::Delete { .. } => None,
@@ -1445,6 +1525,6 @@ mod tests {
         let nested = json!({"name": "Child", "parentCollection": "PARENT22"});
         assert_eq!(read_data("collection", nested.clone(), 1), nested);
         let item = json!({"itemType": "book"});
-        assert_eq!(read_data("item", item.clone(), 1), item);
+        assert!(read_data("item", item, 1).get("parentCollection").is_none());
     }
 }

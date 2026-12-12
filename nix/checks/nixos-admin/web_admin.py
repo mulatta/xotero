@@ -2634,6 +2634,9 @@ try:
                 "version": 0,
                 "itemType": "book",
                 "title": f"Reader {user_id}",
+                "tags": [],
+                "relations": {},
+                "collections": [],
             },
         }, item
     web_receipts["web_session_selected_item_envelope"] = True

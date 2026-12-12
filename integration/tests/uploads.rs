@@ -402,8 +402,12 @@ async fn gzip_admission_enforces_exact_public_and_authenticated_boundaries() {
         .send()
         .await;
     assert_eq!(stored.status, StatusCode::OK, "{stored:?}");
+    let written = &accepted.json()["successful"]["0"]["data"];
+    let timestamp = written["dateAdded"].as_str().expect("creation timestamp");
     assert_eq!(
         stored.json()["data"],
-        json!({"key": BOUNDARY_ITEM, "version": after_version.get(), "itemType": "book"})
+        json!({"key": BOUNDARY_ITEM, "version": after_version.get(), "itemType": "book",
+            "tags": [], "collections": [], "relations": {},
+            "dateAdded": timestamp, "dateModified": timestamp})
     );
 }

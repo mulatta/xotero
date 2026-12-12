@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::ops::RangeInclusive;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Method, StatusCode, Url};
 use serde_json::{json, Value};
@@ -15,6 +16,36 @@ use crate::support::seed::{digest, BOB, BOB_LIBRARY};
 use crate::support::server::{Server, OWNER, OWNER_LIBRARY};
 
 const FIXTURE_ORIGIN: &str = "https://library.example.test";
+const FIXTURE_WRITE_TIME: &str = "2024-03-02T00:00:00Z";
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn assert_request_timestamp(server: &Server, value: &Value, window: &RangeInclusive<u64>) {
+    let timestamp = value.as_str().expect("item timestamp is a string");
+    assert!(
+        timestamp.len() == 20
+            && timestamp
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'T' | b':' | b'Z' | b'-')),
+        "invalid item timestamp {timestamp:?}"
+    );
+    let output = server.sql(&format!(
+        r#"select to_char(ts at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                  extract(epoch from ts)::bigint
+           from (values ('{timestamp}'::timestamptz)) as parsed(ts)"#
+    ));
+    let (utc, seconds) = output.split_once('|').unwrap();
+    assert_eq!(timestamp, utc);
+    assert!(
+        window.contains(&seconds.parse().unwrap()),
+        "{utc} outside {window:?}"
+    );
+}
 
 const LISTINGS: [&str; 42] = [
     "items.json",
@@ -1058,7 +1089,9 @@ async fn replay_object_write(
         scope.id()
     ));
 
+    let start = unix_seconds();
     let response = send_fixture(server, fixture, &listing.key).await;
+    let window = start..=unix_seconds();
     assert_eq!(
         response.status, fixture.response.status,
         "{contract}: {response:?}"
@@ -1074,7 +1107,7 @@ async fn replay_object_write(
     }
     let written = fixture.response_version();
     let version = json!({"version": written});
-    let expected = match operation {
+    let mut expected = match operation {
         "put" => json!({
             "library": written,
             "version": written,
@@ -1095,12 +1128,133 @@ async fn replay_object_write(
         }),
         other => panic!("{contract}: no write operation {other}"),
     };
-    assert_eq!(
-        object_state(server, scope.id(), write.kind, key),
-        expected,
-        "{contract}"
-    );
+    let state = object_state(server, scope.id(), write.kind, key);
+    if operation == "patch" && write.kind == "item" {
+        assert_request_timestamp(server, &state["data"]["dateModified"], &window);
+        expected["data"]["dateModified"] = state["data"]["dateModified"].clone();
+    }
+    assert_eq!(state, expected, "{contract}");
     expected
+}
+
+#[tokio::test]
+async fn new_items_share_the_write_timestamp_on_read() {
+    let listing = listing_server().await;
+    let path = Scope::Personal.library().path("/items");
+    listing.server.sql(
+        "create function delay_second_item() returns trigger language plpgsql as $$
+           begin perform pg_sleep(1); return new; end $$;
+         create trigger delay_second_item after insert on object
+           for each row when (new.key = 'BQQKAA22') execute function delay_second_item()",
+    );
+    let start = unix_seconds();
+    let response = bulk_request(
+        &listing,
+        Method::POST,
+        &path,
+        Some(&json!([
+            {"key": "BQQKAA22", "version": 0, "itemType": "book", "title": "First"},
+            {"key": "NQTEAA22", "version": 0, "itemType": "note", "note": "Second"},
+            {"key": "LINKAA22", "version": 0, "itemType": "attachment", "parentItem": "BQQKAA22",
+             "linkMode": "linked_url", "url": "https://example.test/"},
+            {"key": "IMAGEA22", "version": 0, "itemType": "attachment", "parentItem": "NQTEAA22",
+             "linkMode": "embedded_image", "filename": "figure.png", "contentType": "image/png"}
+        ])),
+        None,
+    )
+    .await;
+    let window = start..=unix_seconds();
+    assert_eq!(response.status, StatusCode::OK);
+    let report = response.json();
+    assert_eq!(report["failed"], json!({}));
+    let timestamp = &report["successful"]["0"]["data"]["dateAdded"];
+    assert_request_timestamp(&listing.server, timestamp, &window);
+    for (index, key) in [
+        ("0", "BQQKAA22"),
+        ("1", "NQTEAA22"),
+        ("2", "LINKAA22"),
+        ("3", "IMAGEA22"),
+    ] {
+        let read = listing
+            .server
+            .api()
+            .get(&format!("{path}/{key}"))
+            .key(&listing.key)
+            .send()
+            .await;
+        assert_eq!(read.status, StatusCode::OK);
+        let object = read.json();
+        let data = &object["data"];
+        assert_eq!(data, &report["successful"][index]["data"]);
+        assert_eq!(&data["dateAdded"], timestamp);
+        assert_eq!(&data["dateModified"], timestamp);
+        if key == "IMAGEA22" {
+            assert!(data.get("tags").is_none());
+            assert!(data.get("relations").is_none());
+        } else {
+            assert_eq!(data["tags"], json!([]));
+            assert_eq!(data["relations"], json!({}));
+        }
+        if key == "BQQKAA22" || key == "NQTEAA22" {
+            assert_eq!(data["collections"], json!([]));
+        } else {
+            assert!(data.get("collections").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn item_updates_keep_or_advance_dates_as_fields_change() {
+    let listing = listing_server().await;
+    seed_listing_through(&listing.server, Scope::Personal.id(), Some(17));
+    let path = Scope::Personal.library().path("/items");
+    let old = "2024-01-01T00:00:00Z";
+    let report = bulk_request(
+        &listing,
+        Method::POST,
+        &path,
+        Some(&json!([
+            {"key": "BQQK2222", "inPublications": true, "collections": [],
+             "relations": {"dc:relation": "https://example.test/related"}},
+            {"key": "BQQK2222", "title": "Revised", "dateModified": old},
+            {"key": "BQQK2222", "title": "Revised"}
+        ])),
+        Some("17"),
+    )
+    .await;
+    assert_eq!(report.status, StatusCode::OK);
+    let body = report.json();
+    assert_eq!(body["failed"], json!({}));
+    for index in ["0", "1"] {
+        assert_eq!(body["successful"][index]["data"]["dateAdded"], old);
+        assert_eq!(body["successful"][index]["data"]["dateModified"], old);
+    }
+    assert_eq!(body["unchanged"], json!({"2": "BQQK2222"}));
+
+    let item = format!("{path}/BQQK2222");
+    let start = unix_seconds();
+    let put = bulk_request(
+        &listing,
+        Method::PUT,
+        &item,
+        Some(&json!({"itemType": "book", "title": "Revised"})),
+        Some(report.single("Last-Modified-Version").unwrap()),
+    )
+    .await;
+    let window = start..=unix_seconds();
+    assert_eq!(put.status, StatusCode::NO_CONTENT);
+    let read = listing
+        .server
+        .api()
+        .get(&item)
+        .key(&listing.key)
+        .send()
+        .await;
+    assert_eq!(read.status, StatusCode::OK);
+    let data = &read.json()["data"];
+    assert_eq!(data["dateAdded"], old);
+    assert_request_timestamp(&listing.server, &data["dateModified"], &window);
+    assert!(data.get("date").is_none());
 }
 
 #[tokio::test]
@@ -1183,7 +1337,8 @@ async fn assert_bulk_trash_fixture(suffix: &str, initially_deleted: u8) {
             &json!({"key": "BQQK2222", "version": 17, "itemType": "book",
                 "title": "Private research", "date": "1843", "deleted": initially_deleted,
                 "creators": [{"creatorType": "author", "firstName": "Ada", "lastName": "Lovelace"}],
-                "tags": [{"tag": "systems", "type": 0}], "collections": ["CQLL2222"]}),
+                "tags": [{"tag": "systems", "type": 0}], "collections": ["CQLL2222"],
+                "dateAdded": "2024-01-01T00:00:00Z", "dateModified": "2024-01-01T00:00:00Z"}),
         );
         insert_object(
             server,
@@ -1196,40 +1351,11 @@ async fn assert_bulk_trash_fixture(suffix: &str, initially_deleted: u8) {
             "update library set version = 17 where id = {}",
             scope.id()
         ));
-        let response = send_fixture(server, &fixture, &listing.key).await;
-        assert_eq!(
-            response.status, fixture.response.status,
-            "{}",
-            fixture.contract
-        );
-        for name in ["Content-Type", "Last-Modified-Version"] {
-            assert_eq!(
-                response.single(name),
-                fixture.header(name),
-                "{} {name}",
-                fixture.contract
-            );
-        }
-        let expected = &fixture.response.body["successful"]["0"]["data"];
+        let report = replay_bulk_post(&listing, &fixture).await;
         let state = object_state(server, scope.id(), "item", "BQQK2222");
         assert_eq!(state["library"], fixture.response_version());
         assert_eq!(state["version"], fixture.response_version());
-        for field in [
-            "deleted",
-            "title",
-            "creators",
-            "tags",
-            "collections",
-            "date",
-        ] {
-            assert_eq!(
-                state["data"][field], expected[field],
-                "{} {field}",
-                fixture.contract
-            );
-        }
-        let body = localized_body(&fixture, &server.public_url());
-        assert_eq!(response.json(), body, "{}", fixture.contract);
+        assert_eq!(state["data"], report["successful"]["0"]["data"]);
     }
 }
 
@@ -1400,17 +1526,47 @@ async fn personal_and_private_group_denied_writes_match_fixtures() {
     }
 }
 
-async fn replay_bulk_post(listing: &Listing, fixture: &Fixture) {
+fn expected_write_report(
+    server: &Server,
+    fixture: &Fixture,
+    actual: &Value,
+    window: &RangeInclusive<u64>,
+) -> Value {
+    let mut expected = localized_body(fixture, &server.public_url());
+    let mut timestamp = None;
+    for (index, object) in expected["successful"]
+        .as_object_mut()
+        .expect("successful map")
+    {
+        let submitted = &fixture.request.body[index.parse::<usize>().unwrap()];
+        for field in ["dateAdded", "dateModified"] {
+            if object["data"][field] == FIXTURE_WRITE_TIME && submitted.get(field).is_none() {
+                let time = timestamp.get_or_insert_with(|| {
+                    let value = &actual["successful"][index]["data"][field];
+                    assert_request_timestamp(server, value, window);
+                    value.clone()
+                });
+                object["data"][field] = time.clone();
+            }
+        }
+    }
+    expected
+}
+
+async fn replay_bulk_post(listing: &Listing, fixture: &Fixture) -> Value {
     let server = &listing.server;
     let contract = &fixture.contract;
+    let start = unix_seconds();
     let response = send_fixture(server, fixture, &listing.key).await;
+    let window = start..=unix_seconds();
     assert_eq!(
         response.status, fixture.response.status,
         "{contract}: {response:?}"
     );
     assert_fixture_headers(&response, fixture);
-    let expected = localized_body(fixture, &server.public_url());
-    assert_eq!(response.json(), expected, "{contract}");
+    let report = response.json();
+    let expected = expected_write_report(server, fixture, &report, &window);
+    assert_eq!(report, expected, "{contract}");
     for object in expected["successful"]
         .as_object()
         .expect("successful map")
@@ -1428,6 +1584,7 @@ async fn replay_bulk_post(listing: &Listing, fixture: &Fixture) {
         );
         assert_eq!(&read.json(), object, "{contract} {path}");
     }
+    report
 }
 
 #[tokio::test]
@@ -1553,6 +1710,9 @@ async fn personal_and_private_group_item_patch_success_matches_fixtures() {
             "itemType": "book",
             "title": "Original research",
             "date": "2024",
+            "dateAdded": "2024-01-01T00:00:00Z",
+            "dateModified": "2024-01-02T00:00:00Z",
+            "collections": [], "tags": [], "relations": {},
         });
         let expected = replay_object_write(
             &listing,
