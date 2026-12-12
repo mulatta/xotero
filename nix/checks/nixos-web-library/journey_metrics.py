@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlsplit
 
+from web_assets import CITATION_HOST, check_assets
+
 UI_ORIGIN = "https://library.example.test"
 STORAGE_ORIGIN = "http://127.0.0.1:9000"
 SERVICE_HOSTS = {
-    "third.example.test",
+    CITATION_HOST,
     "translation.example.test",
     "recognizer.example.test",
 }
@@ -68,18 +70,22 @@ def read_journal(path: Path) -> list[JournalEntry]:
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
-def journey_runs(directory: Path) -> dict[str, list[JourneyRun]]:
+def journey_runs(
+    directory: Path,
+) -> tuple[dict[str, list[JourneyRun]], set[tuple[str, str]]]:
     launches: dict[tuple[str, str], list[list[JournalEntry]]] = defaultdict(list)
     for path in sorted(directory.glob("*.jsonl")):
         journey, pid, _, _ = path.name.split(".")
         launches[journey, pid].append(read_journal(path))
     runs: dict[str, list[JourneyRun]] = defaultdict(list)
+    urls: set[tuple[str, str]] = set()
     for (journey, _), browsers in sorted(launches.items()):
         counts: Counter[str] = Counter()
         seconds = 0.0
         for requests in browsers:
             active = []
             for request in requests:
+                urls.add((journey, request["url"]))
                 route = route_class(request["method"], request["url"])
                 counts[route] += 1
                 if route not in UNGATED:
@@ -92,7 +98,7 @@ def journey_runs(directory: Path) -> dict[str, list[JourneyRun]]:
         runs[journey].append(
             {"requests": dict(sorted(counts.items())), "seconds": round(seconds, 2)}
         )
-    return dict(runs)
+    return dict(runs), urls
 
 
 def visible_samples(directory: Path) -> dict[str, list[float]]:
@@ -169,13 +175,17 @@ def compare(report: dict, baseline: dict) -> tuple[list[str], list[str]]:
 
 
 def check(deployment: str) -> int:
+    runs, urls = journey_runs(JOURNAL_DIR)
     report = {
         "deployment": deployment,
-        "journeys": journey_runs(JOURNAL_DIR),
+        "journeys": runs,
         "visible": visible_samples(Path("/tmp")),
     }
-    REPORT.write_text(json.dumps(report, indent=2) + "\n")
     print(REPORT_PREFIX + json.dumps(report, separators=(",", ":")), flush=True)
+    try:
+        report["assets"] = check_assets(UI_ORIGIN, urls)
+    finally:
+        REPORT.write_text(json.dumps(report, indent=2) + "\n")
     failures, notes = compare(
         report, json.loads(BASELINE.read_text()).get(deployment, {})
     )

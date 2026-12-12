@@ -229,21 +229,37 @@
     }
   ],
   "assets": {
+    "script": "/static/web-library/zotero-web-library.js",
+    "stylesheet": "/static/web-library/zotero-web-library.css",
     "reader": "/static/web-library/reader/reader.html",
+    "reader_script": "/static/web-library/reader/reader.js",
+    "reader_stylesheet": "/static/web-library/reader/reader.css",
+    "reader_pdf_viewer": "/static/web-library/reader/pdf/web/viewer.html",
+    "reader_pdf_script": "/static/web-library/reader/pdf/web/viewer.mjs",
+    "reader_pdf_module": "/static/web-library/reader/pdf/build/pdf.mjs",
     "reader_pdf_worker": "/static/web-library/reader/pdf/build/pdf.worker.mjs",
     "pdf_cmaps": "/static/web-library/reader/pdf/web/cmaps/",
     "pdf_fonts": "/static/web-library/reader/pdf/web/standard_fonts/",
     "worker": "/static/web-library/pdf-worker/worker.js",
     "editor": "/static/web-library/note-editor/editor.html",
+    "editor_script": "/static/web-library/note-editor/editor.js",
+    "editor_stylesheet": "/static/web-library/note-editor/editor.css",
     "citeproc": "/static/web-library/js/citeproc.js",
     "locales": "/static/web-library/locales/",
-    "styles": "Hash-pinned style metadata is bundled at build time; the full style catalog uses the configured URL.",
-    "fonts": "The package installs hash-pinned 36AC02_5_0.woff and 36AC02_5_0.woff2 fonts.",
-    "xdelta": "/static/web-library/xdelta3.wasm; personal Web Library PDF delta encoder",
-    "web_build": "scripts/build.mjs; force source builds at exact reader/editor/worker gitlinks, no S3 fallback",
-    "citeproc_build": "The package minifies citeproc from a pinned Zotero revision and verifies the source hash."
+    "font_woff": "/static/web-library/fonts/36AC02_5_0.woff",
+    "font_woff2": "/static/web-library/fonts/36AC02_5_0.woff2",
+    "document_icon": "/static/web-library/icons/12/item-type/document.svg",
+    "link_icon": "/static/web-library/icons/12/item-type/link.svg",
+    "xdelta": "/static/web-library/xdelta3.wasm"
   },
   "requirements": {
+    "asset_build": {
+      "styles": "The build bundles hash-pinned style metadata. The full catalog uses the configured URL.",
+      "fonts": "The package installs both hash-pinned fonts.",
+      "xdelta": "The personal library uses the PDF delta encoder.",
+      "web_build": "Build the reader, editor and worker from the pinned gitlinks without an S3 fallback.",
+      "citeproc_build": "Minify citeproc from a pinned Zotero revision and verify its source hash."
+    },
     "authority": {
       "tasks": [
         2,

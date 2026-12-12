@@ -308,6 +308,10 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/native_stream.py".source = ./native_stream.py;
     environment.etc."xotero-test/first_stream_update.py".source = ./first_stream_update.py;
     environment.etc."xotero-test/journey_metrics.py".source = ./journey_metrics.py;
+    environment.etc."xotero-test/web_assets.py".source = ./web_assets.py;
+    environment.etc."xotero-test/static".source = "${testPkgs.web-library}/share/web-library/static";
+    environment.etc."xotero-test/assets.json".text =
+      builtins.toJSON (testPkgs.lib.importJSON ../../../contracts/data/web-api.json).assets;
     environment.etc."xotero-test/journey-baseline.json".source = ./journey-baseline.json;
     environment.etc."xotero-test/large_pdf.py".source = ./large_pdf.py;
     environment.systemPackages = [
