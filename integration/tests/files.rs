@@ -478,6 +478,18 @@ async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
 
     let fixtures: Vec<Value> =
         serde_json::from_str(include_str!("../../contracts/data/global.json")).unwrap();
+    let redirect = Scope::Personal.fixtures().get("file.get");
+    let example = reqwest::Url::parse(redirect.header("Location").unwrap()).unwrap();
+    for case in fixtures.iter().filter(|case| {
+        case["contract"]
+            .as_str()
+            .unwrap()
+            .starts_with("global.signed-storage.")
+    }) {
+        let request = &case["request"];
+        assert_eq!(request["path"], example.path());
+        assert_eq!(request["query"]["X-Amz-Expires"], PRESIGN_TTL);
+    }
     let fixture = fixtures
         .iter()
         .find(|case| case["contract"] == "global.signed-storage.invalid-range")
