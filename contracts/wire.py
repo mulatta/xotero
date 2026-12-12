@@ -55,6 +55,12 @@ def check_data(value: JsonValue, identity: str) -> None:
                 check_data(entry, identity)
 
 
+def item_tag(tag: JsonValue) -> JsonValue:
+    if isinstance(tag, dict) and type(tag.get("type")) is int and tag["type"] == 0:
+        return {key: value for key, value in tag.items() if key != "type"}
+    return tag
+
+
 def check_write_report(fixture: Fixture) -> None:
     identity = fixture.contract
     submitted = fixture.request.body
@@ -121,6 +127,12 @@ def check_write_report(fixture: Fixture) -> None:
             f"{identity}: changed object version",
         )
         for field, value in item.items():
+            if (
+                field == "tags"
+                and fixture.request.path.endswith("/items")
+                and isinstance(value, list)
+            ):
+                value = [item_tag(tag) for tag in value]
             if field != "version":
                 require(
                     field in data and data[field] == value,

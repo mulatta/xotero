@@ -44,7 +44,14 @@ fn normalize_data(kind: &str, data: &mut Value) {
             fields.shift_remove("tags");
             fields.shift_remove("relations");
         } else {
-            fields.entry("tags").or_insert_with(|| Value::Array(vec![]));
+            let tags = fields.entry("tags").or_insert_with(|| Value::Array(vec![]));
+            if let Some(tags) = tags.as_array_mut() {
+                for tag in tags.iter_mut().filter_map(Value::as_object_mut) {
+                    if tag.get("type").and_then(Value::as_u64) == Some(0) {
+                        tag.shift_remove("type");
+                    }
+                }
+            }
             fields
                 .entry("relations")
                 .or_insert_with(|| Value::Object(Map::new()));

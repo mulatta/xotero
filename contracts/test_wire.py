@@ -55,6 +55,21 @@ def write_case(scope="personal"):
     return contract, fixture
 
 
+def test_item_response_omits_only_manual_tag_types():
+    contract, fixture = write_case()
+    raw = fixture.model_dump()
+    raw["request"]["body"][0]["tags"] = [
+        {"tag": "frost", "type": 0},
+        {"tag": "snow", "type": 1},
+    ]
+    tags = [{"tag": "frost"}, {"tag": "snow", "type": 1}]
+    raw["response"]["body"]["successful"]["0"]["data"]["tags"] = tags
+    validate_wire(contract, Fixture.model_validate(raw))
+    del tags[1]["type"]
+    with pytest.raises(ContractError, match="submitted field tags"):
+        validate_wire(contract, Fixture.model_validate(raw))
+
+
 @pytest.mark.parametrize("scope", ["personal", "private-group"])
 @pytest.mark.parametrize("forbidden", ["O", "0", "1"])
 @pytest.mark.parametrize(
