@@ -465,8 +465,11 @@ needs, MCP, OCI and Compose follow alpha entry.
     state. Test the permission denial for actions the user cannot perform.
   - The group checks combine a tag with a search, reload the empty
     result and clear one filter at a time on both deployments.
+  - A promoted group admin can upload a file and edit a child note. After
+    demotion, the server rejects both writes in the same tab. The saved note
+    and the attachment still appear after reload.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check group edits by role, reader actions, search
+    to check group collections and tags, reader actions, search
     refresh after reindexing, group exports and configured services.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments

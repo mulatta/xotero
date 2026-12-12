@@ -5,10 +5,10 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Verify group edits and attachment controls before and after an owner
-   promotes or demotes a member. Check child notes in both deployments.
-2. Enable the group collection and tag actions that the pinned client offers.
-   Check authorization and persisted changes with each route.
+1. Enable the group collection actions that the pinned client offers.
+   Check write permissions and read back each change.
+2. Check group tag colors and tag deletion through the session gateway.
+   Keep Reader preferences in the user's personal library.
 3. Check reader actions and full-text search after indexing.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
