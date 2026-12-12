@@ -1170,6 +1170,133 @@ async fn seed_child_note(caller: &Caller, library: Library) {
 }
 
 #[tokio::test]
+async fn item_types_are_required_on_creation_and_replacement() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let items = library.path("/items");
+        let original = caller.current(library).await;
+        let batch = json!([
+            {"key": "TYPE2222", "itemType": "website"},
+            {"key": "TYPE2223", "title": "Missing"},
+            {"key": "TYPE2224", "itemType": 7},
+            {"key": "TYPE2225", "itemType": null},
+            {"key": "TYPE2226", "itemType": "webpage", "title": "Reading"},
+            {"key": "TYPE2227", "itemType": "7"}
+        ]);
+        let (version, report) = caller
+            .report(Method::POST, &items, &batch, Some(original))
+            .await;
+        assert_eq!(
+            codes(&report["failed"]),
+            json!({"0": 400, "1": 400, "2": 400, "3": 400, "5": 400})
+        );
+        for (index, reason) in [
+            (0usize, "'website' is not a valid itemType"),
+            (1, "'itemType' property not provided"),
+            (2, "'itemType' must be a string"),
+            (3, "'itemType' property not provided"),
+            (5, "'7' is not a valid itemType"),
+        ] {
+            let failure = &report["failed"][index.to_string()];
+            assert_eq!(failure["message"], reason);
+            let key = batch[index]["key"].as_str().expect("submitted key");
+            assert_eq!(failure["key"], key);
+            caller
+                .expect(
+                    Method::GET,
+                    &format!("{items}/{key}"),
+                    None,
+                    None,
+                    StatusCode::NOT_FOUND,
+                )
+                .await;
+        }
+        assert_eq!(version, original + 1);
+        assert_eq!(report["successful"]["4"]["data"]["itemType"], "webpage");
+        let path = library.path("/items/TYPE2226");
+        let before = caller.read(&path).await;
+        for (method, body, reason) in [
+            (
+                Method::PUT,
+                json!({"title": "Missing"}),
+                "'itemType' property not provided",
+            ),
+            (
+                Method::PUT,
+                json!({"itemType": "website", "tags": [], "relations": {}, "collections": []}),
+                "'website' is not a valid itemType",
+            ),
+            (
+                Method::PUT,
+                json!({"itemType": null}),
+                "'itemType' property not provided",
+            ),
+            (
+                Method::PATCH,
+                json!({"itemType": null}),
+                "'itemType' must be a string",
+            ),
+            (
+                Method::PATCH,
+                json!({"itemType": "website"}),
+                "'website' is not a valid itemType",
+            ),
+        ] {
+            let refused = caller
+                .expect(
+                    method,
+                    &path,
+                    Some(&body),
+                    Some(before.0),
+                    StatusCode::BAD_REQUEST,
+                )
+                .await;
+            assert_eq!(refused.response.json()["error"], reason);
+        }
+        let new_path = library.path("/items/TYPE2223");
+        for method in [Method::PUT, Method::PATCH] {
+            caller
+                .expect(
+                    method,
+                    &new_path,
+                    Some(&json!({"title": "Missing"})),
+                    Some(0),
+                    StatusCode::BAD_REQUEST,
+                )
+                .await;
+            caller
+                .expect(Method::GET, &new_path, None, None, StatusCode::NOT_FOUND)
+                .await;
+        }
+        assert_eq!(caller.read(&path).await, before);
+        assert_eq!(caller.current(library).await, version);
+        let update = json!([
+            {"key": "TYPE2226", "title": "Corrected"},
+            {"key": "TYPE2228", "itemType": "book"}
+        ]);
+        let (_, report) = caller
+            .report(Method::POST, &items, &update, Some(version))
+            .await;
+        assert_eq!(report["successful"]["0"]["data"]["itemType"], "webpage");
+        assert_eq!(report["successful"]["0"]["data"]["title"], "Corrected");
+        assert_eq!(report["successful"]["1"]["data"]["itemType"], "book");
+        let current = caller.read(&path).await.0;
+        caller
+            .expect(
+                Method::PATCH,
+                &path,
+                Some(&json!({"itemType": "book"})),
+                Some(current),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        assert_eq!(caller.read(&path).await.1["itemType"], "book");
+    }
+}
+
+#[tokio::test]
 async fn invalid_item_dates_leave_the_item_and_library_unchanged() {
     let listing = listing_server().await;
     let caller = Caller::new(&listing.server, &listing.key);

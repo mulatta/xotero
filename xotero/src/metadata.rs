@@ -145,6 +145,10 @@ impl Schema {
         self.item_types.iter().find(|t| t.item_type == name)
     }
 
+    pub(crate) fn has_item_type(&self, name: &str) -> bool {
+        self.item_type(name).is_some()
+    }
+
     pub(crate) fn primary_creator_type(&self, item_type: &str) -> Option<&str> {
         self.item_type(item_type)?
             .creator_types

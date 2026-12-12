@@ -7,6 +7,7 @@ use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
 use crate::envelope::{is_trashed, AttachmentFile, Children, ItemAuthors, Library, LibraryKind};
+use crate::metadata::SCHEMA;
 use crate::query::{
     Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
 };
@@ -725,6 +726,7 @@ pub struct FailureData {
 
 enum WriteRefusal {
     Item(&'static str),
+    InvalidItemType(String),
     InvalidDate(&'static str, Value),
     Invalid(&'static str),
     Missing(String),
@@ -735,6 +737,7 @@ impl WriteRefusal {
     fn failure(self, key: Option<String>) -> BatchFailure {
         let (code, message, data) = match self {
             Self::Item(message) => (400, message.into(), None),
+            Self::InvalidItemType(name) => (400, format!("'{name}' is not a valid itemType"), None),
             Self::InvalidDate(field, value) => {
                 let value = match value {
                     Value::String(text) => text,
@@ -947,6 +950,19 @@ async fn write_snapshot(
     .await
 }
 
+fn validate_item_type(data: &Value, complete: bool) -> Result<(), WriteRefusal> {
+    match data.get("itemType") {
+        None | Some(Value::Null) if complete => {
+            Err(WriteRefusal::Item("'itemType' property not provided"))
+        }
+        Some(Value::String(name)) if !SCHEMA.has_item_type(name) => {
+            Err(WriteRefusal::InvalidItemType(name.clone()))
+        }
+        None | Some(Value::String(_)) => Ok(()),
+        Some(_) => Err(WriteRefusal::Item("'itemType' must be a string")),
+    }
+}
+
 fn validate_item_collections(
     fields: &Value,
     previous: Option<&Value>,
@@ -1015,6 +1031,9 @@ fn updated_data(
         }
     }
     let mut data = Value::Object(fields);
+    if kind == "item" {
+        validate_item_type(&data, previous.is_none() || replace)?;
+    }
     let assigns_collections = kind == "item"
         && data["collections"]
             .as_array()
