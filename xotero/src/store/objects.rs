@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
+use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
 use crate::envelope::{AttachmentFile, Children, Library, LibraryKind};
@@ -670,17 +671,31 @@ pub struct FailureData {
     collection: String,
 }
 
-enum ParentRefusal {
+enum WriteRefusal {
     Item(&'static str),
+    InvalidDate(&'static str, Value),
     Invalid(&'static str),
     Missing(String),
     Itself(String),
 }
 
-impl ParentRefusal {
+impl WriteRefusal {
     fn failure(self, key: Option<String>) -> BatchFailure {
         let (code, message, data) = match self {
             Self::Item(message) => (400, message.into(), None),
+            Self::InvalidDate(field, value) => {
+                let value = match value {
+                    Value::String(text) => text,
+                    Value::Number(number) => number.to_string(),
+                    Value::Bool(true) => "1".into(),
+                    _ => String::new(),
+                };
+                (
+                    400,
+                    format!("'{field}' must be in ISO 8601 or UTC 'YYYY-MM-DD hh:mm:ss' format ({value})"),
+                    None,
+                )
+            }
             Self::Invalid(kind) => (
                 400,
                 format!("'parentCollection' must be a collection key or FALSE ({kind})"),
@@ -706,7 +721,7 @@ impl ParentRefusal {
     }
 }
 
-fn parent_type_refusal(fields: &Map<String, Value>) -> Option<ParentRefusal> {
+fn parent_type_refusal(fields: &Map<String, Value>) -> Option<WriteRefusal> {
     let kind = match fields.get("parentCollection")? {
         Value::Null | Value::Bool(false) | Value::String(_) => return None,
         Value::Bool(true) => "boolean",
@@ -715,7 +730,7 @@ fn parent_type_refusal(fields: &Map<String, Value>) -> Option<ParentRefusal> {
         Value::Array(_) => "array",
         Value::Object(_) => "object",
     };
-    Some(ParentRefusal::Invalid(kind))
+    Some(WriteRefusal::Invalid(kind))
 }
 
 /// Upstream `Zotero_Collection::save` refuses a missing parent and lifts a descendant chosen as parent.
@@ -725,7 +740,7 @@ async fn collection_parent(
     key: &str,
     previous: Option<&Value>,
     object: &Value,
-) -> sqlx::Result<Result<Option<String>, ParentRefusal>> {
+) -> sqlx::Result<Result<Option<String>, WriteRefusal>> {
     let parent = match &object["parentCollection"] {
         Value::String(parent)
             if previous.map(|data| &data["parentCollection"])
@@ -736,7 +751,7 @@ async fn collection_parent(
         _ => return Ok(Ok(None)),
     };
     if previous.is_some() && parent == key {
-        return Ok(Err(ParentRefusal::Itself(key.into())));
+        return Ok(Err(WriteRefusal::Itself(key.into())));
     }
     let ancestors: Vec<Option<String>> = sqlx::query_scalar(
         "with recursive up(key, parent) as ( \
@@ -753,7 +768,7 @@ async fn collection_parent(
     .fetch_all(conn)
     .await?;
     if ancestors.is_empty() {
-        return Ok(Err(ParentRefusal::Missing(parent.clone())));
+        return Ok(Err(WriteRefusal::Missing(parent.clone())));
     }
     let below = ancestors
         .iter()
@@ -886,33 +901,50 @@ fn validate_item_collections(
     fields: &Value,
     previous: Option<&Value>,
     replace: bool,
-) -> Result<(), ParentRefusal> {
+) -> Result<(), WriteRefusal> {
     match fields.get("parentItem") {
         None | Some(Value::Bool(false)) => {}
         Some(Value::Null)
             if !replace && previous.is_some_and(|item| item["parentItem"].is_string()) => {}
         _ => {
-            return Err(ParentRefusal::Item(
+            return Err(WriteRefusal::Item(
                 "Child items cannot be assigned to collections",
             ))
         }
     }
     if let (Some(item), Some(mode)) = (previous, fields.get("linkMode")) {
         if item["itemType"] == "attachment" && mode != &item["linkMode"] {
-            return Err(ParentRefusal::Item("Cannot change attachment linkMode"));
+            return Err(WriteRefusal::Item("Cannot change attachment linkMode"));
         }
     }
     for item in previous.into_iter().chain([fields]) {
         if item["itemType"] == "annotation" {
-            return Err(ParentRefusal::Item("Annotation must have a parent item"));
+            return Err(WriteRefusal::Item("Annotation must have a parent item"));
         }
         if is_embedded_image(item) {
-            return Err(ParentRefusal::Item(
+            return Err(WriteRefusal::Item(
                 "Cannot change parent item of embedded-image attachment",
             ));
         }
     }
     Ok(())
+}
+
+fn item_date(value: &str) -> Option<String> {
+    let sql = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
+    let utc = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
+    let offset = format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory][optional [:]][offset_minute]"
+    );
+    let date = match value.as_bytes().get(10)? {
+        b' ' => UtcDateTime::parse(value, sql).ok()?,
+        b'T' if value.ends_with('Z') => UtcDateTime::parse(value, utc).ok()?,
+        b'T' => OffsetDateTime::parse(value, offset)
+            .ok()?
+            .checked_to_utc()?,
+        _ => return None,
+    };
+    date.format(utc).ok()
 }
 
 fn updated_data(
@@ -921,7 +953,7 @@ fn updated_data(
     fields: Map<String, Value>,
     replace: bool,
     timestamp: Option<&str>,
-) -> Result<Value, ParentRefusal> {
+) -> Result<Value, WriteRefusal> {
     if kind == "collection" {
         if let Some(refusal) = parent_type_refusal(&fields) {
             return Err(refusal);
@@ -936,6 +968,16 @@ fn updated_data(
         validate_item_collections(&data, previous, replace)?;
     }
     let fields = data.as_object_mut().unwrap();
+    if kind == "item" {
+        for field in ["dateAdded", "dateModified"] {
+            if let Some(value) = fields.get_mut(field) {
+                let Some(date) = value.as_str().and_then(item_date) else {
+                    return Err(WriteRefusal::InvalidDate(field, value.take()));
+                };
+                *value = date.into();
+            }
+        }
+    }
     let supplied_modified = fields.contains_key("dateModified");
     let previous = previous.and_then(Value::as_object);
     if let Some(previous) = previous {
