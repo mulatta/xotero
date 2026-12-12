@@ -45,6 +45,28 @@ async fn log_statements(server: Server<'_>) -> StatementLogging<'_> {
 }
 
 #[tokio::test]
+async fn statement_counts_exclude_only_connection_setup() {
+    let services = Services::dedicated().await;
+    let server = Server::start(&services, ServerConfig::new(Keys::None))
+        .await
+        .expect("server starts");
+    let server = log_statements(server).await;
+    let setup = "SET statement_timeout = '30s'; SET lock_timeout = '10s'";
+    let query = format!("{setup}; SELECT 1");
+    let (_, statements) = server
+        .statements_during(async {
+            server.sql(setup);
+            server.sql(&query);
+            server.sql("SELECT 2");
+        })
+        .await;
+    assert_eq!(
+        statements,
+        [format!("statement: {query}"), "statement: SELECT 2".into()]
+    );
+}
+
+#[tokio::test]
 async fn filtered_item_listing_statement_count_does_not_grow_with_page_size() {
     let services = Services::dedicated().await;
     let (server, key) = baseline_server(&services).await;
