@@ -5,10 +5,12 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from group_navigation import sign_in_group_user
 from guest_sql import sql
-from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser
+from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser, web_get
 from playwright.sync_api import (
     APIResponse,
+    Browser,
     Page,
     Playwright,
     Response,
@@ -105,6 +107,86 @@ def check_item_tags(page: Page, api_origin: str) -> None:
         assert stored == [version, expected_tags], stored
 
 
+def open_tag_menu(target: Page, name: str) -> None:
+    target.get_by_title("Tag Selector Options", exact=True).click()
+    target.get_by_text("Manage Tags", exact=True).filter(visible=True).click()
+    row = target.get_by_role("dialog", name="Manage Tags").locator(
+        f'li[data-tag="{name}"]'
+    )
+    row.hover()
+    row.get_by_title("More", exact=True).click()
+
+
+def check_group_tags(browser: Browser, api_origin: str) -> None:
+    library = api_origin + "/xotero/web/api/groups/910"
+    settings = library + "/settings"
+    colors = settings + "/tagColors"
+    name = "Read-only fixture tag"
+    group = '[role="treeitem"][data-key="g910"]'
+    tag = f'li[data-tag="{name}"][role="button"]'
+    viewer = sign_in_group_user(browser, api_origin, "viewer", 303)
+    viewer.locator(group).click()
+    expect(viewer.locator(tag)).to_be_visible()
+    viewer.get_by_title("Tag Selector Options", exact=True).click()
+    expect(
+        viewer.get_by_text("Deselect All", exact=True).filter(visible=True)
+    ).to_be_visible()
+    expect(
+        viewer.get_by_text("Manage Tags", exact=True).filter(visible=True)
+    ).to_have_count(0)
+    owner = sign_in_group_user(browser, api_origin, "owner", 202)
+    owner.locator(group).click()
+    expect(owner.locator(tag)).to_be_visible()
+    assert "tagColors" not in web_get(owner, settings, "include")
+    open_tag_menu(owner, name)
+    owner.get_by_text("Assign Color", exact=True).filter(visible=True).click()
+    with owner.expect_response(
+        lambda r: r.request.method == "PUT" and r.url.partition("?")[0] == colors
+    ) as assigned:
+        owner.get_by_role("button", name="Set Color", exact=True).click()
+    response = assigned.value
+    assert response.status == 204, response.status
+    assert response.request.header_value("if-unmodified-since-version") == "0"
+    version = int(response.headers["last-modified-version"])
+    value = [{"name": name, "color": "#FF6666"}]
+    assert response.request.post_data_json == {"value": value}
+    viewer.reload()
+    expect(viewer.locator(tag)).to_have_attribute("data-color", "#ff6666")
+    assert web_get(viewer, colors, "include") == {"version": version, "value": value}
+    owner.reload()
+    expect(owner.locator(tag)).to_have_attribute("data-color", "#ff6666")
+    open_tag_menu(owner, name)
+    with (
+        owner.expect_response(
+            lambda r: r.request.method == "DELETE" and r.url.partition("?")[0] == colors
+        ) as cleared,
+        owner.expect_response(
+            lambda r: (
+                r.request.method == "DELETE"
+                and r.url.partition("?")[0] == library + "/tags"
+            )
+        ) as removed,
+    ):
+        owner.get_by_text("Delete Tag", exact=True).filter(visible=True).click()
+    assert cleared.value.status == 204, cleared.value.status
+    assert int(cleared.value.headers["last-modified-version"]) == version + 1
+    response = removed.value
+    assert response.status == 204, response.status
+    assert response.request.header_value("if-unmodified-since-version") == str(
+        version + 1
+    )
+    assert int(response.headers["last-modified-version"]) == version + 2
+    viewer.reload()
+    expect(viewer.get_by_text("Read-only book", exact=True).first).to_be_visible()
+    expect(viewer.locator(tag)).to_have_count(0)
+    assert "tagColors" not in web_get(viewer, settings, "include")
+    item = web_get(viewer, library + "/items/GRPBQQK2", "include")
+    assert item["version"] == version + 2 and item["data"]["tags"] == []
+    deleted = web_get(viewer, library + f"/deleted?since={version}", "include")
+    assert deleted["tags"] == [name]
+    assert deleted["settings"] == ["tagColors"]
+
+
 def check_tag_colors(
     playwright: Playwright,
     page: Page,
@@ -117,15 +199,6 @@ def check_tag_colors(
     body = {"value": [{"name": "Manuscripts", "color": color}]}
     tag_selector = 'li[data-tag="Manuscripts"][role="button"]'
     origin = {"Origin": UI_ORIGIN}
-
-    def open_menu(target: Page) -> None:
-        target.get_by_title("Tag Selector Options", exact=True).click()
-        target.get_by_text("Manage Tags", exact=True).filter(visible=True).click()
-        row = target.get_by_role("dialog", name="Manage Tags").locator(
-            'li[data-tag="Manuscripts"]'
-        )
-        row.hover()
-        row.get_by_title("More", exact=True).click()
 
     def write(action: Callable[[], None], method: str) -> int:
         with page.expect_response(
@@ -174,7 +247,7 @@ def check_tag_colors(
     csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
     assert csrf
     assert_setting(page, None)
-    open_menu(page)
+    open_tag_menu(page, "Manuscripts")
     page.get_by_text("Assign Color", exact=True).filter(visible=True).click()
     version = write(
         page.get_by_role("button", name="Set Color", exact=True).click, "PUT"
@@ -241,7 +314,7 @@ def check_tag_colors(
     assert_fresh_profile(version)
     receipt["assignedInFreshProfile"] = True
 
-    open_menu(page)
+    open_tag_menu(page, "Manuscripts")
     deleted_version = write(
         page.get_by_text("Remove Color", exact=True).filter(visible=True).click,
         "DELETE",
@@ -356,18 +429,23 @@ def check_delete_tag(page: Page, api_origin: str) -> None:
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
-        context = browser.new_context(service_workers="block")
-        page = context.new_page()
         if sys.argv[2:] == ["--colors"]:
             receipt: dict[str, str | int | bool] = {"apiOrigin": sys.argv[1]}
             try:
-                check_tag_colors(playwright, page, sys.argv[1], receipt)
+                check_tag_colors(
+                    playwright,
+                    browser.new_page(service_workers="block"),
+                    sys.argv[1],
+                    receipt,
+                )
             finally:
                 Path("/tmp/web-library-tag-colors.json").write_text(
                     json.dumps(receipt, indent=2) + "\n"
                 )
         elif sys.argv[2:] == ["--delete"]:
-            check_delete_tag(page, sys.argv[1])
+            check_delete_tag(browser.new_page(service_workers="block"), sys.argv[1])
+        elif sys.argv[2:] == ["--group"]:
+            check_group_tags(browser, sys.argv[1])
         else:
-            check_item_tags(page, sys.argv[1])
+            check_item_tags(browser.new_page(service_workers="block"), sys.argv[1])
         browser.close()

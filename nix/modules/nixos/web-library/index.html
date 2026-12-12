@@ -80,13 +80,14 @@
         const personal = url.pathname.startsWith(libraryPath + "/");
         const resource = personal ? url.pathname.slice(libraryPath.length) :
           url.pathname.match(/^\/xotero\/web\/api\/groups\/[1-9][0-9]*(\/.*)$/)?.[1] ?? "";
-        const settingPath = /^\/settings\/(tagColors|readerCustomThemes|lastPageIndex_(u|g[1-9][0-9]*)_[A-Z0-9]{8})$/;
+        const readerSetting = /^\/settings\/(readerCustomThemes|lastPageIndex_(u|g[1-9][0-9]*)_[A-Z0-9]{8})$/;
         const token = csrfToken();
         if (token && url.origin === apiOrigin &&
             (deleteItems ||
              (method === "DELETE" && resource === "/collections" && url.searchParams.has("collectionKey")) ||
-             (personal && ["PUT", "DELETE"].includes(method) && settingPath.test(resource)) ||
-             (personal && method === "DELETE" && resource === "/tags") ||
+             (["PUT", "DELETE"].includes(method) &&
+              (resource === "/settings/tagColors" || (personal && readerSetting.test(resource)))) ||
+             (method === "DELETE" && resource === "/tags") ||
              (method === "POST" && (resource === "/collections" ||
                /^\/items(\/[2-9A-NP-Z]{8}\/file)?$/.test(resource))) ||
              (personal && method === "DELETE" && /^\/items\/[2-9A-NP-Z]{8}$/.test(resource)) ||

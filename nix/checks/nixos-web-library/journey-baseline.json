@@ -586,6 +586,39 @@
           5.78
         ]
       },
+      "item_tags-group": {
+        "requests": {
+          "api-read": [
+            42,
+            42
+          ],
+          "api-write": [
+            3,
+            3
+          ],
+          "document": [
+            7,
+            7
+          ],
+          "session": [
+            11,
+            11
+          ],
+          "static": [
+            154,
+            155
+          ],
+          "stream": [
+            5,
+            5
+          ]
+        },
+        "seconds": [
+          16.0,
+          14.79,
+          14.87
+        ]
+      },
       "item_trash": {
         "requests": {
           "api-read": [
@@ -1652,6 +1685,39 @@
         "seconds": [
           5.7,
           5.74
+        ]
+      },
+      "item_tags-group": {
+        "requests": {
+          "api-read": [
+            42,
+            42
+          ],
+          "api-write": [
+            3,
+            3
+          ],
+          "document": [
+            7,
+            7
+          ],
+          "session": [
+            11,
+            11
+          ],
+          "static": [
+            154,
+            155
+          ],
+          "stream": [
+            5,
+            5
+          ]
+        },
+        "seconds": [
+          15.79,
+          14.91,
+          14.8
         ]
       },
       "item_trash": {

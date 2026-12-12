@@ -849,6 +849,11 @@ with subtest("Deleting a personal tag updates its book and note together"):
         f"NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)} --delete"
     )
 
+with subtest("A group member sees the tag color an owner assigns and removes"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m item_tags {shlex.quote(api_origin)} --group"
+    )
+
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
     machine.succeed(
