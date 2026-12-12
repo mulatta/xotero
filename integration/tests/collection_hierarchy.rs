@@ -6,6 +6,9 @@ use serde_json::{json, Map, Value};
 use crate::support::api::{Api, Response};
 use crate::support::fixtures::{listing_server, Scope};
 use crate::support::ids::{ApiToken, Library};
+use crate::support::login::web_session;
+use crate::support::seed::{key_auth_server, BOB, GROUP, GROUP_LIBRARY};
+use crate::support::server::{OIDC_ISSUER, OIDC_SUBJECT};
 
 struct Caller {
     api: Api,
@@ -105,6 +108,88 @@ async fn callers() -> (crate::support::fixtures::Listing, Vec<(Scope, Caller)>) 
 fn failure(report: &Value, index: &str) -> Value {
     let failed = &report["failed"][index];
     json!({"code": failed["code"], "message": failed["message"]})
+}
+
+#[tokio::test]
+async fn web_collection_writes_follow_the_live_group_role_and_library() {
+    let (server, _) = key_auth_server().await;
+    server.sql(&format!(
+        "update external_identities set user_id = {BOB}
+         where issuer = '{OIDC_ISSUER}' and subject = '{OIDC_SUBJECT}'"
+    ));
+    let api = server.api();
+    let origin = server.public_url();
+    let (cookies, csrf) = web_session(&api, &origin).await;
+    let web = |method, library: Library, suffix: &str| {
+        let path = library.path(&format!("/collections{suffix}"));
+        api.request(method, &format!("/xotero/web/api{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookies)
+            .header("X-Xotero-CSRF", &csrf)
+    };
+    let group = Library::Group(GROUP);
+    let personal = Library::User(BOB);
+    let role = |name: &str| {
+        server.sql(&format!(
+            "update group_memberships set role = '{name}' where group_id = {GROUP} and user_id = {BOB}"
+        ));
+    };
+    let create = |library, name: &str| {
+        web(Method::POST, library, "")
+            .json(&json!([{"key": "CLLN2222", "version": 0, "name": name}]))
+            .send()
+    };
+    let collection = |library| web(Method::GET, library, "/CLLN2222").send();
+    let remove = |library| web(Method::DELETE, library, "?collectionKey=CLLN2222");
+    let private = create(personal, "Personal").await;
+    assert_eq!(private.status, StatusCode::OK, "{private:?}");
+    let before = collection(personal).await;
+    assert_eq!(before.status, StatusCode::OK, "{before:?}");
+    assert_eq!(create(group, "Shared").await.status, StatusCode::FORBIDDEN);
+    role("admin");
+    let created = create(group, "Shared").await;
+    assert_eq!(created.status, StatusCode::OK, "{created:?}");
+    assert_eq!(created.json()["success"]["0"], "CLLN2222");
+    let version = created.version().expect("created collection version");
+    let rename = || {
+        web(Method::PATCH, group, "/CLLN2222")
+            .unmodified_since(version)
+            .json(&json!({"name": "Reading group"}))
+            .send()
+    };
+    role("member");
+    assert_eq!(rename().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(remove(group).send().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(collection(group).await.json()["data"]["name"], "Shared");
+    assert_eq!(server.library_version(GROUP_LIBRARY), version);
+
+    role("admin");
+    let renamed = rename().await;
+    assert_eq!(renamed.status, StatusCode::NO_CONTENT, "{renamed:?}");
+    assert_eq!(
+        collection(group).await.json()["data"]["name"],
+        "Reading group"
+    );
+    let stale = remove(group).unmodified_since(version).send().await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
+    let current = renamed.version().expect("renamed collection version");
+    assert_eq!(stale.version(), Ok(current));
+    assert_eq!(server.library_version(GROUP_LIBRARY), current);
+    let deleted = remove(group).send().await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert_eq!(collection(group).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(collection(personal).await.json(), before.json());
+    let personal_delete = remove(personal).send().await;
+    assert_eq!(
+        personal_delete.status,
+        StatusCode::NO_CONTENT,
+        "{personal_delete:?}"
+    );
+    assert_eq!(collection(personal).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        deleted.version().expect("deletion version"),
+        server.library_version(GROUP_LIBRARY)
+    );
 }
 
 #[tokio::test]

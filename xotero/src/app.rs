@@ -305,6 +305,10 @@ pub(crate) fn router(state: AppState) -> Router {
         format!("{}{WEB_API_PREFIX}", state.config.api_origin);
     let web_auth = middleware::from_fn_with_state(web_state.clone(), web_read);
     let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_write);
+    let web_collections = batch_write_and_delete("collection", MethodFilter::POST)
+        .route_layer(web_write_auth.clone());
+    let web_collection = single_write(ListKind::Collections, MethodFilter::PATCH)
+        .route_layer(web_write_auth.clone());
     let web_routes = Router::new()
         .route(WEB_CONFIG_PATH, get(web_session::config))
         .route_layer(web_auth.clone())
@@ -317,11 +321,8 @@ pub(crate) fn router(state: AppState) -> Router {
                     batch_write_and_delete("item", MethodFilter::POST)
                         .route_layer(web_write_auth.clone()),
                 )
-                .route(
-                    "/users/{id}/collections",
-                    batch_write("collection", MethodFilter::POST)
-                        .route_layer(web_write_auth.clone()),
-                )
+                .route("/users/{id}/collections", web_collections.clone())
+                .route("/groups/{id}/collections", web_collections)
                 .route(
                     "/users/{id}/items/{key}",
                     single_write(
@@ -339,11 +340,8 @@ pub(crate) fn router(state: AppState) -> Router {
                     single_write(ListKind::Items, MethodFilter::PATCH)
                         .route_layer(web_write_auth.clone()),
                 )
-                .route(
-                    "/users/{id}/collections/{key}",
-                    single_write(ListKind::Collections, MethodFilter::PATCH)
-                        .route_layer(web_write_auth.clone()),
-                )
+                .route("/users/{id}/collections/{key}", web_collection.clone())
+                .route("/groups/{id}/collections/{key}", web_collection)
                 .route(
                     "/users/{id}/tags",
                     route_delete(tags_delete).route_layer(web_write_auth.clone()),
@@ -1269,13 +1267,58 @@ mod body_tests {
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
-                "PATCH",
-                "/xotero/web/api/groups/1/collections/WEBCLL01",
-                StatusCode::METHOD_NOT_ALLOWED,
+                "POST",
+                "/xotero/web/api/groups/1/collections",
+                StatusCode::UNAUTHORIZED,
             ),
             (
                 "POST",
                 "/xotero/web/api/groups/1/collections",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/groups/1/collections/WEBCLL01",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "PATCH",
+                "/xotero/web/api/groups/1/collections/WEBCLL01",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/collections?collectionKey=WEBCLL01",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/collections?collectionKey=WEBCLL01",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/users/1/collections?collectionKey=WEBCLL01",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/users/1/collections?collectionKey=WEBCLL01",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/collections/WEBCLL01",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/groups/1/collections/WEBCLL01",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/users/1/collections/WEBCLL01",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
