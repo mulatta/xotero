@@ -182,6 +182,13 @@ now exercise list, detail and batch responses with two members. The
 [bulk fixtures](../contracts/data/private-group.json) cover both new items
 and edits to items with an unknown creator.
 
+Moving a top-level note into a collection used to change its editor and
+modification date if the note had an explicit `parentItem: false`. The
+dataserver [treats that value as no parent](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L2812-L2826)
+and [omits the key](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4722-L4726)
+in its response. xotero now normalizes the field before comparing content.
+Detaching a child note still counts as an edit.
+
 ### Bulk write envelopes
 
 At the pinned dataserver revision, the
