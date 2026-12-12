@@ -468,8 +468,10 @@ needs, MCP, OCI and Compose follow alpha entry.
   - A promoted group admin can upload a file and edit a child note. After
     demotion, the server rejects both writes in the same tab. The saved note
     and the attachment still appear after reload.
+  - Both deployments verify group collection moves and restores, and
+    permanent collection deletion in both library types.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check group collections and tags, reader actions, search
+    to check group tags, reader actions, search
     refresh after reindexing, group exports and configured services.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments

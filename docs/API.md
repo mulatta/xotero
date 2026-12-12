@@ -114,10 +114,13 @@ and no session cookie in the response. A direct API key request to
 `GET /keys/current` returns that key and its grants. A key with only group
 access can inspect its grants even if it cannot read the personal library.
 
+Every gateway mutation requires the session cookie, exact Origin and
+session CSRF token. The server checks the live session again inside the
+write transaction.
+
 Under `/xotero/web/api/users/<id>`, a signed-in user can create personal
-items with `POST /items`, edit one with
-`PATCH /items/<key>`, create personal collections with `POST /collections`, and rename a collection
-with `PATCH /collections/<key>`. A personal attachment uses
+items with `POST /items` and edit one with `PATCH /items/<key>` and the
+current item version. A personal attachment uses
 `POST /items/<key>/file` for upload authorization and registration.
 The personal gateway also accepts `DELETE /items?itemKey=<keys>` with the
 observed library version in `If-Unmodified-Since-Version`. The version is
@@ -129,12 +132,18 @@ A personal item can also be removed with `DELETE /items/<key>` and its
 current version in `If-Unmodified-Since-Version`. The Web Library uses
 this route to remove the parent item when the user undoes PDF metadata
 retrieval.
-Root collections carry `data.parentCollection: false` in write and read
-responses. Each mutation requires the session cookie, exact Origin and
-session CSRF token. For a rename, the client sends the new `name` in the
-body and the current collection version in `If-Unmodified-Since-Version`.
-An older version receives 412. Item edits use the current item version. The server checks the live session again inside the write transaction.
-Under the same personal library path, the gateway accepts `PUT` and
+
+The gateway accepts collection writes under both `/xotero/web/api/users/<id>`
+and `/xotero/web/api/groups/<id>`. Group writes require current membership,
+a write grant and permission under the group's library editing policy.
+
+| Request | Web Library behavior |
+| --- | --- |
+| `POST /collections` | Create a root collection or a subcollection. To trash or restore a tree, the client sends the parent and child keys with `deleted` set to `1` or `0` and the library version in `If-Unmodified-Since-Version`. |
+| `PATCH /collections/<key>` | Send `name` to rename or `parentCollection` to move. The current collection version goes in `If-Unmodified-Since-Version`. An older version returns 412. Root collections use `false` for `parentCollection`. |
+| `DELETE /collections?collectionKey=<keys>` | Permanently delete the comma-separated keys. The pinned client omits the optional library version. A stale version returns 412. Success returns 204 and records the removed keys in `GET /deleted`. |
+
+The personal gateway accepts `PUT` and
 `DELETE` on `/settings/<name>` for three kinds of setting. The client saves
 the ordered tag colors in `tagColors` and the Reader's custom themes in
 `readerCustomThemes`. The Reader saves the last-read page of an attachment in

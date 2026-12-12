@@ -196,6 +196,7 @@ upstream wire coverage for each case.
 | [Web Library links](API.md#web-library-links) | Follow the HTML links for a personal item and a group item. Check the selected library and row in each case. [Navigation](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. The [sorting and paging check](../nix/checks/nixos-web-library/sorting.py) verifies title and creator order. It sorts by Date and Year in both directions and checks the selected item after reload. It reloads the first item on the second page with normal and delayed timers. It checks the row number, selection and visibility before reopening two selected rows across the page boundary. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
 | Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
+| Collection trash and deletion | Move a personal collection to Trash and delete it permanently. In a private group, the owner creates and renames a parent, moves a child to the root and back, then trashes and restores the tree. A second trip to Trash ends with permanent deletion. Compare the deleted keys with the deletion feed and the remaining list. A read-only member cannot add a collection. [Collection checks](../nix/checks/nixos-web-library/collection_trash.py) |
 | Private group reads and edits | Search within a tag and reload the empty result. Clear the search to recover the tagged book, then clear the tag to see the whole group. Sort by Added By in both directions. Check the selected row and the order of display names and missing creators before and after reload. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Private group role changes | The owner promotes a member through the group API. In the same browser session the new admin uploads a file, downloads the bytes and edits a child note. The owner reads back the note and its author. After demotion, the open tab gets `403` on note edits and file replacement. A reload shows the saved note and attachment without the write controls. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Private group files | The owner adds and replaces files. The browser downloads both files and checks that a sibling attachment stays unchanged. An item editor without file permission gets `403` on upload authorization and creates no pending upload. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
@@ -228,7 +229,7 @@ the API result and stored state for writes.
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
 | Sign-in and sessions | Keep the existing sign-in, sign-out and revocation checks. | Check group access after a session change. |
-| Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Check collection and tag changes, including tag colors. Member self-removal is deferred. |
+| Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Check tag changes, including tag colors. Member self-removal is deferred. |
 | Attachments and reader | Verify annotation types beyond notes and area annotations. Check search refresh after a server-reported rebuild. | Check which reader actions the client offers to each role and verify the remaining permission cases. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
 | Lookup and recognition | The recognizer outage and recovery are covered. Check remaining configured-service failures, recovery, and destinations. | Check which configured actions the client offers in a group. |
@@ -445,7 +446,8 @@ runs with 1 vCPU and 3072 MiB per VM. The `sorting` and
 `group_navigation` entries use three runs per deployment, including
 column changes and reloads with an item selected. The
 `group_navigation-edit` samples include promotion and demotion in
-the same session, a child note and a file upload.
+the same session, a child note and a file upload. Both `collection_trash`
+and `collection_trash-group` use three samples per deployment.
 
 To replace the whole baseline, build each check once, then twice more
 with `--rebuild`. Pool the logs with these commands.

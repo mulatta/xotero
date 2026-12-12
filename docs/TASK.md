@@ -5,11 +5,10 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Enable the group collection actions that the pinned client offers.
-   Check write permissions and read back each change.
-2. Check group tag colors and tag deletion through the session gateway.
+1. Check group tag colors and tag deletion through the session gateway.
    Keep Reader preferences in the user's personal library.
-3. Check reader actions and full-text search after indexing.
+2. Check reader actions and full-text search after indexing.
+3. Check group exports, citations and recovery after a configured service fails.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
