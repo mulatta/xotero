@@ -533,11 +533,13 @@ mod body_tests {
     use super::*;
     use std::convert::Infallible;
     use std::io::Write;
+    use std::net::SocketAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Poll;
     use std::time::Duration;
 
     use axum::body::Body;
+    use axum::extract::connect_info::MockConnectInfo;
     use axum::http::{Request, StatusCode};
     use futures_util::stream;
     use tower::ServiceExt;
@@ -548,6 +550,7 @@ mod body_tests {
 
     fn test_router_for(api_origin: &str) -> Router {
         router(test_state(api_origin))
+            .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))))
     }
 
     fn test_state(api_origin: &str) -> AppState {
@@ -566,6 +569,7 @@ mod body_tests {
             recovery_keys: None,
             login_kdf_key: vec![0; 32],
             bind: "127.0.0.1:8189".into(),
+            trusted_proxy_ip: None,
             public_url: "http://localhost:8189".into(),
             canonical_public_url: "http://localhost:8189".into(),
             database_url: "postgres://localhost/test".into(),

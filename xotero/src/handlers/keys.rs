@@ -6,11 +6,12 @@ use axum::{
 };
 use serde_json::{json, Map, Value};
 
-use super::web_session::{digest, session_proof, singleton};
+use super::web_session::{digest, session_proof};
 use crate::domain::{
     AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, RequestContext, UserId,
 };
 use crate::error::{database_failure, server_error};
+use crate::http::headers::singleton;
 use crate::http::middleware::{buffered_body, BodyError};
 use crate::{store, AppState};
 

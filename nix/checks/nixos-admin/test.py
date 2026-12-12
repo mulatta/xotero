@@ -1,5 +1,9 @@
 machine.wait_for_unit("postgresql.service")
 machine.wait_for_unit("rustfs.service")
 
-print(machine.succeed("python3 -u /etc/xotero-test/instance_admin.py"))
-print(machine.succeed("python3 -u /etc/xotero-test/web_admin.py"))
+for script in ("instance_admin.py", "web_admin.py"):
+    print(
+        machine.succeed(
+            f"XOTERO_TRUSTED_PROXY_IP=127.0.0.1 python3 -u /etc/xotero-test/{script}"
+        )
+    )

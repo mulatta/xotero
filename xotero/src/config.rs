@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use hmac::digest::CtOutput;
 use sha2::{Digest, Sha256};
@@ -12,6 +12,7 @@ pub(crate) struct Config {
     pub(crate) recovery_keys: Option<RecoveryKeys>,
     pub(crate) login_kdf_key: Vec<u8>,
     pub(crate) bind: String,
+    pub(crate) trusted_proxy_ip: Option<IpAddr>,
     /// Client-facing base URL (e.g. the reverse-proxy address). Used for the
     /// login and upload URLs handed to the client, which must be reachable by it
     /// — not the internal bind address. (Downloads use a pre-signed bucket URL.)
@@ -165,8 +166,17 @@ impl Config {
             bind.parse().expect("XOTERO_BIND must be a socket address");
         assert!(
             bind_address.ip().is_loopback(),
-            "XOTERO_BIND must be loopback so only the trusted local proxy can set OIDC headers"
+            "XOTERO_BIND must be loopback"
         );
+        let trusted_proxy_ip = match std::env::var("XOTERO_TRUSTED_PROXY_IP") {
+            Ok(value) => Some(
+                value.parse::<IpAddr>().ok()
+                    .filter(|ip| ip.is_loopback() && ip.is_ipv4() == bind_address.is_ipv4())
+                    .expect("XOTERO_TRUSTED_PROXY_IP must be a loopback IP in the XOTERO_BIND address family"),
+            ),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => panic!("invalid XOTERO_TRUSTED_PROXY_IP"),
+        };
         let public_url =
             std::env::var("XOTERO_PUBLIC_URL").unwrap_or_else(|_| format!("http://{bind}"));
         let api_origin =
@@ -199,6 +209,7 @@ impl Config {
             api_origin,
             web_origin,
             bind,
+            trusted_proxy_ip,
             database_url: database_url(),
             database_pool: DatabasePool::from_env(),
             s3: load_s3(),

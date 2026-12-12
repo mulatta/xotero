@@ -14,7 +14,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::app::AppState;
 use crate::domain::{LibraryId, UserId, WebSessionProof};
-use crate::handlers::web_session::{session_proof, singleton};
+use crate::handlers::web_session::session_proof;
+use crate::http::headers::singleton;
 use crate::http::middleware::personal_library_access;
 use crate::store;
 

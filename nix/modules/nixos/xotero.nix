@@ -55,15 +55,20 @@ let
     else
       null;
 
+  loopbackIp =
+    address:
+    if lib.hasInfix ":" address then
+      parseIpv6 address == "0:0:0:0:0:0:0:1"
+    else
+      lib.hasPrefix "127." address && ipv4Octets address != null;
+
   loopbackSocket =
     value:
     let
-      match = builtins.match "([[]([0-9A-Fa-f:.]+)[]]|(127[.][0-9.]+)):([0-9]+)" value;
+      match = builtins.match "([[]([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)[]]|([0-9.]+)):([0-9]+)" value;
       at = builtins.elemAt match;
     in
-    match != null
-    && validPort (at 3)
-    && (if at 1 != null then parseIpv6 (at 1) == "0:0:0:0:0:0:0:1" else ipv4Octets (at 2) != null);
+    match != null && validPort (at 3) && loopbackIp (if at 1 != null then at 1 else at 2);
 
   validNamedHost =
     host:
@@ -125,6 +130,9 @@ let
     XOTERO_S3_SECRET_KEY_FILE = "%d/s3-secret-key";
     XOTERO_LOGIN_KDF_KEY_FILE = "%d/login-kdf-key";
     RUST_LOG = "info";
+  }
+  // lib.optionalAttrs (cfg.trustedProxyIp != null) {
+    XOTERO_TRUSTED_PROXY_IP = cfg.trustedProxyIp;
   }
   // lib.optionalAttrs (cfg.databasePoolMaxConnections != null) {
     XOTERO_DB_POOL_MAX_CONNECTIONS = toString cfg.databasePoolMaxConnections;
@@ -198,6 +206,23 @@ in
       };
       default = "127.0.0.1:8189";
       description = "Internal loopback listen address. Front it with a trusted local reverse proxy.";
+    };
+
+    trustedProxyIp = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.addCheck lib.types.str loopbackIp
+        // {
+          description = "IPv4 or IPv6 loopback address without a port";
+        }
+      );
+      default = null;
+      example = "127.0.0.1";
+      description = ''
+        Source IP of the local reverse proxy that supplies verified OIDC
+        issuer and subject headers. Leave this unset to disable login
+        approval and new browser sessions. Every process able to connect
+        from this address shares the proxy's authority.
+      '';
     };
 
     publicUrl = lib.mkOption {
@@ -420,6 +445,11 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion =
+          cfg.trustedProxyIp != null -> (lib.hasInfix ":" cfg.trustedProxyIp == lib.hasPrefix "[" cfg.bind);
+        message = "services.xotero.trustedProxyIp must use the same address family as services.xotero.bind.";
+      }
       {
         assertion = cfg.keys == { } || cfg.recoveryUserId != null;
         message = "services.xotero.recoveryUserId is required when recovery keys are configured.";

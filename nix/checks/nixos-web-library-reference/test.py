@@ -79,3 +79,29 @@ with subtest("The API proxy forwards preflights to xotero"):
 with subtest("The UI host receives no credentials"):
     received = library.succeed("cat /var/log/nginx/ui-requests.log").splitlines()
     assert received and all(line.split()[-1] == "absent" for line in received), received
+
+with subtest("Only the API host's configured peer can supply a verified identity"):
+    session = "http://localhost:8189/xotero/web/session"
+    cookies = "-b /tmp/peer-cookies -c /tmp/peer-cookies"
+    origin = "-H 'Origin: https://library.example.test'"
+    challenge = json.loads(
+        api.succeed(f"curl -4fsS --max-time 10 {cookies} {origin} {session}")
+    )["csrfToken"]
+    subject = api.succeed(
+        "sudo -u xotero psql -At -d xotero -c "
+        + shlex.quote("select subject from external_identities where user_id = 101")
+    ).strip()
+    login = (
+        f"curl -4sS --max-time 10 -X POST {cookies} {origin} "
+        "-H 'X-Xotero-OIDC-Issuer: https://id.example.test' "
+        f"-H {shlex.quote(f'X-Xotero-OIDC-Subject: {subject}')} "
+        f"-H {shlex.quote(f'X-Xotero-CSRF: {challenge}')} "
+        "-H 'Forwarded: for=127.0.0.2' -H 'X-Forwarded-For: 127.0.0.2' "
+        f"-o /dev/null -w '%{{http_code}}' {session}"
+    )
+    rejected = api.succeed(f"{login} --interface 127.0.0.1")
+    assert rejected == "403", rejected
+    api.succeed("! grep -q __Host-xotero-session /tmp/peer-cookies")
+    accepted = api.succeed(f"{login} --interface 127.0.0.2")
+    assert accepted == "200", accepted
+    api.succeed("grep -q __Host-xotero-session /tmp/peer-cookies")

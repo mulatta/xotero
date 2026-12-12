@@ -1,7 +1,8 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{
         header::{ORIGIN, SET_COOKIE, VARY},
         HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
@@ -15,6 +16,7 @@ use sha2::{Digest, Sha256};
 use tower_http::cors::CorsLayer;
 
 use crate::error::database_failure;
+use crate::http::headers::{singleton, verified_identity};
 use crate::{config::Config, domain::RequestContext};
 use crate::{store, AppState};
 
@@ -23,12 +25,6 @@ pub(crate) const WEB_CONFIG_PATH: &str = "/xotero/web/config";
 
 const BROWSER: &str = "__Host-xotero-browser";
 const SESSION: &str = "__Host-xotero-session";
-
-pub(crate) fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    let mut values = headers.get_all(name).iter();
-    let value = values.next()?.to_str().ok().filter(|v| !v.is_empty())?;
-    values.next().is_none().then_some(value)
-}
 
 pub(super) fn cookie(headers: &HeaderMap, name: &str) -> Result<Option<String>, ()> {
     let mut found = None;
@@ -296,14 +292,16 @@ pub(crate) async fn challenge(State(state): State<AppState>, headers: HeaderMap)
     private(response)
 }
 
-pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
     if !same_origin(&state, &headers) {
         return forbidden(&state, store::WebSessionAction::Login).await;
     }
-    let claims = singleton(&headers, "x-xotero-oidc-issuer")
-        .zip(singleton(&headers, "x-xotero-oidc-subject"));
-    let (Some((issuer, subject)), Some(challenge), Ok(Some(browser)), Ok(_)) = (
-        claims,
+    let (Some(identity), Some(challenge), Ok(Some(browser)), Ok(_)) = (
+        verified_identity(&headers, peer, state.config.trusted_proxy_ip),
         singleton(&headers, "x-xotero-csrf").filter(|v| valid_token(v)),
         cookie(&headers, BROWSER),
         cookie(&headers, SESSION),
@@ -322,8 +320,8 @@ pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap) -> 
         store::WebLogin {
             browser: &digest(&browser),
             challenge: &digest(challenge),
-            issuer,
-            subject,
+            issuer: identity.issuer,
+            subject: identity.subject,
             origin: &state.config.web_origin,
             token: &digest(&token),
             csrf: &digest(&csrf),

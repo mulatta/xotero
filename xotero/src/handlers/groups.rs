@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use crate::domain::{GroupId, RequestContext, UserId};
 use crate::envelope::LinkBases;
 use crate::error::{database_failure, server_error};
-use crate::http::headers::{header_value, link_header, version_headers};
+use crate::http::headers::{header_value, link_header, singleton, version_headers};
 use crate::http::middleware::{buffered_body, BodyError};
 use crate::query::{Format, ListKind, Listing, Params};
 use crate::{store, AppState};
@@ -48,7 +48,7 @@ fn metadata_version(headers: &HeaderMap) -> Result<i64, StatusCode> {
     if !headers.contains_key("if-match") {
         return Err(StatusCode::PRECONDITION_REQUIRED);
     }
-    let value = super::web_session::singleton(headers, "if-match")
+    let value = singleton(headers, "if-match")
         .and_then(|value| value.strip_prefix('"'))
         .and_then(|value| value.strip_suffix('"'))
         .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))

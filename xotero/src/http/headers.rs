@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::{
     http::{HeaderMap, StatusCode},
@@ -9,6 +10,31 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{http::access::request_library, store, AppState};
+
+pub(crate) fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok().filter(|v| !v.is_empty())?;
+    values.next().is_none().then_some(value)
+}
+
+pub(crate) struct VerifiedIdentity<'a> {
+    pub(crate) issuer: &'a str,
+    pub(crate) subject: &'a str,
+}
+
+pub(crate) fn verified_identity(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    trusted_proxy_ip: Option<IpAddr>,
+) -> Option<VerifiedIdentity<'_>> {
+    if peer.ip() != trusted_proxy_ip? {
+        return None;
+    }
+    Some(VerifiedIdentity {
+        issuer: singleton(headers, "x-xotero-oidc-issuer")?,
+        subject: singleton(headers, "x-xotero-oidc-subject")?,
+    })
+}
 
 pub(crate) fn version_headers(version: i64) -> HeaderMap {
     let mut headers = HeaderMap::new();

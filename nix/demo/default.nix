@@ -80,6 +80,7 @@ in
   services.xotero = {
     enable = true;
     publicUrl = origin;
+    trustedProxyIp = "127.0.0.1";
     translationServer.enable = true;
     streaming.enable = true;
     inherit (common) loginKdfKeyFile;

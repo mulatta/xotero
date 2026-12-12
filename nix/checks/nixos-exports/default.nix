@@ -28,6 +28,7 @@ testPkgs.testers.runNixOSTest {
         enable = true;
         translationServer.enable = true;
         publicUrl = "http://localhost:8189/reference";
+        trustedProxyIp = "127.0.0.1";
         inherit (common) loginKdfKeyFile;
         s3 = {
           inherit (common.s3) endpoint accessKeyFile secretKeyFile;

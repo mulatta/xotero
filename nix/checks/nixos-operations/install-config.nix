@@ -94,6 +94,7 @@ let
   externalUrl = "postgres://operator@db.example.test/library?sslmode=require";
   external = configure {
     createLocalDatabase = false;
+    trustedProxyIp = "127.0.0.2";
     database = externalUrl;
     user = "operator";
     publicUrl = "http://api.example.test/path";
@@ -105,6 +106,7 @@ let
     publicUrl = apiUrl;
     webLibraryOrigin = uiOrigin;
     bind = "[::1]:8189";
+    trustedProxyIp = "::1";
     s3.presignTtl = 604800;
   } { };
   webLibrary =
@@ -141,6 +143,7 @@ let
       && hasPeerOwner "xotero" local
       && (env local).XOTERO_DATABASE_URL == "postgres:///xotero?host=/run/postgresql"
       && (env local).XOTERO_BIND == "127.0.0.1:8189"
+      && !(env local ? XOTERO_TRUSTED_PROXY_IP)
       && !(env local ? XOTERO_DB_POOL_MAX_CONNECTIONS)
       && !(env local ? XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS)
       && !(env local ? XOTERO_DB_STATEMENT_TIMEOUT_SECONDS)
@@ -191,6 +194,7 @@ let
       && !lib.elem "postgresql-setup.service" (service external).after
       && (env external).XOTERO_DATABASE_URL == externalUrl
       && (env external).XOTERO_PUBLIC_URL == "http://api.example.test/path"
+      && (env external).XOTERO_TRUSTED_PROXY_IP == "127.0.0.2"
       && !(env external ? XOTERO_WEB_LIBRARY_ORIGIN);
     manualLocalPeer =
       failures manualPeer == [ ]
@@ -201,6 +205,7 @@ let
       && (env split).XOTERO_PUBLIC_URL == apiUrl
       && (env split).XOTERO_WEB_LIBRARY_ORIGIN == uiOrigin
       && (env split).XOTERO_BIND == "[::1]:8189"
+      && (env split).XOTERO_TRUSTED_PROXY_IP == "::1"
       && (env split).XOTERO_S3_PRESIGN_TTL == "604800";
     splitHttpApi = rejectsAssertion "webLibraryOrigin" (
       configure {
@@ -220,6 +225,16 @@ let
     webLibraryStaticRoute = rejectsWebLibrary { settings.userSlug = "static"; };
     malformedLoopback = rejectsEnv "XOTERO_BIND" { bind = "127.invalid:8189"; };
     nonLoopback = rejectsEnv "XOTERO_BIND" { bind = "[::]:8189"; };
+    invalidProxy = lib.all (ip: rejectsEnv "XOTERO_TRUSTED_PROXY_IP" { trustedProxyIp = ip; }) [
+      ""
+      "localhost"
+      "127.0.0.1:8189"
+      "127.0.0.256"
+      "192.0.2.1"
+      "::"
+      "[::1]"
+    ];
+    mismatchedProxy = rejectsAssertion "trustedProxyIp" (configure { trustedProxyIp = "::1"; } { });
     publicUrlScheme = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "ftp://api.example.test"; };
     publicUrlCredentials = rejectsEnv "XOTERO_PUBLIC_URL" {
       publicUrl = "https://user@api.example.test";

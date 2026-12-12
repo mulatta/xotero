@@ -72,6 +72,7 @@ testPkgs.testers.runNixOSTest {
       services.xotero = {
         enable = true;
         publicUrl = "https://${api}";
+        trustedProxyIp = "127.0.0.2";
         webLibraryOrigin = "https://${ui}";
         inherit (common) loginKdfKeyFile;
         s3 = {
@@ -157,6 +158,7 @@ testPkgs.testers.runNixOSTest {
             })
             {
               "= /xotero/web/session".extraConfig = ''
+                proxy_bind 127.0.0.2;
                 auth_request /oauth2/auth;
                 auth_request_set $oidc_subject $upstream_http_x_auth_request_user;
                 error_page 401 = @sign-in;

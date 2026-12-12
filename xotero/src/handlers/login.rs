@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 
 use axum::{
-    extract::{Form, Path, Query, State},
+    extract::{ConnectInfo, Form, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -11,6 +12,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::error::server_error;
+use crate::http::headers::verified_identity;
 use crate::{store, upload_token, AppState};
 
 fn token_hash(token: &str) -> Vec<u8> {
@@ -164,6 +166,7 @@ pub(crate) async fn login_page(
 /// session. A request with no `Origin` (a CLI, not a browser) is allowed.
 pub(crate) async fn login_authorize(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
@@ -172,20 +175,7 @@ pub(crate) async fn login_authorize(
             return (StatusCode::FORBIDDEN, "bad origin").into_response();
         }
     }
-    // Trusted reverse proxy must strip caller-supplied copies and overwrite both
-    // headers from verified OIDC claims. Email/user headers are never identity
-    // keys: only an exact issuer+subject row can approve enrollment.
-    let claim = |name| {
-        let mut values = headers.get_all(name).iter();
-        let value = values
-            .next()?
-            .to_str()
-            .ok()
-            .filter(|value| !value.is_empty())?;
-        values.next().is_none().then_some(value)
-    };
-    let claims = claim("x-xotero-oidc-issuer").zip(claim("x-xotero-oidc-subject"));
-    let Some((issuer, subject)) = claims else {
+    let Some(identity) = verified_identity(&headers, peer, state.config.trusted_proxy_ip) else {
         return (StatusCode::FORBIDDEN, "missing verified OIDC identity").into_response();
     };
     let Some(token) = form.get("session") else {
@@ -204,8 +194,8 @@ pub(crate) async fn login_authorize(
         &state.pool,
         &token_hash(token),
         &api_key_hash,
-        issuer,
-        subject,
+        identity.issuer,
+        identity.subject,
     )
     .await
     {

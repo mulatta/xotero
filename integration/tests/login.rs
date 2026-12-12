@@ -13,8 +13,8 @@ use crate::support::login::{
 };
 use crate::support::seed::{self, BOB, BOB_LIBRARY};
 use crate::support::server::{
-    DatabaseTimeouts, KeySpec, Keys, Server, ServerConfig, LOGIN_KDF_KEY, OIDC_ISSUER,
-    OIDC_SUBJECT, OWNER, OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
+    DatabaseTimeouts, KeySpec, Keys, Server, ServerConfig, StartFailure, LOGIN_KDF_KEY,
+    OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
 };
 use crate::support::services::Services;
 
@@ -207,6 +207,59 @@ fn rejected_identities() -> Vec<Vec<(&'static str, String)>> {
             subject.clone(),
         ],
     ]
+}
+
+#[tokio::test]
+async fn identity_proxy_must_be_a_loopback_ip_reachable_on_the_listener() {
+    for ip in ["", "localhost", "127.0.0.1:8189", "192.0.2.1", "::1"] {
+        let mut config = ServerConfig::new(Keys::None);
+        config.trusted_proxy_ip = Some(ip.to_owned());
+        match Server::start(Services::shared().await, config).await {
+            Err(StartFailure::Exited { status, log }) => {
+                assert!(
+                    !status.success() && log.contains("XOTERO_TRUSTED_PROXY_IP"),
+                    "{ip}: {log}"
+                );
+            }
+            Err(error) => panic!("{ip}: {error:?}"),
+            Ok(_) => panic!("accepted proxy {ip:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn identity_proxy_is_required_for_approval_and_web_login() {
+    for proxy in [None, Some("127.0.0.2")] {
+        let (server, keys) = seed::key_auth_server().await;
+        let mut config = seed::key_auth_config();
+        config.trusted_proxy_ip = proxy.map(str::to_owned);
+        let server = server
+            .restart(config)
+            .await
+            .expect("server restarts with the new proxy setting");
+        let api = server.api();
+        let current = api.get("/keys/current").key(&keys.owner.token).send().await;
+        assert_eq!(current.status, StatusCode::OK);
+        assert_eq!(current.json()["key"], keys.owner.token.as_str());
+        let keys_before = owner_key_count(&server);
+        let session = create_session(&api).await;
+        let mut headers = identity(OIDC_SUBJECT).to_vec();
+        headers.extend([
+            ("Origin", server.public_url()),
+            ("Forwarded", "for=127.0.0.2".to_owned()),
+            ("X-Forwarded-For", "127.0.0.2".to_owned()),
+        ]);
+        assert_eq!(
+            approve(&api, &session, &headers).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(poll(&api, &session).await.json()["status"], "pending");
+        let (_, login) = web_login(&api, &server.public_url(), &[]).await;
+        assert_eq!(login.status, StatusCode::FORBIDDEN, "{login:?}");
+        assert_eq!(login.header("Set-Cookie"), None);
+        assert_eq!(server.sql("select count(*) from web_sessions"), "0");
+        assert_eq!(owner_key_count(&server), keys_before);
+    }
 }
 
 #[tokio::test]

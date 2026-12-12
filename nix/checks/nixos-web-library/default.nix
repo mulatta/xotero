@@ -83,6 +83,7 @@ testPkgs.testers.runNixOSTest {
     services.xotero = {
       enable = true;
       publicUrl = "https://${apiHost}";
+      trustedProxyIp = "127.0.0.1";
       translationServer.enable = true;
       recoveryUserId = userId;
       keys.app.file = appKeyFile;

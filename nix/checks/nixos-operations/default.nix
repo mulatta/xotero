@@ -58,6 +58,7 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
+      trustedProxyIp = "127.0.0.1";
       recoveryUserId = 101;
       keys.recovery.file = testPkgs.writeText "xotero-recovery-key" "recoverytoken";
       keys.readonly = {
@@ -118,6 +119,7 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
+      trustedProxyIp = "127.0.0.1";
       inherit (common) loginKdfKeyFile s3;
     };
     environment.systemPackages = [ testPkgs.python3 ];
