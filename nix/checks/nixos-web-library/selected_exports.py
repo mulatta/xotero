@@ -5,7 +5,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import UI_ORIGIN, launch_browser
+from group_navigation import sign_in_group_user
+from origin_links import UI_ORIGIN, check_session_read, launch_browser
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -53,21 +54,38 @@ def books(fmt: str, body: bytes) -> list[tuple[str, str, str]]:
     return sorted(result)
 
 
-def main(api_origin: str, csl_only: bool) -> None:
-    expected = [
-        ("First source", "Reed, Alex", "1994"),
-        ("Second source", "Shaw, Alex", "2007"),
-    ]
-    endpoint = api_origin + "/xotero/web/api/users/101/items"
+def main(api_origin: str, csl_only: bool, group: bool) -> None:
+    expected = (
+        [
+            ("Coral reefs", "Baker, Alex", "2009"),
+            ("Tidal pools", "Miller, Alex", "2014"),
+        ]
+        if group
+        else [
+            ("First source", "Reed, Alex", "1994"),
+            ("Second source", "Shaw, Alex", "2007"),
+        ]
+    )
+    library = "groups/910" if group else "users/101"
+    endpoint = f"{api_origin}/xotero/web/api/{library}/items"
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
-        page = browser.new_page(service_workers="block")
-        page.goto(UI_ORIGIN + "/")
-        page.get_by_role("button", name="Sign in").click()
+        if group:
+            page = sign_in_group_user(browser, api_origin, "viewer", 303)
+            expect(
+                page.locator('[role="row"][data-key="PARENT22"]').get_by_text(
+                    "Private reading", exact=True
+                )
+            ).to_be_visible()
+            page.locator('[role="treeitem"][data-key="g910"]').click()
+        else:
+            page = browser.new_page(service_workers="block")
+            page.goto(UI_ORIGIN + "/")
+            page.get_by_role("button", name="Sign in").click()
         first = page.locator('[role="row"][data-key="PARENT22"]')
         second = page.locator('[role="row"][data-key="PARENT33"]')
-        first.get_by_text("First source", exact=True).click()
-        second.get_by_text("Second source", exact=True).click(modifiers=["Control"])
+        first.get_by_text(expected[0][0], exact=True).click()
+        second.get_by_text(expected[1][0], exact=True).click(modifiers=["Control"])
         expect(first).to_have_attribute("aria-selected", "true")
         expect(second).to_have_attribute("aria-selected", "true")
         page.evaluate(
@@ -92,6 +110,26 @@ def main(api_origin: str, csl_only: bool) -> None:
             if csl_only and fmt != "csljson":
                 continue
             page.get_by_role("button", name="Export", exact=True).click()
+            expect(page.get_by_role("menuitem")).to_have_text(
+                [
+                    "BibLaTeX",
+                    "Bibliographic Ontology RDF",
+                    "BibTeX",
+                    "COinS",
+                    "CSL-JSON",
+                    "CSV",
+                    "EndNote XML",
+                    "MODS",
+                    "Netscape Bookmark File Format",
+                    "Refer/BibIX",
+                    "RefWorks Tagged",
+                    "RIS",
+                    "Text Encoding Initiative (TEI)",
+                    "Unqualified Dublin Core RDF",
+                    "Wikipedia Citation Templates",
+                    "Zotero RDF",
+                ]
+            )
             with (
                 page.expect_download() as saved,
                 page.expect_response(
@@ -105,6 +143,7 @@ def main(api_origin: str, csl_only: bool) -> None:
                 page.get_by_role("menuitem", name=label, exact=True).click()
             response = fetched.value
             assert response.status == 200, (fmt, response.status)
+            check_session_read(response.request, api_origin)
             params = parse_qs(urlsplit(response.url).query)
             assert params["format"] == [fmt], params
             assert params["itemKey"] == ["PARENT22,PARENT33"], params
@@ -130,7 +169,7 @@ def main(api_origin: str, csl_only: bool) -> None:
             if fmt == "csljson":
                 ids = sorted(row["id"] for row in json.loads(body))
                 assert ids == [
-                    f"{api_origin}/users/101/items/{key}"
+                    f"{api_origin}/{library}/items/{key}"
                     for key in ("PARENT22", "PARENT33")
                 ], ids
             print(download.suggested_filename, len(body), actual)
@@ -141,5 +180,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("api_origin")
     parser.add_argument("--csl-only", action="store_true")
+    parser.add_argument("--group", action="store_true")
     args = parser.parse_args()
-    main(args.api_origin, args.csl_only)
+    main(args.api_origin, args.csl_only, args.group)

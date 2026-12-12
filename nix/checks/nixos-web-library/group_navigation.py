@@ -487,7 +487,11 @@ def sign_in_group_user(
     browser: Browser, api_origin: str, actor: str, user_id: int
 ) -> Page:
     page = browser.new_context(service_workers="block").new_page()
+    sign_in_group_page(page, api_origin, actor, user_id)
+    return page
 
+
+def sign_in_group_page(page: Page, api_origin: str, actor: str, user_id: int) -> None:
     def login(route: Route) -> None:
         request = route.request
         if request.method == "POST":
@@ -507,7 +511,6 @@ def sign_in_group_user(
         page.get_by_role("button", name="Sign in").click()
     assert config.value.json()["userID"] == user_id
     page.unroute(api_origin + "/xotero/web/session")
-    return page
 
 
 def check_group_edit(

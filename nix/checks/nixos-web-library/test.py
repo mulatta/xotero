@@ -363,13 +363,44 @@ with subtest("A reader opens the selected book's attachments in fresh profiles")
             failed_profiles.append(profile)
     assert not failed_profiles, failed_profiles
 
-with subtest("A reader exports two books and receives IDs from the configured API"):
+
+def check_exports(*, group: bool) -> None:
     machine.wait_for_unit("xotero-translation.service")
     machine.wait_for_open_port(1969)
     arguments = ["python", "-m", "selected_exports", api_origin]
+    if group:
+        arguments.append("--group")
     if not full_coverage:
         arguments.append("--csl-only")
     print(machine.succeed("cd /etc/xotero-test && " + shlex.join(arguments)))
+
+
+def check_citations(*, group: bool) -> None:
+    log = "/var/log/nginx/web-public-requests.log"
+    offset = int(machine.succeed(f"wc -l < {log}"))
+    arguments = ["python", "-m", "citation_clipboard", api_origin]
+    report_name = "citation-clipboard"
+    if group:
+        arguments.append("--group")
+        report_name = "group-citations"
+    status, output = machine.execute("cd /etc/xotero-test && " + shlex.join(arguments))
+    print(output, flush=True)
+    assert status == 0, output
+    result = f"/tmp/web-library-{report_name}.json"
+    machine.copy_from_machine(result)
+    receipt = json.loads(machine.succeed(f"cat {result}"))
+    requests = machine.succeed(f"tail -n +{offset + 1} {log}").splitlines()
+    for path in receipt["assets"]:
+        received = [
+            line.split()[-1]
+            for line in requests
+            if line.split()[:3] == ["third.example.test", "GET", path]
+        ]
+        assert received and set(received) == {"absent"}, (path, received)
+
+
+with subtest("A reader exports two books and receives IDs from the configured API"):
+    check_exports(group=False)
 
 with subtest("Add File attaches the upload to the selected personal book"):
     machine.succeed(
@@ -798,25 +829,7 @@ with subtest("Chromium copies two CSL styles as text and HTML"):
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(citation_sql)}"
     )
-    status, output = machine.execute(
-        f"cd /etc/xotero-test && python -m citation_clipboard {shlex.quote(api_origin)}"
-    )
-    print(output, flush=True)
-    assert status == 0, output
-    machine.copy_from_machine("/tmp/web-library-citation-clipboard.json")
-    receipt = json.loads(
-        machine.succeed("cat /tmp/web-library-citation-clipboard.json")
-    )
-    requests = machine.succeed(
-        "cat /var/log/nginx/web-public-requests.log"
-    ).splitlines()
-    for path in receipt["assets"]:
-        received = [
-            line.split()[-1]
-            for line in requests
-            if line.split()[:3] == ["third.example.test", "GET", path]
-        ]
-        assert received and set(received) == {"absent"}, (path, received)
+    check_citations(group=False)
 
 with subtest("File import saves a translated RIS book and reports invalid input"):
     stored_import = """
@@ -875,6 +888,43 @@ with subtest("A group owner restores and permanently deletes a book"):
     machine.succeed(
         f"cd /etc/xotero-test && python -m item_trash {shlex.quote(api_origin)} --group"
     )
+
+with subtest("A read-only member exports two group books"):
+    group_sources = """
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'collection', 'CITESC22', l.version, jsonb_build_object(
+            'key', 'CITESC22', 'version', l.version,
+            'name', 'Group sources', 'parentCollection', false)
+        from groups g join library l on l.id = g.library_id where g.id = 910;
+
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, l.version, jsonb_build_object(
+            'key', fixture.key, 'version', l.version, 'itemType', 'book',
+            'title', fixture.title, 'date', fixture.year,
+            'publisher', 'Island Press', 'place', 'Portland',
+            'collections', jsonb_build_array('CITESC22'),
+            'creators', jsonb_build_array(jsonb_build_object(
+                'creatorType', 'author', 'firstName', 'Alex', 'lastName', fixture.author)))
+        from groups g join library l on l.id = g.library_id
+        cross join (values
+            ('PARENT22', 'Coral reefs', 'Baker', '2009'),
+            ('PARENT33', 'Tidal pools', 'Miller', '2014')
+        ) fixture(key, title, author, year)
+        where g.id = 910;
+
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', 'PARENT22', version, jsonb_build_object(
+            'key', 'PARENT22', 'version', version,
+            'itemType', 'book', 'title', 'Private reading')
+        from personal_libraries join library on library.id = library_id where user_id = 303;
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(group_sources)}"
+    )
+    check_exports(group=True)
+
+with subtest("A read-only member copies group citations and a collection bibliography"):
+    check_citations(group=True)
 
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"

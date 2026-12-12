@@ -104,6 +104,39 @@
           7.65
         ]
       },
+      "citation_clipboard-group": {
+        "requests": {
+          "api-read": [
+            12,
+            12
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "services": [
+            5,
+            5
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            54,
+            54
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          8.92,
+          9.05,
+          9.09
+        ]
+      },
       "collection_membership": {
         "requests": {
           "api-read": [
@@ -1085,6 +1118,35 @@
           4.06
         ]
       },
+      "selected_exports-group-csl-only": {
+        "requests": {
+          "api-read": [
+            10,
+            10
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            40,
+            40
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          5.31,
+          5.36,
+          5.34
+        ]
+      },
       "sorting": {
         "requests": {
           "api-read": [
@@ -1312,6 +1374,39 @@
         "seconds": [
           7.62,
           7.82
+        ]
+      },
+      "citation_clipboard-group": {
+        "requests": {
+          "api-read": [
+            12,
+            12
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "services": [
+            5,
+            5
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            53,
+            54
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          8.92,
+          9.03,
+          9.15
         ]
       },
       "collection_membership": {
@@ -2274,6 +2369,35 @@
         "seconds": [
           4.68,
           4.63
+        ]
+      },
+      "selected_exports-group": {
+        "requests": {
+          "api-read": [
+            12,
+            12
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            39,
+            40
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          5.83,
+          5.85,
+          6.0
         ]
       },
       "sorting": {

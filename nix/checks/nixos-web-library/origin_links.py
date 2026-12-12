@@ -25,6 +25,7 @@ from playwright.sync_api import (
 )
 
 UI_ORIGIN = "https://library.example.test"
+CREDENTIALS = {"authorization", "cookie", "x-xotero-csrf", "zotero-api-key"}
 BLOB_KEY = "origin-links/WEBFULL2"
 JOURNAL_DIR = Path("/tmp/web-library-requests")
 browser_launches = itertools.count()
@@ -58,6 +59,14 @@ def is_successful_api_write(response: Response, api_prefix: str) -> bool:
         and response.url.startswith(api_prefix)
         and response.request.method in {"POST", "PATCH", "PUT", "DELETE"}
     )
+
+
+def check_session_read(request: Request, api_origin: str) -> None:
+    assert request.method == "GET" and request.url.startswith(api_origin + "/")
+    headers = request.all_headers()
+    assert "__Host-xotero-session=" in headers.get("cookie", "")
+    assert (CREDENTIALS & headers.keys()) == {"cookie"}
+    assert "key" not in parse_qs(urlsplit(request.url).query, keep_blank_values=True)
 
 
 def matches_search(
