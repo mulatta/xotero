@@ -482,8 +482,11 @@ needs, MCP, OCI and Compose follow alpha entry.
   - Both deployments find newly indexed text after reloading an empty
     Everything search. The same-origin check also simulates the start of
     a rebuild to exercise the client's automatic refresh.
+  - Read-only group members can export selected books and copy citations.
+    The browser checks distinguish two books with the same key in a group
+    and a personal library. The collection menu offers a bibliography.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check group exports, citations and configured services.
+    to check group imports and PDF recognition.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments
     check group uploads and replacements. They also check that a member
