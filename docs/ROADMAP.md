@@ -488,8 +488,12 @@ needs, MCP, OCI and Compose follow alpha entry.
   - A group owner adds four items by identifier and imports a fifth from
     RIS. The tests check the selected collection and count writes after
     the translation service recovers.
-  - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check group PDF recognition and undo.
+  - Personal library users and group owners can retry PDF recognition
+    after a service outage. Undo restores the standalone attachment,
+    its original name and the same PDF bytes. A read-only group member
+    cannot start recognition.
+  - Check group access after a session change in the
+    [browser journeys](TESTING.md#remaining-browser-journeys).
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments
     check group uploads and replacements. They also check that a member

@@ -5,8 +5,9 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check group PDF recognition and undo after a service outage.
-2. Review the initial schema and the safeguards for existing databases.
+1. Review the initial schema and the safeguards for existing databases.
+2. Check access to items and files that share keys across libraries.
+3. Repeat the backup and restore checks on the current schema.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or

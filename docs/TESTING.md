@@ -209,7 +209,7 @@ upstream wire coverage for each case.
 | Private group PDF Reader | A member can read the owner's highlight and cannot delete it from the Reader. The member creates and edits a note, loses access to all six annotation tools when the group restricts editing to admins, then deletes the note when editing resumes. Check the remaining highlight and the deletion feed. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
 | Selected item exports | The personal and private group menus list all 16 formats. A read-only group member exports two books, including one with the same key as a personal book. Both deployments check for the session cookie and reject API keys, Authorization and CSRF headers on the export request. They compare the CSL JSON file with the API response and check the library in each ID. The same-origin browser also checks RIS and BibTeX. [Export checks](../nix/checks/nixos-web-library/selected_exports.py) |
 | Citations and styles | In a personal library and as a read-only group member, copy MLA and Turabian citations and bibliographies as text and HTML. Create an MLA bibliography from a collection and check the two keys it includes. The group books include publication places so the two styles give different bibliographies. Each run checks that the style and processor requests carry no credentials. A personal user also installs a style from the configured catalog. [Clipboard checks](../nix/checks/nixos-web-library/citation_clipboard.py) and [style installation](../nix/checks/nixos-web-library/style_installer.py) |
-| Configured services | Add items by PMID, DOI, arXiv ID and ISBN to a personal library and a private group collection using local metadata fixtures. Import RIS and report invalid input. Recognize a personal PDF, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
+| Configured services | Add items by PMID, DOI, arXiv ID and ISBN to a personal library and a private group collection using local metadata fixtures. Import RIS and report invalid input. Recognize a PDF in each library, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 
 Run the browser checks from the repository root:
 
@@ -238,7 +238,7 @@ the API result and stored state for writes.
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Keep group edit, tag and collection checks in the matrix. Member self-removal is deferred. |
 | Attachments and reader | Keep the annotation and full-text refresh checks in the matrix. | Keep the group annotation and editing policy checks in the matrix. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | Keep the read-only member checks for selection exports, citations and collection bibliographies. |
-| Lookup and recognition | Keep the outage and recovery checks for recognition, DOI lookup and RIS import. | Keep the identifier and RIS checks. Verify PDF recognition and undo after the recognizer recovers. |
+| Lookup and recognition | Keep the outage and recovery checks for recognition, DOI lookup and RIS import. | Keep the identifier and RIS checks. Check recognition and undo as owner and the absence of the action for a read-only member. |
 | Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
 
 ### Performance comparisons
@@ -535,6 +535,14 @@ stops the recognizer service. It verifies the proxy returns `502` and the
 browser shows an error without writing to the library. After restarting the
 service and reloading the page, the browser recognizes the same PDF. The test
 also covers a separate recognizer `503`, a successful rename, and undo.
+
+A group owner repeats the check with a different PDF under the same
+attachment key. Undo detaches the PDF, restores its original filename
+and deletes the parent with its item version. After reload, the standalone
+attachment remains visible and the parent is gone. The test compares
+the downloaded bytes before and after undo, the other group items and
+the personal library. A read-only member selects the same group PDF
+and sees no Retrieve Metadata action.
 
 The [RIS import check](../nix/checks/nixos-web-library/file_import.py) stops the
 translation service and verifies a browser error with no library write. After

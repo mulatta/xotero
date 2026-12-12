@@ -137,10 +137,11 @@ delete, the whole batch fails with 403. The Reader makes an annotation
 read-only when its known creator is another member. The server checks
 the editor's group permissions for deletion regardless of the creator.
 
-A personal item can also be removed with `DELETE /items/<key>` and its
-current version in `If-Unmodified-Since-Version`. The Web Library uses
-this route to remove the parent item when the user undoes PDF metadata
-retrieval. The group gateway returns 405 for this single-item deletion.
+Both gateways also accept `DELETE /items/<key>`. Send the item's current
+version in `If-Unmodified-Since-Version`. A missing version returns 428
+and a stale one returns 412. Group permissions apply as for batch
+deletions. The Web Library uses this route to remove the new parent
+when the user undoes PDF metadata retrieval.
 
 The gateway accepts collection writes under both `/xotero/web/api/users/<id>`
 and `/xotero/web/api/groups/<id>`. Group writes require current membership,
