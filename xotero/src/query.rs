@@ -177,8 +177,18 @@ const ITEM_TITLE_ORDER: &str = r#"(case
                 case item_type when 'letter' then 'recipient' else 'interviewer' end) as participants
         ) names
     )
+    when item_type = 'case' then public.xotero_sort_title(data->>'caseName')
+    when item_type = 'email' then public.xotero_sort_title(data->>'subject')
+    when item_type = 'statute' then public.xotero_sort_title(data->>'nameOfAct')
     else sort_title
 end) collate public.xotero_item_sort"#;
+
+const ITEM_DATE_ORDER: &str = r#"substring(case item_type
+    when 'case' then data->>'dateDecided'
+    when 'patent' then data->>'issueDate'
+    when 'statute' then data->>'dateEnacted'
+    else data->>'date'
+end from '^\d{4}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?$|\m\d{4}\M')"#;
 
 impl Sort {
     const ALL: [(&'static str, Sort); 20] = [
@@ -261,19 +271,13 @@ impl Sort {
         }
     }
 
-    /// The SQL expression to order items by. `date`/`itemType` use the generated
-    /// columns (migration 0006) — `date_year` is the first 4-digit year from the
-    /// freeform date, so "circa 1990" / "January 2000" sort chronologically
-    /// rather than by their leading character. xotero
-    /// records no adding user, so `addedBy` orders by `dateAdded`, and keeps
-    /// no separate server timestamp, so `serverDateModified` by `dateModified`.
     pub fn order_expr(self) -> Option<&'static str> {
         Some(match self {
             Sort::DateModified | Sort::ServerDateModified => "data->>'dateModified'",
             Sort::DateAdded | Sort::AddedBy => "data->>'dateAdded'",
             Sort::Title => ITEM_TITLE_ORDER,
             Sort::Creator => "sort_creator",
-            Sort::Date => "date_year",
+            Sort::Date => ITEM_DATE_ORDER,
             Sort::ItemType => "item_type",
             Sort::Publisher => "data->>'publisher'",
             Sort::PublicationTitle => "data->>'publicationTitle'",
@@ -1035,7 +1039,7 @@ mod tests {
         assert_eq!(query("direction=asc").listing.direction, Direction::Asc);
         assert_eq!(Sort::Creator.order_expr(), Some("sort_creator"));
         assert_eq!(query("sort=date").listing.sort, Sort::Date);
-        assert_eq!(Sort::Date.order_expr(), Some("date_year"));
+        assert_eq!(Sort::Date.order_expr(), Some(ITEM_DATE_ORDER));
         assert_eq!(Sort::ItemType.order_expr(), Some("item_type"));
     }
 
@@ -1229,7 +1233,7 @@ mod tests {
         );
         assert_eq!(
             order("sort=date"),
-            "nullif(date_year, '') desc nulls last, version desc, key desc"
+            format!("nullif({ITEM_DATE_ORDER}, '') desc nulls last, version desc, key desc")
         );
         assert_eq!(
             order("sort=creator"),
