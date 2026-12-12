@@ -212,7 +212,11 @@ def check_tag_colors(
     )
     rejected("otherUser", "DELETE", url.replace("/101/", "/202/"), proof, 403)
     rejected(
-        "groupMember", "DELETE", url.replace("/users/101/", "/groups/909/"), proof, 405
+        "removedMember",
+        "DELETE",
+        url.replace("/users/101/", "/groups/909/"),
+        proof,
+        403,
     )
     rejected("otherSetting", "PUT", settings + "/other", proof, 405)
     rejected("bulkWrite", "POST", settings, proof, 405)

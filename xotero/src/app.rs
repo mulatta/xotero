@@ -309,6 +309,22 @@ pub(crate) fn router(state: AppState) -> Router {
         .route_layer(web_write_auth.clone());
     let web_collection = single_write(ListKind::Collections, MethodFilter::PATCH)
         .route_layer(web_write_auth.clone());
+    let web_tags = route_delete(tags_delete).route_layer(web_write_auth.clone());
+    let web_settings = |writable: fn(&str) -> bool| {
+        put(setting_write)
+            .delete(setting_delete)
+            .route_layer(web_write_auth.clone())
+            .route_layer(middleware::from_fn(
+                move |Path((_id, key)): Path<(String, String)>,
+                      request: Request,
+                      next: middleware::Next| async move {
+                    if !writable(&key) {
+                        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                    }
+                    next.run(request).await
+                },
+            ))
+    };
     let web_routes = Router::new()
         .route(WEB_CONFIG_PATH, get(web_session::config))
         .route_layer(web_auth.clone())
@@ -342,10 +358,8 @@ pub(crate) fn router(state: AppState) -> Router {
                 )
                 .route("/users/{id}/collections/{key}", web_collection.clone())
                 .route("/groups/{id}/collections/{key}", web_collection)
-                .route(
-                    "/users/{id}/tags",
-                    route_delete(tags_delete).route_layer(web_write_auth.clone()),
-                )
+                .route("/users/{id}/tags", web_tags.clone())
+                .route("/groups/{id}/tags", web_tags)
                 .route(
                     "/users/{id}/items/{key}/file",
                     post(file_post)
@@ -358,19 +372,11 @@ pub(crate) fn router(state: AppState) -> Router {
                 )
                 .route(
                     "/users/{id}/settings/{key}",
-                    put(setting_write)
-                        .delete(setting_delete)
-                        .route_layer(web_write_auth)
-                        .route_layer(middleware::from_fn(
-                            |Path((_id, key)): Path<(String, String)>,
-                             request: Request,
-                             next: middleware::Next| async move {
-                                if !web_writable_setting(&key) {
-                                    return StatusCode::METHOD_NOT_ALLOWED.into_response();
-                                }
-                                next.run(request).await
-                            },
-                        )),
+                    web_settings(web_writable_setting),
+                )
+                .route(
+                    "/groups/{id}/settings/{key}",
+                    web_settings(|key| key == "tagColors"),
                 )
                 .fallback(web_session::not_found),
         )
@@ -1407,8 +1413,48 @@ mod body_tests {
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (
+                "PUT",
+                "/xotero/web/api/groups/1/settings/tagColors",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/groups/1/settings/tagColors",
+                StatusCode::FORBIDDEN,
+            ),
+            (
                 "DELETE",
                 "/xotero/web/api/groups/1/settings/tagColors",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/settings/tagColors",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/tags?tag=Shared",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/tags?tag=Shared",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/settings/readerCustomThemes",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/settings/lastPageIndex_g1_WEBPDF22",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "PUT",
+                "/xotero/web/api/groups/1/settings/other",
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             (

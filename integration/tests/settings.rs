@@ -5,7 +5,7 @@ use crate::support::api::{Api, HeaderError, Response};
 use crate::support::fixtures::{listing_server, send_fixture, Fixture, Scope};
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion};
 use crate::support::login::web_session;
-use crate::support::seed::{digest, BOB, BOB_LIBRARY, GROUP};
+use crate::support::seed::{digest, key_auth_server, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 use crate::support::settings::verify_bulk_settings;
@@ -921,6 +921,89 @@ async fn single_settings_use_object_versions_and_isolate_personal_and_group_writ
 }
 
 #[tokio::test]
+async fn web_gateway_scopes_tag_colors_and_tag_deletions_to_the_writable_group() {
+    let (server, _) = key_auth_server().await;
+    let api = server.api();
+    let origin = server.public_url();
+    let (cookies, csrf) = web_session(&api, &origin).await;
+    seed_setting(
+        &server,
+        OWNER_LIBRARY,
+        "tagColors",
+        7,
+        &tag_colors("Personal"),
+        7,
+    );
+    let personal = setting_state(&server, OWNER_LIBRARY, "tagColors");
+    server.sql(&format!(
+        r#"update object set data = data || '{{"tags":[{{"tag":"Shared"}},{{"tag":"Keep"}}]}}'::jsonb
+            where library_id in ({OWNER_LIBRARY},{GROUP_LIBRARY}) and kind='item' and key='GRPBKK22'"#
+    ));
+    let web = |method, library: Library, path: &str| {
+        api.request(method, &format!("/xotero/web/api{}", library.path(path)))
+            .header("Origin", &origin)
+            .header("Cookie", &cookies)
+            .header("X-Xotero-CSRF", &csrf)
+    };
+    let group = Library::Group(GROUP);
+    let colors = |method| web(method, group, "/settings/tagColors");
+    let put = || {
+        colors(Method::PUT)
+            .unmodified_since(LibraryVersion::new(0))
+            .json(&json!({"value":tag_colors("Shared")}))
+            .send()
+    };
+    let delete = |version| {
+        web(Method::DELETE, group, "/tags?tag=Shared")
+            .unmodified_since(version)
+            .send()
+    };
+    let read = |library| web(Method::GET, library, "/items/GRPBKK22").send();
+    let before = read(PERSONAL).await.json();
+    let written = put().await;
+    assert_eq!(written.status, StatusCode::NO_CONTENT, "{written:?}");
+    let version = written.version().expect("tag color version");
+    assert_eq!(
+        colors(Method::GET).send().await.json(),
+        json!({"version":version.get(),"value":tag_colors("Shared")})
+    );
+    assert_eq!(put().await.status, StatusCode::PRECONDITION_FAILED);
+    let grant = |write: bool| {
+        server.sql(&format!(
+            "update api_key_all_groups_permissions set write={write}
+             where api_key_id in (select api_key_id from web_sessions where user_id={OWNER})"
+        ));
+    };
+    grant(false);
+    assert_eq!(put().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        colors(Method::DELETE).send().await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(delete(version).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(server.library_version(GROUP_LIBRARY), version);
+    grant(true);
+    let cleared = colors(Method::DELETE).send().await;
+    assert_eq!(cleared.status, StatusCode::NO_CONTENT, "{cleared:?}");
+    assert_eq!(
+        colors(Method::GET).send().await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        delete(version).await.status,
+        StatusCode::PRECONDITION_FAILED
+    );
+    let deleted = delete(cleared.version().expect("color deletion version")).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert_eq!(
+        read(group).await.json()["data"]["tags"],
+        json!([{"tag":"Keep"}])
+    );
+    assert_eq!(setting_state(&server, OWNER_LIBRARY, "tagColors"), personal);
+    assert_eq!(read(PERSONAL).await.json(), before);
+}
+
+#[tokio::test]
 async fn web_gateway_writes_reader_settings_to_the_personal_library() {
     let owner = ApiToken::new("testtoken");
     let server = start(&owner).await;
@@ -973,6 +1056,8 @@ async fn web_gateway_writes_reader_settings_to_the_personal_library() {
         (PERSONAL, "feeds"),
         (PERSONAL, "lastRead_g303_WEBPDF22"),
         (Library::Group(GROUP), "lastPageIndex_u_WEBPDF22"),
+        (Library::Group(GROUP), "lastPageIndex_g303_WEBPDF22"),
+        (Library::Group(GROUP), "readerCustomThemes"),
     ] {
         let refused = put(library, key, &json!(2)).await;
         assert_eq!(
