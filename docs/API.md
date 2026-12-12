@@ -400,9 +400,17 @@ than `collections`, `inPublications`, or `relations` changed. A supplied
 date is kept as sent, including an empty string or `null`. A PUT that
 leaves out `dateAdded` keeps the stored value.
 
-On write, xotero removes `collections` from child notes, attachments, and
-annotations without reporting an error. See the
-[item validation differences](UPSTREAM.md#item-write-validation).
+A write that supplies both a parent key and a nonempty `collections` array
+fails with `400` and `Child items cannot be assigned to collections`. In a
+batch, only that entry fails. An empty array is valid. A child item has
+no `collections` field in the response.
+
+On a PATCH or a batch update of a child note or attachment, a nonempty
+`collections` array makes the item top-level if `parentItem` is absent,
+`null`, or `false`. The response then includes the collections and omits
+`parentItem`. Annotations and embedded images must keep a parent.
+See the [item validation rules](UPSTREAM.md#item-write-validation).
+
 Item reads and write responses carry `tags` and `relations`, and
 top-level items also `collections`, empty when unset. An embedded image
 attachment carries none of the three, and the Publications routes leave

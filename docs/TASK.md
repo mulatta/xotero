@@ -5,17 +5,14 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Fix [child collection assignments](UPSTREAM.md#item-write-validation).
-   Test single and batch writes in personal and group libraries. Check the
-   error response and stored parent, collections and version. Include the
-   partial update that makes a child top-level.
-2. Stabilize the [SQL count test](../integration/tests/sql_counts.rs).
+1. Stabilize the [SQL count test](../integration/tests/sql_counts.rs).
    Separate connection setup from listing statements while preserving the
    page-size comparison. This can proceed independently of item writes.
-3. Check supplied item dates against the pinned validator. Keep omitted,
-   empty and null inputs separate. Then check that an equivalent tag
-   representation does not change the item version or modification time.
-4. Complete Task 22b, then reconcile the Publications and file fixtures in
+2. Check [supplied item dates](UPSTREAM.md#item-write-validation) against
+   the pinned validator. Keep omitted, empty and null inputs separate.
+   Then check that an equivalent tag representation does not change the
+   item version or modification time.
+3. Complete Task 22b, then reconcile the Publications and file fixtures in
    Tasks 24 and 26. Address group author metadata separately. The settings
    `since` comparison can proceed independently.
 

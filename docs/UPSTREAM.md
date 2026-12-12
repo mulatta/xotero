@@ -207,12 +207,15 @@ The [collection check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca2
 rejects a nonempty `collections` array when the item will remain a child.
 An empty array passes. For an existing child, a
 [partial update](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2008-L2037)
-that omits `parentItem` and supplies a nonempty array makes the item
-top-level before that check. The dataserver maps invalid input to
+with a nonempty array treats a missing or null `parentItem` as `false`
+before that check. The dataserver [rejects a change of attachment link mode](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2391-L2394).
+The [save step](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L1887-L1938)
+rejects detaching an annotation or embedded image. The dataserver maps
+invalid input to
 [code 400](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Errors.inc.php#L47-L52).
 
-[xotero's write path](../xotero/src/store/objects.rs) merges the submitted
-fields on a partial update, then drops `collections` if the item has a
-parent. The caller can receive success and lose the requested collection
-assignment. These findings compare source code. No dataserver run has
-confirmed these inputs.
+[xotero's write path](../xotero/src/store/objects.rs) used to merge the
+stored parent into the request and silently drop the assignment. It now
+checks the submitted fields first. The [write tests](../integration/tests/writes.rs)
+verify the error, stored parent, collections and version in personal and
+private group libraries. The dataserver findings come from source inspection.

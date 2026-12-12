@@ -523,9 +523,9 @@ needs, MCP, OCI and Compose follow alpha entry.
   pinned dataserver adds an `alternate` link to the website and, in groups,
   `createdByUser` and `lastModifiedByUser`. It also drops a manual tag's
   explicit `type: 0`, which xotero keeps. These are source findings.
-- [ ] Fix [child collection assignments](UPSTREAM.md#item-write-validation).
-  Distinguish a nonempty assignment to a child from an empty array and a
-  partial update that makes an existing child top-level.
+- [x] Validate [child collection assignments](UPSTREAM.md#item-write-validation).
+  The [write tests](../integration/tests/writes.rs) cover rejection, empty
+  arrays and partial updates that make a child top-level in both scopes.
 - [ ] Check explicit empty and null `dateAdded` and `dateModified` against
   the dataserver's input validation. Keep the write time for omitted dates
   on creation. Verify that changes in spelling alone, such as an explicit
