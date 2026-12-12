@@ -1002,6 +1002,16 @@ with subtest("A group owner creates and changes parents for attachments"):
         f"cd /etc/xotero-test && python -m manual_parent {shlex.quote(api_origin)} --group"
     )
 
+with subtest("A reader pastes an image into a personal note"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m note_images {shlex.quote(api_origin)}"
+    )
+
+with subtest("A group owner pastes an image and a viewer reads it"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m note_images {shlex.quote(api_origin)} --group"
+    )
+
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
     machine.succeed(

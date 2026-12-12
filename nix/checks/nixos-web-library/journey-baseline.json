@@ -1015,6 +1015,80 @@
           3.19
         ]
       },
+      "note_images": {
+        "requests": {
+          "api-read": [
+            19,
+            19
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            85,
+            85
+          ],
+          "storage": [
+            3,
+            3
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          9.67,
+          9.87,
+          9.49
+        ]
+      },
+      "note_images-group": {
+        "requests": {
+          "api-read": [
+            33,
+            33
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            9,
+            9
+          ],
+          "static": [
+            111,
+            112
+          ],
+          "storage": [
+            4,
+            4
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          14.28,
+          14.02,
+          14.17
+        ]
+      },
       "origin_links": {
         "requests": {
           "api-read": [
@@ -2518,6 +2592,80 @@
         "seconds": [
           3.17,
           3.16
+        ]
+      },
+      "note_images": {
+        "requests": {
+          "api-read": [
+            19,
+            27
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            85,
+            85
+          ],
+          "storage": [
+            3,
+            3
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          9.26,
+          9.54,
+          9.26
+        ]
+      },
+      "note_images-group": {
+        "requests": {
+          "api-read": [
+            33,
+            33
+          ],
+          "api-write": [
+            4,
+            4
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            9,
+            9
+          ],
+          "static": [
+            111,
+            112
+          ],
+          "storage": [
+            4,
+            4
+          ],
+          "stream": [
+            3,
+            3
+          ]
+        },
+        "seconds": [
+          14.08,
+          14.4,
+          14.66
         ]
       },
       "parent_attachment": {
