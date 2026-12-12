@@ -759,13 +759,20 @@ pub enum BatchOutcome {
 pub struct BatchWrite {
     pub version: i64,
     pub outcomes: Vec<BatchOutcome>,
-    pub item_metadata: Option<BatchItemMetadata>,
+    pub metadata: Option<BatchMetadata>,
 }
 
-pub struct BatchItemMetadata {
-    pub library: Library,
-    pub children: HashMap<usize, Children>,
-    pub notes: bool,
+pub enum BatchMetadata {
+    Items {
+        library: Library,
+        children: HashMap<usize, Children>,
+        notes: bool,
+    },
+    Collections {
+        library: Library,
+        counts: HashMap<usize, (i64, i64)>,
+    },
+    Searches(Library),
 }
 
 struct CountedChild {
@@ -872,6 +879,7 @@ pub async fn write(
     let mut version = current;
     let mut results = Vec::with_capacity(batch.len());
     let mut child_changes = Vec::new();
+    let mut written_collection_counts = HashMap::new();
     for entry in batch {
         let (key, provided) = match entry {
             Ok(entry) => entry,
@@ -994,6 +1002,10 @@ pub async fn write(
                 current.and_then(|(_, data)| CountedChild::from_data(data)),
                 CountedChild::from_data(&object),
             ));
+        } else if kind == "collection" {
+            let counts = collection_counts(&mut tx, library_id, std::slice::from_ref(&key)).await?;
+            written_collection_counts
+                .insert(results.len(), counts.get(&key).copied().unwrap_or_default());
         }
         existing.insert(key.clone(), (version, object.clone()));
         if let Some((lifted, data)) = lifted {
@@ -1014,47 +1026,54 @@ pub async fn write(
             .execute(&mut *tx)
             .await?;
     }
-    let item_metadata = if kind == "item" {
-        let changed = results
-            .iter()
-            .filter_map(|outcome| match outcome {
-                BatchOutcome::Changed { key, .. } => Some(key.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if changed.is_empty() {
-            None
-        } else {
-            let mut counts = child_counts(&mut tx, library_id, &changed, false).await?;
-            for key in changed {
-                counts.entry(key).or_default();
-            }
-            let mut children = HashMap::with_capacity(child_changes.len());
-            for (index, before, after) in child_changes.into_iter().rev() {
-                if let BatchOutcome::Changed { key, .. } = &results[index] {
-                    children.insert(index, counts[key]);
-                }
-                if let Some(child) = after {
-                    child.adjust(&mut counts, -1);
-                }
-                if let Some(child) = before {
-                    child.adjust(&mut counts, 1);
-                }
-            }
-            Some(BatchItemMetadata {
-                library: library_envelope(&mut tx, library_id).await?,
-                children,
-                notes: access.permissions.notes,
-            })
-        }
-    } else {
+    let changed: Vec<_> = results
+        .iter()
+        .filter_map(|outcome| match outcome {
+            BatchOutcome::Changed { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .collect();
+    let metadata = if changed.is_empty() {
         None
+    } else {
+        let library = library_envelope(&mut tx, library_id).await?;
+        Some(match kind {
+            "item" => {
+                let mut counts = child_counts(&mut tx, library_id, &changed, false).await?;
+                for key in changed {
+                    counts.entry(key).or_default();
+                }
+                let mut children = HashMap::with_capacity(child_changes.len());
+                for (index, before, after) in child_changes.into_iter().rev() {
+                    if let BatchOutcome::Changed { key, .. } = &results[index] {
+                        children.insert(index, counts[key]);
+                    }
+                    if let Some(child) = after {
+                        child.adjust(&mut counts, -1);
+                    }
+                    if let Some(child) = before {
+                        child.adjust(&mut counts, 1);
+                    }
+                }
+                BatchMetadata::Items {
+                    library,
+                    children,
+                    notes: access.permissions.notes,
+                }
+            }
+            "collection" => BatchMetadata::Collections {
+                library,
+                counts: written_collection_counts,
+            },
+            "search" => BatchMetadata::Searches(library),
+            _ => unreachable!("unknown object kind {kind}"),
+        })
     };
     tx.commit().await?;
     Ok(ObjectMutation::Done(BatchWrite {
         version,
         outcomes: results,
-        item_metadata,
+        metadata,
     }))
 }
 

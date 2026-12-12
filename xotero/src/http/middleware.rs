@@ -582,7 +582,7 @@ pub(crate) async fn log_and_auth(
             return (StatusCode::FORBIDDEN, "file editing denied").into_response();
         }
         if mutating && access.is_some_and(|access| !access.permissions.write) {
-            return (StatusCode::FORBIDDEN, "read-only API key").into_response();
+            return (StatusCode::FORBIDDEN, "Write access denied").into_response();
         }
         selected_access = access;
         parts.extensions.insert(context);

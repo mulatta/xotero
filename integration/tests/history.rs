@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 
 use crate::support::api::{Api, HeaderError, Response};
 use crate::support::fixtures::{
-    fixture_request, listing_seed, listing_server, seed_historical_listing, send_fixture, Fixture,
-    Listing, Scope,
+    fixture_request, listing_seed, listing_server, seed_historical_listing, seed_listing_through,
+    send_fixture, Fixture, Listing, Scope, LISTING_KEY_ID,
 };
 use crate::support::ids::{ApiToken, Library, LibraryId, LibraryVersion, ObjectKey};
 use crate::support::raw;
@@ -101,6 +101,17 @@ fn next_link(link: &str) -> Option<String> {
         })
 }
 
+fn localized_body(fixture: &Fixture, origin: &str) -> Value {
+    serde_json::from_str(
+        &fixture
+            .response
+            .body
+            .to_string()
+            .replace(FIXTURE_ORIGIN, origin),
+    )
+    .expect("localized fixture body parses")
+}
+
 async fn replay(listing: &Listing, fixture: &Fixture) {
     let contract = &fixture.contract;
     let origin = listing.server.public_url();
@@ -142,9 +153,7 @@ async fn replay(listing: &Listing, fixture: &Fixture) {
             );
         }
     }
-    let body: Value = serde_json::from_str(&localize(&fixture.response.body.to_string()))
-        .expect("localized fixture body parses");
-    match body {
+    match localized_body(fixture, &origin) {
         Value::String(text) => assert_eq!(
             std::str::from_utf8(&response.body),
             Ok(text.as_str()),
@@ -1127,6 +1136,32 @@ async fn bulk_item_success_metadata_excludes_later_children() {
 }
 
 #[tokio::test]
+async fn bulk_collection_counts_reflect_each_write() {
+    let scope = Scope::Personal;
+    let listing = seeded(scope).await;
+    let path = scope.library().path("/collections");
+    let batch = json!([
+        {"key": "CQLL2222", "name": "First"},
+        {"key": "EXTRA222", "name": "New child", "parentCollection": "CQLL2222"},
+        {"key": "CQLL2222", "name": "Last"}
+    ]);
+    let response = bulk_request(&listing, Method::POST, &path, Some(&batch), Some("18")).await;
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    let report = response.json();
+    assert_eq!(report["failed"], json!({}), "{report}");
+    let written = &report["successful"];
+    assert_eq!(
+        written["0"]["meta"],
+        json!({"numCollections": 1, "numItems": 3})
+    );
+    assert_eq!(written["1"]["links"]["up"], written["0"]["links"]["self"]);
+    assert_eq!(
+        written["2"]["meta"],
+        json!({"numCollections": 2, "numItems": 3})
+    );
+}
+
+#[tokio::test]
 async fn personal_and_private_group_bulk_trash_matches_fixtures() {
     assert_bulk_trash_fixture("items.bulk.trash", 0).await;
 }
@@ -1193,26 +1228,29 @@ async fn assert_bulk_trash_fixture(suffix: &str, initially_deleted: u8) {
                 fixture.contract
             );
         }
-        let body: Value = serde_json::from_str(
-            &fixture
-                .response
-                .body
-                .to_string()
-                .replace(FIXTURE_ORIGIN, &server.public_url()),
-        )
-        .expect("localized fixture body parses");
+        let body = localized_body(&fixture, &server.public_url());
         assert_eq!(response.json(), body, "{}", fixture.contract);
     }
 }
 
 fn assert_fixture_headers(response: &Response, fixture: &Fixture) {
-    for name in ["Content-Type", "Last-Modified-Version"] {
+    for (name, value) in &fixture.response.headers {
         assert_eq!(
             response.single(name),
-            fixture.header(name),
+            Ok(value.as_str()),
             "{} {name}",
             fixture.contract
         );
+    }
+    for name in ["Content-Type", "Last-Modified-Version"] {
+        if fixture.header(name).is_err() {
+            assert_eq!(
+                response.single(name),
+                Err(HeaderError::Missing),
+                "{} {name}",
+                fixture.contract
+            );
+        }
     }
 }
 
@@ -1319,15 +1357,116 @@ async fn personal_and_private_group_bulk_deletes_match_fixtures_without_library_
 }
 
 #[tokio::test]
+async fn personal_and_private_group_denied_writes_match_fixtures() {
+    for scope in Scope::BOTH {
+        let listing = listing_server().await;
+        let server = &listing.server;
+        let fixture = scope.fixtures().get("failure.denied-write");
+        let version = unmodified_since(&fixture);
+        seed_listing_through(server, scope.id(), Some(version));
+        let permissions = match scope {
+            Scope::Personal => "api_key_user_permissions",
+            Scope::PrivateGroup => "api_key_group_permissions",
+        };
+        server.sql(&format!(
+            "update {permissions} set write = false where api_key_id = {LISTING_KEY_ID}"
+        ));
+
+        let key = fixture.request.body[0]["key"].as_str().expect("item key");
+        let path = format!("{}/{key}", fixture.request.path);
+        let api = server.api();
+        let before = api.get(&path).key(&listing.key).send().await;
+        assert_eq!(before.status, StatusCode::OK);
+        let response = send_fixture(server, &fixture, &listing.key).await;
+        assert_eq!(
+            response.status, fixture.response.status,
+            "{}",
+            fixture.contract
+        );
+        assert_fixture_headers(&response, &fixture);
+        assert_eq!(
+            std::str::from_utf8(&response.body).expect("response text"),
+            fixture.response.body.as_str().expect("fixture error text"),
+            "{}",
+            fixture.contract
+        );
+        assert_eq!(
+            server.library_version(scope.id()),
+            LibraryVersion::new(version)
+        );
+        let after = api.get(&path).key(&listing.key).send().await;
+        assert_eq!(after.status, StatusCode::OK);
+        assert_eq!(after.json(), before.json());
+    }
+}
+
+async fn replay_bulk_post(listing: &Listing, fixture: &Fixture) {
+    let server = &listing.server;
+    let contract = &fixture.contract;
+    let response = send_fixture(server, fixture, &listing.key).await;
+    assert_eq!(
+        response.status, fixture.response.status,
+        "{contract}: {response:?}"
+    );
+    assert_fixture_headers(&response, fixture);
+    let expected = localized_body(fixture, &server.public_url());
+    assert_eq!(response.json(), expected, "{contract}");
+    for object in expected["successful"]
+        .as_object()
+        .expect("successful map")
+        .values()
+    {
+        let key = object["key"].as_str().expect("written key");
+        let path = format!("{}/{key}", fixture.request.path);
+        let read = server.api().get(&path).key(&listing.key).send().await;
+        assert_eq!(read.status, StatusCode::OK, "{contract} {path}: {read:?}");
+        assert_eq!(
+            read.version(),
+            Ok(LibraryVersion::new(
+                object["version"].as_i64().expect("written version")
+            ))
+        );
+        assert_eq!(&read.json(), object, "{contract} {path}");
+    }
+}
+
+#[tokio::test]
+async fn personal_and_private_group_item_bulk_posts_match_fixtures() {
+    for scope in Scope::BOTH {
+        let fixtures = scope.fixtures();
+        for suffix in [
+            "items.bulk.post",
+            "items.bulk.create-no-condition",
+            "items.bulk.update-object-version",
+            "items.bulk.update-library-version",
+            "items.bulk.note",
+            "items.bulk.annotation",
+        ] {
+            let fixture = fixtures.get(suffix);
+            let listing = listing_server().await;
+            seed_listing_through(&listing.server, scope.id(), Some(17));
+            if suffix == "items.bulk.annotation" {
+                insert_object(
+                    &listing.server,
+                    scope.id(),
+                    "item",
+                    &json!({
+                        "key": "PDF22222", "version": 17, "itemType": "attachment",
+                        "linkMode": "imported_file", "contentType": "application/pdf", "filename": "paper.pdf"
+                    }),
+                );
+            }
+            replay_bulk_post(&listing, &fixture).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn personal_and_private_group_bulk_posts_match_fixtures_without_library_version() {
     for scope in Scope::BOTH {
-        for (suffix, kind, fields) in [
-            (
-                "collections.bulk.post",
-                "collection",
-                ["name", "parentCollection"],
-            ),
-            ("searches.bulk.post", "search", ["name", "conditions"]),
+        for (suffix, kind) in [
+            ("collections.bulk.post", "collection"),
+            ("searches.bulk.post", "search"),
         ] {
             let listing = listing_server().await;
             let server = &listing.server;
@@ -1347,29 +1486,15 @@ async fn personal_and_private_group_bulk_posts_match_fixtures_without_library_ve
                 scope.id()
             ));
 
-            let response = send_fixture(server, &fixture, &listing.key).await;
-            assert_eq!(
-                response.status, fixture.response.status,
-                "{contract}: {response:?}"
-            );
-            assert_fixture_headers(&response, &fixture);
+            replay_bulk_post(&listing, &fixture).await;
             let version = fixture.response_version();
-            let report = response.json();
-            let expected = &fixture.response.body;
-            for section in ["success", "unchanged", "failed"] {
-                assert_eq!(report[section], expected[section], "{contract} {section}");
-            }
-            let written = &report["successful"]["0"];
-            assert_eq!(written["key"], key, "{contract}");
-            assert_eq!(written["version"], version, "{contract}");
             let state = object_state(server, scope.id(), kind, key);
             assert_eq!(state["library"], version, "{contract}");
             assert_eq!(state["version"], version, "{contract}");
-            for field in fields {
-                let wanted = &expected["successful"]["0"]["data"][field];
-                assert_eq!(&written["data"][field], wanted, "{contract} {field}");
-                assert_eq!(&state["data"][field], wanted, "{contract} stored {field}");
-            }
+            assert_eq!(
+                state["data"], fixture.response.body["successful"]["0"]["data"],
+                "{contract}"
+            );
 
             let path = &fixture.request.path;
             for (entry, code) in [

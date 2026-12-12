@@ -772,7 +772,8 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
 
 fn batch_report(
     outcomes: Vec<store::BatchOutcome>,
-    items: Option<(&str, &store::BatchItemMetadata)>,
+    base: &str,
+    metadata: Option<&store::BatchMetadata>,
 ) -> Value {
     let mut successful = Map::new();
     let mut success = Map::new();
@@ -782,28 +783,35 @@ fn batch_report(
         let index = position.to_string();
         match outcome {
             store::BatchOutcome::Changed { key, version, data } => {
-                let item = if let Some((base, metadata)) = items {
-                    let primary = data
-                        .get("itemType")
-                        .and_then(Value::as_str)
-                        .and_then(|kind| SCHEMA.primary_creator_type(kind));
-                    envelope::item(
-                        &metadata.library,
-                        base,
-                        version,
-                        data,
-                        metadata
-                            .children
-                            .get(&position)
-                            .copied()
-                            .unwrap_or_default(),
-                        metadata.notes,
-                        primary,
-                    )
-                } else {
-                    json!({ "key": key, "version": version, "data": data })
+                let object = match metadata.expect("changed object has batch metadata") {
+                    store::BatchMetadata::Items {
+                        library,
+                        children,
+                        notes,
+                    } => {
+                        let primary = data
+                            .get("itemType")
+                            .and_then(Value::as_str)
+                            .and_then(|kind| SCHEMA.primary_creator_type(kind));
+                        envelope::item(
+                            library,
+                            base,
+                            version,
+                            data,
+                            children[&position],
+                            *notes,
+                            primary,
+                        )
+                    }
+                    store::BatchMetadata::Collections { library, counts } => {
+                        let (collections, items) = counts[&position];
+                        envelope::collection(library, base, version, data, collections, items)
+                    }
+                    store::BatchMetadata::Searches(library) => {
+                        envelope::search(library, base, version, data)
+                    }
                 };
-                successful.insert(index.clone(), item);
+                successful.insert(index.clone(), object);
                 success.insert(index, Value::from(key));
             }
             store::BatchOutcome::Unchanged(key) => {
@@ -853,13 +861,14 @@ pub(crate) async fn write(
     )
     .await
     {
-        Ok(store::ObjectMutation::Done(result)) => {
-            let items = result
-                .item_metadata
-                .as_ref()
-                .map(|metadata| (state.config.public_url.as_str(), metadata));
-            versioned_json(result.version, batch_report(result.outcomes, items))
-        }
+        Ok(store::ObjectMutation::Done(result)) => versioned_json(
+            result.version,
+            batch_report(
+                result.outcomes,
+                &state.config.public_url,
+                result.metadata.as_ref(),
+            ),
+        ),
         Ok(store::ObjectMutation::Conflict(current)) => conflict(current),
         Ok(store::ObjectMutation::Denied) => StatusCode::FORBIDDEN.into_response(),
         Ok(store::ObjectMutation::FileWriteDenied) => {
@@ -957,7 +966,15 @@ mod tests {
 
     #[test]
     fn batch_report_uses_original_indices() {
-        let data = json!({"key": "FRESH222", "version": 13, "title": "Spring"});
+        let data = json!({"key": "FRESH222", "version": 13, "name": "Spring"});
+        let library = envelope::Library {
+            kind: envelope::LibraryKind::User,
+            id: 101,
+            name: "Alice".into(),
+        };
+        let base = "https://library.example.test";
+        let search = envelope::search(&library, base, 13, data.clone());
+        let metadata = store::BatchMetadata::Searches(library);
         let changed = store::BatchOutcome::Changed {
             key: "FRESH222".into(),
             version: 13,
@@ -971,9 +988,9 @@ mod tests {
             data: None,
         });
         assert_eq!(
-            batch_report(vec![changed, unchanged, failed], None),
+            batch_report(vec![changed, unchanged, failed], base, Some(&metadata)),
             json!({
-                "successful": {"0": {"key": "FRESH222", "version": 13, "data": data}},
+                "successful": {"0": search},
                 "success": {"0": "FRESH222"},
                 "unchanged": {"1": "SAME2222"},
                 "failed": {"2": {
@@ -984,7 +1001,7 @@ mod tests {
             })
         );
         assert_eq!(
-            batch_report(vec![], None),
+            batch_report(vec![], base, None),
             json!({"successful": {}, "success": {}, "unchanged": {}, "failed": {}})
         );
     }

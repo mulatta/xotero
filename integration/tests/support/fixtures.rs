@@ -199,10 +199,17 @@ pub fn seed_listing(server: &Server) -> ApiToken {
 }
 
 pub fn seed_historical_listing(server: &Server, library: LibraryId) {
+    seed_listing_through(server, library, None);
+}
+
+pub fn seed_listing_through(server: &Server, library: LibraryId, through: Option<i64>) {
     let seed = listing_seed();
     let mut version = seed_start().get();
     let mut records: BTreeMap<(&str, String), Map<String, Value>> = BTreeMap::new();
     for write in seed["writes"].as_array().expect("seed writes") {
+        if through == Some(version) {
+            break;
+        }
         version += 1;
         let kind = match write["path_suffix"].as_str() {
             Some("/collections") => "collection",
@@ -217,6 +224,12 @@ pub fn seed_historical_listing(server: &Server, library: LibraryId) {
             data.extend(fields.clone());
             data.insert("version".to_owned(), version.into());
         }
+    }
+    if let Some(through) = through {
+        assert_eq!(
+            version, through,
+            "requested version is outside the fixture history"
+        );
     }
     let snapshot = Value::Array(
         records
