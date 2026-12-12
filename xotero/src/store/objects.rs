@@ -857,6 +857,30 @@ async fn collection_parent(
     Ok(Ok(below.then(|| parent.clone())))
 }
 
+async fn would_orphan_children(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    key: &str,
+    previous: &Value,
+    data: &Value,
+) -> sqlx::Result<bool> {
+    let before = super::child_types(previous).unwrap_or_default();
+    let after = super::child_types(data).unwrap_or_default();
+    if before.iter().all(|kind| after.contains(kind)) {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "select exists (select from object
+         where library_id = $1 and kind = 'item' and data->>'parentItem' = $2
+           and item_type <> all($3))",
+    )
+    .bind(library_id.get())
+    .bind(key)
+    .bind(after)
+    .fetch_one(conn)
+    .await
+}
+
 async fn validate_parent(
     conn: &mut PgConnection,
     library_id: LibraryId,
@@ -868,7 +892,17 @@ async fn validate_parent(
     if kind == "collection" {
         return collection_parent(conn, library_id, key, previous, data).await;
     }
-    if kind != "item" || !is_embedded_image(data) {
+    if kind != "item" {
+        return Ok(Ok(None));
+    }
+    if let Some(old) = previous.filter(|item| item["itemType"] != data["itemType"]) {
+        if would_orphan_children(conn, library_id, key, old, data).await? {
+            return Ok(Err(WriteRefusal::Item(
+                "Cannot change item type while it has incompatible children",
+            )));
+        }
+    }
+    if !is_embedded_image(data) {
         return Ok(Ok(None));
     }
     let existing = previous.filter(|item| is_embedded_image(item));

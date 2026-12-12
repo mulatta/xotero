@@ -522,7 +522,10 @@ async fn item_listing(
                     return Err(ListingFailure::Missing);
                 };
                 let data = parent.data.unwrap_or_default();
-                Some((key, child_types(&data)?))
+                Some((
+                    key,
+                    store::child_types(&data).ok_or(ListingFailure::AttachmentType)?,
+                ))
             } else {
                 None
             };
@@ -531,25 +534,6 @@ async fn item_listing(
     )
     .await
     .unwrap_or_else(IntoResponse::into_response)
-}
-
-fn child_types(data: &Value) -> Result<&'static [&'static str], ListingFailure> {
-    match data["itemType"].as_str() {
-        Some("attachment") => {
-            if data["linkMode"] == "linked_url"
-                || !matches!(
-                    data["contentType"].as_str(),
-                    Some("application/pdf" | "application/epub+zip" | "text/html")
-                )
-            {
-                return Err(ListingFailure::AttachmentType);
-            }
-            Ok(&["annotation"])
-        }
-        Some("note") => Ok(&["attachment"]),
-        Some("annotation") => Ok(&[]),
-        _ => Ok(&["note", "attachment"]),
-    }
 }
 
 pub(crate) async fn item_children(

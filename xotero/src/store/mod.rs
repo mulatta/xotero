@@ -66,6 +66,25 @@ pub enum Outcome<T> {
     Denied,
 }
 
+pub fn child_types(data: &Value) -> Option<&'static [&'static str]> {
+    match data["itemType"].as_str() {
+        Some("attachment") => {
+            if data["linkMode"] == "linked_url"
+                || !matches!(
+                    data["contentType"].as_str(),
+                    Some("application/pdf" | "application/epub+zip" | "text/html")
+                )
+            {
+                return None;
+            }
+            Some(&["annotation"])
+        }
+        Some("note") => Some(&["attachment"]),
+        Some("annotation") => Some(&[]),
+        _ => Some(&["note", "attachment"]),
+    }
+}
+
 fn is_stored_file_attachment(value: &Value) -> bool {
     value.get("itemType").and_then(Value::as_str) == Some("attachment")
         && matches!(

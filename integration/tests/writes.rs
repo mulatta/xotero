@@ -1656,6 +1656,31 @@ async fn embedded_images_follow_note_lifetime_and_group_file_grants() {
             body
         );
         let version = caller.read(&note).await.0;
+        let initial = caller.current(library).await;
+        let linked = json!({
+            "itemType": "attachment", "linkMode": "linked_url", "url": "https://example.test"
+        });
+        caller
+            .expect(
+                Method::PUT,
+                &note,
+                Some(&linked),
+                Some(version),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        let batch =
+            json!([{"key": "PICNT222", "itemType": "annotation", "annotationType": "note"}]);
+        let (after, report) = caller
+            .report(Method::POST, &items, &batch, Some(initial))
+            .await;
+        assert_eq!(codes(&report["failed"]), json!({"0": 400}));
+        assert_eq!(initial, after);
+        assert_eq!(caller.read(&note).await.0, version);
+        assert_eq!(
+            download(&caller.api, &location(&caller, &file).await).await,
+            body
+        );
         if matches!(scope, Scope::Personal) {
             let set_grants = |notes: bool, files: bool| {
                 let id = crate::support::fixtures::LISTING_KEY_ID;
@@ -1743,6 +1768,45 @@ async fn embedded_images_follow_note_lifetime_and_group_file_grants() {
                 .expect(Method::GET, url, None, None, StatusCode::NOT_FOUND)
                 .await;
         }
+    }
+}
+
+#[tokio::test]
+async fn parent_type_changes_keep_existing_children_reachable() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    let book = format!("{items}/CNVBKK22");
+    let attachment = format!("{items}/CNVAT222");
+    write_all(&caller,library,"items",&[
+        ("CNVBKK22",json!({"itemType": "book"})),
+        ("CNVNT222",json!({"itemType": "note", "parentItem": "CNVBKK22"})),
+        ("CNVIMG22",image_attachment("CNVIMG22","CNVNT222")),
+        ("CNVAT222",json!({
+            "itemType": "attachment", "contentType": "application/pdf", "linkMode": "imported_file"
+        })),
+        ("CNVANN22",json!({"itemType": "annotation", "annotationType": "note", "parentItem": "CNVAT222"}))
+    ]).await;
+    let batch = json!([
+        {"key": "CNVBKK22", "itemType": "note"},
+        {"key": "CNVAT222", "itemType": "book"},
+        {"key": "CNVBKK22", "itemType": "report"}
+    ]);
+    let before = caller.current(library).await;
+    let (after, report) = caller
+        .report(Method::POST, &items, &batch, Some(before))
+        .await;
+    assert_eq!(codes(&report["failed"]), json!({"0": 400, "1": 400}));
+    assert_eq!(after, before + 1);
+    assert_eq!(caller.read(&book).await.1["itemType"], "report");
+    assert_eq!(caller.read(&attachment).await.1["itemType"], "attachment");
+    for key in ["CNVBKK22", "CNVNT222", "CNVAT222"] {
+        let path = format!("{items}/{key}/children");
+        let children = caller
+            .expect(Method::GET, &path, None, None, StatusCode::OK)
+            .await;
+        assert_eq!(children.response.json().as_array().unwrap().len(), 1);
     }
 }
 
