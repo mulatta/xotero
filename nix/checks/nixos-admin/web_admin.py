@@ -7,9 +7,9 @@ import json
 import os
 import selectors
 import signal
+import socket
 import subprocess
 import threading
-import socket
 import time
 import urllib.parse
 
@@ -81,7 +81,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self):
         self.forward()
 
-    def log_message(self, *args):
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
     def forward(self):
@@ -131,9 +131,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 
 def post_upload(authorization, content):
     url = urllib.parse.urlsplit(authorization["url"])
-    body = (
-        authorization["prefix"].encode() + content + authorization["suffix"].encode()
-    )
+    body = authorization["prefix"].encode() + content + authorization["suffix"].encode()
     with contextlib.closing(
         http.client.HTTPConnection(url.hostname, url.port, timeout=25)
     ) as client:
@@ -157,6 +155,7 @@ def request(
     extra=(),
     body=None,
 ):
+    assert proxy is not None
     with contextlib.closing(
         http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=25)
     ) as client:
@@ -305,6 +304,7 @@ try:
         stderr=subprocess.STDOUT,
         bufsize=0,
     )
+    assert server.stdout is not None
     with selectors.DefaultSelector() as observer:
         observer.register(server.stdout, selectors.EVENT_READ)
         while True:
@@ -315,13 +315,13 @@ try:
             if b"xotero listening" in line:
                 break
 
-    def drain_server_log():
+    def drain_server_log(output):
         # Real HTTP/race coverage emits more than a pipe buffer of diagnostics.
         # Drain continuously so log backpressure cannot masquerade as API hangs.
-        while chunk := server.stdout.read(65536):
+        while chunk := output.read(65536):
             server_output.extend(chunk)
 
-    server_log_thread = threading.Thread(target=drain_server_log)
+    server_log_thread = threading.Thread(target=drain_server_log, args=(server.stdout,))
     server_log_thread.start()
     proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
     proxy_thread = threading.Thread(target=proxy.serve_forever)
@@ -333,9 +333,7 @@ try:
     )
     assert sql(startup_snapshot) == preserved
     assert (
-        sql(
-            "select version,checksum from _sqlx_migrations order by version"
-        )
+        sql("select version,checksum from _sqlx_migrations order by version")
         == baseline_checksums
     )
     assert sql("select version from _sqlx_migrations") == [(1,)]
@@ -407,16 +405,18 @@ try:
     assert request("POST", "/xotero/web/session", alien, csrf)[0] == 403
     assert request("POST", "/xotero/web/session", jar, "0" * 64)[0] == 403
     before = sql("select count(*) from api_keys")[0][0]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        with connect() as blocker:
-            family_lock(blocker, jar)
-            futures = [
-                executor.submit(request, "POST", "/xotero/web/session", jar, csrf)
-                for _ in range(2)
-            ]
-            wait_edge(blocker.info.backend_pid, 2)
-            blocker.commit()
-            outcomes = [future.result()[0] for future in futures]
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
+        connect() as blocker,
+    ):
+        family_lock(blocker, jar)
+        futures = [
+            executor.submit(request, "POST", "/xotero/web/session", jar, csrf)
+            for _ in range(2)
+        ]
+        wait_edge(blocker.info.backend_pid, 2)
+        blocker.commit()
+        outcomes = [future.result()[0] for future in futures]
     assert sorted(outcomes) == [200, 403], outcomes
     assert sql("select count(*) from api_keys")[0][0] == before + 1
     receipts["one_use_browser_bound_concurrent"] = True
@@ -458,16 +458,18 @@ try:
     jar, csrf = login()
     one, c1 = challenge(jar)
     two, c2 = challenge(jar)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        with connect() as blocker:
-            family_lock(blocker, jar)
-            futures = [
-                executor.submit(request, "POST", "/xotero/web/session", j, c)
-                for j, c in ((one, c1), (two, c2))
-            ]
-            wait_edge(blocker.info.backend_pid, 2)
-            blocker.commit()
-            outcomes = [future.result()[0] for future in futures]
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
+        connect() as blocker,
+    ):
+        family_lock(blocker, jar)
+        futures = [
+            executor.submit(request, "POST", "/xotero/web/session", j, c)
+            for j, c in ((one, c1), (two, c2))
+        ]
+        wait_edge(blocker.info.backend_pid, 2)
+        blocker.commit()
+        outcomes = [future.result()[0] for future in futures]
     assert outcomes == [200, 200], outcomes
     assert sql(
         "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
@@ -479,16 +481,18 @@ try:
         "select api_key_id from web_sessions where token_hash=%s", (token_hash(jar),)
     )[0][0]
     rotating, challenge_csrf = challenge(jar)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        with connect() as blocker:
-            family_lock(blocker, jar)
-            rotating_future = executor.submit(
-                request, "POST", "/xotero/web/session", rotating, challenge_csrf
-            )
-            logout_future = executor.submit(logout, jar, csrf)
-            wait_edge(blocker.info.backend_pid, 2)
-            blocker.commit()
-            outcomes = [rotating_future.result()[0], logout_future.result()]
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
+        connect() as blocker,
+    ):
+        family_lock(blocker, jar)
+        rotating_future = executor.submit(
+            request, "POST", "/xotero/web/session", rotating, challenge_csrf
+        )
+        logout_future = executor.submit(logout, jar, csrf)
+        wait_edge(blocker.info.backend_pid, 2)
+        blocker.commit()
+        outcomes = [rotating_future.result()[0], logout_future.result()]
     assert sorted(outcomes) in ([200, 403], [200, 204]), outcomes
     assert sql("select revoked_at is not null from api_keys where id=%s", (key,)) == [
         (True,)
@@ -522,65 +526,67 @@ try:
     receipts["prebody_singleton_boundary"] = True
     for mutation in ("expiry", "key", "disabled", "mapping"):
         jar, csrf = login()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            with connect() as blocker:
-                blocker.execute("select id from library where id=1 for update")
-                future = executor.submit(logout, jar, csrf)
-                wait_edge(blocker.info.backend_pid)
-                if mutation == "expiry":
-                    blocker.execute(
-                        """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
+        with (
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+            connect() as blocker,
+        ):
+            blocker.execute("select id from library where id=1 for update")
+            future = executor.submit(logout, jar, csrf)
+            wait_edge(blocker.info.backend_pid)
+            if mutation == "expiry":
+                blocker.execute(
+                    """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
                         expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-                        (token_hash(jar),),
-                    )
-                elif mutation == "key":
-                    blocker.execute(
-                        """update api_keys set revoked_at=clock_timestamp() where id=
+                    (token_hash(jar),),
+                )
+            elif mutation == "key":
+                blocker.execute(
+                    """update api_keys set revoked_at=clock_timestamp() where id=
                         (select api_key_id from web_sessions where token_hash=%s)""",
-                        (token_hash(jar),),
-                    )
-                elif mutation == "disabled":
-                    blocker.execute(
-                        "update users set disabled_at=clock_timestamp() where id=101"
-                    )
-                else:
-                    blocker.execute(
-                        "update external_identities set user_id=202 where subject='owner'"
-                    )
-                blocker.commit()
-                assert future.result(timeout=25) == 403, mutation
+                    (token_hash(jar),),
+                )
+            elif mutation == "disabled":
+                blocker.execute(
+                    "update users set disabled_at=clock_timestamp() where id=101"
+                )
+            else:
+                blocker.execute(
+                    "update external_identities set user_id=202 where subject='owner'"
+                )
+            blocker.commit()
+            assert future.result(timeout=25) == 403, mutation
         sql("update users set disabled_at=null where id=101")
         sql("update external_identities set user_id=101 where subject='owner'")
     receipts["live_expiry_key_disabled_mapping_after_wait"] = True
     for mutation in ("disabled", "mapping", "challenge-expiry"):
         jar, csrf = challenge()
         before = sql("select count(*) from api_keys")[0][0]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            with connect() as blocker:
-                if mutation == "challenge-expiry":
-                    family_lock(blocker, jar)
-                else:
-                    blocker.execute("select id from library where id=1 for update")
-                future = executor.submit(
-                    request, "POST", "/xotero/web/session", jar, csrf
+        with (
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+            connect() as blocker,
+        ):
+            if mutation == "challenge-expiry":
+                family_lock(blocker, jar)
+            else:
+                blocker.execute("select id from library where id=1 for update")
+            future = executor.submit(request, "POST", "/xotero/web/session", jar, csrf)
+            wait_edge(blocker.info.backend_pid)
+            if mutation == "disabled":
+                blocker.execute(
+                    "update users set disabled_at=clock_timestamp() where id=101"
                 )
-                wait_edge(blocker.info.backend_pid)
-                if mutation == "disabled":
-                    blocker.execute(
-                        "update users set disabled_at=clock_timestamp() where id=101"
-                    )
-                elif mutation == "mapping":
-                    blocker.execute(
-                        "update external_identities set user_id=202 where subject='owner'"
-                    )
-                else:
-                    blocker.execute(
-                        """update web_challenges set expires_at=clock_timestamp()-interval '1 hour'
+            elif mutation == "mapping":
+                blocker.execute(
+                    "update external_identities set user_id=202 where subject='owner'"
+                )
+            else:
+                blocker.execute(
+                    """update web_challenges set expires_at=clock_timestamp()-interval '1 hour'
                         where token_hash=%s""",
-                        (hashlib.sha256(csrf.encode()).digest(),),
-                    )
-                blocker.commit()
-                assert future.result(timeout=25)[0] == 403, mutation
+                    (hashlib.sha256(csrf.encode()).digest(),),
+                )
+            blocker.commit()
+            assert future.result(timeout=25)[0] == 403, mutation
         assert sql("select count(*) from api_keys")[0][0] == before
         sql("update users set disabled_at=null where id=101")
         sql("update external_identities set user_id=101 where subject='owner'")
@@ -588,20 +594,22 @@ try:
     jar, csrf = login()
     jar, challenge_csrf = challenge(jar)
     before = sql("select count(*) from api_keys")[0][0]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        with connect() as blocker:
-            blocker.execute("select id from library where id=1 for update")
-            future = executor.submit(
-                request, "POST", "/xotero/web/session", jar, challenge_csrf
-            )
-            wait_edge(blocker.info.backend_pid)
-            blocker.execute(
-                """update api_keys set revoked_at=clock_timestamp() where id=
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute("select id from library where id=1 for update")
+        future = executor.submit(
+            request, "POST", "/xotero/web/session", jar, challenge_csrf
+        )
+        wait_edge(blocker.info.backend_pid)
+        blocker.execute(
+            """update api_keys set revoked_at=clock_timestamp() where id=
                 (select api_key_id from web_sessions where token_hash=%s)""",
-                (token_hash(jar),),
-            )
-            blocker.commit()
-            assert future.result(timeout=25)[0] == 200
+            (token_hash(jar),),
+        )
+        blocker.commit()
+        assert future.result(timeout=25)[0] == 200
     assert sql("select count(*) from api_keys")[0][0] == before + 1
     assert sql(
         "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
@@ -852,7 +860,7 @@ try:
             for row in listed
         )
         assert managed_key["id"] in [row["id"] for row in listed]
-        assert not set(row["id"] for row in listed).intersection(
+        assert not {row["id"] for row in listed}.intersection(
             row[0] for row in sql("select api_key_id from web_sessions")
         )
         assert managed_key["token"].encode() not in body
@@ -1157,62 +1165,62 @@ try:
         library = created["libraryID"] if mutation != "role" else 1
         route = "/xotero/me/keys" if mutation != "role" else target_path + "/keys"
         before = sql("select count(*) from api_keys")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            with connect() as blocker:
-                blocker.execute(
-                    "select id from library where id=%s for update", (library,)
-                )
-                future = executor.submit(
-                    key_api, "GET", route, None, None, race_jar, race_csrf
-                )
-                wait_edge(blocker.info.backend_pid)
-                edges = sql(
-                    """select pid,%s=any(pg_blocking_pids(pid)) from pg_stat_activity
+        with (
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+            connect() as blocker,
+        ):
+            blocker.execute("select id from library where id=%s for update", (library,))
+            future = executor.submit(
+                key_api, "GET", route, None, None, race_jar, race_csrf
+            )
+            wait_edge(blocker.info.backend_pid)
+            edges = sql(
+                """select pid,%s=any(pg_blocking_pids(pid)) from pg_stat_activity
                     where %s=any(pg_blocking_pids(pid))""",
-                    (blocker.info.backend_pid, blocker.info.backend_pid),
-                )
-                match mutation:
-                    case "session":
-                        blocker.execute(
-                            "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-                            (token_hash(race_jar),),
-                        )
-                    case "key":
-                        blocker.execute(
-                            """update api_keys set revoked_at=clock_timestamp() where id=
+                (blocker.info.backend_pid, blocker.info.backend_pid),
+            )
+            match mutation:
+                case "session":
+                    blocker.execute(
+                        "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
+                        (token_hash(race_jar),),
+                    )
+                case "key":
+                    blocker.execute(
+                        """update api_keys set revoked_at=clock_timestamp() where id=
                             (select api_key_id from web_sessions where token_hash=%s)""",
-                            (token_hash(race_jar),),
-                        )
-                    case "mapping":
-                        blocker.execute(
-                            "update external_identities set user_id=202 where subject='provisioned'"
-                        )
-                    case "disabled":
-                        blocker.execute(
-                            "update users set disabled_at=clock_timestamp() where id=%s",
-                            (actor,),
-                        )
-                    case "association":
-                        blocker.execute(
-                            "update web_sessions set api_key_id=%s where token_hash=%s",
-                            (survivor["id"], token_hash(race_jar)),
-                        )
-                    case "role":
-                        blocker.execute("delete from instance_admins where user_id=101")
-                blocker.commit()
-                result = future.result(timeout=25)
-                assert result[0] == (403 if mutation == "role" else 401), (
-                    mutation,
-                    result,
-                )
-                key_races.append(
-                    {
-                        "case": mutation,
-                        "blocker": blocker.info.backend_pid,
-                        "contenders": edges,
-                        "status": result[0],
-                    }
-                )
+                        (token_hash(race_jar),),
+                    )
+                case "mapping":
+                    blocker.execute(
+                        "update external_identities set user_id=202 where subject='provisioned'"
+                    )
+                case "disabled":
+                    blocker.execute(
+                        "update users set disabled_at=clock_timestamp() where id=%s",
+                        (actor,),
+                    )
+                case "association":
+                    blocker.execute(
+                        "update web_sessions set api_key_id=%s where token_hash=%s",
+                        (survivor["id"], token_hash(race_jar)),
+                    )
+                case "role":
+                    blocker.execute("delete from instance_admins where user_id=101")
+            blocker.commit()
+            result = future.result(timeout=25)
+            assert result[0] == (403 if mutation == "role" else 401), (
+                mutation,
+                result,
+            )
+            key_races.append(
+                {
+                    "case": mutation,
+                    "blocker": blocker.info.backend_pid,
+                    "contenders": edges,
+                    "status": result[0],
+                }
+            )
         assert sql("select count(*) from api_keys") == before
         sql("update users set disabled_at=null where id=%s", (actor,))
         sql(
@@ -1556,68 +1564,70 @@ try:
 
     version = before[0][0]
     race_audit = sql("select coalesce(max(id),0) from audit_events")[0][0]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        with connect() as blocker:
-            blocker.execute(
-                "select id from library where id=%s for update", (transition_lib,)
-            )
-            futures = [
-                executor.submit(
-                    request,
-                    "POST",
-                    transition_path + "/owner",
-                    group_owner,
-                    group_owner_csrf,
-                    body={"ownerUserID": 202},
-                    extra=[("If-Match", '"' + str(version) + '"')],
-                ),
-                executor.submit(
-                    request,
-                    "DELETE",
-                    transition_path + "/members/202",
-                    group_owner,
-                    group_owner_csrf,
-                    extra=[("If-Match", '"' + str(version) + '"')],
-                ),
-            ]
-            # PostgreSQL's tuple queue may place the second waiter behind the
-            # first. Both must be observed in the exact blocker's lock graph.
-            graph = f"""with recursive waiters(pid) as (
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute(
+            "select id from library where id=%s for update", (transition_lib,)
+        )
+        futures = [
+            executor.submit(
+                request,
+                "POST",
+                transition_path + "/owner",
+                group_owner,
+                group_owner_csrf,
+                body={"ownerUserID": 202},
+                extra=[("If-Match", '"' + str(version) + '"')],
+            ),
+            executor.submit(
+                request,
+                "DELETE",
+                transition_path + "/members/202",
+                group_owner,
+                group_owner_csrf,
+                extra=[("If-Match", '"' + str(version) + '"')],
+            ),
+        ]
+        # PostgreSQL's tuple queue may place the second waiter behind the
+        # first. Both must be observed in the exact blocker's lock graph.
+        graph = f"""with recursive waiters(pid) as (
                 select pid from pg_stat_activity where {blocker.info.backend_pid}=any(pg_blocking_pids(pid))
                 union select a.pid from pg_stat_activity a join waiters w
                     on w.pid=any(pg_blocking_pids(a.pid))
                 ) select a.pid,pg_blocking_pids(a.pid),a.query,a.wait_event_type
                 from pg_stat_activity a join waiters w on a.pid=w.pid
                 where a.datname=current_database()"""
-            try:
-                with connect(autocommit=True) as observer:
-                    observer.execute(
-                        """do $$declare deadline timestamptz:=clock_timestamp()+interval '10 seconds';
+        try:
+            with connect(autocommit=True) as observer:
+                observer.execute(
+                    """do $$declare deadline timestamptz:=clock_timestamp()+interval '10 seconds';
                         begin loop
                         exit when (select count(*) from ("""
-                        + graph
-                        + """) edges
+                    + graph
+                    + """) edges
                             where query='select id from library where id=$1 for update' and wait_event_type='Lock')=2;
                         if clock_timestamp()>deadline then raise exception 'missing two transition library waiters'; end if;
                         perform pg_stat_clear_snapshot();
                         end loop; end$$"""
-                    )
-            finally:
-                transition_edges = sql(graph)
-                print(
-                    "CHECKPOINT18_LOCK_GRAPH "
-                    + json.dumps(
-                        {
-                            "blocker": blocker.info.backend_pid,
-                            "library": transition_lib,
-                            "edges": transition_edges,
-                        }
-                    ),
-                    flush=True,
                 )
-            assert len(transition_edges) == 2, transition_edges
-            blocker.commit()
-            statuses = [future.result(timeout=25)[0] for future in futures]
+        finally:
+            transition_edges = sql(graph)
+            print(
+                "CHECKPOINT18_LOCK_GRAPH "
+                + json.dumps(
+                    {
+                        "blocker": blocker.info.backend_pid,
+                        "library": transition_lib,
+                        "edges": transition_edges,
+                    }
+                ),
+                flush=True,
+            )
+        assert len(transition_edges) == 2, transition_edges
+        blocker.commit()
+        statuses = [future.result(timeout=25)[0] for future in futures]
     assert statuses.count(204) == 1 and all(
         status in (204, 409, 412, 403) for status in statuses
     ), statuses
@@ -1662,24 +1672,26 @@ try:
         ("POST", "/owner", {"ownerUserID": 202}),
     ):
         version = sql("select version from groups where id=%s", (transition_gid,))[0][0]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            with connect() as blocker:
-                blocker.execute("select id from users where id=202 for update")
-                future = executor.submit(
-                    request,
-                    method,
-                    transition_path + suffix,
-                    group_owner,
-                    group_owner_csrf,
-                    body=payload,
-                    extra=[("If-Match", '"' + str(version) + '"')],
-                )
-                wait_edge(blocker.info.backend_pid)
-                blocker.execute(
-                    "update users set disabled_at=clock_timestamp() where id=202"
-                )
-                blocker.commit()
-                assert future.result(timeout=25)[0] == 409
+        with (
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+            connect() as blocker,
+        ):
+            blocker.execute("select id from users where id=202 for update")
+            future = executor.submit(
+                request,
+                method,
+                transition_path + suffix,
+                group_owner,
+                group_owner_csrf,
+                body=payload,
+                extra=[("If-Match", '"' + str(version) + '"')],
+            )
+            wait_edge(blocker.info.backend_pid)
+            blocker.execute(
+                "update users set disabled_at=clock_timestamp() where id=202"
+            )
+            blocker.commit()
+            assert future.result(timeout=25)[0] == 409
         sql("update users set disabled_at=null where id=202")
         transition_races.append(
             {"race": "target disablement", "method": method, "status": 409}
@@ -1885,30 +1897,32 @@ try:
     )
 
     version = sql("select version from groups where id=%s", (transition_gid,))[0][0]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        with connect() as blocker:
-            blocker.execute(
-                "select user_id from group_memberships where group_id=%s and user_id=202 for update",
-                (transition_gid,),
-            )
-            future = executor.submit(
-                request,
-                "PUT",
-                transition_path + "/members/202",
-                group_owner,
-                group_owner_csrf,
-                body={"role": "admin"},
-                extra=[("If-Match", '"' + str(version) + '"')],
-            )
-            wait_edge(blocker.info.backend_pid)
-            blocked = sql(
-                "select pid from pg_stat_activity where %s=any(pg_blocking_pids(pid))",
-                (blocker.info.backend_pid,),
-            )
-            assert len(blocked) == 1, blocked
-            assert sql("select pg_cancel_backend(%s)", (blocked[0][0],)) == [(True,)]
-            assert future.result(timeout=25)[0] == 503
-            blocker.commit()
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute(
+            "select user_id from group_memberships where group_id=%s and user_id=202 for update",
+            (transition_gid,),
+        )
+        future = executor.submit(
+            request,
+            "PUT",
+            transition_path + "/members/202",
+            group_owner,
+            group_owner_csrf,
+            body={"role": "admin"},
+            extra=[("If-Match", '"' + str(version) + '"')],
+        )
+        wait_edge(blocker.info.backend_pid)
+        blocked = sql(
+            "select pid from pg_stat_activity where %s=any(pg_blocking_pids(pid))",
+            (blocker.info.backend_pid,),
+        )
+        assert len(blocked) == 1, blocked
+        assert sql("select pg_cancel_backend(%s)", (blocked[0][0],)) == [(True,)]
+        assert future.result(timeout=25)[0] == 503
+        blocker.commit()
     assert sql(
         "select role from group_memberships where group_id=%s and user_id=202",
         (transition_gid,),
@@ -2095,25 +2109,27 @@ try:
     )
     group_receipts["owner_admin_member_management_matrix"] = True
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        with connect() as blocker:
-            blocker.execute("select id from library where id=%s for update", (glib,))
-            future = executor.submit(
-                group_api,
-                "PATCH",
-                group_path,
-                {"name": "Demoted"},
-                group_member,
-                group_member_csrf,
-                3,
-            )
-            wait_edge(blocker.info.backend_pid)
-            blocker.execute(
-                "update group_memberships set role='member' where group_id=%s and user_id=202",
-                (gid,),
-            )
-            blocker.commit()
-            assert future.result(timeout=25)[0] == 403
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute("select id from library where id=%s for update", (glib,))
+        future = executor.submit(
+            group_api,
+            "PATCH",
+            group_path,
+            {"name": "Demoted"},
+            group_member,
+            group_member_csrf,
+            3,
+        )
+        wait_edge(blocker.info.backend_pid)
+        blocker.execute(
+            "update group_memberships set role='member' where group_id=%s and user_id=202",
+            (gid,),
+        )
+        blocker.commit()
+        assert future.result(timeout=25)[0] == 403
     assert sql("select name,version from groups where id=%s", (gid,)) == [
         ("Managed private group", 3)
     ]
@@ -2320,60 +2336,58 @@ try:
         ("library_binding", 409),
         ("version", 412),
     ):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            with connect() as blocker:
-                blocker.execute(
-                    "select id from library where id=%s for update", (glib,)
-                )
-                future = executor.submit(
-                    group_api,
-                    "PATCH",
-                    group_admin_path,
-                    {"name": "Wait loser"},
-                    jar,
-                    csrf,
-                    3,
-                )
-                wait_edge(blocker.info.backend_pid)
-                match mutation:
-                    case "owner_disabled":
-                        blocker.execute(
-                            "update users set disabled_at=clock_timestamp() where id=%s",
-                            (target,),
-                        )
-                    case "library_binding":
-                        blocker.execute(
-                            "update groups set library_id=9090 where id=%s", (gid,)
-                        )
-                    case "version":
-                        blocker.execute(
-                            "update groups set version=4 where id=%s", (gid,)
-                        )
-                blocker.commit()
-                result = future.result(timeout=25)
-                assert result[0] == expected, (mutation, result)
+        with (
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+            connect() as blocker,
+        ):
+            blocker.execute("select id from library where id=%s for update", (glib,))
+            future = executor.submit(
+                group_api,
+                "PATCH",
+                group_admin_path,
+                {"name": "Wait loser"},
+                jar,
+                csrf,
+                3,
+            )
+            wait_edge(blocker.info.backend_pid)
+            match mutation:
+                case "owner_disabled":
+                    blocker.execute(
+                        "update users set disabled_at=clock_timestamp() where id=%s",
+                        (target,),
+                    )
+                case "library_binding":
+                    blocker.execute(
+                        "update groups set library_id=9090 where id=%s", (gid,)
+                    )
+                case "version":
+                    blocker.execute("update groups set version=4 where id=%s", (gid,))
+            blocker.commit()
+            result = future.result(timeout=25)
+            assert result[0] == expected, (mutation, result)
         sql("update users set disabled_at=null where id=%s", (target,))
         sql("update groups set library_id=%s,version=3 where id=%s", (glib, gid))
     sql("delete from library where id=9090")
     group_receipts["postwait_owner_library_version_original_binding"] = True
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        with connect() as blocker:
-            blocker.execute("select id from users where id=202 for update")
-            future = executor.submit(
-                group_api,
-                "POST",
-                "/xotero/admin/groups",
-                {"name": "Disabled create contender", "ownerUserID": 202},
-                jar,
-                csrf,
-            )
-            wait_edge(blocker.info.backend_pid)
-            blocker.execute(
-                "update users set disabled_at=clock_timestamp() where id=202"
-            )
-            blocker.commit()
-            assert future.result(timeout=25)[0] == 409
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute("select id from users where id=202 for update")
+        future = executor.submit(
+            group_api,
+            "POST",
+            "/xotero/admin/groups",
+            {"name": "Disabled create contender", "ownerUserID": 202},
+            jar,
+            csrf,
+        )
+        wait_edge(blocker.info.backend_pid)
+        blocker.execute("update users set disabled_at=clock_timestamp() where id=202")
+        blocker.commit()
+        assert future.result(timeout=25)[0] == 409
     assert sql("select id from groups where name='Disabled create contender'") == []
     sql("update users set disabled_at=null where id=202")
     group_receipts["disabled_owner_create_after_observed_user_wait"] = True
@@ -2854,26 +2868,28 @@ try:
     timed_jar, timed_csrf = login(user="second", user_id=202)
     live_version = (("If-Unmodified-Since-Version", str(updated["version"])),)
     lib_version = sql("select version from library where id=22")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        with connect() as blocker:
-            blocker.execute("select id from library where id=22 for update")
-            future = executor.submit(
-                web_edit,
-                "PATCH",
-                item_path,
-                {"title": "Revoked while waiting"},
-                timed_jar,
-                timed_csrf,
-                origin,
-                live_version,
-            )
-            wait_edge(blocker.info.backend_pid)
-            blocker.execute(
-                "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-                (token_hash(timed_jar),),
-            )
-            blocker.commit()
-            assert future.result(timeout=25)[0] == 403
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute("select id from library where id=22 for update")
+        future = executor.submit(
+            web_edit,
+            "PATCH",
+            item_path,
+            {"title": "Revoked while waiting"},
+            timed_jar,
+            timed_csrf,
+            origin,
+            live_version,
+        )
+        wait_edge(blocker.info.backend_pid)
+        blocker.execute(
+            "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
+            (token_hash(timed_jar),),
+        )
+        blocker.commit()
+        assert future.result(timeout=25)[0] == 403
     assert (
         web_edit("PATCH", item_path, patch, timed_jar, timed_csrf, extra=live_version)[
             0
@@ -2960,17 +2976,19 @@ try:
     assert web_read(requested_group, web_owner)[0] == 403
     assert web_read(file_path, web_owner)[0] == 403
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        with connect() as blocker:
-            blocker.execute(
-                "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-                (token_hash(web_member),),
-            )
-            future = executor.submit(web_read, file_path)
-            wait_edge(blocker.info.backend_pid)
-            blocker.commit()
-            status, _, headers = future.result(timeout=25)
-            assert status == 403 and headers["Location"] is None
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute(
+            "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
+            (token_hash(web_member),),
+        )
+        future = executor.submit(web_read, file_path)
+        wait_edge(blocker.info.backend_pid)
+        blocker.commit()
+        status, _, headers = future.result(timeout=25)
+        assert status == 403 and headers["Location"] is None
     assert web_read(requested_group)[0] == 401
 
     assert logout(web_owner, web_owner_csrf) == 204
@@ -3085,30 +3103,32 @@ try:
         + " from pending_uploads where library_id=%s order by token_hash",
         (glib,),
     )
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        with connect() as blocker:
-            blocker.execute(
-                "select pg_advisory_xact_lock(1481593922,hashtext(%s))",
-                (registered_blob,),
-            )
-            deletion = executor.submit(
-                group_api, "DELETE", group_path, None, group_owner, group_owner_csrf, 7
-            )
-            wait_edge(blocker.info.backend_pid)
-            deleting_pid = sql(
-                "select pid from pg_stat_activity where %s=any(pg_blocking_pids(pid))",
-                (blocker.info.backend_pid,),
-            )[0][0]
-            registration = executor.submit(
-                data_call,
-                "POST",
-                f"/groups/{gid}/items/PENDNG22/file",
-                urllib.parse.urlencode({"upload": pending}),
-            )
-            wait_edge(deleting_pid)
-            blocker.commit()
-            assert deletion.result(timeout=25)[0] == 204
-            assert registration.result(timeout=25)[0] in (403, 404)
+    with (
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
+        connect() as blocker,
+    ):
+        blocker.execute(
+            "select pg_advisory_xact_lock(1481593922,hashtext(%s))",
+            (registered_blob,),
+        )
+        deletion = executor.submit(
+            group_api, "DELETE", group_path, None, group_owner, group_owner_csrf, 7
+        )
+        wait_edge(blocker.info.backend_pid)
+        deleting_pid = sql(
+            "select pid from pg_stat_activity where %s=any(pg_blocking_pids(pid))",
+            (blocker.info.backend_pid,),
+        )[0][0]
+        registration = executor.submit(
+            data_call,
+            "POST",
+            f"/groups/{gid}/items/PENDNG22/file",
+            urllib.parse.urlencode({"upload": pending}),
+        )
+        wait_edge(deleting_pid)
+        blocker.commit()
+        assert deletion.result(timeout=25)[0] == 204
+        assert registration.result(timeout=25)[0] in (403, 404)
     assert group_api("GET")[0] == 404
     assert sql("select id from library where id=%s", (glib,)) == []
     assert sql("select user_id from group_memberships where group_id=%s", (gid,)) == []
@@ -3148,6 +3168,7 @@ try:
     )
     cleanup = subprocess.run(
         ["xotero", "maintenance", "gc", "--once"],
+        check=False,
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -3477,50 +3498,52 @@ try:
 
     for mutation in ("role", "session", "key", "mapping", "disabled", "expiry"):
         race_jar, race_csrf = login()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            with connect() as blocker:
-                blocker.execute("select id from library where id=1 for update")
-                future = executor.submit(
-                    admin,
-                    "PATCH",
-                    target_path,
-                    {"displayName": "Stale"},
-                    race_jar,
-                    race_csrf,
-                )
-                wait_edge(blocker.info.backend_pid)
-                match mutation:
-                    case "role":
-                        blocker.execute("delete from instance_admins where user_id=101")
-                    case "session":
-                        blocker.execute(
-                            "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-                            (token_hash(race_jar),),
-                        )
-                    case "key":
-                        blocker.execute(
-                            """update api_keys set revoked_at=clock_timestamp() where id=
+        with (
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+            connect() as blocker,
+        ):
+            blocker.execute("select id from library where id=1 for update")
+            future = executor.submit(
+                admin,
+                "PATCH",
+                target_path,
+                {"displayName": "Stale"},
+                race_jar,
+                race_csrf,
+            )
+            wait_edge(blocker.info.backend_pid)
+            match mutation:
+                case "role":
+                    blocker.execute("delete from instance_admins where user_id=101")
+                case "session":
+                    blocker.execute(
+                        "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
+                        (token_hash(race_jar),),
+                    )
+                case "key":
+                    blocker.execute(
+                        """update api_keys set revoked_at=clock_timestamp() where id=
                             (select api_key_id from web_sessions where token_hash=%s)""",
-                            (token_hash(race_jar),),
-                        )
-                    case "mapping":
-                        blocker.execute(
-                            "update external_identities set user_id=202 where subject='owner'"
-                        )
-                    case "disabled":
-                        blocker.execute(
-                            "update users set disabled_at=clock_timestamp() where id=101"
-                        )
-                    case "expiry":
-                        blocker.execute(
-                            """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
+                        (token_hash(race_jar),),
+                    )
+                case "mapping":
+                    blocker.execute(
+                        "update external_identities set user_id=202 where subject='owner'"
+                    )
+                case "disabled":
+                    blocker.execute(
+                        "update users set disabled_at=clock_timestamp() where id=101"
+                    )
+                case "expiry":
+                    blocker.execute(
+                        """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
                             expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-                            (token_hash(race_jar),),
-                        )
-                blocker.commit()
-                assert future.result(timeout=25)[0] == (
-                    403 if mutation == "role" else 401
-                ), mutation
+                        (token_hash(race_jar),),
+                    )
+            blocker.commit()
+            assert future.result(timeout=25)[0] == (
+                403 if mutation == "role" else 401
+            ), mutation
         assert sql("select display_name from users where id=%s", (target,)) == [
             ("Renamed",)
         ]
@@ -3742,7 +3765,8 @@ try:
     )
     subprocess.run(
         ["xotero", "migrate"],
-        env=os.environ | {"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database},
+        env=os.environ
+        | {"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + sequence_database},
         check=True,
     )
 
@@ -3771,8 +3795,16 @@ try:
     environment.pop("XOTERO_RECOVERY_USER_ID", None)
     subprocess.run(
         [
-            "xotero", "init", "--username", "owner", "--display-name", "Owner",
-            "--oidc-issuer", "https://id.example.test", "--oidc-subject", "owner",
+            "xotero",
+            "init",
+            "--username",
+            "owner",
+            "--display-name",
+            "Owner",
+            "--oidc-issuer",
+            "https://id.example.test",
+            "--oidc-subject",
+            "owner",
         ],
         env=environment,
         check=True,
@@ -3786,6 +3818,7 @@ try:
         stderr=subprocess.STDOUT,
         bufsize=0,
     )
+    assert server.stdout is not None
     with selectors.DefaultSelector() as observer:
         observer.register(server.stdout, selectors.EVENT_READ)
         while True:
@@ -3795,7 +3828,7 @@ try:
             server_output.extend(line)
             if b"xotero listening" in line:
                 break
-    server_log_thread = threading.Thread(target=drain_server_log)
+    server_log_thread = threading.Thread(target=drain_server_log, args=(server.stdout,))
     server_log_thread.start()
     assert sequence_sql("select pg_get_serial_sequence('users','id')") == [
         ("public.users_id_checkpoint20",)
