@@ -96,7 +96,10 @@ fn base64(value: &str) -> bool {
 }
 
 fn decode_base64(value: &str) -> Vec<u8> {
-    assert!(base64(value) && value.len() % 4 == 0, "base64 {value:?}");
+    assert!(
+        base64(value) && value.len().is_multiple_of(4),
+        "base64 {value:?}"
+    );
     let digit = |byte: u8| -> u32 {
         u32::from(match byte {
             b'A'..=b'Z' => byte - b'A',

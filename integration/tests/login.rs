@@ -879,7 +879,7 @@ async fn web_login_without_the_session_cookie_replaces_the_live_session() {
     let (browser, first) = web_login(&api, &origin, &[]).await;
     assert_eq!(first.status, StatusCode::OK, "{first:?}");
 
-    let (_, lost) = web_login(&api, &origin, &[browser.clone()]).await;
+    let (_, lost) = web_login(&api, &origin, std::slice::from_ref(&browser)).await;
     let (_, forged) = web_login(
         &api,
         &origin,
