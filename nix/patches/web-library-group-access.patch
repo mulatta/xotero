@@ -1,0 +1,41 @@
+--- a/src/js/component/loader.jsx
++++ b/src/js/component/loader.jsx
+@@ -72,0 +73 @@
++	const [groupDenied, setGroupDenied] = useState(false);
+@@ -89,2 +90,15 @@
+-		if (!tagColors) {
+-			dispatch(fetchLibrarySettings(libraryKey, 'tagColors'));
++		const loadCollections = () => {
++			if (!isReader) {
++				dispatch(fetchAllCollections(libraryKey));
++			}
++		};
++		const settings = !tagColors && dispatch(fetchLibrarySettings(libraryKey, 'tagColors'));
++		if (settings && libraryKey?.startsWith('g')) {
++			settings.then(loadCollections, error => {
++				if (error?.response?.status !== 403) {
++					throw error;
++				}
++				setGroupDenied(true);
++			});
++		} else {
++			loadCollections();
+@@ -101,6 +115,2 @@
+-		if(!isReader) {
+-			dispatch(fetchAllCollections(libraryKey));
+-
+-			if (userLibraryKey && config.includeUserGroups) {
+-				dispatch(fetchAllGroups(userLibraryKey));
+-			}
++		if(!isReader && userLibraryKey && config.includeUserGroups) {
++			dispatch(fetchAllGroups(userLibraryKey));
+@@ -108,0 +119,9 @@
++
++	if (groupDenied) {
++		return (
++			<div className="crash-handler" role="alert">
++				<h1>You do not have access to this group.</h1>
++				<a href="/">Open My Library</a>
++			</div>
++		);
++	}

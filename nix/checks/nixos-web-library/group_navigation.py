@@ -481,8 +481,11 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     shared_access(owner)
     sign_in_group_page(member, api_origin, "reader", 101)
     assert session_cookie(member) != retired
-    group_row = member.locator('[role="treeitem"][data-key="g909"]')
-    expect(group_row).to_be_visible()
+    member.locator('[role="treeitem"][data-key="g909"]').click()
+    book = member.locator('[role="row"][data-key="GRPBQQK2"]')
+    expect(book).to_contain_text("Shared reading")
+    book.click()
+    expect(book).to_have_attribute("aria-selected", "true")
     personal_access()
     shared_access(member)
     group = web_get(owner, api + "/groups/909", "include")
@@ -502,20 +505,39 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     )
     assert status == 204, ("owner DELETE member", status)
 
-    with member.expect_response(
-        lambda response: (
-            response.url.partition("?")[0] == api + "/users/101/groups"
-            and response.request.method == "GET"
-        )
-    ) as discovery:
+    requested: list[str] = []
+    member.on("request", lambda r: requested.append(r.url.partition("?")[0]))
+    with (
+        member.expect_response(
+            lambda r: (
+                r.request.method == "GET"
+                and r.url.partition("?")[0] == api + "/groups/909/settings/tagColors"
+            )
+        ) as settings,
+        member.expect_response(
+            lambda response: (
+                response.url.partition("?")[0] == api + "/users/101/groups"
+                and response.request.method == "GET"
+            )
+        ) as discovery,
+    ):
         member.reload()
+    assert settings.value.status == 403
+    check_session_read(settings.value.request, api_origin)
     assert discovery.value.status == 200
     assert {group["id"] for group in discovery.value.json()} == (
         set() if api_origin == UI_ORIGIN else {808}
     )
+    alert = member.get_by_role("alert")
+    expect(alert).to_contain_text("You do not have access to this group.")
+    expect(member.get_by_text("Shared reading", exact=True)).to_have_count(0)
+    alert.get_by_role("link", name="Open My Library").click()
     tree = member.get_by_role("navigation", name="collection tree")
-    expect(tree.locator('[role="treeitem"][data-key="u101"]')).to_be_visible()
+    expect(tree.locator('[role="treeitem"][data-key="u101"]')).to_have_attribute(
+        "aria-selected", "true"
+    )
     expect(tree.locator('[role="treeitem"][data-key="g909"]')).to_have_count(0)
+    assert api + "/groups/909/collections" not in requested
     denied_access(member, 403)
     shared_access(owner)
     personal_access()
