@@ -844,6 +844,61 @@ async fn group_item_editors_follow_content_changes_in_batch_order() {
 }
 
 #[tokio::test]
+async fn group_item_collection_changes_only_credit_an_editor_when_detaching_a_child() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let bob = group_writer(&server);
+    server.sql(&format!(
+        "update groups set library_editing = 'members' where id = {GROUP}"
+    ));
+    let owner = &keys.owner.token;
+    let collection = write(
+        &api,
+        Method::PUT,
+        &Library::Group(GROUP).path("/collections/CQLL2222"),
+        owner,
+        LibraryVersion::new(0),
+        Some(json!({"name":"Notes"})),
+    )
+    .await;
+    assert_eq!(collection.status, StatusCode::NO_CONTENT, "{collection:?}");
+    let date = "2024-01-01T00:00:00Z";
+    let created = group_batch(
+        &api,
+        owner,
+        collection.version().unwrap(),
+        json!([
+            {"key":"FREE2222","itemType":"note","note":"Free","parentItem":false,"dateModified":date},
+            {"key":"CHLD2222","itemType":"note","note":"Child","parentItem":"GRPBKK22","dateModified":date}
+        ]),
+    )
+    .await;
+    assert_eq!(created.json()["failed"], json!({}));
+    let moved = group_batch(
+        &api,
+        &bob,
+        created.version().unwrap(),
+        json!([
+            {"key":"FREE2222","collections":["CQLL2222"]},
+            {"key":"CHLD2222","parentItem":false,"collections":["CQLL2222"]}
+        ]),
+    )
+    .await;
+    let report = moved.json();
+    assert_eq!(report["failed"], json!({}), "{report}");
+    let written = &report["successful"];
+    for index in ["0", "1"] {
+        assert_eq!(written[index]["data"]["collections"], json!(["CQLL2222"]));
+        assert!(written[index]["data"].get("parentItem").is_none());
+        assert_eq!(written[index]["meta"]["createdByUser"]["id"], OWNER.get());
+    }
+    assert!(written["0"]["meta"].get("lastModifiedByUser").is_none());
+    assert_eq!(written["0"]["data"]["dateModified"], date);
+    assert_eq!(written["1"]["meta"]["lastModifiedByUser"]["id"], BOB.get());
+    assert_ne!(written["1"]["data"]["dateModified"], date);
+}
+
+#[tokio::test]
 async fn group_mutations_enforce_key_grants_role_policy_and_file_policy() {
     let (server, keys) = seed::key_auth_server().await;
     let api = server.api();

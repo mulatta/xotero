@@ -34,12 +34,18 @@ fn normalize_data(kind: &str, data: &mut Value) {
         return;
     }
     let embedded = is_embedded_image(data);
-    let child = matches!(
+    let can_have_parent = matches!(
         data["itemType"].as_str(),
         Some("note" | "attachment" | "annotation")
-    ) && !matches!(&data["parentItem"], Value::Null | Value::Bool(false))
-        && data["parentItem"] != "";
+    );
     if let Some(fields) = data.as_object_mut() {
+        if can_have_parent && fields.get("parentItem") == Some(&Value::Bool(false)) {
+            fields.shift_remove("parentItem");
+        }
+        let child = can_have_parent
+            && fields
+                .get("parentItem")
+                .is_some_and(|key| !key.is_null() && key != "");
         if embedded {
             fields.shift_remove("tags");
             fields.shift_remove("relations");
