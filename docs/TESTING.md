@@ -44,7 +44,9 @@ loopback ports and run the packaged `xotero` binary that the check passes in
 `XOTERO_BIN`. Each server gets its own database, database owner, and bucket.
 Most tests share one PostgreSQL and one RustFS process. After the tests pass,
 `contracts/validate.py --passed` fails if a contract proof in
-`integration/tests/` names a test that did not pass.
+`integration/tests/` names a test that did not pass. The check installs the
+sorted names of passing tests in `passed.txt`. Use `-L` or `nix log` to see the
+order of completion and elapsed time. Neither affects the installed result.
 
 The crate is a workspace member outside `default-members`, so `cargo test` in
 Tier 0 does not run it. Run it from the repository root:
