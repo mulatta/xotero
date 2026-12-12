@@ -1608,6 +1608,145 @@ async fn converted_images_require_a_parent_in_their_library() {
 }
 
 #[tokio::test]
+async fn embedded_images_follow_note_lifetime_and_group_file_grants() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let items = library.path("/items");
+        let note = format!("{items}/PICNT222");
+        let image = format!("{items}/PICAT222");
+        let file = format!("{image}/file");
+        let picture = with(
+            &image_attachment("PICAT222", "PICNT222"),
+            json!({"filename": "diagram.png"}),
+        );
+        write_all(
+            &caller,
+            library,
+            "items",
+            &[
+                ("PICNT222", json!({"itemType": "note", "note": "Diagram"})),
+                ("PICAT222", picture.clone()),
+            ],
+        )
+        .await;
+        let body = b"note illustration";
+        let token = upload(&caller, &file, body, None).await;
+        assert_eq!(
+            register(&caller, &file, &token).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let image_version = caller.read(&image).await.0;
+        caller
+            .expect(
+                Method::PATCH,
+                &image,
+                Some(&json!({"filename": "revised.png"})),
+                Some(image_version),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        let data = caller.read(&image).await.1;
+        assert_eq!(data["filename"], "revised.png");
+        assert_eq!(data["linkMode"], "embedded_image");
+        assert_eq!(data["md5"], md5_hex(body));
+        assert_eq!(
+            download(&caller.api, &location(&caller, &file).await).await,
+            body
+        );
+        let version = caller.read(&note).await.0;
+        if matches!(scope, Scope::Personal) {
+            let set_grants = |notes: bool, files: bool| {
+                let id = crate::support::fixtures::LISTING_KEY_ID;
+                listing.server.sql(&format!(
+                    "update api_key_user_permissions set notes = {notes}, files = {files} where api_key_id = {id}"
+                ));
+            };
+            set_grants(true, false);
+            caller
+                .expect(Method::GET, &note, None, None, StatusCode::OK)
+                .await;
+            let metadata = caller
+                .expect(Method::GET, &image, None, None, StatusCode::OK)
+                .await;
+            assert!(metadata.response.json()["links"].get("enclosure").is_none());
+            caller
+                .expect(Method::GET, &file, None, None, StatusCode::FORBIDDEN)
+                .await;
+            caller
+                .expect(
+                    Method::GET,
+                    &format!("{file}/view/url"),
+                    None,
+                    None,
+                    StatusCode::FORBIDDEN,
+                )
+                .await;
+            set_grants(false, true);
+            caller
+                .expect(Method::GET, &note, None, None, StatusCode::NOT_FOUND)
+                .await;
+            caller
+                .expect(
+                    Method::GET,
+                    &format!("{note}/children"),
+                    None,
+                    None,
+                    StatusCode::NOT_FOUND,
+                )
+                .await;
+            assert_eq!(
+                download(&caller.api, &location(&caller, &file).await).await,
+                body
+            );
+            set_grants(true, true);
+        } else {
+            file_editing(&listing.server, "none");
+            let initial = caller.current(library).await;
+            let (after, report) = caller
+                .report(
+                    Method::POST,
+                    &items,
+                    &json!([with(&picture, json!({"key": "PICAT223"}))]),
+                    Some(initial),
+                )
+                .await;
+            assert_eq!(codes(&report["failed"]), json!({"0": 403}));
+            assert_eq!(after, initial);
+            caller
+                .expect(
+                    Method::DELETE,
+                    &note,
+                    None,
+                    Some(version),
+                    StatusCode::FORBIDDEN,
+                )
+                .await;
+            assert_eq!(
+                download(&caller.api, &location(&caller, &file).await).await,
+                body
+            );
+            file_editing(&listing.server, "members");
+        }
+        caller
+            .expect(
+                Method::DELETE,
+                &note,
+                None,
+                Some(version),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        for url in [&note, &image, &file] {
+            caller
+                .expect(Method::GET, url, None, None, StatusCode::NOT_FOUND)
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn invalid_item_dates_leave_the_item_and_library_unchanged() {
     let listing = listing_server().await;
     let caller = Caller::new(&listing.server, &listing.key);

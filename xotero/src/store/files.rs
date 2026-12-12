@@ -37,7 +37,7 @@ pub async fn file_meta<'e>(
              and o.kind = 'item' \
              and o.key = f.item_key \
              and o.data->>'itemType' = 'attachment' \
-             and o.data->>'linkMode' in ('imported_file', 'imported_url') \
+             and o.data->>'linkMode' in ('imported_file', 'imported_url', 'embedded_image') \
          where f.library_id = $1 and f.item_key = $2",
     )
     .bind(library_id.get())
@@ -809,7 +809,7 @@ impl FileRegistrationOutcome {
              from object o left join file f on f.library_id = o.library_id and f.item_key = o.key \
              where o.library_id = $1 and o.kind = 'item' and o.key = $2 \
                and o.data->>'itemType' = 'attachment' \
-               and o.data->>'linkMode' in ('imported_file', 'imported_url') \
+               and o.data->>'linkMode' in ('imported_file', 'imported_url', 'embedded_image') \
              for update of o",
         )
         .bind(library_id.get())

@@ -70,7 +70,7 @@ fn is_stored_file_attachment(value: &Value) -> bool {
     value.get("itemType").and_then(Value::as_str) == Some("attachment")
         && matches!(
             value.get("linkMode").and_then(Value::as_str),
-            Some("imported_file" | "imported_url")
+            Some("imported_file" | "imported_url" | "embedded_image")
         )
 }
 
