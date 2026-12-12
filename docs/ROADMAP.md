@@ -531,10 +531,10 @@ needs, MCP, OCI and Compose follow alpha entry.
 - [x] Document [backup and restore for the current baseline](../README.md#back-up-and-restore).
 - [x] Add an explicit `xotero migrate` operational path. Plan Task 33.
 - [x] Review the [initial schema](../xotero/migrations/0001_baseline.sql)
-  for drift. Only the `pg_trgm` extension uses `IF NOT EXISTS`. The
-  [operations VM](TESTING.md#nixos-vm-checks) checks its schema, the
-  database catalog, migration checksum and initial rows. Earlier
-  development databases remain unsupported.
+  for drift. The only DDL statement with an `IF NOT EXISTS` clause
+  installs `pg_trgm`. The [operations VM](TESTING.md#nixos-vm-checks) checks
+  the extension schema, database catalog, migration checksum and initial
+  rows. Earlier development databases remain unsupported.
 
 ### P1: HTTP and compatibility structure
 
