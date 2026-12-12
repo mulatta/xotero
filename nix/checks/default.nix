@@ -103,12 +103,12 @@ in
     inherit (xotero) XOTERO_SCHEMA;
     checkPhase = ''
       cargoCheckHook 2>&1 | tee test.log
-      sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' test.log > passed.txt
+      sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' test.log | LC_ALL=C sort > passed.txt
       python contracts/validate.py --passed passed.txt
     '';
     installPhase = ''
       mkdir -p "$out"
-      cp passed.txt test.log "$out/"
+      cp passed.txt "$out/"
     '';
     passthru.perf = finalAttrs.finalPackage.overrideAttrs {
       pname = "xotero-integration-perf";
