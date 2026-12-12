@@ -63,6 +63,18 @@ with OIDC, removes any identity headers sent by the caller, and sets
 `X-Xotero-OIDC-Issuer` and `X-Xotero-OIDC-Subject` from verified claims. Expose
 the server only over HTTPS.
 
+Set `services.xotero.trustedProxyIp` to the source IP the proxy uses to
+connect to xotero. It must be a loopback IP in the same address family as
+`bind`. For example, if nginx connects over IPv4 from `127.0.0.1`, use
+`"127.0.0.1"`. The [two-host example](nix/checks/nixos-web-library-reference/default.nix)
+uses `proxy_bind 127.0.0.2` on the API host and trusts that address.
+Changing the Web Library host does not change which proxy xotero trusts.
+
+Any local process able to connect from the trusted IP can supply an identity.
+Keep untrusted processes away from the listener. With the setting omitted,
+login approval and new browser sessions return `403`. Existing API keys
+still work.
+
 xotero's listener has no header read timeout or idle timeout, and it reads most
 request bodies without a deadline, so the proxy must cut slow clients. It must
 close a connection whose request header does not finish, whose request body
@@ -106,6 +118,7 @@ nixpkgs.overlays = [ inputs.xotero.overlays.default ];
 services.xotero = {
   enable = true;
   bind = "127.0.0.1:8189";
+  trustedProxyIp = "127.0.0.1";
   publicUrl = "https://zotero.example.org";   # no trailing slash
 
   # At least 32 bytes. Replicas must share this value.
@@ -250,7 +263,9 @@ the identity proxy, or the API routes. Set TLS on
   with `GET /xotero/groups/<id>` and removes a member with
   `DELETE /xotero/groups/<id>/members/<userId>`, as [the API notes](docs/API.md)
   describe.
-- Put the identity proxy's login only in front of `/xotero/web/session`. Set
+- For the Web Library, require proxy sign-in only on `/xotero/web/session`.
+  If you also expose the [key approval route](docs/API.md), protect
+  `/login` with the same identity proxy. Set
   `X-Xotero-OIDC-Subject` to the verified `sub` claim and
   `X-Xotero-OIDC-Issuer` to the issuer. Answer an unauthenticated request there
   with `401`. With separate origins, add the UI origin's
@@ -292,6 +307,7 @@ PostgreSQL separately, set `createLocalDatabase = false` and supply
   services.xotero = {
     enable = true;
     bind = "127.0.0.1:8189";
+    trustedProxyIp = "127.0.0.1";
     publicUrl = "https://api.example.org";
     webLibraryOrigin = "https://library.example.org";
     loginKdfKeyFile = credentialFiles.loginKdf;
@@ -387,9 +403,10 @@ XOTERO_LOGIN_KDF_KEY_FILE='./login-kdf' \
   result/bin/xotero serve
 ```
 
-Configuration uses environment variables. The main groups are `XOTERO_BIND`,
-`XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`, `XOTERO_UPLOAD_*`,
-`XOTERO_LOGIN_KDF_KEY_FILE`, and `XOTERO_KEYS`. If you configure recovery
+Configuration uses environment variables. Set `XOTERO_TRUSTED_PROXY_IP` to the
+proxy's loopback source IP to enable OIDC login. The other main variables
+are `XOTERO_BIND`, `XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`,
+`XOTERO_UPLOAD_*`, `XOTERO_LOGIN_KDF_KEY_FILE`, and `XOTERO_KEYS`. If you configure recovery
 keys, set `XOTERO_RECOVERY_USER_ID` to the existing database user they should
 authorize. On NixOS, set `services.xotero.recoveryUserId`.
 

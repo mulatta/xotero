@@ -256,7 +256,7 @@ scenario does not close the alpha gate.
 | Workstream | Evidence on main | What still blocks the alpha review |
 | --- | --- | --- |
 | Data API | The inventory covers conditional writes, group listings, full-text reads and writes, and settings in both library scopes where applicable. | Reconcile response headers, listing, Publications, file and session cases with Profile A and the calls the pinned client uses. Verify role and library isolation on the candidate. |
-| Web Library | Both HTTPS deployments verify the packaged assets and exercise edits, file uploads, PDF annotations and service recovery. A separate reference deployment uses TLS, oauth2-proxy and Dex. | Verify the proxy trust boundary. Match each required personal and group workflow to browser evidence and a request and timing baseline. |
+| Web Library | Both HTTPS deployments verify the packaged assets and exercise edits, file uploads, PDF annotations and service recovery. The reference deployment verifies proxy trust with TLS, oauth2-proxy and Dex. | Match each required personal and group workflow to browser evidence and a request and timing baseline. |
 | Operations | The operations VM checks fresh installation, rejection of incompatible databases and recovery from a current-format backup, including PDF rendering. | Follow the installation and recovery instructions on the candidate. Check migration safeguards and verify the restored metadata and files. |
 
 Use [the alpha entry criteria](#pre-alpha-server-compatibility-construction)
@@ -374,7 +374,7 @@ needs, MCP, OCI and Compose follow alpha entry.
   - Both browser VMs [check the inventory and HTTPS responses](TESTING.md#verified-web-library-workflows)
     against the package and verify the origin and path of each static
     request across all journeys.
-- [ ] 30. Complete session gateway and proxy proofs
+- [x] 30. Verify the session gateway and identity proxy
   - The [session gateway](API.md#browser-sessions-and-administration)
     supports personal edits, group item creation and editing, and authorized
     file uploads in both scopes. Verify further writes with their browser flows.
@@ -385,9 +385,9 @@ needs, MCP, OCI and Compose follow alpha entry.
     [key tests](../integration/tests/keys.rs) compare the unfiltered
     `global.web.gateway` listing with its example and verify that
     `global.key.current` returns the key only on the direct API.
-  - Configure which proxy can supply verified OIDC identity headers on the
-    API host. Keep that trust decision independent of where Web Library runs.
-    Check origin, CSRF, identity mapping and revocation in both deployments.
+  - The API host checks the TCP peer against `trustedProxyIp` before
+    accepting OIDC claims. The [reference deployment](TESTING.md#nixos-vm-checks)
+    verifies the source IP independently of the Web Library origin.
 - [x] 31. Document standalone server installation and external UI routing
   - `nixos-backend-boot` starts the server module without the UI module.
     `nixos-web-library-reference` installs xotero and
@@ -407,8 +407,8 @@ needs, MCP, OCI and Compose follow alpha entry.
     split-origin check inspects preflights and credential destinations.
     Untrusted-origin writes leave the saved item unchanged. See the
     [browser support table](TESTING.md#verified-web-library-workflows).
-  - Keep the remaining session, origin, and proxy proof with Task 30.
-    Extend the workflow and request records under Task 39.
+  - Task 30 covers the session, origin and proxy checks. Match the
+    remaining workflow and request records to Task 39.
 
 ### Wave F: operations and release gates
 
@@ -519,8 +519,8 @@ needs, MCP, OCI and Compose follow alpha entry.
 - [x] Compare alternate title and date fields in Task 22b.
   [Selection tests](../integration/tests/selection.rs) check the full
   order in both scopes, including month and day within a year.
-- [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
-  but it has no separate proxy setting. See Task 30.
+- [x] Configure a trusted identity proxy. Without `XOTERO_TRUSTED_PROXY_IP`
+  the server refuses login approval and new browser sessions. See Task 30.
 - [x] Filter [settings reads](UPSTREAM.md#settings-reads) by setting version.
   Only `If-Modified-Since-Version` can produce a `304`.
 - [x] Return self-hosted [Web Library links](API.md#web-library-links) in

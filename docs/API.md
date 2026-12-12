@@ -57,6 +57,12 @@ API key. Put the browser consent route behind OIDC at the trusted reverse
 proxy. The proxy must remove caller-supplied `X-Xotero-OIDC-Issuer` and
 `X-Xotero-OIDC-Subject` headers and set them from verified claims.
 
+Both `POST /login` and `POST /xotero/web/session` require the immediate
+TCP peer to match `XOTERO_TRUSTED_PROXY_IP`. If the setting is absent or
+the peer differs, the server rejects login with `403`. Neither a forwarded
+address nor the browser's `Origin` grants this authority. Each OIDC header
+must occur once and have a nonempty value.
+
 ### Read your personal library
 
 Use your deployment's HTTPS URL and a key with personal library access.

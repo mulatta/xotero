@@ -5,10 +5,10 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Configure which proxy the API trusts to supply verified identities.
-2. Check `sort=addedBy` in groups and extend search, sorting and paging
+1. Check `sort=addedBy` in groups and extend search, sorting and paging
    checks in both deployments.
-3. Verify group edits before and after role changes.
+2. Verify group edits before and after role changes.
+3. Check reader actions and full-text search after indexing.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -46,6 +46,8 @@ VM driver in one change at a time.
 - 27 supplies the pinned translation engine.
 - 29 checks the [packaged assets](TESTING.md#verified-web-library-workflows)
   over HTTPS and records the files each browser journey requests.
+- 30 checks the [session gateway](API.md#browser-sessions-and-administration)
+  and requires an explicit proxy IP for login on the API host.
 - 31 ships `nixosModules.web-library` with its boot page. The reference VM
   installs xotero and the UI on separate hosts behind oauth2-proxy and Dex.
   It follows a personal item link through sign-in and checks a tag filter.
@@ -58,8 +60,7 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Configure and verify the API host's trusted identity proxy. |
-| 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
+| 32 | Same-origin and cross-origin HTTPS browser checks and the two-host identity proxy test | Match browser and session checks to the Task 39 workflow table. |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
 | 37 | Separate database and bucket restore, signed attachment downloads, first-page rendering of a restored PDF, and a restore timing gate against a same-size baseline | Test cross-version recovery once a supported predecessor exists. |
 | 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey on both deployments, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Close the remaining journey gaps and add each new journey to the baselines. |
@@ -85,8 +86,7 @@ the gateway's refusal to return the key and the unfiltered
 
 ## Work that can proceed in parallel
 
-- **Web Library.** Use the reference deployment for the Task 30 proxy
-  checks. Extend the
+- **Web Library.** Extend the
   [browser journeys](TESTING.md#remaining-browser-journeys) in both
   deployment modes and add each new journey to its baseline.
 - **Operations.** Review the migration safeguards and

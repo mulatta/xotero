@@ -56,10 +56,17 @@ route syntax.
 
 ## Identity and authentication
 
-OIDC stays at the reverse proxy. The server maps verified `(issuer, subject)`
-claims to a local user, and email is never an identity key. The server requires a
-loopback bind address because the proxy is the only party allowed to set identity
-headers.
+OIDC stays at the reverse proxy. The API accepts identity headers only from
+the loopback IP configured in `XOTERO_TRUSTED_PROXY_IP`. It checks the
+peer of the TCP connection for both login approval and browser sign-in.
+If the setting is absent, neither route accepts an identity. The API maps
+the exact `(issuer, subject)` pair to a local user. It never uses email
+as an identity key.
+
+The proxy address is independent of the Web Library origin. The browser
+origin and CSRF checks still apply to session requests. The host must
+isolate the listener because processes that can use the same source IP
+share the proxy's authority.
 
 Three paths issue or carry credentials:
 

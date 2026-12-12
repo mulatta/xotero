@@ -168,6 +168,15 @@ cookie. The admin VM also checks that the server revoked the previous key.
 The first private listing makes four application requests. Creating a book
 and saving its title makes three. A cold split session allows up to five
 browser preflights for sign-in and listing, and two for creation and editing.
+
+The reference API host binds the proxy's upstream connections for
+`/xotero/web/session` to `127.0.0.2`. With the same challenge, origin and
+identity, a connection from `127.0.0.1` gets `403` even if the forwarding
+headers name the trusted address. A connection from `127.0.0.2` gets
+`200` and a session cookie. The [login tests](../integration/tests/login.rs)
+also cover both login routes with no trusted proxy, a mismatched peer
+and a working API key after restart.
+
 The API proxy records OPTIONS separately. When changing origin policy, check
 that an untrusted origin cannot read data, change state, or receive a session
 cookie.
@@ -212,7 +221,7 @@ the API result and stored state for writes.
 
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
-| Sign-in and sessions | Check which proxy may supply the login identity in each deployment. | Check group access after a session or role change. |
+| Sign-in and sessions | Keep the existing sign-in, sign-out and revocation checks. | Check group access after a session or role change. |
 | Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
 | Attachments and reader | Verify annotation types beyond notes and area annotations. Check search refresh after a server-reported rebuild. | Check which reader actions the client offers to each role and verify the remaining permission cases. |
