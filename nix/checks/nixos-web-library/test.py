@@ -992,6 +992,16 @@ with subtest("An editor without upload permission links a URL and relates two bo
         f"cd /etc/xotero-test && python -m item_links {shlex.quote(api_origin)} --group"
     )
 
+with subtest("A reader creates and changes parents for attachments"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m manual_parent {shlex.quote(api_origin)}"
+    )
+
+with subtest("A group owner creates and changes parents for attachments"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m manual_parent {shlex.quote(api_origin)} --group"
+    )
+
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
     machine.succeed(

@@ -44,6 +44,19 @@ def open_tab(page: Page, name: str) -> Locator:
     return page.get_by_role("tabpanel", name=name, exact=True)
 
 
+def pick_book(page: Page, dialog: Locator, items: str, title: str) -> None:
+    with page.expect_response(
+        lambda r: (
+            r.url.startswith(items + "/top?")
+            and parse_qs(urlsplit(r.url).query).get("q") == [title]
+        )
+    ) as results:
+        dialog.locator('input[type="search"]').fill(title)
+    assert results.value.status == 200
+    expect(dialog.locator('[role="row"][data-key]')).to_have_count(1)
+    dialog.get_by_text(title, exact=True).click()
+
+
 def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> None:
     library, scope = ("g909", "groups/909") if group else ("u101", "users/101")
     items = f"{api_origin}/xotero/web/api/{scope}/items"
@@ -111,16 +124,7 @@ def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> No
     related.get_by_role("button", name="Add Related Item").click()
     dialog = page.get_by_role("dialog", name="Add Related Items")
     reference = f"Reference in {library}"
-    with page.expect_response(
-        lambda r: (
-            r.url.startswith(items + "/top?")
-            and parse_qs(urlsplit(r.url).query).get("q") == [reference]
-        )
-    ) as results:
-        dialog.locator('input[type="search"]').fill(reference)
-    assert results.value.status == 200
-    expect(dialog.locator('[role="row"][data-key]')).to_have_count(1)
-    dialog.get_by_text(reference, exact=True).click()
+    pick_book(page, dialog, items, reference)
     with page.expect_response(posted) as connected:
         dialog.get_by_role("button", name="Add", exact=True).click()
     assert connected.value.status == 200

@@ -883,6 +883,80 @@
           41.9
         ]
       },
+      "manual_parent": {
+        "requests": {
+          "api-read": [
+            97,
+            97
+          ],
+          "api-write": [
+            7,
+            7
+          ],
+          "document": [
+            7,
+            7
+          ],
+          "session": [
+            9,
+            9
+          ],
+          "static": [
+            418,
+            418
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            6,
+            6
+          ]
+        },
+        "seconds": [
+          27.27,
+          27.41,
+          27.41
+        ]
+      },
+      "manual_parent-group": {
+        "requests": {
+          "api-read": [
+            85,
+            85
+          ],
+          "api-write": [
+            7,
+            7
+          ],
+          "document": [
+            9,
+            9
+          ],
+          "session": [
+            13,
+            13
+          ],
+          "static": [
+            431,
+            431
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            7,
+            7
+          ]
+        },
+        "seconds": [
+          30.58,
+          31.38,
+          30.77
+        ]
+      },
       "native_stream": {
         "requests": {
           "api-read": [
@@ -2314,6 +2388,80 @@
         "seconds": [
           42.12,
           41.72
+        ]
+      },
+      "manual_parent": {
+        "requests": {
+          "api-read": [
+            97,
+            97
+          ],
+          "api-write": [
+            7,
+            7
+          ],
+          "document": [
+            7,
+            7
+          ],
+          "session": [
+            9,
+            9
+          ],
+          "static": [
+            417,
+            418
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            6,
+            6
+          ]
+        },
+        "seconds": [
+          27.58,
+          27.31,
+          28.04
+        ]
+      },
+      "manual_parent-group": {
+        "requests": {
+          "api-read": [
+            85,
+            85
+          ],
+          "api-write": [
+            7,
+            7
+          ],
+          "document": [
+            9,
+            9
+          ],
+          "session": [
+            13,
+            13
+          ],
+          "static": [
+            430,
+            431
+          ],
+          "storage": [
+            2,
+            2
+          ],
+          "stream": [
+            7,
+            7
+          ]
+        },
+        "seconds": [
+          28.92,
+          29.26,
+          29.75
         ]
       },
       "native_stream": {
