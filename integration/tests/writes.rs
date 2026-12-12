@@ -1243,6 +1243,11 @@ async fn item_types_are_required_on_creation_and_replacement() {
                 json!({"itemType": "website"}),
                 "'website' is not a valid itemType",
             ),
+            (
+                Method::PATCH,
+                json!({"itemType": "attachment"}),
+                "'linkMode' property not provided",
+            ),
         ] {
             let refused = caller
                 .expect(

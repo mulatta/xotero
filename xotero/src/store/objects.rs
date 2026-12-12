@@ -980,9 +980,9 @@ fn normalize_link_mode(
     previous: Option<&Value>,
     replace: bool,
 ) -> Result<(), WriteRefusal> {
-    if (previous.is_none() || replace)
-        && data["itemType"] == "attachment"
+    if data["itemType"] == "attachment"
         && data["linkMode"].is_null()
+        && (replace || previous.is_none_or(|item| item["linkMode"].is_null()))
     {
         return Err(WriteRefusal::Item("'linkMode' property not provided"));
     }
