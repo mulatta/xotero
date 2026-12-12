@@ -485,8 +485,11 @@ needs, MCP, OCI and Compose follow alpha entry.
   - Read-only group members can export selected books and copy citations.
     The browser checks distinguish two books with the same key in a group
     and a personal library. The collection menu offers a bibliography.
+  - A group owner adds four items by identifier and imports a fifth from
+    RIS. The tests check the selected collection and count writes after
+    the translation service recovers.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check group imports and PDF recognition.
+    to check group PDF recognition and undo.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments
     check group uploads and replacements. They also check that a member

@@ -209,7 +209,7 @@ upstream wire coverage for each case.
 | Private group PDF Reader | A member can read the owner's highlight and cannot delete it from the Reader. The member creates and edits a note, loses access to all six annotation tools when the group restricts editing to admins, then deletes the note when editing resumes. Check the remaining highlight and the deletion feed. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
 | Selected item exports | The personal and private group menus list all 16 formats. A read-only group member exports two books, including one with the same key as a personal book. Both deployments check for the session cookie and reject API keys, Authorization and CSRF headers on the export request. They compare the CSL JSON file with the API response and check the library in each ID. The same-origin browser also checks RIS and BibTeX. [Export checks](../nix/checks/nixos-web-library/selected_exports.py) |
 | Citations and styles | In a personal library and as a read-only group member, copy MLA and Turabian citations and bibliographies as text and HTML. Create an MLA bibliography from a collection and check the two keys it includes. The group books include publication places so the two styles give different bibliographies. Each run checks that the style and processor requests carry no credentials. A personal user also installs a style from the configured catalog. [Clipboard checks](../nix/checks/nixos-web-library/citation_clipboard.py) and [style installation](../nix/checks/nixos-web-library/style_installer.py) |
-| Configured services | Add personal items by PMID, DOI, arXiv ID, and ISBN using local metadata fixtures. Import RIS and report invalid input. Recognize a personal PDF, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
+| Configured services | Add items by PMID, DOI, arXiv ID and ISBN to a personal library and a private group collection using local metadata fixtures. Import RIS and report invalid input. Recognize a personal PDF, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 
 Run the browser checks from the repository root:
 
@@ -238,7 +238,7 @@ the API result and stored state for writes.
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Keep group edit, tag and collection checks in the matrix. Member self-removal is deferred. |
 | Attachments and reader | Keep the annotation and full-text refresh checks in the matrix. | Keep the group annotation and editing policy checks in the matrix. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | Keep the read-only member checks for selection exports, citations and collection bibliographies. |
-| Lookup and recognition | The recognizer outage and recovery are covered. Check remaining configured-service failures, recovery, and destinations. | Check which configured actions the client offers in a group. |
+| Lookup and recognition | Keep the outage and recovery checks for recognition, DOI lookup and RIS import. | Keep the identifier and RIS checks. Verify PDF recognition and undo after the recognizer recovers. |
 | Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
 
 ### Performance comparisons
@@ -549,6 +549,15 @@ request. After restart, the browser retries the same DOI and finds the saved
 article after reload. The proxy log checks `502` for the failed lookup and `200`
 for both the DOI retry and the following arXiv lookup, with no credentials sent
 to the translation host.
+
+The [group import check](../nix/checks/nixos-web-library/group_imports.py)
+opens the same group with two accounts. The read-only member sees neither
+import control. The owner selects a collection, retries a DOI lookup and
+an RIS import after separate outages, and adds an arXiv article, a PubMed
+article and a book by ISBN. The test matches each of the five writes to a
+saved item in that collection. It checks that all prior items and the items
+in other libraries are unchanged. The VM checks the service logs for
+cookies, authorization headers, API keys and CSRF headers.
 
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,

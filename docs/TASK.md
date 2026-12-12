@@ -5,8 +5,8 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check identifier lookup and file imports in a group collection.
-2. Check group PDF recognition and undo after a service outage.
+1. Check group PDF recognition and undo after a service outage.
+2. Review the initial schema and the safeguards for existing databases.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
