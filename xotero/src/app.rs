@@ -305,6 +305,8 @@ pub(crate) fn router(state: AppState) -> Router {
         format!("{}{WEB_API_PREFIX}", state.config.api_origin);
     let web_auth = middleware::from_fn_with_state(web_state.clone(), web_read);
     let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_write);
+    let web_items =
+        batch_write_and_delete("item", MethodFilter::POST).route_layer(web_write_auth.clone());
     let web_collections = batch_write_and_delete("collection", MethodFilter::POST)
         .route_layer(web_write_auth.clone());
     let web_collection = single_write(ListKind::Collections, MethodFilter::PATCH)
@@ -332,11 +334,8 @@ pub(crate) fn router(state: AppState) -> Router {
             WEB_API_PREFIX,
             read_routes(&web_state)
                 .route_layer(web_auth)
-                .route(
-                    "/users/{id}/items",
-                    batch_write_and_delete("item", MethodFilter::POST)
-                        .route_layer(web_write_auth.clone()),
-                )
+                .route("/users/{id}/items", web_items.clone())
+                .route("/groups/{id}/items", web_items)
                 .route("/users/{id}/collections", web_collections.clone())
                 .route("/groups/{id}/collections", web_collections)
                 .route(
@@ -346,10 +345,6 @@ pub(crate) fn router(state: AppState) -> Router {
                         MethodFilter::PATCH.or(MethodFilter::DELETE),
                     )
                     .route_layer(web_write_auth.clone()),
-                )
-                .route(
-                    "/groups/{id}/items",
-                    batch_write("item", MethodFilter::POST).route_layer(web_write_auth.clone()),
                 )
                 .route(
                     "/groups/{id}/items/{key}",
@@ -1250,7 +1245,12 @@ mod body_tests {
             (
                 "DELETE",
                 "/xotero/web/api/groups/1/items?itemKey=WEBBOOK2",
-                StatusCode::METHOD_NOT_ALLOWED,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "DELETE",
+                "/xotero/web/api/groups/1/items?itemKey=WEBBOOK2",
+                StatusCode::FORBIDDEN,
             ),
             (
                 "POST",

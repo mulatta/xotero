@@ -4,8 +4,11 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Response};
 use crate::support::fixtures::{listing_server, send_fixture, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
-use crate::support::seed;
-use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use crate::support::login::web_session;
+use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
+use crate::support::server::{
+    KeySpec, Server, ServerConfig, OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_LIBRARY,
+};
 use crate::support::services::Services;
 use crate::support::write_report::{Outcome, WriteReport};
 
@@ -114,6 +117,64 @@ async fn item(api: &Api, key: &str) -> Value {
     };
     assert_eq!(entry["key"], key, "{listed}");
     entry["data"].clone()
+}
+
+#[tokio::test]
+async fn web_group_item_deletion_checks_the_current_role_and_file_policy() {
+    let (server, _) = seed::key_auth_server().await;
+    server.sql(&format!(
+        "update external_identities set user_id = {BOB}
+         where issuer = '{OIDC_ISSUER}' and subject = '{OIDC_SUBJECT}';
+         insert into object (library_id, kind, key, version, created_by_user_id, data)
+            select {GROUP_LIBRARY}, kind, key, version, {OWNER}, data - 'collections'
+            from object where library_id = {BOB_LIBRARY} and kind = 'item'
+                and key in ('PRIVATCH', 'PRIVANN2')"
+    ));
+    let api = server.api();
+    let origin = server.public_url();
+    let (cookies, csrf) = web_session(&api, &origin).await;
+    let group = Library::Group(GROUP);
+    let personal = Library::User(BOB);
+    let web = |method, library: Library, suffix: &str| {
+        let path = library.path(&format!("/items{suffix}"));
+        api.request(method, &format!("/xotero/web/api{path}"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookies)
+            .header("X-Xotero-CSRF", &csrf)
+    };
+    let annotation = |library| web(Method::GET, library, "/PRIVANN2").send();
+    let remove = || web(Method::DELETE, group, "?itemKey=PRIVANN2");
+    let private = annotation(personal).await;
+    assert_eq!(private.status, StatusCode::OK, "{private:?}");
+    let shared = annotation(group).await;
+    assert_eq!(shared.status, StatusCode::OK, "{shared:?}");
+    assert_eq!(shared.json()["meta"]["createdByUser"]["id"], OWNER.get());
+    let version = server.library_version(GROUP_LIBRARY);
+    assert_eq!(remove().send().await.status, StatusCode::FORBIDDEN);
+    server.sql(&format!(
+        "update groups set library_editing='members' where id = {GROUP}"
+    ));
+    let stale = remove()
+        .unmodified_since(LibraryVersion::new(0))
+        .send()
+        .await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
+    let mixed = web(Method::DELETE, group, "?itemKey=PRIVANN2,PRIVATCH")
+        .unmodified_since(version)
+        .send()
+        .await;
+    assert_eq!(mixed.status, StatusCode::FORBIDDEN, "{mixed:?}");
+    assert_eq!(server.library_version(GROUP_LIBRARY), version);
+    assert_eq!(annotation(group).await.json(), shared.json());
+    let removed = remove().send().await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{removed:?}");
+    assert_eq!(removed.version(), Ok(next(version)));
+    assert_eq!(annotation(group).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        web(Method::GET, group, "/PRIVATCH").send().await.status,
+        StatusCode::OK
+    );
+    assert_eq!(annotation(personal).await.json(), private.json());
 }
 
 #[tokio::test]
