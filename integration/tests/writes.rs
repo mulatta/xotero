@@ -1224,9 +1224,17 @@ async fn child_collection_updates_can_make_an_item_top_level() {
         assert!(promoted > version);
 
         patch(promoted, json!({"parentItem": "BKRT2222"})).await;
-        let (_, child) = caller.read(&note).await;
+        let (restored, child) = caller.read(&note).await;
         assert_eq!(child["parentItem"], "BKRT2222");
         assert!(child.get("collections").is_none());
+        patch(
+            restored,
+            json!({"parentItem": null, "collections": ["CLCT2222"]}),
+        )
+        .await;
+        let (_, data) = caller.read(&note).await;
+        assert_eq!(data["collections"], json!(["CLCT2222"]));
+        assert!(data.get("parentItem").is_none());
     }
 }
 
@@ -1244,18 +1252,21 @@ async fn child_collection_batches_respect_required_parents() {
         ]).await;
         let items = library.path("/items");
         let version = caller.current(library).await;
+        let image = format!("{items}/IMAG2222");
+        let original = caller.read(&image).await;
         let batch = json!([
             {"key": "NTCH2222", "parentItem": false, "collections": ["CLCT2222"]},
             {"key": "FILE2222", "collections": ["CLCT2222"]},
             {"key": "ANNT2222", "collections": ["CLCT2222"]},
-            {"key": "IMAG2222", "collections": ["CLCT2222"]}
+            {"key": "IMAG2222", "collections": ["CLCT2222"]},
+            {"key": "IMAG2222", "linkMode": "imported_file", "collections": ["CLCT2222"]}
         ]);
         let (next, report) = caller
             .report(Method::POST, &items, &batch, Some(version))
             .await;
         assert_eq!(
             codes(&report["failed"]),
-            json!({"2": 400, "3": 400}),
+            json!({"2": 400, "3": 400, "4": 400}),
             "{report}"
         );
         assert_eq!(
@@ -1266,17 +1277,20 @@ async fn child_collection_batches_respect_required_parents() {
             report["failed"]["3"]["message"],
             "Cannot change parent item of embedded-image attachment"
         );
+        assert_eq!(
+            report["failed"]["4"]["message"],
+            "Cannot change attachment linkMode"
+        );
         assert_eq!(next, version + 2);
         for key in ["NTCH2222", "FILE2222"] {
             let (_, data) = caller.read(&format!("{items}/{key}")).await;
             assert_eq!(data["collections"], json!(["CLCT2222"]));
             assert!(data.get("parentItem").is_none());
         }
-        for (key, parent) in [("ANNT2222", "FILE2222"), ("IMAG2222", "NTCH2222")] {
-            let (_, data) = caller.read(&format!("{items}/{key}")).await;
-            assert_eq!(data["parentItem"], parent);
-            assert!(data.get("collections").is_none());
-        }
+        assert_eq!(caller.read(&image).await, original);
+        let (_, annotation) = caller.read(&format!("{items}/ANNT2222")).await;
+        assert_eq!(annotation["parentItem"], "FILE2222");
+        assert!(annotation.get("collections").is_none());
     }
 }
 
