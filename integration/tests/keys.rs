@@ -306,8 +306,10 @@ async fn group_only_key_can_read_its_own_grants() {
     );
     let response = api.get("/keys/current").key(&reader.token).send().await;
     assert_eq!(response.status, StatusCode::OK);
+    let current = response.json();
+    assert_eq!(current["key"], reader.token.as_str());
     assert_eq!(
-        response.json()["access"],
+        current["access"],
         json!({"groups": {"303": {"library": true, "write": false}}})
     );
 }
@@ -332,8 +334,6 @@ async fn session_gateway_lists_items_without_exposing_the_current_key() {
     );
     assert_eq!(denied.single("Cache-Control"), Ok("no-store"));
     assert_eq!(denied.header("Last-Modified-Version"), None);
-    assert_eq!(denied.header("Zotero-API-Key"), None);
-    assert_eq!(denied.header("Set-Cookie"), None);
 
     server.sql(&format!(
         r#"insert into object (library_id, kind, key, version, data)
@@ -351,7 +351,10 @@ async fn session_gateway_lists_items_without_exposing_the_current_key() {
     for (name, value) in case.response.headers {
         assert_eq!(listing.single(&name), Ok(value.as_str()), "{name}");
     }
-    assert_eq!(listing.header("Set-Cookie"), None);
+    for response in [&denied, &listing] {
+        assert_eq!(response.header("Zotero-API-Key"), None);
+        assert_eq!(response.header("Set-Cookie"), None);
+    }
     assert_eq!(listing.header("Link"), None);
     assert_eq!(listing.json(), case.response.body);
 }
