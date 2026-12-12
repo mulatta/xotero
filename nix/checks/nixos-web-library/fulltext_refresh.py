@@ -59,8 +59,11 @@ def check_search(api_origin: str, simulate: bool) -> None:
 
     status_requests: list[str] = []
     navigations: list[str] = []
-    with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
-        browser = launch_browser(playwright, data)
+    with (
+        tempfile.TemporaryDirectory() as data,
+        sync_playwright() as playwright,
+        launch_browser(playwright, data) as browser,
+    ):
         page = browser.new_page(service_workers="block", locale="en-US")
         page.set_default_timeout(16000)
         library = page.locator("#zotero-web-library")
@@ -108,6 +111,9 @@ def check_search(api_origin: str, simulate: bool) -> None:
 
         with page.expect_response(everything) as refreshed:
             if simulate:
+                events: list[BrowserRequest | Response] = []
+                page.on("request", lambda request: events.append(request))
+                page.on("response", lambda response: events.append(response))
                 with page.expect_response(
                     lambda r: r.url.partition("?")[0] == api_origin + INDEX
                 ) as indexed:
@@ -135,6 +141,7 @@ def check_search(api_origin: str, simulate: bool) -> None:
             expect(
                 page.get_by_title("Full-text index rebuilt", exact=True)
             ).to_be_visible()
+            assert events.index(indexed.value) < events.index(response.request)
             assert len(status_requests) == 1 and not navigations, (
                 status_requests,
                 navigations,
@@ -144,7 +151,6 @@ def check_search(api_origin: str, simulate: bool) -> None:
                 navigations,
                 status_requests,
             )
-        browser.close()
 
 
 if __name__ == "__main__":
