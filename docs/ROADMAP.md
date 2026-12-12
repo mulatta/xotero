@@ -494,8 +494,9 @@ needs, MCP, OCI and Compose follow alpha entry.
     cannot start recognition.
   - A signed-out member cannot use the previous session to read a group
     item or request a file. Signing back in restores both. Removal by
-    the owner revokes both again. The owner's session keeps working.
-    Voluntary departure remains deferred.
+    the owner revokes both again. Reloading a selected item in that
+    group shows a link back to the personal library. The owner's
+    session keeps working. Voluntary departure remains deferred.
   - Both deployments open the [HTML links](API.md#web-library-links) from
     personal and private group item responses and check the selected rows.
   - Both browser checks compare request counts by route class and journey

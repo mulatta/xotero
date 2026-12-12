@@ -271,8 +271,10 @@ separate HTML view. The other records add these paths to the library path.
 
 The Web Library host translates these paths to client routes after sign-in.
 It checks the personal library ID against the signed-in account before
-loading the client. Opening a link grants no permissions. An item's
-`data.url` still identifies the source described by the item.
+loading the client. Opening a link grants no permissions. If the group
+settings request returns `403`, the packaged client shows an access
+message and a link to the personal library. An item's `data.url` still
+identifies the source described by the item.
 
 ## Public metadata and group discovery
 

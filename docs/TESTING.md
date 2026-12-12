@@ -200,7 +200,7 @@ upstream wire coverage for each case.
 | Private group trash | Move a book to Trash, restore it, trash it again and reload. A higher version from another group leaves the deletion guard unchanged. The owner deletes the book permanently and checks its key in the deletion feed. [Trash scenario](../nix/checks/nixos-web-library/item_trash.py) |
 | Collection trash and deletion | Move a personal collection to Trash and delete it permanently. In a private group, the owner creates and renames a parent, moves a child to the root and back, then trashes and restores the tree. A second trip to Trash ends with permanent deletion. Compare the deleted keys with the deletion feed and the remaining list. A read-only member cannot add a collection. [Collection checks](../nix/checks/nixos-web-library/collection_trash.py) |
 | Private group reads and edits | Search within a tag and reload the empty result. Clear the search to recover the tagged book, then clear the tag to see the whole group. Sort by Added By in both directions. Check the selected row and the order of display names and missing creators before and after reload. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
-| Private group sessions | Sign out and replay the old cookie. Item, download and view URL requests return `401`. Sign in again to reopen the group and download the file. When the owner removes the member, those requests return `403`. The owner retains access. [Group sessions](../nix/checks/nixos-web-library/group_navigation.py) |
+| Private group sessions | Sign out and replay the old cookie. Item, download and view URL requests return `401`. Sign in again to reopen the group and download the file. When the owner removes the member, those requests return `403`. Reload the selected group item. The settings request returns `403` and the browser makes no collection request for the group. Follow the link back to the personal library. The owner retains access. [Group sessions](../nix/checks/nixos-web-library/group_navigation.py) |
 | Group tag colors and deletion | The owner assigns a color and deletes the tag. A read-only member sees the color after reload and has no Manage Tags menu entry. After deletion the member sees the item without the tag. Check the setting, the item version and both deletion records. [Tag checks](../nix/checks/nixos-web-library/item_tags.py) |
 | Private group role changes | The owner promotes a member through the group API. In the same browser session the new admin uploads a file, downloads the bytes and edits a child note. The owner reads back the note and its author. After demotion, the open tab gets `403` on note edits and file replacement. A reload shows the saved note and attachment without the write controls. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Private group files | The owner adds and replaces files. The browser downloads both files and checks that a sibling attachment stays unchanged. An item editor without file permission gets `403` on upload authorization and creates no pending upload. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
@@ -451,9 +451,9 @@ events alone.
 The initial baseline used three cross-origin runs and two same-origin
 runs with 1 vCPU and 3072 MiB per VM. The `sorting` and
 `group_navigation` entries use three runs per deployment, including
-column changes and reloads with an item selected. Replaying the old
-session and signing back in raised the group read count from 108 to
-124 on both deployments. The `group_navigation-edit` samples include
+column changes and reloads with an item selected. Group navigation
+also covers a new sign-in and the return to a personal library from
+an inaccessible group. The `group_navigation-edit` samples include
 promotion and demotion in the same session, a child note and a file upload.
 Both `collection_trash` and `collection_trash-group` use three samples per
 deployment.
