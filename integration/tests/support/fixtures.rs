@@ -14,6 +14,7 @@ use super::services::Services;
 const LISTING_SEED: &str = include_str!("../../../contracts/data/listing-seed.json");
 const PERSONAL_FIXTURES: &str = include_str!("../../../contracts/data/personal.json");
 const GROUP_FIXTURES: &str = include_str!("../../../contracts/data/private-group.json");
+const GLOBAL_FIXTURES: &str = include_str!("../../../contracts/data/global.json");
 pub const LISTING_KEY_ID: i64 = 7101;
 
 pub struct Fixtures {
@@ -55,25 +56,40 @@ impl Fixtures {
     }
 
     pub fn get(&self, suffix: &str) -> Fixture {
-        let contract = format!("{}.{suffix}", self.scope);
-        let entry = self
-            .entries
+        let fixture = Fixture::lookup(&self.entries, self.scope, suffix);
+        assert!(
+            fixture.request.path.starts_with(&self.library.path("/")),
+            "{} requests {}",
+            fixture.contract,
+            fixture.request.path
+        );
+        fixture
+    }
+}
+
+impl Fixture {
+    pub fn global(server: &Server, suffix: &str) -> Self {
+        let entries: Vec<Value> = serde_json::from_str(
+            &GLOBAL_FIXTURES.replace("https://library.example.test", &server.public_url()),
+        )
+        .expect("global fixtures");
+        Self::lookup(&entries, "global", suffix)
+    }
+
+    fn lookup(entries: &[Value], scope: &str, suffix: &str) -> Self {
+        let contract = format!("{scope}.{suffix}");
+        let entry = entries
             .iter()
             .find(|entry| entry["contract"] == contract.as_str())
             .unwrap_or_else(|| panic!("no fixture {contract}"));
-        assert_eq!(field(entry, "scope"), self.scope, "{contract} scope");
+        assert_eq!(field(entry, "scope"), scope, "{contract} scope");
         let request = field(entry, "request");
         let response = field(entry, "response");
-        let path = text(field(request, "path"));
-        assert!(
-            path.starts_with(&self.library.path("/")),
-            "{contract} requests {path}"
-        );
         Fixture {
             request: Request {
                 method: Method::from_bytes(text(field(request, "method")).as_bytes())
                     .unwrap_or_else(|error| panic!("{contract} method: {error}")),
-                path: path.to_owned(),
+                path: text(field(request, "path")).to_owned(),
                 query: query(object(field(request, "query"))),
                 headers: strings(object(field(request, "headers"))),
                 body: field(request, "body").clone(),
@@ -97,9 +113,7 @@ impl Fixtures {
             contract,
         }
     }
-}
 
-impl Fixture {
     pub fn header(&self, name: &str) -> Result<&str, HeaderError> {
         self.response
             .headers

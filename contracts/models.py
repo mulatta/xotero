@@ -29,6 +29,7 @@ class Citation(Record):
 
 class Authorization(Record):
     kind: Literal[
+        "api-key",
         "key-or-gateway",
         "session",
         "instance-admin",

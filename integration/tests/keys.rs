@@ -5,6 +5,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
+use crate::support::fixtures::Fixture;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::login::{self, approve, completed, create_session, identity, minted_key};
 use crate::support::raw::{self, Framing};
@@ -238,20 +239,14 @@ async fn bearer_credentials_use_the_same_managed_key_and_grants() {
 async fn current_key_introspection_returns_the_authenticated_owner() {
     let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
+    let case = Fixture::global(&server, "key.current");
+    assert_eq!(case.request.path, "/keys/current");
+    assert!(case.request.headers.contains(&(
+        "Zotero-API-Key".to_owned(),
+        keys.owner.token.as_str().to_owned()
+    )));
     for (key, expected) in [
-        (
-            &keys.owner,
-            json!({
-                "key": keys.owner.token.as_str(),
-                "userID": OWNER.get(),
-                "username": OWNER_USERNAME,
-                "displayName": OWNER_DISPLAY_NAME,
-                "access": {
-                    "user": {"library": true, "files": true, "notes": true, "write": true},
-                    "groups": {"all": {"library": true, "write": true}}
-                }
-            }),
-        ),
+        (&keys.owner, case.response.body),
         (
             &keys.bob_reader,
             json!({
@@ -288,10 +283,77 @@ async fn current_key_introspection_returns_the_authenticated_owner() {
             }),
         ),
     ] {
-        let current = api.get("/keys/current").key(&key.token).send().await;
-        assert_eq!(current.status, StatusCode::OK, "{current:?}");
+        let current = api.get(&case.request.path).key(&key.token).send().await;
+        assert_eq!(current.status, case.response.status, "{current:?}");
+        assert_eq!(current.single("Content-Type"), Ok("application/json"));
         assert_eq!(current.json(), expected);
     }
+}
+
+#[tokio::test]
+async fn group_only_key_can_read_its_own_grants() {
+    let (server, keys) = seed::key_auth_server().await;
+    let reader = keys.bob_reader;
+    server.sql(&format!(
+        "update api_key_user_permissions set library = false, files = false where api_key_id = {}",
+        reader.id
+    ));
+    let api = server.api();
+    let library = Library::User(BOB).path("/items");
+    assert_eq!(
+        status(&api, &library, &reader.token).await,
+        StatusCode::FORBIDDEN
+    );
+    let response = api.get("/keys/current").key(&reader.token).send().await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response.json()["access"],
+        json!({"groups": {"303": {"library": true, "write": false}}})
+    );
+}
+
+#[tokio::test]
+async fn session_gateway_lists_items_without_exposing_the_current_key() {
+    let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let (cookies, _) = login::web_session(&api, &server.public_url()).await;
+    let denied = api
+        .get("/xotero/web/api/keys/current")
+        .header("Cookie", &cookies)
+        .send()
+        .await;
+    assert_eq!(denied.status, StatusCode::NOT_FOUND);
+    assert_eq!(denied.body, b"Not found");
+    assert_eq!(
+        denied.single("Content-Type"),
+        Ok("text/plain; charset=utf-8")
+    );
+    assert_eq!(denied.single("Cache-Control"), Ok("no-store"));
+    assert_eq!(denied.header("Last-Modified-Version"), None);
+    assert_eq!(denied.header("Zotero-API-Key"), None);
+    assert_eq!(denied.header("Set-Cookie"), None);
+
+    server.sql(&format!(
+        r#"insert into object (library_id, kind, key, version, data)
+           values ({OWNER_LIBRARY}, 'item', 'WEBREAD2', 0,
+           '{{"key":"WEBREAD2","version":0,"itemType":"book","title":"Reader 101"}}')"#
+    ));
+    let case = Fixture::global(&server, "web.gateway");
+    assert!(case.request.query.is_empty());
+    let listing = api
+        .get(&case.request.path)
+        .header("Cookie", &cookies)
+        .send()
+        .await;
+    assert_eq!(listing.status, case.response.status, "{listing:?}");
+    for (name, value) in case.response.headers {
+        assert_eq!(listing.single(&name), Ok(value.as_str()), "{name}");
+    }
+    assert_eq!(listing.header("Set-Cookie"), None);
+    assert_eq!(listing.header("Link"), None);
+    assert_eq!(listing.json(), case.response.body);
 }
 
 #[tokio::test]
