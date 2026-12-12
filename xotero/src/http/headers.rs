@@ -45,20 +45,30 @@ pub(crate) fn header_value(text: &str) -> axum::http::HeaderValue {
         .unwrap_or_else(|_| axum::http::HeaderValue::from_static(""))
 }
 
-/// The library version the client expects to still hold; a mismatch is a 412.
-pub(crate) fn if_unmodified(headers: &HeaderMap) -> Option<i64> {
+const INVALID_VERSION_HEADER: &str = "Invalid If-Unmodified-Since-Version";
+
+fn if_unmodified(headers: &HeaderMap) -> Result<Option<i64>, &'static str> {
     headers
         .get("if-unmodified-since-version")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse().ok())
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or(INVALID_VERSION_HEADER)
+        })
+        .transpose()
 }
 
-/// A mutating data write must carry a parseable `If-Unmodified-Since-Version`.
-/// Without it the version guard is bypassed (a missing/garbage header would let
-/// the write commit unconditionally), so reject it with `428 Precondition
-/// Required` — the same contract the file endpoints use.
-pub(crate) fn precondition(headers: &HeaderMap) -> Result<i64, PreconditionRequired> {
-    if_unmodified(headers).ok_or(PreconditionRequired)
+pub(crate) fn required_version_header(
+    headers: &HeaderMap,
+) -> Result<i64, (StatusCode, &'static str)> {
+    if_unmodified(headers)
+        .map_err(|message| (StatusCode::BAD_REQUEST, message))?
+        .ok_or((
+            StatusCode::PRECONDITION_REQUIRED,
+            "If-Unmodified-Since-Version required",
+        ))
 }
 
 pub(crate) fn object_precondition(
@@ -76,11 +86,9 @@ pub(crate) fn object_precondition(
 }
 
 pub(crate) fn optional_version_header(headers: &HeaderMap) -> Result<Option<i64>, &'static str> {
-    let version = if_unmodified(headers);
-    if headers.contains_key("if-unmodified-since-version")
-        && !version.is_some_and(|version| version >= 0)
-    {
-        return Err("Invalid If-Unmodified-Since-Version");
+    let version = if_unmodified(headers)?;
+    if version.is_some_and(|version| version < 0) {
+        return Err(INVALID_VERSION_HEADER);
     }
     Ok(version)
 }
@@ -91,18 +99,6 @@ pub(crate) fn json_version(value: &Value) -> Result<i64, &'static str> {
         .or_else(|| value.as_str()?.parse().ok())
         .filter(|version| *version >= 0)
         .ok_or("Invalid JSON version")
-}
-
-pub(crate) struct PreconditionRequired;
-
-impl IntoResponse for PreconditionRequired {
-    fn into_response(self) -> Response {
-        (
-            StatusCode::PRECONDITION_REQUIRED,
-            "If-Unmodified-Since-Version required",
-        )
-            .into_response()
-    }
 }
 
 pub(crate) fn conflict(current: i64) -> Response {
@@ -211,8 +207,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn required_and_stale_preconditions_have_distinct_responses() {
-        let response = precondition(&HeaderMap::new())
+    async fn missing_malformed_and_stale_versions_have_distinct_responses() {
+        let response = required_version_header(&HeaderMap::new())
             .expect_err("required precondition")
             .into_response();
         assert_eq!(response.status(), StatusCode::PRECONDITION_REQUIRED);
@@ -225,6 +221,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(body.as_ref(), b"If-Unmodified-Since-Version required");
+
+        let mut headers = HeaderMap::new();
+        headers.insert("if-unmodified-since-version", header_value("invalid"));
+        let response = required_version_header(&headers)
+            .expect_err("malformed precondition")
+            .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(!response.headers().contains_key("last-modified-version"));
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"Invalid If-Unmodified-Since-Version");
 
         let response = conflict(18);
         assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);

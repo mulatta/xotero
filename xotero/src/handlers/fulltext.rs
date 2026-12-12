@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
-    conflict, precondition, since_of, versioned_json, versioned_no_content,
+    conflict, required_version_header, since_of, versioned_json, versioned_no_content,
 };
 use crate::{store, AppState};
 
@@ -125,7 +125,7 @@ pub(crate) async fn fulltext_write(
         )
             .into_response();
     }
-    let expected = match precondition(&headers) {
+    let expected = match required_version_header(&headers) {
         Ok(v) => v,
         Err(rejection) => return rejection.into_response(),
     };

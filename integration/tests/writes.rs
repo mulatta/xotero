@@ -175,6 +175,39 @@ fn file_editing(server: &Server, policy: &str) {
 }
 
 #[tokio::test]
+async fn tag_deletion_and_full_text_batches_distinguish_missing_invalid_and_stale_versions() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let current = caller.current(library).await;
+        for (method, path, body) in [
+            (Method::DELETE, "/tags?tag=frost", None),
+            (Method::POST, "/fulltext", Some(json!([]))),
+        ] {
+            let path = library.path(path);
+            for (guard, status, version) in [
+                (None, StatusCode::PRECONDITION_REQUIRED, None),
+                (Some("invalid"), StatusCode::BAD_REQUEST, None),
+                (Some("-1"), StatusCode::PRECONDITION_FAILED, Some(current)),
+                (Some("0"), StatusCode::PRECONDITION_FAILED, Some(current)),
+            ] {
+                let reply = caller
+                    .send(method.clone(), &path, body.as_ref(), guard)
+                    .await;
+                assert_eq!(
+                    (reply.status, reply.version),
+                    (status, version),
+                    "{method} {path} guard {guard:?}: {:?}",
+                    reply.response
+                );
+                assert_eq!(listing.server.library_version(scope.id()).get(), current);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn personal_and_group_batches_report_independent_write_outcomes() {
     let fixture: Value = serde_json::from_str(BULK_OUTCOMES).expect("bulk-outcomes.json parses");
     let listing = listing_server().await;

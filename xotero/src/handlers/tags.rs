@@ -11,7 +11,7 @@ use axum::{
 use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_library, request_permissions};
 use crate::http::headers::{
-    conflict, current_headers, header_value, link_header, precondition, version_headers,
+    conflict, current_headers, header_value, link_header, required_version_header, version_headers,
     versioned_no_content,
 };
 use crate::query::{Params, TagQuery, TagScope};
@@ -116,7 +116,7 @@ pub(crate) async fn tags_delete(
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let expected = match precondition(&headers) {
+    let expected = match required_version_header(&headers) {
         Ok(v) => v,
         Err(rejection) => return rejection.into_response(),
     };
