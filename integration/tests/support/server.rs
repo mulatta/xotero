@@ -391,11 +391,15 @@ impl<'s> Deref for StatementLogging<'s> {
 
 impl StatementLogging<'_> {
     pub async fn statements_during<T>(&self, request: impl Future<Output = T>) -> (T, Vec<String>) {
+        const CONNECTION_SETUP: &str =
+            "statement: SET statement_timeout = '30s'; SET lock_timeout = '10s'";
+
         let database = &self.0.tenant.name;
         let before = self.0.services.statements(database).len();
         let output = request.await;
         let mut statements = self.0.services.statements(database);
         statements.drain(..before);
+        statements.retain(|statement| statement != CONNECTION_SETUP);
         (output, statements)
     }
 }
