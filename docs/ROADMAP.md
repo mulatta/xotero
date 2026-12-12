@@ -381,9 +381,10 @@ needs, MCP, OCI and Compose follow alpha entry.
   - The optional trusted HTTPS UI origin applies to web session and gateway
     requests. The Chromium checks exercise cookie use, preflights and editing
     in both deployment modes.
-  - The admin VM covers `global.web.config`. Replay the unfiltered
-    `global.web.gateway` listing. Reconcile `global.key.current` with the
-    direct key response and the gateway's `404`.
+  - The admin VM covers `global.web.config`. The
+    [key tests](../integration/tests/keys.rs) compare the unfiltered
+    `global.web.gateway` listing with its example and verify that
+    `global.key.current` returns the key only on the direct API.
   - Configure which proxy can supply verified OIDC identity headers on the
     API host. Keep that trust decision independent of where Web Library runs.
     Check origin, CSRF, identity mapping and revocation in both deployments.

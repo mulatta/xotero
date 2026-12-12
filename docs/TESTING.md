@@ -66,7 +66,10 @@ The test files under `integration/tests/` cover these API areas:
 - `metadata.rs`: schema bytes, metadata and template responses, and the
   schema version header
 - `keys.rs`, `login.rs`, and `groups.rs`: OIDC identity mapping, scoped keys
-  and revocation, and personal and group authorization
+  and revocation, and personal and group authorization. The
+  [key tests](../integration/tests/keys.rs) also replay the direct key
+  response and the unfiltered session listing. The same session gets
+  `404` when it asks the gateway for its current key.
 - `harness.rs`, `version_faults.rs`, and `sql_counts.rs`: restart, database
   failures, and statement counts
 
@@ -209,7 +212,7 @@ the API result and stored state for writes.
 
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
-| Sign-in and sessions | Replay the unfiltered gateway listing and reconcile the current-key contract with the direct and session routes. | Check group access after a session or role change. |
+| Sign-in and sessions | Check which proxy may supply the login identity in each deployment. | Check group access after a session or role change. |
 | Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
 | Attachments and reader | Verify annotation types beyond notes and area annotations. Check search refresh after a server-reported rebuild. | Check which reader actions the client offers to each role and verify the remaining permission cases. |

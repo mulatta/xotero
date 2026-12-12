@@ -5,9 +5,10 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Reconcile the direct key and session gateway cases.
-2. Configure which proxy the API trusts to supply verified identities.
-3. Extend search, ordering and paging checks in both deployments.
+1. Configure which proxy the API trusts to supply verified identities.
+2. Check `sort=addedBy` in groups and extend search, sorting and paging
+   checks in both deployments.
+3. Verify group edits before and after role changes.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -57,7 +58,7 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Define the trusted proxy configuration and finish the current-key and gateway cases. |
+| 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Configure and verify the API host's trusted identity proxy. |
 | 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
 | 37 | Separate database and bucket restore, signed attachment downloads, first-page rendering of a restored PDF, and a restore timing gate against a same-size baseline | Test cross-version recovery once a supported predecessor exists. |
@@ -73,13 +74,14 @@ requires a reproducible installation and recovery procedure.
 
 The [inventory](../contracts/data/web-api.json) records proof per case.
 Use the [support levels](API.md#support-levels) when reviewing each task.
-Tasks 3, 14 to 19, 21 and 30 still have partial proofs. The
+Tasks 3, 14 to 19 and 21 still have partial proofs. The
 [admin VM](TESTING.md#nixos-vm-checks) verifies the group list and a
 conditional group update independently of the Task 39 browser checks.
 
-- **30.** The admin VM covers `global.web.config`. Reconcile
-  `global.key.current` with the gateway's refusal to expose the key.
-  Replay `global.web.gateway` without a filter.
+For Task 30 the admin VM covers `global.web.config`. The
+[key tests](../integration/tests/keys.rs) verify `global.key.current`,
+the gateway's refusal to return the key and the unfiltered
+`global.web.gateway` response.
 
 ## Work that can proceed in parallel
 

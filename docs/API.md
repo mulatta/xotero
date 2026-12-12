@@ -103,8 +103,10 @@ to get the new version.
 `GET /xotero/web/config` returns the browser's API configuration after login.
 The session gateway at `/xotero/web/api/…` supports library GET and HEAD
 requests subject to the user's permissions. A request to
-`GET /xotero/web/api/keys/current` returns `404`. Only a direct API key
-request to `GET /keys/current` returns the key.
+`GET /xotero/web/api/keys/current` returns `404` with `Cache-Control: no-store`
+and no session cookie in the response. A direct API key request to
+`GET /keys/current` returns that key and its grants. A key with only group
+access can inspect its grants even if it cannot read the personal library.
 
 Under `/xotero/web/api/users/<id>`, a signed-in user can create personal
 items with `POST /items`, edit one with
