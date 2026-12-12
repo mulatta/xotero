@@ -5,9 +5,9 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Review the initial schema and the safeguards for existing databases.
-2. Check access to items and files that share keys across libraries.
-3. Repeat the backup and restore checks on the current schema.
+1. Check access to items and files that share keys across libraries.
+2. Verify group access after sign-out, sign-in and membership removal.
+3. Match each browser workflow to its evidence on both deployments.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -61,7 +61,6 @@ in merged tasks from the remaining numbered tasks below.
 | --- | --- | --- |
 | 32 | Same-origin and cross-origin HTTPS browser checks and the two-host identity proxy test | Match browser and session checks to the Task 39 workflow table. |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
-| 37 | Separate database and bucket restore, signed attachment downloads, first-page rendering of a restored PDF, and a restore timing gate against a same-size baseline | Test cross-version recovery once a supported predecessor exists. |
 | 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey on both deployments, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Close the remaining journey gaps and add each new journey to the baselines. |
 | 40 | Published support criteria and individual test evidence | Match Profile A and required Web Library calls to checks on one alpha candidate. Keep the production audits F1 to F4 separate. |
 
@@ -88,10 +87,10 @@ the gateway's refusal to return the key and the unfiltered
 - **Web Library.** Extend the
   [browser journeys](TESTING.md#remaining-browser-journeys) in both
   deployment modes and add each new journey to its baseline.
-- **Operations.** Review the migration safeguards and
-  [same-key evidence](TESTING.md#role-and-isolation-coverage). Repeat
-  current-format recovery on the candidate. Multi-user measurements and
-  cross-version recovery have separate triggers in Tasks 35 and 37.
+- **Operations.** Review [same-key access](TESTING.md#role-and-isolation-coverage).
+  Repeat the [current-format restore](TESTING.md#restore-timing) on every
+  candidate. Test cross-version recovery once a supported predecessor
+  exists. Measure pool use with several active users before beta.
 - **Release.** Keep the support inventory and workflow table current. Run
   Task 40 once the [alpha criteria](ROADMAP.md#pre-alpha-server-compatibility-construction)
   have evidence on the candidate.

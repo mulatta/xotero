@@ -433,7 +433,7 @@ needs, MCP, OCI and Compose follow alpha entry.
   - The operations VM checks that `/health/live` stays up and
     `/health/ready` returns 503 when either PostgreSQL or RustFS is
     unavailable. Readiness returns 204 after the dependency recovers.
-- [ ] 37. Prove backup, restore and upgrade recovery
+- [x] 37. Prove backup and restore on the current schema
   - The operations VM restores all fixture tables and sequences to a separate
     database and copies the backup into a second RustFS instance with its own
     bucket and credentials. The pinned Web Library downloads the original,
@@ -530,10 +530,11 @@ needs, MCP, OCI and Compose follow alpha entry.
 
 - [x] Document [backup and restore for the current baseline](../README.md#back-up-and-restore).
 - [x] Add an explicit `xotero migrate` operational path. Plan Task 33.
-- [ ] Review the [current baseline](../xotero/migrations/0001_baseline.sql)
-  for schema drift. Its only `IF NOT EXISTS` DDL installs `pg_trgm`.
-  The [operations VM](TESTING.md#nixos-vm-checks) already checks that an
-  extension in the wrong schema blocks fresh migration.
+- [x] Review the [initial schema](../xotero/migrations/0001_baseline.sql)
+  for drift. Only the `pg_trgm` extension uses `IF NOT EXISTS`. The
+  [operations VM](TESTING.md#nixos-vm-checks) checks its schema, the
+  database catalog, migration checksum and initial rows. Earlier
+  development databases remain unsupported.
 
 ### P1: HTTP and compatibility structure
 

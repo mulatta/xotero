@@ -577,11 +577,22 @@ readiness check. Separately, a signed download times out during the freeze and
 returns the expected bytes from the same URL after thaw without changing the
 attachment's stored object key.
 
-The [migration guard checks](../nix/checks/nixos-operations/test.py) distinguish
-an unknown migration version with a valid checksum from a bad checksum or an
-incomplete migration. They also reject a fresh database whose search path
-selects a nonpublic schema. In both cases, the tested commands leave the
-schema, data, and object listing unchanged and do not open the API listener.
+The [operations VM](../nix/checks/nixos-operations/test.py) checks a
+fresh migration against the expected catalog digest and the SHA-384
+checksum of the initial SQL file. Before `xotero init`, the VM verifies
+that `storage_policy.max_issued_presign_ttl` is zero and that no libraries
+or identities exist. Repeating the migration preserves all tables and
+sequences. A misplaced `pg_trgm` extension blocks installation.
+
+The VM checks three migration failures separately. It tries an unknown
+version with a valid checksum, a known version with a bad checksum and
+an incomplete migration. It also checks that a fresh installation fails
+if the search path selects a schema other than `public`.
+
+On an incompatible database, the VM tries
+`migrate`, `init`, `serve` and `maintenance gc --once`. Each command
+fails before the API listener opens. The schema, tables, sequences
+and bucket listing stay unchanged.
 
 The VM restores a separate database and RustFS bucket with separate credentials.
 API-key reads verify metadata.
@@ -596,8 +607,7 @@ to that backup, and verifies four signed attachment downloads. It then
 restores the unchanged original dump into a fresh database, boots against the
 first bucket,
 and verifies the original API manifest and the same four attachment hashes.
-These two boots use the API, not the browser, and fall outside the browser
-restore timing interval.
+Both boots use the API and fall outside the browser timing interval.
 
 For Task 37, the owner opens a restored PDF in the pinned viewer. The VM
 checks that the popup fetches the signed object from the restored bucket,
