@@ -194,9 +194,9 @@ upstream wire coverage for each case.
 | Packaged assets | Both deployments check the [pinned paths](../contracts/data/web-api.json) against the built package. The [asset check](../nix/checks/nixos-web-library/web_assets.py) fetches every static file from the UI and the citation processor and locales from the citation host over HTTPS. It checks status, bytes and the media types used by the browser. |
 | Personal sign-in, navigation, and session writes | Open the private list, fetch a template, create a book, edit the title, and read the saved version after reload. Logout and revocation prevent further writes. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
 | [Web Library links](API.md#web-library-links) | Follow the HTML links for a personal item and a group item. Check the selected library and row in each case. [Navigation](../nix/checks/nixos-web-library/group_navigation.py) |
-| Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. The same-origin [sorting and paging check](../nix/checks/nixos-web-library/sorting.py) verifies title and creator order, then reloads the first item on the second page with normal and delayed timers. It checks the row number, selection and visibility before reopening two selected rows across the page boundary. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
+| Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. The [sorting and paging check](../nix/checks/nixos-web-library/sorting.py) verifies title and creator order. It sorts by Date and Year in both directions and checks the selected item after reload. It reloads the first item on the second page with normal and delayed timers. It checks the row number, selection and visibility before reopening two selected rows across the page boundary. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
 | Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
-| Private group reads and edits | Open and filter an authorized group. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
+| Private group reads and edits | Open and filter an authorized group. Sort by Added By in both directions. Check the selected row and the order of display names and missing creators before and after reload. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Private group files | The owner adds and replaces files. The browser downloads both files and checks that a sibling attachment stays unchanged. An item editor without file permission gets `403` on upload authorization and creates no pending upload. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal files | Upload a standalone attachment or attach it to a selected book, and replace a registered file. Reload to check registration and download the original or replacement bytes. Read signed byte ranges and verify URL expiry. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [Add File](../nix/checks/nixos-web-library/parent_attachment.py), [replacement](../nix/checks/nixos-web-library/replace_file.py) |
 | Personal PDF Reader | Open a PDF, render a stored highlight, and verify a new first-page note after rotation and reload. Draw a second-page area annotation, compare its saved rectangle with the creation request, then follow its HTML link and check that the Reader selects it in the sidebar. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
@@ -211,6 +211,11 @@ nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-cross-origin
 nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-reference
 ```
 
+Web Library 1.8.3 has no saved-search entry in its
+[collection tree](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/libraries/collection-tree.jsx#L1014-L1057).
+Its [routes](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/routes.js#L6-L25)
+support a search term and mode. Saved searches have direct API coverage.
+
 #### Remaining browser journeys
 
 The verified workflows above run on both HTTPS deployments. Split-origin
@@ -222,7 +227,7 @@ the API result and stored state for writes.
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
 | Sign-in and sessions | Keep the existing sign-in, sign-out and revocation checks. | Check group access after a session or role change. |
-| Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
+| Navigation and search | Keep collection search and the sorting and paging checks on both deployments. | Check the intersection of a search and a selected tag, then clear the search. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
 | Attachments and reader | Verify annotation types beyond notes and area annotations. Check search refresh after a server-reported rebuild. | Check which reader actions the client offers to each role and verify the remaining permission cases. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
@@ -435,10 +440,13 @@ The VM disk was 13% full during a NetLog run. With the same flag the large
 PDF storage read took about 400 ms, against about 265 ms with Playwright
 events alone.
 
-The committed baseline comes from three cross-origin runs and two
-same-origin runs on one x86_64-linux builder with 1 vCPU and 3072 MiB per
-VM. To replace the baseline, build each check once, then twice more with
-`--rebuild`, and pool the logs:
+The initial baseline used three cross-origin runs and two same-origin
+runs with 1 vCPU and 3072 MiB per VM. The `sorting` and
+`group_navigation` entries use three runs per deployment, including
+column changes and reloads with an item selected.
+
+To replace the whole baseline, build each check once, then twice more
+with `--rebuild`. Pool the logs with these commands.
 
 ```sh
 python3 nix/checks/nixos-web-library/journey_metrics.py baseline same-*.log cross-*.log \

@@ -464,7 +464,7 @@ needs, MCP, OCI and Compose follow alpha entry.
     the UI offers it. Check rendered data against the API response and stored
     state. Test the permission denial for actions the user cannot perform.
   - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
-    to check saved searches, group edits by role, reader actions, search
+    to check group filters, group edits by role, reader actions, search
     refresh after reindexing, group exports and configured services.
     Preserve the checks for editing conflicts, reloads, attachment bytes,
     PDF rotation, citations in two styles and live updates. Both deployments

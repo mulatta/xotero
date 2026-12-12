@@ -5,8 +5,7 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check that local group sorting agrees with `sort=addedBy` after a
-   reload. Extend search, sorting and paging checks in both deployments.
+1. Combine search and tag filters in a private group on both deployments.
 2. Verify group edits before and after role changes.
 3. Check reader actions and full-text search after indexing.
 
