@@ -63,6 +63,21 @@ The [dataserver listing parameters](https://github.com/zotero/dataserver/blob/9a
 include `itemType`. The xotero inventory uses `annotationType` as a query
 parameter only for the template request.
 
+### Settings reads
+
+The pinned dataserver compares the
+[conditional header](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1051-L1064)
+with the library version [before parsing the query](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L487-L502).
+Its [settings query](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Settings.inc.php#L61-L73)
+selects rows newer than `since`. The [upstream test](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote/tests/3/settings.test.js#L569-L626)
+expects two settings, one setting and an empty map at successive versions.
+These are source findings.
+
+xotero previously returned every setting or a `304` for a query cursor.
+The [integration tests](../integration/tests/settings.rs) now verify both
+library scopes, including a `200` with an empty map when the cursor reaches
+the library version. The xotero `304` carries `Last-Modified-Version`.
+
 ### Bulk settings responses
 
 The [pinned dataserver](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/SettingsController.php#L125-L230)

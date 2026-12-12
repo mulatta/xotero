@@ -299,10 +299,10 @@ authorization and registration. Buffered request bodies can use
 Each library has a monotonic version counter. A mutation that changes library
 data bumps it and stamps affected objects. A listing with `since=<v>` selects
 objects whose version exceeds `v`. A version listing with no changes returns
-`200` and an empty map. Settings can return `304` based on their version
-cursor. A full-text item read reports the full-text row's version.
+`200` and an empty map. A full-text item read reports the full-text row's
+version.
 
-A listing of items, collections, searches, or tags returns `304` with
+A listing of items, collections, searches, settings or tags returns `304` with
 `Last-Modified-Version` and no body when the request carries
 `If-Modified-Since-Version` and the library version is not greater than it.
 This holds in every format and in My Publications. The check runs before query
@@ -321,8 +321,12 @@ described in [Attachments](#attachments).
 
 | Request | Current response |
 | --- | --- |
-| `GET <prefix>/settings` | `200` with a map from each setting name to its `value` and `version`, or `304` when the larger of `since` and `If-Modified-Since-Version` is positive and at least the current library version. |
+| `GET <prefix>/settings` | `200` with a map from each setting name to its `value` and `version`. With `since=<v>`, only settings newer than `v` appear. An empty result is `{}`. |
 | `GET <prefix>/deleted?since=<v>` | `200` with string arrays for `collections`, `searches`, `items`, `settings`, and `tags`. |
+
+Omitting `since` on a settings list, leaving it empty or setting it to `0`
+returns all settings. A nonnumeric value or multiple nonempty values return
+`400` without a version header. A matching conditional header takes precedence.
 
 Individual item, collection and search routes accept GET and HEAD under either
 library prefix. They use the object's version. Individual settings accept GET,

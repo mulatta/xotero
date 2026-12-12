@@ -255,7 +255,7 @@ scenario does not close the alpha gate.
 
 | Workstream | Evidence on main | What still blocks the alpha review |
 | --- | --- | --- |
-| Data API | The inventory covers conditional writes, group listings, full-text reads and writes, and settings in both library scopes where applicable. | Resolve item write and settings differences. Reconcile listing, Publications, file and session cases with Profile A and the calls the pinned client uses. Verify role and library isolation on the candidate. |
+| Data API | The inventory covers conditional writes, group listings, full-text reads and writes, and settings in both library scopes where applicable. | Reconcile response headers, listing, Publications, file and session cases with Profile A and the calls the pinned client uses. Verify role and library isolation on the candidate. |
 | Web Library | Both HTTPS deployments exercise edits, file uploads, PDF annotations and service recovery. A separate reference deployment uses TLS, oauth2-proxy and Dex. | Complete the asset and proxy checks. Match each required personal and group workflow to browser evidence and a request and timing baseline. |
 | Operations | The operations VM checks fresh installation, rejection of incompatible databases and recovery from a current-format backup, including PDF rendering. | Follow the installation and recovery instructions on the candidate. Check migration safeguards and verify the restored metadata and files. |
 
@@ -518,11 +518,8 @@ needs, MCP, OCI and Compose follow alpha entry.
   order in both scopes, including month and day within a year.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
-- [ ] Match dataserver's `since` on settings reads. Dataserver returns only
-  the settings whose version is above `since` and answers `304` only to
-  `If-Modified-Since-Version`. xotero treats `since` like that header and
-  returns every setting. This is a source finding against the pinned
-  dataserver; no runtime comparison exists yet.
+- [x] Filter [settings reads](UPSTREAM.md#settings-reads) by setting version.
+  Only `If-Modified-Since-Version` can produce a `304`.
 - [x] Return self-hosted [Web Library links](API.md#web-library-links) in
   `links.alternate`, including the users in [group item metadata](API.md#group-item-authors).
 - [x] Validate [child collection assignments](UPSTREAM.md#item-write-validation).
