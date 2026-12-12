@@ -5,8 +5,8 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check access to items and files that share keys across libraries.
-2. Verify group access after sign-out, sign-in and membership removal.
+1. Check group access after sign-out, sign-in and membership removal.
+2. Check the group owner's personal file during PDF recognition.
 3. Match each browser workflow to its evidence on both deployments.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
@@ -87,8 +87,8 @@ the gateway's refusal to return the key and the unfiltered
 - **Web Library.** Extend the
   [browser journeys](TESTING.md#remaining-browser-journeys) in both
   deployment modes and add each new journey to its baseline.
-- **Operations.** Review [same-key access](TESTING.md#role-and-isolation-coverage).
-  Repeat the [current-format restore](TESTING.md#restore-timing) on every
+- **Operations.** Verify [library isolation](TESTING.md#role-and-isolation-coverage)
+  and [current-format recovery](TESTING.md#restore-timing) on each
   candidate. Test cross-version recovery once a supported predecessor
   exists. Measure pool use with several active users before beta.
 - **Release.** Keep the support inventory and workflow table current. Run

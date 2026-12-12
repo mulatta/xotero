@@ -626,31 +626,21 @@ runtime limits and audits F1 to F4. See the
 
 ### Role and isolation coverage
 
-Use real database and object-storage services. Start with the existing
-same-key checks.
+The integration suite uses PostgreSQL and RustFS. Both browser deployments
+exercise the group roles. Check the following results on the candidate.
 
-- The [admin VM](../nix/checks/nixos-admin/web_admin.py) reads the same item
-  key in two personal libraries. Each session sees its own title and library.
-  Requests to the other user's listing return `403`.
-- [Attachment uploads](../integration/tests/uploads.rs) store different bytes
-  under the same attachment key in two personal libraries. The test checks
-  distinct storage keys and downloads each file with its owner's credentials.
-- The [group browser check](../nix/checks/nixos-web-library/group_navigation.py)
-  changes tags in one group and compares the other group's item with its
-  original state.
+| Case | Expected result | Evidence |
+| --- | --- | --- |
+| Two personal libraries share an item key | Each session sees its own title and library. The other user's listing returns `403`. | [Admin VM](../nix/checks/nixos-admin/web_admin.py) |
+| Two personal attachments share a key and filename | Each owner reads the matching MD5 and downloads their own bytes. The storage keys differ. Exchanging credentials gives `403` for the item, file GET and HEAD, view URL and replacement request. Both items, files and pending uploads stay unchanged. | [Upload tests](../integration/tests/uploads.rs) |
+| Group owner and member | The owner can edit the group and replace a file. A member with item editing rights but no file permission cannot authorize an upload. Changes to a tag in one group leave the item with the same key in the other group unchanged. | [Group browser check](../nix/checks/nixos-web-library/group_navigation.py) |
+| Promotion and demotion | With the same key granting access to all groups, promotion allows the new admin to register a file. After demotion the member can download the file through the view URL. The group restricts uploads to admins, so another upload request returns `403`. | [Group API tests](../integration/tests/groups.rs) |
+| Removal from a private group | The former member sees `404` for the group. Item reads, file GET and HEAD, view URL and upload authorization return `403`. The owner can still get a download redirect. | [Group API tests](../integration/tests/groups.rs), [member removal](../nix/checks/nixos-web-library/group_navigation.py) |
+| Revoked key | The key fails on `/keys/current` and cannot register an upload authorized before revocation. | [Keys](../integration/tests/keys.rs), [upload registration](../integration/tests/uploads.rs) |
 
-Match the following cases to their checks on the candidate. Verify denials
-separately from successful reads with each owner's credentials.
-
-```text
-user A personal -> user B denied
-user A group owner -> full group control
-user B group admin -> upstream admin permissions
-user C group member -> configured read/write/file permissions
-owner removes member -> group, direct item and new file URL access denied
-revoked key -> immediate access loss
-same item key in two libraries -> isolated metadata and bytes
-```
+The group API test obtains a download redirect before removal and follows
+it afterward. RustFS returns the same bytes until the [signed URL
+expires](API.md#attachments).
 
 ### API contract entries
 

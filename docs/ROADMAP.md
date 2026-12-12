@@ -587,9 +587,10 @@ needs, MCP, OCI and Compose follow alpha entry.
 
 - [x] Verify private-library editing in Chromium with shared and separate
   HTTPS origins. See Task 32 for remaining evidence.
-- [ ] Match the [existing same-key checks](TESTING.md#role-and-isolation-coverage)
-  to the alpha role and library isolation criteria. Fill gaps in authorized
-  and denied reads and writes.
+- [x] Match the [role and library checks](TESTING.md#role-and-isolation-coverage)
+  to the alpha criteria. The API tests exchange two users' credentials
+  for files with the same key. They keep the same API key as a member gains
+  admin rights, loses them and is removed from the group.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
 - [x] Reproduce the [missing selected row](UPSTREAM.md#upstream-bugs)
