@@ -476,9 +476,17 @@ async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
     let head = api.url(Method::HEAD, &view_url).send().await;
     assert_eq!(head.status, StatusCode::FORBIDDEN, "{head:?}");
 
+    let fixtures: Vec<Value> =
+        serde_json::from_str(include_str!("../../contracts/data/global.json")).unwrap();
+    let fixture = fixtures
+        .iter()
+        .find(|case| case["contract"] == "global.signed-storage.invalid-range")
+        .unwrap();
+    let request = &fixture["request"];
+    assert_eq!(request["method"], "GET");
     let invalid = api
         .url(Method::GET, &view_url)
-        .header("Range", "bytes=99-100")
+        .header("Range", request["headers"]["Range"].as_str().unwrap())
         .send()
         .await;
     assert_eq!(
@@ -490,6 +498,20 @@ async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
     assert!(invalid.header("Content-Range").is_none(), "{invalid:?}");
     let error = String::from_utf8(invalid.body.clone()).expect("UTF-8 error");
     assert!(error.contains("<Code>InvalidRange</Code>"), "{error}");
+    let expected = &fixture["response"];
+    assert_eq!(expected["status"], invalid.status.as_u16());
+    for (name, value) in expected["headers"].as_object().unwrap() {
+        assert_eq!(invalid.single(name), Ok(value.as_str().unwrap()));
+    }
+    let request_id = invalid.single("x-amz-request-id").unwrap();
+    assert!(!request_id.is_empty());
+    assert_eq!(
+        error,
+        expected["body"]
+            .as_str()
+            .unwrap()
+            .replace("fixture-request-id", request_id)
+    );
 
     let head = api.request(Method::HEAD, &file).key(&owner()).send().await;
     assert_eq!(head.status, StatusCode::FOUND, "{head:?}");
