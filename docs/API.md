@@ -507,7 +507,9 @@ file permissions and storage. A partial update can omit the mode if
 the item already has one. Changing the mode of an existing attachment
 returns `400` and leaves the item and its file intact.
 
-Changing `itemType` from `attachment` to a regular type removes the file
+Changing `itemType` returns `400` if the new type cannot have the existing
+children. For example, a note with an embedded image cannot become a URL
+attachment. A change from `attachment` to a regular type removes the file
 registration. Switching back does not restore the file. In a group,
 these changes to stored files require permission to edit files.
 
@@ -551,6 +553,25 @@ mean a manual tag. Responses omit the manual type and keep `"type": 1`
 for automatic tags. Switching between the two manual spellings leaves
 the item version and `dateModified` intact. The library version still
 advances. Tag listings report both types in `meta.type`.
+
+### Images in notes
+
+An image pasted into a note is a separate attachment with
+`linkMode: "embedded_image"`. Supply an `image/` content type and a
+`parentItem` in the same library. The parent can be a regular item or a
+note, including a child note. A missing parent key, a self-reference or
+a change of parent returns `400`. A parent that does not exist in this
+library, an attachment or an annotation causes a `409` conflict. A
+failed batch entry identifies that key in `data.parentItem`.
+
+Upload the image through the [attachment routes](#attachments). The note
+HTML references its key in `data-attachment-key`. Deleting the note
+deletes its images and requires permission to delete the attached files.
+
+The notes grant governs access to the note and its children list. A
+caller with file access who knows an image key can still download that
+image without the notes grant. A caller without file access sees no
+`links.enclosure` and gets `403` on the file route.
 
 ## Full-text sync
 

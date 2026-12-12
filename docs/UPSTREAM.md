@@ -333,6 +333,31 @@ type. The old file registration is gone after conversion.
 The [write tests](../integration/tests/writes.rs) cover rejection, partial
 updates, permissions and downloading the original bytes after a refusal.
 
+### Images in notes
+
+The [pinned editor](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/rich-editor.jsx#L41-L73)
+creates an `embedded_image` attachment for a pasted image. The dataserver
+[counts it as a stored file](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L850-L853),
+[checks the parent and MIME type](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L1440-L1465)
+and [rejects a parent change](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L1932-L1939).
+
+The [generic parent error](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Errors.inc.php#L147-L156)
+mentions notes even though the save path accepts a note as the parent of
+an embedded image. xotero preserves the error text on a rejected parent.
+
+In Chromium the pasted image appeared while editing. xotero returned
+`404` on upload authorization and `204` for the note update. After a reload
+the image had zero width and height. The [browser test](../nix/checks/nixos-web-library/note_images.py)
+checks the stored attachment, downloaded bytes and image dimensions
+after reload in both library types.
+
+With image uploads enabled, changing a note to a URL attachment and
+deleting it left the image downloadable in both library types. xotero
+rejects type changes that would leave children outside their parent's
+allowed set. The [dataserver type setter](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L543-L551)
+notes a missing restriction on type changes. The xotero rule comes from
+the local reproduction.
+
 ### Manual tag types
 
 The pinned dataserver [defaults an omitted type to zero](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L3843-L3862)

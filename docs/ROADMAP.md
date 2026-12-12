@@ -500,6 +500,9 @@ needs, MCP, OCI and Compose follow alpha entry.
   - Both deployments verify linked URLs, related books and manual parent
     changes in personal and private group libraries. A read-only member
     cannot add a link, relate books or create a parent.
+  - A personal user and a group owner paste an image into a note. Both
+    deployments check the file digest and display the image after reload.
+    A read-only group member sees the image in the saved note.
   - Both deployments open the [HTML links](API.md#web-library-links) from
     personal and private group item responses and check the selected rows.
   - Both browser checks compare request counts by route class and journey
