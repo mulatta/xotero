@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use axum::{
     extract::{Form, Path, Query, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
@@ -911,16 +911,18 @@ pub(crate) async fn cleanup_retired_blobs(
     }
 }
 
-/// The client reads md5/mtime from this response's headers and then downloads
-/// the bytes from `Location` — a short-lived pre-signed GET URL pointing straight
-/// at the bucket, so the read path bypasses this server entirely (and the URL is
-/// an unguessable, expiring capability the client follows without an API key).
 pub(crate) async fn file_get(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     Path((_id, key)): Path<(String, String)>,
+    method: Method,
 ) -> Response {
-    serve_file(&state, &context, &key, FileResponse::Redirect).await
+    let response = if method == Method::HEAD {
+        FileResponse::Head
+    } else {
+        FileResponse::Redirect
+    };
+    serve_file(&state, &context, &key, response).await
 }
 
 pub(crate) async fn file_view_url(
@@ -933,6 +935,7 @@ pub(crate) async fn file_view_url(
 
 enum FileResponse {
     Redirect,
+    Head,
     Url,
 }
 
@@ -984,11 +987,14 @@ async fn serve_file(
         return server_error("record file signing lifetime", error);
     }
     let content_type = download_content_type(meta.compressed, meta.content_type.as_deref());
-    let url = match state
-        .storage
-        .presign_get(&meta.blob_key, content_type)
-        .await
-    {
+    let storage = &state.storage;
+    let signed = match response {
+        FileResponse::Head => storage.presign_head(&meta.blob_key, content_type).await,
+        FileResponse::Redirect | FileResponse::Url => {
+            storage.presign_get(&meta.blob_key, content_type).await
+        }
+    };
+    let url = match signed {
         Ok(url) => url,
         Err(error) => return s3_error("presign download", error),
     };

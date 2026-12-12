@@ -521,6 +521,19 @@ async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
         head_location.starts_with(&storage_prefix(&server).await),
         "{head_location}"
     );
+    let metadata = api.url(Method::HEAD, head_location).send().await;
+    assert_eq!(metadata.status, StatusCode::OK, "{metadata:?}");
+    assert!(metadata.body.is_empty());
+    assert_eq!(metadata.single("Content-Type"), Ok("application/pdf"));
+    assert_eq!(metadata.single("Content-Length"), Ok("5"));
+    assert_eq!(path(head_location), path(&location));
+    assert_eq!(
+        parameter(head_location, "X-Amz-Expires"),
+        PRESIGN_TTL.to_string()
+    );
+    let denied = api.url(Method::GET, head_location).send().await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{denied:?}");
+    assert_eq!(signed_location(&server, ATTACHMENT, HELLO).await, location);
     let head = api
         .request(Method::HEAD, &view_path)
         .key(&owner())
@@ -1244,6 +1257,17 @@ async fn group_enclosures_and_browser_attachment_urls_follow_the_current_read_gr
         assert_eq!(response.body, HELLO);
     };
     download().await;
+    let head = api.request(Method::HEAD, &file).key(key).send().await;
+    assert_eq!(head.status, StatusCode::FOUND, "{head:?}");
+    let url = head.single("Location").expect("group HEAD location");
+    let metadata = api.url(Method::HEAD, url).send().await;
+    assert_eq!(metadata.status, StatusCode::OK, "{metadata:?}");
+    assert_eq!(metadata.single("Content-Length"), Ok("5"));
+    assert_eq!(
+        metadata.single("Content-Type"),
+        Ok("application/octet-stream")
+    );
+    assert!(metadata.body.is_empty());
     let enclosure = json!({
         "href": format!("{}{file}", server.public_url()),
         "title": "group.txt",
@@ -1277,6 +1301,9 @@ async fn group_enclosures_and_browser_attachment_urls_follow_the_current_read_gr
     assert_eq!(get(&api, &view, key).await.status, StatusCode::FORBIDDEN);
     let head = api.request(Method::HEAD, &view).key(key).send().await;
     assert_eq!(head.status, StatusCode::FORBIDDEN, "{head:?}");
+    let head = api.request(Method::HEAD, &file).key(key).send().await;
+    assert_eq!(head.status, StatusCode::FORBIDDEN, "{head:?}");
+    assert!(head.header("Location").is_none());
     assert_eq!(get(&api, &file, key).await.status, StatusCode::FORBIDDEN);
     for path in &reads {
         assert_eq!(

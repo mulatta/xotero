@@ -202,6 +202,40 @@ impl Storage {
         self.presign_ttl
     }
 
+    fn download_query(&self, content_type: &str) -> HashMap<String, String> {
+        HashMap::from([
+            ("response-content-type".into(), content_type.into()),
+            (
+                "response-cache-control".into(),
+                format!("private, max-age={}", self.presign_ttl),
+            ),
+        ])
+    }
+
+    pub async fn presign_head(&self, key: &str, content_type: &str) -> Result<String, S3Error> {
+        use hmac::Mac;
+        use reqwest::header::{HeaderMap, HOST};
+        use s3::command::Command;
+        use s3::request::{tokio_backend::ReqwestRequest, Request};
+        use s3::signing::{canonical_request, HmacSha256};
+
+        if self.presign_ttl > 604_800 {
+            return Err(S3Error::MaxExpiry(self.presign_ttl));
+        }
+        let request = ReqwestRequest::new(&self.bucket, key, Command::HeadObject).await?;
+        let query = self.download_query(content_type);
+        let url = request
+            .presigned_url_no_sig(self.presign_ttl, None, Some(&query))
+            .await?;
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, url.authority().parse()?);
+        let canonical = canonical_request("HEAD", &url, &headers, "UNSIGNED-PAYLOAD")?;
+        let mut mac = HmacSha256::new_from_slice(&request.signing_key().await?)?;
+        mac.update(request.string_to_sign(&canonical)?.as_bytes());
+        let signature = mac.finalize().into_bytes();
+        Ok(format!("{url}&X-Amz-Signature={signature:x}"))
+    }
+
     pub async fn presign_get(&self, key: &str, content_type: &str) -> Result<String, S3Error> {
         let cache_key = (key.to_owned(), content_type.to_owned());
         if let Some(url) = self
@@ -215,13 +249,7 @@ impl Storage {
         }
 
         let ttl = Duration::from_secs(self.presign_ttl.into());
-        let query = HashMap::from([
-            ("response-content-type".into(), content_type.into()),
-            (
-                "response-cache-control".into(),
-                format!("private, max-age={}", self.presign_ttl),
-            ),
-        ]);
+        let query = self.download_query(content_type);
         let expires_at = Instant::now() + ttl;
         let url = self
             .bucket
@@ -530,6 +558,30 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn head_urls_use_the_client_authority_and_respect_the_expiry_limit() {
+        let mut config = Config {
+            endpoint: "https://storage.example.test:443".into(),
+            region: "us-east-1".into(),
+            bucket: "zotero".into(),
+            access_key: "test".into(),
+            secret_key: "test".into(),
+            path_style: false,
+            presign_ttl: 604_800,
+        };
+        let storage = Storage::new(&config).unwrap();
+        let url = storage.presign_head("doc", "text/plain").await.unwrap();
+        assert!(url.starts_with("https://zotero.storage.example.test/doc?"));
+        assert!(url.contains("X-Amz-Expires=604800&"));
+
+        config.presign_ttl += 1;
+        let storage = Storage::new(&config).unwrap();
+        assert!(matches!(
+            storage.presign_head("doc", "text/plain").await,
+            Err(S3Error::MaxExpiry(604_801))
+        ));
+    }
 
     #[tokio::test]
     async fn verification_distinguishes_missing_bytes_from_provider_failures() {
