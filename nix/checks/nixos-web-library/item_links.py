@@ -155,6 +155,10 @@ if __name__ == "__main__":
     )
     seed(library_id, "g909" if group else "u101")
     if group:
+        sql(
+            "insert into group_memberships (group_id, user_id, role) "
+            "values (909, 101, 'member')"
+        )
         seed(100, "g910")
     else:
         seed(22, "u202")
