@@ -1137,6 +1137,92 @@ async fn seed_child_note(caller: &Caller, library: Library) {
 }
 
 #[tokio::test]
+async fn invalid_item_dates_leave_the_item_and_library_unchanged() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        write_all(
+            &caller,
+            library,
+            "items",
+            &[("DATE2222", json!({"itemType": "book", "title": "Original"}))],
+        )
+        .await;
+        let path = library.path("/items/DATE2222");
+        let original = caller.read(&path).await;
+        let version = caller.current(library).await;
+        for field in ["dateAdded", "dateModified"] {
+            for value in [json!(""), Value::Null, json!("2024-03-02"), json!(42)] {
+                let body = json!({"title": "Rejected", (field): value});
+                let rejected = caller
+                    .expect(
+                        Method::PATCH,
+                        &path,
+                        Some(&body),
+                        Some(original.0),
+                        StatusCode::BAD_REQUEST,
+                    )
+                    .await;
+                assert!(rejected.response.json()["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains(field));
+            }
+        }
+        assert_eq!(caller.read(&path).await, original);
+        assert_eq!(caller.current(library).await, version);
+    }
+}
+
+#[tokio::test]
+async fn item_date_batches_reject_invalid_entries_and_return_utc() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let items = library.path("/items");
+        let before = caller.current(library).await;
+        let batch = json!([
+            {"key": "DATE2222", "itemType": "book", "dateAdded": ""},
+            {"key": "DATE2223", "itemType": "book", "dateAdded": null},
+            {"key": "DATE2224", "itemType": "book", "dateModified": ""},
+            {"key": "DATE2225", "itemType": "book", "dateModified": null},
+            {"key": "DATE2226", "itemType": "book", "dateAdded": "2024-03-01 23:00:00", "dateModified": "2024-03-01T22:30:00-0400"}
+        ]);
+        let (next, report) = caller
+            .report(Method::POST, &items, &batch, Some(before))
+            .await;
+        assert_eq!(
+            codes(&report["failed"]),
+            json!({"0": 400, "1": 400, "2": 400, "3": 400}),
+            "{report}"
+        );
+        assert_eq!(
+            report["failed"]["0"]["message"],
+            "'dateAdded' must be in ISO 8601 or UTC 'YYYY-MM-DD hh:mm:ss' format ()"
+        );
+        assert_eq!(next, before + 1);
+        let data = &report["successful"]["4"]["data"];
+        assert_eq!(data["dateAdded"], "2024-03-01T23:00:00Z");
+        assert_eq!(data["dateModified"], "2024-03-02T02:30:00Z");
+        let path = format!("{items}/DATE2226");
+        assert_eq!(caller.read(&path).await.1, *data);
+        let patch = json!({"dateModified": "2024-03-02T11:30:00+09:00"});
+        changed(
+            &caller,
+            &path,
+            Method::PATCH,
+            Some(next),
+            Some(&patch),
+            Some(next),
+        )
+        .await;
+        assert_eq!(caller.read(&path).await.1, *data);
+    }
+}
+
+#[tokio::test]
 async fn child_collection_refusals_leave_the_item_unchanged() {
     let listing = listing_server().await;
     let caller = Caller::new(&listing.server, &listing.key);
