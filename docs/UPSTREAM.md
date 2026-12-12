@@ -126,17 +126,20 @@ source inspection.
 
 ### Required library versions
 
-The pinned [tag deletion](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/TagsController.php#L40-L45)
-and [full-text POST](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/FullTextController.php#L49-L58)
+The pinned [tag deletion](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/TagsController.php#L40-L58)
+and [full-text POST](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/FullTextController.php#L49-L71)
 handlers require a library version. The [version check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1025-L1043)
 distinguishes an absent header (428), a nonnumeric value (400) and an
-older version (412). Of these errors, only the [412 response](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1140-L1148)
-keeps the version header.
+older version (412). Both handlers check the request before setting the
+response version. The [response writer](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ApiController.php#L1286-L1289)
+therefore omits `Last-Modified-Version` on these early errors. This finding
+comes from source inspection.
 
 xotero used to return 428 for a nonnumeric value. The [write tests](../integration/tests/writes.rs)
-now check all three outcomes in both library scopes. The dataserver source
-accepts numeric values at least as large as the current version. xotero
-requires an integer equal to the current version on these routes.
+now check all three outcomes in both library scopes. xotero sends the
+current version on 412 and requires an integer equal to that version.
+The dataserver's initial check accepts numeric values at least as large
+as the current version.
 
 ### Listing 304 headers
 
