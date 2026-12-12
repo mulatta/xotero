@@ -252,3 +252,21 @@ The [selection tests](../integration/tests/selection.rs) check the
 [supported fields and date formats](API.md#listings-verified-by-the-integration-tests) in complete
 lists and across page boundaries. Free-form dates such as `March 2009`
 still sort by year in xotero.
+
+### Publications listings
+
+The personal fixture used to include a next link for a single result
+and fields from an ordinary library item. The [listing tests](../integration/tests/history.rs)
+now check the full JSON response and the top-level response for the same
+published book. A separate test publishes a child and checks that only
+the full version map includes it.
+
+xotero returns `404` on the three unsupported group Publications routes.
+The fixtures used to expect `400`. The pinned dataserver's
+[router](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/include/config/routes.inc.php#L82-L118)
+selects a missing controller for the item and top-level routes, which
+[returns 404](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/htdocs/index.php#L62-L64).
+The tags path instead reaches the
+[tag controller](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/TagsController.php#L160-L190),
+which does not handle this scope. The tags response here describes
+xotero. The upstream findings come from source inspection.

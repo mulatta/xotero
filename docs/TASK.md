@@ -5,7 +5,7 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Reconcile the Publications and file fixtures in Tasks 24 and 26.
+1. Reconcile the file fixtures in Task 26.
 2. Address group author metadata separately. The settings `since`
    comparison can proceed independently.
 
@@ -47,7 +47,7 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 24 | Children, nested and top-level collections, personal Publications tags and published child version maps | Resolve the full personal JSON listing, group error responses and group author metadata. Add indexes only when a measured plan warrants them. |
+| 24 | Children, nested and top-level collections, personal Publications listings and tags, and group Publications rejections | Add group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Define the trusted proxy configuration and finish the current-key and gateway cases. |
 | 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
@@ -67,9 +67,6 @@ The [inventory](../contracts/data/web-api.json) records proof per case.
 Use the [support levels](API.md#support-levels) when reviewing each task.
 Tasks 3, 14 to 19 and 21 still have partial proofs.
 
-- **24.** Reconcile `personal.publications.json` with the top-level fixture.
-  For the unsupported group routes, resolve the difference between the
-  expected `400` and the `404` in the integration tests.
 - **26.** The personal and group file GET and HEAD fixtures expect
   `Last-Modified-Version` on redirects. Neither server sends it. Check
   the other redirect headers and add the missing group HEAD request.

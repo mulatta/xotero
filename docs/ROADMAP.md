@@ -323,12 +323,12 @@ needs, MCP, OCI and Compose follow alpha entry.
     single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Finish children, publications and collection hierarchy contracts
   - [Listing tests](../integration/tests/history.rs) cover children,
-    nested collections and personal Publications tags. Reconcile the links
-    and fields in `personal.publications.json` and replay the full listing.
-  - Group Publications are intentionally unsupported. The fixtures expect
-    `400`. [Selection tests](../integration/tests/selection.rs) expect
-    `404` on the three group paths. Confirm the rejection contract for each
-    format before changing the fixtures.
+    nested collections and the personal Publications listings and tags.
+    They compare the full JSON envelope and check which lists include
+    published children.
+  - Group Publications are intentionally unsupported. The tests check
+    the [404 response](UPSTREAM.md#publications-listings) for each
+    registered format on all three group paths.
   - Measure child and subcollection counts before adding indexes on
     `parentItem` or `parentCollection`.
   - Add group `createdByUser` and `lastModifiedByUser` metadata.
