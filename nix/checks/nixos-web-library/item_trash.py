@@ -77,8 +77,7 @@ def check_group_trash(browser: Browser, api_origin: str) -> None:
         assert response.json()["successful"]["0"]["data"]["deleted"] == deleted
         expect(book).to_have_count(0)
         if deleted:
-            if group.get_attribute("aria-expanded") == "false":
-                group.get_by_title("Expand", exact=True).click()
+            expect(group).to_have_attribute("aria-expanded", "true")
             tree.locator(f'[id="{group.get_attribute("aria-owns")}"]').get_by_role(
                 "treeitem", name="Trash", exact=True
             ).click()

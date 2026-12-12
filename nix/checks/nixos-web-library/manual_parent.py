@@ -77,8 +77,7 @@ def change_parent(
         tree = page.get_by_role("navigation", name="collection tree")
         current = tree.locator(f'[role="treeitem"][data-key="{library}"]')
         expect(current).to_be_visible()
-        if current.get_attribute("aria-expanded") == "false":
-            current.get_by_title("Expand", exact=True).click()
+        expect(current).to_have_attribute("aria-expanded", "true")
         tree.get_by_role(
             "treeitem", name=f"Destination {library_id}", exact=True
         ).click()

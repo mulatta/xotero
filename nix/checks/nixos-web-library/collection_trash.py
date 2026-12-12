@@ -93,14 +93,13 @@ def check_group_collections(browser: Browser, api_origin: str) -> None:
     child = submit_name("First editions", key)
     keys = [key, child["key"]]
 
-    def open_group() -> Locator:
-        if group.get_attribute("aria-expanded") == "false":
-            group.get_by_title("Expand", exact=True).click()
+    def group_tree() -> Locator:
+        expect(group).to_have_attribute("aria-expanded", "true")
         return tree.locator(f'[id="{group.get_attribute("aria-owns")}"]')
 
     def check_tree() -> None:
         page.reload()
-        open_group()
+        group_tree()
         expect(parent.get_by_text("Shared books", exact=True)).to_be_visible()
         if parent.get_attribute("aria-expanded") == "false":
             parent.get_by_title("Expand", exact=True).click()
@@ -164,7 +163,7 @@ def check_group_collections(browser: Browser, api_origin: str) -> None:
         assert response.json()["success"] == {"0": key, "1": child["key"]}
         if deleted:
             expect(parent).to_have_count(0)
-            open_group().get_by_role("treeitem", name="Trash", exact=True).click()
+            group_tree().get_by_role("treeitem", name="Trash", exact=True).click()
         return int(response.headers["last-modified-version"])
 
     check_tree()
@@ -216,8 +215,7 @@ def check_personal_collection(browser: Browser, api_origin: str) -> None:
     ]
     assert "WEBCLL23" in regular and KEY not in regular, regular
     library = page.get_by_role("treeitem", name="My Library", exact=True)
-    if library.get_attribute("aria-expanded") == "false":
-        library.get_by_title("Expand", exact=True).click()
+    expect(library).to_have_attribute("aria-expanded", "true")
     expect(page.locator('[data-collection-key="WEBCLL23"]').first).to_be_visible()
     expect(node).to_have_count(0)
     stored = json.loads(

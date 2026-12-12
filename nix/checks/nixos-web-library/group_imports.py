@@ -47,8 +47,7 @@ def check_imports(api_origin: str) -> None:
         page = sign_in_group_user(browser, api_origin, "owner", 202)
         group = page.locator('[role="treeitem"][data-key="g910"]')
         group.click()
-        if group.get_attribute("aria-expanded") == "false":
-            group.get_by_title("Expand", exact=True).click()
+        expect(group).to_have_attribute("aria-expanded", "true")
         page.get_by_role("treeitem", name="Field library", exact=True).click()
         endpoint = f"{api_origin}/xotero/web/api/groups/910/items"
         others = other_items()

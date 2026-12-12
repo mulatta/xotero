@@ -145,8 +145,8 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
                 root.click()
             else:
                 page.get_by_role("button", name="Sign in").click()
-        if group and root.get_attribute("aria-expanded") == "false":
-            root.get_by_title("Expand", exact=True).click()
+        if group:
+            expect(root).to_have_attribute("aria-expanded", "true")
         response = listing.value
         assert response.ok, response.status
         check_session_read(response.request, api_origin)
