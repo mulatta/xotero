@@ -5,9 +5,9 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Record group item authors in Task 24. Omit unknown creators on existing
-   items and show the last known editor when different from the creator.
-2. Compare settings reads with `since` independently of group authorship.
+1. Separate the settings `since` filter from conditional reads.
+2. Check deadlock victim selection and reproduce the sorting journey on
+   both browser deployments.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -32,6 +32,9 @@ VM driver in one change at a time.
   listings and full-text requests. The ordering tests follow page links
   in both directions in personal and group libraries.
 - 23 proves every conditional single and bulk write case in both scopes.
+- 24 covers children, nested and top-level collections, personal Publications
+  listings and tags, group Publications rejections and
+  [group item authors](API.md#group-item-authors).
 - 25 serves settings in both scopes and proves every settings contract case.
 - 26 signs attachment redirects for the requested method. The
   [storage tests](../integration/tests/files.rs) check HEAD, full GET,
@@ -50,7 +53,6 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 24 | Children, nested and top-level collections, personal Publications listings and tags, and group Publications rejections | Add group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Define the trusted proxy configuration and finish the current-key and gateway cases. |
 | 32 | Same-origin and cross-origin HTTPS browser checks | Reconcile browser and session proofs with Tasks 30 and 39. |
@@ -92,8 +94,6 @@ conditional group update independently of the Task 39 browser checks.
 
 ## Dependencies
 
-- 24 uses the single-object reads and query filters already in main. Its
-  attachment `enclosure` links use `GET <prefix>/items/<key>/file` from 26.
 - Task 32 already exercises version-checked editing and stale-edit recovery.
   The Task 23 contract proofs it waited on are complete.
 - The browser portion of 37 uses the sign-in flow verified in 32.

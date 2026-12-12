@@ -744,8 +744,22 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   - collection: the same, with `links.up` for a subcollection and `meta`
     `{numCollections, numItems}`.
   - search: `{key, version, library, links, data}` with no `meta`.
-  - `library` is `{type, id, name}`, named after the user's display name or
-    the group.
+  - `library` contains `type`, `id`, `name` and `links.alternate`. The name is
+    the user's display name or the group name.
+
+### Group item authors
+
+Group item details, JSON listings and successful batch entries include
+`meta.createdByUser` when the creator is known. They include
+`meta.lastModifiedByUser` when the last editor is known and differs from
+the creator. If the creator is unknown, an edit adds only the editor.
+Personal items omit both fields.
+
+Each user has a numeric `id`, a `username`, a display `name` and a
+[Web Library link](#web-library-links) at `links.alternate`.
+Changing only `collections`, `inPublications` or `relations` preserves the
+last editor. Recreating a deleted key in the same group keeps its known
+creator and records the user who recreated it as the editor.
 
 ### Item exports
 
@@ -766,8 +780,7 @@ of the response body.
 
 ### Open listing contracts
 
-- Group item `meta.createdByUser` and `meta.lastModifiedByUser`, and
-  `links.attachment` are not emitted.
+- Item listings omit `links.attachment`.
 
 ### Legacy batch reads
 

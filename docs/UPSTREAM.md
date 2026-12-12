@@ -166,6 +166,22 @@ before it splits and decodes the
 The [two-host test](../nix/checks/nixos-web-library-reference/reference.py)
 opens a tag containing a comma and a literal percent sign in Chromium.
 
+### Group item authors
+
+The pinned dataserver [records the creator](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L1164-L1194)
+on insertion and recovers a known creator from the deletion log.
+It [preserves the last editor](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1915-L1932)
+when only collections, Publications membership or relations change.
+The [group item response](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4405-L4434)
+omits unknown users and an editor who is also the creator. These are
+source findings. The [reader](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/common/annotations.js#L17-L32)
+uses the creator to identify another member's annotations.
+
+xotero previously omitted both users. The [group tests](../integration/tests/groups.rs)
+now exercise list, detail and batch responses with two members. The
+[bulk fixtures](../contracts/data/private-group.json) cover both new items
+and edits to items with an unknown creator.
+
 ### Bulk write envelopes
 
 At the pinned dataserver revision, the

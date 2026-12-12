@@ -114,6 +114,12 @@ enforce it:
 - sessions: `login_sessions`, `web_sessions`, `web_challenges`
 - audit: `audit_events`
 
+Group items store the authenticated creator and last editor as nullable
+user IDs on `object`. Reads resolve the current username and display name.
+Removing a member revokes access and leaves the attribution intact.
+The `deletion` row retains the creator for a later write to the same library,
+kind and key.
+
 ## Attachments
 
 Bytes live in object storage. `file` rows hold the current pointer, and

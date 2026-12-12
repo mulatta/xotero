@@ -321,7 +321,7 @@ needs, MCP, OCI and Compose follow alpha entry.
     contract inventory are covered.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. Pinned
     single-object and mixed bulk write fixtures pass for user and group routes.
-- [ ] 24. Finish children, publications and collection hierarchy contracts
+- [x] 24. Finish children, publications and collection hierarchy contracts
   - [Listing tests](../integration/tests/history.rs) cover children,
     nested collections and the personal Publications listings and tags.
     They compare the full JSON envelope and check which lists include
@@ -331,7 +331,9 @@ needs, MCP, OCI and Compose follow alpha entry.
     registered format on all three group paths.
   - Measure child and subcollection counts before adding indexes on
     `parentItem` or `parentCollection`.
-  - Add group `createdByUser` and `lastModifiedByUser` metadata.
+  - The [group tests](../integration/tests/groups.rs) check known and
+    unknown creators, changes by another member, batch order, recreation
+    after deletion and access after membership removal.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. The tests check actual tree/details/publications fixtures.
 - [x] 25. Complete personal and group settings contracts
   - `integration/tests/settings.rs` replays the list, single, and bulk
@@ -522,7 +524,7 @@ needs, MCP, OCI and Compose follow alpha entry.
   returns every setting. This is a source finding against the pinned
   dataserver; no runtime comparison exists yet.
 - [x] Return self-hosted [Web Library links](API.md#web-library-links) in
-  `links.alternate`. Task 24 tracks group creators and last editors.
+  `links.alternate`, including the users in [group item metadata](API.md#group-item-authors).
 - [x] Validate [child collection assignments](UPSTREAM.md#item-write-validation).
   The [write tests](../integration/tests/writes.rs) cover rejection, empty
   arrays and partial updates that make a child top-level in both scopes.
