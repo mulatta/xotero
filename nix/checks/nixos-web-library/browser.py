@@ -13,6 +13,12 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import Request as ApiRequest
 from urllib.request import urlopen
 
+from origin_links import (
+    NetworkResponse,
+    launch_browser,
+    matches_search,
+    response_record,
+)
 from playwright.sync_api import (
     Page,
     Request,
@@ -20,13 +26,6 @@ from playwright.sync_api import (
     WebSocketRoute,
     expect,
     sync_playwright,
-)
-
-from origin_links import (
-    NetworkResponse,
-    launch_browser,
-    matches_search,
-    response_record,
 )
 
 ui_origin = "https://library.example.test"
@@ -1002,7 +1001,7 @@ try:
                 f"{api_origin}{library_path}/collections/{collection_key}/items/top"
             )
             with page.expect_response(
-                lambda response: (
+                lambda response, listing_url=listing_url: (
                     response.url.split("?", 1)[0] == listing_url
                     and response.request.method == "GET"
                 )
