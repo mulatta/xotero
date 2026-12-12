@@ -143,7 +143,7 @@ fn localized_body(fixture: &Fixture, origin: &str) -> Value {
     .expect("localized fixture body parses")
 }
 
-async fn replay(listing: &Listing, fixture: &Fixture) {
+pub(super) async fn replay(listing: &Listing, fixture: &Fixture) {
     let contract = &fixture.contract;
     let origin = listing.server.public_url();
     let localize = |text: &str| text.replace(FIXTURE_ORIGIN, &origin);
@@ -204,6 +204,8 @@ async fn replay(listing: &Listing, fixture: &Fixture) {
     let mut query = request.query.clone();
     query.retain(|(name, _)| name != "start");
     query.push(("start".to_owned(), "0".to_owned()));
+    let version = response.version().expect("listing version");
+    let total = sequence.len().to_string();
     let mut page = Some(url(&query));
     let mut seen = Vec::new();
     while let Some(next) = page {
@@ -215,10 +217,23 @@ async fn replay(listing: &Listing, fixture: &Fixture) {
             StatusCode::OK,
             "{contract} {next}: {response:?}"
         );
-        seen.extend(listed_keys(format, &response));
+        assert_eq!(response.version(), Ok(version), "{contract} {next}");
+        assert_eq!(
+            response.single("Total-Results"),
+            Ok(total.as_str()),
+            "{contract} {next}"
+        );
+        let keys = listed_keys(format, &response);
+        assert!(!keys.is_empty() || sequence.is_empty(), "{contract} {next}");
+        seen.extend(keys);
         page = next_link(response.header("Link").unwrap_or_default()).map(|next| {
             Url::parse(&next).unwrap_or_else(|error| panic!("{contract} next {next}: {error}"))
         });
+        assert_eq!(
+            page.is_some(),
+            seen.len() < sequence.len(),
+            "{contract} {next}"
+        );
     }
     assert_eq!(&seen, sequence, "{contract}");
 }

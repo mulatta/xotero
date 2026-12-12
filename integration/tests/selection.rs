@@ -417,6 +417,14 @@ impl Selection<'_> {
     }
 }
 
+async fn replay_order(listing: &Listing, scope: Scope, name: &str) {
+    let fixtures = scope.fixtures();
+    for direction in ["asc", "desc"] {
+        let fixture = fixtures.get(&format!("items.order-{name}-{direction}"));
+        crate::history::replay(listing, &fixture).await;
+    }
+}
+
 #[tokio::test]
 async fn equal_dates_follow_write_versions_across_pages() {
     let listing = listing_server().await;
@@ -465,6 +473,7 @@ async fn equal_dates_follow_write_versions_across_pages() {
         assert_eq!(response.version(), Ok(later));
         assert_eq!(total(&response), 2);
         assert_eq!(link(&response, "next"), None);
+        replay_order(&listing, scope, "equal-dates").await;
     }
 }
 #[tokio::test]
@@ -525,6 +534,7 @@ async fn standalone_note_titles_sort_with_book_titles() {
                 &[("q", "'Zulu"), ("qmode", "titleCreatorYear")],
             )
             .await;
+        replay_order(&listing, scope, "notes").await;
     }
 }
 
@@ -925,6 +935,7 @@ async fn untitled_letters_sort_by_generated_display_title() {
             ],
         )
         .await;
+        replay_order(&listing, scope, "letters").await;
     }
 }
 
@@ -963,6 +974,7 @@ async fn untitled_interviews_sort_by_interviewee_before_interviewer() {
             ],
         )
         .await;
+        replay_order(&listing, scope, "interviews").await;
     }
 }
 
