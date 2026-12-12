@@ -560,9 +560,11 @@ needs, MCP, OCI and Compose follow alpha entry.
   and denied reads and writes.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
-- [ ] Measure how often the same-origin sorting check fails its viewport
-  assertion on `main`. It failed in 2 of 7 runs while the journey baselines
-  were recorded, with and without NetLog.
+- [x] Reproduce the [missing selected row](UPSTREAM.md#upstream-bugs)
+  on reload. Before the patch one of seven same-origin journeys failed.
+  All seven cross-origin journeys passed, but repeated reloads alone
+  reproduced the failure on both deployments. With the patch each
+  deployment passed seven journeys with normal and delayed timers.
 - [ ] Give each journey request class its own slack. The shared bound of the
   larger of 50% and 3 requests suits classes that alternate between two
   counts, but lets a large class such as `static` grow by hundreds unnoticed.
