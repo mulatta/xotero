@@ -85,3 +85,8 @@
   and other scratch files never enter the Nix source closure.
 - Cleanup requires confirmed results and exact recorded pueue task IDs. Never use
   a group-wide kill or broad deletion.
+- A VM check's output path is a directory of result files, such as `*.log`
+  and `*.json`. List it before reading a file in it. The test driver's own
+  log is not there. Read it with `nix log <drv>`.
+- Search a long log with `rg` for the failing lines, or read its end with
+  `tail`. Never read a whole run log, and pass a `limit` with every `offset`.
