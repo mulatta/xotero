@@ -10,9 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
-from urllib.request import Request as ApiRequest
-from urllib.request import urlopen
 
+from fulltext_refresh import store_text
 from origin_links import (
     NetworkResponse,
     launch_browser,
@@ -750,27 +749,8 @@ try:
         library.get_by_title("Search Mode", exact=True).click()
         fulltext_item_path = f"{items_path}/WEBFULL2/fulltext"
         index_path = f"{library_path}/fulltext/index"
-        api_key = Path("/etc/xotero-test/app-key").read_text().strip()
-        payload = {
-            "content": content,
-            "indexedChars": len(content),
-            "totalChars": len(content),
-        }
-        write = ApiRequest(
-            "http://127.0.0.1:8189/users/101/items/WEBFULL2/fulltext",
-            method="PUT",
-            headers={
-                "Content-Type": "application/json",
-                "Zotero-API-Key": api_key,
-                "Zotero-API-Version": "3",
-            },
-            data=json.dumps(payload).encode(),
-        )
-        with urlopen(write, timeout=10) as write_result:
-            fulltext["writeStatus"] = write_result.status
-            assert write_result.status == 204
-            written_version = int(write_result.headers["Last-Modified-Version"])
-            fulltext["writtenVersion"] = written_version
+        fulltext["writeStatus"], written_version = store_text(content)
+        fulltext["writtenVersion"] = written_version
         assert written_version == version + 1, fulltext
 
         with page.expect_response(
@@ -822,7 +802,11 @@ try:
         assert fulltext["item"] == {
             "status": 200,
             "version": str(written_version),
-            "data": payload,
+            "data": {
+                "content": content,
+                "indexedChars": len(content),
+                "totalChars": len(content),
+            },
         }, fulltext
         assert fulltext["index"] == {
             "status": 200,

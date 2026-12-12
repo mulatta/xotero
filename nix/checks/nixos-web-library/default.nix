@@ -310,6 +310,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/streaming.py".source = ./streaming.py;
     environment.etc."xotero-test/native_stream.py".source = ./native_stream.py;
     environment.etc."xotero-test/first_stream_update.py".source = ./first_stream_update.py;
+    environment.etc."xotero-test/fulltext_refresh.py".source = ./fulltext_refresh.py;
     environment.etc."xotero-test/journey_metrics.py".source = ./journey_metrics.py;
     environment.etc."xotero-test/web_assets.py".source = ./web_assets.py;
     environment.etc."xotero-test/static".source = "${testPkgs.web-library}/share/web-library/static";

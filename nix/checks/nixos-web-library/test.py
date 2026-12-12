@@ -300,6 +300,18 @@ with subtest("Web Library finds committed attachment full text immediately"):
         "totalChars": len(content),
     }, fulltext
 
+with subtest("Reloading an Everything search finds newly indexed text"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m fulltext_refresh {shlex.quote(api_origin)}"
+    )
+
+if full_coverage:
+    with subtest("The client refreshes an Everything search after a simulated rebuild"):
+        machine.succeed(
+            "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+            + shlex.join(["python", "-m", "fulltext_refresh", api_origin, "--rebuild"])
+        )
+
 with subtest("A reader adds and removes a personal item from a collection"):
     status, output = machine.execute(
         f"cd /etc/xotero-test && python -m collection_membership {shlex.quote(api_origin)}"

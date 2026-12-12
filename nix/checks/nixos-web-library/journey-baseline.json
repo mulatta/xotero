@@ -302,6 +302,35 @@
           10.58
         ]
       },
+      "fulltext_refresh": {
+        "requests": {
+          "api-read": [
+            12,
+            12
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            76,
+            76
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          6.89,
+          6.45,
+          6.09
+        ]
+      },
       "group_navigation": {
         "requests": {
           "api-read": [
@@ -1477,6 +1506,64 @@
         "seconds": [
           10.73,
           10.77
+        ]
+      },
+      "fulltext_refresh": {
+        "requests": {
+          "api-read": [
+            12,
+            12
+          ],
+          "document": [
+            3,
+            3
+          ],
+          "session": [
+            5,
+            5
+          ],
+          "static": [
+            76,
+            76
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          6.78,
+          6.43,
+          6.2
+        ]
+      },
+      "fulltext_refresh-rebuild": {
+        "requests": {
+          "api-read": [
+            10,
+            10
+          ],
+          "document": [
+            2,
+            2
+          ],
+          "session": [
+            4,
+            4
+          ],
+          "static": [
+            46,
+            46
+          ],
+          "stream": [
+            1,
+            1
+          ]
+        },
+        "seconds": [
+          5.6,
+          5.37,
+          5.02
         ]
       },
       "group_navigation": {
