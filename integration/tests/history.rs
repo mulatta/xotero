@@ -847,6 +847,21 @@ async fn single_object_get_and_head_use_the_authorized_library_and_object_versio
                 format!("{origin}{path}"),
                 "{path}"
             );
+            let library_url = format!("{origin}/library/{kind}s/{id}");
+            assert_eq!(
+                object["library"]["links"]["alternate"],
+                json!({"href": library_url, "type": "text/html"}),
+                "{path}"
+            );
+            if plural == "searches" {
+                assert!(object["links"].get("alternate").is_none());
+            } else {
+                assert_eq!(
+                    object["links"]["alternate"],
+                    json!({"href": format!("{library_url}/{plural}/{key}"), "type": "text/html"}),
+                    "{path}"
+                );
+            }
             assert_eq!(
                 response.single("Content-Type"),
                 Ok("application/json"),

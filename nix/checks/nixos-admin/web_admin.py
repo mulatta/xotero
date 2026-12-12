@@ -2679,14 +2679,24 @@ try:
         assert headers["Last-Modified-Version"] == str(version)
         [item] = json.loads(body)
         name = sql("select display_name from users where id=%s", (user_id,))[0][0]
+        library_url = f"{origin}/library/users/{user_id}"
         assert item == {
             "key": "WEBREAD2",
             "version": 0,
-            "library": {"type": "user", "id": user_id, "name": name},
+            "library": {
+                "type": "user",
+                "id": user_id,
+                "name": name,
+                "links": {"alternate": {"href": library_url, "type": "text/html"}},
+            },
             "links": {
                 "self": {
                     "href": f"{origin}{web_prefix}/users/{user_id}/items/WEBREAD2",
                     "type": "application/json",
+                },
+                "alternate": {
+                    "href": f"{library_url}/items/WEBREAD2",
+                    "type": "text/html",
                 },
             },
             "meta": {"numChildren": 0},

@@ -25,7 +25,7 @@ fn group_entry(server: &Server, is_admin: bool) -> Value {
         "version": 4,
         "links": {
             "self": {"href": format!("{}/groups/303", server.public_url()), "type": "application/json"},
-            "alternate": {"href": "https://www.zotero.org/groups/303", "type": "text/html"},
+            "alternate": {"href": format!("{}/library/groups/303", server.public_url()), "type": "text/html"},
         },
         "meta": {
             "created": "2024-01-02T03:04:05Z",

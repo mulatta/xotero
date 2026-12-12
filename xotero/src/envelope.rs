@@ -3,6 +3,18 @@
 
 use serde_json::{json, Map, Value};
 
+#[derive(Clone, Copy)]
+pub struct LinkBases<'a> {
+    pub api: &'a str,
+    pub web: &'a str,
+}
+
+impl LinkBases<'_> {
+    pub fn alternate(self, path: &str) -> Value {
+        json!({"href": format!("{}/library{path}", self.web), "type": "text/html"})
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryKind {
     User,
@@ -17,23 +29,64 @@ pub struct Library {
 }
 
 impl Library {
-    /// `links.alternate` is omitted: it names the zotero.org website, which
-    /// xotero does not have.
-    pub fn json(&self) -> Value {
-        let kind = match self.kind {
-            LibraryKind::User => "user",
-            LibraryKind::Group => "group",
-        };
-        json!({"type": kind, "id": self.id, "name": self.name})
-    }
-
-    pub fn objects_url(&self, base: &str, objects: &str) -> String {
+    fn path(&self) -> String {
         let prefix = match self.kind {
             LibraryKind::User => "users",
             LibraryKind::Group => "groups",
         };
-        format!("{base}/{prefix}/{}/{objects}", self.id)
+        format!("/{prefix}/{}", self.id)
     }
+
+    pub fn json(&self, bases: LinkBases<'_>) -> Value {
+        let kind = match self.kind {
+            LibraryKind::User => "user",
+            LibraryKind::Group => "group",
+        };
+        json!({
+            "type": kind,
+            "id": self.id,
+            "name": self.name,
+            "links": {"alternate": bases.alternate(&self.path())},
+        })
+    }
+
+    pub fn objects_url(&self, base: &str, objects: &str) -> String {
+        format!("{base}{}/{objects}", self.path())
+    }
+
+    fn object_links(
+        &self,
+        bases: LinkBases<'_>,
+        objects: &str,
+        data: &Value,
+        parent_field: &str,
+    ) -> Map<String, Value> {
+        let key = data["key"].as_str().unwrap_or_default();
+        let path = self.path();
+        let url = format!("{}{path}/{objects}", bases.api);
+        let mut links = Map::new();
+        links.insert("self".into(), json_link(format!("{url}/{key}")));
+        let view = if objects == "items" && is_trashed(data) {
+            "trash/items"
+        } else {
+            objects
+        };
+        let parent = data[parent_field].as_str().filter(|p| !p.is_empty());
+        let target = match (data["itemType"].as_str(), parent) {
+            (Some("annotation"), Some(pdf)) => format!("{path}/{view}/{pdf}/annotations/{key}"),
+            _ => format!("{path}/{view}/{key}"),
+        };
+        links.insert("alternate".into(), bases.alternate(&target));
+        if let Some(parent) = parent {
+            links.insert("up".into(), json_link(format!("{url}/{parent}")));
+        }
+        links
+    }
+}
+
+pub fn is_trashed(data: &Value) -> bool {
+    let flag = &data["deleted"];
+    flag == true || flag == 1 || matches!(flag.as_str(), Some("1" | "true"))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +133,7 @@ fn json_link(href: String) -> Value {
 /// `createdByUser`/`lastModifiedByUser` and `links.attachment` are not emitted.
 pub fn item(
     library: &Library,
-    base: &str,
+    bases: LinkBases<'_>,
     version: i64,
     data: Value,
     children: Children,
@@ -90,11 +143,7 @@ pub fn item(
     let field = |name: &str| data.get(name).and_then(Value::as_str).unwrap_or("");
     let key = field("key").to_string();
     let item_type = field("itemType");
-    let links = object_links(
-        &library.objects_url(base, "items"),
-        &data,
-        Some("parentItem"),
-    );
+    let links = library.object_links(bases, "items", &data, "parentItem");
 
     let mut meta = Map::new();
     match item_type {
@@ -121,14 +170,14 @@ pub fn item(
     json!({
         "key": key,
         "version": version,
-        "library": library.json(),
+        "library": library.json(bases),
         "links": links,
         "meta": meta,
         "data": data,
     })
 }
 
-pub fn publication(value: &mut Value, library: &Library, base: &str) {
+pub fn publication(value: &mut Value, library: &Library, bases: LinkBases<'_>) {
     let data = value["data"]
         .as_object_mut()
         .expect("a listed publication has object data");
@@ -143,46 +192,29 @@ pub fn publication(value: &mut Value, library: &Library, base: &str) {
     ] {
         data.shift_remove(field);
     }
-    value["links"] = Value::Object(object_links(
-        &library.objects_url(base, "publications/items"),
+    value["links"] = Value::Object(library.object_links(
+        bases,
+        "publications/items",
         &value["data"],
-        Some("parentItem"),
+        "parentItem",
     ));
-}
-
-fn object_links(url: &str, data: &Value, parent_field: Option<&str>) -> Map<String, Value> {
-    let mut links = Map::new();
-    let key = data.get("key").and_then(Value::as_str).unwrap_or("");
-    links.insert("self".into(), json_link(format!("{url}/{key}")));
-    if let Some(parent) = parent_field
-        .and_then(|field| data.get(field))
-        .and_then(Value::as_str)
-        .filter(|p| !p.is_empty())
-    {
-        links.insert("up".into(), json_link(format!("{url}/{parent}")));
-    }
-    links
 }
 
 /// Upstream `Zotero_Collection::toResponseJSON`: subcollection and
 /// non-trashed item counts in `meta`.
 pub fn collection(
     library: &Library,
-    base: &str,
+    bases: LinkBases<'_>,
     version: i64,
     data: Value,
     num_collections: i64,
     num_items: i64,
 ) -> Value {
-    let links = object_links(
-        &library.objects_url(base, "collections"),
-        &data,
-        Some("parentCollection"),
-    );
+    let links = library.object_links(bases, "collections", &data, "parentCollection");
     json!({
         "key": data.get("key").cloned().unwrap_or_default(),
         "version": version,
-        "library": library.json(),
+        "library": library.json(bases),
         "links": links,
         "meta": {"numCollections": num_collections, "numItems": num_items},
         "data": data,
@@ -190,13 +222,14 @@ pub fn collection(
 }
 
 /// Upstream `Zotero_Search::toResponseJSON`: no `meta`.
-pub fn search(library: &Library, base: &str, version: i64, data: Value) -> Value {
-    let links = object_links(&library.objects_url(base, "searches"), &data, None);
+pub fn search(library: &Library, bases: LinkBases<'_>, version: i64, data: Value) -> Value {
+    let url = library.objects_url(bases.api, "searches");
+    let key = data["key"].as_str().unwrap_or_default();
     json!({
         "key": data.get("key").cloned().unwrap_or_default(),
         "version": version,
-        "library": library.json(),
-        "links": links,
+        "library": library.json(bases),
+        "links": {"self": json_link(format!("{url}/{key}"))},
         "data": data,
     })
 }
@@ -354,6 +387,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const BASES: LinkBases = LinkBases {
+        api: "B",
+        web: "https://ui.example.test",
+    };
+
     fn alice() -> Library {
         Library {
             kind: LibraryKind::User,
@@ -365,8 +403,9 @@ mod tests {
     #[test]
     fn library_json_names_owner() {
         assert_eq!(
-            alice().json(),
-            json!({"type": "user", "id": 101, "name": "Alice"})
+            alice().json(BASES),
+            json!({"type": "user", "id": 101, "name": "Alice",
+                "links": {"alternate": {"href": "https://ui.example.test/library/users/101", "type": "text/html"}}})
         );
         let group = Library {
             kind: LibraryKind::Group,
@@ -374,10 +413,11 @@ mod tests {
             name: "Research group".into(),
         };
         assert_eq!(
-            group.json(),
-            json!({"type": "group", "id": 303, "name": "Research group"})
+            group.json(BASES),
+            json!({"type": "group", "id": 303, "name": "Research group",
+                "links": {"alternate": {"href": "https://ui.example.test/library/groups/303", "type": "text/html"}}})
         );
-        assert_eq!(group.objects_url("B", "items"), "B/groups/303/items");
+        assert_eq!(group.objects_url(BASES.api, "items"), "B/groups/303/items");
     }
 
     fn author(last: &str) -> serde_json::Value {
@@ -455,7 +495,7 @@ mod tests {
         };
         let value = item(
             &alice(),
-            "B",
+            BASES,
             18,
             data.clone(),
             children,
@@ -467,8 +507,12 @@ mod tests {
             json!({
                 "key": "BQQK2222",
                 "version": 18,
-                "library": {"type": "user", "id": 101, "name": "Alice"},
-                "links": {"self": {"href": "B/users/101/items/BQQK2222", "type": "application/json"}},
+                "library": {"type": "user", "id": 101, "name": "Alice",
+                "links": {"alternate": {"href": "https://ui.example.test/library/users/101", "type": "text/html"}}},
+                "links": {
+                    "self": {"href": "B/users/101/items/BQQK2222", "type": "application/json"},
+                    "alternate": {"href": "https://ui.example.test/library/users/101/items/BQQK2222", "type": "text/html"},
+                },
                 "meta": {"creatorSummary": "Lovelace", "parsedDate": "1843", "numChildren": 1},
                 "data": data,
             })
@@ -486,7 +530,7 @@ mod tests {
         };
         let value = item(
             &alice(),
-            "B",
+            BASES,
             18,
             book("BQQK2222", json!({})),
             children,
@@ -496,7 +540,7 @@ mod tests {
         assert_eq!(value["meta"]["numChildren"], 1);
         let value = item(
             &alice(),
-            "B",
+            BASES,
             18,
             book("BQQK2222", json!({})),
             children,
@@ -512,11 +556,12 @@ mod tests {
             "key": "LINK2222", "version": 17, "itemType": "attachment",
             "linkMode": "linked_url", "parentItem": "BQQK2222", "contentType": "",
         });
-        let value = item(&alice(), "B", 17, data, Children::default(), true, None);
+        let value = item(&alice(), BASES, 17, data, Children::default(), true, None);
         assert_eq!(
             value["links"],
             json!({
                 "self": {"href": "B/users/101/items/LINK2222", "type": "application/json"},
+                "alternate": {"href": "https://ui.example.test/library/users/101/items/LINK2222", "type": "text/html"},
                 "up": {"href": "B/users/101/items/BQQK2222", "type": "application/json"},
             })
         );
@@ -531,8 +576,8 @@ mod tests {
             "inPublications": true, "deleted": false, "collections": ["CQLL2222"],
             "tags": [], "relations": {}, "dateAdded": "2020", "dateModified": "2021",
         });
-        let mut value = item(&library, "B", 18, data, Children::default(), true, None);
-        publication(&mut value, &library, "B");
+        let mut value = item(&library, BASES, 18, data, Children::default(), true, None);
+        publication(&mut value, &library, BASES);
         assert_eq!(
             value["data"],
             json!({
@@ -542,7 +587,8 @@ mod tests {
         assert_eq!(
             value["links"],
             json!({
-                "self": {"href": "B/users/101/publications/items/BQQK2222", "type": "application/json"}
+                "self": {"href": "B/users/101/publications/items/BQQK2222", "type": "application/json"},
+                "alternate": {"href": "https://ui.example.test/library/users/101/publications/items/BQQK2222", "type": "text/html"}
             })
         );
     }
@@ -556,7 +602,7 @@ mod tests {
             annotations: 0,
         };
         assert_eq!(
-            item(&alice(), "B", 1, note, children, true, None)["meta"],
+            item(&alice(), BASES, 1, note, children, true, None)["meta"],
             json!({"numChildren": 2})
         );
 
@@ -568,11 +614,11 @@ mod tests {
             annotations: 4,
         };
         assert_eq!(
-            item(&alice(), "B", 1, pdf.clone(), children, true, None)["meta"],
+            item(&alice(), BASES, 1, pdf.clone(), children, true, None)["meta"],
             json!({"numChildren": 4})
         );
         assert_eq!(
-            item(&alice(), "B", 1, pdf, children, false, None)["meta"],
+            item(&alice(), BASES, 1, pdf, children, false, None)["meta"],
             json!({})
         );
     }
@@ -581,15 +627,17 @@ mod tests {
     fn collection_envelope() {
         let data = json!({"key": "CQLS2222", "version": 15, "name": "Systems",
             "parentCollection": "CQLL2222", "relations": {}});
-        let value = collection(&alice(), "B", 15, data.clone(), 0, 0);
+        let value = collection(&alice(), BASES, 15, data.clone(), 0, 0);
         assert_eq!(
             value,
             json!({
                 "key": "CQLS2222",
                 "version": 15,
-                "library": {"type": "user", "id": 101, "name": "Alice"},
+                "library": {"type": "user", "id": 101, "name": "Alice",
+                "links": {"alternate": {"href": "https://ui.example.test/library/users/101", "type": "text/html"}}},
                 "links": {
                     "self": {"href": "B/users/101/collections/CQLS2222", "type": "application/json"},
+                    "alternate": {"href": "https://ui.example.test/library/users/101/collections/CQLS2222", "type": "text/html"},
                     "up": {"href": "B/users/101/collections/CQLL2222", "type": "application/json"},
                 },
                 "meta": {"numCollections": 0, "numItems": 0},
@@ -597,7 +645,7 @@ mod tests {
             })
         );
         let top = json!({"key": "CQLL2222", "name": "Research", "parentCollection": false});
-        let value = collection(&alice(), "B", 15, top, 1, 3);
+        let value = collection(&alice(), BASES, 15, top, 1, 3);
         assert_eq!(value["meta"], json!({"numCollections": 1, "numItems": 3}));
         assert!(value["links"].get("up").is_none());
     }
@@ -605,13 +653,14 @@ mod tests {
     #[test]
     fn search_envelope_has_no_meta() {
         let data = json!({"key": "SRCH2222", "version": 16, "name": "Systems", "conditions": []});
-        let value = search(&alice(), "B", 16, data.clone());
+        let value = search(&alice(), BASES, 16, data.clone());
         assert_eq!(
             value,
             json!({
                 "key": "SRCH2222",
                 "version": 16,
-                "library": {"type": "user", "id": 101, "name": "Alice"},
+                "library": {"type": "user", "id": 101, "name": "Alice",
+                "links": {"alternate": {"href": "https://ui.example.test/library/users/101", "type": "text/html"}}},
                 "links": {"self": {"href": "B/users/101/searches/SRCH2222", "type": "application/json"}},
                 "data": data,
             })

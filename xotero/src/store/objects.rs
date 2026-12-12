@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
-use crate::envelope::{AttachmentFile, Children, Library, LibraryKind};
+use crate::envelope::{is_trashed, AttachmentFile, Children, Library, LibraryKind};
 use crate::query::{
     Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
 };
@@ -843,10 +843,7 @@ enum ChildKind {
 
 impl CountedChild {
     fn from_data(data: &Value) -> Option<Self> {
-        if matches!(data["deleted"].as_str(), Some("1" | "true"))
-            || data["deleted"] == true
-            || data["deleted"] == 1
-        {
+        if is_trashed(data) {
             return None;
         }
         let kind = match data["itemType"].as_str()? {

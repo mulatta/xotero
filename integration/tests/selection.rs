@@ -1094,10 +1094,16 @@ async fn scoped_tags_count_matching_visible_items() {
             encoded_row,
             &json!({
                 "tag": ENCODED,
-                "links": {"self": {
-                    "href": format!("{}{}", server.public_url(), at("/tags/r2+caf%C3%A9+%2B%2F%2A%3F%23")),
-                    "type": "application/json",
-                }},
+                "links": {
+                    "self": {
+                        "href": format!("{}{}", server.public_url(), at("/tags/r2+caf%C3%A9+%2B%2F%2A%3F%23")),
+                        "type": "application/json",
+                    },
+                    "alternate": {
+                        "href": format!("{}/library{}", server.public_url(), at("/tags?tag=r2+caf%C3%A9+%2B%2F%2A%3F%23")),
+                        "type": "text/html",
+                    }
+                },
                 "meta": {"type": 1, "numItems": 1},
             })
         );

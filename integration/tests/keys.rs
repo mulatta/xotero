@@ -557,10 +557,16 @@ async fn notes_permission_filters_notes_without_hiding_library_or_annotations() 
             "tag": name,
             "numItems": count,
             "meta": {"type": 0, "numItems": count},
-            "links": {"self": {
-                "type": "application/json",
-                "href": format!("{}{}", server.public_url(), bob.path(&format!("/tags/{name}"))),
-            }}
+            "links": {
+                "self": {
+                    "type": "application/json",
+                    "href": format!("{}{}", server.public_url(), bob.path(&format!("/tags/{name}"))),
+                },
+                "alternate": {
+                    "type": "text/html",
+                    "href": format!("{}/library/users/202/tags?tag={name}", server.public_url()),
+                }
+            }
         })
     })
     .collect();

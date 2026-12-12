@@ -188,7 +188,7 @@ pub(crate) async fn read_one(
             } else {
                 let mut values = envelopes(
                     &mut tx,
-                    &state.config.public_url,
+                    state.config.link_bases(),
                     kind,
                     vec![object],
                     false,
@@ -349,7 +349,7 @@ async fn listing_response(
         query::Format::Json => {
             let mut values = envelopes(
                 &mut tx,
-                &state.config.public_url,
+                state.config.link_bases(),
                 kind,
                 objects,
                 publications,
@@ -410,7 +410,7 @@ async fn listing_response(
 
 async fn envelopes(
     conn: &mut PgConnection,
-    base: &str,
+    bases: envelope::LinkBases<'_>,
     kind: query::ListKind,
     objects: Vec<store::ListedObject>,
     publications: bool,
@@ -448,7 +448,7 @@ async fn envelopes(
                         .and_then(|t| SCHEMA.primary_creator_type(t));
                     let mut value = envelope::item(
                         &library,
-                        base,
+                        bases,
                         item.version,
                         data,
                         children.get(&item.key).copied().unwrap_or_default(),
@@ -456,10 +456,10 @@ async fn envelopes(
                         primary,
                     );
                     if publications {
-                        envelope::publication(&mut value, &library, base);
+                        envelope::publication(&mut value, &library, bases);
                     }
                     if let Some(file) = files.get(&item.key) {
-                        file.insert_enclosure(&library, base, &mut value);
+                        file.insert_enclosure(&library, bases.api, &mut value);
                     }
                     value
                 })
@@ -473,7 +473,7 @@ async fn envelopes(
                     let (collections, items) = counts.get(&object.key).copied().unwrap_or_default();
                     envelope::collection(
                         &library,
-                        base,
+                        bases,
                         object.version,
                         object.data.unwrap_or_default(),
                         collections,
@@ -487,7 +487,7 @@ async fn envelopes(
             .map(|object| {
                 envelope::search(
                     &library,
-                    base,
+                    bases,
                     object.version,
                     object.data.unwrap_or_default(),
                 )
@@ -772,7 +772,7 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
 
 fn batch_report(
     outcomes: Vec<store::BatchOutcome>,
-    base: &str,
+    bases: envelope::LinkBases<'_>,
     metadata: Option<&store::BatchMetadata>,
 ) -> Value {
     let mut successful = Map::new();
@@ -795,7 +795,7 @@ fn batch_report(
                             .and_then(|kind| SCHEMA.primary_creator_type(kind));
                         envelope::item(
                             library,
-                            base,
+                            bases,
                             version,
                             data,
                             children[&position],
@@ -805,10 +805,10 @@ fn batch_report(
                     }
                     store::BatchMetadata::Collections { library, counts } => {
                         let (collections, items) = counts[&position];
-                        envelope::collection(library, base, version, data, collections, items)
+                        envelope::collection(library, bases, version, data, collections, items)
                     }
                     store::BatchMetadata::Searches(library) => {
-                        envelope::search(library, base, version, data)
+                        envelope::search(library, bases, version, data)
                     }
                 };
                 successful.insert(index.clone(), object);
@@ -865,7 +865,7 @@ pub(crate) async fn write(
             result.version,
             batch_report(
                 result.outcomes,
-                &state.config.public_url,
+                state.config.link_bases(),
                 result.metadata.as_ref(),
             ),
         ),
@@ -972,7 +972,10 @@ mod tests {
             id: 101,
             name: "Alice".into(),
         };
-        let base = "https://library.example.test";
+        let base = envelope::LinkBases {
+            api: "https://api.example.test",
+            web: "https://library.example.test",
+        };
         let search = envelope::search(&library, base, 13, data.clone());
         let metadata = store::BatchMetadata::Searches(library);
         let changed = store::BatchOutcome::Changed {

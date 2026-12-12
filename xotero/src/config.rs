@@ -132,6 +132,13 @@ impl RecoveryKeys {
 }
 
 impl Config {
+    pub(crate) fn link_bases(&self) -> crate::envelope::LinkBases<'_> {
+        crate::envelope::LinkBases {
+            api: &self.public_url,
+            web: &self.web_origin,
+        }
+    }
+
     pub(crate) fn separate_web_origin(&self) -> bool {
         self.api_origin != self.web_origin
     }

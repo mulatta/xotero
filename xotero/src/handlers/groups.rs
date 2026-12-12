@@ -7,6 +7,7 @@ use axum::{
 use serde_json::{json, Map, Value};
 
 use crate::domain::{GroupId, RequestContext, UserId};
+use crate::envelope::LinkBases;
 use crate::error::{database_failure, server_error};
 use crate::http::headers::{header_value, link_header, version_headers};
 use crate::http::middleware::{buffered_body, BodyError};
@@ -308,7 +309,8 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     }
 }
 
-fn group_json(group: store::GroupMetadata, public_url: &str) -> Value {
+fn group_json(group: store::GroupMetadata, bases: LinkBases<'_>) -> Value {
+    let path = format!("/groups/{}", group.id.get());
     let mut data = Map::new();
     data.insert("id".into(), Value::from(group.id.get()));
     data.insert("version".into(), Value::from(group.version));
@@ -331,13 +333,10 @@ fn group_json(group: store::GroupMetadata, public_url: &str) -> Value {
         "version": group.version,
         "links": {
             "self": {
-                "href": format!("{public_url}/groups/{}", group.id.get()),
+                "href": format!("{}{path}", bases.api),
                 "type": "application/json"
             },
-            "alternate": {
-                "href": format!("https://www.zotero.org/groups/{}", group.id.get()),
-                "type": "text/html"
-            }
+            "alternate": bases.alternate(&path)
         },
         "meta": {
             "created": group.created,
@@ -413,7 +412,7 @@ pub(crate) async fn groups(
     } else {
         let values: Vec<_> = groups
             .into_iter()
-            .map(|group| group_json(group, &state.config.public_url))
+            .map(|group| group_json(group, state.config.link_bases()))
             .collect();
         (headers, Json(values)).into_response()
     }
@@ -438,7 +437,7 @@ pub(crate) async fn group_get(
     {
         Ok(Some(group)) => (
             version_headers(group.version),
-            Json(group_json(group, &state.config.public_url)),
+            Json(group_json(group, state.config.link_bases())),
         )
             .into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),

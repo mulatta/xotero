@@ -221,7 +221,12 @@ in
       );
       default = null;
       example = "https://library.example.org";
-      description = "HTTPS origin of the Web Library UI. Setting this option requires an HTTPS publicUrl. By default the UI uses the origin of publicUrl.";
+      description = ''
+        HTTPS origin of the Web Library UI. xotero accepts session requests
+        from this origin and uses it for HTML links in API responses. Setting
+        this option requires an HTTPS publicUrl. The default is the origin of
+        publicUrl.
+      '';
     };
 
     database = lib.mkOption {

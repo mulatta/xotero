@@ -74,7 +74,10 @@ async fn tags_listing(
                     "self": {
                         "href": format!("{library_url}/tags/{encoded}"),
                         "type": "application/json",
-                    }
+                    },
+                    "alternate": state.config.link_bases().alternate(
+                        &format!("{library_path}/tags?tag={encoded}")
+                    ),
                 },
                 "meta": {
                     "type": row.tag_type,
