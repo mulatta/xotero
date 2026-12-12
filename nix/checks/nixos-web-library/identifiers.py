@@ -5,6 +5,13 @@ import sys
 import tempfile
 from urllib.parse import quote
 
+from origin_links import (
+    UI_ORIGIN,
+    NetworkResponse,
+    launch_browser,
+    matches_search,
+    response_record,
+)
 from playwright.sync_api import (
     Locator,
     Page,
@@ -12,14 +19,6 @@ from playwright.sync_api import (
     Response,
     expect,
     sync_playwright,
-)
-
-from origin_links import (
-    UI_ORIGIN,
-    NetworkResponse,
-    launch_browser,
-    matches_search,
-    response_record,
 )
 
 ITEMS_PATH = "/xotero/web/api/users/101/items"
@@ -73,17 +72,14 @@ def _save_isbn(page: Page, api_origin: str, isbn: str, fields: dict[str, str]) -
     return item
 
 
-def _add_identifier(
-    page: Page, api_origin: str, identifier: str, article: str, item_type: str
+def add_identifier(
+    page: Page, items_url: str, identifier: str, article: str, item_type: str
 ) -> dict:
     service_url = "https://translation.example.test/search"
     field = _fill_identifier(page, identifier)
     with (
         page.expect_response(
-            lambda r: (
-                r.request.method == "POST"
-                and r.url.split("?")[0] == api_origin + ITEMS_PATH
-            )
+            lambda r: r.request.method == "POST" and r.url.split("?")[0] == items_url
         ) as write,
         page.expect_response(service_url) as lookup,
     ):
@@ -140,7 +136,9 @@ def check_pmid(api_origin: str) -> None:
             r["method"] == "POST" and r["path"] == ITEMS_PATH for r in network
         )
         page.reload()
-        _add_identifier(page, api_origin, "12345671", article, "journalArticle")
+        add_identifier(
+            page, api_origin + ITEMS_PATH, "12345671", article, "journalArticle"
+        )
         browser.close()
 
 
@@ -191,59 +189,63 @@ def check_isbn(api_origin: str) -> None:
         browser.close()
 
 
+def add_doi_arxiv(page: Page, items_url: str) -> tuple[dict, dict]:
+    doi = "10.1234/local-fixture"
+    unit = "identifier-translation.service"
+    service_url = "https://translation.example.test/search"
+    subprocess.run(["systemctl", "stop", unit], check=True)
+    try:
+        field = _fill_identifier(page, doi)
+        with page.expect_event(
+            "requestfailed",
+            lambda request: request.url == service_url and request.method == "POST",
+        ) as failed:
+            field.press("Enter")
+        assert failed.value.post_data == doi
+        notice = page.get_by_role("listitem").filter(
+            has_text="An error occurred while looking up the specified identifier. "
+            "Please try again later."
+        )
+        expect(notice).to_be_visible()
+        expect(notice.get_by_role("banner")).to_have_text("Error")
+        assert not any(
+            request.method == "POST" and request.url.partition("?")[0] == items_url
+            for request in page.requests()
+        )
+    finally:
+        subprocess.run(["systemctl", "start", unit], check=True)
+    subprocess.run(
+        [
+            "curl",
+            "-sS",
+            "--retry",
+            "5",
+            "--retry-connrefused",
+            "-o",
+            "/dev/null",
+            "http://127.0.0.1:1971/",
+        ],
+        check=True,
+    )
+    page.reload()
+    journal = add_identifier(
+        page, items_url, doi, "Local DOI article", "journalArticle"
+    )
+    assert journal["DOI"] == doi, journal
+    preprint = add_identifier(
+        page, items_url, "arXiv:2401.00001", "Local preprint", "preprint"
+    )
+    assert preprint["url"] == "https://arxiv.org/abs/2401.00001", preprint
+    return journal, preprint
+
+
 def check_doi_arxiv(api_origin: str) -> None:
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
         page = browser.new_page(service_workers="block")
         page.goto(UI_ORIGIN)
         page.get_by_role("button", name="Sign in").click()
-        doi = "10.1234/local-fixture"
-        unit = "identifier-translation.service"
-        service_url = "https://translation.example.test/search"
-        subprocess.run(["systemctl", "stop", unit], check=True)
-        try:
-            field = _fill_identifier(page, doi)
-            with page.expect_event(
-                "requestfailed",
-                lambda request: request.url == service_url and request.method == "POST",
-            ) as failed:
-                field.press("Enter")
-            assert failed.value.post_data == doi
-            notice = page.get_by_role("listitem").filter(
-                has_text="An error occurred while looking up the specified identifier. "
-                "Please try again later."
-            )
-            expect(notice).to_be_visible()
-            expect(notice.get_by_role("banner")).to_have_text("Error")
-            assert not any(
-                request.method == "POST"
-                and request.url.partition("?")[0] == api_origin + ITEMS_PATH
-                for request in page.requests()
-            )
-        finally:
-            subprocess.run(["systemctl", "start", unit], check=True)
-        subprocess.run(
-            [
-                "curl",
-                "-sS",
-                "--retry",
-                "5",
-                "--retry-connrefused",
-                "-o",
-                "/dev/null",
-                "http://127.0.0.1:1971/",
-            ],
-            check=True,
-        )
-        page.reload()
-        journal = _add_identifier(
-            page, api_origin, doi, "Local DOI article", "journalArticle"
-        )
-        assert journal["DOI"] == doi, journal
-        preprint = _add_identifier(
-            page, api_origin, "arXiv:2401.00001", "Local preprint", "preprint"
-        )
-        assert preprint["url"] == "https://arxiv.org/abs/2401.00001", preprint
+        add_doi_arxiv(page, api_origin + ITEMS_PATH)
         browser.close()
 
 

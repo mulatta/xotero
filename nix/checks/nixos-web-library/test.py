@@ -674,7 +674,7 @@ with subtest(
     ], received
     lookups = machine.succeed("cat /var/log/nginx/pubmed.log").splitlines()
     assert lookups == [
-        f"GET /entrez/eutils/efetch.fcgi PubMed xml {pmid} 200"
+        f"GET /entrez/eutils/efetch.fcgi PubMed xml {pmid} 200 absent"
         for pmid in ("12345672", "12345671")
     ], lookups
 
@@ -695,6 +695,26 @@ with subtest("Add By Identifier retries a DOI and saves an arXiv preprint"):
         "doi.org GET /10.1234/local-fixture absent",
         "export.arxiv.org GET /api/query absent",
     ], lookups
+
+
+def check_isbn_lookup(lookups: list[str]) -> None:
+    assert len(lookups) == 1, lookups
+    host, method, uri, response_status, credentials = lookups[0].split()
+    assert (host, method, response_status, credentials) == (
+        "lx2.loc.gov",
+        "GET",
+        "200",
+        "absent",
+    ), lookups
+    request = urlsplit(uri)
+    assert request.path == "/sru/lcdb", lookups
+    assert parse_qs(request.query) == {
+        "operation": ["searchRetrieve"],
+        "version": ["1.1"],
+        "query": ["bath.ISBN=^9780000000019"],
+        "maximumRecords": ["1"],
+    }, lookups
+
 
 with subtest("Add By Identifier saves and reloads a book from an ISBN"):
     stored_book = """
@@ -729,22 +749,7 @@ with subtest("Add By Identifier saves and reloads a book from an ISBN"):
 
     lookups = machine.succeed("cat /var/log/nginx/isbn.log").splitlines()
     machine.copy_from_machine("/var/log/nginx/isbn.log")
-    assert len(lookups) == 1, lookups
-    host, method, uri, response_status, credentials = lookups[0].split()
-    assert (host, method, response_status, credentials) == (
-        "lx2.loc.gov",
-        "GET",
-        "200",
-        "absent",
-    ), lookups
-    request = urlsplit(uri)
-    assert request.path == "/sru/lcdb", lookups
-    assert parse_qs(request.query) == {
-        "operation": ["searchRetrieve"],
-        "version": ["1.1"],
-        "query": ["bath.ISBN=^9780000000019"],
-        "maximumRecords": ["1"],
-    }, lookups
+    check_isbn_lookup(lookups)
 
     receipt = json.loads(output.splitlines()[-1])
     assert receipt["apiOrigin"] == api_origin, receipt
@@ -925,6 +930,48 @@ with subtest("A read-only member exports two group books"):
 
 with subtest("A read-only member copies group citations and a collection bibliography"):
     check_citations(group=True)
+
+with subtest(
+    "Group identifier lookup and file import recover in the selected collection"
+):
+    collection = """
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'collection', 'LQQKUP22', l.version, jsonb_build_object(
+            'key', 'LQQKUP22', 'version', l.version,
+            'name', 'Field library', 'parentCollection', false)
+        from groups g join library l on l.id = g.library_id where g.id = 910
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(collection)}"
+    )
+
+    def log_entries(name: str) -> list[str]:
+        return machine.succeed(f"cat /var/log/nginx/{name}.log").splitlines()
+
+    services = {
+        "identifier": [
+            "translation.example.test POST /search 502 absent",
+        ]
+        + ["translation.example.test POST /search 200 absent"] * 4,
+        "identifier-metadata": [
+            "doi.org GET /10.1234/local-fixture absent",
+            "export.arxiv.org GET /api/query absent",
+        ],
+        "pubmed": ["GET /entrez/eutils/efetch.fcgi PubMed xml 12345671 200 absent"],
+        "file-import": [
+            "translation.example.test POST /import 502 absent",
+            "translation.example.test POST /import 500 absent",
+            "translation.example.test POST /import 200 absent",
+        ],
+    }
+    offsets = {name: len(log_entries(name)) for name in [*services, "isbn"]}
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m group_imports {shlex.quote(api_origin)}"
+    )
+    for name, expected in services.items():
+        received = log_entries(name)[offsets[name] :]
+        assert received == expected, received
+    check_isbn_lookup(log_entries("isbn")[offsets["isbn"] :])
 
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"

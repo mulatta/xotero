@@ -27,6 +27,90 @@ def check_translation(response: Response, payload: bytes, status: int) -> None:
     assert response.status == status, response.status
 
 
+def import_ris(page: Page, items_url: str) -> dict:
+    writes: list[str] = []
+    page.on(
+        "request",
+        lambda request: (
+            writes.append(request.url) if request.method == "POST" else None
+        ),
+    )
+
+    unit = "identifier-translation.service"
+    subprocess.run(["systemctl", "stop", unit], check=True)
+    try:
+        with page.expect_event(
+            "requestfailed",
+            lambda request: request.url == IMPORT_URL and request.method == "POST",
+        ) as failed:
+            choose_file(page).set_files(
+                {"name": "book.ris", "mimeType": "text/plain", "buffer": RIS}
+            )
+        assert failed.value.post_data_buffer == RIS
+        notice = page.get_by_role("listitem").filter(
+            has_text="Unable to communicate with Zotero servers. "
+            "Please check your connection and try again."
+        )
+        expect(notice).to_be_visible()
+        expect(notice.get_by_role("banner")).to_have_text("Error")
+        assert writes == [IMPORT_URL], writes
+        expect(page.get_by_text(TITLE, exact=True)).to_have_count(0)
+    finally:
+        subprocess.run(["systemctl", "start", unit], check=True)
+    subprocess.run(
+        [
+            "curl",
+            "-sS",
+            "--retry",
+            "5",
+            "--retry-connrefused",
+            "-o",
+            "/dev/null",
+            "http://127.0.0.1:1971/",
+        ],
+        check=True,
+    )
+
+    invalid_file = choose_file(page)
+    with page.expect_response(IMPORT_URL) as invalid:
+        invalid_file.set_files(
+            {"name": "invalid.ris", "mimeType": "text/plain", "buffer": INVALID}
+        )
+    check_translation(invalid.value, INVALID, 500)
+    notice = page.get_by_role("listitem").filter(
+        has_text="No suitable translators found"
+    )
+    expect(notice).to_be_visible()
+    expect(notice.get_by_role("banner")).to_have_text("Error")
+    assert writes == [IMPORT_URL, IMPORT_URL], writes
+
+    with (
+        page.expect_response(IMPORT_URL) as translation,
+        page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.split("?")[0] == items_url
+            )
+        ) as save,
+    ):
+        choose_file(page).set_files(
+            {"name": "book.ris", "mimeType": "text/plain", "buffer": RIS}
+        )
+    check_translation(translation.value, RIS, 200)
+    assert save.value.ok, save.value.status
+    batch = save.value.json()
+    assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
+    item = batch["successful"]["0"]
+    assert item["data"]["title"] == TITLE and item["data"]["itemType"] == "book"
+    assert writes == [IMPORT_URL, IMPORT_URL, IMPORT_URL, save.value.url], writes
+
+    row = page.locator(f'[role="row"][data-key="{item["key"]}"]')
+    expect(row.get_by_text(TITLE, exact=True)).to_be_visible()
+    page.reload()
+    expect(row.get_by_text(TITLE, exact=True)).to_be_visible()
+    return item["data"]
+
+
 def check_file_import(api_origin: str) -> None:
     items_url = api_origin + "/xotero/web/api/users/101/items"
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
@@ -41,86 +125,7 @@ def check_file_import(api_origin: str) -> None:
             )
         ):
             page.get_by_role("button", name="Sign in").click()
-        writes: list[str] = []
-        page.on(
-            "request",
-            lambda request: (
-                writes.append(request.url) if request.method == "POST" else None
-            ),
-        )
-
-        unit = "identifier-translation.service"
-        subprocess.run(["systemctl", "stop", unit], check=True)
-        try:
-            with page.expect_event(
-                "requestfailed",
-                lambda request: request.url == IMPORT_URL and request.method == "POST",
-            ) as failed:
-                choose_file(page).set_files(
-                    {"name": "book.ris", "mimeType": "text/plain", "buffer": RIS}
-                )
-            assert failed.value.post_data_buffer == RIS
-            notice = page.get_by_role("listitem").filter(
-                has_text="Unable to communicate with Zotero servers. "
-                "Please check your connection and try again."
-            )
-            expect(notice).to_be_visible()
-            expect(notice.get_by_role("banner")).to_have_text("Error")
-            assert writes == [IMPORT_URL], writes
-            expect(page.get_by_text(TITLE, exact=True)).to_have_count(0)
-        finally:
-            subprocess.run(["systemctl", "start", unit], check=True)
-        subprocess.run(
-            [
-                "curl",
-                "-sS",
-                "--retry",
-                "5",
-                "--retry-connrefused",
-                "-o",
-                "/dev/null",
-                "http://127.0.0.1:1971/",
-            ],
-            check=True,
-        )
-
-        invalid_file = choose_file(page)
-        with page.expect_response(IMPORT_URL) as invalid:
-            invalid_file.set_files(
-                {"name": "invalid.ris", "mimeType": "text/plain", "buffer": INVALID}
-            )
-        check_translation(invalid.value, INVALID, 500)
-        notice = page.get_by_role("listitem").filter(
-            has_text="No suitable translators found"
-        )
-        expect(notice).to_be_visible()
-        expect(notice.get_by_role("banner")).to_have_text("Error")
-        assert writes == [IMPORT_URL, IMPORT_URL], writes
-
-        with (
-            page.expect_response(IMPORT_URL) as translation,
-            page.expect_response(
-                lambda response: (
-                    response.request.method == "POST"
-                    and response.url.split("?")[0] == items_url
-                )
-            ) as save,
-        ):
-            choose_file(page).set_files(
-                {"name": "book.ris", "mimeType": "text/plain", "buffer": RIS}
-            )
-        check_translation(translation.value, RIS, 200)
-        assert save.value.ok, save.value.status
-        batch = save.value.json()
-        assert not batch["failed"] and set(batch["successful"]) == {"0"}, batch
-        item = batch["successful"]["0"]
-        assert item["data"]["title"] == TITLE and item["data"]["itemType"] == "book"
-        assert writes == [IMPORT_URL, IMPORT_URL, IMPORT_URL, save.value.url], writes
-
-        row = page.locator(f'[role="row"][data-key="{item["key"]}"]')
-        expect(row.get_by_text(TITLE, exact=True)).to_be_visible()
-        page.reload()
-        expect(row.get_by_text(TITLE, exact=True)).to_be_visible()
+        import_ris(page, items_url)
         browser.close()
 
 

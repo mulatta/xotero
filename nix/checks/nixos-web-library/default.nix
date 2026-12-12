@@ -158,7 +158,7 @@ testPkgs.testers.runNixOSTest {
         log_format identifier '$host $request_method $uri $upstream_status $fixture_credentials';
         log_format identifier_metadata '$host $request_method $uri $fixture_credentials';
         log_format isbn '$host $request_method $request_uri $status $fixture_credentials';
-        log_format pubmed '$request_method $uri $arg_db $arg_retmode $arg_id $status';
+        log_format pubmed '$request_method $uri $arg_db $arg_retmode $arg_id $status $fixture_credentials';
       ''
       + testPkgs.lib.optionalString crossOrigin ''
         map $request_method $fixture_preflight {
@@ -293,6 +293,7 @@ testPkgs.testers.runNixOSTest {
     environment.etc."xotero-test/file_import.py".source = ./file_import.py;
     environment.etc."xotero-test/style_installer.py".source = ./style_installer.py;
     environment.etc."xotero-test/group_navigation.py".source = ./group_navigation.py;
+    environment.etc."xotero-test/group_imports.py".source = ./group_imports.py;
     environment.etc."xotero-test/guest_sql.py".source = ./guest_sql.py;
     environment.etc."xotero-test/item_tags.py".source = ./item_tags.py;
     environment.etc."xotero-test/item_trash.py".source = ./item_trash.py;
