@@ -2,7 +2,7 @@ use std::{cmp::Ordering, collections::HashMap};
 
 use axum::{
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{Path, Query, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
@@ -12,9 +12,10 @@ use serde_json::{json, Map, Value};
 use crate::error::server_error;
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
-    conflict, csv_of, current_headers, if_modified_since, optional_version_header, since_check,
-    since_of, version_headers, versioned_json, versioned_no_content,
+    conflict, csv_of, current_headers, optional_version_header, since_of, version_headers,
+    versioned_json, versioned_no_content,
 };
+use crate::query::Params;
 use crate::store::{SettingEdit, SettingEditResult};
 use crate::{store, AppState};
 
@@ -152,21 +153,25 @@ fn setting_error(status: StatusCode, message: &str) -> Response {
 
 pub(crate) async fn settings_read(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(raw): RawQuery,
 ) -> Response {
-    // The client may send the cursor as ?since= or the If-Modified-Since-Version
-    // header; honour whichever is higher.
-    let since = since_of(&params).max(if_modified_since(&headers).unwrap_or(0));
-    let (current, fresh) = match since_check(&state, since).await {
-        Ok(result) => result,
-        Err(error) => return server_error("settings version", error),
+    let params = Params::parse(raw.as_deref());
+    let mut cursors = params.all("since");
+    cursors.retain(|value| !value.is_empty());
+    let since = match cursors.as_slice() {
+        [] => Some(0),
+        [value] => parse_setting_version(value).map(|(version, _)| version),
+        _ => None,
     };
-    if fresh {
-        return (StatusCode::NOT_MODIFIED, version_headers(current)).into_response();
-    }
-    match store::settings(&state.pool, request_library()).await {
-        Ok(value) => versioned_json(current, value),
+    let Some(since) = since else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Invalid value for 'since' parameter",
+        )
+            .into_response();
+    };
+    match store::settings(&state.pool, request_library(), since).await {
+        Ok((current, value)) => versioned_json(current, value),
         Err(error) => server_error("settings", error),
     }
 }

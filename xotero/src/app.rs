@@ -105,7 +105,7 @@ fn read_routes(state: &AppState) -> Router<AppState> {
     for scope in ["users", "groups"] {
         let library = format!("/{scope}/{{id}}");
         routes = routes
-            .route(&format!("{library}/settings"), get(settings_read))
+            .route(&format!("{library}/settings"), listing(get(settings_read)))
             .route(&format!("{library}/settings/{{key}}"), get(setting_read))
             .route(
                 &format!("{library}/collections/{{key}}"),

@@ -33,11 +33,6 @@ pub(crate) async fn current_headers(state: &AppState) -> sqlx::Result<HeaderMap>
     ))
 }
 
-pub(crate) async fn since_check(state: &AppState, since: i64) -> sqlx::Result<(i64, bool)> {
-    let current = store::current_version(&state.pool, request_library()).await?;
-    Ok((current, since > 0 && since >= current))
-}
-
 pub(crate) fn if_modified_since(headers: &HeaderMap) -> Option<i64> {
     headers
         .get("if-modified-since-version")

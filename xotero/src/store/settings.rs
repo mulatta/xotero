@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
-use serde_json::{Map, Number, Value};
-use sqlx::{PgConnection, PgExecutor, PgPool, Row};
+use serde_json::{Number, Value};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::domain::{GroupId, LibraryAccess, LibraryId};
 use crate::envelope::LibraryKind;
@@ -38,20 +38,21 @@ pub(super) async fn remove_member_last_pages(
     Ok(())
 }
 
-pub async fn settings(pool: &PgPool, library_id: LibraryId) -> sqlx::Result<Value> {
-    let rows = sqlx::query("select key, version, value from setting where library_id = $1")
-        .bind(library_id.get())
-        .fetch_all(pool)
-        .await?;
-    let mut map = Map::new();
-    for row in rows {
-        let value: Value = row.get("value");
-        map.insert(
-            row.get("key"),
-            serde_json::json!({ "value": value, "version": row.get::<i64, _>("version") }),
-        );
-    }
-    Ok(Value::Object(map))
+pub async fn settings(
+    pool: &PgPool,
+    library_id: LibraryId,
+    since: i64,
+) -> sqlx::Result<(i64, Value)> {
+    sqlx::query_as(
+        "select l.version, coalesce((
+             select jsonb_object_agg(key, jsonb_build_object('value', value, 'version', version))
+             from setting where library_id = l.id and ($2 = 0 or version > $2)
+         ), '{}'::jsonb) from library l where l.id = $1",
+    )
+    .bind(library_id.get())
+    .bind(since)
+    .fetch_one(pool)
+    .await
 }
 
 pub(crate) async fn setting<'e>(

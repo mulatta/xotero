@@ -150,6 +150,74 @@ fn seed_setting(
     ));
 }
 
+#[tokio::test]
+async fn settings_since_filters_each_setting_and_the_header_checks_the_library() {
+    let listing = listing_server().await;
+    let api = listing.server.api();
+    for scope in Scope::BOTH {
+        let colors = tag_colors(scope.name());
+        seed_setting(&listing.server, scope.id(), "tagColors", 15, &colors, 18);
+        seed_setting(
+            &listing.server,
+            scope.id(),
+            "autoRenameFiles",
+            17,
+            &json!(true),
+            18,
+        );
+        let recent = json!({"autoRenameFiles": {"value": true, "version": 17}});
+        let mut all = recent.clone();
+        all["tagColors"] = json!({"value": colors, "version": 15});
+        let empty = json!({});
+        let get = async |query: &str, header: Option<&str>| {
+            let path = scope.library().path(&format!("/settings{query}"));
+            let mut request = api.get(&path).key(&listing.key);
+            if let Some(value) = header {
+                request = request.header("If-Modified-Since-Version", value);
+            }
+            request.send().await
+        };
+        for (query, header, expected) in [
+            ("", None, &all),
+            ("?since=", None, &all),
+            ("?since=0", None, &all),
+            ("?since=14", None, &all),
+            ("?since=15", None, &recent),
+            ("?since=1.5e1", None, &recent),
+            ("?since=15.5", None, &recent),
+            ("?since=17", None, &empty),
+            ("?since=18", None, &empty),
+            ("?since=19", None, &empty),
+            ("?since=15", Some("17"), &recent),
+            ("?since=18", Some("17"), &empty),
+            ("?since=15", Some("invalid"), &recent),
+        ] {
+            let response = get(query, header).await;
+            let case = format!("{scope:?} {query} header={header:?}");
+            assert_eq!(response.status, StatusCode::OK, "{case}");
+            assert_eq!(response.version(), Ok(LibraryVersion::new(18)), "{case}");
+            assert_eq!(&response.json(), expected, "{case}");
+        }
+        for value in ["18", "19"] {
+            for query in ["?since=15", "?since=invalid"] {
+                let response = get(query, Some(value)).await;
+                assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{response:?}");
+                assert_eq!(response.version(), Ok(LibraryVersion::new(18)));
+                assert!(response.body.is_empty());
+            }
+        }
+        for query in ["?since=invalid", "?since=15&since=16"] {
+            let response = get(query, None).await;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{response:?}");
+            assert_eq!(response.version(), Err(HeaderError::Missing));
+            assert_eq!(
+                response.body.as_slice(),
+                b"Invalid value for 'since' parameter"
+            );
+        }
+    }
+}
+
 async fn check_setting_fixture(server: &Server<'_>, fixture: &Fixture, key: &ApiToken) {
     let contract = &fixture.contract;
     let response = send_fixture(server, fixture, key).await;

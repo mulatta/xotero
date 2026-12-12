@@ -118,10 +118,10 @@ fn library_cases(library: Library, version: LibraryVersion, item: ObjectKey) -> 
         get("/settings?since=0".into(), StatusCode::OK),
         get("/settings".into(), StatusCode::NOT_MODIFIED)
             .header("If-Modified-Since-Version", version),
-        get(
-            format!("/settings?since={version}"),
-            StatusCode::NOT_MODIFIED,
-        ),
+        Case {
+            empty_map: true,
+            ..get(format!("/settings?since={version}"), StatusCode::OK)
+        },
         get(format!("/items?itemKey={item}&format=json"), StatusCode::OK),
         get(
             "/collections?collectionKey=MISS2222&format=json".into(),
