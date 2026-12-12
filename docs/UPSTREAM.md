@@ -270,3 +270,20 @@ The tags path instead reaches the
 [tag controller](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/TagsController.php#L160-L190),
 which does not handle this scope. The tags response here describes
 xotero. The upstream findings come from source inspection.
+
+### Attachment redirects
+
+The personal download fixtures used a group library path. The download
+fixtures in both scopes used a stale expiry and expected a version header
+on redirects. The [file tests](../integration/tests/file_contracts.rs)
+now check the library, upload key, signature format and default 300-second
+lifetime. They follow GET URLs to RustFS and compare the requested bytes.
+
+The pinned dataserver's
+[file handler](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ItemsController.php#L826-L846)
+sets the file headers without setting `Last-Modified-Version`. The pinned
+[Web Library](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-read.js#L213-L217)
+requests the view URL with GET. Both findings come from source inspection.
+The [storage tests](../integration/tests/files.rs) compare the RustFS
+`InvalidRange` response with a synthetic XML example and check that the
+request ID in the body matches the response header.

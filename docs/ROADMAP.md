@@ -344,8 +344,9 @@ needs, MCP, OCI and Compose follow alpha entry.
     bucket CORS rule for the UI origin.
   - `integration/tests/files.rs` checks the signed file URL and ranged bytes.
     `nixos-web-library` checks the bucket CORS response and expiry in Chromium.
-  - [Open file cases](TASK.md#contract-evidence) include the redirect
-    fixtures and the distinction between API HEAD and storage HEAD.
+  - [File contracts](../integration/tests/file_contracts.rs) cover the
+    redirects and view URLs in both scopes. The [storage HEAD case](TASK.md#contract-evidence)
+    needs a separate signature.
 
 ### Wave E: exports and external Web Library
 

@@ -561,11 +561,11 @@ configured upload size limit also applies to all three. A successful PATCH
 registers the reconstructed PDF and returns 204 with `Last-Modified-Version`.
 A missing file precondition returns 428, and a stale MD5 returns 412.
 
-`GET <prefix>/items/<key>/file` returns `302` with `Location`,
-`Zotero-File-MD5`, `Zotero-File-Modification-Time`, and
-`Zotero-File-Compressed` set to `Yes` or `No`. The redirect omits
-`Last-Modified-Version`. Fetch the bytes from the
-short-lived, pre-signed object storage URL. A missing file returns `404`.
+`GET <prefix>/items/<key>/file` and `HEAD` on the same path return `302`
+with `Location`, `Zotero-File-MD5`, `Zotero-File-Modification-Time` and
+`Zotero-File-Size`. The `Zotero-File-Compressed` header is `Yes` or `No`.
+Both redirects omit `Last-Modified-Version` and have an empty body.
+Both issue a short-lived URL signed for GET. A missing file returns `404`.
 
 `GET <prefix>/items/<key>/file/view/url` returns the signed GET URL as
 `200 text/plain` with `Cache-Control: no-store`. Both routes check the
@@ -577,9 +577,10 @@ seconds or less. Storage answers the URL with
 `Cache-Control: private, max-age=<TTL>`, so a browser may keep the bytes. See
 [ADR 0005](adr/0005-reused-signed-downloads.md).
 
-Send the storage GET without API or session credentials. A satisfiable
-byte range returns `206` with `Content-Range`. An unsatisfiable range
-returns `416`. Storage serves compressed uploads as `application/zip`.
+Send the storage GET without API or session credentials. RustFS rejects
+HEAD on a GET URL with `403`. A satisfiable byte range returns `206`
+with `Content-Range`. An unsatisfiable range returns `416` with an XML
+`InvalidRange` error. Storage serves compressed uploads as `application/zip`.
 For other uploads it uses the attachment's media type, with
 `application/octet-stream` as the fallback for a missing or invalid type.
 

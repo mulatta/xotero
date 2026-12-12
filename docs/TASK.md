@@ -5,7 +5,7 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Reconcile the file fixtures in Task 26.
+1. Sign the Task 26 file HEAD redirect for HEAD and verify the storage response.
 2. Address group author metadata separately. The settings `since`
    comparison can proceed independently.
 
@@ -67,12 +67,10 @@ The [inventory](../contracts/data/web-api.json) records proof per case.
 Use the [support levels](API.md#support-levels) when reviewing each task.
 Tasks 3, 14 to 19 and 21 still have partial proofs.
 
-- **26.** The personal and group file GET and HEAD fixtures expect
-  `Last-Modified-Version` on redirects. Neither server sends it. Check
-  the other redirect headers and add the missing group HEAD request.
-  The two file URL cases, `global.signed-storage.head` and
-  `global.signed-storage.invalid-range` have partial proofs. Distinguish
-  HEAD on the API route from HEAD on a URL signed for GET.
+- **26.** The [file tests](../integration/tests/file_contracts.rs) cover
+  the redirects and view URLs in both scopes. The [storage tests](../integration/tests/files.rs)
+  check full downloads, byte ranges and the XML error for an invalid range.
+  `global.signed-storage.head` still needs a URL signed for HEAD.
 - **30.** The admin VM covers `global.web.config`. Reconcile
   `global.key.current` with the gateway's refusal to expose the key.
   Replay `global.web.gateway` without a filter.
