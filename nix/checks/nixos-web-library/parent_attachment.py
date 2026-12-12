@@ -17,15 +17,15 @@ def check_parent_upload(
     items: str,
     parent_key: str,
     parent_title: str,
-    existing_key: str,
-    existing_title: str,
-) -> None:
+    existing: tuple[str, str] | None = None,
+) -> str:
     parent = page.locator(f'[role="row"][data-key="{parent_key}"]')
     parent.get_by_text(parent_title, exact=True).click()
     tab = page.get_by_role("tab", name="Attachments", exact=True)
     tab.click()
     attachments = page.get_by_role("list", name="Attachments")
-    expect(attachments.get_by_text(existing_title, exact=True)).to_be_visible()
+    if existing:
+        expect(attachments.get_by_text(existing[1], exact=True)).to_be_visible()
 
     with page.expect_response(
         lambda response: (
@@ -61,7 +61,8 @@ def check_parent_upload(
         attachments.locator(f'[data-key="{key}"]').get_by_text(FILENAME, exact=True)
     ).to_be_visible()
     children = web_get(page, f"{items}/{parent_key}/children", "include")
-    assert sorted(item["key"] for item in children) == sorted((existing_key, key))
+    expected_keys = [key, existing[0]] if existing else [key]
+    assert sorted(item["key"] for item in children) == sorted(expected_keys)
     saved = next(item for item in children if item["key"] == key)
     assert saved["data"]["parentItem"] == parent_key
     assert saved["data"]["filename"] == FILENAME
@@ -78,6 +79,7 @@ def check_parent_upload(
     response = download.get(signed, max_redirects=0)
     assert response.status == 200, response.status
     assert response.body() == PAYLOAD
+    return key
 
 
 if __name__ == "__main__":
@@ -94,8 +96,7 @@ if __name__ == "__main__":
             sys.argv[1] + "/xotero/web/api/users/101/items",
             PARENT,
             "First source",
-            "ATTACH22",
-            "First source appendix",
+            ("ATTACH22", "First source appendix"),
         )
         download.dispose()
         browser.close()

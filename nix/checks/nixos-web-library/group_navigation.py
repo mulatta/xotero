@@ -10,7 +10,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from column_order import check_column_order
 from origin_links import UI_ORIGIN, launch_browser, web_get
-from parent_attachment import check_parent_upload
+from parent_attachment import FILENAME, check_parent_upload
+from personal_notes import EDITOR_PATH
 from playwright.sync_api import (
     APIRequestContext,
     Browser,
@@ -604,6 +605,114 @@ def check_group_edit(
             for lib, key, version, item_version, data in rows
         }
 
+    def check_denied_replacement(db: Connection, page: Page, item_url: str) -> None:
+        before = fresh_item(page, item_url)
+        uploads = "select token_hash, state from pending_uploads order by token_hash"
+        pending = db.execute(uploads).fetchall()
+        denied_bytes = b"Denied group replacement\n"
+        start_patch(
+            page,
+            item_url + "/file",
+            before["version"],
+            method="POST",
+            payload=urlencode(
+                {
+                    "md5": md5(denied_bytes, usedforsecurity=False).hexdigest(),
+                    "filename": "denied.txt",
+                    "filesize": len(denied_bytes),
+                    "mtime": 1,
+                }
+            ),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "If-Match": before["data"]["md5"],
+            },
+        )
+        assert patch_status(page) == 403
+        assert db.execute(uploads).fetchall() == pending
+        assert fresh_item(page, item_url) == before
+
+    def set_viewer_role(owner: Page, role: str) -> None:
+        group = api_origin + "/xotero/groups/910"
+        current = owner.request.get(group)
+        assert current.status == 200, current.status
+        csrf = owner.evaluate("sessionStorage.getItem('csrfToken')")
+        assert csrf
+        update = owner.request.put(
+            group + "/members/303",
+            headers={
+                "Origin": UI_ORIGIN,
+                "If-Match": current.headers["etag"],
+                "X-Xotero-CSRF": csrf,
+            },
+            data={"role": role},
+        )
+        assert update.status == 204, update.status
+
+    def check_role_changes(owner: Page, viewer: Page) -> None:
+        items = api + "/groups/910/items"
+        notes_tab = viewer.get_by_role("tab", name="Notes", exact=True)
+        notes = viewer.get_by_role("tabpanel", name="Notes", exact=True)
+        add_note = notes.get_by_role("button", name="Add Note", exact=True)
+        notes_tab.click()
+        expect(notes).to_be_visible()
+        expect(add_note).to_have_count(0)
+
+        set_viewer_role(owner, "admin")
+        viewer.reload()
+        field = open_book(viewer, 910, "Read-only book")
+        expect(field.locator(".editable:not(.disabled)")).to_be_visible()
+        file_key = check_parent_upload(
+            viewer, download, items, "GRPBQQK2", "Read-only book"
+        )
+        notes_tab.click()
+        with viewer.expect_response(
+            lambda r: r.request.method == "POST" and r.url.partition("?")[0] == items
+        ) as created:
+            add_note.click()
+        assert created.value.status == 200, created.value.status
+        batch = created.value.json()
+        assert not batch["failed"] and set(batch["successful"]) == {"0"}
+        note = batch["successful"]["0"]
+        assert note["data"]["parentItem"] == "GRPBQQK2"
+        assert note["data"]["itemType"] == "note"
+        note_url = items + "/" + note["key"]
+        body = viewer.frame_locator(f'iframe[src="{EDITOR_PATH}"]').locator(
+            '.ProseMirror[contenteditable="true"]'
+        )
+        text = "Group meeting"
+        with viewer.expect_response(
+            lambda r: (
+                r.request.method == "PATCH" and r.url.partition("?")[0] == note_url
+            )
+        ) as edited:
+            body.click()
+            viewer.keyboard.insert_text(text)
+        assert edited.value.status == 204, edited.value.status
+        saved = fresh_item(owner, note_url)
+        assert text in saved["data"]["note"]
+        assert saved["meta"]["createdByUser"]["id"] == 303
+        assert saved["version"] == int(edited.value.headers["last-modified-version"])
+
+        set_viewer_role(owner, "member")
+        start_patch(viewer, note_url, saved["version"], payload={"note": "Denied edit"})
+        assert patch_status(viewer) == 403
+        assert fresh_item(owner, note_url) == saved
+        with connect("dbname=xotero host=/run/postgresql", autocommit=True) as db:
+            check_denied_replacement(db, viewer, items + "/" + file_key)
+
+        viewer.reload()
+        expect(
+            open_book(viewer, 910, "Read-only book").locator(".editable.disabled")
+        ).to_be_visible()
+        notes_tab.click()
+        expect(notes.get_by_text(text, exact=True)).to_be_visible()
+        expect(add_note).to_have_count(0)
+        viewer.get_by_role("tab", name="Attachments", exact=True).click()
+        pane = viewer.get_by_role("tabpanel", name="Attachments", exact=True)
+        expect(pane.get_by_text(FILENAME, exact=True)).to_be_visible()
+        expect(pane.locator('input[type="file"]')).to_have_count(0)
+
     editor = sign_in("reader", 101)
     owner = sign_in("owner", 202)
     viewer = sign_in("viewer", 303)
@@ -691,32 +800,7 @@ def check_group_edit(
             (key,),
         )
 
-        denied_item = api + "/groups/909/items/GRPTQP22"
-        denied_file = denied_item + "/file"
-        stored_md5 = fresh_item(editor, denied_item)["data"]["md5"]
-        uploads = "select token_hash, state from pending_uploads order by token_hash"
-        pending = db.execute(uploads).fetchall()
-        denied_bytes = b"Denied group replacement\n"
-        start_patch(
-            editor,
-            denied_file,
-            editor_version,
-            method="POST",
-            payload=urlencode(
-                {
-                    "md5": md5(denied_bytes, usedforsecurity=False).hexdigest(),
-                    "filename": "denied.txt",
-                    "filesize": len(denied_bytes),
-                    "mtime": 1,
-                }
-            ),
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "If-Match": stored_md5,
-            },
-        )
-        assert patch_status(editor) == 403
-        assert db.execute(uploads).fetchall() == pending
+        check_denied_replacement(db, editor, api + "/groups/909/items/GRPTQP22")
 
         start_patch(owner, editable_item, editor_version, csrf="0" * 64)
         assert patch_status(owner) == 403
@@ -839,8 +923,7 @@ def check_group_edit(
         api + "/groups/909/items",
         "GRPBQQK2",
         editor_title,
-        "GRPATT22",
-        "Shared notes",
+        ("GRPATT22", "Shared notes"),
     )
     uploader.context.close()
 
@@ -853,6 +936,8 @@ def check_group_edit(
         attachment, api + "/groups/909/items/GRPTQP22", "GRPTQP22", b"group notes"
     )
     assert fresh_item(attachment, sibling_url) == sibling_before
+
+    check_role_changes(attachment, viewer)
 
     Path("/tmp/web-library-group-edit.json").write_text(
         json.dumps(
@@ -872,6 +957,8 @@ def check_group_edit(
                 "afterRevocation": 403,
                 "databaseUnchangedByDenials": True,
                 "groupFileReplacement": replacement,
+                "adminChildNoteAndUpload": True,
+                "demotedNoteAndFileWrites": 403,
             }
         )
         + "\n"

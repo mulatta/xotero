@@ -738,7 +738,8 @@ with subtest("Private group item titles respect group membership and grants"):
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(edit_sql)}"
     )
     machine.succeed(
-        f"cd /etc/xotero-test && sudo -u xotero python -m group_navigation {shlex.quote(api_origin)} --edit"
+        "cd /etc/xotero-test && sudo -u xotero env NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+        f"python -m group_navigation {shlex.quote(api_origin)} --edit"
     )
     machine.copy_from_machine("/tmp/web-library-group-edit.json")
 

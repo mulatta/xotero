@@ -309,38 +309,38 @@
       "group_navigation-edit": {
         "requests": {
           "api-read": [
-            107,
-            107
+            140,
+            141
           ],
           "api-write": [
-            18,
-            18
-          ],
-          "document": [
-            15,
-            15
-          ],
-          "session": [
             25,
             25
           ],
+          "document": [
+            18,
+            18
+          ],
+          "session": [
+            28,
+            28
+          ],
           "static": [
-            446,
-            446
+            569,
+            569
           ],
           "storage": [
-            3,
-            3
+            4,
+            4
           ],
           "stream": [
-            10,
-            10
+            13,
+            13
           ]
         },
         "seconds": [
-          32.09,
-          30.6,
-          28.19
+          42.87,
+          43.12,
+          40.51
         ]
       },
       "identifiers-doi-arxiv": {
@@ -1349,37 +1349,38 @@
       "group_navigation-edit": {
         "requests": {
           "api-read": [
-            107,
-            107
+            140,
+            141
           ],
           "api-write": [
+            24,
+            25
+          ],
+          "document": [
             18,
             18
           ],
-          "document": [
-            15,
-            15
-          ],
           "session": [
-            25,
-            25
+            28,
+            28
           ],
           "static": [
-            445,
-            445
+            569,
+            569
           ],
           "storage": [
-            3,
-            3
+            4,
+            4
           ],
           "stream": [
-            10,
-            10
+            13,
+            13
           ]
         },
         "seconds": [
-          28.08,
-          30.23
+          42.24,
+          40.6,
+          40.75
         ]
       },
       "identifiers-doi-arxiv": {
