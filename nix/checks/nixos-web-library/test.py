@@ -832,9 +832,16 @@ with subtest("File import saves a translated RIS book and reports invalid input"
 with subtest("Citation style installation survives reloading"):
     machine.succeed("cd /etc/xotero-test && python -m style_installer")
 
-with subtest("Deleting a collection moves it out of the library tree"):
+with subtest("A reader trashes and permanently deletes a personal collection"):
     machine.succeed(
         f"cd /etc/xotero-test && python -m collection_trash {shlex.quote(api_origin)}"
+    )
+
+with subtest(
+    "Group collections survive a rename and restore before permanent deletion"
+):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m collection_trash {shlex.quote(api_origin)} --group"
     )
 
 with subtest("Deleting a personal tag updates its book and note together"):

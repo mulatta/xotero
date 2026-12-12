@@ -140,12 +140,12 @@
       "collection_trash": {
         "requests": {
           "api-read": [
-            9,
-            9
+            13,
+            13
           ],
           "api-write": [
-            1,
-            1
+            2,
+            2
           ],
           "document": [
             3,
@@ -156,8 +156,8 @@
             5
           ],
           "static": [
-            99,
-            99
+            96,
+            96
           ],
           "stream": [
             2,
@@ -165,9 +165,42 @@
           ]
         },
         "seconds": [
-          5.9,
-          5.47,
-          5.19
+          7.16,
+          6.9,
+          7.02
+        ]
+      },
+      "collection_trash-group": {
+        "requests": {
+          "api-read": [
+            44,
+            44
+          ],
+          "api-write": [
+            9,
+            9
+          ],
+          "document": [
+            7,
+            7
+          ],
+          "session": [
+            11,
+            11
+          ],
+          "static": [
+            243,
+            243
+          ],
+          "stream": [
+            5,
+            5
+          ]
+        },
+        "seconds": [
+          19.79,
+          18.41,
+          18.9
         ]
       },
       "edit_conflict": {
@@ -1184,12 +1217,12 @@
       "collection_trash": {
         "requests": {
           "api-read": [
-            9,
-            9
+            13,
+            13
           ],
           "api-write": [
-            1,
-            1
+            2,
+            2
           ],
           "document": [
             3,
@@ -1209,8 +1242,42 @@
           ]
         },
         "seconds": [
-          5.32,
-          5.21
+          6.98,
+          7.13,
+          6.96
+        ]
+      },
+      "collection_trash-group": {
+        "requests": {
+          "api-read": [
+            44,
+            44
+          ],
+          "api-write": [
+            9,
+            9
+          ],
+          "document": [
+            7,
+            7
+          ],
+          "session": [
+            11,
+            11
+          ],
+          "static": [
+            243,
+            243
+          ],
+          "stream": [
+            5,
+            5
+          ]
+        },
+        "seconds": [
+          19.75,
+          19.72,
+          18.51
         ]
       },
       "edit_conflict": {

@@ -77,32 +77,28 @@
         }
         const deleteItems = method === "DELETE" && url.pathname === itemsPath &&
           url.searchParams.has("itemKey");
-        const resource = url.pathname.slice(libraryPath.length);
-        const groupItemPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items\/[2-9A-NP-Z]{8}(\/file)?$/;
-        const groupPostPath = /^\/xotero\/web\/api\/groups\/[1-9][0-9]*\/items(\/[2-9A-NP-Z]{8}\/file)?$/;
+        const personal = url.pathname.startsWith(libraryPath + "/");
+        const resource = personal ? url.pathname.slice(libraryPath.length) :
+          url.pathname.match(/^\/xotero\/web\/api\/groups\/[1-9][0-9]*(\/.*)$/)?.[1] ?? "";
         const settingPath = /^\/settings\/(tagColors|readerCustomThemes|lastPageIndex_(u|g[1-9][0-9]*)_[A-Z0-9]{8})$/;
         const token = csrfToken();
         if (token && url.origin === apiOrigin &&
             (deleteItems ||
-             (["PUT", "DELETE"].includes(method) && url.pathname.startsWith(libraryPath + "/") &&
-              settingPath.test(resource)) ||
-             (method === "DELETE" && url.pathname === libraryPath + "/tags") ||
-             (method === "POST" && ([itemsPath, libraryPath + "/collections"].includes(url.pathname) ||
-               (url.pathname.startsWith(libraryPath + "/") && /^\/items\/[2-9A-NP-Z]{8}\/file$/.test(resource)) ||
-               groupPostPath.test(url.pathname))) ||
-             (method === "DELETE" && url.pathname.startsWith(itemsPath + "/") &&
-              /^\/items\/[2-9A-NP-Z]{8}$/.test(resource)) ||
+             (method === "DELETE" && resource === "/collections" && url.searchParams.has("collectionKey")) ||
+             (personal && ["PUT", "DELETE"].includes(method) && settingPath.test(resource)) ||
+             (personal && method === "DELETE" && resource === "/tags") ||
+             (method === "POST" && (resource === "/collections" ||
+               /^\/items(\/[2-9A-NP-Z]{8}\/file)?$/.test(resource))) ||
+             (personal && method === "DELETE" && /^\/items\/[2-9A-NP-Z]{8}$/.test(resource)) ||
              (method === "PATCH" &&
-              ((url.pathname.startsWith(libraryPath + "/") &&
-                /^\/(items\/[2-9A-NP-Z]{8}(\/file)?|collections\/[2-9A-NP-Z]{8})$/.test(resource)) ||
-               groupItemPath.test(url.pathname))))) {
+              /^\/(items\/[2-9A-NP-Z]{8}(\/file)?|collections\/[2-9A-NP-Z]{8})$/.test(resource)))) {
           const headers = new Headers(init?.headers);
           if (deleteItems && libraryVersion && !headers.has("If-Unmodified-Since-Version")) {
             headers.set("If-Unmodified-Since-Version", libraryVersion);
           }
           headers.set("X-Xotero-CSRF", token);
           const response = apiFetch(url.pathname + url.search, { ...init, headers });
-          return url.pathname.startsWith(libraryPath + "/") ? response.then(rememberVersion) : response;
+          return personal ? response.then(rememberVersion) : response;
         }
         if (method === "POST" && init?.body instanceof ArrayBuffer) {
           const headers = new Headers();

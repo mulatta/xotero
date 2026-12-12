@@ -483,36 +483,39 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     personal_access()
 
 
+def sign_in_group_user(
+    browser: Browser, api_origin: str, actor: str, user_id: int
+) -> Page:
+    page = browser.new_context(service_workers="block").new_page()
+
+    def login(route: Route) -> None:
+        request = route.request
+        if request.method == "POST":
+            route.continue_(
+                headers=request.headers
+                | {"authorization": f"Bearer fixture-{actor}-auth"}
+            )
+        else:
+            route.continue_()
+
+    page.route(api_origin + "/xotero/web/session", login)
+    page.goto(UI_ORIGIN)
+    page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
+    with page.expect_response(
+        lambda r: r.url == api_origin + "/xotero/web/config" and r.ok
+    ) as config:
+        page.get_by_role("button", name="Sign in").click()
+    assert config.value.json()["userID"] == user_id
+    page.unroute(api_origin + "/xotero/web/session")
+    return page
+
+
 def check_group_edit(
     browser: Browser, api_origin: str, download: APIRequestContext
 ) -> None:
     api = api_origin + "/xotero/web/api"
     editable_item = api + "/groups/909/items/GRPBQQK2"
     readonly_item = api + "/groups/910/items/GRPBQQK2"
-
-    def sign_in(actor: str, user_id: int) -> Page:
-        page = browser.new_context(service_workers="block").new_page()
-
-        def login(route: Route) -> None:
-            request = route.request
-            if request.method == "POST":
-                route.continue_(
-                    headers=request.headers
-                    | {"authorization": f"Bearer fixture-{actor}-auth"}
-                )
-            else:
-                route.continue_()
-
-        page.route(api_origin + "/xotero/web/session", login)
-        page.goto(UI_ORIGIN)
-        page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
-        with page.expect_response(
-            lambda r: r.url == api_origin + "/xotero/web/config" and r.ok
-        ) as config:
-            page.get_by_role("button", name="Sign in").click()
-        assert config.value.json()["userID"] == user_id
-        page.unroute(api_origin + "/xotero/web/session")
-        return page
 
     def open_book(page: Page, group_id: int, title: str) -> Locator:
         tree = page.get_by_role("navigation", name="collection tree")
@@ -713,9 +716,9 @@ def check_group_edit(
         expect(pane.get_by_text(FILENAME, exact=True)).to_be_visible()
         expect(pane.locator('input[type="file"]')).to_have_count(0)
 
-    editor = sign_in("reader", 101)
-    owner = sign_in("owner", 202)
-    viewer = sign_in("viewer", 303)
+    editor = sign_in_group_user(browser, api_origin, "reader", 101)
+    owner = sign_in_group_user(browser, api_origin, "owner", 202)
+    viewer = sign_in_group_user(browser, api_origin, "viewer", 303)
     owner_title = "Owner revision"
     editor_title = "Editor revision"
     with connect("dbname=xotero host=/run/postgresql", autocommit=True) as db:
@@ -913,7 +916,7 @@ def check_group_edit(
         )
         assert cleared[100, "GRPBQQK2"] == stored[100, "GRPBQQK2"]
 
-    uploader = sign_in("owner", 202)
+    uploader = sign_in_group_user(browser, api_origin, "owner", 202)
     uploader.get_by_role("navigation", name="collection tree").locator(
         '[role="treeitem"][data-key="g909"]'
     ).click()
@@ -927,7 +930,7 @@ def check_group_edit(
     )
     uploader.context.close()
 
-    attachment = sign_in("owner", 202)
+    attachment = sign_in_group_user(browser, api_origin, "owner", 202)
     tree = attachment.get_by_role("navigation", name="collection tree")
     tree.locator('[role="treeitem"][data-key="g909"]').click()
     sibling_url = api + "/groups/909/items/GRPATT22"
