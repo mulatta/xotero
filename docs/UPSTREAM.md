@@ -238,3 +238,17 @@ when the only difference is an explicit zero. It used to treat that
 as an edit. The [write tests](../integration/tests/writes.rs) check both
 stored spellings, including older items with an explicit zero. They also
 check that switching to an automatic tag changes the item version.
+
+### Item ordering
+
+The pinned dataserver joins [mapped title fields](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L172-L193)
+and [mapped date fields](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L234-L256).
+It stores a [year, month and day prefix](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Date.inc.php#L279-L299)
+and [orders by the date value](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L570-L624).
+These are source findings.
+
+xotero used to treat the mapped fields as empty and compare only years.
+The [selection tests](../integration/tests/selection.rs) check the
+[supported fields and date formats](API.md#listings-verified-by-the-integration-tests) in complete
+lists and across page boundaries. Free-form dates such as `March 2009`
+still sort by year in xotero.

@@ -276,7 +276,7 @@ needs, MCP, OCI and Compose follow alpha entry.
     that the next generated user ID follows it past the deleted high-water mark.
 - [x] 21. Serve pinned metadata and item templates
   - Acceptance: `nix build .#checks.x86_64-linux.api-contracts .#checks.x86_64-linux.integration -L`.
-- [ ] 22. Complete listing envelopes, paging and query contracts
+- [x] 22. Complete listing envelopes, paging and query contracts
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. `integration/tests/history.rs` compares paginated fixtures with full expected key sequence and response headers.
   - Each sub-task is done when its Task 22 inventory contracts leave `pending`
     and name a passing test in `integration/tests/`, for both user and group
@@ -289,16 +289,16 @@ needs, MCP, OCI and Compose follow alpha entry.
     `/keys/sessions` and `/login` to the inventory, split contract data into
     `contracts/data/`, and separate verified behavior from target
     support in `docs/API.md`.
-  - [ ] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
+  - [x] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
     `itemKey`, `includeTrashed`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs are
     covered in both scopes, including the escaped `tag` expression.
     `integration/tests/selection.rs` checks `itemKeyList` across the fixed
     100-item page boundary and follows `collectionKeyList` and `searchKeyList`
     page links in both scopes. The inventory covers note titles, generated
-    letter and interview titles and equal dates. Each case follows one-item
-    pages in both directions. Compare alternate title fields and date order
-    across pages with the pinned dataserver.
+    letter and interview titles, equal dates, alternate title and date
+    fields, and [month and day ordering](UPSTREAM.md#item-ordering).
+    Each case follows single-item pages in both directions.
     `selected_item_queries_intersect_filters_and_preserve_page_ordering`
     checks which keys `format=versions` returns with omitted, false, and true
     `includeTrashed` in both scopes. Separately, `integration/tests/queries.rs`
@@ -510,9 +510,9 @@ needs, MCP, OCI and Compose follow alpha entry.
   responses so handlers cannot silently omit contract details.
 - [ ] Inventory API-version, schema-version, content-negotiation, conditional
   request, pagination, and output-format edge cases. Plan Task 22.
-- [ ] Finish the Task 22b comparisons for alternate title fields and dates.
-  [Selection tests](../integration/tests/selection.rs) replay the registered
-  cases for note, letter and interview titles and equal dates.
+- [x] Compare alternate title and date fields in Task 22b.
+  [Selection tests](../integration/tests/selection.rs) check the full
+  order in both scopes, including month and day within a year.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
 - [ ] Match dataserver's `since` on settings reads. Dataserver returns only

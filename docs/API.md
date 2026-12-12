@@ -626,13 +626,20 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
   be `asc` or `desc`; otherwise the same `400`. Without `direction`, date
   fields sort descending and other fields ascending. Ties order by object
   version, then key, in the same direction.
-- For item `sort=title`, a note without a title uses the first line of its
+- For item `sort=title`, cases use `caseName`, email uses `subject`, and
+  statutes use `nameOfAct`. A note without a title uses the first line of its
   text, capped at 79 UTF-8 bytes. For an untitled letter, the sort key uses
   the authors' surnames when present, the label `Letter` or `Letter to` and
   the recipients' surnames, and the date when present. An untitled interview
   uses the interviewees' surnames, `Interview` or `Interview by` and the
   interviewers' surnames, and the date, with the same omissions. These are
   sort keys only; sorting does not write a title back to the item.
+- For `sort=date`, cases use `dateDecided`, patents use `issueDate`, and
+  statutes use `dateEnacted`. Other item types use `date`. Dates written
+  as `YYYY-MM` or `YYYY-MM-DD` sort by month or day within the year.
+  A year alone precedes its months in ascending order. Free-form dates
+  use the first four-digit year. Items without a year sort first in
+  ascending order and last in descending order.
 - `limit` defaults to 25 (max 100) for `json`. `keys` and `versions` are
   unlimited unless `limit` is given. With an `itemKey` selection the page size
   is fixed at 100 for all three formats. `start` offsets the page. `since` keeps
@@ -699,9 +706,6 @@ of the response body.
 
 - Group item `meta.createdByUser` and `meta.lastModifiedByUser`, and
   `links.attachment` are not emitted.
-- Item date sorting uses the extracted year. Task 22b tracks the remaining
-  comparisons with dataserver ordering across pages, including items with
-  alternate title fields.
 
 ### Legacy batch reads
 

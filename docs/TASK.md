@@ -5,9 +5,8 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Complete Task 22b on title and date ordering across pages.
-2. Reconcile the Publications and file fixtures in Tasks 24 and 26.
-3. Address group author metadata separately. The settings `since`
+1. Reconcile the Publications and file fixtures in Tasks 24 and 26.
+2. Address group author metadata separately. The settings `since`
    comparison can proceed independently.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
@@ -29,8 +28,9 @@ VM driver in one change at a time.
 
 ## Available features and remaining checks
 
-- 21 and 22a serve pinned metadata, templates, and listing envelopes.
-  22c covers group listings and full-text contracts.
+- 21 and 22 serve pinned metadata, templates, listing envelopes, group
+  listings and full-text requests. The ordering tests follow page links
+  in both directions in personal and group libraries.
 - 23 proves every conditional single and bulk write case in both scopes.
 - 25 serves settings in both scopes and proves every settings contract case.
 - 26 serves short-lived URLs for stored attachments. Chromium reads a
@@ -47,7 +47,6 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 22 | The inventory covers note, letter and interview titles and equal dates in both sort directions and both libraries. | Compare alternate titles and dates within a year across pages. |
 | 24 | Children, nested and top-level collections, personal Publications tags and published child version maps | Resolve the full personal JSON listing, group error responses and group author metadata. Add indexes only when a measured plan warrants them. |
 | 29 | Source-built pinned packages and a static NixOS module | Verify the required assets across all pinned workflows and reconcile the evidence. |
 | 30 | Session configuration, origin and CSRF checks, personal edits, group item writes and file uploads | Define the trusted proxy configuration and finish the current-key and gateway cases. |
