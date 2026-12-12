@@ -7,6 +7,23 @@ from test_validator import DATA
 from wire import validate_wire
 
 
+def test_admin_group_update_uses_the_listed_group_version():
+    examples = {
+        entry["contract"]: entry
+        for entry in json.loads((DATA / "global.json").read_text())
+    }
+    listing = examples["global.admin.groups.list"]["response"]
+    update = examples["global.admin.groups.patch"]["request"]
+    assert isinstance(listing["body"], list)
+    assert listing["headers"]["Total-Results"] == str(len(listing["body"]))
+    group = next(
+        entry
+        for entry in listing["body"]
+        if update["path"] == f"/xotero/admin/groups/{entry['groupID']}"
+    )
+    assert update["headers"]["If-Match"] == f'"{group["version"]}"'
+
+
 def write_case(scope="personal"):
     source = next(
         c

@@ -87,6 +87,7 @@ class Contract(Record):
         "text",
         "metadata",
         "groups",
+        "admin-groups",
         "admin-users",
     ]
     precondition: Precondition

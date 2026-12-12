@@ -2173,8 +2173,69 @@ try:
     assert sql("select library_id,name from groups where id=707") == [
         (77, "Key scope fixture")
     ]
+    admin_groups = "/xotero/admin/groups"
+    api_version = [("Zotero-API-Version", "3")]
     assert (
-        group_api("DELETE", "/xotero/admin/groups/708", cookies=jar, token=csrf)[0]
+        request("GET", admin_groups, group_member, user="second", extra=api_version)[0]
+        == 403
+    )
+    status, body, headers = request("GET", admin_groups, jar, extra=api_version)
+    assert status == 200 and headers["Content-Type"] == "application/json"
+    assert headers["Cache-Control"] == "no-store"
+    groups = json.loads(body)
+    assert isinstance(groups, list) and len(groups) == 3, groups
+    assert headers["Total-Results"] == str(len(groups))
+    assert [group["groupID"] for group in groups] == sorted([gid, 707, 708])
+    allocated_metadata = {
+        **allocated,
+        "ownerUserID": 202,
+        "version": 1,
+        "name": "Allocated by operator",
+        "description": "",
+        "url": "",
+        "type": "Private",
+        "libraryReading": "members",
+        "libraryEditing": "members",
+        "fileEditing": "members",
+    }
+    assert allocated_metadata in groups, groups
+    group_receipts["admin_group_list_metadata"] = True
+
+    allocated_path = admin_groups + "/708"
+    status, body, headers = request("GET", allocated_path, jar, extra=api_version)
+    assert status == 200 and json.loads(body) == allocated_metadata
+    etag = headers["ETag"]
+    assert etag == '"1"'
+    group_patch = {
+        "name": "Research group",
+        "libraryEditing": "admins",
+        "fileEditing": "admins",
+    }
+    for cookies, token, user, condition, expected in (
+        (group_member, group_member_csrf, "second", etag, 403),
+        (jar, csrf, "owner", "1", 400),
+        (jar, csrf, "owner", etag, 204),
+    ):
+        status, body, headers = request(
+            "PATCH",
+            allocated_path,
+            cookies,
+            token,
+            user=user,
+            extra=[*api_version, ("If-Match", condition)],
+            body=group_patch,
+        )
+        assert status == expected, (condition, status, body)
+        assert headers["Cache-Control"] == "no-store"
+        if expected == 204:
+            assert body == b""
+    status, body, headers = request("GET", allocated_path, jar, extra=api_version)
+    assert status == 200 and headers["ETag"] == '"2"'
+    assert json.loads(body) == {**allocated_metadata, **group_patch, "version": 2}
+    group_receipts["admin_group_patch_etag"] = True
+
+    assert (
+        group_api("DELETE", allocated_path, cookies=jar, token=csrf, version=2)[0]
         == 204
     )
     group_receipts["admin_create_enabled_owner_collision_safe_allocation"] = True
