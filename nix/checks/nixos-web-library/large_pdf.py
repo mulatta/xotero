@@ -148,8 +148,8 @@ def direct_transfers(pdf: bytes, count: int) -> list[float]:
     return timings
 
 
-def matches(request: Request, url: str) -> bool:
-    return request.url.split("?", 1)[0] == url and request.method == "GET"
+def matches(response: Response, url: str) -> bool:
+    return response.url.split("?", 1)[0] == url and response.request.method == "GET"
 
 
 def phases(clicked: float, issued: Response, download: Response, painted: float):
@@ -191,6 +191,8 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
             color_scheme="light",
             locale="en-US",
         )
+        completed: list[Request] = []
+        context.on("requestfinished", lambda request: completed.append(request))
         storage: list[str] = []
         context.on(
             "request",
@@ -214,6 +216,7 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
         library.wait_for_load_state("networkidle")
         headers: dict[str, str | None] = {}
         for _ in range(opens):
+            completed.clear()
             requested = len(storage)
             library.evaluate(
                 """() => document.addEventListener("dblclick", () => {
@@ -222,42 +225,46 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
             )
             with (
                 context.expect_event(
-                    "requestfinished",
+                    "response",
                     predicate=lambda r: (
-                        matches(r, view_url) and r.frame.page != library
+                        matches(r, view_url) and r.request.frame.page != library
                     ),
-                ) as signing,
+                ) as issued,
                 context.expect_event(
-                    "requestfinished",
+                    "response",
                     predicate=lambda r: (
-                        matches(r, STORAGE_URL) and r.frame.page != library
+                        matches(r, STORAGE_URL) and r.request.frame.page != library
                     ),
-                ) as transfer,
+                ) as download,
+                library.expect_popup() as opened,
             ):
-                with library.expect_popup() as opened:
-                    row.dblclick()
-                popup = opened.value
-                painted = popup.wait_for_function(
-                    PAINTED, polling=20, timeout=120000
-                ).json_value()
+                row.dblclick()
+            popup = opened.value
+            painted = popup.wait_for_function(
+                PAINTED, polling=20, timeout=120000
+            ).json_value()
             clicked = library.evaluate("window.largePdfClick")
-            issued = signing.value.response()
-            download = transfer.value.response()
-            assert issued is not None and download is not None
-            assert issued.status == 200, issued.status
-            assert issued.text() == download.url
-            assert download.status == 200, download.status
-            assert download.header_value("content-length") == str(len(pdf))
-            assert download.request.header_value("range") is None
+            for request in (issued.value.request, download.value.request):
+                if request not in completed:
+                    assert request.failure is None, request.failure
+                    context.wait_for_event(
+                        "requestfinished",
+                        predicate=lambda r, expected=request: r == expected,
+                    )
+            assert issued.value.status == 200, issued.value.status
+            assert issued.value.text() == download.value.url
+            assert download.value.status == 200, download.value.status
+            assert download.value.header_value("content-length") == str(len(pdf))
+            assert download.value.request.header_value("range") is None
             headers = {
-                name: download.header_value(name)
+                name: download.value.header_value(name)
                 for name in ("cache-control", "etag", "last-modified", "expires")
             }
-            transferred = max(0, download.request.sizes()["responseBodySize"])
+            transferred = max(0, download.value.request.sizes()["responseBodySize"])
             measured.append(
                 {
-                    **phases(clicked, issued, download, painted),
-                    "signedUrl": download.url,
+                    **phases(clicked, issued.value, download.value, painted),
+                    "signedUrl": download.value.url,
                     "storageRequests": len(storage) - requested,
                     "transferredBytes": transferred,
                     "fromNetwork": transferred >= len(pdf),
