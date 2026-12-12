@@ -1113,6 +1113,173 @@ async fn write_all(caller: &Caller, library: Library, plural: &str, rows: &[(&st
     assert_eq!(indices(&report["successful"]).len(), rows.len(), "{report}");
 }
 
+async fn seed_child_note(caller: &Caller, library: Library) {
+    write_all(
+        caller,
+        library,
+        "collections",
+        &[("CLCT2222", json!({"name": "Reading"}))],
+    )
+    .await;
+    write_all(
+        caller,
+        library,
+        "items",
+        &[
+            ("BKRT2222", json!({"itemType": "book"})),
+            (
+                "NTCH2222",
+                json!({"itemType": "note", "parentItem": "BKRT2222", "collections": []}),
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn child_collection_refusals_leave_the_item_unchanged() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        seed_child_note(&caller, library).await;
+        let items = library.path("/items");
+        let note = format!("{items}/NTCH2222");
+        let original = caller.read(&note).await;
+        assert_eq!(original.1["parentItem"], "BKRT2222");
+        assert!(original.1.get("collections").is_none());
+        let version = caller.current(library).await;
+        let assignment = json!({"parentItem": "BKRT2222", "collections": ["CLCT2222"]});
+        let rejected = caller
+            .expect(
+                Method::PATCH,
+                &note,
+                Some(&assignment),
+                Some(original.0),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        let message = "Child items cannot be assigned to collections";
+        assert_eq!(rejected.response.json()["error"], message);
+        assert_eq!(caller.current(library).await, version);
+        assert_eq!(caller.read(&note).await, original);
+
+        let batch = json!([
+            with(&assignment, json!({"key": "NTCH2222", "note": "Unexpected"})),
+            with(&assignment, json!({"key": "FILE2222", "itemType": "attachment", "linkMode": "linked_url"})),
+            {"key": "KEEP2222", "itemType": "book", "collections": ["CLCT2222"]}
+        ]);
+        let (next, report) = caller
+            .report(Method::POST, &items, &batch, Some(version))
+            .await;
+        assert_eq!(
+            codes(&report["failed"]),
+            json!({"0": 400, "1": 400}),
+            "{report}"
+        );
+        assert_eq!(report["failed"]["1"]["message"], message);
+        assert_eq!(report["successful"]["2"]["key"], "KEEP2222");
+        assert_eq!(next, version + 1);
+        assert_eq!(caller.read(&note).await, original);
+        caller
+            .expect(
+                Method::GET,
+                &format!("{items}/FILE2222"),
+                None,
+                None,
+                StatusCode::NOT_FOUND,
+            )
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn child_collection_updates_can_make_an_item_top_level() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        seed_child_note(&caller, library).await;
+        let note = library.path("/items/NTCH2222");
+        let patch = async |version, fields: Value| {
+            changed(
+                &caller,
+                &note,
+                Method::PATCH,
+                Some(version),
+                Some(&fields),
+                None,
+            )
+            .await
+        };
+        let (version, _) = caller.read(&note).await;
+        patch(version, json!({"collections": []})).await;
+        let (version, child) = caller.read(&note).await;
+        assert_eq!(child["parentItem"], "BKRT2222");
+        assert!(child.get("collections").is_none());
+        patch(version, json!({"collections": ["CLCT2222"]})).await;
+        let (promoted, data) = caller.read(&note).await;
+        assert_eq!(data["collections"], json!(["CLCT2222"]));
+        assert!(data.get("parentItem").is_none());
+        assert!(promoted > version);
+
+        patch(promoted, json!({"parentItem": "BKRT2222"})).await;
+        let (_, child) = caller.read(&note).await;
+        assert_eq!(child["parentItem"], "BKRT2222");
+        assert!(child.get("collections").is_none());
+    }
+}
+
+#[tokio::test]
+async fn child_collection_batches_respect_required_parents() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        seed_child_note(&caller, library).await;
+        write_all(&caller, library, "items", &[
+            ("FILE2222", json!({"itemType": "attachment", "linkMode": "imported_file", "parentItem": "BKRT2222"})),
+            ("ANNT2222", json!({"itemType": "annotation", "parentItem": "FILE2222"})),
+            ("IMAG2222", json!({"itemType": "attachment", "linkMode": "embedded_image", "parentItem": "NTCH2222"})),
+        ]).await;
+        let items = library.path("/items");
+        let version = caller.current(library).await;
+        let batch = json!([
+            {"key": "NTCH2222", "parentItem": false, "collections": ["CLCT2222"]},
+            {"key": "FILE2222", "collections": ["CLCT2222"]},
+            {"key": "ANNT2222", "collections": ["CLCT2222"]},
+            {"key": "IMAG2222", "collections": ["CLCT2222"]}
+        ]);
+        let (next, report) = caller
+            .report(Method::POST, &items, &batch, Some(version))
+            .await;
+        assert_eq!(
+            codes(&report["failed"]),
+            json!({"2": 400, "3": 400}),
+            "{report}"
+        );
+        assert_eq!(
+            report["failed"]["2"]["message"],
+            "Annotation must have a parent item"
+        );
+        assert_eq!(
+            report["failed"]["3"]["message"],
+            "Cannot change parent item of embedded-image attachment"
+        );
+        assert_eq!(next, version + 2);
+        for key in ["NTCH2222", "FILE2222"] {
+            let (_, data) = caller.read(&format!("{items}/{key}")).await;
+            assert_eq!(data["collections"], json!(["CLCT2222"]));
+            assert!(data.get("parentItem").is_none());
+        }
+        for (key, parent) in [("ANNT2222", "FILE2222"), ("IMAG2222", "NTCH2222")] {
+            let (_, data) = caller.read(&format!("{items}/{key}")).await;
+            assert_eq!(data["parentItem"], parent);
+            assert!(data.get("collections").is_none());
+        }
+    }
+}
+
 fn sorted(keys: &Value) -> Vec<String> {
     let mut keys: Vec<String> = keys
         .as_array()
