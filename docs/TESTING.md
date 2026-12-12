@@ -146,10 +146,14 @@ in through Dex, and the check verifies these rules:
 - Sign out in one tab ends the session for all tabs, and Sign out in a tab
   whose session already ended returns it to the sign-in screen.
 - A browser that kept the cookie of a revoked session signs in again.
-- A browser that lost only its session cookie signs in again, and the server
-  revokes the session it lost.
+- A browser that lost only its session cookie signs in again.
 - The API proxy forwards preflights to xotero, and the UI host receives no
   cookie, `Authorization` header, or CSRF token.
+
+The [login integration test](../integration/tests/login.rs) and the
+[admin VM](../nix/checks/nixos-admin/web_admin.py) check that the previous
+session no longer works after the browser signs in without its session
+cookie. The admin VM also checks that the server revoked the previous key.
 
 The first private listing makes four application requests. Creating a book
 and saving its title makes three. A cold split session allows up to five
@@ -172,6 +176,7 @@ upstream wire coverage for each case.
 | Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. Reopen selected items after reload, including a two-item selection across virtual pages. Verify title and creator sort order. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [sorting and paging](../nix/checks/nixos-web-library/sorting.py) |
 | Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Private group reads and edits | Open and filter an authorized group. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
+| Private group files | The owner adds and replaces files. The browser downloads both files and checks that a sibling attachment stays unchanged. An item editor without file permission gets `403` on upload authorization and creates no pending upload. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal files | Upload a standalone attachment or attach it to a selected book, and replace a registered file. Reload to check registration and download the original or replacement bytes. Read signed byte ranges and verify URL expiry. [Browser scenario](../nix/checks/nixos-web-library/browser.py), [Add File](../nix/checks/nixos-web-library/parent_attachment.py), [replacement](../nix/checks/nixos-web-library/replace_file.py) |
 | Personal PDF Reader | Open a PDF, render a stored highlight, and verify a new first-page note after rotation and reload. Draw a second-page area annotation, compare its saved rectangle with the creation request, and verify it in the sidebar after reload. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
 | Personal exports, citations, and styles | Export selected items as BibTeX, RIS, and CSL JSON. Copy MLA and Turabian citations and bibliographies as text and HTML, copy a two-item MLA bibliography from the collection menu, and install a style from the configured catalog. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
@@ -196,10 +201,10 @@ the API result and stored state for writes.
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
 | Assets and routing | Verify all required assets beyond the representative files already tested. | Use the same asset checks for group deep links. |
-| Sign-in and sessions | Complete the config and gateway wire cases. | Include group access after a session or role change. |
+| Sign-in and sessions | Replay the unfiltered gateway listing and reconcile the current-key contract with the direct and session routes. | Check group access after a session or role change. |
 | Navigation and search | Determine saved-search availability and finish sort, filter, and page coverage. | Extend the authorized group cases beyond the existing navigation and filtering. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Exercise available note, collection, tag, and settings writes and the admin role. Owner removal is tested. Member self-removal is deferred. |
-| Attachments and reader | Verify other annotation types and search refresh after a server-reported rebuild. | Check whether the client offers upload and replacement. Exercise available actions and role restrictions. |
+| Attachments and reader | Verify annotation types beyond notes and area annotations. Check search refresh after a server-reported rebuild. | Check which reader actions the client offers to each role and verify the remaining permission cases. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | The API covers private-group exports. Check which exports and citation workflows the pinned client offers in a group. |
 | Lookup and recognition | The recognizer outage and recovery are covered. Check remaining configured-service failures, recovery, and destinations. | Check which configured actions the client offers in a group. |
 | Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
@@ -469,14 +474,8 @@ the pinned client can poll index status and refresh results after a
 server-reported rebuild. That flow does not initiate a rebuild. xotero's
 index-status endpoint returns `{"status":"indexed"}`; the browser check
 asserts that searching committed content does not start polling. An in-progress
-rebuild and creation of annotation types other than a PDF note still need
-coverage. The browser checks that a group owner sees a file input on the
-Attachments tab and a read-only member does not. In both browser modes, the
-group owner adds a file attachment to a group item and replaces the file of an
-existing group attachment. The check downloads both files and confirms that a
-sibling attachment is unchanged. A group member who can edit items but not
-files gets `403` on file upload authorization. The request leaves pending
-uploads and group items unchanged.
+rebuild still needs coverage. The browser checks that a group owner sees a
+file input on the Attachments tab and a read-only member does not.
 Group member self-removal is deferred.
 
 The [PDF recognition check](../nix/checks/nixos-web-library/pdf_recognition.py)
@@ -548,7 +547,21 @@ runtime limits and audits F1 to F4. See the
 
 ### Role and isolation coverage
 
-Use real database and object-storage services. Cover:
+Use real database and object-storage services. Start with the existing
+same-key checks.
+
+- The [admin VM](../nix/checks/nixos-admin/web_admin.py) reads the same item
+  key in two personal libraries. Each session sees its own title and library.
+  Requests to the other user's listing return `403`.
+- [Attachment uploads](../integration/tests/uploads.rs) store different bytes
+  under the same attachment key in two personal libraries. The test checks
+  distinct storage keys and downloads each file with its owner's credentials.
+- The [group browser check](../nix/checks/nixos-web-library/group_navigation.py)
+  changes tags in one group and compares the other group's item with its
+  original state.
+
+Match the following cases to their checks on the candidate. Verify denials
+separately from successful reads with each owner's credentials.
 
 ```text
 user A personal -> user B denied
@@ -577,10 +590,13 @@ Desktop support has since been removed, so this run is history and not a gate.
 The flake registers these checks on x86_64-linux:
 
 - `checks.x86_64-linux.api-contracts`
+- `checks.x86_64-linux.backend-only-closure`
 - `checks.x86_64-linux.clippy`
+- `checks.x86_64-linux.demo`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.integration`
 - `checks.x86_64-linux.nixos-admin`
+- `checks.x86_64-linux.nixos-backend-boot`
 - `checks.x86_64-linux.nixos-exports`
 - `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-operations`
@@ -606,5 +622,9 @@ authenticated HTTP service.
 
 ## Remaining release-gate work
 
-- Complete the browser feature inventory in Task 39 and add each new journey
-  to the journey baselines.
+For alpha, match the required [API cases](API.md#support-levels) and
+[browser journeys](#remaining-browser-journeys) to checks on the same
+candidate. Verify role and library isolation, follow the installation guide,
+and repeat recovery from a current-format backup. Record unsupported cases
+and missing evidence separately. See the [release criteria](ROADMAP.md#alpha-readiness)
+for later upgrade and production checks.

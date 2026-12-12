@@ -29,8 +29,9 @@ PostgreSQL and attachment bytes live in S3-compatible storage.
   as browsers do. The server verifies the stored bytes before registration.
   Downloads redirect to a short-lived pre-signed URL.
 
-The API contract is in [`docs/API.md`](docs/API.md). The executable inventory of
-supported routes is in `contracts`.
+The [API contract](docs/API.md) describes current behavior. The
+[contract inventory](contracts/data/web-api.json) records the expected
+response and verification status for each case, including unsupported cases.
 
 ## Clients
 
@@ -340,7 +341,7 @@ including the empty string when streaming is disabled.
 
 ## Status
 
-Implemented and covered by NixOS VM tests:
+The sandbox integration tests and NixOS VM checks cover these features.
 
 - objects, settings, deletions, conditional writes, and full-text content
 - the three-step attachment upload and S3-backed download
@@ -348,12 +349,15 @@ Implemented and covered by NixOS VM tests:
 - personal and private group libraries with role-based access
 - the read and query API, including search, filters, sorting, and pagination
 
-The operations VM also checks database-only migration, single-server
-startup, SIGTERM with requests in flight, health probes, and recovery in a
-separate database and bucket. The recovery check in the pinned Web Library
-is still open. See the [browser workflows](docs/TESTING.md#verified-web-library-workflows)
-for tested features and the [roadmap](docs/ROADMAP.md#current-work) for
-remaining API, browser, and release work.
+The operations VM checks database-only migration, single-server startup,
+SIGTERM with requests in flight, and health probes. It restores a
+current-format backup into a separate database and bucket. Web Library
+downloads the restored attachments and renders the first page of a PDF.
+No earlier schema version has a supported upgrade path.
+
+See the [browser workflows](docs/TESTING.md#verified-web-library-workflows)
+and [restore checks](docs/TESTING.md#release-verification) for the evidence.
+The [roadmap](docs/ROADMAP.md#alpha-readiness) lists the remaining work.
 A future [MCP adapter](docs/ROADMAP.md#mcp-integration) will use the same
 public HTTP API with user-owned keys.
 

@@ -242,9 +242,10 @@ Exit criteria for 1.0:
 
 ## Current work
 
-Tasks 1 through 21, 22a, 25 through 28, 33, 34, 36, and 38 are merged.
-Open tasks include implemented behavior that still needs contract or browser
-proof. See [task order](TASK.md) for dispositions and dependencies.
+The [task order](TASK.md) lists the next checks and their dependencies.
+The [contract inventory](../contracts/data/web-api.json) records evidence
+for each API case. A completed task can still have partial proofs or
+incorrect fixtures. Check those cases against the scope of the release.
 
 ### Alpha readiness
 
@@ -254,14 +255,15 @@ scenario does not close the alpha gate.
 
 | Workstream | Evidence on main | What still blocks the alpha review |
 | --- | --- | --- |
-| Data API | Integration fixtures cover mixed batch writes, hierarchy and Publications cases, full-text reads and writes, and title and date ordering. Shared response helpers preserve the tested version headers and success envelopes. | Finish the remaining declared contract cases and verify isolation and migration criteria together on the candidate. |
-| Web Library | Both HTTPS VM deployments cover personal searches, selected group edits, group file uploads, PDF note and area annotation creation, and recovery from configured-service failures. | Reproduce the external TLS/OIDC deployment and reconcile the support matrix with browser and request evidence. |
-| Operations | Checks cover database pool saturation and recovery, readiness during a storage stall, rejection of incompatible databases, and restore to a separate database and bucket with browser download and PDF rendering. | Finish the migration and restore acceptance evidence across schema versions. Track broader HTTP/S3 deadlines separately; the readiness probe does not prove them. |
+| Data API | The inventory covers conditional writes, group listings, full-text reads and writes, and settings in both library scopes where applicable. | Resolve item write and settings differences. Reconcile listing, Publications, file and session cases with Profile A and the calls the pinned client uses. Verify role and library isolation on the candidate. |
+| Web Library | Both HTTPS deployments exercise edits, file uploads, PDF annotations and service recovery. A separate reference deployment uses TLS, oauth2-proxy and Dex. | Complete the asset and proxy checks. Match each required personal and group workflow to browser evidence and a request and timing baseline. |
+| Operations | The operations VM checks fresh installation, rejection of incompatible databases and recovery from a current-format backup, including PDF rendering. | Follow the installation and recovery instructions on the candidate. Check migration safeguards and verify the restored metadata and files. |
 
-Once those alpha prerequisites are accounted for, review the supported scope,
-verify the installation and upgrade guidance, and run the checks on one alpha
-candidate. Beta hardening, Profile B, MCP, OCI/Compose, and the 1.0 release
-remain later milestones.
+Use [the alpha entry criteria](#pre-alpha-server-compatibility-construction)
+to judge one candidate. Measure concurrent users before beta. Test upgrades
+when a supported predecessor exists. Production readiness also requires the
+[final audits](#final-audits). Profile B work beyond the pinned client's
+needs, MCP, OCI and Compose follow alpha entry.
 
 ### Wave D: browser API semantics
 
@@ -293,18 +295,21 @@ remain later milestones.
     covered in both scopes, including the escaped `tag` expression.
     `integration/tests/selection.rs` checks `itemKeyList` across the fixed
     100-item page boundary and follows `collectionKeyList` and `searchKeyList`
-    page links in both scopes. Record the sort cases in the inventory.
+    page links in both scopes. Add inventory cases for the note, letter,
+    interview and equal-date ordering tests. Compare alternate title fields
+    and date order across pages with the pinned dataserver.
     `selected_item_queries_intersect_filters_and_preserve_page_ordering`
     checks which keys `format=versions` returns with omitted, false, and true
     `includeTrashed` in both scopes. Separately, `integration/tests/queries.rs`
     checks the version values for trashed items, and `integration/tests/items.rs`
     checks named tag deletion and library isolation. Task 19 exercises the
     personal route with the `tags` parameter.
-  - [ ] 22c. Preserve the verified group JSON, versions, paging and membership
-    behavior. `integration/tests/fulltext.rs` checks the version-list and
-    per-item reads, per-item PUT, and bulk-write reports and stored counters.
-    Reconcile the exact case proofs in the contract inventory before closing
-    the task.
+  - [x] 22c. [Group tests](../integration/tests/groups.rs) replay
+    `global.groups.list.json` and `global.groups.list.versions` and check
+    paging and membership changes. [Full-text tests](../integration/tests/fulltext.rs)
+    cover the version list, per-item GET and PUT, index status, bulk reports
+    and stored counters in both scopes. The inventory names the tests for
+    these cases.
 - [x] 23. Finish conditional object write contracts
   - The personal and group routes support conditional PUT, PATCH and DELETE.
     Object batch POST and PATCH check library and entry versions and report
@@ -316,12 +321,15 @@ remain later milestones.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. Pinned
     single-object and mixed bulk write fixtures pass for user and group routes.
 - [ ] 24. Finish children, publications and collection hierarchy contracts
-  - `integration/tests/selection.rs` and `integration/tests/writes.rs`
-    exercise children, nested collections, and personal publications. The
-    pinned inventory still needs exact contract evidence, including the
-    publications tag listing (`/publications/items/tags`).
-  - Index `data->>'parentItem'` and `data->>'parentCollection'`; 22a counts
-    children and subcollections by scanning each listed page.
+  - [Listing tests](../integration/tests/history.rs) cover children,
+    nested collections and personal Publications tags. Reconcile the links
+    and fields in `personal.publications.json` and replay the full listing.
+  - Group Publications are intentionally unsupported. The fixtures expect
+    `400`. [Selection tests](../integration/tests/selection.rs) expect
+    `404` on the three group paths. Confirm the rejection contract for each
+    format before changing the fixtures.
+  - Measure child and subcollection counts before adding indexes on
+    `parentItem` or `parentCollection`.
   - Add group `createdByUser` and `lastModifiedByUser` metadata.
   - Acceptance: `nix build .#checks.x86_64-linux.integration -L`. The tests check actual tree/details/publications fixtures.
 - [x] 25. Complete personal and group settings contracts
@@ -335,6 +343,8 @@ remain later milestones.
     bucket CORS rule for the UI origin.
   - `integration/tests/files.rs` checks the signed file URL and ranged bytes.
     `nixos-web-library` checks the bucket CORS response and expiry in Chromium.
+  - [Open file cases](TASK.md#contract-evidence) include the redirect
+    fixtures and the distinction between API HEAD and storage HEAD.
 
 ### Wave E: exports and external Web Library
 
@@ -362,17 +372,17 @@ remain later milestones.
     font assets. Verify the required assets across their full workflows and
     reconcile the inventory pins with the built output.
 - [ ] 30. Complete session gateway and proxy proofs
-  - The session gateway supports library reads, personal item creation and
-    editing, personal collection creation and renaming, and title edits to
-    existing items in writable private groups. Verify other writes with their
-    browser flows.
+  - The [session gateway](API.md#browser-sessions-and-administration)
+    supports personal edits, group item creation and editing, and authorized
+    file uploads in both scopes. Verify further writes with their browser flows.
   - The optional trusted HTTPS UI origin applies to web session and gateway
     requests. The Chromium checks exercise cookie use, preflights and editing
     in both deployment modes.
-  - Define which proxy can supply verified OIDC identity headers.
-    Exercise origin and CSRF checks, exact OIDC identity mapping, and
-    revocation. Verify the configuration and the gateway against
-    `global.web.config` and `global.web.gateway` in the inventory.
+  - The admin VM covers `global.web.config`. Replay the unfiltered
+    `global.web.gateway` listing. Reconcile `global.key.current` with the
+    direct key response and the gateway's `404`.
+  - Define which proxy can supply verified OIDC identity headers. Check
+    origin, CSRF, identity mapping and revocation against that configuration.
 - [x] 31. Document standalone server installation and external UI routing
   - `nixos-backend-boot` starts the server module without the UI module.
     `nixos-web-library-reference` installs xotero and
@@ -408,8 +418,12 @@ remain later milestones.
   - The operations VM checks systemd SIGTERM, preservation of committed
     state, completion of an in-flight request, and exit when the drain
     deadline expires.
-  - Finish the database pool, HTTP, and object storage limits and verify how
-    requests behave when they reach those limits.
+  - [Runtime limits](DESIGN.md#deadlines) cover pool acquisition, statement
+    and lock waits, upload and storage work, and buffered body bytes.
+    The reverse proxy owns client read and idle deadlines.
+    [ADR 0006](adr/0006-no-request-in-flight-limit.md) closes the alpha
+    decision on concurrent requests. Measure pool use with several active
+    users before beta.
 - [x] 36. Add precise liveness and readiness
   - The operations VM checks that `/health/live` stays up and
     `/health/ready` returns 503 when either PostgreSQL or RustFS is
@@ -427,8 +441,9 @@ remain later milestones.
     15 s to readiness or the restored browser check takes longer than 25 s.
     The [restore timing](TESTING.md#restore-timing) section records the
     same-size baseline that sets both limits.
-  - No check restores a backup made by an earlier schema version into a
-    newer release, because only one schema version exists.
+  - Alpha requires recovery from the current schema. Once a second schema
+    has a supported upgrade path, restore a backup from its predecessor
+    and verify metadata and file integrity after migration.
 - [x] 38. Verify standalone backend release outputs
   - The Linux backend, pinned schema and optional translation engine build as
     separate outputs. The backend closure installs independently of Web Library
@@ -443,21 +458,17 @@ remain later milestones.
     result for each feature in personal and private group libraries wherever
     the UI offers it. Check rendered data against the API response and stored
     state. Test the permission denial for actions the user cannot perform.
-  - Exercise search, filters, sorting, paging, saved searches, nested
-    collections, trash, and publications. Reopen the selected item after a reload.
-  - Create, edit and delete items, notes, collections and tags. Save settings
-    and verify a conflicting edit from another session.
-  - Exercise group discovery, role-limited writes and owner removal of a
-    member. Verify the removed member loses group and item access and cannot
-    obtain a new file URL. Voluntary departure is deferred.
-  - Upload and replace an attachment, compare downloaded bytes, open a PDF,
-    and verify annotation and page rotation behavior in the reader.
-  - Search indexed text, reindex, export items and collections, and generate
-    citations and bibliographies with two styles.
-  - Exercise configured identifier lookup, recognition and streaming services.
-    Native personal streaming uses PostgreSQL and the xotero WebSocket.
-    Verify remaining error handling, credential scope and destinations. Compare request
-    counts and p95 for each journey with its baseline before the handoff.
+  - Use the [remaining journeys](TESTING.md#remaining-browser-journeys)
+    to check saved searches, group edits by role, reader actions, search
+    refresh after reindexing, group exports and configured services.
+    Preserve the checks for editing conflicts, reloads, attachment bytes,
+    PDF rotation, citations in two styles and live updates. Both deployments
+    check group uploads and replacements. They also check that a member
+    removed by the owner loses access to group data and new file URLs.
+    Voluntary departure remains deferred.
+  - Separately, reconcile the admin API fixtures for
+    `global.admin.groups.list` and `global.admin.groups.patch`. Check the
+    list envelope and a successful conditional update.
   - Both browser checks compare request counts by route class and journey
     timings with the [journey baselines](TESTING.md#browser-journey-baselines).
     The [large PDF open](TESTING.md#large-pdf-open) checks that a reopen
@@ -487,7 +498,10 @@ remain later milestones.
 
 - [x] Document [backup and restore for the current baseline](../README.md#back-up-and-restore).
 - [x] Add an explicit `xotero migrate` operational path. Plan Task 33.
-- [ ] Audit `IF NOT EXISTS` migration statements that can conceal schema drift.
+- [ ] Review the [current baseline](../xotero/migrations/0001_baseline.sql)
+  for schema drift. Its only `IF NOT EXISTS` DDL installs `pg_trgm`.
+  The [operations VM](TESTING.md#nixos-vm-checks) already checks that an
+  extension in the wrong schema blocks fresh migration.
 
 ### P1: HTTP and compatibility structure
 
@@ -495,10 +509,9 @@ remain later milestones.
   responses so handlers cannot silently omit contract details.
 - [ ] Inventory API-version, schema-version, content-negotiation, conditional
   request, pagination, and output-format edge cases. Plan Task 22.
-- [ ] Match dataserver display-title and date sorting. Title keys use the
-  `title` field. Alternate title fields, standalone note titles, and generated
-  titles for letters and interviews still need coverage. Date sorting uses
-  the extracted year. Verify full page order with the Task 22b fixtures.
+- [ ] Finish the Task 22b comparisons for alternate title fields and dates.
+  [Selection tests](../integration/tests/selection.rs) already cover note
+  titles, generated letter and interview titles, and equal-date page order.
 - [ ] Add a trusted-proxy configuration. The server now requires a loopback bind,
   but it has no separate proxy setting. See Task 30.
 - [ ] Match dataserver's `since` on settings reads. Dataserver returns only
@@ -510,11 +523,13 @@ remain later milestones.
   pinned dataserver adds an `alternate` link to the website and, in groups,
   `createdByUser` and `lastModifiedByUser`. It also drops a manual tag's
   explicit `type: 0`, which xotero keeps. These are source findings.
-- [ ] Match the dataserver on item fields that xotero now normalizes. A child
-  item with `collections` should get 400 rather than lose them. An empty
-  `dateAdded` or `dateModified` on create should take the write time. A
-  value that differs only in form, such as a tag's `type: 0`, should not
-  count as a change. These are source findings.
+- [ ] Fix [child collection assignments](UPSTREAM.md#item-write-validation).
+  Distinguish a nonempty assignment to a child from an empty array and a
+  partial update that makes an existing child top-level.
+- [ ] Check explicit empty and null `dateAdded` and `dateModified` against
+  the dataserver's input validation. Keep the write time for omitted dates
+  on creation. Verify that changes in spelling alone, such as an explicit
+  manual tag `type: 0`, leave the object version and modification time intact.
 - [ ] Measure a long collection batch. Each written collection costs one
   count query inside the write transaction.
 
@@ -531,8 +546,6 @@ remain later milestones.
   timing baselines. One browser overlapped at most 7 requests to xotero in
   every journey but native stream, and 11 there, so alpha adds no limit. See
   [ADR 0006](adr/0006-no-request-in-flight-limit.md).
-- [ ] Measure several users at once before beta, with pool use recorded, and
-  size the database pool or add a limit per session from it.
 - [x] Bound retention of pending uploads with an unknown remote outcome. A
   claimed upload's row expires two upload timeouts after the claim, which
   outlasts the late RustFS copies measured under load.
@@ -543,10 +556,9 @@ remain later milestones.
 
 - [x] Verify private-library editing in Chromium with shared and separate
   HTTPS origins. See Task 32 for remaining evidence.
-- [ ] Confirm two-user, two-library, same-object-key isolation coverage.
-- [ ] Complete the remaining backup and recovery checks in Task 37. The
-  operations VM already checks separate database and bucket recovery, opens
-  a restored PDF in Web Library, and gates restore time.
+- [ ] Match the [existing same-key checks](TESTING.md#role-and-isolation-coverage)
+  to the alpha role and library isolation criteria. Fill gaps in authorized
+  and denied reads and writes.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
 - [ ] Measure how often the same-origin sorting check fails its viewport
@@ -562,6 +574,14 @@ remain later milestones.
   listings also recorded the connection setup `SET statement_timeout ...;
   SET lock_timeout ...`, so the counts were 10 and 9. A rerun passed both
   times.
+
+### Follow-up after alpha entry
+
+- [ ] Before beta, measure database pool use with several active users.
+  Use the results to size the pool or set a per-session limit. See
+  [ADR 0006](adr/0006-no-request-in-flight-limit.md).
+- [ ] When a supported predecessor exists, verify Task 37 recovery across
+  schema versions. Keep the current-format recovery check on every candidate.
 
 ### P2: dependencies and abstractions
 

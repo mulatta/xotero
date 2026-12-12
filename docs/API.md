@@ -88,9 +88,13 @@ Session-authenticated mutations require the configured UI origin and the
 session CSRF header. The UI origin defaults to the origin of `XOTERO_PUBLIC_URL`. Regular API keys
 authenticate data requests.
 `GET /xotero/web/config` returns the browser's API configuration after login.
-The session gateway at `/xotero/web/api/…` supports GET and HEAD subject to
-the user's library permissions. Under `/xotero/web/api/users/<id>`, a signed-in
-user can create personal items with `POST /items`, edit one with
+The session gateway at `/xotero/web/api/…` supports library GET and HEAD
+requests subject to the user's permissions. A request to
+`GET /xotero/web/api/keys/current` returns `404`. Only a direct API key
+request to `GET /keys/current` returns the key.
+
+Under `/xotero/web/api/users/<id>`, a signed-in user can create personal
+items with `POST /items`, edit one with
 `PATCH /items/<key>`, create personal collections with `POST /collections`, and rename a collection
 with `PATCH /collections/<key>`. A personal attachment uses
 `POST /items/<key>/file` for upload authorization and registration.
@@ -393,8 +397,13 @@ transaction started, in UTC seconds such as `2024-03-02T00:00:00Z`. Every
 entry of one batch gets the same time. A new item without `dateAdded` gets
 it. An item without a supplied `dateModified` gets it when any field other
 than `collections`, `inPublications`, or `relations` changed. A supplied
-date is kept as sent, and a PUT that leaves out `dateAdded` keeps the stored
-one. Item reads and write responses carry `tags` and `relations`, and
+date is kept as sent, including an empty string or `null`. A PUT that
+leaves out `dateAdded` keeps the stored value.
+
+On write, xotero removes `collections` from child notes, attachments, and
+annotations without reporting an error. See the
+[item validation differences](UPSTREAM.md#item-write-validation).
+Item reads and write responses carry `tags` and `relations`, and
 top-level items also `collections`, empty when unset. An embedded image
 attachment carries none of the three, and the Publications routes leave
 them and the dates out.
@@ -532,7 +541,8 @@ A missing file precondition returns 428, and a stale MD5 returns 412.
 
 `GET <prefix>/items/<key>/file` returns `302` with `Location`,
 `Zotero-File-MD5`, `Zotero-File-Modification-Time`, and
-`Zotero-File-Compressed` set to `Yes` or `No`. Fetch the bytes from the
+`Zotero-File-Compressed` set to `Yes` or `No`. The redirect omits
+`Last-Modified-Version`. Fetch the bytes from the
 short-lived, pre-signed object storage URL. A missing file returns `404`.
 
 `GET <prefix>/items/<key>/file/view/url` returns the signed GET URL as
@@ -636,8 +646,10 @@ Routes, under `/users/<id>` and `/groups/<id>`: `/items`, `/items/top`,
     `links.up` for a child. `meta` holds `creatorSummary` and `parsedDate` for
     regular items, and `numChildren` for regular items, notes and PDF
     attachments. A registered personal or group attachment includes `links.enclosure`
-    when the caller can read files. It gives the file GET URL and MIME type.
-    Uncompressed files also include the stored filename and byte length.
+    when the caller can read files. Its `href` points to
+    `<prefix>/items/<key>/file`. It includes `type` when `contentType` is a
+    nonempty string. Uncompressed files also include the byte length and,
+    when present, the stored filename.
   - collection: the same, with `links.up` for a subcollection and `meta`
     `{numCollections, numItems}`.
   - search: `{key, version, library, links, data}` with no `meta`.
@@ -665,7 +677,9 @@ of the response body.
 
 - Group item `meta.createdByUser` and `meta.lastModifiedByUser`, and
   `links.attachment` are not emitted.
-- Task 22b tracks parity for query filters, tag listings, and list-order sorts.
+- Item date sorting uses the extracted year. Task 22b tracks the remaining
+  comparisons with dataserver ordering across pages, including items with
+  alternate title fields.
 
 ### Legacy batch reads
 

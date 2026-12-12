@@ -162,8 +162,8 @@ from every object, settings, and full-text controller. The controller sets
 no content type for it.
 
 An item [insert](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L1095-L1135)
-fills a missing or empty `dateAdded` and `dateModified` with the
-transaction time. An
+uses the transaction time for omitted `dateAdded` and `dateModified` fields.
+The API [validates supplied dates](#item-write-validation) before insertion. An
 [update](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1915-L1932)
 sets `dateModified` to that time when a field other than `collections`,
 `inPublications`, or `relations` changed, unless the client supplied it.
@@ -193,3 +193,26 @@ rather than a PDF attachment. The denied write expected a JSON body.
 scopes and checks server-chosen dates against the request's time window.
 These are source findings checked by replay against xotero, not runs of the
 dataserver.
+
+### Item write validation
+
+The pinned dataserver [validates each item before saving it](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1661-L1679).
+If a request supplies `dateAdded` or `dateModified`, the
+[date check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2515-L2520)
+requires a SQL timestamp or an ISO 8601 date and time. An empty string or
+`null` fails that check before the insert runs. xotero keeps both values as
+supplied.
+
+The [collection check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2170-L2182)
+rejects a nonempty `collections` array when the item will remain a child.
+An empty array passes. For an existing child, a
+[partial update](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2008-L2037)
+that omits `parentItem` and supplies a nonempty array makes the item
+top-level before that check. The dataserver maps invalid input to
+[code 400](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Errors.inc.php#L47-L52).
+
+[xotero's write path](../xotero/src/store/objects.rs) merges the submitted
+fields on a partial update, then drops `collections` if the item has a
+parent. The caller can receive success and lose the requested collection
+assignment. These findings compare source code. No dataserver run has
+confirmed these inputs.
