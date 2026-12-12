@@ -591,7 +591,9 @@ def check_group_edit(
         owner_attachments = owner.get_by_role(
             "tabpanel", name="Attachments", exact=True
         )
-        expect(owner_attachments.get_by_text("Shared notes", exact=True)).to_be_visible()
+        expect(
+            owner_attachments.get_by_text("Shared notes", exact=True)
+        ).to_be_visible()
         expect(owner_attachments.locator('input[type="file"]')).to_have_count(1)
 
         viewer.get_by_role("tab", name="Attachments", exact=True).click()
@@ -717,8 +719,9 @@ def check_group_edit(
         )
         tag_editor.fill(group_tag)
         with owner.expect_response(
-            lambda r: r.url.partition("?")[0] == editable_item
-            and r.request.method == "PATCH"
+            lambda r: (
+                r.url.partition("?")[0] == editable_item and r.request.method == "PATCH"
+            )
         ) as tagged:
             tag_editor.press("Enter")
         response = tagged.value
@@ -731,7 +734,8 @@ def check_group_edit(
         original_tags = [{"tag": "Existing group tag"}]
         assert final["data"]["tags"] == original_tags
         expected_tags = original_tags + [{"tag": group_tag}]
-        assert response.request.post_data_json["tags"] == expected_tags
+        payload = response.request.post_data_json
+        assert isinstance(payload, dict) and payload["tags"] == expected_tags
 
         owner.reload()
         open_book(owner, 909, editor_title)
@@ -746,8 +750,9 @@ def check_group_edit(
         visible_tag = pane.get_by_role("listitem", name=group_tag, exact=True)
         visible_tag.hover()
         with owner.expect_response(
-            lambda r: r.url.partition("?")[0] == editable_item
-            and r.request.method == "PATCH"
+            lambda r: (
+                r.url.partition("?")[0] == editable_item and r.request.method == "PATCH"
+            )
         ) as untagged:
             visible_tag.get_by_role("button", name="remove tag").click()
         response = untagged.value
@@ -757,7 +762,8 @@ def check_group_edit(
         )
         untagged_version = tag_version + 1
         assert int(response.headers["last-modified-version"]) == untagged_version
-        assert response.request.post_data_json["tags"] == original_tags
+        payload = response.request.post_data_json
+        assert isinstance(payload, dict) and payload["tags"] == original_tags
 
         owner.reload()
         open_book(owner, 909, editor_title)

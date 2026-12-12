@@ -8,7 +8,7 @@ title = f"Private Web Library book {uuid.uuid4().hex}"
 term = "index" + uuid.uuid4().hex
 content = f"The manuscript contains {term}."
 api_origin = "@apiOrigin@"
-full_coverage = "@fullCoverage@" == "true"
+full_coverage = json.loads("@fullCoverage@")
 start_all()
 machine.wait_for_unit("rustfs.service")
 machine.wait_for_unit("xotero.service")
@@ -157,7 +157,9 @@ if full_coverage:
         )
         print(timings, flush=True)
         received = machine.succeed("journalctl -u xotero.service --no-pager -o cat")
-        assert f"{marker}-control" in received, "the control request never reached xotero"
+        assert f"{marker}-control" in received, (
+            "the control request never reached xotero"
+        )
         assert f"{marker}-header" not in received, "a partial header reached xotero"
         assert f"{marker}-body" not in received, "a partial body reached xotero"
         assert 58 <= timings["header"] <= 62, timings
@@ -414,7 +416,9 @@ with subtest("A member opens and filters a group before its owner removes them")
     machine.copy_from_machine("/tmp/web-library-group-navigation.json")
 
 with subtest("A reader adds and removes a tag on a personal item"):
-    machine.succeed(f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}")
+    machine.succeed(
+        f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}"
+    )
 
 with subtest("A reader trashes, restores and permanently deletes a personal item"):
     status, output = machine.execute(
@@ -479,14 +483,18 @@ with subtest("A stale title edit shows the conflict and preserves the first save
         == f"Title saved by editor A|{final_version}|{final_version}|{final_version}"
     ), stored
 
-with subtest("PDF recognition renames the attachment and undo restores the original file"):
+with subtest(
+    "PDF recognition renames the attachment and undo restores the original file"
+):
     machine.wait_for_unit("web-library-recognizer.service")
     machine.wait_for_open_port(8092)
     status, output = machine.execute(
         f"cd /etc/xotero-test && python -m pdf_recognition {shlex.quote(api_origin)}"
     )
     print(output, flush=True)
-    print(machine.succeed("journalctl -u web-library-recognizer --no-pager"), flush=True)
+    print(
+        machine.succeed("journalctl -u web-library-recognizer --no-pager"), flush=True
+    )
     assert status == 0, output
 
 with subtest("The Zotero Reader renders an authorized PDF and its stored annotation"):
@@ -526,8 +534,7 @@ with subtest("Disabled streaming opens no WebSocket"):
     override = "/run/systemd/system/xotero.service.d/no-stream.conf"
     machine.succeed(
         "install -d /run/systemd/system/xotero.service.d && "
-        "printf '[Service]\nEnvironment=XOTERO_STREAMING=false\n' > "
-        + override
+        "printf '[Service]\nEnvironment=XOTERO_STREAMING=false\n' > " + override
     )
     try:
         machine.succeed("systemctl daemon-reload && systemctl restart xotero.service")
@@ -545,7 +552,9 @@ with subtest("Disabled streaming opens no WebSocket"):
         machine.wait_for_open_port(8189)
 
 if full_coverage:
-    with subtest("Title and creator sorting and virtual list selection survive reloading"):
+    with subtest(
+        "Title and creator sorting and virtual list selection survive reloading"
+    ):
         sorting_sql = """
             insert into object (library_id, kind, key, version, data)
             select library_id, 'collection', fixture.key, 0,
@@ -780,8 +789,12 @@ with subtest("Chromium copies two CSL styles as text and HTML"):
     print(output, flush=True)
     assert status == 0, output
     machine.copy_from_machine("/tmp/web-library-citation-clipboard.json")
-    receipt = json.loads(machine.succeed("cat /tmp/web-library-citation-clipboard.json"))
-    requests = machine.succeed("cat /var/log/nginx/web-public-requests.log").splitlines()
+    receipt = json.loads(
+        machine.succeed("cat /tmp/web-library-citation-clipboard.json")
+    )
+    requests = machine.succeed(
+        "cat /var/log/nginx/web-public-requests.log"
+    ).splitlines()
     for path in receipt["assets"]:
         received = [
             line.split()[-1]
@@ -856,7 +869,9 @@ with subtest("The Zotero Reader renders the first page of a large PDF"):
 
 with subtest("Journey request counts and timings stay within the recorded baseline"):
     deployment = (
-        "same-origin" if api_origin == "https://library.example.test" else "cross-origin"
+        "same-origin"
+        if api_origin == "https://library.example.test"
+        else "cross-origin"
     )
     status, output = machine.execute(
         f"cd /etc/xotero-test && python -m journey_metrics check {deployment}"
