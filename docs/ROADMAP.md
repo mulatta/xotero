@@ -345,8 +345,8 @@ needs, MCP, OCI and Compose follow alpha entry.
   - `integration/tests/files.rs` checks the signed file URL and ranged bytes.
     `nixos-web-library` checks the bucket CORS response and expiry in Chromium.
   - [File contracts](../integration/tests/file_contracts.rs) cover the
-    redirects and view URLs in both scopes. The [storage HEAD case](TASK.md#contract-evidence)
-    needs a separate signature.
+    redirects and view URLs in both scopes. RustFS returns metadata for
+    a signed HEAD request and rejects GET on the same URL.
 
 ### Wave E: exports and external Web Library
 

@@ -5,9 +5,9 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Sign the Task 26 file HEAD redirect for HEAD and verify the storage response.
-2. Address group author metadata separately. The settings `since`
-   comparison can proceed independently.
+1. Record group item authors in Task 24. Omit unknown creators on existing
+   items and show the last known editor when different from the creator.
+2. Compare settings reads with `since` independently of group authorship.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -33,8 +33,10 @@ VM driver in one change at a time.
   in both directions in personal and group libraries.
 - 23 proves every conditional single and bulk write case in both scopes.
 - 25 serves settings in both scopes and proves every settings contract case.
-- 26 serves short-lived URLs for stored attachments. Chromium reads a
-  byte range directly from the bucket and checks that the URL expires.
+- 26 signs attachment redirects for the requested method. The
+  [storage tests](../integration/tests/files.rs) check HEAD, full GET,
+  ranges and the XML range error. Chromium reads a byte range directly
+  from the bucket and checks that the URL expires.
 - 27 supplies the pinned translation engine.
 - 31 ships `nixosModules.web-library` with its boot page. The reference VM
   installs xotero and the UI on separate hosts behind oauth2-proxy and Dex.
@@ -67,10 +69,6 @@ The [inventory](../contracts/data/web-api.json) records proof per case.
 Use the [support levels](API.md#support-levels) when reviewing each task.
 Tasks 3, 14 to 19 and 21 still have partial proofs.
 
-- **26.** The [file tests](../integration/tests/file_contracts.rs) cover
-  the redirects and view URLs in both scopes. The [storage tests](../integration/tests/files.rs)
-  check full downloads, byte ranges and the XML error for an invalid range.
-  `global.signed-storage.head` still needs a URL signed for HEAD.
 - **30.** The admin VM covers `global.web.config`. Reconcile
   `global.key.current` with the gateway's refusal to expose the key.
   Replay `global.web.gateway` without a filter.

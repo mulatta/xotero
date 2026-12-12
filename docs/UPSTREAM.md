@@ -287,3 +287,14 @@ requests the view URL with GET. Both findings come from source inspection.
 The [storage tests](../integration/tests/files.rs) compare the RustFS
 `InvalidRange` response with a synthetic XML example and check that the
 request ID in the body matches the response header.
+
+xotero used to return a GET signature on an API HEAD redirect. RustFS
+returned `403` when the client followed the redirect with HEAD. The
+[personal and group tests](../integration/tests/files.rs) now follow
+the HEAD redirect and verify the file metadata. The personal test also
+checks that neither signature permits the other method.
+
+The pinned [rust-s3 0.38.0](https://docs.rs/crate/rust-s3/0.38.0/source/src/request/request_trait.rs)
+provides presigning helpers for GET, PUT and DELETE. For HEAD, xotero
+uses the library's unsigned URL, canonical request and signing key.
+It signs each HEAD request separately and leaves the GET cache intact.

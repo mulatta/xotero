@@ -565,20 +565,22 @@ A missing file precondition returns 428, and a stale MD5 returns 412.
 with `Location`, `Zotero-File-MD5`, `Zotero-File-Modification-Time` and
 `Zotero-File-Size`. The `Zotero-File-Compressed` header is `Yes` or `No`.
 Both redirects omit `Last-Modified-Version` and have an empty body.
-Both issue a short-lived URL signed for GET. A missing file returns `404`.
+Follow the short-lived URL with the same method. GET downloads the bytes.
+HEAD returns `200` with `Content-Type`, `Content-Length` and no body.
+RustFS rejects a change of method with `403`. A missing file returns `404`.
 
 `GET <prefix>/items/<key>/file/view/url` returns the signed GET URL as
 `200 text/plain` with `Cache-Control: no-store`. Both routes check the
 current file grant before issuing a URL. Revoking the grant prevents
 issuance of another URL. A URL already issued remains valid until expiry.
-Requests for the same stored object and media type return the same URL
+GET requests for the same stored object and media type return the same URL
 while at least 120 seconds of its life remain, unless the signing TTL is 120
 seconds or less. Storage answers the URL with
 `Cache-Control: private, max-age=<TTL>`, so a browser may keep the bytes. See
 [ADR 0005](adr/0005-reused-signed-downloads.md).
 
-Send the storage GET without API or session credentials. RustFS rejects
-HEAD on a GET URL with `403`. A satisfiable byte range returns `206`
+Send storage requests without API or session credentials.
+A satisfiable byte range on GET returns `206`
 with `Content-Range`. An unsatisfiable range returns `416` with an XML
 `InvalidRange` error. Storage serves compressed uploads as `application/zip`.
 For other uploads it uses the attachment's media type, with
