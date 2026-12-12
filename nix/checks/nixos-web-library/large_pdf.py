@@ -7,9 +7,8 @@ import tempfile
 from itertools import pairwise
 from pathlib import Path
 
-from playwright.sync_api import Response, expect, sync_playwright
-
 from origin_links import UI_ORIGIN, launch_persistent_context
+from playwright.sync_api import Request, Response, expect, sync_playwright
 
 KEY = "LRGPDF22"
 COLLECTION_KEY = "LRGCQQ22"
@@ -149,8 +148,8 @@ def direct_transfers(pdf: bytes, count: int) -> list[float]:
     return timings
 
 
-def matches(response: Response, url: str) -> bool:
-    return response.url.split("?", 1)[0] == url and response.request.method == "GET"
+def matches(request: Request, url: str) -> bool:
+    return request.url.split("?", 1)[0] == url and request.method == "GET"
 
 
 def phases(clicked: float, issued: Response, download: Response, painted: float):
@@ -223,41 +222,42 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
             )
             with (
                 context.expect_event(
-                    "response",
+                    "requestfinished",
                     predicate=lambda r: (
-                        matches(r, view_url) and r.request.frame.page != library
+                        matches(r, view_url) and r.frame.page != library
                     ),
-                ) as issued,
+                ) as signing,
                 context.expect_event(
-                    "response",
+                    "requestfinished",
                     predicate=lambda r: (
-                        matches(r, STORAGE_URL) and r.request.frame.page != library
+                        matches(r, STORAGE_URL) and r.frame.page != library
                     ),
-                ) as download,
-                library.expect_popup() as opened,
+                ) as transfer,
             ):
-                row.dblclick()
-            popup = opened.value
-            painted = popup.wait_for_function(
-                PAINTED, polling=20, timeout=120000
-            ).json_value()
+                with library.expect_popup() as opened:
+                    row.dblclick()
+                popup = opened.value
+                painted = popup.wait_for_function(
+                    PAINTED, polling=20, timeout=120000
+                ).json_value()
             clicked = library.evaluate("window.largePdfClick")
-            issued.value.finished()
-            download.value.finished()
-            assert issued.value.status == 200, issued.value.status
-            assert issued.value.text() == download.value.url
-            assert download.value.status == 200, download.value.status
-            assert download.value.header_value("content-length") == str(len(pdf))
-            assert download.value.request.header_value("range") is None
+            issued = signing.value.response()
+            download = transfer.value.response()
+            assert issued is not None and download is not None
+            assert issued.status == 200, issued.status
+            assert issued.text() == download.url
+            assert download.status == 200, download.status
+            assert download.header_value("content-length") == str(len(pdf))
+            assert download.request.header_value("range") is None
             headers = {
-                name: download.value.header_value(name)
+                name: download.header_value(name)
                 for name in ("cache-control", "etag", "last-modified", "expires")
             }
-            transferred = max(0, download.value.request.sizes()["responseBodySize"])
+            transferred = max(0, download.request.sizes()["responseBodySize"])
             measured.append(
                 {
-                    **phases(clicked, issued.value, download.value, painted),
-                    "signedUrl": download.value.url,
+                    **phases(clicked, issued, download, painted),
+                    "signedUrl": download.url,
                     "storageRequests": len(storage) - requested,
                     "transferredBytes": transferred,
                     "fromNetwork": transferred >= len(pdf),

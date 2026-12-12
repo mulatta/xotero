@@ -406,6 +406,12 @@ try:
         context.on("request", check_destination)
         context.route_web_socket("**/*", guard_websocket)
         page = context.new_page()
+        completed: list[Request] = []
+
+        def record_finished(request: Request) -> None:
+            completed.append(request)
+
+        page.on("requestfinished", record_finished)
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         document = page.goto(ui_origin + "/")
         assert document is not None and document.ok
@@ -631,6 +637,7 @@ try:
             performance
         )
         assert performance["editPreflights"] <= (2 if cross_origin else 0), performance
+        page.remove_listener("requestfinished", record_finished)
         timings = {}
         for action, observed in [
             ("firstList", listing.value),
@@ -638,7 +645,7 @@ try:
             ("create", create.value),
             ("edit", patch.value),
         ]:
-            observed.finished()
+            assert observed.request in completed, action
             end = observed.request.timing["responseEnd"]
             assert end >= 0, (action, observed.request.timing)
             timings[action] = end

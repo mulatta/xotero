@@ -228,9 +228,8 @@ def check_first_update(api_origin: str) -> None:
         ordered.evaluate(
             "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
         )
-        with ordered.expect_response(matches_top) as released:
+        with ordered.expect_request_finished(lambda request: request == route.request):
             route.fulfill(response=pending)
-        released.value.finished()
         ordered.unroute(is_top_url, hold_ordered)
         expect(ordered.get_by_text(latest_title, exact=True)).to_be_visible()
         assert [delta_since(req) for req in ordered_deltas] == [[str(committed)]], [
