@@ -348,9 +348,20 @@ async fn a_write_past_the_statement_timeout_answers_503_and_applies_nothing() {
 #[tokio::test]
 async fn a_write_canceled_as_a_deadlock_victim_answers_503_and_applies_nothing() {
     let key = ApiToken::new("deadlock-fixture-key");
-    let server = Server::start(Services::shared().await, config(&key))
+    let services = Services::shared().await;
+    let server = Server::start(services, config(&key))
         .await
         .expect("server starts");
+    let database = server.sql("select current_database()");
+    services.psql(
+        "postgres",
+        "postgres",
+        &format!("alter database {database} set deadlock_timeout = '1ms'"),
+    );
+    let server = server
+        .restart(config(&key))
+        .await
+        .expect("restart with the test database timeout");
     let api = server.api();
     server.sql(&format!(
         r##"insert into setting (library_id, key, version, value)
@@ -361,30 +372,39 @@ async fn a_write_canceled_as_a_deadlock_victim_answers_503_and_applies_nothing()
         "select value from setting where library_id = {OWNER_LIBRARY} and key = 'tagColors'"
     );
     let stored_before = server.sql(&stored);
+    let colors = json!([{"name": "new", "color": "#fff"}]);
     let write = || {
         let (api, key) = (api.clone(), key.clone());
+        let body = json!({"tagColors": {"value": colors}});
         tokio::spawn(async move {
             api.post(&Library::User(OWNER).path("/settings"))
                 .key(&key)
-                .json(&json!({"tagColors": {"value": [{"name": "new", "color": "#fff"}]}}))
+                .json(&body)
                 .send()
                 .await
         })
     };
 
-    let mut holder = Holder::begin(
-        &server,
-        &format!(
-            "select 1 from setting where library_id = {OWNER_LIBRARY} and key = 'tagColors' \
-             for update"
-        ),
-    );
+    let mut holder = services.session("postgres", &database);
+    let holder_pid: i32 = holder
+        .query(&format!(
+            "begin;
+             set local deadlock_timeout = '60s';
+             set local lock_timeout = '20s';
+             select pg_backend_pid() from setting
+             where library_id = {OWNER_LIBRARY} and key = 'tagColors' for update;"
+        ))
+        .parse()
+        .expect("holder PID is an integer");
+    let gate = Holder::begin(&server, "lock table setting in share mode");
     let writing = write();
-    lock_waiters(&server, holder.pid, "insert into setting", 1, &[&writing]).await;
-    holder.run(&format!(
-        "select id from library where id = {OWNER_LIBRARY} for update"
+    let writer = lock_waiters(&server, gate.pid, "insert into setting", 1, &[&writing]).await[0];
+    holder.send(&format!(
+        "select id from library where id = {OWNER_LIBRARY} for update; rollback;"
     ));
-    holder.rollback();
+    assert_eq!(blocked_by(&server, writer, &[&writing]).await, holder_pid);
+    gate.rollback();
+    assert_eq!(holder.receive(), OWNER_LIBRARY.to_string());
 
     let victim = writing.await.expect("settings task");
     assert_eq!(victim.status, StatusCode::SERVICE_UNAVAILABLE, "{victim:?}");
@@ -397,6 +417,10 @@ async fn a_write_canceled_as_a_deadlock_victim_answers_503_and_applies_nothing()
 
     let retried = write().await.expect("retry task");
     assert_eq!(retried.status, StatusCode::NO_CONTENT, "{retried:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&server.sql(&stored)).expect("stored tag colors"),
+        colors
+    );
     assert_eq!(
         server.library_version(OWNER_LIBRARY),
         LibraryVersion::new(before.get() + 1)
