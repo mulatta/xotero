@@ -272,28 +272,28 @@
       "group_navigation": {
         "requests": {
           "api-read": [
-            95,
-            95
+            108,
+            108
           ],
           "document": [
-            12,
-            12
+            13,
+            13
           ],
           "session": [
-            18,
-            18
+            19,
+            19
           ],
           "static": [
-            373,
-            373
+            409,
+            409
           ],
           "storage": [
             7,
             7
           ],
           "stream": [
-            10,
-            10
+            11,
+            11
           ],
           "xotero-other": [
             1,
@@ -301,9 +301,9 @@
           ]
         },
         "seconds": [
-          24.61,
-          23.63,
-          24.13
+          26.19,
+          25.35,
+          24.77
         ]
       },
       "group_navigation-edit": {
@@ -1312,28 +1312,28 @@
       "group_navigation": {
         "requests": {
           "api-read": [
-            95,
-            95
+            108,
+            108
           ],
           "document": [
-            12,
-            12
+            13,
+            13
           ],
           "session": [
-            18,
-            18
+            19,
+            19
           ],
           "static": [
-            373,
-            373
+            409,
+            409
           ],
           "storage": [
             7,
             7
           ],
           "stream": [
-            10,
-            10
+            11,
+            11
           ],
           "xotero-other": [
             1,
@@ -1341,9 +1341,9 @@
           ]
         },
         "seconds": [
-          24.89,
-          24.13,
-          24.15
+          26.59,
+          25.73,
+          25.25
         ]
       },
       "group_navigation-edit": {

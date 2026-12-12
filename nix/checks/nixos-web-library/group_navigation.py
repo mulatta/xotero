@@ -266,6 +266,38 @@ def check_navigation(page: Page, api_origin: str) -> None:
 
     group.click()
     expect(page).to_have_url(group_url)
+    tag.click()
+    expect(rows).to_have_count(1)
+    expect(rows).to_have_attribute("data-key", "GRPFIELD")
+    combined = group_root + "/tags/Fieldwork/search/reading/titleCreatorYear"
+    for action in (lambda: search.fill("reading"), page.reload):
+        with page.expect_response(
+            get(
+                group_items_path, tag="Fieldwork", q="reading", qmode="titleCreatorYear"
+            )
+        ) as empty:
+            action()
+        response = empty.value
+        assert response.status == 200 and response.json() == []
+        assert response.header_value("total-results") == "0"
+        expect(page).to_have_url(combined)
+        expect(search).to_have_value("reading")
+        expect(rows).to_have_count(0)
+    with page.expect_response(get(group_items_path, tag="Fieldwork")) as cleared:
+        search.fill("")
+    response = cleared.value
+    assert response.status == 200 and response.header_value("total-results") == "1"
+    assert "q" not in parse_qs(urlsplit(response.url).query)
+    assert [item["key"] for item in response.json()] == ["GRPFIELD"]
+    expect(search).to_have_value("")
+    expect(page).to_have_url(group_root + "/tags/Fieldwork")
+    expect(rows).to_have_count(1)
+    expect(rows).to_have_attribute("data-key", "GRPFIELD")
+    expect(rows.get_by_text("Field notes", exact=True)).to_be_visible()
+    tag.click()
+    expect(page).to_have_url(group_root + "/item-list")
+    expect(rows).to_have_count(len(group_items))
+
     with page.expect_response(get(file_path + "/view/url")) as view:
         group_attachment.get_by_text("Group attachment", exact=True).click()
     assert view.value.status == 200
