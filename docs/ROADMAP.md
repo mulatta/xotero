@@ -492,12 +492,9 @@ needs, MCP, OCI and Compose follow alpha entry.
     after a service outage. Undo restores the standalone attachment,
     its original name and the same PDF bytes. A read-only group member
     cannot start recognition.
-  - Check group access after a session change in the
-    [browser journeys](TESTING.md#remaining-browser-journeys).
-    Preserve the checks for editing conflicts, reloads, attachment bytes,
-    PDF rotation, citations in two styles and live updates. Both deployments
-    check group uploads and replacements. They also check that a member
-    removed by the owner loses access to group data and new file URLs.
+  - A signed-out member cannot use the previous session to read a group
+    item or request a file. Signing back in restores both. Removal by
+    the owner revokes both again. The owner's session keeps working.
     Voluntary departure remains deferred.
   - Both deployments open the [HTML links](API.md#web-library-links) from
     personal and private group item responses and check the selected rows.

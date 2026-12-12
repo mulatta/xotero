@@ -200,6 +200,7 @@ upstream wire coverage for each case.
 | Private group trash | Move a book to Trash, restore it, trash it again and reload. A higher version from another group leaves the deletion guard unchanged. The owner deletes the book permanently and checks its key in the deletion feed. [Trash scenario](../nix/checks/nixos-web-library/item_trash.py) |
 | Collection trash and deletion | Move a personal collection to Trash and delete it permanently. In a private group, the owner creates and renames a parent, moves a child to the root and back, then trashes and restores the tree. A second trip to Trash ends with permanent deletion. Compare the deleted keys with the deletion feed and the remaining list. A read-only member cannot add a collection. [Collection checks](../nix/checks/nixos-web-library/collection_trash.py) |
 | Private group reads and edits | Search within a tag and reload the empty result. Clear the search to recover the tagged book, then clear the tag to see the whole group. Sort by Added By in both directions. Check the selected row and the order of display names and missing creators before and after reload. Members can open and download registered attachments. Authorized editors can change an existing item's title. The owner can add and remove a tag on an initially untagged item; the result persists after reload and leaves the same item key in another group unchanged. Read-only and stale writes are rejected, and owner removal revokes group reads and new file URLs. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
+| Private group sessions | Sign out and replay the old cookie. Item, download and view URL requests return `401`. Sign in again to reopen the group and download the file. When the owner removes the member, those requests return `403`. The owner retains access. [Group sessions](../nix/checks/nixos-web-library/group_navigation.py) |
 | Group tag colors and deletion | The owner assigns a color and deletes the tag. A read-only member sees the color after reload and has no Manage Tags menu entry. After deletion the member sees the item without the tag. Check the setting, the item version and both deletion records. [Tag checks](../nix/checks/nixos-web-library/item_tags.py) |
 | Private group role changes | The owner promotes a member through the group API. In the same browser session the new admin uploads a file, downloads the bytes and edits a child note. The owner reads back the note and its author. After demotion, the open tab gets `403` on note edits and file replacement. A reload shows the saved note and attachment without the write controls. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Private group files | The owner adds and replaces files. The browser downloads both files and checks that a sibling attachment stays unchanged. An item editor without file permission gets `403` on upload authorization and creates no pending upload. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
@@ -234,11 +235,11 @@ the API result and stored state for writes.
 
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
-| Sign-in and sessions | Keep the existing sign-in, sign-out and revocation checks. | Check group access after a session change. |
+| Sign-in and sessions | Keep the existing sign-in, sign-out and revocation checks. | Repeat the session replay and removal checks on both deployments. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Keep group edit, tag and collection checks in the matrix. Member self-removal is deferred. |
 | Attachments and reader | Keep the annotation and full-text refresh checks in the matrix. | Keep the group annotation and editing policy checks in the matrix. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | Keep the read-only member checks for selection exports, citations and collection bibliographies. |
-| Lookup and recognition | Keep the outage and recovery checks for recognition, DOI lookup and RIS import. | Keep the identifier and RIS checks. Check recognition and undo as owner and the absence of the action for a read-only member. |
+| Lookup and recognition | Keep the outage and recovery checks for recognition, DOI lookup and RIS import. | Keep identifier and RIS imports, recognition and undo, and read-only access in the matrix. |
 | Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
 
 ### Performance comparisons
@@ -450,10 +451,12 @@ events alone.
 The initial baseline used three cross-origin runs and two same-origin
 runs with 1 vCPU and 3072 MiB per VM. The `sorting` and
 `group_navigation` entries use three runs per deployment, including
-column changes and reloads with an item selected. The
-`group_navigation-edit` samples include promotion and demotion in
-the same session, a child note and a file upload. Both `collection_trash`
-and `collection_trash-group` use three samples per deployment.
+column changes and reloads with an item selected. Replaying the old
+session and signing back in raised the group read count from 108 to
+124 on both deployments. The `group_navigation-edit` samples include
+promotion and demotion in the same session, a child note and a file upload.
+Both `collection_trash` and `collection_trash-group` use three samples per
+deployment.
 
 To replace the whole baseline, build each check once, then twice more
 with `--rebuild`. Pool the logs with these commands.
@@ -540,9 +543,10 @@ A group owner repeats the check with a different PDF under the same
 attachment key. Undo detaches the PDF, restores its original filename
 and deletes the parent with its item version. After reload, the standalone
 attachment remains visible and the parent is gone. The test compares
-the downloaded bytes before and after undo, the other group items and
-the personal library. A read-only member selects the same group PDF
-and sees no Retrieve Metadata action.
+the downloaded bytes before and after undo. It checks the other group
+items and both personal libraries, including a different PDF with the
+same key in the owner's library. A read-only member selects the group
+PDF and sees no Retrieve Metadata action.
 
 The [RIS import check](../nix/checks/nixos-web-library/file_import.py) stops the
 translation service and verifies a browser error with no library write. After

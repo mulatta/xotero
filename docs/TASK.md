@@ -5,9 +5,11 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Check group access after sign-out, sign-in and membership removal.
-2. Check the group owner's personal file during PDF recognition.
+1. Check linked URLs, related items and manual parent changes in both libraries.
+2. Check copies between libraries and PDF downloads with annotations.
 3. Match each browser workflow to its evidence on both deployments.
+4. Set request count limits by route class and check for missing timings.
+5. Verify write batch limits in personal and group libraries.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -61,7 +63,7 @@ in merged tasks from the remaining numbered tasks below.
 | --- | --- | --- |
 | 32 | Same-origin and cross-origin HTTPS browser checks and the two-host identity proxy test | Match browser and session checks to the Task 39 workflow table. |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
-| 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey on both deployments, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Close the remaining journey gaps and add each new journey to the baselines. |
+| 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey on both deployments, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Match the workflow table to both deployments and check each request class separately. |
 | 40 | Published support criteria and individual test evidence | Match Profile A and required Web Library calls to checks on one alpha candidate. Keep the production audits F1 to F4 separate. |
 
 The pre-alpha installation starts with an empty database and bucket. The
