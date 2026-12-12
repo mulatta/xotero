@@ -720,8 +720,10 @@ pub struct BatchFailure {
 }
 
 #[derive(serde::Serialize)]
-pub struct FailureData {
-    collection: String,
+#[serde(rename_all = "camelCase")]
+pub enum FailureData {
+    Collection(String),
+    ParentItem(String),
 }
 
 enum WriteRefusal {
@@ -731,6 +733,9 @@ enum WriteRefusal {
     Invalid(&'static str),
     Missing(String),
     Itself(String),
+    ImageParentSelf(String),
+    MissingImageParent(String),
+    InvalidImageParent(String),
 }
 
 fn field_value(value: Value) -> String {
@@ -767,7 +772,20 @@ impl WriteRefusal {
             Self::Missing(parent) => (
                 409,
                 format!("Parent collection {parent} not found"),
-                Some(FailureData { collection: parent }),
+                Some(FailureData::Collection(parent)),
+            ),
+            Self::ImageParentSelf(key) => {
+                (400, format!("Item {key} cannot be a child of itself"), None)
+            }
+            Self::MissingImageParent(parent) => (
+                409,
+                format!("Parent item {parent} not found"),
+                Some(FailureData::ParentItem(parent)),
+            ),
+            Self::InvalidImageParent(parent) => (
+                409,
+                "Parent item cannot be a note or attachment".into(),
+                Some(FailureData::ParentItem(parent)),
             ),
             Self::Itself(collection) => (
                 400,
@@ -837,6 +855,60 @@ async fn collection_parent(
         .iter()
         .any(|ancestor| ancestor.as_deref() == Some(key));
     Ok(Ok(below.then(|| parent.clone())))
+}
+
+async fn validate_parent(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    kind: &str,
+    key: &str,
+    previous: Option<&Value>,
+    data: &Value,
+) -> sqlx::Result<Result<Option<String>, WriteRefusal>> {
+    if kind == "collection" {
+        return collection_parent(conn, library_id, key, previous, data).await;
+    }
+    if kind != "item" || !is_embedded_image(data) {
+        return Ok(Ok(None));
+    }
+    let existing = previous.filter(|item| is_embedded_image(item));
+    if existing.is_some_and(|image| image["parentItem"] != data["parentItem"]) {
+        return Ok(Err(WriteRefusal::Item(
+            "Cannot change parent item of embedded-image attachment",
+        )));
+    }
+    let Some(parent) = data["parentItem"].as_str().filter(|key| !key.is_empty()) else {
+        return Ok(Err(WriteRefusal::Item(
+            "Embedded-image attachment must have a parent item",
+        )));
+    };
+    if !data["contentType"]
+        .as_str()
+        .is_some_and(|value| value.starts_with("image/"))
+    {
+        return Ok(Err(WriteRefusal::Item(
+            "Embedded-image attachment must have an image content type",
+        )));
+    }
+    if existing.is_some() {
+        return Ok(Ok(None));
+    }
+    if key == parent {
+        return Ok(Err(WriteRefusal::ImageParentSelf(key.into())));
+    }
+    let valid: Option<bool> = sqlx::query_scalar(
+        "select item_type is not null and item_type not in ('attachment', 'annotation')
+         from object where library_id = $1 and kind = 'item' and key = $2",
+    )
+    .bind(library_id.get())
+    .bind(parent)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match valid {
+        Some(true) => Ok(None),
+        Some(false) => Err(WriteRefusal::InvalidImageParent(parent.into())),
+        None => Err(WriteRefusal::MissingImageParent(parent.into())),
+    })
 }
 
 async fn lift_to_top(
@@ -1255,21 +1327,18 @@ pub async fn write(
             results.push(failure(403, "group file editing denied"));
             continue;
         }
-        if kind == "item" && current.is_none() {
-            super::fulltext::remove_fulltext(&mut tx, library_id, &key).await?;
-        }
-        let lifted = if kind == "collection" {
-            let previous = current.map(|(_, data)| data);
-            match collection_parent(&mut tx, library_id, &key, previous, &update.data).await? {
+        let previous = current.map(|(_, data)| data);
+        let lifted =
+            match validate_parent(&mut tx, library_id, kind, &key, previous, &update.data).await? {
                 Ok(lifted) => lifted,
                 Err(refusal) => {
                     results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
                     continue;
                 }
-            }
-        } else {
-            None
-        };
+            };
+        if kind == "item" && current.is_none() {
+            super::fulltext::remove_fulltext(&mut tx, library_id, &key).await?;
+        }
 
         version += 1;
         if unchanged {
@@ -1505,9 +1574,16 @@ pub async fn write_one(
         return Ok(FileWriteDenied);
     }
     let lifted = match &updated {
-        Some((object, false)) if kind == "collection" => {
-            match collection_parent(&mut tx, library_id, key, existing.as_ref(), &object.data)
-                .await?
+        Some((object, false)) => {
+            match validate_parent(
+                &mut tx,
+                library_id,
+                kind,
+                key,
+                existing.as_ref(),
+                &object.data,
+            )
+            .await?
             {
                 Ok(lifted) => lifted,
                 Err(refusal) => return Ok(Rejected(refusal.failure(Some(key.into())))),

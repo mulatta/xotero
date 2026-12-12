@@ -1441,6 +1441,172 @@ async fn attachment_modes_apply_group_file_permissions_after_normalization() {
         .await;
 }
 
+fn image_attachment(key: &str, parent: &str) -> Value {
+    json!({
+        "key": key, "itemType": "attachment", "linkMode": "embedded_image",
+        "contentType": "image/png", "parentItem": parent
+    })
+}
+
+#[tokio::test]
+async fn embedded_images_require_an_image_type_and_a_stable_parent() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let items = library.path("/items");
+        let start = caller.current(library).await;
+        let batch = json!([
+            {"key": "PNGNT222", "itemType": "note", "note": "Poster"},
+            without(&image_attachment("PNGMSS22", "PNGNT222"), "parentItem"),
+            with(&image_attachment("PNGMIM22", "PNGNT222"), json!({"contentType": "text/plain"})),
+            without(&image_attachment("PNGRAW22", "PNGNT222"), "contentType"),
+            image_attachment("PNGIMG22", "PNGNT222"),
+            {"key": "PNGNT223", "itemType": "note", "note": "Other"}
+        ]);
+        let (end, report) = caller
+            .report(Method::POST, &items, &batch, Some(start))
+            .await;
+        assert_eq!(
+            codes(&report["failed"]),
+            json!({"1": 400, "2": 400, "3": 400})
+        );
+        assert_eq!(end, start + 3);
+        let item = format!("{items}/PNGIMG22");
+        let before = caller.read(&item).await;
+        for invalid in [
+            json!({"parentItem": false}),
+            json!({"parentItem": "PNGNT223"}),
+            json!({"contentType": "text/html"}),
+        ] {
+            caller
+                .expect(
+                    Method::PATCH,
+                    &item,
+                    Some(&invalid),
+                    Some(before.0),
+                    StatusCode::BAD_REQUEST,
+                )
+                .await;
+        }
+        assert_eq!(caller.read(&item).await, before);
+        assert_eq!(caller.current(library).await, end);
+    }
+}
+
+#[tokio::test]
+async fn embedded_images_reference_parents_in_the_same_library() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    write_all(
+        &caller,
+        Scope::Personal.library(),
+        "items",
+        &[("XTHER222", json!({"itemType": "note", "note": "Personal"}))],
+    )
+    .await;
+    let group = Scope::PrivateGroup.library();
+    let items = group.path("/items");
+    let start = caller.current(group).await;
+    let batch = json!([
+        {"key": "PNGREF22", "itemType": "book", "title": "Fieldwork"},
+        {"key": "PNGNT222", "itemType": "note", "parentItem": "PNGREF22", "note": "Map"},
+        {"key": "PNGATT22", "itemType": "attachment", "linkMode": "linked_url", "url": "https://example.test"},
+        image_attachment("PNGIMG22", "PNGNT222"),
+        image_attachment("PNGIMG23", "XTHER222"),
+        image_attachment("PNGIMG24", "PNGATT22"),
+        image_attachment("PNGIMG25", "PNGIMG25"),
+        image_attachment("PNGIMG26", "PNGREF22")
+    ]);
+    let (latest, report) = caller
+        .report(Method::POST, &items, &batch, Some(start))
+        .await;
+    assert_eq!(
+        codes(&report["failed"]),
+        json!({"4": 409, "5": 409, "6": 400})
+    );
+    for (i, key) in [("4", "XTHER222"), ("5", "PNGATT22")] {
+        assert_eq!(report["failed"][i]["data"], json!({"parentItem": key}));
+    }
+    assert_eq!(latest, start + 5);
+    assert_eq!(report["successful"]["7"]["data"]["parentItem"], "PNGREF22");
+    let path = format!("{items}/PNGIMG23");
+    caller
+        .expect(
+            Method::PUT,
+            &path,
+            Some(&image_attachment("PNGIMG23", "XTHER222")),
+            Some(0),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    caller
+        .expect(Method::GET, &path, None, None, StatusCode::NOT_FOUND)
+        .await;
+    assert_eq!(caller.current(group).await, latest);
+}
+
+#[tokio::test]
+async fn converted_images_require_a_parent_in_their_library() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    write_all(
+        &caller,
+        library,
+        "items",
+        &[
+            ("PNGREF22", json!({"itemType": "book"})),
+            ("PNGREF23", json!({"itemType": "book"})),
+            ("PNGNT222", json!({"itemType": "note", "note": "Figure"})),
+        ],
+    )
+    .await;
+    let start = caller.current(library).await;
+    let image =
+        json!({"itemType": "attachment", "linkMode": "embedded_image", "contentType": "image/png"});
+    let path = format!("{items}/PNGREF22");
+    let before = caller.read(&path).await;
+    caller
+        .expect(
+            Method::PATCH,
+            &path,
+            Some(&image),
+            Some(before.0),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    let missing = with(&image, json!({"parentItem": "MSSNT222"}));
+    caller
+        .expect(
+            Method::PUT,
+            &path,
+            Some(&missing),
+            Some(before.0),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    let batch = json!([with(&missing, json!({"key": "PNGREF23"}))]);
+    let (version, report) = caller
+        .report(Method::POST, &items, &batch, Some(start))
+        .await;
+    assert_eq!(codes(&report["failed"]), json!({"0": 409}));
+    assert_eq!(version, start);
+    assert_eq!(caller.read(&path).await, before);
+    let valid = with(&image, json!({"parentItem": "PNGNT222"}));
+    caller
+        .expect(
+            Method::PATCH,
+            &path,
+            Some(&valid),
+            Some(before.0),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    assert_eq!(caller.read(&path).await.1["parentItem"], "PNGNT222");
+}
+
 #[tokio::test]
 async fn invalid_item_dates_leave_the_item_and_library_unchanged() {
     let listing = listing_server().await;
@@ -1639,7 +1805,7 @@ async fn child_collection_batches_respect_required_parents() {
         write_all(&caller, library, "items", &[
             ("FILE2222", json!({"itemType": "attachment", "linkMode": "imported_file", "parentItem": "BKRT2222"})),
             ("ANNT2222", json!({"itemType": "annotation", "parentItem": "FILE2222"})),
-            ("IMAG2222", json!({"itemType": "attachment", "linkMode": "embedded_image", "parentItem": "NTCH2222"})),
+            ("IMAG2222", image_attachment("IMAG2222", "NTCH2222")),
         ]).await;
         let items = library.path("/items");
         let version = caller.current(library).await;
