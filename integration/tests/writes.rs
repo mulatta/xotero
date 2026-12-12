@@ -1392,6 +1392,88 @@ fn sorted(keys: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn equivalent_manual_tags_keep_item_dates_and_versions() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let items = library.path("/items");
+        let path = format!("{items}/TAGMAN22");
+        let old = "2024-01-01T00:00:00Z";
+        let manual = json!([{"tag": "frost"}]);
+        let explicit = json!([{"tag": "frost", "type": 0}]);
+        write_all(
+            &caller,
+            library,
+            "items",
+            &[(
+                "TAGMAN22",
+                json!({"itemType": "book", "tags": manual, "dateModified": old}),
+            )],
+        )
+        .await;
+        let original = caller.read(&path).await;
+        assert_eq!(original.1["tags"], manual);
+        let mut unchanged = empty_report();
+        unchanged["unchanged"] = json!({"0": "TAGMAN22"});
+        for (stored, sent) in [(&manual, &explicit), (&explicit, &manual)] {
+            listing.server.sql(&format!(
+                "update object set data = jsonb_set(data, '{{tags}}', '{stored}'::jsonb)
+                 where library_id = {} and kind = 'item' and key = 'TAGMAN22'",
+                scope.id()
+            ));
+            let start = caller.current(library).await;
+            let batch = json!([{"key": "TAGMAN22", "tags": sent}]);
+            let (next, report) = caller
+                .report(Method::POST, &items, &batch, Some(start))
+                .await;
+            assert_eq!(report, unchanged);
+            assert_eq!(next, start + 1);
+            assert_eq!(caller.read(&path).await, original);
+            let patch = json!({"tags": sent});
+            changed(
+                &caller,
+                &path,
+                Method::PATCH,
+                Some(original.0),
+                Some(&patch),
+                Some(next),
+            )
+            .await;
+            assert_eq!(caller.current(library).await, next + 1);
+            assert_eq!(caller.read(&path).await, original);
+        }
+        let before = caller.current(library).await;
+        let automatic = json!([{"tag": "frost", "type": 1}]);
+        let patch = json!({"tags": automatic});
+        changed(
+            &caller,
+            &path,
+            Method::PATCH,
+            Some(original.0),
+            Some(&patch),
+            Some(before + 1),
+        )
+        .await;
+        let (version, data) = caller.read(&path).await;
+        assert_eq!(version, before + 1);
+        assert_eq!(data["tags"], automatic);
+        assert_ne!(data["dateModified"], old);
+        let patch = json!({"tags": explicit});
+        changed(
+            &caller,
+            &path,
+            Method::PATCH,
+            Some(version),
+            Some(&patch),
+            Some(version + 1),
+        )
+        .await;
+        assert_eq!(caller.read(&path).await.1["tags"], manual);
+    }
+}
+
+#[tokio::test]
 async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version() {
     let services = Services::shared().await;
     let relay = StorageRelay::start(services.s3_endpoint());
