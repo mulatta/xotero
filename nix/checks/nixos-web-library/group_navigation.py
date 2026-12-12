@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic, sleep
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from column_order import check_column_order
 from origin_links import UI_ORIGIN, launch_browser, web_get
 from parent_attachment import check_parent_upload
 from playwright.sync_api import (
@@ -309,6 +310,19 @@ def check_navigation(page: Page, api_origin: str) -> None:
         expect(library).to_have_attribute("aria-selected", "true")
         expect(row).to_have_attribute("aria-selected", "true")
 
+    page.get_by_title("Column Selector", exact=True).click()
+    page.locator('[role="menuitemcheckbox"][data-field="createdByUser"]').click()
+    expect(group_book.get_by_text("Zoe Owner", exact=True)).to_be_visible()
+    expect(rows.get_by_text("Reader", exact=True)).to_be_visible()
+    check_column_order(
+        page,
+        group_book,
+        api + group_items_path,
+        "Added By",
+        "addedBy",
+        ["GRPFIELD", "GRPBQQK2", "GRPTQP22"],
+    )
+    page.get_by_role("columnheader", name="Title", exact=True).click()
     page.goto(back_url)
     assert personal_view() == restored_keys
 

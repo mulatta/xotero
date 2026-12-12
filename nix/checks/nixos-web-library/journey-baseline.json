@@ -272,28 +272,28 @@
       "group_navigation": {
         "requests": {
           "api-read": [
-            65,
-            65
+            95,
+            95
           ],
           "document": [
-            8,
-            8
+            12,
+            12
           ],
           "session": [
-            14,
-            14
+            18,
+            18
           ],
           "static": [
-            246,
-            246
+            373,
+            373
           ],
           "storage": [
             7,
             7
           ],
           "stream": [
-            6,
-            6
+            10,
+            10
           ],
           "xotero-other": [
             1,
@@ -301,9 +301,9 @@
           ]
         },
         "seconds": [
-          16.77,
-          14.63,
-          14.48
+          24.61,
+          23.63,
+          24.13
         ]
       },
       "group_navigation-edit": {
@@ -920,6 +920,35 @@
           4.06
         ]
       },
+      "sorting": {
+        "requests": {
+          "api-read": [
+            78,
+            78
+          ],
+          "document": [
+            13,
+            13
+          ],
+          "session": [
+            17,
+            17
+          ],
+          "static": [
+            473,
+            473
+          ],
+          "stream": [
+            11,
+            11
+          ]
+        },
+        "seconds": [
+          27.96,
+          27.17,
+          27.07
+        ]
+      },
       "style_installer": {
         "requests": {
           "api-read": [
@@ -1283,28 +1312,28 @@
       "group_navigation": {
         "requests": {
           "api-read": [
-            65,
-            65
+            95,
+            95
           ],
           "document": [
-            8,
-            8
+            12,
+            12
           ],
           "session": [
-            14,
-            14
+            18,
+            18
           ],
           "static": [
-            246,
-            246
+            373,
+            373
           ],
           "storage": [
             7,
             7
           ],
           "stream": [
-            6,
-            6
+            10,
+            10
           ],
           "xotero-other": [
             1,
@@ -1312,8 +1341,9 @@
           ]
         },
         "seconds": [
-          14.77,
-          14.46
+          24.89,
+          24.13,
+          24.15
         ]
       },
       "group_navigation-edit": {
@@ -1887,29 +1917,30 @@
       "sorting": {
         "requests": {
           "api-read": [
-            42,
-            42
+            78,
+            78
           ],
           "document": [
-            8,
-            8
+            13,
+            13
           ],
           "session": [
-            12,
-            12
+            17,
+            17
           ],
           "static": [
-            250,
-            250
+            473,
+            473
           ],
           "stream": [
-            6,
-            6
+            11,
+            11
           ]
         },
         "seconds": [
-          15.28,
-          15.22
+          28.2,
+          26.69,
+          27.05
         ]
       },
       "style_installer": {

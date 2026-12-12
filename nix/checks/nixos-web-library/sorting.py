@@ -4,6 +4,7 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from column_order import check_column_order
 from origin_links import UI_ORIGIN, launch_browser, web_get
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
@@ -256,6 +257,20 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     expect(creator).to_have_attribute("aria-sort", "descending")
     visible_order(descending)
     check_collection_creator_search(page)
+    page.go_back()
+    visible_order(descending)
+    selected = rows.and_(page.locator('[data-key="SRTBK222"]'))
+    selected.click()
+    expect(selected).to_have_attribute("aria-selected", "true")
+    expect(page).to_have_url(
+        UI_ORIGIN + "/reader/collections/SRTCQ222/items/SRTBK222/collection"
+    )
+    by_date = ["SRTBK444", "SRTBK333", "SRTBK222"]
+    check_column_order(page, selected, listing, "Date", "date", by_date)
+    page.get_by_title("Column Selector", exact=True).click()
+    page.locator('[role="menuitemcheckbox"][data-field="year"]').click()
+    check_column_order(page, selected, listing, "Year", "date", by_date)
+
     paging_page = browser.new_page(service_workers="block")
     paging_page.goto(UI_ORIGIN)
     paging_page.get_by_role("button", name="Sign in").click()

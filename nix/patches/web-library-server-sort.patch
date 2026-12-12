@@ -1,0 +1,5 @@
+--- a/src/js/common/reducers.js
++++ b/src/js/common/reducers.js
+@@ -238 +238 @@ const sortItemKeysOrClear = (mappings, state, items, sortBy, sortDirection) => {
+-	if(isCompleteSet) {
++	if(isCompleteSet && !['createdByUser', 'date', 'year'].includes(sortBy)) {

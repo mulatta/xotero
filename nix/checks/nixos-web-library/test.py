@@ -369,7 +369,7 @@ with subtest("A member opens and filters a group before its owner removes them")
     machine.succeed("printf 'group notes' | aws s3 cp - s3://zotero/group-notes.txt")
     group_sql = """
         insert into users (id, username, display_name)
-            values (202, 'group-owner', 'Group Owner');
+            values (202, 'group-owner', 'Zoe Owner');
         insert into external_identities (issuer, subject, user_id)
             values ('https://id.example.test', 'group-owner', 202);
         insert into library (id, kind) values (22, 'personal'), (99, 'group'), (100, 'group');
@@ -379,17 +379,17 @@ with subtest("A member opens and filters a group before its owner removes them")
                    (910, 100, 202, 'Private Group', 'admins', 'admins');
         insert into group_memberships (group_id, user_id, role)
             values (909, 202, 'owner'), (910, 202, 'owner'), (909, 101, 'member');
-        insert into object (library_id, kind, key, version, data)
-            values (99, 'item', 'GRPBQQK2', 0, '{"key":"GRPBQQK2","version":0,
+        insert into object (library_id, kind, key, version, created_by_user_id, data)
+            values (99, 'item', 'GRPBQQK2', 0, 202, '{"key":"GRPBQQK2","version":0,
                      "itemType":"book","title":"Shared reading","creators":[]}'),
-                   (99, 'item', 'GRPFIELD', 0, '{"key":"GRPFIELD","version":0,
+                   (99, 'item', 'GRPFIELD', 0, 101, '{"key":"GRPFIELD","version":0,
                      "itemType":"book","title":"Field notes","tags":[{"tag":"Fieldwork"}]}'),
-                   (22, 'item', 'PRIVATE2', 0, '{"key":"PRIVATE2","version":0,
+                   (22, 'item', 'PRIVATE2', 0, null, '{"key":"PRIVATE2","version":0,
                      "itemType":"book","title":"Owner reading"}'),
-                   (99, 'item', 'GRPTQP22', 0, '{"key":"GRPTQP22","version":0,
+                   (99, 'item', 'GRPTQP22', 0, null, '{"key":"GRPTQP22","version":0,
                      "itemType":"attachment","title":"Group attachment",
                      "linkMode":"imported_file","contentType":"text/plain"}'),
-                   (99, 'item', 'GRPATT22', 0, '{"key":"GRPATT22","version":0,
+                   (99, 'item', 'GRPATT22', 0, null, '{"key":"GRPATT22","version":0,
                      "itemType":"attachment","title":"Shared notes","parentItem":"GRPBQQK2",
                      "linkMode":"imported_file","contentType":"text/plain"}');
         insert into object (library_id, kind, key, version, data)
@@ -551,65 +551,62 @@ with subtest("Disabled streaming opens no WebSocket"):
         )
         machine.wait_for_open_port(8189)
 
-if full_coverage:
-    with subtest(
-        "Title and creator sorting and virtual list selection survive reloading"
-    ):
-        sorting_sql = """
-            insert into object (library_id, kind, key, version, data)
-            select library_id, 'collection', fixture.key, 0,
-                   jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name)
-            from personal_libraries
-            cross join (values ('SRTCQ222', 'Sort fixtures'), ('TTLCQ222', 'Title sort fixtures'))
-                fixture(key, name)
-            where user_id = 101;
-            insert into object (library_id, kind, key, version, data)
-            select library_id, 'item', fixture.key, 0, jsonb_build_object(
-                'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
-                'creators', fixture.creators, 'collections', jsonb_build_array('SRTCQ222'))
-            from personal_libraries cross join (values
-                ('SRTBK222', 'First', '[{"creatorType":"author","lastName":"Moss"}]'::jsonb),
-                ('SRTBK333', 'Second', '[]'::jsonb),
-                ('SRTBK444', 'Third', '[{"creatorType":"editor","lastName":"Zulu"},
-                                        {"creatorType":"author","lastName":"Able"}]'::jsonb)
-            ) fixture(key, title, creators)
-            where user_id = 101;
-            insert into object (library_id, kind, key, version, data)
-            select library_id, 'item', fixture.key, 0, jsonb_build_object(
-                'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
-                'collections', jsonb_build_array('TTLCQ222'))
-            from personal_libraries cross join (values
-                ('TTLBBK22', ''),
-                ('TTLBBK23', 'A Yarrow'),
-                ('TTLBBK24', 'An Ash'),
-                ('TTLBBK25', 'Cedar'),
-                ('TTLBBK26', 'The Alder'),
-                ('TTLBBK27', '“Willow”'),
-                ('TTLBBK28', 'Yew')
-            ) fixture(key, title)
-            where user_id = 101;
-            insert into object (library_id, kind, key, version, data)
-            select library_id, 'collection', 'PAGCQQ22', 0,
-                   '{"key":"PAGCQQ22","version":0,"name":"Paging fixtures"}'
-            from personal_libraries where user_id = 101;
-            insert into object (library_id, kind, key, version, data)
-            select library_id, 'item', fixture.key, 0,
-                   jsonb_build_object('key', fixture.key,
-                       'version', 0, 'itemType', 'book', 'title', 'Paging ' || fixture.number,
-                       'creators', '[]'::jsonb, 'collections', jsonb_build_array('PAGCQQ22'))
-            from personal_libraries cross join (
-                select 'PAGB' || translate(lpad(n::text, 4, '0'), '0123456789', '23456789AB') as key,
-                       lpad(n::text, 4, '0') as number
-                from generate_series(1, 80) as series(n)
-            ) fixture
-            where user_id = 101
-        """
-        machine.succeed(
-            f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sorting_sql)}"
-        )
-        machine.succeed(
-            f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
-        )
+with subtest("Sorting and virtual list selection survive reloading"):
+    sorting_sql = """
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'collection', fixture.key, 0,
+               jsonb_build_object('key', fixture.key, 'version', 0, 'name', fixture.name)
+        from personal_libraries
+        cross join (values ('SRTCQ222', 'Sort fixtures'), ('TTLCQ222', 'Title sort fixtures'))
+            fixture(key, name)
+        where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0, jsonb_build_object(
+            'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+            'date', fixture.date, 'creators', fixture.creators, 'collections', jsonb_build_array('SRTCQ222'))
+        from personal_libraries cross join (values
+            ('SRTBK222', 'First', '2021-07-10', '[{"creatorType":"author","lastName":"Moss"}]'::jsonb),
+            ('SRTBK333', 'Second', '2010', '[]'::jsonb),
+            ('SRTBK444', 'Third', '', '[{"creatorType":"editor","lastName":"Zulu"},
+                                    {"creatorType":"author","lastName":"Able"}]'::jsonb)
+        ) fixture(key, title, date, creators)
+        where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0, jsonb_build_object(
+            'key', fixture.key, 'version', 0, 'itemType', 'book', 'title', fixture.title,
+            'collections', jsonb_build_array('TTLCQ222'))
+        from personal_libraries cross join (values
+            ('TTLBBK22', ''),
+            ('TTLBBK23', 'A Yarrow'),
+            ('TTLBBK24', 'An Ash'),
+            ('TTLBBK25', 'Cedar'),
+            ('TTLBBK26', 'The Alder'),
+            ('TTLBBK27', '“Willow”'),
+            ('TTLBBK28', 'Yew')
+        ) fixture(key, title)
+        where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'collection', 'PAGCQQ22', 0,
+               '{"key":"PAGCQQ22","version":0,"name":"Paging fixtures"}'
+        from personal_libraries where user_id = 101;
+        insert into object (library_id, kind, key, version, data)
+        select library_id, 'item', fixture.key, 0,
+               jsonb_build_object('key', fixture.key,
+                   'version', 0, 'itemType', 'book', 'title', 'Paging ' || fixture.number,
+                   'creators', '[]'::jsonb, 'collections', jsonb_build_array('PAGCQQ22'))
+        from personal_libraries cross join (
+            select 'PAGB' || translate(lpad(n::text, 4, '0'), '0123456789', '23456789AB') as key,
+                   lpad(n::text, 4, '0') as number
+            from generate_series(1, 80) as series(n)
+        ) fixture
+        where user_id = 101
+    """
+    machine.succeed(
+        f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(sorting_sql)}"
+    )
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m sorting {shlex.quote(api_origin)}"
+    )
 
 with subtest(
     "Add By Identifier translates a local PubMed record and reports a missing PMID"
