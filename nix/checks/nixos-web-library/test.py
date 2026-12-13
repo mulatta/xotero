@@ -1071,4 +1071,5 @@ with subtest("Journey request counts and timings stay within the recorded baseli
     )
     print(output, flush=True)
     machine.copy_from_machine("/tmp/web-library-journeys.json")
+    machine.copy_from_machine("/tmp/web-library-requests")
     assert status == 0, output
