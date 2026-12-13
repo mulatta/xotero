@@ -523,11 +523,11 @@ Some counts take one of two values between runs. `api-read` in
 baseline that saw only the lower value must still accept the higher one, so
 the count bound allows 50%. It catches a class that grows by more than half,
 such as one extra request per listed item, and reports smaller changes as
-`recorded:` lines. Active seconds moved by up to 8% between same-origin runs
-and up to 23% between cross-origin runs. Nothing measured load from parallel
-VM builds, which flaked viewport and stream assertions before, so the timing
-bounds allow a factor of two. They catch a journey that doubles, not one
-that slows by 20%.
+`recorded:` lines. The active seconds of one journey moved by up to 21%
+between same-origin runs and up to 26% between cross-origin runs. Nothing
+measured load from parallel VM builds, which flaked viewport and stream
+assertions before, so the timing bounds allow a factor of two. They catch a
+journey that doubles, not one that slows by 20%.
 
 The [personal note image check](../nix/checks/nixos-web-library/note_images.py)
 counts 19 API reads for a paste and reload. While the browser creates the
@@ -539,7 +539,7 @@ of those reads, so one unrelated read fails even below the general limit.
 
 For each run, a baseline built from the other runs of its deployment
 accepted it. Raising `browser` `api-read` by 60%, `pdf_reader` active
-seconds by 2.3 times, or the large PDF reopen p95 by 2.4 times each failed.
+seconds by 2.3 times, or the large PDF reopen p95 by 2.8 times each failed.
 
 An earlier version counted requests from a Chromium NetLog. With
 `--log-net-log`, `item_trash.py` stopped responding in 3 of 4 cross-origin
@@ -548,15 +548,12 @@ The VM disk was 13% full during a NetLog run. With the same flag the large
 PDF storage read took about 400 ms, against about 265 ms with Playwright
 events alone.
 
-The initial baseline used three cross-origin runs and two same-origin
-runs with 1 vCPU and 3072 MiB per VM. The `sorting` and
-`group_navigation` entries use three runs per deployment, including
-column changes and reloads with an item selected. Group navigation
-also covers a new sign-in and the return to a personal library from
-an inaccessible group. The `group_navigation-edit` samples include
-promotion and demotion in the same session, a child note and a file upload.
-The `collection_trash`, `collection_trash-group`, `item_links` and
-`item_links-group` entries use three samples per deployment.
+The baseline uses three runs per deployment with 4 vCPUs and 3072 MiB per
+VM, the size the checks run with. An earlier baseline came from VMs with
+1 vCPU. Its active seconds were about 2.4 times as long, 764 s against
+314 s cross-origin and 756 s against 311 s same-origin as the sum of the
+journey medians. Record a new baseline when the VM size changes, because a
+baseline from slower VMs widens every timing bound.
 
 To replace the whole baseline, build each check once, then twice more
 with `--rebuild`. Pool the logs with these commands.
@@ -598,11 +595,13 @@ same signed URL and reads 0 body bytes from the network. See
 | Body read | 642 | 513, 523 | 712 | 512, 518 |
 | Download end to painted page | 3011 | 1821, 2165 | 2933 | 1798, 2105 |
 
-Each column has one run: one first open and ten reopens. Every reopen read
-the PDF from the disk cache. Before this change, every open fetched a new
-signed URL and downloaded the file again. Over 50 such reopens the storage
-request took a median of 265 ms on both deployments, and a whole reopen
-2934 ms same-origin and 3000 ms cross-origin.
+Each column has one run with 1 vCPU per VM: one first open and ten reopens.
+With 4 vCPUs the first open takes about 2.4 to 2.7 s and a reopen has a
+median of about 1.3 to 1.5 s. The phases were not recorded again. Every
+reopen read the PDF from the disk cache. Before this change, every open
+fetched a new signed URL and downloaded the file again. Over 50 such reopens
+the storage request took a median of 265 ms on both deployments, and a whole
+reopen 2934 ms same-origin and 3000 ms cross-origin.
 
 In the VM the cache does not make a reopen faster. Reading 21 MB from the
 disk cache takes about 510 ms, against about 265 ms over loopback from
