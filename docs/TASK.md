@@ -5,7 +5,7 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Test copies between libraries and PDF downloads with annotations.
+1. Test downloads after a signed URL expires and PDF downloads with annotations.
 2. Match each browser workflow to its evidence on both deployments.
 3. Set request count limits by route class and check for missing timings.
 4. Verify write batch limits in personal and group libraries.

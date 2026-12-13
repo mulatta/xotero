@@ -8,6 +8,8 @@ client and dataserver revisions under test.
 
 | Component | Defect and impact | Evidence and status |
 | --- | --- | --- |
+| Zotero Web Library | Copying a note and attachments together can leave the source note pointing to an item named `undefined`. | The [1.8.3 copy action](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-write.js#L1101-L1106) filters only the target keys. We reproduced the broken relation in a browser. The [package patch](../nix/patches/web-library-copy-items.patch) pairs keys before filtering. [Upstream 6a49c1b](https://github.com/zotero/web-library/commit/6a49c1b7b5d36b1e3e65d2b28092e3e398967fc4) fixes this after 1.8.4. See [issue 315](https://github.com/zotero/web-library/issues/315). The patch also passes the source library explicitly when writing relations, as [1.8.4 does](https://github.com/zotero/web-library/blob/v1.8.4/src/js/actions/items-write.js#L1350). |
+| Zotero Web Library | When a copied note shows one image twice, only the first reference points to the new attachment. The second image can disappear. | [Web Library 1.8.3](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-write.js#L1194-L1197) replaces the first match. The VM saved a note with the old key in its second image. [1.8.4](https://github.com/zotero/web-library/blob/v1.8.4/src/js/actions/items-write.js#L1279-L1282) and [e0852cd](https://github.com/zotero/web-library/blob/e0852cda879474dd52be91b5d7db93a275711822/src/js/actions/items-write.js#L1284-L1287) still replace one match. The [package patch](../nix/patches/web-library-copy-items.patch) updates every reference. |
 | Zotero Web Library | A read-only group member can open Create Parent Item and submit a manual entry. The API rejects the write with `403`. | The [1.8.3 menu](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/hooks/use-items-actions.js#L20-L28) skips the library permission check. The [package patch](../nix/patches/web-library-parent-items.patch) takes that check from [5263b08](https://github.com/zotero/web-library/commit/5263b08f7f887698f41da7c4f336d4c52cc677ad). Drop this part when updating to [1.8.4](https://github.com/zotero/web-library/blob/v1.8.4/src/js/hooks/use-items-actions.js#L20-L29) or a later version that hides the command for read-only members. |
 | Zotero Web Library | Manual Entry for a linked URL sends `website` and drops the URL and access date. The schema calls this type `webpage`. | The browser reproduced both errors in [1.8.3](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/parent.js#L28-L38). [1.8.4](https://github.com/zotero/web-library/blob/v1.8.4/src/js/actions/parent.js#L28-L38) has the same code. The [package patch](../nix/patches/web-library-parent-items.patch) follows [Zotero's parent creation](https://github.com/zotero/zotero/blob/8041d7d4df89d7c174f9aae1b371cc0d20823872/chrome/content/zotero/zoteroPane.js#L5973-L6000). Drop this part when the client creates a `webpage` with both fields for a link and a `document` for a file. |
 | Zotero Web Library | Reloading a group item after removal leaves the user on the loading screen. | The [1.8.3 loader](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/loader.jsx#L74-L110) waits for settings and collections. The [collection loader](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/collections.js#L54-L74) keeps retrying a denied first page. Both browser deployments reproduced a `403` on settings and repeated `403` responses on collections. [1.8.4](https://github.com/zotero/web-library/blob/v1.8.4/src/js/component/loader.jsx#L74-L110) has the same startup code. Remove the [package patch](../nix/patches/web-library-group-access.patch) when the client handles denied group access without retrying and provides a way back to the personal library. |
@@ -118,6 +120,32 @@ A local xotero run reproduced the same sequence. A linked URL appeared in
 the versions map after a successful batch write, and item GET and PUT
 returned `404`. xotero keeps this contract. The dataserver finding comes
 from source inspection. Hosted Zotero behavior remains unverified.
+
+### Copies between libraries
+
+The [Web Library 1.8.3 copy action](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-write.js#L1112-L1130)
+skips files without a length, including ZIPs. For a regular file, the
+[API client](https://github.com/tnajdek/zotero-api-client/blob/db6103bb14a09e558d578027285327461957f887/src/api.js#L522-L541)
+sends the source MD5 as `If-Match` and requests registration without
+sending bytes. In the VM the new target had no file. xotero returned
+`412` and the new attachment could not be downloaded. The
+[pinned dataserver](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ItemsController.php#L899-L926)
+also requires an existing storage hash for this precondition. We did
+not run the copy against hosted Zotero.
+
+The [package patch](../nix/patches/web-library-copy-items.patch) reads
+each source through an authorized download URL, then uploads it with
+`If-None-Match: *` in the target library. A missing enclosure length on
+a registered file identifies a ZIP. The client keeps the original MD5
+and calculates the ZIP digest from the downloaded bytes.
+
+A user who could edit items but could not upload files could copy part
+of a selection before xotero rejected a file. The patch checks the
+selection before the first write to such a library. It fetches children
+even when the original listing showed none. If any page fails to load,
+the copy stops. Each write still requires authorization. Copies span several
+requests. A lost connection or a change of permissions during a copy can
+leave some items in the target.
 
 ### File replacement precondition
 
