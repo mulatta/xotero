@@ -139,7 +139,9 @@ the next pin first. Record the affected revision, reproduction and patch
 removal condition in [upstream findings](UPSTREAM.md#upstream-bugs).
 
 After alpha, review that decision in a new ADR before starting a custom
-client. One option is a read-only React, TypeScript and Vite prototype
+client. A client of xotero's own would let the API and the item schema
+be frozen, where the server now follows each Web Library release. One
+option is a read-only React, TypeScript and Vite prototype
 using the public API. Compare list navigation, search and PDF opening
 against Web Library on the [same fixtures](TESTING.md#synthetic-library-checks).
 Measure first paint, memory, requests and bytes read. Test PDF.js range
@@ -318,6 +320,60 @@ Run the full matrix on deployment and client changes, on a schedule and on
 every candidate. Decide which changes require the present coverage on
 both deployments and who checks scheduled failures before reducing PR
 coverage.
+### Item write validation
+
+On an item write xotero checks `itemType`, `linkMode`, dates,
+`collections` and `parentItem`. It stores every other field as sent. The
+dataserver [validates each property](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1994-L2536)
+and rejects an unknown one. See [item write validation](UPSTREAM.md#item-write-validation).
+The plan follows the dataserver. This reverses the statement in
+[DESIGN.md](DESIGN.md#data-model) that JSONB storage preserves unknown
+upstream fields.
+
+- [ ] Derive the fields of each item type from the bundled schema and
+  reject an unknown field with `400`. Follow the dataserver's checks for
+  tags, creators, relations, attachment and annotation fields, the MD5
+  format and `deleted`.
+- [ ] Use both browser suites as the gate. The pinned Web Library must not
+  send a request that the validation rejects.
+- [ ] Update the data model statement with the code. Start the demo from
+  an empty database.
+
+**Decided.**
+
+- A field that the bundled schema lacks is rejected, as on the dataserver.
+  The schema is updated before a Web Library release that needs a newer
+  one. The long-term aim is to freeze the API and the item schema, so that
+  the server stops following Web Library. See the
+  [client review](#client-review-after-alpha).
+- Collections and searches get the same validation in the same change.
+  Settings already check the name, the value type and the dataserver's
+  length limit.
+- The schema, the validation and the wire types move to a crate without
+  database or HTTP dependencies. The
+  [technical debt list](#p2-dependencies-and-abstractions) keeps pure
+  domain logic portable for a later client.
+
+**Open details.**
+
+- The collection checks to follow: the allowed properties, a required
+  `name` that is not empty and stays within a length limit, `relations`
+  that hold collection URIs, and a boolean `deleted`. See the
+  [dataserver checks](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collections.inc.php#L348-L449).
+- The search checks to follow: the name rules, a `conditions` array that
+  is not empty, and string `condition`, `operator` and `value` within
+  length limits. The dataserver's JSON validation checks only their type
+  and length. Decide whether xotero checks the names against a list.
+- Which status each rejection returns. The dataserver separates an invalid
+  value from one that is too long. Read its mapping before choosing.
+- The length limits of item fields, notes and tags, and whether they join
+  this change.
+- Which properties a partial write requires, compared with a full write.
+- Whether the rejection text matches the dataserver's, and whether the
+  contract checks compare it.
+- How the bundled schema version is named in a release.
+- Whether the generated columns keep their type guards once writes are
+  validated.
 
 ### Large libraries and concurrent writes
 
@@ -786,4 +842,5 @@ coverage.
 | Use nixpkgs RustFS for integration tests                            | Superseded | Upstream RustFS now supplies multipart listing storage classes         |
 | Use the upstream RustFS flake for integration tests                 | Accepted   | It shares the root nixpkgs input and needs no RustFS source patch       |
 | Upload every attachment directly to object storage                  | Accepted   | See ADR 0003                                                            |
+| Reject item fields that the bundled schema lacks                    | Accepted   | Follows the dataserver and lets the API and schema be frozen later      |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |
