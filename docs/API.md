@@ -681,11 +681,18 @@ With an API key, upload a file in three requests.
    Success returns `204` with `Last-Modified-Version`. The attachment data
    records the original `md5` and `mtime`.
 
-A Web Library session can upload an uncompressed personal attachment through
-`POST /xotero/web/api/users/<id>/items/<key>/file`. Send the same authorization
+A Web Library session can upload a file to a personal or group library at
+`POST /xotero/web/api/users/<id>/items/<key>/file` or
+`POST /xotero/web/api/groups/<id>/items/<key>/file`. Send the same authorization
 form and file precondition, the session cookies, the configured UI origin and
 `X-Xotero-CSRF`. The response and the storage POST are the same as for an API
 key. Keep session cookies and the CSRF header on the API origin.
+
+For a new compressed file, send exactly one `If-None-Match: *` header
+and omit `If-Match`. A session cannot use a ZIP to replace a file.
+Supply the original file digest in `md5` and the ZIP digest in `zipMD5`.
+The server verifies the ZIP size and digest. It stores the supplied
+original digest without unpacking the archive.
 
 Register the file at the same API path with `upload=<uploadKey>` using the
 session that authorized it. The server copies the uploaded object, checks its

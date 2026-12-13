@@ -5,13 +5,12 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Support new compressed uploads from browser sessions.
-2. Expose the preferred attachment on regular items so the browser can
+1. Expose the preferred attachment on regular items so the browser can
    check file permissions before copying between libraries.
-3. Test copies between libraries and PDF downloads with annotations.
-4. Match each browser workflow to its evidence on both deployments.
-5. Set request count limits by route class and check for missing timings.
-6. Verify write batch limits in personal and group libraries.
+2. Test copies between libraries and PDF downloads with annotations.
+3. Match each browser workflow to its evidence on both deployments.
+4. Set request count limits by route class and check for missing timings.
+5. Verify write batch limits in personal and group libraries.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
