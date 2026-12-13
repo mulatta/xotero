@@ -67,8 +67,10 @@ have to collect its upload evidence again after the upload change.
 
 ### Browser check cost
 
-1. Report time per journey, total builder time and wall time for both
-   deployments. List the fixtures and earlier writes each journey needs.
+1. Done. [Times before the split](TESTING.md#browser-check-times-before-the-split)
+   reports time per subtest, builder time and wall time for both
+   deployments. [Journey order](TESTING.md#browser-journey-order) lists
+   what each group of journeys needs from earlier steps.
 2. Extract the proxy deadline check. Separate the repeated PDF timing run
    from the first open and cached reopen. These changes can proceed
    independently once each has a baseline.

@@ -301,8 +301,11 @@ already run in parallel. Both run most of the same journeys. Shortening
 only the cross-origin check saves builder time while the same-origin
 check still determines when both finish.
 
+- [x] Record the [times before the split](TESTING.md#browser-check-times-before-the-split)
+  and the [order the journeys depend on](TESTING.md#browser-journey-order).
 - [ ] Collect the [comparison measurements](TESTING.md#browser-check-comparison)
-  before changing the suite. Report cache hits separately.
+  after each change to the suite. Report cache hits separately. Measure
+  peak memory, which has no figure yet.
 - [ ] Move the 75-second proxy deadline test to its own NixOS check.
   The test waits on nginx's defaults, 60 seconds for client headers and
   bodies and 75 seconds for keepalive. No module sets them. Decide

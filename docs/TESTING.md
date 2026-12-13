@@ -454,6 +454,166 @@ complete across the split, including the separate large PDF samples.
 Investigate shifts caused by different setup or CPU contention before
 changing a threshold.
 
+#### Browser check times before the split
+
+These figures are the starting point for the
+[comparison](#browser-check-comparison). Each check ran once on one
+builder, from a tree that differs from `main` only by copying the request
+journal out of the VM. The cross-origin run shared the builder with other
+builds for part of its time, so compare its seconds with care.
+
+| | Same-origin | Cross-origin |
+| --- | ---: | ---: |
+| Test script, s | 1080 | 886 |
+| Wait for the first unit after boot, s | 17 | 17 |
+| `browser` journey, which runs outside any subtest, s | 53 | 49 |
+| Subtests | 52 | 53 |
+| Sum of the subtests, s | 1001 | 813 |
+
+The `browser` figure runs from the start of its first request to the end
+of its last in the journal, so it is a little shorter than the process.
+The seconds of each subtest come from the test driver's log, which
+`nix log` prints for the check's derivation.
+
+| Subtest | Same-origin, s | Cross-origin, s |
+| --- | ---: | ---: |
+| Web Library serves the configured page at root and browser routes | 0 | 0 |
+| Missing assets do not fall back to the Web Library page | 0 | 0 |
+| HTTPS serves the pinned Web Library assets | 0 | 0 |
+| The proxy cuts slow and idle clients before xotero reads them | 75 |  |
+| Only the verified browser attachment has a registered file | 0 | 0 |
+| A reader replaces a personal attachment and downloads the new file | 10 | 8 |
+| Moving and creating collections under a parent persist both writes | 0 | 0 |
+| Web Library finds committed attachment full text immediately | 0 | 0 |
+| Reloading an Everything search finds newly indexed text | 8 | 8 |
+| The client refreshes an Everything search after a simulated rebuild | 8 |  |
+| A reader adds and removes a personal item from a collection | 12 | 11 |
+| A reader opens the selected book's attachments in fresh profiles | 31 | 6 |
+| A reader exports two books and receives IDs from the configured API | 7 | 6 |
+| Add File attaches the upload to the selected personal book | 11 | 10 |
+| A member opens and filters a group before its owner removes them | 38 | 35 |
+| A reader adds and removes a tag on a personal item | 12 | 11 |
+| A reader trashes, restores and permanently deletes a personal item | 29 | 28 |
+| A reader creates and edits a personal note in the Web Library editor | 14 | 14 |
+| A stale title edit shows the conflict and preserves the first save | 15 | 13 |
+| PDF recognition renames the attachment and undo restores the original file | 23 | 20 |
+| The Zotero Reader renders an authorized PDF and its stored annotation | 68 | 62 |
+| A reader highlights, underlines, draws and adds text to a PDF | 26 | 24 |
+| The first stream update reaches empty and loading personal libraries | 15 | 13 |
+| Native Web Library streaming recovers from a listener disconnect | 25 | 24 |
+| Disabled streaming opens no WebSocket | 7 | 7 |
+| Sorting and virtual list selection survive reloading | 27 | 27 |
+| Add By Identifier translates a local PubMed record and reports a missing PMID | 12 | 12 |
+| Add By Identifier retries a DOI and saves an arXiv preprint | 15 | 15 |
+| Add By Identifier saves and reloads a book from an ISBN | 8 | 8 |
+| A reader assigns and removes a personal tag color | 20 | 20 |
+| Private group item titles respect group membership and grants | 41 | 45 |
+| Chromium copies two CSL styles as text and HTML | 10 | 11 |
+| File import saves a translated RIS book and reports invalid input | 12 | 12 |
+| Citation style installation survives reloading | 16 | 11 |
+| A reader trashes and permanently deletes a personal collection | 11 | 8 |
+| Group collections survive a rename and restore before permanent deletion | 37 | 19 |
+| Deleting a personal tag updates its book and note together | 15 | 8 |
+| A group member sees the tag color an owner assigns and removes | 22 | 16 |
+| A group owner restores and permanently deletes a book | 11 | 10 |
+| A read-only member exports two group books | 8 | 8 |
+| A read-only member copies group citations and a collection bibliography | 12 | 12 |
+| Group identifier lookup and file import recover in the selected collection | 35 | 34 |
+| A group owner recognizes a PDF and undoes the metadata change | 29 | 26 |
+| A reader links a URL and relates two books | 15 | 14 |
+| An editor without upload permission links a URL and relates two books | 20 | 17 |
+| A reader creates and changes parents for attachments | 39 | 29 |
+| A group owner creates and changes parents for attachments | 36 | 33 |
+| A reader pastes an image into a personal note | 12 | 11 |
+| A group owner pastes an image and a viewer reads it | 17 | 16 |
+| A reader copies books, notes and files between libraries | 33 | 30 |
+| The Zotero Reader renders the first page of a large PDF | 54 | 52 |
+| Journey request counts and timings stay within the recorded baseline | 1 | 1 |
+| Chromium preflights reach the API |  | 0 |
+| The UI and third host receive no credentials |  | 0 |
+| Schema, group, and attachment links use the configured API |  | 6 |
+
+An empty cell means the deployment does not run the subtest. The
+same-origin check opens the selected book's attachments in five fresh
+profiles and the cross-origin check in one, which accounts for 31 s
+against 6 s.
+
+On CI both checks start together on one builder. The builder's logs of
+four consecutive builds of `main` give 997 to 1036 s for the same-origin
+test script and 901 to 949 s for the cross-origin one. The time until
+both finish is the same-origin time. The two together take 1903 to 1986
+builder seconds.
+
+Do not read the run time from the duration CI reports for a build of
+`main`. In those four builds it was 84 to 314 s shorter than the test
+script, because the checks were already running when the build began.
+The merge queue tests the same tree before it lands, which is the likely
+source. How far along that earlier run is differs from build to build,
+so the reported duration moves by minutes while the tests take the same
+time. A failing cross-origin run was reported at 1491 s and at 1762 s.
+
+Nix reuses a check when none of its inputs changed. Evaluating the 14
+checks after a change to one file gives the number that must run again.
+
+| Changed file | Checks that run again |
+| --- | --- |
+| One Reader journey script | 3: formatting and both browser checks |
+| Server code | 12 |
+| One integration test | 3: formatting, integration and the contract check |
+| A document | 1: formatting |
+
+Peak memory has no measurement yet.
+
+#### Browser journey order
+
+The journeys run in one VM in one order, and many rely on what an earlier
+step left behind. This list comes from reading `test.py` and the journey
+scripts. No journey has run alone yet. The split will show what the
+reading missed.
+
+- **`browser` runs first on the seeded personal library.** It expects
+  exactly four rows in the item list and one item in the trash. The steps
+  after it expect seven personal items and four collections in the
+  database. `replace_file` and both streaming journeys take keys and a
+  title from its report. The cross-origin preflight and credential
+  subtests read the logs it wrote.
+- **The attachment journeys share two parent books** that `test.py`
+  inserts between subtests. `attachment_exploration` expects one child and
+  must run before `parent_attachment` adds a second. The first group
+  journey also expects one of those books in the personal list.
+- **The group journeys form one chain.** The first group subtest inserts
+  the groups, the owner and a second personal library. `group_navigation`
+  then removes the reader from the group. `item_tags --colors` expects the
+  reader to be removed. The `--edit` subtest inserts the membership again
+  along with a viewer and a read-only group, and its journey removes the
+  reader once more. `item_links --group` inserts the membership a third
+  time, and `library_copy` needs it. Every later group journey needs the
+  viewer and the read-only group. Each insert fails if the row is still
+  there.
+- **Four personal journeys need the group seed as well.** `pdf_reader`,
+  `native_stream`, `item_links` and `manual_parent` use the owner or the
+  owner's personal library.
+- **`reader_annotations` opens the PDF that `pdf_reader` uploaded.**
+- **The identifier and import journeys compare whole proxy logs.** The
+  PubMed, DOI, ISBN and RIS subtests each expect an exact number of lines
+  in a log that only they have written to so far. `group_imports` writes
+  to the same logs and runs after them.
+- **`personal_notes` expects one note without a parent** in the personal
+  library, so it runs before the tag and image journeys that add notes.
+- **`style_installer` uses the books of `citation_clipboard`.**
+- **The cross-origin `origin_links` journey adds the reader to a group of
+  its own**, and the group journeys after it expect that group in the
+  reader's list.
+- **Two subtests restart xotero with other settings** and restore them:
+  disabled streaming and the large PDF.
+- **The last subtest fails when a journey in the baseline did not run.**
+  A split check needs the part of the baseline that names its journeys.
+
+The page and asset checks, the proxy deadlines, the full-text refreshes,
+the personal tag, trash, conflict, sorting and collection journeys, PDF
+recognition, the first stream update and the large PDF need only the seed
+and what they insert themselves.
+
 #### Browser journey baselines
 
 Both browser checks compare every journey with
