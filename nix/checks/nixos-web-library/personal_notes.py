@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import UI_ORIGIN, launch_browser
+from origin_links import UI_ORIGIN, launch_browser, navigation_response
 from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 
 INITIAL = "Transcribe the first page."
@@ -142,13 +142,10 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
         assert response.header_value("last-modified-version") == str(version)
         expect(editor).to_have_text(text)
 
-        with page.expect_response(is_note_read) as read:
-            document = page.reload()
-        assert document is not None and document.ok
-        response = read.value
-        assert response.status == 200, response.text()
+        response, body = navigation_response(page, page.reload, is_note_read)
+        assert response.status == 200, body
         assert response.header_value("cache-control") == "no-store"
-        [saved] = response.json()
+        [saved] = json.loads(body)
         assert (saved["key"], saved["version"]) == (key, version), saved
         assert saved["data"]["itemType"] == "note", saved
         assert saved["data"]["note"] == html, saved

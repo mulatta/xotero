@@ -10,6 +10,7 @@ from origin_links import (
     NetworkResponse,
     launch_browser,
     matches_search,
+    navigation_response,
     response_record,
 )
 from playwright.sync_api import (
@@ -167,16 +168,15 @@ def check_isbn(api_origin: str) -> None:
             search_input.fill(title)
         assert title_search.value.ok, title_search.value.status
         expect(page).to_have_url(re.compile(search_url + r"(?:/|$)"))
-        with page.expect_response(
+        result, body = navigation_response(
+            page,
+            page.reload,
             lambda r: matches_search(
                 r, api_origin, ITEMS_PATH, title, "titleCreatorYear"
-            )
-        ) as reloaded_search:
-            document = page.reload()
-        assert document is not None and document.ok
-        result = reloaded_search.value
-        assert result.ok, (result.url, result.status, result.text())
-        items = result.json()
+            ),
+        )
+        assert result.ok, (result.url, result.status, body)
+        items = json.loads(body)
         assert len(items) == 1, items
         saved = items[0]
         assert saved["key"] == key and saved["version"] == version, saved

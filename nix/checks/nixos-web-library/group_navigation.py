@@ -13,6 +13,7 @@ from origin_links import (
     UI_ORIGIN,
     check_session_read,
     launch_browser,
+    navigation_response,
     open_stored_file,
     web_get,
 )
@@ -493,23 +494,22 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
 
     requested: list[str] = []
     member.on("request", lambda r: requested.append(r.url.partition("?")[0]))
-    with (
-        member.expect_response(
+    with member.expect_response(
+        lambda response: (
+            response.url.partition("?")[0] == api + "/users/101/groups"
+            and response.request.method == "GET"
+        )
+    ) as discovery:
+        settings, _ = navigation_response(
+            member,
+            member.reload,
             lambda r: (
                 r.request.method == "GET"
                 and r.url.partition("?")[0] == api + "/groups/909/settings/tagColors"
-            )
-        ) as settings,
-        member.expect_response(
-            lambda response: (
-                response.url.partition("?")[0] == api + "/users/101/groups"
-                and response.request.method == "GET"
-            )
-        ) as discovery,
-    ):
-        member.reload()
-    assert settings.value.status == 403
-    check_session_read(settings.value.request, api_origin)
+            ),
+        )
+    assert settings.status == 403
+    check_session_read(settings.request, api_origin)
     assert discovery.value.status == 200
     assert {group["id"] for group in discovery.value.json()} == (
         set() if api_origin == UI_ORIGIN else {808}

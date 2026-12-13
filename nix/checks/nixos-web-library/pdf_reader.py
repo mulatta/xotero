@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import UI_ORIGIN, launch_browser, web_get
+from origin_links import UI_ORIGIN, launch_browser, navigation_response, web_get
 from playwright.sync_api import (
     BrowserContext,
     FrameLocator,
@@ -519,10 +519,10 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         assert version > listed_pdf["version"]
         assert_page(viewer, 1, FIRST_PAGE, [255, 0, 0], rotated=True)
 
-        with popup.expect_response(lambda r: matches(r, view_url)) as new_url:
-            popup.reload()
-        assert new_url.value.status == 200
-        replacement_url = new_url.value.text()
+        new_url, replacement_url = navigation_response(
+            popup, popup.reload, lambda r: matches(r, view_url)
+        )
+        assert new_url.status == 200
         assert urlsplit(replacement_url).path != urlsplit(STORAGE_URL).path
         saved = popup.evaluate(
             """async url => {

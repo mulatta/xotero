@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
-from origin_links import UI_ORIGIN, launch_browser, matches_search
+from origin_links import UI_ORIGIN, launch_browser, matches_search, navigation_response
 from playwright.sync_api import Request as BrowserRequest
 from playwright.sync_api import Response, Route, expect, sync_playwright
 
@@ -109,8 +109,8 @@ def check_search(api_origin: str, simulate: bool) -> None:
         _, version = store_text(f"This page mentions {term}.")
         assert int(empty.value.headers["last-modified-version"]) < version
 
-        with page.expect_response(everything) as refreshed:
-            if simulate:
+        if simulate:
+            with page.expect_response(everything) as refreshed:
                 events: list[BrowserRequest | Response] = []
                 page.on("request", lambda request: events.append(request))
                 page.on("response", lambda response: events.append(response))
@@ -125,14 +125,15 @@ def check_search(api_origin: str, simulate: bool) -> None:
                     and indexed.value.status == 200
                 )
                 assert indexed.value.json() == {"status": "indexed"}
-            else:
-                page.reload()
-        response = refreshed.value
+            response = refreshed.value
+            body = response.text()
+        else:
+            response, body = navigation_response(page, page.reload, everything)
 
         assert response.status == 200
         assert FLAG not in response.headers
         assert int(response.headers["last-modified-version"]) == version
-        assert [item["key"] for item in response.json()] == ["WEBFULL2"]
+        assert [item["key"] for item in json.loads(body)] == ["WEBFULL2"]
         expect(search).to_have_value(term)
         expect(rows).to_have_count(1)
         expect(rows).to_have_attribute("data-key", "WEBFULL2")

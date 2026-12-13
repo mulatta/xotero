@@ -63,6 +63,39 @@ def is_successful_api_write(response: Response, api_prefix: str) -> bool:
     )
 
 
+def navigation_response(
+    page: Page,
+    navigate: Callable[[], Response | None],
+    matches: Callable[[Response], bool],
+) -> tuple[Response, str]:
+    requests: set[Request] = set()
+
+    def remember(request: Request) -> None:
+        if committed.is_done() and request.redirected_from is None:
+            requests.add(request)
+
+    with (
+        page.expect_response(
+            lambda r: r.request.is_navigation_request() and r.frame == page.main_frame
+        ) as document,
+        page.expect_event(
+            "framenavigated",
+            lambda frame: document.is_done() and frame == page.main_frame,
+        ) as committed,
+    ):
+        page.on("request", remember)
+        try:
+            with page.expect_response(
+                lambda r: r.request in requests and matches(r)
+            ) as pending:
+                result = navigate()
+                assert result is not None and result.ok, page.url
+        finally:
+            page.remove_listener("request", remember)
+    response = pending.value
+    return response, response.text()
+
+
 def check_session_read(request: Request, api_origin: str) -> None:
     assert request.method == "GET" and request.url.startswith(api_origin + "/")
     headers = request.all_headers()

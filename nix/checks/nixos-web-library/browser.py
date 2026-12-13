@@ -16,6 +16,7 @@ from origin_links import (
     NetworkResponse,
     launch_browser,
     matches_search,
+    navigation_response,
     open_stored_file,
     response_record,
 )
@@ -719,16 +720,15 @@ try:
         expect(row).to_have_attribute("aria-selected", "true")
         search_url = page.url
 
-        with page.expect_response(
+        result, body = navigation_response(
+            page,
+            page.reload,
             lambda r: matches_search(
                 r, api_origin, items_path, edited_title, "titleCreatorYear"
-            )
-        ) as reloaded_search:
-            document = page.reload()
-        assert document is not None and document.ok
-        result = reloaded_search.value
-        assert result.ok, (result.url, result.status, result.text())
-        assert [item["key"] for item in result.json()] == search["matchingKeys"]
+            ),
+        )
+        assert result.ok, (result.url, result.status, body)
+        assert [item["key"] for item in json.loads(body)] == search["matchingKeys"]
         expect(page).to_have_url(search_url)
         expect(row).to_have_attribute("aria-selected", "true")
         selected_key = library.locator(
@@ -858,15 +858,15 @@ try:
             == 1
         )
 
-        with page.expect_response(
+        top_listing, body = navigation_response(
+            page,
+            lambda: page.goto(ui_origin + "/"),
             lambda r: (
                 r.request.method == "GET"
                 and r.url.split("?", 1)[0] == api_origin + items_path + "/top"
-            )
-        ) as top_listing:
-            document = page.goto(ui_origin + "/")
-        assert document is not None and document.ok
-        assert top_listing.value.status == 200
+            ),
+        )
+        assert top_listing.status == 200
         library_url = ui_origin + "/reader/library"
         tag_url = ui_origin + "/reader/tags/Manuscripts/library"
         expect(page).to_have_url(library_url)
@@ -875,7 +875,7 @@ try:
         row_keys = "rows => rows.map(row => row.dataset.key)"
         initial_keys = rows.evaluate_all(row_keys)
         assert set(initial_keys) == {key, "WEBATT22", "WEBBOOK2", "WEBFULL2"}
-        assert initial_keys == [item["key"] for item in top_listing.value.json()]
+        assert initial_keys == [item["key"] for item in json.loads(body)]
 
         trash = library.get_by_role("treeitem", name="Trash", exact=True)
         trash_listing = api_origin + items_path + "/trash"
@@ -998,20 +998,20 @@ try:
             listing_url = (
                 f"{api_origin}{library_path}/collections/{collection_key}/items/top"
             )
-            with page.expect_response(
+            listing, body = navigation_response(
+                page,
+                page.reload,
                 lambda response, listing_url=listing_url: (
                     response.url.split("?", 1)[0] == listing_url
                     and response.request.method == "GET"
-                )
-            ) as fetched:
-                document = page.reload()
-            assert fetched.value.status == 200
-            assert fetched.value.header_value("total-results") == "1"
-            entries = fetched.value.json()
+                ),
+            )
+            assert listing.status == 200
+            assert listing.header_value("total-results") == "1"
+            entries = json.loads(body)
             assert [item["key"] for item in entries] == [item_key]
             if item_key == "WEBFULL2":
                 assert "enclosure" not in entries[0]["links"], entries[0]["links"]
-            assert document is not None and document.ok, page.url
             expect(page).to_have_url(collection_url)
             expect(node).to_have_attribute("aria-selected", "true")
             expect(rows).to_have_count(1)
@@ -1033,18 +1033,18 @@ try:
         expect(rows).to_have_count(1)
         expect(rows).to_have_attribute("data-key", "WEBFULL2")
 
-        with page.expect_response(
+        listing, body = navigation_response(
+            page,
+            lambda: page.goto(library_url),
             lambda r: (
                 r.request.method == "GET"
                 and r.url.startswith(api_origin + "/")
                 and urlsplit(r.url).path in private_list_paths
-            )
-        ) as fetched:
-            document = page.goto(library_url)
-        assert document is not None and document.ok
-        assert fetched.value.status == 200
+            ),
+        )
+        assert listing.status == 200
         attachment = next(
-            item for item in fetched.value.json() if item["key"] == "WEBATT22"
+            item for item in json.loads(body) if item["key"] == "WEBATT22"
         )
         file_url = api_origin + items_path + "/WEBATT22/file"
         assert attachment["links"]["enclosure"] == {

@@ -6,7 +6,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from group_navigation import sign_in_group_user
 from guest_sql import sql
-from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser, web_get
+from origin_links import (
+    UI_ORIGIN,
+    is_successful_api_write,
+    launch_browser,
+    navigation_response,
+    web_get,
+)
 from playwright.sync_api import Browser, Page, Response, expect, sync_playwright
 
 KEY = "TRSHBK22"
@@ -81,11 +87,10 @@ def check_group_trash(browser: Browser, api_origin: str) -> None:
             tree.locator(f'[id="{group.get_attribute("aria-owns")}"]').get_by_role(
                 "treeitem", name="Trash", exact=True
             ).click()
-    with page.expect_response(
-        lambda r: r.url.partition("?")[0] == items + "/trash"
-    ) as listing:
-        page.reload()
-    assert listing.value.header_value("last-modified-version") == str(version)
+    listing, _ = navigation_response(
+        page, page.reload, lambda r: r.url.partition("?")[0] == items + "/trash"
+    )
+    assert listing.header_value("last-modified-version") == str(version)
     observe_other_group_version(page, api_origin, version)
     book.get_by_text(TITLE, exact=True).click()
     with page.expect_response(
@@ -147,20 +152,20 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
             node.click()
             url = UI_ORIGIN + f"/reader/{route}"
             expect(page).to_have_url(url)
-            with page.expect_response(
+            listing, body = navigation_response(
+                page,
+                page.reload,
                 lambda r, endpoint=endpoint: (
                     r.request.method == "GET"
                     and r.url.partition("?")[0] == f"{items}/{endpoint}"
-                )
-            ) as reloaded:
-                page.reload()
-            listing = reloaded.value
+                ),
+            )
             assert listing.status == 200, (listing.url, listing.status)
             assert listing.header_value("last-modified-version") == str(version)
             expect(page).to_have_url(url)
             expect(node).to_have_attribute("aria-selected", "true")
             expect(rows.and_(page.locator(f'[data-key="{control}"]'))).to_be_visible()
-            matches = [item for item in listing.json() if item["key"] == KEY]
+            matches = [item for item in json.loads(body) if item["key"] == KEY]
             if deleted is not None and bool(deleted) == (route == "trash"):
                 [item] = matches
                 check_book(item, version, deleted)

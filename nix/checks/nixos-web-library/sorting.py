@@ -5,7 +5,7 @@ import tempfile
 from urllib.parse import parse_qs, urlsplit
 
 from column_order import check_column_order
-from origin_links import UI_ORIGIN, launch_browser, web_get
+from origin_links import UI_ORIGIN, launch_browser, navigation_response, web_get
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
 api_origin = sys.argv[1]
@@ -233,15 +233,15 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
             expect(rows.nth(index)).to_have_attribute("data-key", key)
 
     def check_listing(
-        response: Response, sort: str, direction: str, keys: list[str]
+        response: Response, body: str, sort: str, direction: str, keys: list[str]
     ) -> None:
         query = parse_qs(urlsplit(response.url).query)
         assert response.status == 200, (response.url, response.status)
         assert query["sort"] == [sort] and query["direction"] == [direction], query
-        actual = [item["key"] for item in response.json()]
+        actual = [item["key"] for item in json.loads(body)]
         assert actual == keys, (response.url, actual, keys)
 
-    check_listing(opened.value, "title", "asc", by_title)
+    check_listing(opened.value, opened.value.text(), "title", "asc", by_title)
     visible_order(by_title)
     creator.click()
     expect(creator).to_have_attribute("aria-sort", "ascending")
@@ -251,9 +251,8 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     descending = by_creator[::-1]
     visible_order(descending)
 
-    with page.expect_response(collection_listing) as reloaded:
-        page.reload()
-    check_listing(reloaded.value, "creator", "desc", descending)
+    reloaded, body = navigation_response(page, page.reload, collection_listing)
+    check_listing(reloaded, body, "creator", "desc", descending)
     expect(creator).to_have_attribute("aria-sort", "descending")
     visible_order(descending)
     check_collection_creator_search(page)

@@ -1,5 +1,7 @@
+import json
 from urllib.parse import parse_qs
 
+from origin_links import navigation_response
 from playwright.sync_api import Locator, Page, Response, expect
 
 
@@ -37,11 +39,9 @@ def check_column_order(
     ):
         column.click()
         check_rows(order, keys)
-        with page.expect_response(listing) as loaded:
-            page.reload()
-        response = loaded.value
+        response, body = navigation_response(page, page.reload, listing)
         assert response.status == 200, (response.url, response.status)
         query = parse_qs(response.url.partition("?")[2])
         assert query["sort"] == [sort] and query["direction"] == [direction], query
-        assert [item["key"] for item in response.json()] == keys
+        assert [item["key"] for item in json.loads(body)] == keys
         check_rows(order, keys)

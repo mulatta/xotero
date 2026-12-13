@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from group_navigation import sign_in_group_user
 from guest_sql import sql
-from origin_links import UI_ORIGIN, launch_browser, web_get
+from origin_links import UI_ORIGIN, launch_browser, navigation_response, web_get
 from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 
 KEY = "CLTRSH22"
@@ -205,14 +205,13 @@ def check_personal_collection(browser: Browser, api_origin: str) -> None:
     assert response.json()["success"] == {"0": KEY}, response.text()
     assert response.headers["last-modified-version"] == str(version + 1)
     expect(node).to_have_count(0)
-    with page.expect_response(
-        lambda r: r.request.method == "GET" and r.url.partition("?")[0] == url
-    ) as listing:
-        page.reload()
-    assert listing.value.ok, listing.value.status
-    regular = [
-        row["key"] for row in listing.value.json() if not row["data"].get("deleted")
-    ]
+    listing, body = navigation_response(
+        page,
+        page.reload,
+        lambda r: r.request.method == "GET" and r.url.partition("?")[0] == url,
+    )
+    assert listing.ok, listing.status
+    regular = [row["key"] for row in json.loads(body) if not row["data"].get("deleted")]
     assert "WEBCLL23" in regular and KEY not in regular, regular
     library = page.get_by_role("treeitem", name="My Library", exact=True)
     expect(library).to_have_attribute("aria-expanded", "true")

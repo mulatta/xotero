@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from guest_sql import sql
-from origin_links import UI_ORIGIN, launch_browser
+from origin_links import UI_ORIGIN, launch_browser, navigation_response
 from playwright.sync_api import Page, Request, expect, sync_playwright
 
 ITEM = "MEMBK222"
@@ -132,18 +132,17 @@ def check_membership(
             target.click()
             expect(row).to_be_visible()
         expect(target).to_have_attribute("aria-selected", "true")
-        with page.expect_response(
+        fetched, body = navigation_response(
+            page,
+            page.reload,
             lambda r: (
                 r.request.method == "GET" and r.url.partition("?")[0] == listing_url
-            )
-        ) as listing:
-            document = page.reload()
-        assert document is not None and document.ok, page.url
+            ),
+        )
         expect(target).to_have_attribute("aria-selected", "true")
-        fetched = listing.value
         evidence["reloadStatus"] = fetched.status
-        assert fetched.status == 200, (fetched.url, fetched.status, fetched.text())
-        keys = [item["key"] for item in fetched.json()]
+        assert fetched.status == 200, (fetched.url, fetched.status, body)
+        keys = [item["key"] for item in json.loads(body)]
         evidence["reloadedKeys"] = keys
         assert sorted(keys) == listed_keys, keys
         assert fetched.header_value("total-results") == str(len(listed_keys)), keys
