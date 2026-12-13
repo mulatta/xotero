@@ -412,6 +412,29 @@ The tags path instead reaches the
 which does not handle this scope. The tags response here describes
 xotero. The upstream findings come from source inspection.
 
+### Preferred attachment
+
+The dataserver [orders a regular item's attachments](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L3504-L3513)
+before [looking up the selected file](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L4164-L4180).
+A missing registration on the first choice leaves the parent without
+a link. A MySQL test of the ordering expression with the pinned
+[URL collation](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/misc/shard.sql#L159-L166)
+ranked a different URL above a missing one and matched URLs that differed
+only in case. xotero uses its ICU item collation for these comparisons.
+It breaks ties by key.
+
+For My Publications, the pinned server [filters child counts](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L2603-L2626)
+but selects the preferred file from all children. xotero considers only
+published children and requires file access so the link cannot reveal a
+private attachment.
+
+The pinned [collection picker](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/modal/add-items-to-collections.jsx#L29-L33)
+uses `links.attachment` to rule out destinations where the user cannot
+upload a file. Without the link, Chromium let a group editor copy a book
+and a child note before the server rejected its attachments. The link
+alone cannot cover a file in a child note or a selection dragged by
+another row.
+
 ### Attachment redirects
 
 The personal download fixtures used a group library path. The download

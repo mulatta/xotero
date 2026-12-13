@@ -878,9 +878,23 @@ returns an invalid or oversized response, or misses the 30-second HTTP
 deadline. The deadline covers the translator HTTP request through receipt
 of the response body.
 
-### Open listing contracts
+### Preferred attachment
 
-- Item listings omit `links.attachment`.
+Item details and JSON listings can include `links.attachment` on a regular
+item. Its `href` points to the child item on this API server and its `type`
+is `application/json`. The link includes `attachmentType` when the child has
+a content type and `attachmentSize` when an uncompressed file has a positive
+size in bytes.
+
+Only direct stored attachments outside Trash qualify. PDFs take priority.
+Within each group, an attachment with the parent's URL comes first, then
+one with another URL, then one without a URL. The comparison uses the item
+sort collation. The oldest `dateAdded` wins within each rank. The item key
+breaks ties.
+
+Publications requests consider only published children. If the selected
+child has no registered file or the caller cannot read files, the parent
+has no attachment link. Batch write reports omit this link.
 
 ### Legacy batch reads
 
