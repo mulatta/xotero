@@ -5,6 +5,7 @@ use sqlx::{PgConnection, PgPool, Row};
 
 use crate::domain::LibraryId;
 
+use super::mutation_authority::Permission;
 use super::{guarded_version, no_change, version_map, Outcome};
 
 pub async fn fulltext_versions(
@@ -72,7 +73,8 @@ pub async fn write_fulltext_item(
 ) -> sqlx::Result<Outcome<FulltextItemWrite>> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
-    if super::mutation_authority::lock_mutation_authority(&mut tx, &proof)
+    if proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
         .await?
         .is_none()
     {
@@ -120,7 +122,8 @@ pub async fn write_fulltext(
 ) -> sqlx::Result<Outcome<(i64, FulltextBatchReport)>> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
-    if super::mutation_authority::lock_mutation_authority(&mut tx, &proof)
+    if proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
         .await?
         .is_none()
     {

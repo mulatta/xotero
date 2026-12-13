@@ -6,6 +6,7 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use crate::domain::{GroupId, LibraryAccess, LibraryId};
 use crate::envelope::LibraryKind;
 
+use super::mutation_authority::Permission;
 use super::{guarded_version, no_change, Outcome};
 
 pub(super) async fn remove_personal_last_page(
@@ -93,7 +94,9 @@ pub(crate) async fn edit_setting(
 ) -> sqlx::Result<SettingEditResult> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
-    let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
+    let Some((access, _)) = proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
+        .await?
     else {
         return Ok(SettingEditResult::Denied);
     };
@@ -219,7 +222,9 @@ pub async fn write_settings(
 ) -> sqlx::Result<Result<Outcome<i64>, String>> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
-    let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
+    let Some((access, _)) = proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
+        .await?
     else {
         return Ok(Ok(Outcome::Denied));
     };
@@ -284,7 +289,9 @@ pub async fn delete_settings(
 ) -> sqlx::Result<Outcome<i64>> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
-    let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
+    let Some((access, _)) = proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
+        .await?
     else {
         return Ok(Outcome::Denied);
     };

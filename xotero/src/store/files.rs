@@ -1,15 +1,12 @@
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
 use crate::config::Config;
-use crate::domain::{
-    ApiKeyId, GroupId, LibraryAccess, LibraryId, Permissions, Principal, RequestContext,
-    RequestCredential, UserId,
-};
+use crate::domain::{GroupId, LibraryAccess, LibraryId, RequestContext, RequestCredential, UserId};
 
 use super::is_stored_file_attachment;
+use super::mutation_authority::{Credential, FileMode, Permission};
 use super::MutationProof;
 
 #[derive(PartialEq, Eq)]
@@ -103,309 +100,21 @@ fn staging_key(blob_key: &str) -> String {
     format!("{blob_key}.post")
 }
 
-struct UploadAuthority {
-    api_key_id: Option<ApiKeyId>,
-    principal: Principal,
-    permissions: Permissions,
-}
-
-#[derive(Clone, Copy)]
-struct FileScope {
-    library_id: LibraryId,
-    group_id: Option<GroupId>,
-    write: bool,
-}
-
-impl UploadAuthority {
-    async fn resolve(
-        conn: &mut sqlx::PgConnection,
-        config: &Config,
-        key_hash: &[u8],
-        bootstrap_user_id: Option<UserId>,
-    ) -> sqlx::Result<Option<Self>> {
-        match bootstrap_user_id {
-            Some(user_id) => {
-                let Some((owner, permissions)) = config.recovery_grant(key_hash) else {
-                    return Ok(None);
-                };
-                if user_id != owner {
-                    return Ok(None);
-                }
-                Ok(super::recovery_principal(conn, owner)
-                    .await?
-                    .map(|principal| Self {
-                        api_key_id: None,
-                        principal,
-                        permissions,
-                    }))
-            }
-            None => Ok(super::authenticate_api_key(conn, key_hash).await?.map(
-                |(api_key_id, principal, permissions)| Self {
-                    api_key_id: Some(api_key_id),
-                    principal,
-                    permissions,
-                },
-            )),
-        }
-    }
-
-    async fn allows(
-        &self,
-        conn: &mut sqlx::PgConnection,
-        scope: FileScope,
-        grant_rows: (bool, bool),
-    ) -> sqlx::Result<bool> {
-        let Some(group_id) = scope.group_id else {
-            return Ok(self.principal.library_id == scope.library_id
-                && self.permissions.library
-                && (!scope.write || self.permissions.write)
-                && self.permissions.files);
-        };
-        match super::groups::resolve_group_library_with_grants(
-            conn,
-            group_id,
-            self.principal.user_id,
-            self.api_key_id,
-            self.api_key_id.is_none().then_some(self.permissions),
-            grant_rows,
-        )
-        .await?
-        {
-            super::GroupLibraryResolution::Allowed(access) => {
-                Ok(access.library_id == scope.library_id && (!scope.write || access.file_write))
-            }
-            super::GroupLibraryResolution::Denied | super::GroupLibraryResolution::Missing => {
-                Ok(false)
-            }
-        }
-    }
-}
-
 impl PendingUpload {
+    fn authorizer(&self, context: &RequestContext) -> Option<Credential<'_>> {
+        let session_hash = match &context.credential {
+            RequestCredential::ApiKey(_) => None,
+            RequestCredential::WebSession { proof, .. } => Some(proof.token.as_slice()),
+        };
+        (self.web_session_hash.as_deref() == session_hash).then_some(Credential {
+            hash: &self.authorizer_key_hash,
+            bootstrap_user_id: self.bootstrap_user_id,
+        })
+    }
+
     pub(crate) fn staging_key(&self) -> String {
         staging_key(&self.blob_key)
     }
-}
-
-/// Discovery supplies lock candidates only. Rebinding discovered identities
-/// fails closed rather than acquiring an earlier library lock out of order.
-async fn lock_file_authorities(
-    conn: &mut sqlx::PgConnection,
-    access: LibraryAccess,
-    context: &RequestContext,
-    upload: Option<&PendingUpload>,
-    write: bool,
-    config: &Config,
-) -> sqlx::Result<Option<i64>> {
-    let scope = FileScope {
-        library_id: access.library_id,
-        group_id: access.group_id,
-        write,
-    };
-    let (caller_hash, session) = match &context.credential {
-        RequestCredential::ApiKey(token) => (Sha256::digest(token.as_bytes()).into(), None),
-        RequestCredential::WebSession { proof, key_digest } => {
-            let Some(candidate) =
-                super::web_sessions::SessionCandidate::discover(conn, proof).await?
-            else {
-                return Ok(None);
-            };
-            if Some(candidate.key) != context.api_key_id.map(ApiKeyId::get)
-                || candidate.user() != context.principal.user_id.get()
-                || candidate.library() != context.principal.library_id.get()
-            {
-                return Ok(None);
-            }
-            (*key_digest, Some((proof, candidate)))
-        }
-    };
-    if let Some(upload) = upload {
-        let session_hash = session.as_ref().map(|(proof, _)| proof.token.as_slice());
-        if upload.web_session_hash.as_deref() != session_hash {
-            return Ok(None);
-        }
-    }
-    let mut credentials = vec![(
-        caller_hash.as_slice(),
-        context
-            .api_key_id
-            .is_none()
-            .then_some(context.principal.user_id),
-    )];
-    if let Some(upload) = upload {
-        credentials.push((
-            upload.authorizer_key_hash.as_slice(),
-            upload.bootstrap_user_id,
-        ));
-    }
-    let mut authorities = Vec::with_capacity(2);
-    for &(hash, bootstrap_user_id) in &credentials {
-        let Some(authority) =
-            UploadAuthority::resolve(&mut *conn, config, hash, bootstrap_user_id).await?
-        else {
-            return Ok(None);
-        };
-        if authorities.is_empty()
-            && (authority.api_key_id != context.api_key_id
-                || authority.principal.user_id != context.principal.user_id
-                || authority.principal.library_id != context.principal.library_id)
-        {
-            return Ok(None);
-        }
-        authorities.push(authority);
-    }
-    let mut libraries = vec![scope.library_id.get()];
-    let mut users = Vec::new();
-    let mut keys = Vec::new();
-    for authority in &authorities {
-        libraries.push(authority.principal.library_id.get());
-        users.push(authority.principal.user_id.get());
-        if let Some(key) = authority.api_key_id {
-            keys.push(key.get());
-        }
-    }
-    libraries.sort_unstable();
-    libraries.dedup();
-    let mut current_version = None;
-    for library in libraries {
-        let query = if library == scope.library_id.get() && scope.write {
-            "select version from library where id = $1 for update"
-        } else {
-            "select version from library where id = $1 for share"
-        };
-        let version: Option<i64> = sqlx::query_scalar(query)
-            .bind(library)
-            .fetch_optional(&mut *conn)
-            .await?;
-        let Some(version) = version else {
-            return Ok(None);
-        };
-        if library == scope.library_id.get() {
-            current_version = Some(version);
-        }
-    }
-    if let Some(group) = scope.group_id {
-        let owner: Option<i64> = sqlx::query_scalar(
-            "select owner_user_id from groups where id = $1 and library_id = $2 for share",
-        )
-        .bind(group.get())
-        .bind(scope.library_id.get())
-        .fetch_optional(&mut *conn)
-        .await?;
-        let Some(owner) = owner else {
-            return Ok(None);
-        };
-        users.push(owner);
-    }
-    users.sort_unstable();
-    users.dedup();
-    sqlx::query("select id from users where id = any($1) order by id for share")
-        .bind(&users)
-        .fetch_all(&mut *conn)
-        .await?;
-    let mut owners: Vec<i64> = authorities
-        .iter()
-        .map(|authority| authority.principal.user_id.get())
-        .collect();
-    owners.sort_unstable();
-    owners.dedup();
-    let mappings = sqlx::query(
-        "select user_id from personal_libraries \
-         where user_id = any($1) order by user_id for share",
-    )
-    .bind(&owners)
-    .fetch_all(&mut *conn)
-    .await?;
-    if mappings.len() != owners.len() {
-        return Ok(None);
-    }
-    if let Some((_, candidate)) = &session {
-        if !candidate.lock_identity(conn).await? {
-            return Ok(None);
-        }
-    }
-    keys.sort_unstable();
-    keys.dedup();
-    for query in [
-        "select id from api_keys where id = any($1) order by id for share",
-        "select api_key_id from api_key_user_permissions \
-         where api_key_id = any($1) order by api_key_id for share",
-    ] {
-        let rows = sqlx::query(query).bind(&keys).fetch_all(&mut *conn).await?;
-        if rows.len() != keys.len() {
-            return Ok(None);
-        }
-    }
-    let mut all_grants: Vec<i64> = Vec::new();
-    let mut explicit_grants: Vec<i64> = Vec::new();
-    if let Some(group) = scope.group_id {
-        let memberships = sqlx::query(
-            "select user_id from group_memberships \
-             where group_id = $1 and user_id = any($2) order by user_id for share",
-        )
-        .bind(group.get())
-        .bind(&owners)
-        .fetch_all(&mut *conn)
-        .await?;
-        if memberships.len() != owners.len() {
-            return Ok(None);
-        }
-        all_grants = sqlx::query_scalar(
-            "select api_key_id from api_key_all_groups_permissions \
-             where api_key_id = any($1) order by api_key_id for share",
-        )
-        .bind(&keys)
-        .fetch_all(&mut *conn)
-        .await?;
-        explicit_grants = sqlx::query_scalar(
-            "select api_key_id from api_key_group_permissions \
-             where group_id = $1 and api_key_id = any($2) order by api_key_id for share",
-        )
-        .bind(group.get())
-        .bind(&keys)
-        .fetch_all(&mut *conn)
-        .await?;
-    }
-    // Re-read after all waits. Missing optional grants must not become new,
-    // unlocked positive evidence if a concurrent transaction inserts them.
-    for ((hash, bootstrap_user_id), discovered) in credentials.into_iter().zip(authorities) {
-        let Some(current) =
-            UploadAuthority::resolve(&mut *conn, config, hash, bootstrap_user_id).await?
-        else {
-            return Ok(None);
-        };
-        if current.api_key_id != discovered.api_key_id
-            || current.principal.user_id != discovered.principal.user_id
-            || current.principal.library_id != discovered.principal.library_id
-        {
-            return Ok(None);
-        }
-        let grant_rows = (
-            current
-                .api_key_id
-                .is_some_and(|id| all_grants.contains(&id.get())),
-            current
-                .api_key_id
-                .is_some_and(|id| explicit_grants.contains(&id.get())),
-        );
-        if !current.allows(&mut *conn, scope, grant_rows).await? {
-            return Ok(None);
-        }
-    }
-    if let Some((proof, candidate)) = session {
-        let valid = if scope.write {
-            let Some(csrf) = &proof.csrf else {
-                return Ok(None);
-            };
-            candidate.valid_item_write(conn, proof, csrf).await?
-        } else {
-            candidate.valid_read(conn, proof).await?
-        };
-        if !valid {
-            return Ok(None);
-        }
-    }
-    Ok(current_version)
 }
 
 pub async fn upload_authorized(
@@ -415,8 +124,17 @@ pub async fn upload_authorized(
     upload: &PendingUpload,
     config: &Config,
 ) -> sqlx::Result<bool> {
+    let Some(authorizer) = upload.authorizer(context) else {
+        return Ok(false);
+    };
+    let proof = MutationProof {
+        access,
+        context,
+        config,
+    };
     let mut tx = pool.begin().await?;
-    let allowed = lock_file_authorities(&mut tx, access, context, Some(upload), true, config)
+    let allowed = proof
+        .lock_authority(&mut tx, Permission::File(FileMode::Write(Some(authorizer))))
         .await?
         .is_some();
     tx.rollback().await?;
@@ -438,7 +156,13 @@ pub async fn file_for_signing(
     context: &RequestContext,
     config: &Config,
 ) -> sqlx::Result<FileSigningOutcome> {
-    if lock_file_authorities(conn, access, context, None, false, config)
+    let proof = MutationProof {
+        access,
+        context,
+        config,
+    };
+    if proof
+        .lock_authority(conn, Permission::File(FileMode::Read))
         .await?
         .is_none()
     {
@@ -797,8 +521,9 @@ impl FileRegistrationOutcome {
             return Ok(Self::Denied);
         }
         let mut tx = pool.begin().await?;
-        let Some(current_version) =
-            lock_file_authorities(&mut tx, access, proof.context, None, true, proof.config).await?
+        let Some((_, current_version)) = proof
+            .lock_authority(&mut tx, Permission::File(FileMode::Write(None)))
+            .await?
         else {
             return Ok(Self::Denied);
         };
@@ -1011,8 +736,17 @@ async fn prepare_file_registration(
         return Ok(FileRegistrationOutcome::InvalidUpload);
     }
 
-    let Some(current_version) =
-        lock_file_authorities(&mut *tx, access, context, Some(&upload), true, config).await?
+    let Some(authorizer) = upload.authorizer(context) else {
+        return Ok(FileRegistrationOutcome::Denied);
+    };
+    let proof = MutationProof {
+        access,
+        context,
+        config,
+    };
+    let Some((_, current_version)) = proof
+        .lock_authority(tx, Permission::File(FileMode::Write(Some(authorizer))))
+        .await?
     else {
         return Ok(FileRegistrationOutcome::Denied);
     };

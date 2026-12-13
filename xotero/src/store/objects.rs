@@ -14,6 +14,7 @@ use crate::query::{
     Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
 };
 
+use super::mutation_authority::Permission;
 use super::{guarded_version, is_stored_file_attachment, no_change, Outcome};
 
 fn object_json(row: PgRow, kind: &str) -> Value {
@@ -1301,7 +1302,9 @@ pub async fn write(
     expected: Option<i64>,
 ) -> sqlx::Result<ObjectMutation<BatchWrite>> {
     let mut tx = pool.begin().await?;
-    let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
+    let Some((access, _)) = proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
+        .await?
     else {
         return Ok(ObjectMutation::Denied);
     };
@@ -1548,7 +1551,9 @@ pub async fn delete(
 ) -> sqlx::Result<ObjectMutation<i64>> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
-    let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
+    let Some((access, _)) = proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
+        .await?
     else {
         return Ok(ObjectMutation::Denied);
     };
@@ -1586,7 +1591,9 @@ pub async fn write_one(
     };
 
     let mut tx = pool.begin().await?;
-    let Some(access) = super::mutation_authority::lock_mutation_authority(&mut tx, &proof).await?
+    let Some((access, _)) = proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
+        .await?
     else {
         return Ok(Denied);
     };
