@@ -442,6 +442,14 @@ VM builds, which flaked viewport and stream assertions before, so the timing
 bounds allow a factor of two. They catch a journey that doubles, not one
 that slows by 20%.
 
+The [personal note image check](../nix/checks/nixos-web-library/note_images.py)
+counts 19 API reads for a paste and reload. While the browser creates the
+attachment, registers the file and saves the note, a library update can
+trigger four more reads. The browser fetches tag colors and asks for items,
+collections and deletions since its last version. Both deployments have
+recorded up to three such refreshes. The check accepts only complete sets
+of those reads, so one unrelated read fails even below the general limit.
+
 For each run, a baseline built from the other runs of its deployment
 accepted it. Raising `browser` `api-read` by 60%, `pdf_reader` active
 seconds by 2.3 times, or the large PDF reopen p95 by 2.4 times each failed.
