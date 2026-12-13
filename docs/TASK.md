@@ -28,6 +28,9 @@ acceptance live in the [roadmap](ROADMAP.md).
    investigation below.
 2. Scale the same generator to the large library and PDF cases after
    recording the small case. Keep these runs outside routine PR checks.
+3. In parallel, model upload registration and retirement in Quint. Replay
+   counterexamples in the sandbox. Add seeded concurrent writes against
+   the same rows and retain small reproductions for CI.
 
 These [proposed checks](ROADMAP.md#large-libraries-and-concurrent-writes)
 do not change the alpha entry criteria.

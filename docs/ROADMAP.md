@@ -304,6 +304,16 @@ coverage.
   between manual inspection and browser tests. Start with large lists
   and heavily annotated PDFs. [buildbot-torture](https://github.com/Mic92/buildbot-torture/blob/f6aa795d4af4365031bf35ce2ea80bf6b2065ba3/flake.nix)
   illustrates how to vary volume, delays and failures independently.
+- [ ] Model [upload claims and retirement](TESTING.md#upload-and-write-checks)
+  with Quint. Use TLC on a small finite model and sample larger runs.
+  Follow the [nix-grpc-store example](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/nix/checks.nix)
+  of checking that a known broken variant fails. That example samples
+  with `quint run` and does not run TLC. Confirm first that
+  `quint verify --backend tlc` runs inside a Nix check.
+- [ ] Exercise overlapping writes with a small set of keys as in
+  [nixbot](https://github.com/mulatta/nixbot/blob/668d85f6c4a837f8e73e632b6a3b2ab0e0e6a4fa/nixbot/nixbot/tests/test_db_fuzz.py).
+  Add short, reproducible cases to integration tests. Keep long randomized
+  runs separate from PR checks.
 
 ### Wave D: browser API semantics
 
@@ -693,6 +703,8 @@ coverage.
   idle periods. Check recovery after restarts and track memory, connections
   and pending uploads over time. Schedule large library runs, longer fuzz
   runs and repeated performance samples separately from the PR suite.
+- [ ] Consider Quint Connect once the modeled states map reliably to Rust
+  operations. Evaluate library versions and stream recovery next.
 
 - [ ] Before beta, measure database pool use with several active users.
   Use the results to size the pool or set a per-session limit. See

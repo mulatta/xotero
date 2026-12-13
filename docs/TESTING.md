@@ -298,6 +298,25 @@ after setup. Compare an ordinary library with these proposed cases.
 Vary one dimension at a time. Keep these samples separate from the
 [existing browser baselines](#browser-journey-baselines).
 
+### Upload and write checks
+
+Typecheck each Quint model. Sample traces with `quint run` and explore
+small finite instances with `quint verify --backend tlc`. Check that each
+upload registers at most once, cleanup preserves referenced files and a
+failed replacement leaves the old file readable. For eventual cleanup,
+state how late an upload may still land and how often cleanup gets to
+run.
+Require a counterexample to the intended property in a faulty model.
+A tool error does not count, so match the reported violation and not
+only a failing exit status.
+
+Replay failing sequences with PostgreSQL and RustFS alongside the
+[pending upload tests](../integration/tests/pending_cleanup.rs).
+Race edits, deletions and replacements on shared keys. Record the seed
+and observed order of operations. Check version changes, file contents
+and completion within the configured deadlines. Turn each reproducible
+failure into a focused regression.
+
 ### Performance comparisons
 
 Compare the candidate with main on the same worker class, deployment
