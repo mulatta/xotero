@@ -3,3 +3,4 @@ result
 result-*
 target/
 /xotero-demo.qcow2
+__pycache__/
