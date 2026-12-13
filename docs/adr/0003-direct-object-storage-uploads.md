@@ -1,6 +1,6 @@
 # ADR 0003: Direct object-storage uploads for every attachment
 
-- Status: Accepted
+- Status: Superseded by [ADR 0007](0007-bucket-verified-uploads.md)
 - Date: 2026-12-10
 
 ## Context

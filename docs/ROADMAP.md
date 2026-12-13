@@ -371,9 +371,11 @@ prototype branch and is not merged.
   the start of its POST. Set the longest time a request body may take on
   the way to the bucket. The policy lifetime and the cleanup margin come
   from these two numbers.
-- [ ] Write the ADR that replaces ADR 0003, then change the upload path.
-  Remove the staging key, the copy, the verification read at registration
-  and the staging cleanup. The PDF delta path keeps its verified read.
+- [x] Write the ADR that replaces ADR 0003. See
+  [ADR 0007](adr/0007-bucket-verified-uploads.md).
+- [ ] Change the upload path. Remove the staging key, the copy, the
+  verification read at registration and the staging cleanup. The PDF delta
+  path keeps its verified read.
 - [ ] Rewrite the [upload checks](TESTING.md#upload-and-write-checks) for
   the new states.
 
@@ -414,7 +416,8 @@ prototype branch and is not merged.
 
 **Trust boundary.** One deployment is one tenant. Sharing objects by MD5
 means that every account that may upload to some library is trusted with
-the file bytes of the whole deployment. The new ADR states this, and
+the file bytes of the whole deployment.
+[ADR 0007](adr/0007-bucket-verified-uploads.md) states this, and
 [DESIGN.md](DESIGN.md) does once the code changes.
 
 - An account that can make two files with one MD5 can make other
@@ -982,6 +985,7 @@ upstream fields.
 | Keep pure domain logic portable for optional client WASM later      | Accepted   | Complex deterministic logic may eventually be shared with browsers     |
 | Use nixpkgs RustFS for integration tests                            | Superseded | Upstream RustFS now supplies multipart listing storage classes         |
 | Use the upstream RustFS flake for integration tests                 | Accepted   | It shares the root nixpkgs input and needs no RustFS source patch       |
-| Upload every attachment directly to object storage                  | Accepted   | See ADR 0003                                                            |
+| Upload every attachment directly to object storage                  | Accepted   | See ADR 0003 and ADR 0007                                               |
+| Verify uploads in the bucket and share objects by MD5               | Accepted   | See ADR 0007. The code still follows ADR 0003                           |
 | Reject item fields that the bundled schema lacks                    | Accepted   | Follows the dataserver and lets the API and schema be frozen later      |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |

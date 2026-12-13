@@ -35,8 +35,9 @@ The upload change follows the
    not change.
 3. Measure registration time for a large file, and the time Web Library
    takes from the authorization to the start of its POST.
-4. Write the ADR that replaces ADR 0003, with the decisions of the
-   upload plan and the trust boundary of shared objects.
+4. Done. [ADR 0007](adr/0007-bucket-verified-uploads.md) replaces
+   ADR 0003 with the decisions of the upload plan and the trust boundary
+   of shared objects.
 5. Add the `Content-MD5` condition to the policy. The staging key and
    the copy stay.
 6. Register with one `HEAD`. Remove the staging key, the copy, the
