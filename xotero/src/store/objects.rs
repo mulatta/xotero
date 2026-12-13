@@ -6,7 +6,9 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
 use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
-use crate::envelope::{is_trashed, AttachmentFile, Children, ItemAuthors, Library, LibraryKind};
+use crate::envelope::{
+    is_trashed, AttachmentFile, BestAttachment, Children, ItemAuthors, Library, LibraryKind,
+};
 use crate::metadata::{LINK_MODES, SCHEMA};
 use crate::query::{
     Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
@@ -670,28 +672,87 @@ pub async fn library_envelope(
     })
 }
 
-pub async fn child_counts(
+#[derive(Default)]
+pub struct ChildMetadata {
+    pub counts: HashMap<String, Children>,
+    pub attachments: HashMap<String, BestAttachment>,
+}
+
+pub async fn child_metadata(
     conn: &mut PgConnection,
     library_id: LibraryId,
     parents: &[String],
     publications: bool,
-) -> sqlx::Result<HashMap<String, Children>> {
-    let rows = sqlx::query(
-        "select data->>'parentItem' as parent, item_type, count(*) as n from object \
-         where library_id = $1 and kind = 'item' and not deleted \
-         and item_type in ('note', 'attachment', 'annotation') \
-         and data->>'parentItem' = any($2) \
-         and (not $3 or data->'inPublications' = 'true'::jsonb) \
-         group by 1, 2",
-    )
-    .bind(library_id.get())
-    .bind(parents)
-    .bind(publications)
-    .fetch_all(conn)
-    .await?;
-    let mut counts: HashMap<String, Children> = HashMap::new();
+    roots: &[ListedObject],
+) -> sqlx::Result<ChildMetadata> {
+    let urls: HashMap<_, _> = roots
+        .iter()
+        .filter_map(|item| {
+            let data = item.data.as_ref()?;
+            if matches!(
+                data["itemType"].as_str()?,
+                "note" | "attachment" | "annotation"
+            ) {
+                return None;
+            }
+            let url = data["url"].as_str().filter(|v| !v.is_empty());
+            Some((item.key.as_str(), url))
+        })
+        .collect();
+    let counts = r#"with children as (
+            select data->>'parentItem' as parent, item_type, key, data
+              from object
+             where library_id = $1 and kind = 'item' and not deleted
+               and item_type in ('note', 'attachment', 'annotation')
+               and data->>'parentItem' = any($2)
+               and (not $3 or data->'inPublications' = 'true'::jsonb)
+        ), counts as (
+            select parent, item_type, count(*) as n
+              from children group by parent, item_type
+        )"#;
+    let sql = if urls.is_empty() {
+        format!("{counts} select *, null::text as item_key from counts")
+    } else {
+        format!(
+            r#"{counts}, preferred as (
+            select distinct on (parent) parent, key, data->>'contentType' as content_type
+              from children
+             where item_type = 'attachment' and $4::jsonb ? parent
+               and data->>'linkMode' in ('imported_file', 'imported_url', 'embedded_image')
+             order by parent,
+                      (coalesce(data->>'contentType', '') collate public.xotero_item_sort = 'application/pdf') desc,
+                      (nullif(data->>'url', '') collate public.xotero_item_sort =
+                       coalesce($4::jsonb ->> parent, '')) desc nulls last,
+                      data->>'dateAdded', key collate "C"
+        )
+        select c.parent, c.item_type, c.n, f.item_key, p.content_type,
+               case when not f.compressed then f.filesize end as attachment_size
+          from counts c
+          left join preferred p on c.item_type = 'attachment' and p.parent = c.parent
+          left join file f on f.library_id = $1 and f.item_key = p.key"#
+        )
+    };
+    let mut query = sqlx::query(&sql)
+        .bind(library_id.get())
+        .bind(parents)
+        .bind(publications);
+    if !urls.is_empty() {
+        query = query.bind(sqlx::types::Json(urls));
+    }
+    let rows = query.fetch_all(conn).await?;
+    let mut children = ChildMetadata::default();
     for row in rows {
-        let entry = counts.entry(row.get("parent")).or_default();
+        if let Some(key) = row.get("item_key") {
+            children.attachments.insert(
+                row.get("parent"),
+                BestAttachment {
+                    key,
+                    content_type: row.get("content_type"),
+                    size: row.get("attachment_size"),
+                },
+            );
+        }
+        let entry = children.counts.entry(row.get("parent")).or_default();
         let n: i64 = row.get("n");
         match row.get::<Option<String>, _>("item_type").as_deref() {
             Some("note") => entry.notes += n,
@@ -700,7 +761,7 @@ pub async fn child_counts(
             _ => {}
         }
     }
-    Ok(counts)
+    Ok(children)
 }
 
 pub struct BatchObject {
@@ -1438,7 +1499,9 @@ pub async fn write(
         let library = library_envelope(&mut tx, library_id).await?;
         Some(match kind {
             "item" => {
-                let mut counts = child_counts(&mut tx, library_id, &changed, false).await?;
+                let mut counts = child_metadata(&mut tx, library_id, &changed, false, &[])
+                    .await?
+                    .counts;
                 for key in changed {
                     counts.entry(key).or_default();
                 }

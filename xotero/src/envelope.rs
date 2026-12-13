@@ -98,6 +98,25 @@ pub struct Children {
     pub annotations: i64,
 }
 
+pub struct BestAttachment {
+    pub key: String,
+    pub content_type: Option<String>,
+    pub size: Option<i64>,
+}
+
+impl BestAttachment {
+    pub fn insert_link(&self, library: &Library, base: &str, item: &mut Value) {
+        let mut link = json_link(library.objects_url(base, &format!("items/{}", self.key)));
+        if let Some(mime) = self.content_type.as_deref().filter(|mime| !mime.is_empty()) {
+            link["attachmentType"] = mime.into();
+        }
+        if let Some(size) = self.size.filter(|size| *size > 0) {
+            link["attachmentSize"] = size.into();
+        }
+        item["links"]["attachment"] = link;
+    }
+}
+
 pub struct AttachmentFile {
     pub filename: String,
     pub filesize: i64,

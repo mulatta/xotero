@@ -1506,3 +1506,176 @@ async fn a_web_session_can_copy_compressed_attachments_into_either_library() {
         assert_eq!(get(&item).send().await.json(), stored);
     }
 }
+
+#[tokio::test]
+async fn parent_links_choose_a_registered_attachment_in_the_same_library() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        let lid = scope.id();
+        let root = library.path("/items/BKFILE22");
+        let key = &listing.key;
+        server.sql(&format!(r#"
+            insert into object (library_id, kind, key, version, data) values
+            ({lid},'item','BKFILE22',1,'{{"key": "BKFILE22", "version": 1, "itemType": "book", "url": "https://example.test/page", "inPublications": true}}');
+            insert into object (library_id, kind, key, version, data)
+            select {lid}, 'item', key, 1, jsonb_strip_nulls(jsonb_build_object(
+                'key',key,'version',1,'itemType','attachment','parentItem','BKFILE22',
+                'linkMode',mode,'contentType',mime,'url',url,'dateAdded',added,'inPublications',published))
+            from (values
+                ('BFLINK22','linked_url','application/pdf','https://example.test/page','2001-01-01T00:00:00Z',true),
+                ('BFTEXT22','imported_file','text/plain','https://example.test/page','2001-01-02T00:00:00Z',true),
+                ('BFPDF222','imported_file','application/pdf',null,'2001-01-03T00:00:00Z',true),
+                ('BFZIP222','imported_url','application/pdf','https://example.test/page','2001-01-04T00:00:00Z',false)
+            ) children(key,mode,mime,url,added,published);
+            insert into file (library_id, item_key, md5, blob_md5, filename, filesize, mtime, version, blob_key)
+            select {lid},key,md5(key),md5(key),key,7,1,1,key||'-{lid}'
+            from object where library_id={lid} and kind='item' and key in ('BFTEXT22','BFPDF222');
+        "#));
+        let parent = get_json(&api, &root, key).await;
+        assert_eq!(parent["meta"]["numChildren"], 4);
+        assert!(parent["links"].get("attachment").is_none());
+        server.sql(&format!("insert into file (library_id,item_key,md5,blob_md5,filename,filesize,mtime,version,blob_key,compressed)
+            values ({lid},'BFZIP222',md5('pdf'),md5('archive'),'second.pdf',9,2,1,'archive-{lid}',true)"));
+        let link = |child: &str| {
+            json!({
+                "href": format!("{}{}",server.public_url(),library.path(&format!("/items/{child}"))),
+                "type": "application/json",
+                "attachmentType": "application/pdf"
+            })
+        };
+        let expected = link("BFZIP222");
+        assert_eq!(
+            get_json(&api, &root, key).await["links"]["attachment"],
+            expected
+        );
+        for path in [
+            "/items?itemKey=BKFILE22",
+            "/items/top?itemKey=BKFILE22&limit=5",
+        ] {
+            assert_eq!(
+                get_json(&api, &library.path(path), key).await[0]["links"]["attachment"],
+                expected
+            );
+        }
+        let legacy = get_json(&api, &library.path("/items/top?itemKey=BKFILE22"), key).await;
+        assert!(legacy[0].get("links").is_none());
+        let mut pdf = link("BFPDF222");
+        pdf["attachmentSize"] = 7.into();
+        if matches!(scope, Scope::Personal) {
+            let page = get_json(
+                &api,
+                &library.path("/publications/items?itemKey=BKFILE22"),
+                key,
+            )
+            .await;
+            assert_eq!(page[0]["meta"]["numChildren"], 3);
+            assert_eq!(page[0]["links"]["attachment"], pdf);
+            server.sql(&format!(
+                "update api_key_user_permissions set files=false where api_key_id={LISTING_KEY_ID}"
+            ));
+            let denied = get_json(&api, &root, key).await;
+            assert_eq!(denied["meta"]["numChildren"], 4);
+            assert!(denied["links"].get("attachment").is_none());
+            let page = get_json(
+                &api,
+                &library.path("/publications/items?itemKey=BKFILE22"),
+                key,
+            )
+            .await;
+            assert!(page[0]["links"].get("attachment").is_none());
+            server.sql(&format!(
+                "update api_key_user_permissions set files=true where api_key_id={LISTING_KEY_ID}"
+            ));
+        } else {
+            server.sql(&format!(
+                "update api_key_user_permissions set files=false where api_key_id={LISTING_KEY_ID};
+                 update api_key_group_permissions set write=false where api_key_id={LISTING_KEY_ID} and group_id={GROUP}"
+            ));
+            assert_eq!(
+                get_json(&api, &root, key).await["links"]["attachment"],
+                expected
+            );
+        }
+        server.sql(&format!(
+            r#"
+            update object set data=data || '{{"url": "https://example.test/other"}}'
+            where library_id={lid} and kind='item' and key='BFZIP222';
+        "#
+        ));
+        assert_eq!(
+            get_json(&api, &root, key).await["links"]["attachment"],
+            expected
+        );
+        server.sql(&format!(
+            r#"
+            update object set data=data || '{{"url": "https://example.test/other"}}'
+            where library_id={lid} and kind='item' and key='BFPDF222';
+            update object set data=data || '{{"url": "https://example.test/PAGE"}}'
+            where library_id={lid} and kind='item' and key='BFZIP222';
+        "#
+        ));
+        assert_eq!(
+            get_json(&api, &root, key).await["links"]["attachment"],
+            expected
+        );
+        server.sql(&format!("update object set data=data||'{{\"deleted\":1}}' where library_id={lid} and kind='item' and key='BFZIP222'"));
+        assert_eq!(get_json(&api, &root, key).await["links"]["attachment"], pdf);
+        server.sql(&format!(
+            r#"
+            update object set data=data || '{{"contentType": "APPLICATION/PDF"}}'
+            where library_id={lid} and kind='item' and key='BFPDF222';
+        "#
+        ));
+        pdf["attachmentType"] = "APPLICATION/PDF".into();
+        assert_eq!(get_json(&api, &root, key).await["links"]["attachment"], pdf);
+        server.sql(&format!(
+            r#"
+            update object set data=data-'url'
+            where library_id={lid} and kind='item' and key='BKFILE22';
+            update object set data=data-'contentType'
+            where library_id={lid} and kind='item' and key='BFTEXT22';
+            update object set data=data || '{{"contentType": "image/png"}}'
+            where library_id={lid} and kind='item' and key='BFPDF222';
+        "#
+        ));
+        let mut oldest = link("BFTEXT22");
+        oldest["attachmentSize"] = 7.into();
+        oldest.as_object_mut().unwrap().remove("attachmentType");
+        assert_eq!(
+            get_json(&api, &root, key).await["links"]["attachment"],
+            oldest
+        );
+        server.sql(&format!(
+            r#"
+            update object set data=data || '{{"dateAdded": "2001-01-02T00:00:00Z"}}'
+            where library_id={lid} and kind='item' and key='BFPDF222';
+        "#
+        ));
+        pdf["attachmentType"] = "image/png".into();
+        assert_eq!(get_json(&api, &root, key).await["links"]["attachment"], pdf);
+        server.sql(&format!(
+            "update file set filesize=0 where library_id={lid} and item_key='BFPDF222'"
+        ));
+        pdf.as_object_mut().unwrap().remove("attachmentSize");
+        assert_eq!(get_json(&api, &root, key).await["links"]["attachment"], pdf);
+
+        server.sql(&format!(
+            r#"
+            insert into object (library_id, kind, key, version, data)
+            values ({lid},'item','BKPLUS22',1,'{{"key":"BKPLUS22","version":1,"itemType":"book"}}');
+            update object set data=data || '{{"parentItem":"BKPLUS22"}}'
+            where library_id={lid} and kind='item' and key='BFTEXT22';
+        "#
+        ));
+        let page = get_json(&api, &library.path("/items?itemKey=BKFILE22,BKPLUS22"), key).await;
+        let books = page.as_array().unwrap();
+        assert_eq!(books.len(), 2);
+        for (parent_key, attachment) in [("BKFILE22", pdf), ("BKPLUS22", oldest)] {
+            let book = books.iter().find(|item| item["key"] == parent_key).unwrap();
+            assert_eq!(book["links"]["attachment"], attachment, "{parent_key}");
+        }
+    }
+}

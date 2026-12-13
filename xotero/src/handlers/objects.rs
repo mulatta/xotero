@@ -424,8 +424,18 @@ async fn envelopes(
         query::ListKind::Items => {
             let access = request_access();
             let export_items_url = export_base.map(|base| library.objects_url(base, "items"));
-            let children =
-                store::child_counts(conn, access.library_id, &keys, publications).await?;
+            let children = store::child_metadata(
+                conn,
+                access.library_id,
+                &keys,
+                publications,
+                if access.permissions.files && export_base.is_none() {
+                    &objects
+                } else {
+                    &[]
+                },
+            )
+            .await?;
             let files = store::ListedObject::attachment_files(
                 conn,
                 access,
@@ -446,12 +456,15 @@ async fn envelopes(
                         bases,
                         item.version,
                         data,
-                        children.get(&item.key).copied().unwrap_or_default(),
+                        children.counts.get(&item.key).copied().unwrap_or_default(),
                         access.permissions.notes,
                         item.authors,
                     );
                     if publications {
                         envelope::publication(&mut value, &library, bases);
+                    }
+                    if let Some(attachment) = children.attachments.get(&item.key) {
+                        attachment.insert_link(&library, bases.api, &mut value);
                     }
                     if let Some(file) = files.get(&item.key) {
                         file.insert_enclosure(&library, bases.api, &mut value);

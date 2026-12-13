@@ -42,7 +42,7 @@ pub use identity::{
 pub use keys::{admin_key_guard, deny_key, key_guard, ApiKeyTarget};
 pub use mutation_authority::MutationProof;
 pub use objects::{
-    child_counts, collection_counts, delete, library_envelope, listing_snapshot, objects,
+    child_metadata, collection_counts, delete, library_envelope, listing_snapshot, objects,
     query_items, query_named, write, write_one, BatchFailure, BatchMetadata, BatchObject,
     BatchOutcome, ListedObject, ObjectMutation, SingleObjectMutation, SingleObjectWrite,
 };
