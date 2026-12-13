@@ -490,9 +490,11 @@ A new journey reports `no baseline` until the file includes it.
 each an uncompressed 1275 by 1650 grayscale noise image with a red square in
 the center. It opens the PDF eleven times from a dedicated collection, closing
 the reader popup in between. Each open runs from the double click to the
-first moment the canvas of page 1 shows red at its center. The phases come
-from Playwright request timing and page clocks. The journey fails when the
-phases are out of order by more than 50 ms.
+first moment the canvas of page 1 shows red at its center. The reader
+frame's Resource Timing entry measures the signed URL lookup from start
+to finish, including any CORS preflight. This avoids [counting the preflight
+twice](UPSTREAM.md#upstream-bugs). Playwright measures the storage request.
+The journey fails when the phases are out of order by more than 50 ms.
 
 The subtest restarts xotero with a 300-second signing TTL, since the VM's
 4-second TTL leaves nothing to reuse, and restores it afterwards. Chromium
