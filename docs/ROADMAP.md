@@ -299,26 +299,45 @@ needs, MCP, OCI and Compose follow alpha entry.
 The two [browser checks](TESTING.md#tier-2-real-browser-web-library)
 already run in parallel. Both run most of the same journeys. Shortening
 only the cross-origin check saves builder time while the same-origin
-check still determines when both finish.
+check still determines when both finish. The
+[profile](TESTING.md#browser-check-profile) shows that the single vCPU
+of the VM limits the check. The items below are in the order of what
+they save.
 
 - [x] Record the [times before the split](TESTING.md#browser-check-times-before-the-split)
   and the [order the journeys depend on](TESTING.md#browser-journey-order).
+- [x] [Profile](TESTING.md#browser-check-profile) the same-origin check.
+- [ ] Make every journey that waits for a response across a reload or a
+  navigation accept only a response of the new document, and read its
+  body before the next navigation. `item_trash` fails or stops
+  responding on this with 2 vCPUs. Run the check repeatedly with 2 and
+  4 vCPUs before and after the change. This blocks the next item.
+- [ ] Give the browser check VMs more vCPUs. One run took 988 s with 1
+  vCPU, 615 s with 2 and 521 s with 4. Choose the count from five
+  alternating runs of each, with both checks running together as in CI.
+  Record the [journey baseline](TESTING.md#browser-journey-baselines)
+  again in the same change, because its time limits come from 1 vCPU.
 - [ ] Collect the [comparison measurements](TESTING.md#browser-check-comparison)
-  after each change to the suite. Report cache hits separately. Measure
-  peak memory, which has no figure yet.
+  after each change to the suite. Report cache hits separately.
 - [ ] Move the 75-second proxy deadline test to its own NixOS check.
   The test waits on nginx's defaults, 60 seconds for client headers and
   bodies and 75 seconds for keepalive. No module sets them. Decide
-  whether to set them, then verify which requests reach the API.
+  whether to set them, then verify which requests reach the API. The
+  test is 75 s of the 521 s that the check took with 4 vCPUs.
 - [ ] Keep the first PDF open and one cached reopen on each deployment.
   Run the full [eleven opens](TESTING.md#large-pdf-open) separately for
   performance comparisons. Retain the full run in CI during the split.
-- [ ] Start with three to five independently cached VM checks. Group
-  journeys by shared setup, such as group membership or Reader files.
-  Limit each check's Nix inputs to the scripts and fixtures it uses.
-  Run each group alone to expose dependencies on earlier writes.
 - [ ] Compare fresh contexts in one Chromium process with separate launches.
   Keep independent profiles for cold starts, session isolation and cache tests.
+- [ ] Decide again whether to split the suite once the items above have
+  numbers. More vCPUs give most of the time that a split would save,
+  and every further VM boots and waits for its first unit for about
+  26 s. A split still lets Nix reuse the checks whose scripts did not
+  change. If it goes ahead, start with three to five independently
+  cached VM checks. Group journeys by shared setup, such as group
+  membership or Reader files. Limit each check's Nix inputs to the
+  scripts and fixtures it uses. Run each group alone to expose
+  dependencies on earlier writes.
 
 **Open decision.** After the split, consider running a smaller cross-origin
 suite on ordinary PRs. Keep sign-in, logout, preflights, credential

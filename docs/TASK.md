@@ -70,16 +70,21 @@ have to collect its upload evidence again after the upload change.
 1. Done. [Times before the split](TESTING.md#browser-check-times-before-the-split)
    reports time per subtest, builder time and wall time for both
    deployments. [Journey order](TESTING.md#browser-journey-order) lists
-   what each group of journeys needs from earlier steps.
-2. Extract the proxy deadline check. Separate the repeated PDF timing run
+   what each group of journeys needs from earlier steps. The
+   [profile](TESTING.md#browser-check-profile) names the single vCPU of
+   the VM as the limit.
+2. Fix the journeys that read a response across a reload. `item_trash`
+   fails on it with 2 vCPUs, so it blocks step 3.
+3. Give the browser check VMs more vCPUs and record the journey baseline
+   again.
+4. Extract the proxy deadline check. Separate the repeated PDF timing run
    from the first open and cached reopen. These changes can proceed
    independently once each has a baseline.
-3. Give each group of journeys its own setup. Split the VM checks by
-   workflow and compare coverage, cache reuse and elapsed time with the
-   original runs.
-4. Measure Chromium reuse with isolated contexts. Decide separately
-   whether to shorten cross-origin coverage on PRs. Keep both suites at
-   their present coverage until that decision. See the
+5. Measure Chromium reuse with isolated contexts. Then decide whether to
+   split the VM checks by workflow, and compare coverage, cache reuse and
+   elapsed time with the original runs. Decide separately whether to
+   shorten cross-origin coverage on PRs. Keep both suites at their
+   present coverage until that decision. See the
    [browser check plan](ROADMAP.md#browser-check-cost).
 
 ### Additional checks before alpha

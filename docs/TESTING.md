@@ -562,7 +562,7 @@ checks after a change to one file gives the number that must run again.
 | One integration test | 3: formatting, integration and the contract check |
 | A document | 1: formatting |
 
-Peak memory has no measurement yet.
+The [profile](#browser-check-profile) gives the memory the guest used.
 
 #### Browser journey order
 
@@ -613,6 +613,58 @@ The page and asset checks, the proxy deadlines, the full-text refreshes,
 the personal tag, trash, conflict, sorting and collection journeys, PDF
 recognition, the first stream update and the large PDF need only the seed
 and what they insert themselves.
+
+#### Browser check profile
+
+A sampler in the VM read `/proc` once a second while the same-origin
+check ran with 1, 2 and 4 vCPUs. Each ran once on the builder that runs
+CI. The sampler adds work of its own, so compare these runs with each
+other and not with the [times above](#browser-check-times-before-the-split).
+
+| | 1 vCPU | 2 vCPUs | 4 vCPUs |
+| --- | ---: | ---: | ---: |
+| Test script, s | 988 | 615 | 521 |
+| Sum of the subtests, s | 916 | 566 | 477 |
+| Browser open, from the first to the last request of each launch, s | 753 | 410 | 314 |
+| 200 loads of the application, s | 228 | 104 | 72 |
+| Large PDF subtest, s | 55 | 30 | 31 |
+| Proxy deadline subtest, s | 75 | 75 | 75 |
+| Median share of time in which a task waited for a CPU | 79% | 42% | 14% |
+| Chromium CPU, s | 618 | 528 | 546 |
+| Python and Playwright CPU, s | 94 | 85 | 94 |
+| Lowest available memory of 2906 MiB, MiB | 1328 | 1086 | 1184 |
+
+The single vCPU limits the check. It was at least 90% busy in 729 of
+the 970 sampled seconds, and the host took no CPU time from the guest.
+xotero, PostgreSQL, RustFS and nginx together used about 20 CPU
+seconds. A browser was open with no request in flight for 582 s, and
+the vCPU was 92% busy during that time. Requests were in flight for
+225 s. The proxy deadline subtest waits on nginx's timeouts and used
+3% of the vCPU.
+
+With 4 vCPUs the check used about two of them while a browser was open.
+Chromium spent more CPU time in the kernel than in user code, 317 s
+against 229 s. Nothing explains that yet. The guest used at most about
+1.8 GiB of memory.
+
+With 2 vCPUs the `item_trash` journey failed in three of four runs. Two
+stopped responding, one until the test driver's timeout and one for
+over 200 s before the run was cancelled. One raised `Response body is
+not available for a response that was navigated away from`. In
+`reload_listings` the journey clicks a tree node, which makes the page
+request the listing, and then waits for a listing response around
+`page.reload()`. When the response to the click arrives inside that
+wait, the journey holds a response of the document that the reload
+replaces. Reading its body then fails or never returns. In the xotero
+log of the run that raised and of one that stopped responding, the old
+document requests the listing 0.2 s before the first request of the new
+one. The check passes with 1 vCPU in CI, and the one run with 4 vCPUs
+passed. `browser.py`, `collection_membership.py` and
+`collection_trash.py` also wait for a response across a reload or a
+navigation and read its body afterwards. None of them was tested for
+this. The hangs of `item_trash.py` under `--log-net-log`, described
+[below](#browser-journey-baselines), fit the same race but were not
+examined.
 
 #### Browser journey baselines
 
