@@ -92,6 +92,11 @@ def change_parent(
     return dialog
 
 
+def close(page: Page, dialog: Locator) -> None:
+    expect(dialog).to_be_hidden()
+    expect(page.locator(".modal-backdrop.loading")).to_have_count(0)
+
+
 def check_file(page: Page, items: str, library_id: int) -> None:
     url = web_get(
         page, f"{items}/{ATTACHMENT}/file/view/url", "include", json_body=False
@@ -159,7 +164,7 @@ def check_parent(
     page.get_by_role("menuitem", name="Create Parent Item").click()
     dialog = page.get_by_role("dialog", name="Create Parent Item")
     dialog.get_by_role("button", name="Manual Entry").click()
-    expect(dialog).to_be_hidden()
+    close(page, dialog)
     created = child()
     parent = created["parentItem"]
     assert not created.get("collections")
@@ -175,7 +180,7 @@ def check_parent(
     dialog = change_parent(page, parent, title, library, library_id)
     pick_book(page, dialog, items, "A parent book")
     dialog.get_by_role("button", name="Select", exact=True).click()
-    expect(dialog).to_be_hidden()
+    close(page, dialog)
     moved = child()
     assert moved["parentItem"] == TARGET and not moved.get("collections")
     assert moved["version"] > created["version"]
@@ -188,7 +193,7 @@ def check_parent(
         page.keyboard.press("Escape")
     else:
         standalone.click()
-    expect(dialog).to_be_hidden()
+    close(page, dialog)
     after = child()
     if web:
         assert after == moved
