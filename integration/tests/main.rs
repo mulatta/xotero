@@ -1,4 +1,5 @@
 mod body_budget;
+mod bucket_contract;
 mod collection_hierarchy;
 mod cors;
 mod file_contracts;
