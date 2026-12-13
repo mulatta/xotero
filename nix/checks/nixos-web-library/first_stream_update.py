@@ -23,27 +23,30 @@ EMPTY = "No items in this view"
 TITLE = "First streamed book"
 
 
-def wait_for_frame(
-    socket: WebSocket, frames: list[dict[str, object]], expected: dict[str, object]
-) -> None:
-    if expected not in frames:
-        socket.wait_for_event(
-            "framereceived", predicate=lambda frame: json.loads(frame) == expected
-        )
+def is_update(frame: str | bytes) -> bool:
+    return json.loads(frame)["event"] == "topicUpdated"
 
 
 def observe(page: Page, endpoint: str) -> tuple[WebSocket, list[dict[str, object]]]:
     frames: list[dict[str, object]] = []
+    acknowledged = []
 
     def attach(socket: WebSocket) -> None:
         socket.on("framereceived", lambda frame: frames.append(json.loads(frame)))
+        acknowledged.append(
+            socket.expect_event(
+                "framereceived",
+                predicate=lambda frame: json.loads(frame) == acknowledge(TOPIC),
+            )
+        )
 
     page.on("websocket", attach)
     with page.expect_websocket() as connection:
         page.goto(UI_ORIGIN)
     socket = connection.value
     assert socket.url == endpoint, socket.url
-    wait_for_frame(socket, frames, acknowledge(TOPIC))
+    with acknowledged[0]:
+        pass
     return socket, frames
 
 
@@ -153,10 +156,18 @@ def check_first_update(api_origin: str) -> None:
         for observer in (ready, loading):
             observer.on("framenavigated", lambda frame: navigations.append(frame.url))
 
-        item_key, committed = create_book(writer, items)
+        with (
+            ready_socket.expect_event(
+                "framereceived", predicate=is_update
+            ) as ready_update,
+            loading_socket.expect_event(
+                "framereceived", predicate=is_update
+            ) as loading_update,
+        ):
+            item_key, committed = create_book(writer, items)
         first_update = update(TOPIC, committed)
-        wait_for_frame(ready_socket, ready_frames, first_update)
-        wait_for_frame(loading_socket, loading_frames, first_update)
+        assert json.loads(ready_update.value) == first_update, ready_update.value
+        assert json.loads(loading_update.value) == first_update, loading_update.value
         print(
             json.dumps({"loadedFrames": ready_frames, "heldFrames": loading_frames}),
             flush=True,
@@ -164,7 +175,10 @@ def check_first_update(api_origin: str) -> None:
 
         loading.evaluate("() => new Promise(requestAnimationFrame)")
         assert not loading_deltas, [request.url for request in loading_deltas]
-        with loading.expect_response(matches_top) as initial:
+        with (
+            loading.expect_request(lambda request: delta_since(request) is not None),
+            loading.expect_response(matches_top) as initial,
+        ):
             route.fulfill(response=pending)
         loading.unroute(is_top_url, hold)
         check_empty(initial.value)
