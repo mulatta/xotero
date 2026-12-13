@@ -843,6 +843,32 @@ upstream fields.
   change is an explicit [manual tag type](UPSTREAM.md#manual-tag-types).
 - [ ] Measure a long collection batch. Each written collection costs one
   count query inside the write transaction.
+- [ ] Merge the two implementations of the authority locks in
+  [mutation authority](../xotero/src/store/mutation_authority.rs) and
+  [file storage](../xotero/src/store/files.rs) before the
+  [upload change](#upload-verification-in-the-bucket). Writes can
+  deadlock if the two take the locks in different orders.
+- [ ] Merge the batch and single-object write paths in the
+  [object store](../xotero/src/store/objects.rs) once the
+  [seeded concurrent writes](#large-libraries-and-concurrent-writes)
+  exist. Both repeat the version, permission and parent checks.
+- [ ] Declare the access each route needs where the route is defined. The
+  [middleware](../xotero/src/http/middleware.rs) parses the request path
+  again to find it, and a handler panics when the access value is absent.
+- [ ] Pass the object kind as a type. Twenty signatures take it as a
+  string.
+- [ ] Fail key generation when the random source fails. It now returns a
+  constant key. Read random bytes through `getrandom` here and in the web
+  session code.
+- [ ] Read the deletion list and its library version in one snapshot. The
+  [deleted listing](../xotero/src/handlers/settings.rs) reads them in two
+  statements.
+- [ ] Compare three listing behaviors with the dataserver at runtime
+  before changing them. Source reading suggests that the dataserver's
+  `/top` listings [return the parent of a matching child](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L130),
+  that it splits `q` into words, and that it keeps parameter defaults in
+  one table. xotero filters `/top` to items without a parent and knows
+  the defaults in two places.
 
 ### P1: operations
 
