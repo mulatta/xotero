@@ -11,6 +11,7 @@ mod items;
 mod key_expiry;
 mod keys;
 mod listing_conditions;
+mod lock_order;
 mod login;
 mod metadata;
 mod passwords;
