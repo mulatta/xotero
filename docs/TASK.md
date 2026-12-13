@@ -20,6 +20,18 @@ acceptance live in the [roadmap](ROADMAP.md).
    their present coverage until that decision. See the
    [browser check plan](ROADMAP.md#browser-check-cost).
 
+### Additional checks before alpha
+
+1. Log the status, duration, response size and pool wait of each request.
+   Then collect [demo diagnostics](TESTING.md#demo-diagnostics) and
+   establish a small synthetic library. Reuse it for the Reader
+   investigation below.
+2. Scale the same generator to the large library and PDF cases after
+   recording the small case. Keep these runs outside routine PR checks.
+
+These [proposed checks](ROADMAP.md#large-libraries-and-concurrent-writes)
+do not change the alpha entry criteria.
+
 ### Reader and alpha review
 
 1. Reproduce [repeated attachment URL requests](UPSTREAM.md#repeated-attachment-url-requests)

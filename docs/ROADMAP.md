@@ -297,6 +297,14 @@ every candidate. Decide which changes require the present coverage on
 both deployments and who checks scheduled failures before reducing PR
 coverage.
 
+### Large libraries and concurrent writes
+
+- [ ] Build an opt-in NixOS torture VM with a separate disk and a fixed
+  seed. Share the demo setup and the [synthetic cases](TESTING.md#synthetic-library-checks)
+  between manual inspection and browser tests. Start with large lists
+  and heavily annotated PDFs. [buildbot-torture](https://github.com/Mic92/buildbot-torture/blob/f6aa795d4af4365031bf35ce2ea80bf6b2065ba3/flake.nix)
+  illustrates how to vary volume, delays and failures independently.
+
 ### Wave D: browser API semantics
 
 - [x] 19. Correct deleted-tag wire representation
@@ -680,6 +688,11 @@ coverage.
   and nine for a private group.
 
 ### Follow-up after alpha entry
+
+- [ ] Before beta, run multi-user bursts, interrupted uploads and extended
+  idle periods. Check recovery after restarts and track memory, connections
+  and pending uploads over time. Schedule large library runs, longer fuzz
+  runs and repeated performance samples separately from the PR suite.
 
 - [ ] Before beta, measure database pool use with several active users.
   Use the results to size the pool or set a per-session limit. See

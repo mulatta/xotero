@@ -282,6 +282,22 @@ Keep summaries local. Omit document contents, object keys, signed URLs,
 cookies and tokens. Replay failures with synthetic data before adding
 a regression to the browser suite.
 
+#### Synthetic library checks
+
+Start with a fixed seed and generated data. Keep the demo disk untouched.
+Record the seed, dataset shape and client revision. Use the API for changes
+after setup. Compare an ordinary library with these proposed cases.
+
+| Case | Example scale | Observe |
+| --- | --- | --- |
+| Library | 10,000 then 100,000 items, including multilingual titles | First visible rows, search, sort order and selection after paging |
+| Collections and tags | 25,000 items in one collection, 20 nested levels, 10,000 tags | Tree navigation, filter latency and row counts |
+| Reader | 10, 50 and 200 MB PDFs, up to 1,000 annotations | First paint, bytes read, visible marks and edits after reload |
+| Updates | Steady edits, bursts and an interrupted stream | Request counts, catch-up and convergence across tabs |
+
+Vary one dimension at a time. Keep these samples separate from the
+[existing browser baselines](#browser-journey-baselines).
+
 ### Performance comparisons
 
 Compare the candidate with main on the same worker class, deployment
