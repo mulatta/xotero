@@ -1,13 +1,42 @@
 import json
 import sys
 import tempfile
+from collections import Counter
 from hashlib import md5
+from urllib.parse import parse_qs, urlsplit
 
-from group_navigation import sign_in_group_user
+from group_navigation import sign_in_group_page, sign_in_group_user
 from guest_sql import sql
 from origin_links import launch_browser, web_get
 from personal_notes import EDITOR_PATH
-from playwright.sync_api import Locator, Page, Response, expect, sync_playwright
+from playwright.sync_api import (
+    Locator,
+    Page,
+    Request,
+    Response,
+    expect,
+    sync_playwright,
+)
+
+
+def check_personal_reads(urls: list[str]) -> None:
+    refreshes: Counter[str] = Counter()
+    for url in urls:
+        parts = urlsplit(url)
+        path = parts.path.removeprefix("/xotero/web/api/users/101/")
+        if "since" in parse_qs(parts.query) or path == "settings/tagColors":
+            refreshes[path] += 1
+    rounds = refreshes["deleted"]
+    assert rounds <= 3, refreshes
+    assert refreshes == Counter(
+        {
+            "items": rounds,
+            "collections": rounds,
+            "deleted": rounds,
+            "settings/tagColors": rounds + 2,
+        }
+    ), refreshes
+    assert len(urls) == 19 + 4 * rounds, (len(urls), refreshes)
 
 
 def paste(page: Page, editor: Locator) -> None:
@@ -60,7 +89,18 @@ if __name__ == "__main__":
     """)
     with sync_playwright() as p, tempfile.TemporaryDirectory() as tmp:
         browser = launch_browser(p, tmp)
-        page = sign_in_group_user(browser, api_origin, actor, user)
+        page = browser.new_context(service_workers="block").new_page()
+        reads: list[str] = []
+
+        def record(request: Request) -> None:
+            if request.method in {"GET", "HEAD"} and request.url.startswith(
+                api_origin + "/xotero/web/api/"
+            ):
+                reads.append(request.url)
+
+        if not group:
+            page.on("request", record)
+        sign_in_group_page(page, api_origin, actor, user)
         editor = open_note(page, lib, True)
 
         items = f"{api_origin}/xotero/web/api/{scope}/items"
@@ -111,3 +151,5 @@ if __name__ == "__main__":
             viewer = sign_in_group_user(browser, api_origin, "viewer", 303)
             check_picture(open_note(viewer, lib, False))
         browser.close()
+        if not group:
+            check_personal_reads(reads)
