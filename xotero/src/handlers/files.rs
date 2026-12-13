@@ -184,7 +184,14 @@ pub(crate) async fn file_post(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
     let md5_hex = |value: &str| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit());
-    if !md5_hex(&md5) || (compressed && (web_session || !zip_md5.is_some_and(|v| md5_hex(v)))) {
+    if compressed
+        && web_session
+        && (headers.contains_key(header::IF_MATCH)
+            || !headers.get_all(header::IF_NONE_MATCH).iter().eq(["*"]))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if !md5_hex(&md5) || (compressed && !zip_md5.is_some_and(|v| md5_hex(v))) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     if rename {
