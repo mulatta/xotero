@@ -5,6 +5,65 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
+The four groups below share builders and review time. When they compete,
+the work goes in this order.
+
+1. Preparation, in parallel: steps 1 to 4 of the upload change, the model
+   crate of item validation and step 1 of the browser check cost.
+2. The upload change, one step at a time, with item validation beside
+   it. Only one of the two changes the contract data at a time.
+3. The rest of the browser check cost work. The VM split changes the VM
+   drivers that the upload change also changes. It does not spare a code
+   change any check, because every VM check depends on the xotero
+   package.
+4. The Quint model and the seeded concurrent writes.
+5. The alpha review, on code that holds both changes.
+
+Request logging, the synthetic library and the Reader reproduction share
+no file with these steps and can run at any time. The Reader
+reproduction is easier once the logging and the library exist.
+
+### Upload and item validation changes
+
+The upload change follows the
+[upload plan](ROADMAP.md#upload-verification-in-the-bucket). Steps 1 to
+4 are independent. Steps 5 to 10 follow in order.
+
+1. Move the bucket probe into the integration tests. Keep the cases
+   that the upload path relies on.
+2. Merge the two implementations of the authority locks. Behavior does
+   not change.
+3. Measure registration time for a large file, and the time Web Library
+   takes from the authorization to the start of its POST.
+4. Write the ADR that replaces ADR 0003, with the decisions of the
+   upload plan and the trust boundary of shared objects.
+5. Add the `Content-MD5` condition to the policy. The staging key and
+   the copy stay.
+6. Register with one `HEAD`. Remove the staging key, the copy, the
+   verification read and the staging cleanup. Measure registration time
+   again.
+7. Name objects by their MD5 and share them. Count a pending upload as a
+   reference.
+8. Answer an upload of bytes that the deployment holds without a
+   transfer.
+9. Shorten the policy lifetime and set the cleanup margin from the
+   measurements.
+10. Rewrite the upload checks.
+
+[Item write validation](ROADMAP.md#item-write-validation) proceeds
+independently of the upload change.
+
+1. Settle the open details.
+2. Move the schema, the validation and the wire types into a crate of
+   their own. Behavior does not change. This step does not wait for
+   step 1.
+3. Validate items, then collections and searches. The two land together.
+4. Run both browser suites on the result.
+
+Both changes land before the alpha review. Validation added later would
+reject fields that the server had already stored, and the review would
+have to collect its upload evidence again after the upload change.
+
 ### Browser check cost
 
 1. Report time per journey, total builder time and wall time for both
@@ -28,9 +87,10 @@ acceptance live in the [roadmap](ROADMAP.md).
    investigation below.
 2. Scale the same generator to the large library and PDF cases after
    recording the small case. Keep these runs outside routine PR checks.
-3. In parallel, model upload registration and retirement in Quint. Replay
-   counterexamples in the sandbox. Add seeded concurrent writes against
-   the same rows and retain small reproductions for CI.
+3. Model upload registration and retirement in Quint after the upload
+   change above. Replay counterexamples in the sandbox. In parallel, add
+   seeded concurrent writes against the same rows and retain small
+   reproductions for CI.
 
 These [proposed checks](ROADMAP.md#large-libraries-and-concurrent-writes)
 do not change the alpha entry criteria.
