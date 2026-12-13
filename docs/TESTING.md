@@ -402,6 +402,23 @@ Collect samples with this procedure.
 A `--rebuild` run can exit with status 1 when the output differs from the
 first build. Read the test result from the log in that case.
 
+#### Browser check comparison
+
+Compare the same revision and builder class with equivalent cache state
+and parallel capacity. Record queue time separately. Compare time until
+both deployments finish with the sum of builder seconds. Include VM boot,
+fixture setup, browser launches, peak memory and time per subtest. Repeat
+with a change to one Reader script and with a server change to measure
+which checks Nix can reuse.
+
+For each deployment, match the old journey names, assertions and visible
+timings to the new checks. Account for differences in flags and profile
+counts. Merge reports by deployment and reject missing or duplicate
+journeys. Keep the [baseline comparison](#browser-journey-baselines)
+complete across the split, including the separate large PDF samples.
+Investigate shifts caused by different setup or CPU contention before
+changing a threshold.
+
 #### Browser journey baselines
 
 Both browser checks compare every journey with

@@ -5,6 +5,23 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
+### Browser check cost
+
+1. Report time per journey, total builder time and wall time for both
+   deployments. List the fixtures and earlier writes each journey needs.
+2. Extract the proxy deadline check. Separate the repeated PDF timing run
+   from the first open and cached reopen. These changes can proceed
+   independently once each has a baseline.
+3. Give each group of journeys its own setup. Split the VM checks by
+   workflow and compare coverage, cache reuse and elapsed time with the
+   original runs.
+4. Measure Chromium reuse with isolated contexts. Decide separately
+   whether to shorten cross-origin coverage on PRs. Keep both suites at
+   their present coverage until that decision. See the
+   [browser check plan](ROADMAP.md#browser-check-cost).
+
+### Reader and alpha review
+
 1. Reproduce [repeated attachment URL requests](UPSTREAM.md#repeated-attachment-url-requests)
    in the Reader on the current pin. Decide whether a package patch
    limits the retries. The 1.8.4 update leaves the Reader code unchanged.
@@ -111,10 +128,10 @@ the gateway's refusal to return the key and the unfiltered
 - Task 32 already exercises version-checked editing and stale-edit recovery.
   The Task 23 contract proofs it waited on are complete.
 - The browser portion of 37 uses the sign-in flow verified in 32.
-- Steps 2 to 5 can proceed while the retry investigation is open. Try to capture
-  the request sequence on the current pin so the same
-  case can run against the new pin. Include the deletion regression in
-  the update review before accepting the new pin.
+- Reader diagnosis can proceed alongside the VM split. Capture the retry
+  sequence on the current pin if possible and replay it on the new pin.
+  Include the deletion regression in the update review. The workflow
+  inventory and batch checks can proceed during the investigation.
 - 39 uses both deployments from 32. Each new journey needs the API calls
   it exercises. Group membership removal and file permission checks already
   run. Task 40 follows the full workflow inventory in 39. Run F1 to F4 for

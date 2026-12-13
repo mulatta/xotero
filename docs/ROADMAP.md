@@ -266,6 +266,37 @@ when a supported predecessor exists. Production readiness also requires the
 [final audits](#final-audits). Profile B work beyond the pinned client's
 needs, MCP, OCI and Compose follow alpha entry.
 
+### Browser check cost
+
+The two [browser checks](TESTING.md#tier-2-real-browser-web-library)
+already run in parallel. Both run most of the same journeys. Shortening
+only the cross-origin check saves builder time while the same-origin
+check still determines when both finish.
+
+- [ ] Collect the [comparison measurements](TESTING.md#browser-check-comparison)
+  before changing the suite. Report cache hits separately.
+- [ ] Move the 75-second proxy deadline test to its own NixOS check.
+  The test waits on nginx's defaults, 60 seconds for client headers and
+  bodies and 75 seconds for keepalive. No module sets them. Decide
+  whether to set them, then verify which requests reach the API.
+- [ ] Keep the first PDF open and one cached reopen on each deployment.
+  Run the full [eleven opens](TESTING.md#large-pdf-open) separately for
+  performance comparisons. Retain the full run in CI during the split.
+- [ ] Start with three to five independently cached VM checks. Group
+  journeys by shared setup, such as group membership or Reader files.
+  Limit each check's Nix inputs to the scripts and fixtures it uses.
+  Run each group alone to expose dependencies on earlier writes.
+- [ ] Compare fresh contexts in one Chromium process with separate launches.
+  Keep independent profiles for cold starts, session isolation and cache tests.
+
+**Open decision.** After the split, consider running a smaller cross-origin
+suite on ordinary PRs. Keep sign-in, logout, preflights, credential
+destinations, edits, group access, uploads, downloads, Reader and streaming.
+Run the full matrix on deployment and client changes, on a schedule and on
+every candidate. Decide which changes require the present coverage on
+both deployments and who checks scheduled failures before reducing PR
+coverage.
+
 ### Wave D: browser API semantics
 
 - [x] 19. Correct deleted-tag wire representation
