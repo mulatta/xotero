@@ -153,12 +153,18 @@ def matches(response: Response, url: str) -> bool:
 
 
 def phases(clicked: float, issued: Response, download: Response, painted: float):
-    signing = issued.request.timing
+    [[signing_start, signing_end]] = issued.request.frame.evaluate(
+        """url => performance.getEntriesByName(url, 'resource').map(entry => [
+            performance.timeOrigin + entry.startTime,
+            performance.timeOrigin + entry.responseEnd,
+        ])""",
+        issued.url,
+    )
     transfer = download.request.timing
     marks = [
         clicked,
-        signing["startTime"],
-        signing["startTime"] + signing["responseEnd"],
+        signing_start,
+        signing_end,
         transfer["startTime"],
         transfer["startTime"] + transfer["responseStart"],
         transfer["startTime"] + transfer["responseEnd"],
