@@ -130,6 +130,28 @@ does not provide. A local recognizer that finds DOI, arXiv, and ISBN
 identifiers is a candidate after beta. Until then the demo VM relays to
 Zotero's service; deployments of the NixOS modules have no relay.
 
+### Client review after alpha
+
+[ADR 0002](adr/0002-web-library-client.md) keeps Web Library as the only
+supported client. Prioritize local fixes for data loss, runaway requests
+and blocked workflows. For a tolerable issue with a released fix, test
+the next pin first. Record the affected revision, reproduction and patch
+removal condition in [upstream findings](UPSTREAM.md#upstream-bugs).
+
+After alpha, review that decision in a new ADR before starting a custom
+client. One option is a read-only React, TypeScript and Vite prototype
+using the public API. Compare list navigation, search and PDF opening
+against Web Library on the [same fixtures](TESTING.md#synthetic-library-checks).
+Measure first paint, memory, requests and bytes read. Test PDF.js range
+loading separately so a change in download strategy can be measured on
+its own.
+
+If the prototype merits further work, test annotation round trips,
+editing conflicts and group permissions during beta. Review workflow
+parity and maintenance costs before changing the default client.
+Consider Tauri for desktop packaging once the browser client is stable.
+Use Rust via WebAssembly only for measured shared computation.
+
 ## MCP integration
 
 Evaluate an existing Zotero MCP adapter against the same public HTTP API with
