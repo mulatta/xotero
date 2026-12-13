@@ -48,6 +48,7 @@ testPkgs.testers.runNixOSTest {
       })
       common.awsClient
     ];
+    virtualisation.cores = 4;
     virtualisation.memorySize = 3072;
     networking.hosts."127.0.0.1" = [
       host
