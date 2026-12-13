@@ -1,12 +1,13 @@
 import json
 import sys
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from hashlib import md5
 from urllib.parse import parse_qs, urlsplit
 
 from group_navigation import sign_in_group_page, sign_in_group_user
 from guest_sql import sql
+from journey_metrics import route_class
 from origin_links import launch_browser, web_get
 from personal_notes import EDITOR_PATH
 from playwright.sync_api import (
@@ -19,23 +20,27 @@ from playwright.sync_api import (
 )
 
 
-def check_personal_reads(urls: list[str]) -> None:
-    refreshes: Counter[str] = Counter()
+def check_personal_reads(urls: list[str], api_origin: str) -> None:
+    refreshes: dict[str, Counter[str]] = defaultdict(Counter)
+    colors = 0
     for url in urls:
+        assert url.startswith(api_origin + "/xotero/web/api/"), urlsplit(url).netloc
         parts = urlsplit(url)
         path = parts.path.removeprefix("/xotero/web/api/users/101/")
-        if "since" in parse_qs(parts.query) or path == "settings/tagColors":
-            refreshes[path] += 1
-    rounds = refreshes["deleted"]
+        params = parse_qs(parts.query, keep_blank_values=True)
+        if "since" in params:
+            (version,) = params["since"]
+            refreshes[version][path] += 1
+        elif path == "settings/tagColors":
+            colors += 1
+    for version, paths in refreshes.items():
+        assert paths == Counter({"items": 1, "collections": 1, "deleted": 1}), (
+            version,
+            paths,
+        )
+    rounds = len(refreshes)
     assert rounds <= 3, refreshes
-    assert refreshes == Counter(
-        {
-            "items": rounds,
-            "collections": rounds,
-            "deleted": rounds,
-            "settings/tagColors": rounds + 2,
-        }
-    ), refreshes
+    assert colors == 2 + rounds, (colors, refreshes)
     assert len(urls) == 19 + 4 * rounds, (len(urls), refreshes)
 
 
@@ -93,13 +98,11 @@ if __name__ == "__main__":
         reads: list[str] = []
 
         def record(request: Request) -> None:
-            if request.method in {"GET", "HEAD"} and request.url.startswith(
-                api_origin + "/xotero/web/api/"
-            ):
+            if route_class(request.method, request.url) == "api-read":
                 reads.append(request.url)
 
         if not group:
-            page.on("request", record)
+            page.context.on("request", record)
         sign_in_group_page(page, api_origin, actor, user)
         editor = open_note(page, lib, True)
 
@@ -152,4 +155,4 @@ if __name__ == "__main__":
             check_picture(open_note(viewer, lib, False))
         browser.close()
         if not group:
-            check_personal_reads(reads)
+            check_personal_reads(reads, api_origin)
