@@ -463,6 +463,36 @@ and a child note before the server rejected its attachments. The link
 alone cannot cover a file in a child note or a selection dragged by
 another row.
 
+### Opening a stored attachment
+
+[Web Library 1.8.3](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/item-details/attachment-details.jsx#L114-L128)
+requests a signed URL when the user selects an attachment. Its
+[URL action](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-read.js#L204-L229)
+can reuse a completed request for 60 seconds. The same lifetime appears
+in [1.8.4](https://github.com/zotero/web-library/blob/v1.8.4/src/js/actions/items-read.js#L238-L250)
+and [e0852cd](https://github.com/zotero/web-library/blob/e0852cda879474dd52be91b5d7db93a275711822/src/js/actions/items-read.js#L251-L264).
+
+xotero lets operators set a shorter lifetime. In the VM, opening the
+selected item or double-clicking it again after its four-second URL had
+expired returned `403` from RustFS. A second click on the parent's
+[attachment icon](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/item-details/attachments.jsx#L187-L210)
+reused the same expired URL. Both
+[1.8.4](https://github.com/zotero/web-library/blob/v1.8.4/src/js/component/item-details/attachments.jsx#L188-L211)
+and [e0852cd](https://github.com/zotero/web-library/blob/e0852cda879474dd52be91b5d7db93a275711822/src/js/component/item-details/attachments.jsx#L188-L211)
+still use the cached link.
+
+The [package patch](../nix/patches/web-library-attachment-url.patch)
+asks for a URL at open time. Concurrent requests can share the same
+pending lookup. The [server](API.md#attachments) checks access on
+each lookup and can reuse a signature with enough time left.
+
+[Upstream issue 452](https://github.com/zotero/web-library/issues/452)
+describes a popup blocker on iOS. In Chromium with popup blocking enabled,
+opening a new tab after a slow lookup also failed. The patch opens preview
+tabs during the click. The [parent attachment check](../nix/checks/nixos-web-library/parent_attachment.py)
+holds the response until the preview opens. Files with no media type, ZIPs
+and generic binary files use a download link in the current tab.
+
 ### Attachment redirects
 
 The personal download fixtures used a group library path. The download

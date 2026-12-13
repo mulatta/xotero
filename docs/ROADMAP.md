@@ -507,6 +507,9 @@ needs, MCP, OCI and Compose follow alpha entry.
     Both deployments verify ordinary files, ZIPs and images in notes, and
     reject selections with files before writing to a group that disallows
     uploads. A failed request during a copy can leave a partial result.
+  - Opening a stored attachment requests a signed URL on demand. Both
+    deployments reopen the same row after the old URL expires. The restore
+    check downloads the files and compares their digests.
   - Both deployments open the [HTML links](API.md#web-library-links) from
     personal and private group item responses and check the selected rows.
   - Both browser checks compare request counts by route class and journey

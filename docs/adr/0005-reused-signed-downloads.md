@@ -44,7 +44,11 @@ has issued, plus 60 seconds, before deletion.
 ## Consequences
 
 - A reopen within the reuse window can read the PDF from the browser cache.
-  With the default 300-second TTL the window is about 3 minutes.
+  The binary defaults to 300 seconds, giving about 3 minutes of reuse.
+  The NixOS module defaults to 120 seconds, which disables reuse.
+- The [packaged Web Library](../UPSTREAM.md#opening-a-stored-attachment)
+  now requests a URL when the user opens an attachment. It shares only
+  pending requests. The server keeps the same 120-second margin.
 - The browser decides what it caches. Chromium stores one response only up
   to an eighth of its cache. An incognito window keeps its cache in memory,
   50 MiB on a machine with 2.5 GiB of memory or more, so it does not cache a
