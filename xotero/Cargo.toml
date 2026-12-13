@@ -24,7 +24,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 # preserve_order keeps object key order under our control: Zotero's attachment
 # fromJSON processes fields in order and needs linkMode before filename/path.
 serde_json = { version = "1", features = ["preserve_order"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 sha2 = "0.10"
 serde_urlencoded = "0.7"
 rust-s3 = { version = "=0.38.0", default-features = false, features = [
