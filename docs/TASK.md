@@ -5,10 +5,20 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-1. Test PDF downloads with annotations.
-2. Match each browser workflow to its evidence on both deployments.
-3. Set request count limits by route class and check for missing timings.
-4. Verify write batch limits in personal and group libraries.
+1. Reproduce [repeated attachment URL requests](UPSTREAM.md#repeated-attachment-url-requests)
+   in the Reader on the current pin. Decide whether a package patch
+   limits the retries. The 1.8.4 update leaves the Reader code unchanged.
+2. Test PDF downloads with annotations.
+3. Match each browser workflow to its evidence on both deployments.
+4. Set request count limits by route class and check for missing timings.
+5. Verify write batch limits in personal and group libraries.
+6. Update Web Library to a release containing [the deletion fix](UPSTREAM.md#upstream-bugs).
+   Rebase and review each package patch against that release. Update
+   the client source entry in the contract data and the version in the
+   README.
+7. Verify deletion before autosave and rerun the browser suite on both
+   deployments. Review changes to the workflow table and baselines.
+8. Run Task 40 on the alpha candidate.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
 can proceed alongside this work. Keep each shared route, contract file or
@@ -101,6 +111,10 @@ the gateway's refusal to return the key and the unfiltered
 - Task 32 already exercises version-checked editing and stale-edit recovery.
   The Task 23 contract proofs it waited on are complete.
 - The browser portion of 37 uses the sign-in flow verified in 32.
+- Steps 2 to 5 can proceed while the retry investigation is open. Try to capture
+  the request sequence on the current pin so the same
+  case can run against the new pin. Include the deletion regression in
+  the update review before accepting the new pin.
 - 39 uses both deployments from 32. Each new journey needs the API calls
   it exercises. Group membership removal and file permission checks already
   run. Task 40 follows the full workflow inventory in 39. Run F1 to F4 for

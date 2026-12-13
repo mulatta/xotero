@@ -164,8 +164,9 @@ Deliverables:
 
 Exit criteria for alpha:
 
-- Required Profile A contracts and any other calls needed by the pinned Web
-  Library 1.8.3 are proven for every active user workflow in Task 39.
+- The required Profile A contracts and all other calls that the
+  candidate's pinned Web Library needs are proven for every active
+  workflow of Task 39.
 - Two users have isolated personal libraries.
 - Two users can collaborate in one private group library.
 - Owner/admin/member behavior matches captured upstream contracts.
@@ -459,7 +460,7 @@ needs, MCP, OCI and Compose follow alpha entry.
 - [ ] 39. Exercise the authenticated Web Library workflows
   - The [browser support table](TESTING.md#verified-web-library-workflows)
     lists workflows verified on both HTTPS deployments.
-  - Inventory the active features of Web Library 1.8.3. Record a browser
+  - Inventory the active features of the pinned client. Record a browser
     result for each feature in personal and private group libraries wherever
     the UI offers it. Check rendered data against the API response and stored
     state. Test the permission denial for actions the user cannot perform.
@@ -479,6 +480,32 @@ needs, MCP, OCI and Compose follow alpha entry.
   - Both deployments save all six annotation types on a personal PDF.
     After reload, the tests compare the saved positions, selected words
     and text with what the reader submitted.
+  - Reproduce [repeated attachment URL requests](UPSTREAM.md#repeated-attachment-url-requests)
+    in the Reader on Web Library 1.8.3. Check that a failed lookup stops
+    without further user input and that another attachment still opens.
+    Web Library 1.8.4 keeps the Reader code, so the update does not stop
+    the retries. Decide whether a package patch limits them.
+  - Log the status, duration, response size and pool wait of each request.
+    xotero logs the method and path of each request and the status of
+    some failures. The [demo diagnostics](TESTING.md#demo-diagnostics)
+    need the other fields.
+    Decide whether every deployment logs them or only the demo.
+  - Profile a slow open in the demo with the
+    [Reader measurements](TESTING.md#demo-diagnostics). The
+    [21 MB VM sample](TESTING.md#large-pdf-open) spent about three seconds
+    between download completion and first paint on the first open.
+    Measure Reader setup and page rendering separately before choosing
+    between earlier initialization and partial reads.
+  - Check the contents of a PDF downloaded with annotations. Reopening
+    the stored PDF in the Reader only verifies the saved annotation data.
+  - Before Task 40, update the client to a release containing
+    [dc3401f6](https://github.com/zotero/web-library/commit/dc3401f6ee87f9e378e93dc1a5ac9a696289811f).
+    Web Library 1.8.4 includes the fix. Defer the deletion fix to that
+    update. Rebase each `web-library-*.patch`. Update the `WEB` source
+    entry in `contracts/data/web-api.json` and
+    `contracts/data/coverage.json`, and the version in the README.
+    Remove a package patch only when its regression passes without it. Rerun both browser suites with the candidate package and review
+    the [Reader checks](TESTING.md#remaining-browser-journeys).
   - Both deployments find newly indexed text after reloading an empty
     Everything search. The same-origin check also simulates the start of
     a rebuild to exercise the client's automatic refresh.

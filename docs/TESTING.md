@@ -248,6 +248,40 @@ the API result and stored state for writes.
 | Lookup and recognition | Keep the outage and recovery checks for recognition, DOI lookup and RIS import. | Keep identifier and RIS imports, recognition and undo, and read-only access in the matrix. |
 | Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
 
+For the Reader, check the following cases on both deployments.
+
+- Download a PDF with annotations and inspect the exported file for the
+  expected marks and note text independently of the Reader's saved state.
+- When updating Web Library, save one PDF note, create a second and delete
+  it before autosave. Confirm the second note had no save request before
+  deletion. Check for a warning or uncaught exception and fail on either.
+  Reload and verify that only the first note remains in the UI and API.
+- For [repeated attachment URL requests](UPSTREAM.md#repeated-attachment-url-requests),
+  fail a lookup while the Reader is open, the path the source leaves
+  unbounded. Trace the browser action that starts the requests and count
+  lookups per attachment. Exercise `401` and `404` separately. Check that requests stop while the
+  browser is idle and that a different accessible PDF still opens.
+
+#### Demo diagnostics
+
+For a slow open, capture one first open and one reopen of the same
+synthetic PDF. Record file size, cache state, signing lifetime and whether
+the file opened in a new tab. Start at the user's click and measure time
+to the URL lookup, the lookup itself, first byte, end of transfer, Reader
+initialization and first visible page. Compare the demo's 120-second
+lifetime with the [300-second cache test](#large-pdf-open) in isolation.
+[ADR 0005](adr/0005-reused-signed-downloads.md) explains why the default
+leaves no reuse window. Compare network bytes as well as time to paint.
+
+For a retry loop, correlate browser exceptions and initiating actions
+with request counts by route, status, duration, response size and pool
+wait. xotero logs the method and path of a request and the status of
+some failures, so add the other fields first. Distinguish the open file
+from other tabs using temporary labels.
+Keep summaries local. Omit document contents, object keys, signed URLs,
+cookies and tokens. Replay failures with synthetic data before adding
+a regression to the browser suite.
+
 ### Performance comparisons
 
 Compare the candidate with main on the same worker class, deployment
