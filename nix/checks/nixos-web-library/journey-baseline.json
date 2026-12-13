@@ -883,6 +883,43 @@
           41.9
         ]
       },
+      "library_copy": {
+        "requests": {
+          "api-read": [
+            98,
+            100
+          ],
+          "api-write": [
+            20,
+            20
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            7,
+            7
+          ],
+          "static": [
+            306,
+            314
+          ],
+          "storage": [
+            15,
+            15
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          28.98,
+          29.81,
+          29.04
+        ]
+      },
       "manual_parent": {
         "requests": {
           "api-read": [
@@ -2462,6 +2499,43 @@
         "seconds": [
           42.12,
           41.72
+        ]
+      },
+      "library_copy": {
+        "requests": {
+          "api-read": [
+            95,
+            102
+          ],
+          "api-write": [
+            19,
+            20
+          ],
+          "document": [
+            5,
+            5
+          ],
+          "session": [
+            7,
+            7
+          ],
+          "static": [
+            306,
+            310
+          ],
+          "storage": [
+            15,
+            15
+          ],
+          "stream": [
+            4,
+            4
+          ]
+        },
+        "seconds": [
+          28.77,
+          28.19,
+          28.1
         ]
       },
       "manual_parent": {

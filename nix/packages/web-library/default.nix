@@ -105,6 +105,7 @@ buildNpmPackage {
     ../../patches/web-library-reader-deletion.patch
     ../../patches/web-library-group-access.patch
     ../../patches/web-library-parent-items.patch
+    ../../patches/web-library-copy-items.patch
   ];
   inherit (WEB) version;
   nodejs = nodejs_24;

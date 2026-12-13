@@ -1,0 +1,147 @@
+--- a/src/js/actions/items-read.js
++++ b/src/js/actions/items-read.js
+@@ -298 +298 @@
+-	return async (dispatch, getState) => {
++	return async dispatch => {
+@@ -302,3 +302,5 @@
+-		await dispatch(fetchItems('CHILD_ITEMS', { itemKey }, { ...queryOptions, start: pointer, limit }, overrides));
+-		const state = getState();
+-		const totalResults = state.libraries[state.current.libraryKey]?.itemsByParent[itemKey]?.totalResults ?? 0;
++		const first = await dispatch(fetchItems('CHILD_ITEMS', { itemKey }, { ...queryOptions, start: pointer, limit }, overrides));
++		if(!first) {
++			return;
++		}
++		const { totalResults } = first;
+@@ -317 +319,4 @@
+-		await Promise.all(requests);
++		const pages = await Promise.all(requests);
++		if(pages.every(Boolean)) {
++			return [first, ...pages].flatMap(page => page.items);
++		}
+--- a/src/js/actions/items-write.js
++++ b/src/js/actions/items-write.js
+@@ -1102,3 +1102,7 @@
+-			const targetItemKeys = newItems.filter(i => !['attachment', 'annotation'].includes(i.itemType)).map(i => i.key);
+-			if (targetItemKeys.length) {
+-				dispatch(storeRelationInSource(itemKeys, targetItemKeys, sourceLibraryKey, targetLibraryKey));
++			const linkedItems = newItems
++				.map((item, index) => ({ source: itemKeys[index], target: item.key, itemType: item.itemType }))
++				.filter(({ itemType }) => !['attachment', 'annotation'].includes(itemType));
++			if(linkedItems.length) {
++				dispatch(storeRelationInSource(
++					linkedItems.map(item => item.source), linkedItems.map(item => item.target), sourceLibraryKey, targetLibraryKey
++				));
+@@ -1112,20 +1115,0 @@
+-		const registerUploadsPromises = newItems.map(async (newItem, index) => {
+-			if(newItem.itemType !== 'attachment') {
+-				return Promise.resolve();
+-			}
+-			const oldItem = oldItems[index];
+-
+-			const { mtime, md5, filename } = oldItem;
+-			const fileSize = oldItem?.[Symbol.for('links')]?.enclosure?.length;
+-
+-			if(!mtime || !md5 || !filename || !fileSize) {
+-				return Promise.resolve();
+-			}
+-
+-			return await api(config.apiKey, config.apiConfig)
+-				.library(targetLibraryKey)
+-				.items(newItem.key)
+-				.registerAttachment(filename, fileSize, mtime, md5)
+-				.post();
+-		}).filter(Boolean);
+-
+@@ -1138,2 +1122,29 @@
+-			const responses = (await Promise.all(registerUploadsPromises)).filter(Boolean);
+-			responses.sort((a, b) => a.getVersion() - b.getVersion());
++			const responses = [];
++			for(const [index, item] of newItems.entries()) {
++				const source = oldItems[index];
++				const enclosure = source[Symbol.for('links')]?.enclosure;
++				if(item.itemType !== 'attachment' || !enclosure) {
++					continue;
++				}
++
++				const location = await api(config.apiKey, config.apiConfig)
++					.library(sourceLibraryKey)
++					.items(source.key)
++					.attachmentUrl()
++					.get();
++				const download = await fetch(location.getData(), { credentials: 'omit' });
++				if(!download.ok) {
++					throw new Error('Attachment download failed: ' + download.status);
++				}
++				const bytes = await download.arrayBuffer();
++				if(enclosure.length != null && bytes.byteLength !== enclosure.length) {
++					throw new Error('Attachment size changed during copy');
++				}
++				const zip = enclosure.length == null ? { zipFilename: item.key + '.zip', md5sum: source.md5 } : {};
++				const response = await api(config.apiKey, config.apiConfig)
++					.library(targetLibraryKey)
++					.items(item.key)
++					.attachment(source.filename, bytes, source.mtime)
++					.post(undefined, zip);
++				responses.push(response);
++			}
+@@ -1179,3 +1190,6 @@
+-				await dispatch(fetchAllChildItems(ik, null, { current: { libraryKey: sourceLibraryKey }}));
+-				const childItemsKeys = get(getState(), ['libraries', sourceLibraryKey, 'itemsByParent', ik, 'keys'], []);
+-				if(childItemsKeys && childItemsKeys.length) {
++				const children = await dispatch(fetchAllChildItems(ik, null, { current: { libraryKey: sourceLibraryKey } }));
++				if(!children) {
++					throw new Error('Could not load child items');
++				}
++				if(children.length) {
++					const childItemsKeys = children.map(child => child.key);
+@@ -1195 +1209 @@
+-									new RegExp(`data-attachment-key=(?:"|')${oldChildItem.key}(?:"|')`),
++									new RegExp(`data-attachment-key=(?:"|')${oldChildItem.key}(?:"|')`, 'gi'),
+@@ -1262 +1276 @@
+-				const { response } = await postItemsMultiPatch(getState, multiPatch);
++				const { response } = await postItemsMultiPatch(getState, multiPatch, sourceLibraryKey);
+@@ -1540,2 +1554,31 @@
+-const chunkedCopyToLibrary = (itemKeys, sourceLibraryKey, ...args) => {
+-	return async dispatch => {
++const checkCopyPermissions = (itemKeys, libraryKey) => {
++	return async (dispatch, getState) => {
++		const failed = 'Could not check attachments. No items were copied.';
++		const keys = new Set(itemKeys);
++		for(const key of keys) {
++			const item = getState().libraries[libraryKey].items[key];
++			if(!item) {
++				return failed;
++			}
++			if(item.itemType === 'attachment') {
++				if(['imported_file', 'imported_url', 'embedded_image'].includes(item.linkMode)) {
++					return 'You cannot upload files to this group. No items were copied.';
++				}
++				continue;
++			}
++			if(item.itemType === 'annotation') {
++				continue;
++			}
++			const children = await dispatch(fetchAllChildItems(key, null, { current: { libraryKey } }));
++			if(!children) {
++				return failed;
++			}
++			for(const child of children) {
++				keys.add(child.key);
++			}
++		}
++	};
++};
++
++const chunkedCopyToLibrary = (itemKeys, sourceLibraryKey, targetLibraryKey, targetCollectionKey) => {
++	return async (dispatch, getState) => {
+@@ -1555 +1598,9 @@
+-			await dispatch(chunkedAction(copyToLibrary, itemKeys, sourceLibraryKey, ...args));
++			const target = getState().config.libraries.find(library => library.key === targetLibraryKey);
++			if(!target.isFileUploadAllowed) {
++				const error = await dispatch(checkCopyPermissions(itemKeys, sourceLibraryKey));
++				if(error) {
++					dispatch({ type: ERROR_REGISTER_FILE_ATTACHMENTS, error });
++					return;
++				}
++			}
++			await dispatch(chunkedAction(copyToLibrary, itemKeys, sourceLibraryKey, targetLibraryKey, targetCollectionKey));

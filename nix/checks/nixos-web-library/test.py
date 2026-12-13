@@ -1012,6 +1012,11 @@ with subtest("A group owner pastes an image and a viewer reads it"):
         f"cd /etc/xotero-test && python -m note_images {shlex.quote(api_origin)} --group"
     )
 
+with subtest("A reader copies books, notes and files between libraries"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m library_copy {shlex.quote(api_origin)}"
+    )
+
 with subtest("The Zotero Reader renders the first page of a large PDF"):
     override = "/run/systemd/system/xotero.service.d/large-pdf.conf"
     machine.succeed(
