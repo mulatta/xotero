@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import UI_ORIGIN, launch_browser, web_get
+from origin_links import UI_ORIGIN, launch_browser, open_stored_file, web_get
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
 STORAGE = "http://127.0.0.1:9000/zotero"
@@ -61,6 +61,7 @@ def check_replacement(
     ], observed
     metadata, approval, storage, registration = writes
     patch = metadata.request.post_data_json
+    assert isinstance(patch, dict)
     assert {k: patch[k] for k in ("filename", "title", "contentType")} == {
         "filename": FILENAME,
         "title": FILENAME,
@@ -120,29 +121,12 @@ def check_replacement(
         "length": len(REPLACEMENT),
     }
 
-    with page.expect_response(
-        lambda r: (
-            r.url.partition("?")[0] == file_url + "/view/url"
-            and r.request.method == "GET"
-        )
-    ) as view:
-        page.reload()
-        expect(row).to_have_attribute("aria-selected", "true")
-        expect(row.get_by_text(FILENAME, exact=True)).to_be_visible()
-    assert view.value.status == 200, view.value.status
-    assert view.value.headers["cache-control"] == "no-store"
-    signed_url = view.value.text()
-    assert signed_url.startswith(STORAGE + "/")
+    page.reload()
+    expect(row).to_have_attribute("aria-selected", "true")
+    expect(row.get_by_text(FILENAME, exact=True)).to_be_visible()
     download = page.get_by_role("button", name="Download Attachment", exact=True)
-    expect(download).to_have_attribute("href", signed_url)
-    with page.context.expect_event(
-        "response",
-        predicate=lambda r: r.url == signed_url and r.request.method == "GET",
-    ) as downloaded:
-        download.click()
-    assert downloaded.value.status == 200, downloaded.value.status
-    assert PRIVATE_HEADERS.isdisjoint(downloaded.value.request.all_headers())
-    assert downloaded.value.body() == REPLACEMENT
+    _, downloaded = open_stored_file(page, file_url, download.click, REPLACEMENT)
+    assert downloaded.url.startswith(STORAGE + "/")
     return {
         "key": key,
         "version": version,
@@ -150,7 +134,7 @@ def check_replacement(
             [method, urlsplit(url).path, status] for method, url, status in observed
         ],
         "stale": stale_status,
-        "download": downloaded.value.status,
+        "download": downloaded.status,
         "downloadBytes": len(REPLACEMENT),
     }
 

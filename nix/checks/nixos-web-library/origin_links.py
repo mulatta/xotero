@@ -8,10 +8,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 from urllib.parse import parse_qs, urlsplit
 
+from journey_metrics import STORAGE_ORIGIN
 from playwright.sync_api import (
     Browser,
     BrowserContext,
@@ -67,6 +69,46 @@ def check_session_read(request: Request, api_origin: str) -> None:
     assert "__Host-xotero-session=" in headers.get("cookie", "")
     assert (CREDENTIALS & headers.keys()) == {"cookie"}
     assert "key" not in parse_qs(urlsplit(request.url).query, keep_blank_values=True)
+
+
+def open_stored_file(
+    page: Page, file_url: str, action: Callable[[], None], expected: bytes
+) -> tuple[Response, Response]:
+    with (
+        page.expect_response(
+            lambda r: (
+                r.request.method == "GET"
+                and r.url.partition("?")[0] == file_url + "/view/url"
+            )
+        ) as view,
+        page.context.expect_page() as preview,
+        page.context.expect_event(
+            "response",
+            predicate=lambda r: (
+                r.request.method == "GET" and r.url.startswith(STORAGE_ORIGIN + "/")
+            ),
+        ) as stored,
+    ):
+        action()
+    assert (
+        view.value.status == 200
+        and view.value.header_value("cache-control") == "no-store"
+    )
+    query = parse_qs(urlsplit(view.value.url).query, keep_blank_values=True)
+    assert query.get("format", ["json"]) == ["json"]
+    check_session_read(view.value.request, file_url.partition("/xotero/web/api/")[0])
+    response = stored.value
+    assert response.status == 200, response.status
+    assert response.url == view.value.text()
+    headers = response.request.all_headers()
+    assert CREDENTIALS.isdisjoint(headers) and "referer" not in headers
+    preview.value.wait_for_url(
+        lambda url: url == response.url, wait_until="domcontentloaded"
+    )
+    assert preview.value.evaluate("window.opener === null")
+    assert response.body() == expected
+    preview.value.close()
+    return view.value, response
 
 
 def matches_search(

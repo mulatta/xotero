@@ -1,0 +1,179 @@
+--- a/src/js/component/item-details/attachment-details.jsx
++++ b/src/js/component/item-details/attachment-details.jsx
+@@ -1 +1 @@
+-import { memo, Fragment, useCallback, useEffect, useRef, useId, useState } from 'react';
++import { memo, Fragment, useCallback, useRef, useId, useState } from 'react';
+@@ -5 +5 @@
+-import { useFocusManager, useForceUpdate } from 'web-common/hooks';
++import { useFocusManager } from 'web-common/hooks';
+@@ -8 +8 @@
+-import { isReaderCompatibleBrowser, get } from 'utils';
++import { isReaderCompatibleBrowser, get, openStoredFile } from 'utils';
+@@ -18 +17,0 @@
+-	const timeoutRef = useRef(null);
+@@ -25,4 +23,0 @@
+-	const isFetchingUrl = useSelector(state => get(state, ['libraries', libraryKey, 'attachmentsUrl', attachmentKey, 'isFetching'], false));
+-	const isUploading = useSelector(state => get(state, ['libraries', libraryKey, 'attachmentsUrl', attachmentKey, 'isUploading'], false));
+-	const url = useSelector(state => get(state, ['libraries', libraryKey, 'attachmentsUrl', attachmentKey, 'url']));
+-	const timestamp = useSelector(state => get(state, ['libraries', libraryKey, 'attachmentsUrl', attachmentKey, 'timestamp'], 0));
+@@ -56,2 +50,0 @@
+-	const urlIsFresh = url && Date.now() - timestamp < 60000;
+-	const forceRerender = useForceUpdate();
+@@ -87,0 +81,4 @@
++	const handleDownload = useCallback(() => {
++		openStoredFile(dispatch(getAttachmentUrl(attachmentKey)), attachment.contentType);
++	}, [attachment.contentType, attachmentKey, dispatch]);
++
+@@ -106 +102,0 @@
+-		clearTimeout(timeoutRef.current); // prevent any URL refreshes during the upload. Once it completes, another effect dispatches `getAttachmentUrl`
+@@ -114,16 +109,0 @@
+-	useEffect(() => {
+-		if(urlIsFresh) {
+-			const urlExpiresTimestamp = timestamp + 60000;
+-			const urlExpriesFromNow = urlExpiresTimestamp - Date.now();
+-			clearTimeout(timeoutRef.current);
+-			timeoutRef.current = setTimeout(forceRerender, urlExpriesFromNow);
+-		}
+-		return () => clearTimeout(timeoutRef.current);
+-	}, [forceRerender, urlIsFresh, timestamp, attachmentKey, dispatch, isFetchingUrl]);
+-
+-	useEffect(() => {
+-		if (!urlIsFresh && !isFetchingUrl && !isUploading && hasURL) {
+-			dispatch(getAttachmentUrl(attachmentKey));
+-		}
+-	}, [attachmentKey, isFetchingUrl, urlIsFresh, dispatch, hasURL, isUploading]);
+-
+@@ -208,2 +188 @@
+-								href={ url }
+-								rel="noreferrer"
++								onClick={handleDownload}
+@@ -211 +189,0 @@
+-								target="_blank"
+@@ -213 +190,0 @@
+-								tag="a"
+@@ -220 +197,2 @@
+-					<a
++					<button
++						type="button"
+@@ -222,3 +200 @@
+-						href={url}
+-						rel="noreferrer"
+-						role="button"
++						onClick={handleDownload}
+@@ -226 +201,0 @@
+-						target="_blank"
+@@ -231 +206 @@
+-					</a>
++					</button>
+--- a/src/js/actions/items-read.js
++++ b/src/js/actions/items-read.js
+@@ -219 +219 @@
+-			const isURLFresh = !forceFresh && (attachmentURLdata && Date.now() - attachmentURLdata.timestamp < 60000);
++			const isFetching = !forceFresh && attachmentURLdata?.isFetching;
+@@ -221 +221 @@
+-			const promise = (isURLFresh && isPromise) ? attachmentURLdata.promise : api(state.config.apiKey, state.config.apiConfig)
++			const promise = (isFetching && isPromise) ? attachmentURLdata.promise : api(state.config.apiKey, state.config.apiConfig)
+--- a/src/js/utils.js
++++ b/src/js/utils.js
+@@ -466 +466 @@
+-const openDelayedURL = getURLPromise => {
++const openDelayedURL = (getURLPromise, navigate = (tab, url) => { tab.location = url; }) => {
+@@ -473 +473 @@
+-	getURLPromise.then(url => {
++	return getURLPromise.then(url => {
+@@ -475 +475 @@
+-			windowReference.location = url;
++			navigate(windowReference, url);
+@@ -479,3 +479 @@
+-	});
+-
+-	getURLPromise.catch(() => windowReference.close());
++	}, () => windowReference.close());
+@@ -483,0 +482,19 @@
++const openStoredFile = (getURLPromise, contentType) => {
++	const navigate = (tab, url) => {
++		const link = tab.document.createElement('a');
++		link.href = url;
++		link.rel = 'noreferrer';
++		if (tab === window) {
++			link.download = '';
++		} else {
++			tab.opener = null;
++		}
++		link.click();
++	};
++
++	if (contentType && !['application/octet-stream', 'application/zip'].includes(contentType)) {
++		return openDelayedURL(getURLPromise, navigate);
++	}
++	return getURLPromise.then(url => url && navigate(window, url), error => console.error(error));
++};
++
+@@ -649,0 +667 @@
++	openStoredFile,
+--- a/src/js/component/item-details/attachments.jsx
++++ b/src/js/component/item-details/attachments.jsx
+@@ -8 +8 @@
+-import { useFocusManager, useForceUpdate } from 'web-common/hooks';
++import { useFocusManager } from 'web-common/hooks';
+@@ -21 +21 @@
+-import { get, getScrollContainerPageCount, getUniqueId, isReaderCompatibleBrowser, openDelayedURL, stopPropagation, sortByKey } from '../../utils';
++import { get, getScrollContainerPageCount, getUniqueId, isReaderCompatibleBrowser, openStoredFile, stopPropagation, sortByKey } from '../../utils';
+@@ -62,2 +61,0 @@
+-	const url = useSelector(state => get(state, ['libraries', libraryKey, 'attachmentsUrl', itemKey, 'url']));
+-	const timestamp = useSelector(state => get(state, ['libraries', libraryKey, 'attachmentsUrl', itemKey, 'timestamp'], 0));
+@@ -67 +64,0 @@
+-	const urlIsFresh = url && (Date.now() - timestamp) < 60000;
+@@ -69,2 +65,0 @@
+-	const forceRerender = useForceUpdate();
+-	const timeout = useRef(null);
+@@ -104,2 +99,2 @@
+-		openDelayedURL(dispatch(tryGetAttachmentURL(key)));
+-	}, [dispatch, isFetchingUrl]);
++		openStoredFile(dispatch(tryGetAttachmentURL(key)), attachment.contentType);
++	}, [attachment.contentType, dispatch, isFetchingUrl]);
+@@ -133,10 +127,0 @@
+-	useEffect(() => {
+-		if (urlIsFresh) {
+-			const urlExpiresTimestamp = timestamp + 60000;
+-			const urlExpriesFromNow = urlExpiresTimestamp - Date.now();
+-			clearTimeout(timeout.current);
+-			timeout.current = setTimeout(forceRerender, urlExpriesFromNow);
+-			return () => clearTimeout(timeout.current);
+-		}
+-	}, [forceRerender, url, timestamp]); // eslint-disable-line react-hooks/exhaustive-deps
+-
+@@ -187,13 +171,0 @@
+-					) : urlIsFresh ? (
+-						<a
+-							className="btn btn-icon"
+-							href={url}
+-							onClick={stopPropagation}
+-							rel="noreferrer"
+-							role="button"
+-							tabIndex={-3}
+-							target="_blank"
+-							title={isReaderCompatible ? "Download (no annotations)" : "Download Attachment"}
+-						>
+-							<Icon type={`${iconSize}/open-link`} width={iconSize} height={iconSize} />
+-						</a>
+@@ -201 +173,2 @@
+-						<a
++						<button
++							type="button"
+@@ -204 +176,0 @@
+-							role="button"
+@@ -209 +181 @@
+-						</a>
++						</button>
+--- a/src/js/actions/attachments.js
++++ b/src/js/actions/attachments.js
+@@ -3 +3 @@
+-import { cleanURL, get, getDOIURL, getItemFromApiUrl, openDelayedURL } from '../utils';
++import { cleanURL, get, getDOIURL, getItemFromApiUrl, openDelayedURL, openStoredFile } from '../utils';
+@@ -98 +98 @@
+-				return openDelayedURL(dispatch(getAttachmentUrl(attachmentItemKey)));
++				return openStoredFile(dispatch(getAttachmentUrl(attachmentItemKey)), attachment.attachmentType);
+@@ -133 +133 @@
+-				return openDelayedURL(dispatch(getAttachmentUrl(attachmentItemKey)));
++				return openStoredFile(dispatch(getAttachmentUrl(attachmentItemKey)), item.contentType);

@@ -9,7 +9,13 @@ from time import monotonic, sleep
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from column_order import check_column_order
-from origin_links import UI_ORIGIN, check_session_read, launch_browser, web_get
+from origin_links import (
+    UI_ORIGIN,
+    check_session_read,
+    launch_browser,
+    open_stored_file,
+    web_get,
+)
 from parent_attachment import FILENAME, check_parent_upload
 from personal_notes import EDITOR_PATH
 from playwright.sync_api import (
@@ -299,32 +305,12 @@ def check_navigation(page: Page, api_origin: str) -> None:
     expect(page).to_have_url(group_root + "/item-list")
     expect(rows).to_have_count(len(group_items))
 
-    with page.expect_response(get(file_path + "/view/url")) as view:
-        group_attachment.get_by_text("Group attachment", exact=True).click()
-    assert view.value.status == 200
-    assert view.value.header_value("cache-control") == "no-store"
-    signed_url = view.value.text()
-    storage = urlsplit(signed_url)
-    assert (storage.scheme, storage.netloc, storage.path) == (
-        "http",
-        "127.0.0.1:9000",
-        "/zotero/group-notes.txt",
-    )
+    group_attachment.get_by_text("Group attachment", exact=True).click()
     download = page.get_by_role("button", name="Download Attachment", exact=True)
-    expect(download).to_have_attribute(
-        "href", re.compile(r"^http://127\.0\.0\.1:9000/zotero/group-notes\.txt\?")
-    )
-    with page.context.expect_event(
-        "response",
-        predicate=lambda response: (
-            response.request.method == "GET" and response.url == signed_url
-        ),
-    ) as downloaded:
-        download.click()
-    assert downloaded.value.status == 200
-    body = downloaded.value.body()
-    assert body == b"group notes", body
-    downloaded.value.frame.page.close()
+    body = b"group notes"
+    view, downloaded = open_stored_file(page, api + file_path, download.click, body)
+    storage = urlsplit(downloaded.url)
+    assert storage.path == "/zotero/group-notes.txt"
 
     [shared] = [item for item in entries if item["key"] == "GRPBQQK2"]
     assert shared["library"]["links"]["alternate"] == group_links["alternate"]
@@ -373,10 +359,10 @@ def check_navigation(page: Page, api_origin: str) -> None:
                 "backUrl": back_url,
                 "backKeys": restored_keys,
                 "download": {
-                    "view": view.value.url,
-                    "viewStatus": view.value.status,
+                    "view": view.url,
+                    "viewStatus": view.status,
                     "storagePath": storage.path,
-                    "status": downloaded.value.status,
+                    "status": downloaded.status,
                     "bytes": len(body),
                 },
             }

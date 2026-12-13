@@ -322,7 +322,7 @@ with subtest("A reader adds and removes a personal item from a collection"):
 if api_origin != "https://library.example.test":
     with subtest("Schema, group, and attachment links use the configured API"):
         machine.succeed(
-            f"python /etc/xotero-test/origin_links.py {shlex.quote(api_origin)}"
+            f"cd /etc/xotero-test && python -m origin_links {shlex.quote(api_origin)}"
         )
 
 attachment_parent_sql = """

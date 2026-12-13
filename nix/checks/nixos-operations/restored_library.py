@@ -141,23 +141,25 @@ def check_restored_library(origin, files):
         for key, digest in files:
             row = grid.locator(f'[role="row"][data-key="{key}"]')
             view_url = f"{origin}/xotero/web/api/users/101/items/{key}/file/view/url"
-            with page.expect_response(
-                lambda response: (
-                    response.request.method == "GET"
-                    and response.url.partition("?")[0] == view_url
-                )
-            ) as view:
-                row.click()
+            row.click()
+            link = page.get_by_role("button", name="Download Attachment", exact=True)
+            with (
+                page.expect_response(
+                    lambda response, view_url=view_url: (
+                        response.request.method == "GET"
+                        and response.url.partition("?")[0] == view_url
+                    )
+                ) as view,
+                page.expect_download() as pending,
+            ):
+                link.click()
             assert view.value.status == 200, view.value.status
             signed_url = view.value.text()
             target = urlsplit(signed_url)
             assert target.netloc == "restore:9000", target.netloc
             assert target.path.startswith("/restored-library/"), target.path
-            link = page.get_by_role("button", name="Download Attachment", exact=True)
-            expect(link).to_have_attribute("href", signed_url)
-            with page.expect_download() as pending:
-                link.click()
             download = pending.value
+            assert len(context.pages) == 1
             assert download.url == signed_url, key
             assert hashlib.sha256(download.path().read_bytes()).hexdigest() == digest, (
                 key

@@ -16,6 +16,7 @@ from origin_links import (
     NetworkResponse,
     launch_browser,
     matches_search,
+    open_stored_file,
     response_record,
 )
 from playwright.sync_api import (
@@ -367,15 +368,21 @@ try:
     with tempfile.TemporaryDirectory() as browser_data, sync_playwright() as playwright:
         browser = launch_browser(playwright, browser_data)
         context = browser.new_context(service_workers="block")
-        signed_url = ""
+        storage_reads: list[str] = []
         context.on("response", record)
 
         def check_destination(request: Request) -> None:
             if urlsplit(request.url).scheme not in {"http", "https"}:
                 return
-            if (signed_url and request.url == signed_url) or (
-                request.method == "POST" and request.url == storage_post_url
+            if (
+                request.method == "GET"
+                and request.url.partition("?")[0]
+                == storage_origin + "/zotero/notes.txt"
             ):
+                storage_reads.append(request.url)
+                assert private_headers.isdisjoint(request.all_headers())
+                return
+            if request.method == "POST" and request.url == storage_post_url:
                 headers = request.all_headers()
                 assert private_headers.isdisjoint(headers)
                 return
@@ -1047,38 +1054,12 @@ try:
             "type": "text/plain",
         }, attachment["links"]
         attachment_row = library.locator('[role="row"][data-key="WEBATT22"]')
-        with page.expect_response(
-            lambda r: (
-                r.request.method == "GET"
-                and r.url.split("?", 1)[0] == file_url + "/view/url"
-            )
-        ) as view:
-            attachment_row.get_by_text("Browser attachment", exact=True).click()
-        assert view.value.status == 200
-        assert view.value.header_value("cache-control") == "no-store"
-        signed_url = view.value.text()
+        title_cell = attachment_row.get_by_text("Browser attachment", exact=True)
+        title_cell.click()
         download = page.get_by_role("button", name="Download Attachment", exact=True)
-        expect(download).to_have_attribute(
-            "href", re.compile(r"^http://127\.0\.0\.1:9000/zotero/notes\.txt\?")
-        )
-        with context.expect_event(
-            "response",
-            predicate=lambda r: r.request.method == "GET" and r.url == signed_url,
-        ) as downloaded:
-            download.click()
-        assert downloaded.value.status == 200
-        assert downloaded.value.body() == b"notes"
-        downloaded.value.frame.page.close()
+        _, downloaded = open_stored_file(page, file_url, download.click, b"notes")
 
-        view_path = library_path + "/items/WEBATT22/file/view/url"
-        signed_url = page.evaluate(
-            """async path => {
-                const res = await fetch(path, {credentials: "include"});
-                if (res.status !== 200) throw new Error('View URL status ' + res.status);
-                return res.text();
-            }""",
-            api_origin + view_path,
-        )
+        signed_url = downloaded.url
         parts = urlsplit(signed_url)
         assert (parts.scheme, parts.netloc, parts.path) == (
             "http",
@@ -1103,6 +1084,9 @@ try:
         assert expired is not None and expired.status == 403
         assert b"AccessDenied" in expired.body()
         storage_page.close()
+        _, reopened = open_stored_file(page, file_url, title_cell.dblclick, b"notes")
+        assert reopened.url != signed_url
+        assert storage_reads == [signed_url, signed_url, signed_url, reopened.url]
 
         if cross_origin:
             probe = page.evaluate(

@@ -3,8 +3,8 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import UI_ORIGIN, launch_browser, web_get
-from playwright.sync_api import APIRequestContext, Page, expect, sync_playwright
+from origin_links import UI_ORIGIN, launch_browser, open_stored_file, web_get
+from playwright.sync_api import APIRequestContext, Page, Route, expect, sync_playwright
 
 PARENT = "PARENT22"
 FILENAME = "Parent attachment.txt"
@@ -90,7 +90,7 @@ if __name__ == "__main__":
         page = context.new_page()
         page.goto(UI_ORIGIN)
         page.get_by_role("button", name="Sign in", exact=True).click()
-        check_parent_upload(
+        key = check_parent_upload(
             page,
             download,
             sys.argv[1] + "/xotero/web/api/users/101/items",
@@ -98,5 +98,20 @@ if __name__ == "__main__":
             "First source",
             ("ATTACH22", "First source appendix"),
         )
+        file_url = f"{sys.argv[1]}/xotero/web/api/users/101/items/{key}/file"
+        row = page.get_by_role("list", name="Attachments").locator(
+            f'[data-key="{key}"]'
+        )
+        action = row.get_by_title("Download Attachment", exact=True)
+
+        def release_after_open(route: Route) -> None:
+            if len(context.pages) == 1:
+                context.wait_for_event("page")
+            route.continue_()
+
+        page.route(file_url + "/view/url**", release_after_open, times=1)
+        for _ in range(2):
+            row.hover()
+            open_stored_file(page, file_url, action.click, PAYLOAD)
         download.dispose()
         browser.close()
