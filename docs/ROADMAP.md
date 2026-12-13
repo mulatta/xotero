@@ -182,7 +182,8 @@ Deliverables:
 - User-owned and scoped API keys
 - Personal libraries, private groups, memberships, and roles
 - Profile A user and group endpoints
-- Library-scoped PostgreSQL and S3 operations
+- Library-scoped PostgreSQL operations and S3 operations authorized through
+  a library
 - External pinned Web Library and a real browser gate
 - Initial backup and migration tooling
 
@@ -195,7 +196,8 @@ Exit criteria for alpha:
 - Two users can collaborate in one private group library.
 - Owner/admin/member behavior matches captured upstream contracts.
 - Metadata, files, full text, conflicts, and deletions pass Web Library E2E tests.
-- Cross-user and cross-library access tests fail closed.
+- Cross-user and cross-library access tests fail closed. Attachment bytes
+  shared by MD5 are the [stated exception](#upload-verification-in-the-bucket).
 - A fresh installation and recovery from a current-format backup are documented
   and verified. Earlier development databases are rejected before changes.
 
@@ -229,7 +231,8 @@ Deliverables:
 - API-key creation, revocation, rotation, and audit behavior
 - Group membership and role-transition hardening
 - Concurrent write and version-conflict tests
-- Cross-library object, file, and pre-signed URL isolation tests
+- Cross-library object, file, and pre-signed URL isolation tests, with
+  shared attachment bytes as the stated exception
 - Abuse limits and bounded resource usage
 - Larger realistic data and group workloads
 - Backup and restore drills across multiple users and groups
@@ -237,7 +240,8 @@ Deliverables:
 
 Stable-beta gate:
 
-- No known cross-user or cross-library isolation failure.
+- No known cross-user or cross-library isolation failure outside that
+  exception.
 - Role matrix and key-permission matrix have complete integration coverage.
 - Multi-device and multi-user conflict behavior matches upstream.
 - Migration and restore tests cover all supported beta releases.
@@ -320,6 +324,116 @@ Run the full matrix on deployment and client changes, on a schedule and on
 every candidate. Decide which changes require the present coverage on
 both deployments and who checks scheduled failures before reducing PR
 coverage.
+
+### Upload verification in the bucket
+
+Registration copies each upload and reads the copy to check its MD5. See
+[ADR 0003](adr/0003-direct-object-storage-uploads.md). The read sends every
+byte through xotero, so registration takes time in proportion to the file.
+The plan moves the check to the bucket. The signed POST policy carries an
+exact `Content-MD5` condition, and registration no longer copies or reads
+the object.
+
+A sandbox probe posted to the pinned RustFS with such a policy, signed by
+hand and through rust-s3. It ran each case once. The probe is on a
+prototype branch and is not merged.
+
+- RustFS stored a matching body. It rejected a body with another digest,
+  a changed field and an omitted field, and stored nothing. It stored a
+  matching 256 MiB body and rejected one that differed in one bit.
+- rust-s3 expresses the condition as a custom policy field.
+- `If-None-Match: *` as a form field does not limit a key to one write.
+  RustFS rejects the field unless the policy names it, and then stores a
+  second POST all the same. As a request header it does: the second POST
+  got `412` and the object stayed. A policy cannot require a header, and
+  a later POST without the header was stored. AWS documents
+  [conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+  for `PutObject`, `CompleteMultipartUpload` and `CopyObject`, not for a
+  form upload.
+- RustFS tests a policy's expiry when the request starts. A POST that
+  began before the expiry and ended five seconds after it was stored.
+- `HEAD` returned the hex MD5 as the `ETag` for a 17-byte and a 256 MiB
+  body.
+- A POST whose connection dropped halfway left no object one second
+  later.
+
+- [ ] Move the probe into the integration tests. Keep the cases that the
+  upload path relies on.
+- [x] Find where RustFS produces `InvalidAccessKeyId` for a failed policy
+  condition. Its gateway answers every unreadable or refused policy as an
+  unknown access key. See the [upstream bugs](UPSTREAM.md#upstream-bugs).
+- [ ] Patch the pinned gateway in Nix so that a failed policy condition
+  answers `AccessDenied`. The gateway is a Cargo git dependency of the
+  RustFS package, so check first that its vendored source can be patched.
+- [ ] Measure registration time for a large file before and after the
+  change.
+- [ ] Measure how long Web Library waits between the authorization and
+  the start of its POST. Set the longest time a request body may take on
+  the way to the bucket. The policy lifetime and the cleanup margin come
+  from these two numbers.
+- [ ] Write the ADR that replaces ADR 0003, then change the upload path.
+  Remove the staging key, the copy, the verification read at registration
+  and the staging cleanup. The PDF delta path keeps its verified read.
+- [ ] Rewrite the [upload checks](TESTING.md#upload-and-write-checks) for
+  the new states.
+
+**Decided.**
+
+- The policy names a key made from the MD5 of the uploaded bytes, and all
+  libraries share it. The dataserver
+  [names the object by its MD5](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Storage.inc.php#L771-L782)
+  in one bucket and keeps the references in its database. A repeated POST
+  can then only store bytes of that MD5, and the deployment stores a file
+  once. Deletion has to count a pending upload as a reference. The
+  [retirement queue](../xotero/src/store/files.rs) already deletes an
+  object only when no file row names its key. Registration now refuses a
+  key that the queue has claimed or deleted. A shared key has to accept
+  a new upload after its object was deleted.
+- An upload of bytes that the deployment already holds is answered
+  without a transfer, as on the dataserver. The new attachment gets a
+  file row that names the existing object. A registered object is then
+  written again only while the policy of its first upload lasts, or when
+  two uploads of one new file overlap.
+- No single-write condition. A policy cannot require one on the pinned
+  RustFS, and with a shared key it would fail the second of two uploads
+  of one new file.
+- Registration sends one `HEAD`. It checks that the object exists, that
+  it has the authorized size and that its `ETag` is the authorized MD5.
+  It keeps its checks of the pending row, the permission and the item.
+  The `ETag` comparison tests the bucket on every upload, so xotero runs
+  no check at startup. The integration test holds the bucket to the
+  requirement.
+- A policy lasts less than the 300 seconds of today. It has to cover
+  only the time until the POST starts, and a shorter lifetime narrows
+  the time in which its holder can store colliding bytes.
+- Cleanup deletes an upload that was never registered once the policy
+  lifetime, the longest time a request body may take and a margin have
+  passed. A slow POST can land after its policy expires, because RustFS
+  tests the expiry only when the request starts. Cleanup deletes the
+  object only when no file row and no other pending upload names it.
+
+**Trust boundary.** One deployment is one tenant. Sharing objects by MD5
+means that every account that may upload to some library is trusted with
+the file bytes of the whole deployment. The new ADR states this, and
+[DESIGN.md](DESIGN.md) does once the code changes.
+
+- An account that can make two files with one MD5 can make other
+  libraries receive the file it uploaded. MD5 collisions are cheap to
+  make.
+- An account that knows a file's MD5 can attach the file to its own item
+  and download it, and can learn whether the deployment holds it.
+- Items, notes, annotations and the permissions on them are not shared.
+  Only attachment bytes are.
+
+This narrows the isolation that the [release train](#release-train)
+requires, and its criteria name the exception. A request for another
+library's item or file stays refused. The bytes of a file are no longer
+private to its library.
+
+- [ ] Rewrite the [isolation checks](TESTING.md#role-and-isolation-coverage)
+  with the upload change. Two attachments with the same bytes then share
+  a storage key.
+
 ### Item write validation
 
 On an item write xotero checks `itemType`, `linkMode`, dates,
@@ -387,7 +501,8 @@ upstream fields.
   Follow the [nix-grpc-store example](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/nix/checks.nix)
   of checking that a known broken variant fails. That example samples
   with `quint run` and does not run TLC. Confirm first that
-  `quint verify --backend tlc` runs inside a Nix check.
+  `quint verify --backend tlc` runs inside a Nix check. Model the states
+  that remain after the [upload change](#upload-verification-in-the-bucket).
 - [ ] Exercise overlapping writes with a small set of keys as in
   [nixbot](https://github.com/mulatta/nixbot/blob/668d85f6c4a837f8e73e632b6a3b2ab0e0e6a4fa/nixbot/nixbot/tests/test_db_fuzz.py).
   Add short, reproducible cases to integration tests. Keep long randomized
