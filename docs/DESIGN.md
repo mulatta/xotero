@@ -103,16 +103,19 @@ identity key. Nothing reads the external identities at login, because
 xotero has no federated login. An account without a password cannot sign
 in.
 
-Accounts come from three places.
+Accounts come from two places, and both give the account a password.
 
-- `xotero init` registers the first instance administrator. It assigns the
-  user and personal library IDs and commits the credential, the role, the
-  audit record and the setup marker together.
+- `xotero init` registers the first instance administrator. It needs a
+  password and takes an external identity in addition. It assigns the user
+  and personal library IDs and commits the password, the identity if one
+  was given, the role, the audit record and the setup marker together.
 - `xotero user invite` creates an invitation. The invited person sets a
   password on xotero's invitation page, and that request creates the
   account.
-- An instance administrator creates an account with an external identity
-  through `/xotero/admin/users`.
+
+`POST /xotero/admin/users` creates no account and answers `409`. An account
+that an earlier version created with an external identity and no password
+stays in the database, and `xotero user set-password` gives it a password.
 
 `xotero user set-password` replaces a password. It clears the login lock
 and ends the account's sessions.
@@ -146,9 +149,11 @@ PostgreSQL on each request. These rules follow from that.
   use revokes the session.
 - Unlinking an external identity revokes nothing.
 - Five failed logins in a row lock the account for 15 minutes.
-- xotero keeps one enabled instance administrator who has a password or an
-  external identity. An administrator whose only credential is an external
-  identity counts, although that account cannot sign in yet.
+- xotero keeps one enabled instance administrator who has a password. An
+  administrator whose only credential is an external identity does not
+  count. Enabling an account and granting the administrator role need a
+  password too. The SQL function `xotero_has_sign_in_method` holds the
+  definition.
 
 xotero hands a session to a browser UI only through its own login page, and
 only at a redirect URI on an origin in `XOTERO_UI_ORIGINS` or at its own

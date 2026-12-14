@@ -427,11 +427,11 @@ access token in either header.
 | Request | Body | Response |
 | --- | --- | --- |
 | `GET /xotero/admin/users` | None | `200` with an array of users. |
-| `POST /xotero/admin/users` | `username`, `displayName`, `issuer`, `subject` | `201` with `userID` and `libraryID`. `409` when the username or the identity is taken, or an open invitation holds the username. |
+| `POST /xotero/admin/users` | Any | `409` with an empty body. The route creates no account. |
 | `PATCH /xotero/admin/users/<id>` | `displayName`, `disabled`, or both | `204`. `404`. `409`. |
 | `PUT /xotero/admin/users/<id>/instance-admin` | `enabled` | `204`. `404`. `409`. |
 | `POST /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. `409` when the identity belongs to another user. |
-| `DELETE /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. `409`. |
+| `DELETE /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. |
 | `GET /xotero/admin/users/<id>/keys` | None | `200` with the user's [key records](#api-keys). `404` for an unknown user. |
 | `DELETE /xotero/admin/users/<id>/keys/<keyId>` | None | `204`. `404` when the user has no such key. |
 | `/xotero/admin/groups` and below | As for [group management](#group-management) | As for group management. |
@@ -440,19 +440,19 @@ A user record has `userID`, `libraryID`, `username`, `displayName`,
 `disabled` and `instanceAdmin`. Bodies are JSON. A malformed body, an
 unknown field or a malformed ID returns `400`.
 
-- `POST /xotero/admin/users` creates an account with an external identity
-  and no password. xotero has no federated login yet, so such an account
-  cannot sign in. Create an account that can sign in with an
-  [invitation](#invitations).
+- `POST /xotero/admin/users` creates no account. A person signs in with a
+  password only, and the route takes none, so it answers `409` to an
+  instance administrator whatever the body holds. Create an account with
+  an [invitation](#invitations).
 - Disabling a user revokes the user's sessions and API keys. Enabling the
   user again restores neither. Unlinking an identity revokes nothing.
 - `409` protects reachability. xotero keeps one enabled instance
-  administrator who has a password or an external identity. It refuses to
-  disable that administrator, to take the role away, or to unlink the
-  administrator's only credential. It refuses to unlink the only credential
-  of an enabled account. It refuses to disable a user who owns a group, to
-  enable an account that has no credential, and to make such an account or
-  a disabled one an administrator.
+  administrator who has a password, and refuses to disable that
+  administrator or to take the role away. An external identity is not a
+  way to sign in, so it does not count, and unlinking one is never
+  refused. xotero refuses to disable a user who owns a group, to enable an
+  account that has no password, and to make such an account or a disabled
+  one an administrator.
 
 xotero writes an audit record for a request to `/xotero/me/keys`,
 `/xotero/groups` or `/xotero/admin`, also when it refuses the request for a

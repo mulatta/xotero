@@ -91,9 +91,10 @@ because it accepts only the cookie. No request to the API carried a cookie.
   that is already open is not affected.
 - Setting a password, by the user or by the administrator's command,
   revokes every session of that account.
-- The rule that keeps one reachable administrator counts an administrator
-  who can log in with a password, as it counts one with an external
-  identity.
+- The rule that keeps one reachable administrator counts only an enabled
+  administrator who can log in today. Until federated login exists, that
+  is an administrator with a password. An external identity alone does not
+  count, and xotero creates no account that has only one.
 - "Remember this device" keeps the refresh token after the browser closes.
 - The login page and an account page are part of xotero. The account page
   lists sessions and keys and revokes them.

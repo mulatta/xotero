@@ -336,15 +336,13 @@ What remains:
   verification at an interval, and the federated-only setting. A session
   already records how the user logged in and when it was last verified, so
   federated login adds no migration of sessions.
-- [ ] Until federated login exists, an account with an external identity
-  and no password cannot sign in. `POST /xotero/admin/users` and
-  `xotero init` with `--oidc-issuer` and `--oidc-subject` still create such
-  accounts. The plan kept the OIDC arguments of `xotero init` only until
-  the cookie session was removed. Decide whether both stay.
-- [ ] The rule that keeps one reachable administrator counts an
-  administrator whose only credential is an external identity. That
-  account cannot sign in yet, so a deployment can lose its last
-  administrator who can.
+- [ ] `POST /xotero/admin/users` creates no account and always answers
+  `409`, because it takes no password. Decide whether to remove the route
+  or keep it for federated login.
+- [ ] Federated login must widen `xotero_has_sign_in_method` to count a
+  linked identity, refuse again to unlink an account's last way to sign
+  in, and allow `xotero init` and the administration route to create an
+  account with an identity alone.
 - [ ] Self-registration behind a setting, which ADR 0008 names, does not
   exist. An invitation is the only way to add a user with a password.
 - [ ] Restate three browser journeys that only the removed reference check
