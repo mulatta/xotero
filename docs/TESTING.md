@@ -261,7 +261,7 @@ stored state for writes.
 
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
-| Sign-in and sessions | Keep the sign-in, refresh, sign-out and revocation checks. Add three link journeys: returning to a library link after signing in, the notice on a link to another user's library, and a tag's HTML link with a comma, percent sign, slash and plus sign in its name. | Keep the session replay and removal checks. |
+| Sign-in and sessions | Keep the sign-in, refresh, sign-out and revocation checks. Keep the three link journeys: returning to a library link after signing in, the notice on a link to another user's library, and a tag's HTML link with a comma, percent sign, slash and plus sign in its name. | Keep the session replay and removal checks. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Keep group edit, tag and collection checks in the matrix. Member self-removal is deferred. |
 | Attachments and reader | Keep the annotation and full-text refresh checks in the matrix. | Keep the group annotation and editing policy checks in the matrix. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | Keep the read-only member checks for selection exports, citations and collection bibliographies. |

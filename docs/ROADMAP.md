@@ -345,11 +345,6 @@ What remains:
   account with an identity alone.
 - [ ] Self-registration behind a setting, which ADR 0008 names, does not
   exist. An invitation is the only way to add a user with a password.
-- [ ] Restate three browser journeys that only the removed reference check
-  ran: returning to a library link after signing in, the notice on a link
-  to another user's library, and following a tag's alternate link. The
-  boot page implements all three. See the
-  [remaining journeys](TESTING.md#remaining-browser-journeys).
 - [ ] Rewrite the [contract data](../contracts/data/web-api.json) for the
   key, group and administration routes. Its entries still name the cookie
   session and the `X-Xotero-CSRF` header as the precondition. The data

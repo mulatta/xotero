@@ -11,7 +11,7 @@ the work goes in this order.
 1. Preparation, in parallel: step 3 of the upload change and the model
    crate of item validation.
 2. The [rest of the login change](#account-login-and-header-credentials):
-   the three link journeys and the contract data. The upload change and
+   the contract data. The upload change and
    item validation rewrite browser evidence and contract data too, so
    these go first.
 3. The upload change, one step at a time, with item validation beside
@@ -38,17 +38,13 @@ the trusted proxy path and the browser checks that existed for them.
 
 The open items are independent of each other.
 
-1. Restate the three link journeys in the browser check: returning to a
-   library link after signing in, the notice on a link to another user's
-   library, and a tag's alternate link.
-2. Rewrite the contract data for the key, group and administration routes,
+1. Rewrite the contract data for the key, group and administration routes,
    and add the login and account routes.
-3. Decide what `xotero init` and `POST /xotero/admin/users` do with an
-   external identity before federated login, and what the rule for the
-   last administrator counts.
-4. Show the time of the last password change and of a key's last use on
+2. Decide whether `POST /xotero/admin/users`, which now creates no
+   account, is removed or kept for federated login.
+3. Show the time of the last password change and of a key's last use on
    the account page.
-5. Check a connection limit for the stream at the proxy.
+4. Check a connection limit for the stream at the proxy.
 
 Federated login follows alpha as a beta entry condition. It lets an account
 with an external identity and no password sign in.
@@ -196,7 +192,7 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 32 | The HTTPS browser check with the UI and the API on separate origins, and its session and account journeys | Match browser and session checks to the Task 39 workflow table. Add the three [link journeys](TESTING.md#remaining-browser-journeys). |
+| 32 | The HTTPS browser check with the UI and the API on separate origins, and its session and account journeys | Match browser and session checks to the Task 39 workflow table. |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
 | 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Match the workflow table to the browser check and check each request class separately. |
 | 40 | Published support criteria and individual test evidence | Match Profile A and required Web Library calls to checks on one alpha candidate. Keep the production audits F1 to F4 separate. |

@@ -238,8 +238,8 @@ encodes a tag as one name because the pinned client decodes the
 [route parameters](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/common/state.js#L70-L80)
 before it splits and decodes the
 [tag list](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/common/navigation.js#L10-L12).
-No check opens a tag link in a browser. See the
-[remaining journeys](TESTING.md#remaining-browser-journeys).
+The Web Library check follows a tag's alternate link in a browser, with a
+comma, percent sign, slash and plus sign in the tag's name.
 
 ### Group item authors
 
