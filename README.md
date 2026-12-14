@@ -420,7 +420,7 @@ PostgreSQL and RustFS in the build sandbox.
 It runs PostgreSQL, RustFS, xotero, and Web Library behind nginx, with the
 boot page from `nixosModules.web-library`. Use it to try Web Library by hand.
 
-> **Warning.** The demo's proxy signs in every visitor as one fixture user, and
+> **Warning.** The demo has one account whose password is written below, and
 > its console logs in as root without a password. Its TLS
 > key, S3 credentials, and login key sit in the Nix store. Never expose it
 > beyond your machine or use it for production. PDF metadata recognition
@@ -429,13 +429,19 @@ boot page from `nixosModules.web-library`. Use it to try Web Library by hand.
 > `services.zotero.org`.
 
 Open <https://localhost:8443/>, accept the self-signed certificate, and press
-Sign in. The VM forwards two ports on the host's `127.0.0.1`: 8443 to nginx and
-19000 to RustFS. The browser downloads attachments straight from RustFS, so it
-needs both. The disk image `xotero-demo.qcow2` lands in the directory you run
-the command from and keeps the library across restarts. Delete it to start
-over, and also after you check out an older commit, since xotero refuses a
-database from a newer schema. The VM console runs in your terminal, and
-`poweroff` stops the VM.
+Sign in. The login page is served by xotero on <https://localhost:8444/>, so
+the browser asks you to accept the same certificate once more there. Sign in
+as `reader` with the password `xotero demo reader`.
+
+The VM forwards three ports on the host's `127.0.0.1`: 8443 to Web Library,
+8444 to xotero, and 19000 to RustFS. The browser calls xotero directly and
+downloads attachments straight from RustFS, so it needs all three. The disk
+image `xotero-demo.qcow2` lands in the directory you run the command from and
+keeps the library across restarts. Delete it to start over, and also whenever
+you move to a commit with a different schema, older or newer: until the first
+release xotero edits its schema in place and refuses a database made by
+another version of it. The VM console runs in your terminal, and `poweroff`
+stops the VM.
 
 xotero has no recognizer of its own, so the demo's nginx relays recognition
 to Zotero's service without the browser's cookies or credentials. That
@@ -443,11 +449,11 @@ service is not offered for third-party servers and may refuse the demo at
 any time; recognition then fails and nothing else changes. Deployments of
 the NixOS modules have no relay.
 
-To use the demo from another machine, forward both ports over SSH and open the
-same URL there:
+To use the demo from another machine, forward the three ports over SSH and
+open the same URL there:
 
 ```sh
-ssh -L 8443:127.0.0.1:8443 -L 19000:127.0.0.1:19000 <demo-host>
+ssh -L 8443:127.0.0.1:8443 -L 8444:127.0.0.1:8444 -L 19000:127.0.0.1:19000 <demo-host>
 ```
 
 ## License
