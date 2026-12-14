@@ -595,13 +595,23 @@ upstream fields.
   between manual inspection and browser tests. Start with large lists
   and heavily annotated PDFs. [buildbot-torture](https://github.com/Mic92/buildbot-torture/blob/f6aa795d4af4365031bf35ce2ea80bf6b2065ba3/flake.nix)
   illustrates how to vary volume, delays and failures independently.
+- [ ] Add Quint to the development environment and a Nix check that
+  type-checks a model, runs its tests, samples it with `quint run` and
+  confirms that a known broken variant fails, as the
+  [nix-grpc-store example](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/nix/checks.nix)
+  does. Start with a small model of library versions under conditional
+  writes, which is stable behavior. Find out whether `quint verify` runs
+  inside a Nix check with either backend. If it does not, exhaustive runs
+  stay manual. This shares no file with the login change.
 - [ ] Model [upload claims and retirement](TESTING.md#upload-and-write-checks)
-  with Quint. Use TLC on a small finite model and sample larger runs.
-  Follow the [nix-grpc-store example](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/nix/checks.nix)
-  of checking that a known broken variant fails. That example samples
-  with `quint run` and does not run TLC. Confirm first that
-  `quint verify --backend tlc` runs inside a Nix check. Model the states
-  that remain after the [upload change](#upload-verification-in-the-bucket).
+  with Quint before step 7 of the
+  [upload change](#upload-verification-in-the-bucket) is designed. That
+  step shares objects by MD5, counts a pending upload as a reference and
+  lets the collector delete what nothing references. A model written
+  first can still change the design. One written after the code only
+  describes it. Model the states that the upload change is meant to
+  leave, not the staging key it removes. Replay counterexamples in the
+  sandbox.
 - [ ] Exercise overlapping writes with a small set of keys as in
   [nixbot](https://github.com/mulatta/nixbot/blob/668d85f6c4a837f8e73e632b6a3b2ab0e0e6a4fa/nixbot/nixbot/tests/test_db_fuzz.py).
   Add short, reproducible cases to integration tests. Keep long randomized
