@@ -51,7 +51,7 @@ async fn invite(
         return Err(run.log);
     }
     Ok(Invitation {
-        token: line(&run.log, "token: ").to_owned(),
+        token: line(&run.log, &format!("link: {ACCEPT}#")).to_owned(),
         expires: line(&run.log, "expires: ").to_owned(),
         log: run.log,
     })
@@ -177,11 +177,7 @@ async fn an_invited_user_sets_a_password_logs_in_and_reads_the_new_library() {
     let before = accounts(&server);
 
     let invitation = invite(&server, "alice", "Alice Liddell").await.unwrap();
-    assert!(
-        invitation.log.contains("POST /xotero/auth/accept"),
-        "{}",
-        invitation.log
-    );
+    assert!(!invitation.log.contains("token: "), "{}", invitation.log);
     assert!(invitation.token.starts_with("xoi"), "{}", invitation.token);
     assert_eq!(invitation.token.len(), 67, "{}", invitation.token);
     assert_eq!(

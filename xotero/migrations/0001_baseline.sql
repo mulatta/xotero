@@ -163,6 +163,15 @@ CREATE FUNCTION public.xotero_collection_keys(data jsonb) RETURNS text[]
     ), '{}')
 $$;
 
+CREATE FUNCTION public.xotero_forget_authorization_codes() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+begin
+    delete from authorization_codes where user_id=new.id;
+    return null;
+end
+$$;
+
 CREATE FUNCTION public.xotero_item_text(data jsonb) RETURNS text
     LANGUAGE sql IMMUTABLE
     AS $$
@@ -414,6 +423,19 @@ ALTER TABLE public.audit_events ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY
     NO MINVALUE
     NO MAXVALUE
     CACHE 1
+);
+
+CREATE TABLE public.authorization_codes (
+    code_hash bytea NOT NULL,
+    user_id bigint NOT NULL,
+    remember boolean NOT NULL,
+    redirect_uri text NOT NULL,
+    code_challenge text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    session_id bigint,
+    CONSTRAINT authorization_codes_code_challenge_check CHECK ((code_challenge ~ '^[A-Za-z0-9_-]{43}$'::text)),
+    CONSTRAINT authorization_codes_code_hash_check CHECK ((octet_length(code_hash) = 32)),
+    CONSTRAINT authorization_codes_redirect_uri_check CHECK ((redirect_uri ~* '^https://[^#]+$'::text))
 );
 
 CREATE TABLE public.blob_retirements (
@@ -762,6 +784,12 @@ ALTER TABLE ONLY public.api_keys
 ALTER TABLE ONLY public.audit_events
     ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.authorization_codes
+    ADD CONSTRAINT authorization_codes_pkey PRIMARY KEY (code_hash);
+
+ALTER TABLE ONLY public.authorization_codes
+    ADD CONSTRAINT authorization_codes_session_id_key UNIQUE (session_id);
+
 ALTER TABLE ONLY public.blob_retirements
     ADD CONSTRAINT blob_retirements_pkey PRIMARY KEY (blob_key);
 
@@ -910,6 +938,8 @@ CREATE TRIGGER object_personal_item_version AFTER INSERT OR UPDATE OF version ON
 
 CREATE TRIGGER pending_uploads_scope BEFORE INSERT ON public.pending_uploads FOR EACH ROW EXECUTE FUNCTION public.xotero_pending_scope();
 
+CREATE TRIGGER users_password_forgets_authorization_codes AFTER UPDATE OF password_hash ON public.users FOR EACH ROW EXECUTE FUNCTION public.xotero_forget_authorization_codes();
+
 CREATE TRIGGER users_username_not_invited BEFORE INSERT OR UPDATE OF username ON public.users FOR EACH ROW EXECUTE FUNCTION public.xotero_username_not_invited();
 
 ALTER TABLE ONLY public.api_key_all_groups_permissions
@@ -926,6 +956,12 @@ ALTER TABLE ONLY public.api_key_user_permissions
 
 ALTER TABLE ONLY public.api_keys
     ADD CONSTRAINT api_keys_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.authorization_codes
+    ADD CONSTRAINT authorization_codes_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.authorization_codes
+    ADD CONSTRAINT authorization_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.deletion
     ADD CONSTRAINT deletion_created_by_user_id_fkey FOREIGN KEY (created_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;

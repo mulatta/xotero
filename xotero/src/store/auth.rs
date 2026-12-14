@@ -1,10 +1,12 @@
 use std::future::Future;
 
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use super::audit::{append_session, AuditOutcome, SessionAction};
 use super::identity::principal_from_row;
-use crate::domain::{AccessToken, Principal, RefreshToken, SessionId, UserId};
+use crate::domain::{
+    AccessToken, AuthorizationCode, CodeChallenge, Principal, RefreshToken, SessionId, UserId,
+};
 
 const ACCESS_SECONDS: i64 = 10 * 60;
 const REFRESH_SECONDS: i64 = 24 * 60 * 60;
@@ -46,13 +48,19 @@ fn user_id(raw: i64) -> sqlx::Result<UserId> {
     UserId::new(raw).ok_or_else(|| sqlx::Error::Protocol(format!("invalid user ID {raw}")))
 }
 
-pub async fn password_login<F>(
+const CODE_SECONDS: i64 = 60;
+
+pub struct CodeGrant<'a> {
+    pub code: &'a AuthorizationCode,
+    pub redirect_uri: &'a str,
+    pub challenge: &'a CodeChallenge,
+}
+
+async fn admit<F>(
     pool: &PgPool,
     username: &str,
-    remember: bool,
-    pair: &Pair,
     verify: impl FnOnce(Option<String>) -> F,
-) -> sqlx::Result<Option<Lifetimes>>
+) -> sqlx::Result<Option<(Transaction<'static, Postgres>, UserId)>>
 where
     F: Future<Output = bool>,
 {
@@ -117,12 +125,21 @@ where
         tx.commit().await?;
         return Ok(None);
     }
+    Ok(Some((tx, user)))
+}
+
+async fn open_session(
+    tx: &mut Transaction<'static, Postgres>,
+    user: UserId,
+    remember: bool,
+    pair: &Pair,
+) -> sqlx::Result<(i64, Lifetimes)> {
     sqlx::query(
         "delete from sessions where user_id = $1 \
          and (revoked_at is not null or expires_at <= clock_timestamp())",
     )
     .bind(user.get())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     let lifetimes = Lifetimes::of(remember);
     let session: i64 = sqlx::query_scalar(
@@ -137,13 +154,30 @@ where
     .bind(lifetimes.refresh)
     .bind(pair.access.digest().as_slice())
     .bind(lifetimes.access)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     sqlx::query("insert into refresh_tokens (token_hash, session_id) values ($1, $2)")
         .bind(pair.refresh.digest().as_slice())
         .bind(session)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
+    Ok((session, lifetimes))
+}
+
+pub async fn password_login<F>(
+    pool: &PgPool,
+    username: &str,
+    remember: bool,
+    pair: &Pair,
+    verify: impl FnOnce(Option<String>) -> F,
+) -> sqlx::Result<Option<Lifetimes>>
+where
+    F: Future<Output = bool>,
+{
+    let Some((mut tx, user)) = admit(pool, username, verify).await? else {
+        return Ok(None);
+    };
+    let (_, lifetimes) = open_session(&mut tx, user, remember, pair).await?;
     append_session(
         &mut tx,
         SessionAction::Login,
@@ -151,6 +185,104 @@ where
         AuditOutcome::Success,
     )
     .await?;
+    tx.commit().await?;
+    Ok(Some(lifetimes))
+}
+
+pub async fn authorize_login<F>(
+    pool: &PgPool,
+    username: &str,
+    remember: bool,
+    grant: CodeGrant<'_>,
+    verify: impl FnOnce(Option<String>) -> F,
+) -> sqlx::Result<bool>
+where
+    F: Future<Output = bool>,
+{
+    let Some((mut tx, user)) = admit(pool, username, verify).await? else {
+        return Ok(false);
+    };
+    sqlx::query("delete from authorization_codes where expires_at <= clock_timestamp()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "insert into authorization_codes \
+         (code_hash, user_id, remember, redirect_uri, code_challenge, expires_at) \
+         values ($1, $2, $3, $4, $5, clock_timestamp() + $6 * interval '1 second')",
+    )
+    .bind(grant.code.digest().as_slice())
+    .bind(user.get())
+    .bind(remember)
+    .bind(grant.redirect_uri)
+    .bind(grant.challenge.as_str())
+    .bind(CODE_SECONDS)
+    .execute(&mut *tx)
+    .await?;
+    append_session(
+        &mut tx,
+        SessionAction::Login,
+        Some(user),
+        AuditOutcome::Success,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub async fn exchange_code(
+    pool: &PgPool,
+    grant: CodeGrant<'_>,
+    pair: &Pair,
+) -> sqlx::Result<Option<Lifetimes>> {
+    let code = grant.code.digest();
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "select c.user_id, c.remember, c.session_id, \
+                c.redirect_uri = $2 and c.code_challenge = $3 \
+                and c.expires_at > clock_timestamp() as presentable, \
+                u.disabled_at is null as enabled \
+         from authorization_codes c join users u on u.id = c.user_id \
+         where c.code_hash = $1 for update of c",
+    )
+    .bind(code.as_slice())
+    .bind(grant.redirect_uri)
+    .bind(grant.challenge.as_str())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if !row.get::<bool, _>("presentable") {
+        return Ok(None);
+    }
+    let user = user_id(row.get("user_id"))?;
+    if let Some(session) = row.get::<Option<i64>, _>("session_id") {
+        sqlx::query(
+            "update sessions set revoked_at = clock_timestamp() \
+             where id = $1 and revoked_at is null",
+        )
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+        append_session(
+            &mut tx,
+            SessionAction::Reuse,
+            Some(user),
+            AuditOutcome::Denied,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(None);
+    }
+    if !row.get::<bool, _>("enabled") {
+        return Ok(None);
+    }
+    let (session, lifetimes) = open_session(&mut tx, user, row.get("remember"), pair).await?;
+    sqlx::query("update authorization_codes set session_id = $2 where code_hash = $1")
+        .bind(code.as_slice())
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(Some(lifetimes))
 }

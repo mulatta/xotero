@@ -20,6 +20,7 @@ pub(crate) struct Config {
     pub(crate) canonical_public_url: String,
     pub(crate) api_origin: String,
     pub(crate) web_origin: String,
+    pub(crate) ui_origins: Vec<String>,
     pub(crate) database_url: String,
     pub(crate) database_pool: DatabasePool,
     pub(crate) s3: s3::Config,
@@ -30,6 +31,21 @@ pub(crate) struct Config {
     pub(crate) upload_max_bytes: u64,
     pub(crate) upload_timeout: std::time::Duration,
     pub(crate) request_body_budget: usize,
+}
+
+pub(crate) struct RedirectUri {
+    uri: String,
+    origin: String,
+}
+
+impl RedirectUri {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.uri
+    }
+
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
 }
 
 #[derive(Clone)]
@@ -140,6 +156,10 @@ impl Config {
         }
     }
 
+    pub(crate) fn redirect_uri(&self, value: &str) -> Option<RedirectUri> {
+        redirect_uri(&self.ui_origins, value)
+    }
+
     pub(crate) fn separate_web_origin(&self) -> bool {
         self.api_origin != self.web_origin
     }
@@ -188,6 +208,11 @@ impl Config {
             Err(std::env::VarError::NotPresent) => api_origin.clone(),
             Err(_) => panic!("invalid XOTERO_WEB_LIBRARY_ORIGIN"),
         };
+        let ui_origins = match std::env::var("XOTERO_UI_ORIGINS") {
+            Ok(value) => ui_origins(&value).unwrap_or_else(|error| panic!("{error}")),
+            Err(std::env::VarError::NotPresent) => Vec::new(),
+            Err(_) => panic!("invalid XOTERO_UI_ORIGINS"),
+        };
         let translation_addr = match std::env::var("XOTERO_TRANSLATION_ADDR") {
             Ok(value) => {
                 Some(translation_address(&value).unwrap_or_else(|error| panic!("{error}")))
@@ -208,6 +233,7 @@ impl Config {
             },
             api_origin,
             web_origin,
+            ui_origins,
             bind,
             trusted_proxy_ip,
             database_url: database_url(),
@@ -249,21 +275,43 @@ fn translation_address(value: &str) -> Result<SocketAddr, &'static str> {
         .ok_or("XOTERO_TRANSLATION_ADDR must be a loopback socket address")
 }
 
+fn https_origin(value: &str) -> Option<String> {
+    let (_, authority) = value.strip_suffix('/').unwrap_or(value).split_once("://")?;
+    if authority.contains(['/', '?', '#']) {
+        return None;
+    }
+    configured_web_origin(value)
+        .ok()
+        .filter(|origin| origin.starts_with("https://"))
+}
+
 fn web_library_origin(value: &str, api_origin: &str) -> Result<String, &'static str> {
     let error = "XOTERO_WEB_LIBRARY_ORIGIN must be an HTTPS origin and public URL must use HTTPS";
-    let (_, authority) = value
-        .strip_suffix('/')
-        .unwrap_or(value)
-        .split_once("://")
-        .ok_or(error)?;
-    if authority.contains(['/', '?', '#']) {
+    if !api_origin.starts_with("https://") {
         return Err(error);
     }
-    let origin = configured_web_origin(value).map_err(|_| error)?;
-    if !origin.starts_with("https://") || !api_origin.starts_with("https://") {
-        return Err(error);
+    https_origin(value).ok_or(error)
+}
+
+fn redirect_uri(ui_origins: &[String], value: &str) -> Option<RedirectUri> {
+    if value.contains('#') {
+        return None;
     }
-    Ok(origin)
+    let origin = configured_web_origin(value).ok()?;
+    ui_origins.contains(&origin).then(|| RedirectUri {
+        uri: value.to_owned(),
+        origin,
+    })
+}
+
+fn ui_origins(value: &str) -> Result<Vec<String>, &'static str> {
+    value
+        .split(',')
+        .map(|entry| {
+            https_origin(entry)
+                .ok_or("XOTERO_UI_ORIGINS must list HTTPS origins separated by commas")
+        })
+        .collect()
 }
 
 fn configured_web_origin(value: &str) -> Result<String, &'static str> {
@@ -501,6 +549,40 @@ mod tests {
             assert!(web_library_origin(url, api).is_err(), "{url}");
         }
         assert!(web_library_origin("https://ui.example.test", "http://api.example.test").is_err());
+    }
+
+    #[test]
+    fn ui_origins_are_https_origins_and_admit_their_redirects() {
+        let origins =
+            ui_origins("https://UI.example.test:443/,https://other.example.test:8443").unwrap();
+        assert_eq!(
+            origins,
+            ["https://ui.example.test", "https://other.example.test:8443"]
+        );
+        for value in [
+            "",
+            "https://ui.example.test,",
+            "http://ui.example.test",
+            "https://ui.example.test/path",
+            "https://ui.example.test #",
+            "https://user@ui.example.test",
+            "*",
+        ] {
+            assert!(ui_origins(value).is_err(), "{value}");
+        }
+        let admitted = redirect_uri(&origins, "https://ui.example.test/callback?x=1").unwrap();
+        assert_eq!(admitted.as_str(), "https://ui.example.test/callback?x=1");
+        assert_eq!(admitted.origin(), "https://ui.example.test");
+        for refused in [
+            "https://ui.example.test/callback#x",
+            "http://ui.example.test/callback",
+            "https://ui.example.test:8443/callback",
+            "https://evil.example.test/callback",
+            "https://user@ui.example.test/callback",
+            "/callback",
+        ] {
+            assert!(redirect_uri(&origins, refused).is_none(), "{refused}");
+        }
     }
 
     #[test]

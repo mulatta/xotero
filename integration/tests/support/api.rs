@@ -91,6 +91,10 @@ impl Request {
         )
     }
 
+    pub fn query(self, fields: &[(&str, &str)]) -> Self {
+        Self(self.0.query(fields))
+    }
+
     pub fn form(self, fields: &[(&str, &str)]) -> Self {
         Self(self.0.form(fields))
     }

@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
-use crate::handlers::auth::{self, ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH};
+use crate::handlers::auth::{self, ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
 use crate::handlers::files::{file_get, file_patch, file_post, file_view_url};
 use crate::handlers::fulltext::{
     fulltext_index, fulltext_item, fulltext_item_put, fulltext_versions, fulltext_write,
@@ -34,6 +34,7 @@ use crate::handlers::objects::{
     item_children, items_get, items_top, items_trash, publications_items, publications_top, read,
     read_one, write, write_one,
 };
+use crate::handlers::pages::{self, ACCEPT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH};
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
     settings_write,
@@ -475,6 +476,7 @@ pub(crate) fn router(state: AppState) -> Router {
     let renewal = Router::new()
         .route(REFRESH_PATH, post(auth::refresh))
         .route(LOGOUT_PATH, post(auth::logout))
+        .route(TOKEN_PATH, post(auth::token))
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .layer(data_api_cors());
     let current_key = get(key_current)
@@ -487,7 +489,10 @@ pub(crate) fn router(state: AppState) -> Router {
         );
     let sessions = Router::new()
         .route(LOGIN_PATH, post(auth::login))
-        .route(ACCEPT_PATH, post(auth::accept))
+        .route(ACCEPT_PATH, get(pages::accept).post(auth::accept))
+        .route(AUTHORIZE_PATH, get(pages::authorize).post(pages::login))
+        .route(STYLE_PATH, get(pages::style))
+        .route(ACCEPT_SCRIPT_PATH, get(pages::accept_script))
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .merge(renewal)
         .layer(middleware::map_response(auth::no_store));
@@ -642,6 +647,7 @@ mod body_tests {
         let config = Config {
             api_origin: api_origin.into(),
             web_origin: "https://library.example.test".into(),
+            ui_origins: Vec::new(),
             recovery_keys: None,
             login_kdf_key: vec![0; 32],
             bind: "127.0.0.1:8189".into(),

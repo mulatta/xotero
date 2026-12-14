@@ -152,6 +152,9 @@ let
   // lib.optionalAttrs (cfg.webLibraryOrigin != null) {
     XOTERO_WEB_LIBRARY_ORIGIN = cfg.webLibraryOrigin;
   }
+  // lib.optionalAttrs (cfg.uiOrigins != [ ]) {
+    XOTERO_UI_ORIGINS = lib.concatStringsSep "," cfg.uiOrigins;
+  }
   // lib.optionalAttrs (cfg.keys != { }) {
     XOTERO_KEYS = keyManifest;
   }
@@ -251,6 +254,24 @@ in
         from this origin and uses it for HTML links in API responses. Setting
         this option requires an HTTPS publicUrl. The default is the origin of
         publicUrl.
+      '';
+    };
+
+    uiOrigins = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.addCheck lib.types.str httpsOrigin
+        // {
+          description = "HTTPS origin without credentials, path, query or fragment";
+        }
+      );
+      default = [ ];
+      example = [ "https://library.example.org" ];
+      description = ''
+        HTTPS origins of the UIs that may receive a session through the login
+        page at /xotero/auth/authorize. A UI receives the authorization code
+        only at a redirect URI on one of these origins, and the change stream
+        accepts a socket without the session cookie from them. The default
+        lists none, so no UI receives a session until it is listed.
       '';
     };
 

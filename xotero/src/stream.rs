@@ -340,13 +340,22 @@ pub(crate) async fn upgrade(
     if stream.cancel.is_cancelled() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    if singleton(&headers, header::ORIGIN.as_str()) != Some(state.config.web_origin.as_str()) {
+    let cookie = session_proof(&headers, &state.config.web_origin, false);
+    let origin = singleton(&headers, header::ORIGIN.as_str());
+    let web_origin = state.config.web_origin.as_str();
+    let admitted = match &cookie {
+        Ok(_) => origin == Some(web_origin),
+        Err(_) => origin.is_some_and(|origin| {
+            origin == web_origin || state.config.ui_origins.iter().any(|ui| ui == origin)
+        }),
+    };
+    if !admitted {
         return Err(StatusCode::FORBIDDEN);
     }
     if query.is_some_and(|query| !query.is_empty()) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let proof = session_proof(&headers, &state.config.web_origin, false).ok();
+    let proof = cookie.ok();
     let permits = if proof.is_some() {
         &stream.sockets
     } else {

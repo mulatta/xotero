@@ -85,11 +85,18 @@ impl TokenKind for Invitation {
     const PREFIX: &'static str = "xoi";
 }
 
+pub enum Code {}
+
+impl TokenKind for Code {
+    const PREFIX: &'static str = "xoc";
+}
+
 pub struct Token<K>(String, std::marker::PhantomData<K>);
 
 pub type AccessToken = Token<Access>;
 pub type RefreshToken = Token<Refresh>;
 pub type InvitationToken = Token<Invitation>;
+pub type AuthorizationCode = Token<Code>;
 
 impl<K: TokenKind> Token<K> {
     pub fn issue() -> std::io::Result<Self> {
@@ -116,6 +123,56 @@ impl<K: TokenKind> Token<K> {
     pub fn digest(&self) -> [u8; 32] {
         use sha2::Digest;
         sha2::Sha256::digest(self.0.as_bytes()).into()
+    }
+}
+
+const BASE64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodeChallenge(String);
+
+impl CodeChallenge {
+    pub fn parse(value: &str) -> Option<Self> {
+        let canonical_last = b"AEIMQUYcgkosw048";
+        (value.len() == 43
+            && value.bytes().all(|b| BASE64URL.contains(&b))
+            && value
+                .bytes()
+                .last()
+                .is_some_and(|b| canonical_last.contains(&b)))
+        .then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+pub struct CodeVerifier(String);
+
+impl CodeVerifier {
+    pub fn parse(value: &str) -> Option<Self> {
+        ((43..=128).contains(&value.len())
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)))
+        .then(|| Self(value.to_owned()))
+    }
+
+    pub fn challenge(&self) -> CodeChallenge {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(self.0.as_bytes());
+        let mut encoded = String::with_capacity(43);
+        for chunk in digest.chunks(3) {
+            let bits = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |bits, (i, b)| bits | u32::from(*b) << (16 - 8 * i));
+            for i in 0..=chunk.len() {
+                encoded.push(char::from(BASE64URL[(bits >> (18 - 6 * i)) as usize & 63]));
+            }
+        }
+        CodeChallenge(encoded)
     }
 }
 
@@ -531,8 +588,8 @@ pub struct GroupTarget {
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessToken, ApiKeyId, GroupId, InvitationToken, LibraryId, Permissions, RefreshToken,
-        UserId,
+        AccessToken, ApiKeyId, AuthorizationCode, CodeChallenge, CodeVerifier, GroupId,
+        InvitationToken, LibraryId, Permissions, RefreshToken, UserId,
     };
 
     #[test]
@@ -552,6 +609,35 @@ mod tests {
         assert!(InvitationToken::parse(invitation.as_str()).is_some());
         assert!(InvitationToken::parse(refresh.as_str()).is_none());
         assert!(RefreshToken::parse(invitation.as_str()).is_none());
+        let code = AuthorizationCode::issue().unwrap();
+        assert!(code.as_str().starts_with("xoc"));
+        assert!(AuthorizationCode::parse(code.as_str()).is_some());
+        assert!(AuthorizationCode::parse(access.as_str()).is_none());
+    }
+
+    #[test]
+    fn a_verifier_derives_the_s256_challenge_of_rfc_7636() {
+        let verifier = CodeVerifier::parse("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").unwrap();
+        assert_eq!(
+            verifier.challenge(),
+            CodeChallenge::parse("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").unwrap()
+        );
+        for refused in [
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cN",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-c",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-c=",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw+cM",
+        ] {
+            assert!(CodeChallenge::parse(refused).is_none(), "{refused}");
+        }
+        for refused in [
+            "a".repeat(42),
+            "a".repeat(129),
+            format!("{}!", "a".repeat(42)),
+        ] {
+            assert!(CodeVerifier::parse(&refused).is_none(), "{refused}");
+        }
+        assert!(CodeVerifier::parse(&"~".repeat(128)).is_some());
     }
 
     #[test]

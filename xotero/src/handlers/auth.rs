@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use axum::{
+    body::Bytes,
     extract::{rejection::JsonRejection, State},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -10,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::domain::{AccessToken, InvitationToken, RefreshToken};
+use crate::domain::{AccessToken, AuthorizationCode, CodeVerifier, InvitationToken, RefreshToken};
 use crate::error::database_failure;
 use crate::store::{self, Pair, Renewal};
 use crate::{password, AppState};
@@ -19,6 +21,7 @@ pub(crate) const LOGIN_PATH: &str = "/xotero/auth/login";
 pub(crate) const REFRESH_PATH: &str = "/xotero/auth/refresh";
 pub(crate) const LOGOUT_PATH: &str = "/xotero/auth/logout";
 pub(crate) const ACCEPT_PATH: &str = "/xotero/auth/accept";
+pub(crate) const TOKEN_PATH: &str = "/xotero/auth/token";
 
 static VERIFIERS: LazyLock<Semaphore> = LazyLock::new(|| {
     Semaphore::new(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
@@ -73,11 +76,22 @@ pub(crate) async fn no_store(mut response: Response) -> Response {
     response
 }
 
-fn failure(context: &'static str, error: &sqlx::Error) -> Response {
+pub(crate) fn failure(context: &'static str, error: &sqlx::Error) -> Response {
     database_failure(error, || {
         tracing::error!(context, "session store failed");
         StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })
+}
+
+pub(crate) fn form_fields(body: &[u8]) -> Option<HashMap<String, String>> {
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(body).ok()?;
+    let mut fields = HashMap::with_capacity(pairs.len());
+    for (name, value) in pairs {
+        if fields.insert(name, value).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
 }
 
 fn new_pair() -> std::io::Result<Pair> {
@@ -97,7 +111,7 @@ fn issued(pair: &Pair, lifetimes: &store::Lifetimes) -> Response {
     .into_response()
 }
 
-async fn verify(candidate: String, stored: Option<String>) -> bool {
+pub(crate) async fn verify(candidate: String, stored: Option<String>) -> bool {
     let Ok(_permit) = VERIFIERS.acquire().await else {
         return false;
     };
@@ -203,5 +217,46 @@ pub(crate) async fn accept(
         Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
         Ok(None) => invitation_refused(),
         Err(error) => failure("accept invitation", &error),
+    }
+}
+
+fn grant_error(code: &str) -> Response {
+    error(StatusCode::BAD_REQUEST, code)
+}
+
+pub(crate) async fn token(State(state): State<AppState>, body: Bytes) -> Response {
+    let Some(fields) = form_fields(&body) else {
+        return grant_error("invalid_request");
+    };
+    match fields.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => {}
+        Some(_) => return grant_error("unsupported_grant_type"),
+        None => return grant_error("invalid_request"),
+    }
+    let (Some(code), Some(verifier), Some(redirect_uri)) = (
+        fields.get("code"),
+        fields.get("code_verifier"),
+        fields.get("redirect_uri"),
+    ) else {
+        return grant_error("invalid_request");
+    };
+    let (Some(code), Some(verifier)) = (
+        AuthorizationCode::parse(code),
+        CodeVerifier::parse(verifier),
+    ) else {
+        return grant_error("invalid_grant");
+    };
+    let Ok(pair) = new_pair() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let grant = store::CodeGrant {
+        code: &code,
+        redirect_uri,
+        challenge: &verifier.challenge(),
+    };
+    match store::exchange_code(&state.pool, grant, &pair).await {
+        Ok(Some(lifetimes)) => issued(&pair, &lifetimes),
+        Ok(None) => grant_error("invalid_grant"),
+        Err(error) => failure("exchange code", &error),
     }
 }

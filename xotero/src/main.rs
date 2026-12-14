@@ -313,9 +313,9 @@ async fn run(command: Command) {
         .await
         {
             Ok(Some(invited)) => println!(
-                "token: {}\naccept: POST {}\nexpires: {}",
-                token.as_str(),
+                "link: {}#{}\nexpires: {}",
                 handlers::auth::ACCEPT_PATH,
+                token.as_str(),
                 invited.expires_at
             ),
             Ok(None) => {

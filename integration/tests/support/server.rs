@@ -35,6 +35,7 @@ pub struct ServerConfig {
     pub upload_concurrency: Option<u32>,
     pub request_body_budget_bytes: Option<usize>,
     pub streaming: bool,
+    pub ui_origins: Option<String>,
 }
 
 pub struct DatabasePoolLimits {
@@ -86,6 +87,7 @@ impl ServerConfig {
             upload_concurrency: None,
             request_body_budget_bytes: None,
             streaming: false,
+            ui_origins: None,
         }
     }
 
@@ -143,6 +145,9 @@ impl ServerConfig {
         }
         if self.streaming {
             env.push(("XOTERO_STREAMING", "true".to_owned()));
+        }
+        if let Some(origins) = &self.ui_origins {
+            env.push(("XOTERO_UI_ORIGINS", origins.clone()));
         }
         if let Some(limits) = &self.database_pool_limits {
             env.push((

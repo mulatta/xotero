@@ -1,0 +1,261 @@
+use std::collections::HashMap;
+
+use axum::{
+    body::Bytes,
+    extract::{RawQuery, State},
+    http::{header, HeaderName, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+};
+
+use crate::config::{Config, RedirectUri};
+use crate::domain::{AuthorizationCode, CodeChallenge};
+use crate::handlers::auth::{self, form_fields};
+use crate::store;
+use crate::AppState;
+
+pub(crate) const AUTHORIZE_PATH: &str = "/xotero/auth/authorize";
+pub(crate) const STYLE_PATH: &str = "/xotero/auth/style.css";
+pub(crate) const ACCEPT_SCRIPT_PATH: &str = "/xotero/auth/accept.js";
+
+const STYLE: &str = include_str!("pages/style.css");
+const ACCEPT_PAGE: &str = include_str!("pages/accept.html");
+const ACCEPT_SCRIPT: &str = include_str!("pages/accept.js");
+
+const HTML: &str = "text/html; charset=utf-8";
+
+struct Authorization {
+    redirect: RedirectUri,
+    challenge: CodeChallenge,
+    state: String,
+}
+
+fn authorization(config: &Config, fields: &HashMap<String, String>) -> Option<Authorization> {
+    let field = |name: &str| fields.get(name).map(String::as_str);
+    if field("response_type")? != "code" || field("code_challenge_method")? != "S256" {
+        return None;
+    }
+    let state = field("state").filter(|state| !state.is_empty())?;
+    Some(Authorization {
+        redirect: config.redirect_uri(field("redirect_uri")?)?,
+        challenge: CodeChallenge::parse(field("code_challenge")?)?,
+        state: state.to_owned(),
+    })
+}
+
+fn escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn policy(form_target: Option<&str>) -> String {
+    let form_target = form_target.map_or_else(String::new, |origin| format!(" {origin}"));
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+         form-action 'self'{form_target}; frame-ancestors 'none'; base-uri 'none'"
+    )
+}
+
+fn guarded(status: StatusCode, headers: Vec<(HeaderName, String)>, body: String) -> Response {
+    let mut response = (status, body).into_response();
+    let fixed = [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    for (name, value) in fixed {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    for (name, value) in headers {
+        let Ok(value) = HeaderValue::from_str(&value) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        response.headers_mut().insert(name, value);
+    }
+    response
+}
+
+fn html(status: StatusCode, form_target: Option<&str>, body: String) -> Response {
+    guarded(
+        status,
+        vec![
+            (header::CONTENT_TYPE, HTML.to_owned()),
+            (header::CONTENT_SECURITY_POLICY, policy(form_target)),
+        ],
+        body,
+    )
+}
+
+fn document(title: &str, main: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{title}</title>\n<link rel=\"stylesheet\" href=\"{STYLE_PATH}\">\n\
+         </head>\n<body>\n<main>\n{main}</main>\n</body>\n</html>\n"
+    )
+}
+
+fn unusable() -> Response {
+    html(
+        StatusCode::BAD_REQUEST,
+        None,
+        document(
+            "Login link not accepted",
+            "<h1>This login link does not work</h1>\n\
+             <p>The application that sent you here made a request xotero does not accept. \
+             Go back to the application and start the login again.</p>\n",
+        ),
+    )
+}
+
+fn login_page(
+    status: StatusCode,
+    authorization: &Authorization,
+    username: &str,
+    remember: bool,
+    refused: bool,
+) -> Response {
+    let hidden = [
+        ("response_type", "code"),
+        ("redirect_uri", authorization.redirect.as_str()),
+        ("code_challenge", authorization.challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("state", authorization.state.as_str()),
+    ]
+    .iter()
+    .map(|(name, value)| {
+        format!(
+            "<input type=\"hidden\" name=\"{name}\" value=\"{}\">\n",
+            escape(value)
+        )
+    })
+    .collect::<String>();
+    let alert = if refused {
+        "<p class=\"error\" role=\"alert\">The login did not succeed. \
+         Check the username and password and try again.</p>\n"
+    } else {
+        ""
+    };
+    let checked = if remember { " checked" } else { "" };
+    let main = format!(
+        "<h1>Log in to xotero</h1>\n\
+         <p>After you log in, xotero sends you back to {origin}.</p>\n\
+         {alert}\
+         <form method=\"post\" action=\"{AUTHORIZE_PATH}\">\n\
+         {hidden}\
+         <label for=\"username\">Username</label>\n\
+         <input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\" \
+         autocapitalize=\"none\" spellcheck=\"false\" required value=\"{username}\">\n\
+         <label for=\"password\">Password</label>\n\
+         <input id=\"password\" name=\"password\" type=\"password\" \
+         autocomplete=\"current-password\" required>\n\
+         <p class=\"choice\"><input id=\"remember\" name=\"remember\" type=\"checkbox\"{checked}>\n\
+         <label for=\"remember\">Remember this device</label></p>\n\
+         <button type=\"submit\">Log in</button>\n\
+         </form>\n",
+        origin = escape(authorization.redirect.origin()),
+        username = escape(username),
+    );
+    html(
+        status,
+        Some(authorization.redirect.origin()),
+        document("Log in to xotero", &main),
+    )
+}
+
+pub(crate) async fn authorize(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let Some(authorization) = form_fields(query.unwrap_or_default().as_bytes())
+        .and_then(|fields| authorization(&state.config, &fields))
+    else {
+        return unusable();
+    };
+    login_page(StatusCode::OK, &authorization, "", false, false)
+}
+
+fn returned(authorization: &Authorization, code: &AuthorizationCode) -> Response {
+    let Ok(query) = serde_urlencoded::to_string([
+        ("code", code.as_str()),
+        ("state", authorization.state.as_str()),
+    ]) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let target = authorization.redirect.as_str();
+    let separator = if target.contains('?') { '&' } else { '?' };
+    guarded(
+        StatusCode::SEE_OTHER,
+        vec![(header::LOCATION, format!("{target}{separator}{query}"))],
+        String::new(),
+    )
+}
+
+pub(crate) async fn login(State(state): State<AppState>, body: Bytes) -> Response {
+    let Some((authorization, mut fields)) = form_fields(&body).and_then(|fields| {
+        authorization(&state.config, &fields).map(|authorization| (authorization, fields))
+    }) else {
+        return unusable();
+    };
+    let remember = match fields.get("remember").map(String::as_str) {
+        None => false,
+        Some("on") => true,
+        Some(_) => return unusable(),
+    };
+    let username = fields.remove("username").unwrap_or_default();
+    let candidate = fields.remove("password").unwrap_or_default();
+    let Ok(code) = AuthorizationCode::issue() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let grant = store::CodeGrant {
+        code: &code,
+        redirect_uri: authorization.redirect.as_str(),
+        challenge: &authorization.challenge,
+    };
+    match store::authorize_login(&state.pool, &username, remember, grant, |stored| {
+        auth::verify(candidate, stored)
+    })
+    .await
+    {
+        Ok(true) => returned(&authorization, &code),
+        Ok(false) => login_page(
+            StatusCode::UNAUTHORIZED,
+            &authorization,
+            &username,
+            remember,
+            true,
+        ),
+        Err(error) => auth::failure("authorize login", &error),
+    }
+}
+
+pub(crate) async fn accept() -> Response {
+    html(StatusCode::OK, None, ACCEPT_PAGE.to_owned())
+}
+
+fn asset(content_type: &str, body: &str) -> Response {
+    guarded(
+        StatusCode::OK,
+        vec![(header::CONTENT_TYPE, content_type.to_owned())],
+        body.to_owned(),
+    )
+}
+
+pub(crate) async fn style() -> Response {
+    asset("text/css; charset=utf-8", STYLE)
+}
+
+pub(crate) async fn accept_script() -> Response {
+    asset("text/javascript; charset=utf-8", ACCEPT_SCRIPT)
+}

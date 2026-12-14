@@ -23,8 +23,8 @@ mod versions;
 mod web_sessions;
 pub use admin::{admin_audit, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
-    authenticate_access_token, logout_session, password_login, refresh_session, session_principal,
-    Lifetimes, Pair, Renewal,
+    authenticate_access_token, authorize_login, exchange_code, logout_session, password_login,
+    refresh_session, session_principal, CodeGrant, Lifetimes, Pair, Renewal,
 };
 pub use files::{
     claim_pending_upload, claim_pending_upload_garbage, claim_retired_blob, create_pending_upload,
