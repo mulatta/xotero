@@ -6,6 +6,7 @@ mod error;
 mod handlers;
 mod http;
 mod metadata;
+mod password;
 mod query;
 mod s3;
 mod store;
@@ -14,6 +15,7 @@ mod stream;
 use crate::app::{router, AppState};
 use crate::config::Config;
 use sqlx::Connection;
+use std::path::{Path, PathBuf};
 use std::{ffi::OsString, future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
 
 use crate::handlers::files::{
@@ -30,56 +32,89 @@ pub(crate) fn upload_token() -> Option<String> {
 }
 
 #[derive(Debug, PartialEq)]
+enum AdministratorCredential {
+    Oidc { issuer: String, subject: String },
+    PasswordFile(PathBuf),
+}
+
+#[derive(Debug, PartialEq)]
 struct InitAdminInput {
     username: String,
     display_name: String,
-    issuer: String,
-    subject: String,
+    credential: AdministratorCredential,
+}
+
+fn flags<const N: usize>(arguments: &[OsString], names: [&str; N]) -> Option<[Option<String>; N]> {
+    let mut values = std::array::from_fn(|_| None);
+    let (pairs, []) = arguments.as_chunks::<2>() else {
+        return None;
+    };
+    for [flag, value] in pairs {
+        let destination: &mut Option<String> =
+            &mut values[names.iter().position(|name| flag == name)?];
+        let value = value.to_str()?;
+        if value.trim().is_empty() || destination.replace(value.to_owned()).is_some() {
+            return None;
+        }
+    }
+    Some(values)
+}
+
+fn oidc_credential(issuer: String, subject: String) -> Option<AdministratorCredential> {
+    for claim in [&issuer, &subject] {
+        let header = axum::http::HeaderValue::from_str(claim).ok()?;
+        if claim.trim() != claim.as_str() || header.to_str().is_err() {
+            return None;
+        }
+    }
+    let uri = issuer.parse::<axum::http::Uri>().ok()?;
+    if uri.scheme_str() != Some("https")
+        || uri.authority()?.as_str().contains('@')
+        || uri.query().is_some()
+        || issuer.contains(['#', '\0'])
+    {
+        return None;
+    }
+    Some(AdministratorCredential::Oidc { issuer, subject })
 }
 
 impl InitAdminInput {
     fn parse(arguments: &[OsString]) -> Option<Self> {
-        let mut username = None;
-        let mut display_name = None;
-        let mut issuer = None;
-        let mut subject = None;
-        let (pairs, []) = arguments.as_chunks::<2>() else {
-            return None;
+        let [username, display_name, issuer, subject, password_file] = flags(
+            arguments,
+            [
+                "--username",
+                "--display-name",
+                "--oidc-issuer",
+                "--oidc-subject",
+                "--password-file",
+            ],
+        )?;
+        let credential = match (issuer, subject, password_file) {
+            (Some(issuer), Some(subject), None) => oidc_credential(issuer, subject)?,
+            (None, None, Some(path)) => AdministratorCredential::PasswordFile(path.into()),
+            _ => return None,
         };
-        for [flag, value] in pairs {
-            let destination = match flag.to_str()? {
-                "--username" => &mut username,
-                "--display-name" => &mut display_name,
-                "--oidc-issuer" => &mut issuer,
-                "--oidc-subject" => &mut subject,
-                _ => return None,
-            };
-            let value = value.to_str()?;
-            if value.trim().is_empty() || destination.replace(value.to_owned()).is_some() {
-                return None;
-            }
-        }
-        let issuer = issuer?;
-        let subject = subject?;
-        for claim in [&issuer, &subject] {
-            let header = axum::http::HeaderValue::from_str(claim).ok()?;
-            if claim.trim() != claim.as_str() || header.to_str().is_err() {
-                return None;
-            }
-        }
-        let uri = issuer.parse::<axum::http::Uri>().ok()?;
-        if uri.scheme_str() != Some("https")
-            || uri.authority()?.as_str().contains('@')
-            || uri.query().is_some()
-            || issuer.contains(['#', '\0'])
-        {
-            return None;
-        }
         Some(Self {
             username: username?,
             display_name: display_name?,
-            issuer,
-            subject,
+            credential,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct SetPasswordInput {
+    username: String,
+    password_file: PathBuf,
+}
+
+impl SetPasswordInput {
+    fn parse(arguments: &[OsString]) -> Option<Self> {
+        let [username, password_file] = flags(arguments, ["--username", "--password-file"])?;
+        Some(Self {
+            username: username?,
+            password_file: password_file?.into(),
         })
     }
 }
@@ -87,6 +122,7 @@ impl InitAdminInput {
 #[derive(Debug, PartialEq)]
 enum Command {
     Init(InitAdminInput),
+    SetPassword(SetPasswordInput),
     Serve,
     Migrate,
     CollectGarbage,
@@ -95,6 +131,9 @@ enum Command {
 fn parse_command(arguments: &[OsString]) -> Option<Command> {
     match arguments {
         [init, args @ ..] if init == "init" => InitAdminInput::parse(args).map(Command::Init),
+        [user, set_password, args @ ..] if user == "user" && set_password == "set-password" => {
+            SetPasswordInput::parse(args).map(Command::SetPassword)
+        }
         [serve] if serve == "serve" => Some(Command::Serve),
         [migrate] if migrate == "migrate" => Some(Command::Migrate),
         [maintenance, gc, once]
@@ -106,16 +145,56 @@ fn parse_command(arguments: &[OsString]) -> Option<Command> {
     }
 }
 
+fn hash_password_file(path: &Path) -> password::PasswordHash {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) => {
+            eprintln!("Cannot read the password file {}: {error}", path.display());
+            std::process::exit(1);
+        }
+    };
+    let contents = match contents.strip_suffix('\n') {
+        Some(stripped) => stripped.to_owned(),
+        None => contents,
+    };
+    let password = match password::Password::parse(contents) {
+        Ok(password) => password,
+        Err(error) => {
+            eprintln!("The password was refused: {error}.");
+            std::process::exit(1);
+        }
+    };
+    match password::hash(&password) {
+        Ok(hash) => hash,
+        Err(_) => {
+            tracing::error!("hash the password");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
-    const USAGE: &str = "Usage: xotero <init | serve | migrate | maintenance gc --once>";
-    const INIT_USAGE: &str = "Usage: xotero init --oidc-issuer URL --oidc-subject SUBJECT --username USERNAME --display-name NAME";
+    const USAGE: &str =
+        "Usage: xotero <init | serve | migrate | maintenance gc --once | user set-password>";
+    const INIT_USAGE: &str = "Usage: xotero init --username USERNAME --display-name NAME \
+         (--oidc-issuer URL --oidc-subject SUBJECT | --password-file PATH)";
+    const SET_PASSWORD_USAGE: &str =
+        "Usage: xotero user set-password --username USERNAME --password-file PATH";
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if matches!(arguments.as_slice(), [help] if help == "--help") {
-        println!("{USAGE}\n{INIT_USAGE}");
+        println!("{USAGE}\n{INIT_USAGE}\n{SET_PASSWORD_USAGE}");
         return;
     }
     if matches!(arguments.as_slice(), [init, help] if init == "init" && help == "--help") {
         println!("{INIT_USAGE}");
+        return;
+    }
+    if matches!(
+        arguments.as_slice(),
+        [user, set_password, help]
+            if user == "user" && set_password == "set-password" && help == "--help"
+    ) {
+        println!("{SET_PASSWORD_USAGE}");
         return;
     }
     let Some(command) = parse_command(&arguments) else {
@@ -135,6 +214,14 @@ async fn run(command: Command) {
         .init();
 
     if let Command::Init(input) = command {
+        let credential = match input.credential {
+            AdministratorCredential::Oidc { issuer, subject } => {
+                domain::Credential::External(domain::ExternalIdentity { issuer, subject })
+            }
+            AdministratorCredential::PasswordFile(path) => {
+                domain::Credential::Password(hash_password_file(&path))
+            }
+        };
         let mut startup = startup_connection(&config::database_url()).await;
         if let Err(error) = store::migrate(&mut startup).await {
             tracing::error!(%error, "apply migrations");
@@ -142,11 +229,10 @@ async fn run(command: Command) {
         }
         let result = store::initialize_administrator(
             &mut startup,
-            domain::CreateUser {
+            domain::NewAccount {
                 username: input.username,
                 display_name: input.display_name,
-                issuer: input.issuer,
-                subject: input.subject,
+                credential,
             },
         )
         .await;
@@ -161,6 +247,33 @@ async fn run(command: Command) {
                     step = "write administrator registration",
                     "first administrator registration failed"
                 );
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if let Command::SetPassword(input) = command {
+        let hash = hash_password_file(&input.password_file);
+        let mut connection = match sqlx::PgConnection::connect(&config::database_url()).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                tracing::error!(%error, "connect to the database");
+                std::process::exit(1);
+            }
+        };
+        if check_database_schema(&mut connection).await == store::DatabaseSchema::Empty {
+            eprintln!("The database schema is not installed. Run xotero init first.");
+            std::process::exit(1);
+        }
+        match store::set_password(&mut connection, &input.username, &hash).await {
+            Ok(Some(user)) => println!("Password set for user {}.", user.get()),
+            Ok(None) => {
+                eprintln!("No user is named {}.", input.username);
+                std::process::exit(1);
+            }
+            Err(_) => {
+                tracing::error!(step = "write password", "password change failed");
                 std::process::exit(1);
             }
         }
@@ -331,7 +444,7 @@ async fn startup_connection(url: &str) -> sqlx::PgConnection {
 
 #[cfg(test)]
 mod command_tests {
-    use super::{parse_command, Command, OsString};
+    use super::{parse_command, AdministratorCredential, Command, OsString, SetPasswordInput};
 
     fn parse(arguments: &[&str]) -> Option<Command> {
         let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
@@ -371,6 +484,54 @@ mod command_tests {
         }
         let duplicate = [valid.as_slice(), &["--username", "another"]].concat();
         assert_eq!(parse(&duplicate), None);
+    }
+
+    #[test]
+    fn init_takes_either_an_oidc_identity_or_a_password_file() {
+        let base = ["init", "--username", "admin", "--display-name", "Admin"];
+        let oidc = [
+            "--oidc-issuer",
+            "https://id.example.test",
+            "--oidc-subject",
+            "admin",
+        ];
+        let password = ["--password-file", "/run/password"];
+        let Some(Command::Init(input)) = parse(&[&base[..], &password].concat()) else {
+            panic!("password form is accepted");
+        };
+        assert_eq!(
+            input.credential,
+            AdministratorCredential::PasswordFile("/run/password".into())
+        );
+        assert_eq!(parse(&[&base[..], &oidc, &password].concat()), None);
+        assert_eq!(parse(&[&base[..], &oidc[..2], &password].concat()), None);
+        assert_eq!(parse(&base), None);
+    }
+
+    #[test]
+    fn user_set_password_requires_a_username_and_a_password_file() {
+        assert_eq!(
+            parse(&[
+                "user",
+                "set-password",
+                "--username",
+                "admin",
+                "--password-file",
+                "/dev/stdin",
+            ]),
+            Some(Command::SetPassword(SetPasswordInput {
+                username: "admin".to_owned(),
+                password_file: "/dev/stdin".into(),
+            }))
+        );
+        assert_eq!(
+            parse(&["user", "set-password", "--username", "admin"]),
+            None
+        );
+        assert_eq!(
+            parse(&["user", "set-password", "--password", "secret secret"]),
+            None
+        );
     }
 
     #[test]

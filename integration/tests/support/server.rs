@@ -464,6 +464,76 @@ impl<'s> Stopped<'s> {
     }
 }
 
+pub struct Finished {
+    pub status: ExitStatus,
+    pub log: String,
+}
+
+pub struct Uninitialized<'s> {
+    services: &'s Services,
+    tenant: Tenant,
+}
+
+impl<'s> Uninitialized<'s> {
+    pub async fn new(services: &'s Services) -> Self {
+        Self {
+            services,
+            tenant: services.tenant().await,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.tenant.dir
+    }
+
+    pub async fn run<I, S>(&self, arguments: I) -> Finished
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        finish(self.services, &self.tenant, arguments).await
+    }
+
+    pub fn sql(&self, sql: &str) -> String {
+        self.services
+            .psql(&self.tenant.name, &self.tenant.name, sql)
+    }
+
+    pub async fn start(self, config: ServerConfig) -> Result<Server<'s>, StartFailure> {
+        Server::serve(self.services, self.tenant, config, free_port()).await
+    }
+}
+
+impl Server<'_> {
+    pub async fn run<I, S>(&self, arguments: I) -> Finished
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        finish(self.services, &self.tenant, arguments).await
+    }
+}
+
+async fn finish<I, S>(services: &Services, tenant: &Tenant, arguments: I) -> Finished
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let config = ServerConfig::new(Keys::None);
+    let mut process = Process::spawn(
+        xotero(services, tenant, &config, free_port()).args(arguments),
+        &tenant.dir.join("commands.log"),
+    );
+    let status = process
+        .wait(START_TIMEOUT)
+        .await
+        .unwrap_or_else(|| panic!("xotero command timed out:\n{}", process.log()));
+    Finished {
+        status,
+        log: process.log(),
+    }
+}
+
 async fn run(command: &mut Command, log: &Path) -> Result<(), StartFailure> {
     let mut process = Process::spawn(command, log);
     match process.wait(START_TIMEOUT).await {

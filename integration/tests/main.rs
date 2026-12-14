@@ -11,6 +11,7 @@ mod keys;
 mod listing_conditions;
 mod login;
 mod metadata;
+mod passwords;
 mod pending_cleanup;
 mod perf;
 mod queries;
