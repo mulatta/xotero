@@ -1,5 +1,6 @@
 pub mod api;
 pub mod baseline;
+pub mod delta;
 pub mod fixtures;
 pub mod ids;
 pub mod locks;

@@ -333,10 +333,14 @@ pub(crate) async fn file_patch(
     request: Request,
 ) -> Response {
     let access = request_access();
-    let RequestCredential::WebSession { proof, .. } = &context.credential else {
-        return StatusCode::FORBIDDEN.into_response();
+    let web_session = match &context.credential {
+        RequestCredential::ApiKey(_) => None,
+        RequestCredential::WebSession { proof, .. } if proof.csrf.is_some() => {
+            Some(proof.token.as_slice())
+        }
+        RequestCredential::WebSession { .. } => return StatusCode::FORBIDDEN.into_response(),
     };
-    if access.group_id.is_some() || !access.file_write || proof.csrf.is_none() {
+    if access.group_id.is_some() || !access.file_write {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !valid_key(&key)
@@ -373,7 +377,7 @@ pub(crate) async fn file_patch(
     };
     if upload.library_id != access.library_id
         || upload.group_id.is_some()
-        || upload.web_session_hash.as_deref() != Some(proof.token.as_slice())
+        || upload.web_session_hash.as_deref() != web_session
     {
         return StatusCode::FORBIDDEN.into_response();
     }

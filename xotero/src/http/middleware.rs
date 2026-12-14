@@ -588,18 +588,22 @@ pub(crate) async fn log_and_auth(
         parts.extensions.insert(context);
     }
 
-    let limit = if is_bootstrap {
-        MAX_PUBLIC_BODY
+    let body = if method == axum::http::Method::PATCH && is_attachment_permission_path(&path) {
+        body
     } else {
-        MAX_BODY
+        let limit = if is_bootstrap {
+            MAX_PUBLIC_BODY
+        } else {
+            MAX_BODY
+        };
+        let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, limit).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error.into_response(),
+        };
+        parts.headers.remove("content-encoding");
+        parts.headers.remove("content-length");
+        Body::from(bytes)
     };
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, limit).await {
-        Ok(bytes) => bytes,
-        Err(error) => return error.into_response(),
-    };
-    parts.headers.remove("content-encoding");
-    parts.headers.remove("content-length");
-    let body = Body::from(bytes);
     let request = Request::from_parts(parts, body);
     let response = match selected_access {
         Some(access) => request_access_scope(access, next.run(request)).await,

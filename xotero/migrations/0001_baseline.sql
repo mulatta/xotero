@@ -10,6 +10,7 @@ CREATE TYPE public.audit_action AS ENUM (
     'authority.revoke-admin',
     'authority.disable-user',
     'authority.unlink-identity',
+    'authority.set-password',
     'web.login',
     'web.logout',
     'admin.users',
@@ -351,6 +352,7 @@ CREATE TABLE public.api_keys (
     token_hash bytea NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
+    expires_at timestamp with time zone,
     CONSTRAINT api_keys_id_positive CHECK ((id > 0)),
     CONSTRAINT api_keys_name_nonempty CHECK ((btrim(name) <> ''::text)),
     CONSTRAINT api_keys_sha256_length CHECK ((octet_length(token_hash) = 32))
@@ -617,6 +619,7 @@ CREATE TABLE public.users (
     display_name text NOT NULL,
     disabled_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    password_hash text,
     CONSTRAINT users_display_name_nonempty CHECK ((btrim(display_name) <> ''::text)),
     CONSTRAINT users_id_positive CHECK ((id > 0)),
     CONSTRAINT users_username_nonempty CHECK ((btrim(username) <> ''::text))
@@ -749,9 +752,6 @@ ALTER TABLE ONLY public.storage_policy
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.users
-    ADD CONSTRAINT users_username_key UNIQUE (username);
-
 ALTER TABLE ONLY public.web_challenges
     ADD CONSTRAINT web_challenges_pkey PRIMARY KEY (token_hash);
 
@@ -800,6 +800,8 @@ CREATE INDEX object_version_idx ON public.object USING btree (library_id, kind, 
 CREATE INDEX pending_uploads_expires_at_idx ON public.pending_uploads USING btree (expires_at);
 
 CREATE INDEX web_challenges_browser_idx ON public.web_challenges USING btree (browser_hash);
+
+CREATE UNIQUE INDEX users_username_lower_idx ON public.users USING btree (lower(username));
 
 CREATE UNIQUE INDEX web_sessions_live_browser_idx ON public.web_sessions USING btree (browser_hash) WHERE (revoked_at IS NULL);
 

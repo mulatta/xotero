@@ -12,7 +12,7 @@ use axum::{
     Extension, Router,
 };
 use sqlx::PgPool;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
 use crate::handlers::files::{file_get, file_patch, file_post, file_view_url};
@@ -256,7 +256,14 @@ fn write_routes() -> Router<AppState> {
                 &format!("{library}/items/{{key}}/fulltext"),
                 put(fulltext_item_put),
             )
-            .route(&format!("{library}/items/{{key}}/file"), post(file_post));
+            .route(
+                &format!("{library}/items/{{key}}/file"),
+                if scope == "users" {
+                    post(file_post).patch(file_patch)
+                } else {
+                    post(file_post)
+                },
+            );
     }
     routes
 }
@@ -279,6 +286,49 @@ fn web_writable_setting(key: &str) -> bool {
         && item
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+fn data_api_cors() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
+        .allow_headers(
+            [
+                "authorization",
+                "content-type",
+                "if-match",
+                "if-none-match",
+                "if-modified-since-version",
+                "if-unmodified-since-version",
+                "zotero-api-key",
+                "zotero-api-version",
+                "zotero-schema-version",
+                "zotero-write-token",
+            ]
+            .map(HeaderName::from_static),
+        )
+        .expose_headers(
+            [
+                "backoff",
+                "etag",
+                "last-modified-version",
+                "link",
+                "retry-after",
+                "total-results",
+                "zotero-api-version",
+                "zotero-full-text-reindexing",
+                "zotero-schema-version",
+            ]
+            .map(HeaderName::from_static),
+        )
+        .max_age(Duration::from_secs(86400))
 }
 
 async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
@@ -416,6 +466,10 @@ pub(crate) fn router(state: AppState) -> Router {
             .allow_methods(Method::DELETE)
             .allow_headers([header::IF_MATCH, HeaderName::from_static("x-xotero-csrf")]),
     );
+    let data_api = read_routes(&state)
+        .merge(write_routes())
+        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .layer(data_api_cors());
 
     Router::new()
         .route(
@@ -484,13 +538,12 @@ pub(crate) fn router(state: AppState) -> Router {
             get(check_session).delete(cancel_session),
         )
         .route("/login", get(login_page).post(login_authorize))
-        .merge(read_routes(&state))
-        .merge(write_routes())
         // Attachment uploads exceed the default 2 MiB extractor limit; raise it
         // to MAX_BODY; middleware and the capability handler enforce body bounds.
         // Route before authenticating, as dataserver does: an unknown path is
         // 404 whatever the key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .merge(data_api)
         .route(
             "/health/live",
             get(|| async {

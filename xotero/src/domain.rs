@@ -169,14 +169,50 @@ pub struct CreateKey {
     #[serde(deserialize_with = "admin_text")]
     pub name: String,
     pub access: KeyScopes,
+    #[serde(default, rename = "expiresAt")]
+    pub expiry: KeyExpiry,
+}
+
+pub const KEY_LIFETIME: time::Duration = time::Duration::days(7);
+
+#[derive(Clone, Copy, Default)]
+pub enum KeyExpiry {
+    #[default]
+    Standard,
+    Never,
+    At(time::OffsetDateTime),
+}
+
+impl KeyExpiry {
+    pub fn resolve(self, now: time::OffsetDateTime) -> Option<time::OffsetDateTime> {
+        match self {
+            Self::Standard => Some(now + KEY_LIFETIME),
+            Self::Never => None,
+            Self::At(at) => Some(at),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for KeyExpiry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match <Option<String> as serde::Deserialize>::deserialize(deserializer)? {
+            None => Ok(Self::Never),
+            Some(text) => {
+                time::OffsetDateTime::parse(&text, &time::format_description::well_known::Rfc3339)
+                    .map(Self::At)
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+    }
 }
 
 impl CreateKey {
-    pub fn valid(&self) -> bool {
+    pub fn valid(&self, now: time::OffsetDateTime) -> bool {
         let user = self.access.user;
         let groups = &self.access.groups;
         let mut ids = std::collections::BTreeSet::new();
-        self.name.len() <= 255
+        !matches!(self.expiry, KeyExpiry::At(at) if at <= now)
+            && self.name.len() <= 255
             && (user.library || !(user.notes || user.write || user.files))
             && (groups.all.library || !groups.all.write)
             && groups.individual.iter().all(|group| {
@@ -219,6 +255,30 @@ pub struct CreateUser {
     pub issuer: String,
     #[serde(deserialize_with = "admin_text")]
     pub subject: String,
+}
+
+pub enum Credential {
+    External(ExternalIdentity),
+    Password(crate::password::PasswordHash),
+}
+
+pub struct NewAccount {
+    pub username: String,
+    pub display_name: String,
+    pub credential: Credential,
+}
+
+impl From<CreateUser> for NewAccount {
+    fn from(input: CreateUser) -> Self {
+        Self {
+            username: input.username,
+            display_name: input.display_name,
+            credential: Credential::External(ExternalIdentity {
+                issuer: input.issuer,
+                subject: input.subject,
+            }),
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
