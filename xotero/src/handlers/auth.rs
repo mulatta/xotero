@@ -121,7 +121,7 @@ pub(crate) async fn verify(candidate: String, stored: Option<String>) -> bool {
         .unwrap_or(false)
 }
 
-async fn hash(password: password::Password) -> Option<password::PasswordHash> {
+pub(crate) async fn hash(password: password::Password) -> Option<password::PasswordHash> {
     let _permit = VERIFIERS.acquire().await.ok()?;
     tokio::task::spawn_blocking(move || password::hash(&password).ok())
         .await

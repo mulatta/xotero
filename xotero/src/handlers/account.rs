@@ -7,11 +7,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::auth::{failure, verify};
+use super::auth::{failure, hash, verify};
 use crate::domain::{Access, AccessToken, SessionId, TokenKind};
 use crate::http::headers::singleton;
 use crate::http::middleware::buffered_body;
-use crate::password::{self, Password};
+use crate::password::Password;
 use crate::store::{self, PasswordChange, Revocation, Verification};
 use crate::AppState;
 
@@ -115,13 +115,6 @@ pub(crate) async fn revoke(
 
 pub(crate) async fn change_password(State(state): State<AppState>, request: Request) -> Response {
     private(change(&state, request).await)
-}
-
-async fn hash(password: Password) -> Option<password::PasswordHash> {
-    tokio::task::spawn_blocking(move || password::hash(&password).ok())
-        .await
-        .ok()
-        .flatten()
 }
 
 async fn change(state: &AppState, request: Request) -> Response {
