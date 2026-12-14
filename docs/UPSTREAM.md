@@ -551,3 +551,28 @@ The pinned [rust-s3 0.38.0](https://docs.rs/crate/rust-s3/0.38.0/source/src/requ
 provides presigning helpers for GET, PUT and DELETE. For HEAD, xotero
 uses the library's unsigned URL, canonical request and signing key.
 It signs each HEAD request separately and leaves the GET cache intact.
+
+### Page rotation in group libraries
+
+[Web Library 1.8.3](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/reader.jsx#L262-L277)
+saves a page rotation in the reader as an xdelta patch against the stored
+PDF. It asks for an upload authorization and then sends
+`PATCH …/items/{key}/file?algorithm=xdelta`. It falls back to a full
+upload only when it cannot compute the patch. A refused `PATCH` ends in
+an [error action](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-write.js#L613-L660)
+and the rotation is not saved. The reader does not limit rotation to
+personal libraries.
+
+At the pinned dataserver revision, the
+[file handler](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/controllers/ItemsController.php#L1158-L1163)
+applies the patch for any library the key may write files to.
+
+xotero serves the patch for personal libraries only. The data API and the
+session-bound API register the route under `/users/{id}`, and the handler
+refuses a group library with `403`. A rotation in a group library is
+therefore lost when the page reloads. The Web Library and dataserver
+findings come from source inspection. The xotero behavior comes from its
+router and handler. The loss was not reproduced in a browser.
+[`files.rs`](../integration/tests/files.rs) covers the personal route
+only. Group support needs the stored PDF delta registration checked for
+group libraries first.
