@@ -15,25 +15,60 @@ not an architecture to reproduce.
 
 One deployment is one tenant, and it contains many users, personal libraries, and
 group libraries. There is no application-level `tenant_id`. Isolation between
-deployments comes from separate xotero, PostgreSQL, object storage, and identity
-provider configuration.
+deployments comes from separate xotero, PostgreSQL and object storage
+configuration.
 
 ```text
 browser or API client
-    -> trusted reverse proxy (OIDC)
+    -> reverse proxy (TLS)
     -> xotero on a loopback address
     -> PostgreSQL (metadata and state)
     -> S3-compatible object store (attachment bytes)
 ```
 
-The Web Library runs from its own Nginx host, which can share the API origin
-or use a separate one. `nixosModules.web-library` serves the pinned assets and
-a boot page built from the module's options. The page asks xotero for a
-session through the identity proxy and loads the client with the
-configuration that `/xotero/web/config` returns. It routes the client's
-template request to xotero and adds the session CSRF token to writes. The
-tabs of one browser share that token through `localStorage`. See
-[ADR 0004](adr/0004-web-library-boot-page.md).
+A browser deployment has three origins.
+
+| Origin | Serves | Credentials it sees |
+| --- | --- | --- |
+| UI origin | The static Web Library assets and the boot page | None |
+| API origin | xotero: the data API, the login and account pages, the token routes and the stream | Passwords at login, then a token in a header on every request |
+| Storage origin | The object store, for signed uploads and downloads | None. The signature in the URL or form is the capability |
+
+xotero owns accounts and login. The reverse proxy ends TLS and passes every
+path of the API origin through. It adds no identity. xotero sets no cookie,
+so the UI can sit on any HTTPS site that the deployer lists in
+`XOTERO_UI_ORIGINS`.
+
+`nixosModules.web-library` serves the pinned assets and a boot page built
+from the module's options on an Nginx host of its own. The boot page does
+these things.
+
+- It sends a browser without a session to xotero's login page with an
+  authorization code request and PKCE, and exchanges the returned code for
+  a session.
+- It keeps the access token in memory. It keeps the refresh token in
+  `sessionStorage`, or in `localStorage` when the user ticked "Remember
+  this device".
+- It renews the access token one minute before it expires and when a
+  request returns the `invalid_token` challenge, and then repeats that
+  request. Tabs take turns through a Web Lock and pass the new tokens to
+  each other over a `BroadcastChannel`.
+- It replaces the client's placeholder key with `Authorization: Bearer` on
+  each request to the API origin and with the access token in the stream's
+  subscription message.
+- It routes the client's item template request from api.zotero.org to
+  xotero.
+- It adds the library version it last saw to a permanent item deletion that
+  carries none.
+- It reads the user ID from `GET /keys/current` and builds the client
+  configuration.
+
+Sign out revokes the session at xotero and clears the tokens in every tab.
+The page's Content-Security-Policy loads scripts from the UI host only and
+lets the page connect to the API origin, the storage origin and the origins
+of the configured services. See
+[ADR 0004](adr/0004-web-library-boot-page.md) and
+[ADR 0008](adr/0008-account-login-and-header-credentials.md).
 
 The API builds [HTML links](API.md#web-library-links) with the configured
 UI origin, the library owner or group ID and the resource identifier.
@@ -56,38 +91,74 @@ route syntax.
 
 ## Identity and authentication
 
-OIDC stays at the reverse proxy. The API accepts identity headers only from
-the loopback IP configured in `XOTERO_TRUSTED_PROXY_IP`. It checks the
-peer of the TCP connection for both login approval and browser sign-in.
-If the setting is absent, neither route accepts an identity. The API maps
-the exact `(issuer, subject)` pair to a local user. It never uses email
-as an identity key.
+xotero stores accounts and authenticates them itself. See
+[ADR 0008](adr/0008-account-login-and-header-credentials.md) for the
+reasons and [API.md](API.md#authentication) for the wire contract.
 
-The proxy address is independent of the Web Library origin. The browser
-origin and CSRF checks still apply to session requests. The host must
-isolate the listener because processes that can use the same source IP
-share the proxy's authority.
+An account is a row in `users` with a username that is unique without
+regard to case, a display name and a personal library. Its password is an
+Argon2id hash. An account can also have external identities, stored as an
+exact `(issuer, subject)` pair. xotero never uses an email address as an
+identity key. Nothing reads the external identities at login, because
+xotero has no federated login. An account without a password cannot sign
+in.
 
-Three paths issue or carry credentials:
+Accounts come from three places.
 
-- `Zotero-API-Key` carries a database-backed key that is hashed, owned by a user,
-  scoped, and revocable. Recovery credentials come only from the `XOTERO_KEYS`
-  manifest, are hashed at startup, and authorize the database user configured
-  with `XOTERO_RECOVERY_USER_ID`.
-- Web sessions use a server-side session with a CSRF header `x-xotero-csrf`.
-  Mutations must present it.
-- `/keys/sessions` and `/login` run a browser-approved login session. After OIDC
-  approval, the server issues a user-owned API key derived with
-  `loginKdfKeyFile`.
+- `xotero init` registers the first instance administrator. It assigns the
+  user and personal library IDs and commits the credential, the role, the
+  audit record and the setup marker together.
+- `xotero user invite` creates an invitation. The invited person sets a
+  password on xotero's invitation page, and that request creates the
+  account.
+- An instance administrator creates an account with an external identity
+  through `/xotero/admin/users`.
 
-`xotero init` registers the first instance administrator. It assigns the local
-user and personal library IDs and commits the OIDC link, role, audit record,
-and setup marker together.
+`xotero user set-password` replaces a password. It clears the login lock
+and ends the account's sessions.
 
-Each request rechecks the live user and identity state. Disabling a user also
-revokes every key the user owns and their web sessions, and unlinking an
-identity revokes the web sessions bound to it, so re-enabling or relinking never
-revives those credentials.
+A request carries one of three credentials in a header.
+
+- An access token of a login session. A login returns an access token that
+  lasts 10 minutes and a refresh token. A refresh rotates both. The session
+  ends 1 day after the login, or 30 days with "Remember this device". A
+  session has the full authority of its user.
+- An API key that the user created from a session, with its own grants and
+  an expiry.
+- A recovery key from the `XOTERO_KEYS` manifest, which authorizes the user
+  configured with `XOTERO_RECOVERY_USER_ID`.
+
+One function in the [middleware](../xotero/src/http/middleware.rs) reads
+`Zotero-API-Key` or `Authorization: Bearer`, tells a session token from a
+key by its prefix and resolves either to the same request context. The
+routes under `/xotero/me`, `/xotero/groups` and `/xotero/admin` accept a
+session only and check it inside the transaction that makes the change.
+
+xotero stores the SHA-256 digest of every token and key, and never the
+value. It checks the digest, the session or key state and the user state in
+PostgreSQL on each request. These rules follow from that.
+
+- Disabling a user revokes the user's sessions and API keys, so enabling
+  the user again revives neither.
+- A new password revokes every session of the account and discards its
+  unused authorization codes.
+- A refresh token that is presented again more than 30 seconds after its
+  use revokes the session.
+- Unlinking an external identity revokes nothing.
+- Five failed logins in a row lock the account for 15 minutes.
+- xotero keeps one enabled instance administrator who has a password or an
+  external identity. An administrator whose only credential is an external
+  identity counts, although that account cannot sign in yet.
+
+xotero hands a session to a browser UI only through its own login page, and
+only at a redirect URI on an origin in `XOTERO_UI_ORIGINS` or at its own
+account page. Without the list, a page on any site could borrow the login
+page and receive the session.
+
+`audit_events` records the first administrator's registration, logins,
+logouts and refresh token reuse, password changes, invitations and their
+acceptance, and requests to the key, group and administration routes,
+with the actor, the subject, the outcome and a request ID.
 
 ## Authorization
 
@@ -113,12 +184,13 @@ path.
 Security and ownership data is relational, so constraints and transactions
 enforce it:
 
-- identity: `users`, `external_identities`, `instance_admins`, `bootstrap_state`
+- identity: `users`, `external_identities`, `instance_admins`,
+  `invitations`, `bootstrap_state`
 - credentials: `api_keys`, `api_key_user_permissions`,
   `api_key_group_permissions`, `api_key_all_groups_permissions`
 - libraries: `library`, `personal_libraries`, `groups`, `group_memberships`,
   `storage_policy`
-- sessions: `login_sessions`, `web_sessions`, `web_challenges`
+- sessions: `sessions`, `refresh_tokens`, `authorization_codes`
 - audit: `audit_events`
 
 Group items store the authenticated creator and last editor as nullable
@@ -134,7 +206,7 @@ Bytes live in object storage. `file` rows hold the current pointer, and
 lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
 
 Clients send attachment bytes directly to a staging object using a signed
-multipart POST, for an API key and for a Web Library session. At registration
+multipart POST, for an API key and for a login session. At registration
 the server first checks the authorizing key or session and file permissions,
 and refuses without copying if either was revoked. It then copies the staged
 object to a separate key and reads the copy to verify its size and MD5. The
@@ -167,8 +239,8 @@ Library 1.8.3 vendors, packaged as `packages.zotero-schema`. `/schema` returns
 that file unchanged. The mapping routes (`/itemTypes`, `/itemFields`,
 `/creatorFields`, `/itemTypeFields`, `/itemTypeCreatorTypes`) and the
 `/items/new` templates derive from it, following dataserver's shapes, ordering,
-locale fallback, and errors. They need no API key because they carry no library
-data, but a presented key must be valid. A schema that lacks en-US strings,
+locale fallback, and errors. They need no credential because they carry no library
+data, but a presented credential must be valid. A schema that lacks en-US strings,
 repeats an item type, or gives a type other than one primary creator type fails
 startup. Every response carries `Zotero-Schema-Version`.
 
@@ -229,11 +301,13 @@ NixOS module option.
 | `/health/ready` runs `SELECT 1` and a one-key bucket listing, answered with 503 | 2 s for both | Fixed |
 | Translation export request to the local translation server | 30 s, no retry, then 503 | Fixed |
 | Translation export slots, answered with 503 when none is free | 2 | Fixed |
-| Stream database steps: listener connect, authorization, version read; the last two share 4 slots and wait for them within the bound | 3 s each, then 503 or close | Fixed |
+| Stream database steps: listener connect, session check and version read. The last two share 4 slots and wait for them within the bound | 3 s each, then the socket closes | Fixed |
 | Stream WebSocket send | 2 s | Fixed |
 | Stream subscription message after connect | 10 s | Fixed |
 | Stream heartbeat | Ping after 20 s, close if no pong in 10 s | Fixed |
-| Stream sockets, answered with 503 when none is free | 128 | Fixed |
+| Stream sockets that have not subscribed yet, answered with 503 when none is free | 16 | Fixed |
+| Subscribed stream sockets, closed with code 1013 when none is free | 128 | Fixed |
+| Password hashing and verification at once | One for each available CPU, waited for without a deadline | Fixed |
 | Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
@@ -254,8 +328,8 @@ pool defaults, not the server pool settings.
 
 xotero serves the browser stream on its existing HTTP listener. Committed
 personal item changes notify one PostgreSQL listener. A bounded in-process
-channel wakes browser connections. xotero checks the session and library
-permission before sending the new version.
+channel wakes browser connections. A socket names its session in its first
+message, and xotero checks that session before it sends each new version.
 
 On subscription, listener recovery, or a lagging connection, xotero reads
 the committed library version. The browser gets the changed records through

@@ -1,7 +1,12 @@
 # ADR 0004: The Web Library module owns the boot page
 
 - Status: Accepted. [ADR 0008](0008-account-login-and-header-credentials.md)
-  supersedes the sign-in and CSRF decisions.
+  supersedes the sign-in and CSRF decisions below. The module still builds
+  the boot page from its options and has no option for a custom page. The
+  page no longer relies on an identity proxy, a sign-in URL,
+  `/xotero/web/session` or a CSRF token. It signs in through xotero's login
+  page. The consequences about fixture proxies, the reference VM and the
+  stored CSRF token no longer hold.
 - Date: 2026-12-11
 
 ## Context

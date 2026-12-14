@@ -1,7 +1,12 @@
 # ADR 0002: Web Library as the only human-facing client
 
 - Status: Accepted. [ADR 0008](0008-account-login-and-header-credentials.md)
-  supersedes the session, identity proxy and login session decisions.
+  supersedes two of the decisions below. xotero no longer owns an
+  OIDC-backed session, a browser configuration route or a session-bound
+  gateway, and no trusted reverse proxy verifies OIDC claims. `/keys/sessions`
+  and `/login` no longer exist. The three consequences about the login
+  session path, `loginKdfKeyFile` and the `login_sessions` table no longer
+  hold. The rest stands.
 - Date: 2026-11-02
 
 ## Context

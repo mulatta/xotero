@@ -4,8 +4,9 @@
 
 Test the server against its production-shaped Linux environment and upstream Web
 Library. Sandbox integration tests and NixOS checks verify the backend over
-HTTP. Chromium runs the pinned Web Library against a separate static host and
-the session API.
+HTTP. Chromium runs the pinned Web Library from a static host of its own,
+signs in through xotero's login page and calls the data API with the
+session's token.
 
 ## Verification tiers
 
@@ -67,11 +68,19 @@ The test files under `integration/tests/` cover these API areas:
   pending uploads across restarts
 - `metadata.rs`: schema bytes, metadata and template responses, and the
   schema version header
-- `keys.rs`, `login.rs`, and `groups.rs`: OIDC identity mapping, scoped keys
-  and revocation, and personal and group authorization. The
-  [key tests](../integration/tests/keys.rs) also replay the direct key
-  response and the unfiltered session listing. The same session gets
-  `404` when it asks the gateway for its current key.
+- `keys.rs`, `key_expiry.rs`, `login.rs`, `passwords.rs`, and `groups.rs`:
+  the first administrator from `xotero init`, password files, scoped keys,
+  key expiry and revocation, recovery keys, and personal and group
+  authorization
+- `sessions.rs`, `session_credential.rs`, `session_keys.rs`,
+  `session_management.rs`, and `account.rs`: login, refresh, token reuse,
+  logout and the login lock, a session as the credential on the data API,
+  and the key, group, administration and account routes under a session
+- `invitations.rs`, `authorize.rs`, and `account_page.rs`: invitations, the
+  login page with the authorization code and PKCE, the UI origin list, and
+  the account page
+- `cors.rs` and `stream.rs`: CORS answers for any origin, and the stream's
+  subscription, refusals and close codes
 - `harness.rs`, `version_faults.rs`, and `sql_counts.rs`: restart, database
   failures, and statement counts
 
@@ -88,7 +97,7 @@ A VM check covers behavior that only a deployment shows:
 - the NixOS module and the configuration it writes
 - systemd units, credentials, drop-ins, journals, and stop behavior
 - the Web Library in Chromium
-- traffic between several hosts, such as the split-origin browser check
+- traffic between several hosts
 - restore into a separate database and bucket
 - latency to the visible result of a browser journey
 
@@ -96,7 +105,9 @@ The server VMs check:
 
 - `checks.x86_64-linux.nixos-admin`
   - instance authority, one-time administrator registration and audit
-  - web sessions and CSRF
+  - login sessions on the data routes and on the key, group and
+    administration routes, including a session that ends while a request
+    waits
   - user, identity, key, group, membership, and ownership administration
   - `global.admin.groups.list` checks the array, group fields and count.
     `global.admin.groups.patch` rejects an unquoted version and verifies
@@ -105,7 +116,13 @@ The server VMs check:
   - after administrator fixture setup, systemd starts xotero on normal boot
     without the Web Library module or a manual service start
   - readiness returns `204` with local PostgreSQL and a provisioned RustFS
-    bucket; this check does not cover TLS or OIDC
+    bucket; this check does not cover TLS or login
+- `checks.x86_64-linux.nixos-exports`
+  - every pinned translator exports authorized items with the local
+    translation engine
+  - remote export URLs are refused before translation, and the request and
+    response limits hold
+  - a stopped translator and disabled exports return `503`
 - `checks.x86_64-linux.nixos-operations`
   - `xotero migrate` installs the current schema without opening a listener
     or creating identity rows. It supports reruns and exits 2 for unknown arguments.
@@ -123,81 +140,87 @@ The server VMs check:
 
 ### Tier 2. Real browser Web Library
 
-The streaming scenario uses xotero’s native browser WebSocket and real
+`checks.x86_64-linux.nixos-web-library` runs the pinned Web Library 1.8.3 in
+Chromium with PostgreSQL and RustFS on one machine. Nginx serves the UI at
+`https://library.example.test` with the boot page that
+`nixosModules.web-library` builds, and forwards `https://api.example.test`
+to xotero. RustFS answers on a third origin. The UI origin is in
+`services.xotero.uiOrigins`. The fixture sets the reader's password with
+`xotero user set-password`, and every journey signs in through xotero's
+login page with the authorization code flow. The operations check and the
+demo serve the same boot page.
+
+Beside the workflows below, the check verifies these rules.
+
+- Chromium's preflights for `GET /keys/current`, `POST /xotero/auth/refresh`,
+  item creation, upload authorization and an item `PATCH` reach xotero and
+  succeed.
+- The UI host and a third host receive no cookie, no `Authorization` header
+  and no API key.
+- The requests that the journeys inspect carry the access token as
+  `Authorization: Bearer` and no cookie or API key. A fetch that asks the
+  browser to attach its own credentials fails.
+- Pagination, schema, group and attachment links use the configured API
+  origin, and a signed download URL points to the storage origin.
+- The boot page and the Reader and note editor pages send the module's
+  Content-Security-Policy. The login page cannot be framed.
+- The session and account journeys end with no cookie in any browser
+  context.
+
+The subtest "An invited user signs in, works, and signs out across tabs"
+runs [`session_journeys.py`](../nix/checks/nixos-web-library/session_journeys.py).
+
+1. The user opens the link that `xotero user invite` printed and sets a
+   password.
+2. The first visit to the UI lands on the login page with a code challenge.
+   A wrong password returns `401` and the page's alert. The right one
+   returns to the UI with the library open.
+3. The user creates, edits, trashes and deletes a book, uploads a file,
+   opens a PDF in the Reader and opens a group library.
+4. A second browser signs in with "Remember this device". A book it creates
+   appears in the first browser through the stream, whose subscriptions
+   carry access tokens.
+5. With the access token expired in the database, the next write gets the
+   `invalid_token` challenge. The page refreshes, repeats the write and
+   shows no error. Closed stream sockets subscribe again with the new token
+   and deliver the next update.
+6. A reload keeps the session. A browser that lost its `sessionStorage`
+   lands on the login page again, and the remembered browser does not.
+7. Sign out revokes the session, shows the signed-out notice in both tabs
+   and removes the refresh token. The old refresh token returns `401`.
+8. After the sessions are revoked in the database, the next action shows
+   the notice that the session ended and offers Sign in.
+
+The subtest "A user manages sessions, keys and the password on the account
+page" runs [`account_journeys.py`](../nix/checks/nixos-web-library/account_journeys.py).
+The account page signs in on xotero's own origin, lists two sessions and
+revokes the other one, creates an API key after a refresh, reads with the
+key, revokes it and gets `403` with it. A wrong current password is
+refused. The right one changes the password, ends the session, and only
+the new password signs in again.
+
+The [sandbox tests](#sandbox-integration-tests) cover the login contract
+without a browser: the lock, rotation and reuse, the code exchange and its
+refusals, invitations, key expiry and the account routes.
+
+The streaming scenario uses xotero's native browser WebSocket and real
 PostgreSQL notifications. It checks that a committed edit refreshes a tab
 after listener recovery, with the same socket and without a second write.
 
-Both browser checks run the pinned Web Library 1.8.3 in Chromium with
-PostgreSQL and RustFS. `nixos-web-library` shares one HTTPS origin between the
-UI and API. `nixos-web-library-cross-origin` uses two HTTPS hosts on the same
-site. The split-origin check inspects preflights and verifies the exact
-`Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials: true`, and
-`Vary: Origin` response headers. It checks that requests to the static UI and
-third host carry no credentials. Both checks verify secure,
-HTTP-only cookies with `SameSite=Lax` for the shared origin and `SameSite=None`
-for the split origin.
-
-Both browser checks, the operations check, and the demo serve the boot page
-that `nixosModules.web-library` builds. Their fixture proxies sign in a session request without an
-`Authorization` header as the default fixture user.
-
-`nixos-web-library-reference` installs xotero and the UI module on two
-machines with TLS. The API host runs oauth2-proxy in front of
-`/xotero/web/session` with Dex as the OpenID Connect provider. Chromium signs
-in through Dex, and the check verifies these rules:
-
-- A personal item link survives the round trip through the identity provider.
-  The browser signs in once and selects the linked row. xotero stores the
-  session under Dex's issuer and subject. If a reader opens a different link
-  after interrupting sign-in, the new destination takes precedence.
-- A link to a different personal library prompts the user to switch
-  accounts. Sign-out keeps the destination. A tag link containing a comma,
-  percent sign, slash and plus sign filters by the entire tag name.
-- A tab opened after sign-in saves through the page's adapter, and so does a
-  tab whose token another tab's sign-in replaced.
-- Sign out in one tab ends the session for all tabs, and Sign out in a tab
-  whose session already ended returns it to the sign-in screen.
-- A browser that kept the cookie of a revoked session signs in again.
-- A browser that lost only its session cookie signs in again.
-- The API proxy forwards preflights to xotero, and the UI host receives no
-  cookie, `Authorization` header, or CSRF token.
-
-The [login integration test](../integration/tests/login.rs) and the
-[admin VM](../nix/checks/nixos-admin/web_admin.py) check that the previous
-session no longer works after the browser signs in without its session
-cookie. The admin VM also checks that the server revoked the previous key.
-
-The first private listing makes four application requests. Creating a book
-and saving its title makes three. A cold split session allows up to five
-browser preflights for sign-in and listing, and two for creation and editing.
-
-The reference API host binds the proxy's upstream connections for
-`/xotero/web/session` to `127.0.0.2`. With the same challenge, origin and
-identity, a connection from `127.0.0.1` gets `403` even if the forwarding
-headers name the trusted address. A connection from `127.0.0.2` gets
-`200` and a session cookie. The [login tests](../integration/tests/login.rs)
-also cover both login routes with no trusted proxy, a mismatched peer
-and a working API key after restart.
-
-The API proxy records OPTIONS separately. When changing origin policy, check
-that an untrusted origin cannot read data, change state, or receive a session
-cookie.
-
 #### Verified Web Library workflows
 
-The browser checks passed on both deployments at the
-[native streaming cutover](https://github.com/mulatta/xotero/pull/155/checks).
-Each row describes the scope exercised by the fixture. The
+The browser check runs every workflow in the table. Each row describes the
+scope exercised by the fixture. The
 [API contract inventory](../contracts/data/web-api.json) records
 upstream wire coverage for each case.
 
 | Library and workflow | Verified behavior |
 | --- | --- |
-| Packaged assets | Both deployments check the [pinned paths](../contracts/data/web-api.json) against the built package. The [asset check](../nix/checks/nixos-web-library/web_assets.py) fetches every static file from the UI and the citation processor and locales from the citation host over HTTPS. It checks status, bytes and the media types used by the browser. |
-| Personal sign-in, navigation, and session writes | Open the private list, fetch a template, create a book, edit the title, and read the saved version after reload. Logout and revocation prevent further writes. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
+| Packaged assets | The check compares the [pinned paths](../contracts/data/web-api.json) with the built package. The [asset check](../nix/checks/nixos-web-library/web_assets.py) fetches every static file from the UI and the citation processor and locales from the citation host over HTTPS. It checks status, bytes and the media types used by the browser. |
+| Personal sign-in, navigation, and session writes | Open the private list, fetch a template, create a book, edit the title, and read the saved version after reload. After sign-out, a copied refresh token and the old access token return `401`. A session revoked in the database prevents further writes. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
 | [Web Library links](API.md#web-library-links) | Follow the HTML links for a personal item and a group item. Check the selected library and row in each case. [Navigation](../nix/checks/nixos-web-library/group_navigation.py) |
 | Personal search, filters, and selection | Search by title or indexed text. Search by creator within a personal collection and verify the scoped request and matching row again after reload. Navigate by tag, Trash, and My Publications. The [sorting and paging check](../nix/checks/nixos-web-library/sorting.py) verifies title and creator order. It sorts by Date and Year in both directions and checks the selected item after reload. It reloads the first item on the second page with normal and delayed timers. It checks the row number, selection and visibility before reopening two selected rows across the page boundary. [Browser scenario](../nix/checks/nixos-web-library/browser.py) |
-| Full-text refresh | Reload an empty Everything search after indexing a personal attachment. Check the search term, item key and version. The same-origin test also simulates a rebuild signal and checks automatic refresh. [Search scenario](../nix/checks/nixos-web-library/fulltext_refresh.py) |
+| Full-text refresh | Reload an empty Everything search after indexing a personal attachment. Check the search term, item key and version. A second run simulates a rebuild signal and checks automatic refresh. [Search scenario](../nix/checks/nixos-web-library/fulltext_refresh.py) |
 | Personal editing and conflicts | Save notes, create and rename collections, move a collection or item, trash a collection, add or remove tags on an item, delete a library-wide tag, and assign or clear a tag color. Move an item to Trash, restore it, and delete it permanently. A stale title edit reports a conflict and preserves the first save. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 | Private group trash | Move a book to Trash, restore it, trash it again and reload. A higher version from another group leaves the deletion guard unchanged. The owner deletes the book permanently and checks its key in the deletion feed. [Trash scenario](../nix/checks/nixos-web-library/item_trash.py) |
 | Collection trash and deletion | Move a personal collection to Trash and delete it permanently. In a private group, the owner creates and renames a parent, moves a child to the root and back, then trashes and restores the tree. A second trip to Trash ends with permanent deletion. Compare the deleted keys with the deletion feed and the remaining list. A read-only member cannot add a collection. [Collection checks](../nix/checks/nixos-web-library/collection_trash.py) |
@@ -206,7 +229,7 @@ upstream wire coverage for each case.
 | Images in notes | Paste a PNG into a personal or private group note. Compare the note HTML, attachment key and file digest with the database. Download the image from storage, reload the note and check its dimensions. A read-only member opens the same group note. [Image checks](../nix/checks/nixos-web-library/note_images.py) |
 | Copies between libraries | [Copy a book](../nix/checks/nixos-web-library/library_copy.py) to a group and another book from a read-only group. Check both references to a repeated image, parents, source relations and downloaded file bytes after a reload. An editor without upload permission can copy a book and a text note. When the target disallows uploads, check that a mixed selection, a nested image, a new child missing from the listing and a failed child lookup each produce no writes. |
 | Manual parents | Create a document from a file and a web page from a linked URL in personal and group libraries. Check the title and collection. Only the web page inherits the URL and access date. Move both attachments to another book. Detach the file and verify its collection and bytes. The [client](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/component/modal/change-parent-item.jsx#L33-L42) keeps the link attached. A read-only member can view the file but cannot create a parent. [Manual parents](../nix/checks/nixos-web-library/manual_parent.py) |
-| Private group sessions | Sign out and replay the old cookie. Item, download and view URL requests return `401`. Sign in again to reopen the group and download the file. When the owner removes the member, those requests return `403`. Reload the selected group item. The settings request returns `403` and the browser makes no collection request for the group. Follow the link back to the personal library. The owner retains access. [Group sessions](../nix/checks/nixos-web-library/group_navigation.py) |
+| Private group sessions | Sign out and replay the copied refresh token and the old access token. The refresh and the item, download and view URL requests return `401`. Sign in again to reopen the group and download the file. When the owner removes the member, those requests return `403`. Reload the selected group item. The settings request returns `403` and the browser makes no collection request for the group. Follow the link back to the personal library. The owner retains access. [Group sessions](../nix/checks/nixos-web-library/group_navigation.py) |
 | Group tag colors and deletion | The owner assigns a color and deletes the tag. A read-only member sees the color after reload and has no Manage Tags menu entry. After deletion the member sees the item without the tag. Check the setting, the item version and both deletion records. [Tag checks](../nix/checks/nixos-web-library/item_tags.py) |
 | Private group role changes | The owner promotes a member through the group API. In the same browser session the new admin uploads a file, downloads the bytes and edits a child note. The owner reads back the note and its author. After demotion, the open tab gets `403` on note edits and file replacement. A reload shows the saved note and attachment without the write controls. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
 | Private group files | The owner adds and replaces files. The browser downloads both files and checks that a sibling attachment stays unchanged. An item editor without file permission gets `403` on upload authorization and creates no pending upload. [Group scenarios](../nix/checks/nixos-web-library/group_navigation.py) |
@@ -214,16 +237,14 @@ upstream wire coverage for each case.
 | Personal PDF Reader | Open a PDF, render a stored highlight, and verify a new first-page note after rotation and reload. Draw a second-page area annotation, compare its saved rectangle with the creation request, then follow its HTML link and check that the Reader selects it in the sidebar. Saving sends no item deletion requests. Deleting the note sends just its key, and the attachment still has the highlight and the area annotation. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
 | Personal PDF annotation tools | Highlight one word, underline another, draw a stroke and type in the margin. After reload, check the position and size of the visible stroke, the marked words and the margin text. Compare all four sets of coordinates with the saved annotations. [Annotation tools](../nix/checks/nixos-web-library/reader_annotations.py) |
 | Private group PDF Reader | A member can read the owner's highlight and cannot delete it from the Reader. The member creates and edits a note, loses access to all six annotation tools when the group restricts editing to admins, then deletes the note when editing resumes. Check the remaining highlight and the deletion feed. [Reader scenario](../nix/checks/nixos-web-library/pdf_reader.py) |
-| Selected item exports | The personal and private group menus list all 16 formats. A read-only group member exports two books, including one with the same key as a personal book. Both deployments check for the session cookie and reject API keys, Authorization and CSRF headers on the export request. They compare the CSL JSON file with the API response and check the library in each ID. The same-origin browser also checks RIS and BibTeX. [Export checks](../nix/checks/nixos-web-library/selected_exports.py) |
+| Selected item exports | The personal and private group menus list all 16 formats. A read-only group member exports two books, including one with the same key as a personal book. The export request carries the access token and no cookie or API key. The check compares the CSL JSON file with the API response and checks the library in each ID. It also checks RIS and BibTeX. [Export checks](../nix/checks/nixos-web-library/selected_exports.py) |
 | Citations and styles | In a personal library and as a read-only group member, copy MLA and Turabian citations and bibliographies as text and HTML. Create an MLA bibliography from a collection and check the two keys it includes. The group books include publication places so the two styles give different bibliographies. Each run checks that the style and processor requests carry no credentials. A personal user also installs a style from the configured catalog. [Clipboard checks](../nix/checks/nixos-web-library/citation_clipboard.py) and [style installation](../nix/checks/nixos-web-library/style_installer.py) |
 | Configured services | Add items by PMID, DOI, arXiv ID and ISBN to a personal library and a private group collection using local metadata fixtures. Import RIS and report invalid input. Recognize a PDF in each library, rename it, and undo recognition. Refresh a subscribed personal view after an item edit commits. [VM scenarios](../nix/checks/nixos-web-library/test.py) |
 
-Run the browser checks from the repository root:
+Run the browser check from the repository root:
 
 ```sh
 nix build --no-link -L .#checks.x86_64-linux.nixos-web-library
-nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-cross-origin
-nix build --no-link -L .#checks.x86_64-linux.nixos-web-library-reference
 ```
 
 Web Library 1.8.3 has no saved-search entry in its
@@ -233,22 +254,21 @@ support a search term and mode. Saved searches have direct API coverage.
 
 #### Remaining browser journeys
 
-The verified workflows above run on both HTTPS deployments. Split-origin
-preflights and credential destinations have additional checks. For each
-journey below that the pinned client exposes, add it to the
-[journey baselines](#browser-journey-baselines) on both deployments. Record
-the API result and stored state for writes.
+The browser check runs the verified workflows above. For each journey below
+that the pinned client exposes, add it to the
+[journey baseline](#browser-journey-baselines). Record the API result and
+stored state for writes.
 
 | Journey | Personal library follow-up | Private group and role follow-up |
 | --- | --- | --- |
-| Sign-in and sessions | Keep the existing sign-in, sign-out and revocation checks. | Repeat the session replay and removal checks on both deployments. |
+| Sign-in and sessions | Keep the sign-in, refresh, sign-out and revocation checks. Add three link journeys: returning to a library link after signing in, the notice on a link to another user's library, and a tag's HTML link with a comma, percent sign, slash and plus sign in its name. | Keep the session replay and removal checks. |
 | Editing and permissions | Keep existing create, move, trash, restore, and conflict evidence in the matrix. | Keep group edit, tag and collection checks in the matrix. Member self-removal is deferred. |
 | Attachments and reader | Keep the annotation and full-text refresh checks in the matrix. | Keep the group annotation and editing policy checks in the matrix. |
 | Exports and citations | The pinned collection menu can create a bibliography but does not offer whole-collection file export. | Keep the read-only member checks for selection exports, citations and collection bibliographies. |
 | Lookup and recognition | Keep the outage and recovery checks for recognition, DOI lookup and RIS import. | Keep identifier and RIS imports, recognition and undo, and read-only access in the matrix. |
-| Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The same-origin and cross-origin VM checks also hold the initial item list while an update arrives and verify catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
+| Live refresh | With the packaged Web Library patch, the first update reaches an empty personal library without a reload. The check also holds the initial item list while an update arrives and verifies catch-up when the list is released. | This covers personal views with the packaged client, not the unpatched upstream client or a latency budget. |
 
-For the Reader, check the following cases on both deployments.
+For the Reader, check the following cases.
 
 - Download a PDF with annotations and inspect the exported file for the
   expected marks and note text independently of the Reader's saved state.
@@ -278,8 +298,8 @@ with request counts by route, status, duration, response size and pool
 wait. xotero logs the method and path of a request and the status of
 some failures, so add the other fields first. Distinguish the open file
 from other tabs using temporary labels.
-Keep summaries local. Omit document contents, object keys, signed URLs,
-cookies and tokens. Replay failures with synthetic data before adding
+Keep summaries local. Omit document contents, object keys, signed URLs
+and tokens. Replay failures with synthetic data before adding
 a regression to the browser suite.
 
 #### Synthetic library checks
@@ -440,129 +460,18 @@ first build. Read the test result from the log in that case.
 #### Browser check comparison
 
 Compare the same revision and builder class with equivalent cache state
-and parallel capacity. Record queue time separately. Compare time until
-both deployments finish with the sum of builder seconds. Include VM boot,
+and parallel capacity. Record queue time separately. Compare the time
+until the check finishes with its builder seconds. Include VM boot,
 fixture setup, browser launches, peak memory and time per subtest. Repeat
 with a change to one Reader script and with a server change to measure
 which checks Nix can reuse.
 
-For each deployment, match the old journey names, assertions and visible
-timings to the new checks. Account for differences in flags and profile
-counts. Merge reports by deployment and reject missing or duplicate
-journeys. Keep the [baseline comparison](#browser-journey-baselines)
-complete across the split, including the separate large PDF samples.
-Investigate shifts caused by different setup or CPU contention before
-changing a threshold.
-
-#### Browser check times before the split
-
-These figures are the starting point for the
-[comparison](#browser-check-comparison). Each check ran once on one
-builder, from a tree that differs from `main` only by copying the request
-journal out of the VM. The cross-origin run shared the builder with other
-builds for part of its time, so compare its seconds with care.
-
-| | Same-origin | Cross-origin |
-| --- | ---: | ---: |
-| Test script, s | 1080 | 886 |
-| Wait for the first unit after boot, s | 17 | 17 |
-| `browser` journey, which runs outside any subtest, s | 53 | 49 |
-| Subtests | 52 | 53 |
-| Sum of the subtests, s | 1001 | 813 |
-
-The `browser` figure runs from the start of its first request to the end
-of its last in the journal, so it is a little shorter than the process.
-The seconds of each subtest come from the test driver's log, which
-`nix log` prints for the check's derivation.
-
-| Subtest | Same-origin, s | Cross-origin, s |
-| --- | ---: | ---: |
-| Web Library serves the configured page at root and browser routes | 0 | 0 |
-| Missing assets do not fall back to the Web Library page | 0 | 0 |
-| HTTPS serves the pinned Web Library assets | 0 | 0 |
-| The proxy cuts slow and idle clients before xotero reads them | 75 |  |
-| Only the verified browser attachment has a registered file | 0 | 0 |
-| A reader replaces a personal attachment and downloads the new file | 10 | 8 |
-| Moving and creating collections under a parent persist both writes | 0 | 0 |
-| Web Library finds committed attachment full text immediately | 0 | 0 |
-| Reloading an Everything search finds newly indexed text | 8 | 8 |
-| The client refreshes an Everything search after a simulated rebuild | 8 |  |
-| A reader adds and removes a personal item from a collection | 12 | 11 |
-| A reader opens the selected book's attachments in fresh profiles | 31 | 6 |
-| A reader exports two books and receives IDs from the configured API | 7 | 6 |
-| Add File attaches the upload to the selected personal book | 11 | 10 |
-| A member opens and filters a group before its owner removes them | 38 | 35 |
-| A reader adds and removes a tag on a personal item | 12 | 11 |
-| A reader trashes, restores and permanently deletes a personal item | 29 | 28 |
-| A reader creates and edits a personal note in the Web Library editor | 14 | 14 |
-| A stale title edit shows the conflict and preserves the first save | 15 | 13 |
-| PDF recognition renames the attachment and undo restores the original file | 23 | 20 |
-| The Zotero Reader renders an authorized PDF and its stored annotation | 68 | 62 |
-| A reader highlights, underlines, draws and adds text to a PDF | 26 | 24 |
-| The first stream update reaches empty and loading personal libraries | 15 | 13 |
-| Native Web Library streaming recovers from a listener disconnect | 25 | 24 |
-| Disabled streaming opens no WebSocket | 7 | 7 |
-| Sorting and virtual list selection survive reloading | 27 | 27 |
-| Add By Identifier translates a local PubMed record and reports a missing PMID | 12 | 12 |
-| Add By Identifier retries a DOI and saves an arXiv preprint | 15 | 15 |
-| Add By Identifier saves and reloads a book from an ISBN | 8 | 8 |
-| A reader assigns and removes a personal tag color | 20 | 20 |
-| Private group item titles respect group membership and grants | 41 | 45 |
-| Chromium copies two CSL styles as text and HTML | 10 | 11 |
-| File import saves a translated RIS book and reports invalid input | 12 | 12 |
-| Citation style installation survives reloading | 16 | 11 |
-| A reader trashes and permanently deletes a personal collection | 11 | 8 |
-| Group collections survive a rename and restore before permanent deletion | 37 | 19 |
-| Deleting a personal tag updates its book and note together | 15 | 8 |
-| A group member sees the tag color an owner assigns and removes | 22 | 16 |
-| A group owner restores and permanently deletes a book | 11 | 10 |
-| A read-only member exports two group books | 8 | 8 |
-| A read-only member copies group citations and a collection bibliography | 12 | 12 |
-| Group identifier lookup and file import recover in the selected collection | 35 | 34 |
-| A group owner recognizes a PDF and undoes the metadata change | 29 | 26 |
-| A reader links a URL and relates two books | 15 | 14 |
-| An editor without upload permission links a URL and relates two books | 20 | 17 |
-| A reader creates and changes parents for attachments | 39 | 29 |
-| A group owner creates and changes parents for attachments | 36 | 33 |
-| A reader pastes an image into a personal note | 12 | 11 |
-| A group owner pastes an image and a viewer reads it | 17 | 16 |
-| A reader copies books, notes and files between libraries | 33 | 30 |
-| The Zotero Reader renders the first page of a large PDF | 54 | 52 |
-| Journey request counts and timings stay within the recorded baseline | 1 | 1 |
-| Chromium preflights reach the API |  | 0 |
-| The UI and third host receive no credentials |  | 0 |
-| Schema, group, and attachment links use the configured API |  | 6 |
-
-An empty cell means the deployment does not run the subtest. The
-same-origin check opens the selected book's attachments in five fresh
-profiles and the cross-origin check in one, which accounts for 31 s
-against 6 s.
-
-On CI both checks start together on one builder. The builder's logs of
-four consecutive builds of `main` give 997 to 1036 s for the same-origin
-test script and 901 to 949 s for the cross-origin one. The time until
-both finish is the same-origin time. The two together take 1903 to 1986
-builder seconds.
-
-Do not read the run time from the duration CI reports for a build of
-`main`. In those four builds it was 84 to 314 s shorter than the test
-script, because the checks were already running when the build began.
-The merge queue tests the same tree before it lands, which is the likely
-source. How far along that earlier run is differs from build to build,
-so the reported duration moves by minutes while the tests take the same
-time. A failing cross-origin run was reported at 1491 s and at 1762 s.
-
-Nix reuses a check when none of its inputs changed. Evaluating the 14
-checks after a change to one file gives the number that must run again.
-
-| Changed file | Checks that run again |
-| --- | --- |
-| One Reader journey script | 3: formatting and both browser checks |
-| Server code | 12 |
-| One integration test | 3: formatting, integration and the contract check |
-| A document | 1: formatting |
-
-The [profile](#browser-check-profile) gives the memory the guest used.
+When a change splits or regroups the check, match the old journey names,
+assertions and visible timings to the new checks. Account for differences
+in flags and profile counts. Reject missing or duplicate journeys. Keep
+the [baseline comparison](#browser-journey-baselines) complete across the
+change, including the separate large PDF samples. Investigate shifts
+caused by different setup or CPU contention before changing a threshold.
 
 #### Browser journey order
 
@@ -575,8 +484,8 @@ reading missed.
   exactly four rows in the item list and one item in the trash. The steps
   after it expect seven personal items and four collections in the
   database. `replace_file` and both streaming journeys take keys and a
-  title from its report. The cross-origin preflight and credential
-  subtests read the logs it wrote.
+  title from its report. The preflight and credential subtests read the
+  logs it wrote.
 - **The attachment journeys share two parent books** that `test.py`
   inserts between subtests. `attachment_exploration` expects one child and
   must run before `parent_attachment` adds a second. The first group
@@ -601,9 +510,10 @@ reading missed.
 - **`personal_notes` expects one note without a parent** in the personal
   library, so it runs before the tag and image journeys that add notes.
 - **`style_installer` uses the books of `citation_clipboard`.**
-- **The cross-origin `origin_links` journey adds the reader to a group of
-  its own**, and the group journeys after it expect that group in the
-  reader's list.
+- **The `origin_links` journey adds the reader to a group of its own**,
+  and the group journeys after it expect that group in the reader's list.
+- **The session journey invites its own user**, `ines`, and the account
+  journey after it signs in as that user.
 - **Two subtests restart xotero with other settings** and restore them:
   disabled streaming and the large PDF.
 - **The last subtest fails when a journey in the baseline did not run.**
@@ -614,69 +524,11 @@ the personal tag, trash, conflict, sorting and collection journeys, PDF
 recognition, the first stream update and the large PDF need only the seed
 and what they insert themselves.
 
-#### Browser check profile
-
-A sampler in the VM read `/proc` once a second while the same-origin
-check ran with 1, 2 and 4 vCPUs. Each ran once on the builder that runs
-CI. The sampler adds work of its own, so compare these runs with each
-other and not with the [times above](#browser-check-times-before-the-split).
-
-| | 1 vCPU | 2 vCPUs | 4 vCPUs |
-| --- | ---: | ---: | ---: |
-| Test script, s | 988 | 615 | 521 |
-| Sum of the subtests, s | 916 | 566 | 477 |
-| Browser open, from the first to the last request of each launch, s | 753 | 410 | 314 |
-| 200 loads of the application, s | 228 | 104 | 72 |
-| Large PDF subtest, s | 55 | 30 | 31 |
-| Proxy deadline subtest, s | 75 | 75 | 75 |
-| Median share of time in which a task waited for a CPU | 79% | 42% | 14% |
-| Chromium CPU, s | 618 | 528 | 546 |
-| Python and Playwright CPU, s | 94 | 85 | 94 |
-| Lowest available memory of 2906 MiB, MiB | 1328 | 1086 | 1184 |
-
-The single vCPU limits the check. It was at least 90% busy in 729 of
-the 970 sampled seconds, and the host took no CPU time from the guest.
-xotero, PostgreSQL, RustFS and nginx together used about 20 CPU
-seconds. A browser was open with no request in flight for 582 s, and
-the vCPU was 92% busy during that time. Requests were in flight for
-225 s. The proxy deadline subtest waits on nginx's timeouts and used
-3% of the vCPU.
-
-With 4 vCPUs the check used about two of them while a browser was open.
-Chromium spent more CPU time in the kernel than in user code, 317 s
-against 229 s. Nothing explains that yet. The guest used at most about
-1.8 GiB of memory.
-
-With 2 vCPUs the `item_trash` journey failed in three of four runs. Two
-stopped responding, one until the test driver's timeout and one for
-over 200 s before the run was cancelled. One raised `Response body is
-not available for a response that was navigated away from`. In
-`reload_listings` the journey clicks a tree node, which makes the page
-request the listing, and then waits for a listing response around
-`page.reload()`. When the response to the click arrives inside that
-wait, the journey holds a response of the document that the reload
-replaces. Reading its body then fails or never returns. In the xotero
-log of the run that raised and of one that stopped responding, the old
-document requests the listing 0.2 s before the first request of the new
-one. The check passes with 1 vCPU in CI, and the one run with 4 vCPUs
-passed. `browser.py`, `collection_membership.py` and
-`collection_trash.py` also wait for a response across a reload or a
-navigation and read its body afterwards. None of them was tested for
-this. The hangs of `item_trash.py` under `--log-net-log`, described
-[below](#browser-journey-baselines), fit the same race but were not
-examined.
-
-Since this profile the journeys register their waits before the action,
-the browser check VMs run with 4 vCPUs, and the proxy deadline test runs
-beside the journeys. The same-origin test script then took about 456 s
-and the cross-origin one about 446 s, as medians of five runs with both
-checks together.
-
 #### Browser journey baselines
 
-Both browser checks compare every journey with
+The browser check compares every journey with
 [`journey-baseline.json`](../nix/checks/nixos-web-library/journey-baseline.json)
-in their last subtest. A journey is one run of one script with its `--`
+in its last subtest. A journey is one run of one script with its `--`
 flags, such as `identifiers-isbn`. `launch_browser` in `origin_links.py`
 watches every browser context it creates through Playwright events. It
 writes each finished or failed request and each WebSocket to a JSON-lines
@@ -702,8 +554,8 @@ Each run records three kinds of number.
   calls that the journey itself makes from the page and requests that a
   Playwright route fulfills. It excludes requests from Playwright's API
   client and CORS preflights, which Playwright does not report. The
-  split-origin preflight limits in `browser.py` and the proxy's preflight
-  log still cover preflights.
+  preflight limits in `browser.py` and the proxy's preflight log cover
+  preflights.
 - Active seconds. For each browser launch, the time from the first to the
   last counted request, summed over the launches. It leaves out Chromium
   start-up and fixture setup and keeps every step and assertion in between.
@@ -719,65 +571,53 @@ Each run records three kinds of number.
 | --- | --- |
 | `document` | UI pages and frames outside `/static/` |
 | `static` | Web Library assets under `/static/` |
-| `session` | `/xotero/web/config` and `/xotero/web/session` |
-| `api-read`, `api-write` | `/xotero/web/api/` with GET or HEAD, and with other methods |
+| `session` | `/keys/current` and the paths under `/xotero/auth/` |
+| `api-read`, `api-write` | other requests to the API origin outside `/xotero/`, with GET or HEAD, and with other methods |
 | `stream` | the `/xotero/web/stream` WebSocket |
 | `storage` | signed RustFS reads and uploads |
 | `services` | the third, translation, and recognizer hosts |
 | `xotero-other` | other `/xotero/` paths |
 | `external` | anything else; recorded, never gated |
 
-The baseline holds, for each deployment, the range of every class and the
-active-second and visible samples. A check fails when a class exceeds the
+The baseline holds the range of every class and the active-second and
+visible samples under the layout name `login`, which the check passes to
+`journey_metrics.py check`. A check fails when a class exceeds the
 recorded maximum by more than the larger of 50% and 3 requests, when a
 class the baseline always saw drops to zero, or when the p95 of a timing
 exceeds twice the recorded p95 plus 5 s or 1000 ms. It also fails when a
 journey or visible metric is missing from either the run or the baseline,
 so a run that recorded nothing cannot pass.
 
-Some counts take one of two values between runs. `api-read` in
-`replace_file.py` was 15 or 23 on both deployments, in
-`identifiers-identifier` 14 or 18, and in `item_tags.py` 19 or 23. A
-baseline that saw only the lower value must still accept the higher one, so
-the count bound allows 50%. It catches a class that grows by more than half,
-such as one extra request per listed item, and reports smaller changes as
-`recorded:` lines. The active seconds of one journey moved by up to 21%
-between same-origin runs and up to 26% between cross-origin runs. Nothing
-measured load from parallel VM builds, which flaked viewport and stream
-assertions before, so the timing bounds allow a factor of two. They catch a
-journey that doubles, not one that slows by 20%.
+Some counts differ between runs. In the recorded baseline, `api-read` is 20
+to 24 in `collection_membership`, 10 to 14 in `file_import` and 66 to 74 in
+`item_trash`. A baseline that saw only the lower value must still accept
+the higher one, so the count bound allows 50%. It catches a class that
+grows by more than half, such as one extra request per listed item, and
+reports smaller changes as `recorded:` lines. The timing bounds allow a
+factor of two, because load from parallel VM builds has slowed journeys
+before. They catch a journey that doubles, not one that slows by 20%.
 
 The [personal note image check](../nix/checks/nixos-web-library/note_images.py)
 counts 19 API reads for a paste and reload. While the browser creates the
 attachment, registers the file and saves the note, a library update can
 trigger four more reads. The browser fetches tag colors and asks for items,
-collections and deletions since its last version. Both deployments have
-recorded up to three such refreshes. The check accepts only complete sets
-of those reads, so one unrelated read fails even below the general limit.
+collections and deletions since its last version. The check accepts up to
+three such refreshes and only complete sets of those reads, so one
+unrelated read fails even below the general limit.
 
-For each run, a baseline built from the other runs of its deployment
-accepted it. Raising `browser` `api-read` by 60%, `pdf_reader` active
-seconds by 2.3 times, or the large PDF reopen p95 by 2.8 times each failed.
+The baseline holds three samples of each journey from VMs with 4 vCPUs and
+3072 MiB, the size the check runs with. The medians of the journeys' active
+seconds add up to 315 s. Record a new baseline when the VM size changes,
+because a baseline from slower VMs widens every timing bound. The session
+and account journeys keep their own request records and are not in the
+baseline.
 
-An earlier version counted requests from a Chromium NetLog. With
-`--log-net-log`, `item_trash.py` stopped responding in 3 of 4 cross-origin
-runs until the test driver's timeout, and it passed with the flag removed.
-The VM disk was 13% full during a NetLog run. With the same flag the large
-PDF storage read took about 400 ms, against about 265 ms with Playwright
-events alone.
-
-The baseline uses three runs per deployment with 4 vCPUs and 3072 MiB per
-VM, the size the checks run with. An earlier baseline came from VMs with
-1 vCPU. Its active seconds were about 2.4 times as long, 764 s against
-314 s cross-origin and 756 s against 311 s same-origin as the sum of the
-journey medians. Record a new baseline when the VM size changes, because a
-baseline from slower VMs widens every timing bound.
-
-To replace the whole baseline, build each check once, then twice more
-with `--rebuild`. Pool the logs with these commands.
+To replace the whole baseline, build the check once, then twice more
+with `--rebuild`. Save the log of each build and pool the logs with these
+commands.
 
 ```sh
-python3 nix/checks/nixos-web-library/journey_metrics.py baseline same-*.log cross-*.log \
+python3 nix/checks/nixos-web-library/journey_metrics.py baseline login-*.log \
   > nix/checks/nixos-web-library/journey-baseline.json
 python3 nix/checks/nixos-web-library/journey_metrics.py summary \
   nix/checks/nixos-web-library/journey-baseline.json
@@ -804,33 +644,10 @@ unless the first open downloads the whole file and every reopen gets the
 same signed URL and reads 0 body bytes from the network. See
 [ADR 0005](adr/0005-reused-signed-downloads.md).
 
-| Phase, ms | Same-origin first open | Same-origin reopen median, p95 | Cross-origin first open | Cross-origin reopen median, p95 |
-| --- | --- | --- | --- | --- |
-| Total | 4674 | 3149, 3474 | 4637 | 3105, 3412 |
-| Reader start to the signing request | 902 | 684, 749 | 884 | 684, 709 |
-| Signed URL request | 99 | 100, 114 | 63 | 104, 124 |
-| First byte | 44 | 4, 4 | 84 | 4, 6 |
-| Body read | 642 | 513, 523 | 712 | 512, 518 |
-| Download end to painted page | 3011 | 1821, 2165 | 2933 | 1798, 2105 |
-
-Each column has one run with 1 vCPU per VM: one first open and ten reopens.
-With 4 vCPUs the first open takes about 2.4 to 2.7 s and a reopen has a
-median of about 1.3 to 1.5 s. The phases were not recorded again. Every
-reopen read the PDF from the disk cache. Before this change, every open
-fetched a new signed URL and downloaded the file again. Over 50 such reopens
-the storage request took a median of 265 ms on both deployments, and a whole
-reopen 2934 ms same-origin and 3000 ms cross-origin.
-
-In the VM the cache does not make a reopen faster. Reading 21 MB from the
-disk cache takes about 510 ms, against about 265 ms over loopback from
-RustFS. The likely cause is the VM's disk on 1 vCPU, and nothing profiled it
-further. The first open's body read also takes longer, 642 and 712 ms
-against a median of 283 and 324 ms for the whole storage request before,
-which is consistent with writing the cache while downloading. Rendering
-after the download still takes about 1.8 s. Over a real network the download
-grows with the link, and 21 MB takes about 3.4 s at 50 Mbit/s, so the cache
-saves a remote reader about 3 s per reopen. That figure is an estimate, not
-a measurement.
+The [journey baseline](#browser-journey-baselines) records the total time
+of each open. Its three first opens took 2490 to 2631 ms. Its 30 reopens
+have a median of 1399 ms and a p95 of 1619 ms. The baseline does not record
+the phases.
 
 ### Release verification
 
@@ -839,12 +656,12 @@ deployment behavior, and Tier 2 for the browser workflows
 above. Task 39 still calls for a complete feature inventory. The
 [journey baselines](#browser-journey-baselines) cover the existing journeys.
 
-Both deployments verify that an Everything search finds committed content
-without polling. They also reload an empty search after writing matching
+The browser check verifies that an Everything search finds committed content
+without polling. It also reloads an empty search after writing matching
 attachment text. The result must carry the version returned by the write.
 
 xotero reports `{"status":"indexed"}` and does not start a background
-rebuild. The same-origin test adds `Zotero-Full-Text-Reindexing: 1` to
+rebuild. The rebuild run adds `Zotero-Full-Text-Reindexing: 1` to
 one empty search response. It holds the client's status request while
 writing the text, then lets the request reach xotero. The client must
 repeat the search and display the matching row without a reload.
@@ -888,7 +705,7 @@ an RIS import after separate outages, and adds an arXiv article, a PubMed
 article and a book by ISBN. The test matches each of the five writes to a
 saved item in that collection. It checks that all prior items and the items
 in other libraries are unchanged. The VM checks the service logs for
-cookies, authorization headers, API keys and CSRF headers.
+cookies, authorization headers and API keys.
 
 The operations VM covers fresh installation, rejection of earlier database
 histories, retry after failed baseline application, single-server startup,
@@ -949,8 +766,8 @@ runtime limits and audits F1 to F4. See the
 
 ### Role and isolation coverage
 
-The integration suite uses PostgreSQL and RustFS. Both browser deployments
-exercise the group roles. Check the following results on the candidate.
+The integration suite uses PostgreSQL and RustFS. The browser check
+exercises the group roles. Check the following results on the candidate.
 
 | Case | Expected result | Evidence |
 | --- | --- | --- |
@@ -993,8 +810,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-web-library`
-- `checks.x86_64-linux.nixos-web-library-cross-origin`
-- `checks.x86_64-linux.nixos-web-library-reference`
+- `checks.x86_64-linux.quint`
 
 Structure status:
 

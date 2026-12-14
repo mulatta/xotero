@@ -23,229 +23,539 @@ separately in the [verified Web Library workflows](TESTING.md#verified-web-libra
 
 ## Authentication
 
-Send a user-owned database key in `Zotero-API-Key` or as an
-`Authorization: Bearer <key>` credential on Web API data routes. Recovery
-credentials use `Zotero-API-Key`. Matched data routes return `403` for a
-missing, invalid or revoked key and `400` for a malformed Bearer credential.
-Unmatched paths return `404`. A valid key must grant the operation in the
-library named in the URL.
-A request to a personal library must name the key owner's user ID. For group
-data, effective access depends on the key grants, current membership, and
-group role and policy. Revocation takes effect on the next request.
+Every request carries its credential in a header. xotero sets no cookie and
+reads none. It checks each credential in PostgreSQL on every request, so a
+revoked key, an ended session or a disabled account is refused on the next
+request.
 
-The server stores database key digests and permissions. Browser approval and
-self-service management can issue user-owned keys. Optional recovery keys
-come from the deployment's `XOTERO_KEYS` manifest. Each `ro:<path>` or
-`rw:<path>` entry names a single-line secret file. All entries authorize the
-database user named by `XOTERO_RECOVERY_USER_ID`. The server stores only the
-credential digest. The user must have a personal library and be enabled.
-Reassigning a recovery key prevents it from completing uploads it authorized
-under the previous user.
+| Credential | Shape | Source |
+| --- | --- | --- |
+| Access token of a login session | `xoa` and 64 lowercase hexadecimal characters | [Login](#login-sessions) |
+| API key | 64 lowercase hexadecimal characters | [`POST /xotero/me/keys`](#api-keys) or the [account page](#account-page) |
+| Recovery key | A single-line token that the deployer chooses | The deployment's [recovery manifest](#recovery-keys) |
 
-| Request | Current response |
-| --- | --- |
-| `GET /keys/current` | `200` with `key`, `userID`, `username`, `displayName`, and `access`. Personal permissions include only granted flags. Group grants appear in `access.groups`. |
-| `DELETE /keys/current` | Send the database key in `Zotero-API-Key`. `204` revokes that key. |
-| `POST /keys/sessions` | `201` with `sessionToken` and `loginURL`. The session starts pending. |
-| `GET /keys/sessions/<token>` | `200` with `status` of `pending`, `cancelled`, or `completed`. A completed response includes `apiKey`, `userID`, and `username`. Unknown and expired sessions return `404` and `410`. |
-| `GET /login?session=<token>` | Render the consent page for a pending session. The page leaves the session pending. |
-| `POST /login` | Approve the session named in the `session` form field. This requires a verified OIDC issuer and subject mapped to an enabled user. A foreign `Origin`, if present, returns `403`. |
-| `DELETE /keys/sessions/<token>` | `204` cancels a pending session. |
+Send an access token or an API key as `Authorization: Bearer <credential>`
+or in `Zotero-API-Key`. When a request has a nonempty `Zotero-API-Key`,
+xotero reads that header and ignores `Authorization`. xotero tells an access
+token from a key by the `xoa` prefix. A recovery key works in
+`Zotero-API-Key` only.
 
-Session creation, polling, and cancellation use the session flow without an
-API key. Put the browser consent route behind OIDC at the trusted reverse
-proxy. The proxy must remove caller-supplied `X-Xotero-OIDC-Issuer` and
-`X-Xotero-OIDC-Subject` headers and set them from verified claims.
+| Routes | Access token | API key | Recovery key |
+| --- | --- | --- | --- |
+| Data routes under `/users/<id>` and `/groups/<id>`, and `GET /keys/current` | The user's own authority. All four permissions in the personal library. In a group, what the user's role and the group's policy allow. | The key's grants, limited by the owner's current membership and the group's policy. | The configured user's authority, without writes for an `ro` entry. |
+| `/xotero/me/keys`, `/xotero/groups` and `/xotero/admin` | Accepted. `/xotero/admin` also requires an instance administrator. | Refused. | Refused. |
+| `/xotero/me/sessions` and `/xotero/me/password` | Accepted as `Authorization: Bearer` only. | Refused. | Refused. |
+| `DELETE /keys/current` | Refused. | Accepted in `Zotero-API-Key` only. The key revokes itself. | Refused with `403`. |
+| First message of the [stream](#personal-item-updates) | Accepted. | Refused. | Refused. |
 
-Both `POST /login` and `POST /xotero/web/session` require the immediate
-TCP peer to match `XOTERO_TRUSTED_PROXY_IP`. If the setting is absent or
-the peer differs, the server rejects login with `403`. Neither a forwarded
-address nor the browser's `Origin` grants this authority. Each OIDC header
-must occur once and have a nonempty value.
+A request to a personal library must name the user ID of the credential's
+user. Another user ID returns `403`. An API key cannot list, issue or
+revoke keys, so a key that expires cannot issue one that does not.
+
+Matched routes refuse a credential as follows. Unmatched paths return `404`
+whatever the credential.
+
+| Case | Data routes and `GET /keys/current` | `/xotero/me/keys` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
+| --- | --- | --- | --- | --- |
+| No credential | `403` with the body `invalid API key` | `401` | `401` | `401` with `WWW-Authenticate: Bearer` |
+| An API key or a recovery key | Accepted | `403` in `Zotero-API-Key`, `401` as a Bearer credential | `401` | `403` |
+| An unknown, revoked or expired API key, or a key of a disabled user | `403` with the body `invalid API key` | As for a valid key | `401` | `403` |
+| An access token that opens no live session | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | The same `401` | The same `401` | The same `401` |
+| A session without the required role | `403` | Does not apply | `403` | Does not apply |
+
+An access token opens no live session when it is unknown or malformed, when
+a refresh replaced it, when it or its session expired, when the session was
+logged out or revoked, when the account is disabled, and after a password
+change. A client that receives the `invalid_token` challenge refreshes the
+session and repeats the request. `/xotero/me/sessions` and
+`/xotero/me/password` answer `403` to any request with a `Zotero-API-Key`
+header, even when the header holds an access token.
+
+On data routes a Bearer credential must be one or more ASCII letters and
+digits. Another value returns `400` with the body
+`Invalid Authorization header format`. An `Authorization` header with
+another scheme counts as no credential.
+
+The [public metadata routes](#public-metadata-and-group-discovery) need no
+credential. A credential that a request presents there must still be valid.
+
+### Recovery keys
+
+Optional recovery keys come from the deployment's `XOTERO_KEYS` manifest.
+Each `ro:<path>` or `rw:<path>` entry names a single-line secret file. All
+entries authorize the database user named by `XOTERO_RECOVERY_USER_ID`. The
+server stores only the digest of each key. The user must have a personal
+library and be enabled. Reassigning a recovery key prevents it from
+completing uploads it authorized under the previous user.
 
 ### Read your personal library
 
-Use your deployment's HTTPS URL and a key with personal library access.
+Use your deployment's HTTPS URL and an API key with personal library access.
 
 ```sh
-curl --fail-with-body -H "Zotero-API-Key: ${XOTERO_READ_KEY}" \
+curl --fail-with-body -H "Authorization: Bearer ${XOTERO_KEY}" \
   "${XOTERO_URL}/keys/current"
 ```
 
 Set `XOTERO_USER_ID` to the response's `userID`. Fetch the first page as JSON.
 
 ```sh
-curl --fail-with-body -H "Zotero-API-Key: ${XOTERO_READ_KEY}" \
+curl --fail-with-body -H "Authorization: Bearer ${XOTERO_KEY}" \
   "${XOTERO_URL}/users/${XOTERO_USER_ID}/items?format=json"
 ```
 
-### Browser sessions and administration
+### Current credential
 
-| Request | Current response |
+| Request | Response |
 | --- | --- |
-| `GET /xotero/web/session` | Set the browser binding cookie and return a challenge `csrfToken`. |
-| `POST /xotero/web/session` | Exchange the challenge, browser cookie, exact `Origin`, and verified OIDC claims for a server-side session. Send the challenge as `X-Xotero-CSRF`. The response sets a session cookie and returns `userID` and the session's `csrfToken`. A browser has at most one live session: a login revokes the browser's earlier session and its key, whether or not the request carries that session's cookie. |
-| `POST /xotero/web/session/logout` | Revoke the session and clear the session cookie. Send both cookies, the exact `Origin`, and the session `X-Xotero-CSRF`. |
-| `GET /xotero/me/keys`, `POST /xotero/me/keys`, `DELETE /xotero/me/keys/<id>` | List, issue, or revoke user-owned keys. Creation returns the raw token in `token`. |
-| `/xotero/groups` and `/xotero/groups/<id>/…` | Group management under the caller's session and group authority, including membership and ownership. |
-| `/xotero/admin/…` | Instance administration of users, identities, keys, and groups. Requires a live instance-admin session. |
+| `GET /keys/current` | `200` with `userID`, `username`, `displayName` and `access`. An API key or a recovery key also gets its own value in `key`. A session gets no `key`. `HEAD` returns the headers. |
+| `DELETE /keys/current` | `204` revokes the API key in `Zotero-API-Key`. `401` without that header or for a key that is not live. `403` for a recovery key. |
 
-Session-authenticated mutations require the configured UI origin and the
-session CSRF header. The UI origin defaults to the origin of `XOTERO_PUBLIC_URL`. Regular API keys
-authenticate data requests.
+`access.user` holds the granted flags among `library`, `notes`, `write` and
+`files`, and is absent when none is granted. `access.groups` maps a group ID
+or `all` to `{"library": true, "write": <boolean>}` and is absent when the
+credential reads no group. A key with only group access can read its grants
+here although it cannot read the personal library. A session reports full
+personal access and `{"all": {"library": true, "write": true}}`.
 
-`GET /xotero/admin/groups` returns an array of group records. Each record
-contains `groupID`, `libraryID`, `ownerUserID`, `version`, `name`, `description`,
-`url`, `type`, `libraryReading`, `libraryEditing` and `fileEditing`.
-`Total-Results` gives the number of records. These administration responses
-carry `Cache-Control: no-store`.
+```json
+{
+  "userID": 101,
+  "username": "alice",
+  "displayName": "Alice",
+  "access": {
+    "user": {"library": true, "files": true, "notes": true, "write": true},
+    "groups": {"all": {"library": true, "write": true}}
+  }
+}
+```
 
-Read `GET /xotero/admin/groups/<id>` before editing a group. Copy its `ETag`
-into `If-Match` on `PATCH /xotero/admin/groups/<id>`, including the quotes.
-For example, `If-Match: "4"` matches version 4. A bare `4` returns `400`.
-A successful update returns `204` with an empty body. Read the group again
-to get the new version.
+## Login sessions
 
-`GET /xotero/web/config` returns the browser's API configuration after login.
-The session gateway at `/xotero/web/api/…` supports library GET and HEAD
-requests subject to the user's permissions. A request to
-`GET /xotero/web/api/keys/current` returns `404` with `Cache-Control: no-store`
-and no session cookie in the response. A direct API key request to
-`GET /keys/current` returns that key and its grants. A key with only group
-access can inspect its grants even if it cannot read the personal library.
+A login opens a session and returns two opaque tokens. The access token
+authenticates requests. The refresh token gets the next pair. xotero stores
+the SHA-256 digest of each token and never the token.
 
-Every gateway mutation requires the session cookie, exact Origin and
-session CSRF token. The server checks the live session again inside the
-write transaction.
+| Token | Shape | Lifetime |
+| --- | --- | --- |
+| Access token | `xoa` and 64 lowercase hexadecimal characters | 600 seconds |
+| Refresh token | `xor` and 64 lowercase hexadecimal characters | One use, within the session |
+| Authorization code | `xoc` and 64 lowercase hexadecimal characters | One use, within 60 seconds |
+| Invitation token | `xoi` and 64 lowercase hexadecimal characters | One use, within 7 days |
 
-Under `/xotero/web/api/users/<id>`, a signed-in user can create personal
-items with `POST /items` and edit one with `PATCH /items/<key>` and the
-current item version. A personal attachment uses
-`POST /items/<key>/file` for upload authorization and registration.
+A session lasts 86,400 seconds from the login, or 2,592,000 seconds when the
+login asked xotero to remember the device. A refresh does not extend the
+session. The user logs in again when it ends.
 
-The personal and group gateways accept `DELETE /items?itemKey=<keys>`.
-Send the library version in `If-Unmodified-Since-Version` to reject a
-stale deletion with 412. Without the header the server checks permissions
-and skips the version check. The Web Library host tracks the latest version
-from trash listings and successful writes separately for each library.
-It supplies that version when available unless the caller sent one.
+Login, refresh and the code exchange answer `200` with the token response.
 
-A successful deletion returns 204 and records the keys in the deletion
-feed. A group member needs a write grant and permission to edit the
-library. If the batch includes a stored attachment the member cannot
-delete, the whole batch fails with 403. The Reader makes an annotation
-read-only when its known creator is another member. The server checks
-the editor's group permissions for deletion regardless of the creator.
+```json
+{
+  "accessToken": "xoa…",
+  "accessTokenExpiresIn": 600,
+  "refreshToken": "xor…",
+  "refreshTokenExpiresIn": 86400,
+  "remember": false
+}
+```
 
-Both gateways also accept `DELETE /items/<key>`. Send the item's current
-version in `If-Unmodified-Since-Version`. A missing version returns 428
-and a stale one returns 412. Group permissions apply as for batch
-deletions. The Web Library uses this route to remove the new parent
-when the user undoes PDF metadata retrieval.
+Both lifetimes are in seconds. After a refresh, `refreshTokenExpiresIn` is
+the whole seconds that remain of the session.
 
-The gateway accepts collection writes under both `/xotero/web/api/users/<id>`
-and `/xotero/web/api/groups/<id>`. Group writes require current membership,
-a write grant and permission under the group's library editing policy.
+| Request | Body | Response |
+| --- | --- | --- |
+| `POST /xotero/auth/login` | JSON with `username`, `password` and an optional boolean `remember` | `200` with the token response. `401` with `{"error":"Invalid username or password"}`. |
+| `POST /xotero/auth/refresh` | JSON with `refreshToken` | `200` with a new token response. `409` with `{"error":"Refresh token already used"}`. `401` with `{"error":"Invalid refresh token"}`. |
+| `POST /xotero/auth/logout` | JSON with `refreshToken` | `204`, also for an unknown token or a session that already ended. |
+| `GET /xotero/auth/authorize` | Query parameters of the [code flow](#authorization-code-flow-with-pkce) | `200` with the login page. `400` with an error page. |
+| `POST /xotero/auth/authorize` | The login form | `303` to the redirect URI. `401` with the login page. `400` with an error page. |
+| `POST /xotero/auth/token` | Form with `grant_type`, `code`, `code_verifier` and `redirect_uri` | `200` with the token response. `400` with `{"error":"<code>"}`. |
+| `GET /xotero/auth/accept` | None | `200` with the [invitation](#invitations) page. |
+| `POST /xotero/auth/accept` | JSON with `token` and `password` | `204`. `401` with `{"error":"Invalid or expired invitation"}`. `400` with the password rule that failed. |
+| `GET /xotero/account` | None | `200` with the [account page](#account-page). |
 
-| Request | Web Library behavior |
+Send JSON bodies with `Content-Type: application/json`. A JSON body with a
+missing, unknown or mistyped field returns `400` with
+`{"error":"Invalid request body"}`. A body over 1 MiB returns `413`. Every
+response under `/xotero/auth` and from `/xotero/account` carries
+`Cache-Control: no-store`.
+
+### Password login
+
+`POST /xotero/auth/login` compares the username without regard to case. A
+password has 12 to 128 characters. Every refused login gets the same `401`:
+an unknown username, an account without a password, a wrong password, a
+disabled account and a locked account.
+
+```sh
+curl --fail-with-body -H 'Content-Type: application/json' \
+  -d "{\"username\":\"alice\",\"password\":\"${XOTERO_PASSWORD}\"}" \
+  "${XOTERO_URL}/xotero/auth/login"
+```
+
+This route answers no CORS preflight, so a page on another origin cannot
+send it a password. Such a page uses the
+[code flow](#authorization-code-flow-with-pkce).
+
+### Refresh and reuse
+
+A refresh spends the refresh token and returns a new access token and a new
+refresh token. The earlier access token stops working at once.
+
+A refresh token presented a second time within 30 seconds of its use returns
+`409`, and the session stays open. Two tabs that renew together reach this
+case, and the tab that got `409` takes the tokens the other tab received.
+Presented again after 30 seconds, the token revokes its session and returns
+`401`, because one of the two presenters copied it. A refresh token of an
+ended session or of a disabled account returns `401`.
+
+### Login lock
+
+Five failed logins in a row lock the account for 15 minutes. The count
+covers `POST /xotero/auth/login`, the login page and a wrong
+`currentPassword` on `POST /xotero/me/password`. A successful login resets
+the count. While the lock holds, every login and every password change is
+refused, and a further failure does not count. The lock belongs to the
+account and not to the caller's address. A session that is already open
+keeps working and can refresh. `xotero user set-password` clears the lock.
+
+### Authorization code flow with PKCE
+
+A UI on another origin sends the browser to xotero's login page and receives
+the session through an authorization code. The password never passes
+through the UI.
+
+1. The UI makes a random `code_verifier` of 43 to 128 characters from
+   `A-Z`, `a-z`, `0-9`, `-`, `.`, `_` and `~`. It computes `code_challenge`,
+   the SHA-256 digest of the verifier in base64url without padding, which
+   has 43 characters. It makes a random `state`.
+2. The UI navigates the browser to `GET /xotero/auth/authorize` with the
+   query parameters `response_type=code`, `redirect_uri`, `code_challenge`,
+   `code_challenge_method=S256` and a nonempty `state`. xotero answers with
+   the login page, which names the origin it returns to.
+3. The user submits the form to `POST /xotero/auth/authorize`. The form
+   carries the same five fields, `username`, `password` and `remember=on`
+   when the user ticked "Remember this device". A successful login returns
+   `303` with `Location` set to the redirect URI and `code` and `state`
+   added to its query. A refused login returns `401` with the same page and
+   counts toward the [login lock](#login-lock).
+4. The UI checks that `state` matches. It sends `POST /xotero/auth/token`
+   with the form fields `grant_type=authorization_code`, `code`,
+   `code_verifier` and the same `redirect_uri`. The answer is the token
+   response.
+
+xotero hands a code only to a redirect URI that it knows.
+
+- The origin of the redirect URI is in `XOTERO_UI_ORIGINS`, the NixOS option
+  `services.xotero.uiOrigins`. The list holds HTTPS origins. The redirect
+  URI can have any path and query on a listed origin and no fragment. The
+  list is empty by default, so no UI receives a session until the deployer
+  lists it.
+- Or the redirect URI is exactly `/xotero/account` on xotero's own public
+  origin, and that origin uses HTTPS.
+
+A request to either authorize route that lacks a parameter, repeats one,
+asks for another response type or challenge method, or names a redirect URI
+outside these rules returns `400` with an HTML error page. xotero redirects
+nowhere in that case.
+
+`POST /xotero/auth/token` returns `400` with one of three codes in `error`.
+
+| Code | Cause |
 | --- | --- |
-| `POST /collections` | Create a root collection or a subcollection. To trash or restore a tree, the client sends the parent and child keys with `deleted` set to `1` or `0` and the library version in `If-Unmodified-Since-Version`. |
-| `PATCH /collections/<key>` | Send `name` to rename or `parentCollection` to move. The current collection version goes in `If-Unmodified-Since-Version`. An older version returns 412. Root collections use `false` for `parentCollection`. |
-| `DELETE /collections?collectionKey=<keys>` | Permanently delete the comma-separated keys. The pinned client omits the optional library version. A stale version returns 412. Success returns 204 and records the removed keys in `GET /deleted`. |
+| `invalid_request` | The form cannot be read, repeats a field, or lacks `grant_type`, `code`, `code_verifier` or `redirect_uri`. |
+| `unsupported_grant_type` | `grant_type` is not `authorization_code`. |
+| `invalid_grant` | The code is unknown, expired or malformed, the redirect URI differs from the one the code was issued for, the verifier does not match the challenge, or the account is disabled. |
 
-The personal and group gateways accept `PUT` and `DELETE` on
-`/settings/tagColors` for the library's ordered tag colors. A group editor
-needs the same write access as for a collection. Only the personal gateway
-accepts Reader settings. The Reader saves custom themes in
-`readerCustomThemes` and the last-read page of an attachment in
-`lastPageIndex_u_<itemKey>` for a personal item and
-`lastPageIndex_g<groupID>_<itemKey>` for a group item. The group ID is a
-positive integer without leading zeros, and the item key is
-eight characters from `A-Z` and `0-9`. The Reader stores a group item's page
-in the user's personal library. Other setting names return 405.
+A second exchange of a code within its 60 seconds also returns
+`invalid_grant`, and it revokes the session that the first exchange opened.
+A new password discards the account's codes.
 
-The client sends the current setting version in `If-Unmodified-Since-Version`
-on PUT. Creating the setting accepts a missing version or version zero.
-Updating an existing setting requires a version and returns 428 when it is
-missing or 412 when it is stale. DELETE ignores the version header.
+The login page, the invitation page and the account page carry
+`Content-Security-Policy` with `default-src 'none'`, scripts and styles from
+xotero's own origin only and `frame-ancestors 'none'`, and they carry
+`Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`. The
+login page's policy allows its form to post to xotero and to redirect to
+the origin of the redirect URI.
 
-Both gateways accept `DELETE /tags?tag=<name>` for sessions with
-library write permission. Send the current library version in
-`If-Unmodified-Since-Version`. A missing header returns 428, a malformed
-value returns 400 and a version mismatch returns 412. A successful deletion
-returns 204, removes the tag from items in the library and records the tag
-name in the deletion feed. When the Web Library deletes the last colored
-tag, it first deletes `tagColors`. It uses the library version returned by
-that request to delete the tag.
+### Invitations
 
-A signed-in group editor can update one item with
-`PATCH /xotero/web/api/groups/<id>/items/<key>` and the current item version.
-The server checks the live session, group membership, editing policy, and
-write grant in the transaction that saves the edit. A missing group item
-returns 404, including when the client supplies version zero.
-The group gateway also accepts `POST /items` to create items and
-`POST /items/<key>/file` for upload authorization and registration, as the
-personal gateway does. A group file `PATCH` returns 405, as
-`private-group.file.patch.unsupported` records. File requests require the
-group's `fileEditing` policy to allow the user:
-`members` allows any member with write access, and `admins` allows the owner
-and admins. Otherwise the request returns 403 before the server records an
-upload.
-See `global.web.config` and
-`global.web.gateway` in the contract inventory.
+An administrator creates an invitation with a server command and hands the
+link to the user.
 
-### Personal item updates
+```console
+$ xotero user invite --username bob --display-name Bob
+link: /xotero/auth/accept#xoi…
+expires: 2027-01-07T09:30:00Z
+```
 
-When enabled, `GET /xotero/web/config` includes the WebSocket address in
-`streamingApiUrl`. A disabled server returns an empty string. The WebSocket
-at `/xotero/web/stream` requires both browser cookies and the configured UI
-Origin. It checks the user’s personal library read permission.
+The link is a path on xotero's public URL with the invitation token in its
+fragment. A browser does not send the fragment to the server.
+`GET /xotero/auth/accept` serves a page that reads the token and posts it
+with the new password to `POST /xotero/auth/accept`. `204` creates the
+account with its personal library and stores the password. The user then
+logs in.
 
-The server sends `connected`. The client sends an empty `createSubscriptions`
-request and receives `subscriptionsCreated` with its personal library topic.
-The server reports the committed version in a `topicUpdated` event. Clients
-use their current version in a `since` read. The server rechecks permission
-before sending an update and closes unauthorized subscriptions with code
-`4403`.
+A password outside 12 to 128 characters returns `400` with the rule in
+`error`, and the invitation stays open. An unknown, expired or accepted
+token returns `401`. An invitation lasts 7 days and works once. While it is
+open it holds its username without regard to case, so no account and no
+second invitation can take that name. `POST /xotero/auth/accept` answers no
+CORS preflight.
 
-### Web Library session origins
+### Account page
 
-The Web Library host supplies the public API origin when it boots the client.
-Set `services.xotero.publicUrl` to the public HTTPS API address. When the UI
-uses another origin, set `services.xotero.webLibraryOrigin` to the UI's HTTPS
-origin, including its port if it uses a nondefault port. The corresponding
-environment variable is `XOTERO_WEB_LIBRARY_ORIGIN`.
+`GET /xotero/account` serves a page that signs in through the code flow on
+xotero's own origin and then calls the [account routes](#account-routes).
+The page lists and revokes the user's sessions, creates and revokes API
+keys, shows a new key once, and changes the password. It needs an HTTPS
+public URL, because xotero returns a code to its own origin only over HTTPS.
 
-The host requests a challenge and signs in through the trusted identity proxy
-at the API origin. It fetches `/xotero/web/config` there and gives the returned
-`apiConfig` to the client. The client and host must use `credentials: "include"`
-for requests to the separate API, including templates. Session writes send the
-CSRF token to the API. Pagination, `self`, `up` and `enclosure` links use the
-API address. Credentialed CORS applies to the session, config and Web Library API
-paths for the configured UI origin. The same origin can read the group ETag
-with `GET /xotero/groups/<id>` and use it in `If-Match` when the owner sends
-`DELETE /xotero/groups/<id>/members/<userId>` with the session CSRF token.
+## Account routes
 
-The session and browser cookies are host-only, Secure and HttpOnly. The default
-deployment uses SameSite=Lax. The separate-origin configuration uses
-SameSite=None. Browsers that block third-party cookies may still block a
-deployment across different sites. Two HTTPS hosts under the same registrable
-domain support separate origins while keeping cookies in a same-site context.
+These routes act on the user of the session that calls them.
 
-### Web Library links
+### Sessions and password
+
+Send the access token as `Authorization: Bearer`. A request with a
+`Zotero-API-Key` header returns `403`.
+
+| Request | Response |
+| --- | --- |
+| `GET /xotero/me/sessions` | `200` with an array of the user's live sessions. |
+| `DELETE /xotero/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown ID and for a session of another user. |
+| `POST /xotero/me/password` | JSON with `currentPassword` and `newPassword`. `204` stores the new password and ends every session of the account, the caller's too. `403` with `{"error":"Invalid current password"}`. `400` with `{"error":"Invalid request body"}` or the password rule that failed. `413` for a body over 16 KiB. |
+
+A session record has `id`, `createdAt` and `expiresAt` as RFC 3339 UTC
+times, `remember`, `method`, which is `password`, and `current`, which is
+true for the session that made the request.
+
+### API keys
+
+| Request | Response |
+| --- | --- |
+| `GET /xotero/me/keys` | `200` with an array of the user's key records, revoked and expired keys included. |
+| `POST /xotero/me/keys` | `201` with the new key record and the key itself in `token`. `400` for an invalid body. `403` for a group grant the user cannot give. |
+| `DELETE /xotero/me/keys/<id>` | `204` revokes the key, also when it was already revoked. `404` for an unknown ID and for a key of another user. `400` for an ID that is not a positive integer. |
+
+A creation request names the key and states every grant.
+
+```json
+{
+  "name": "Backup script",
+  "access": {
+    "user": {"library": true, "notes": true, "write": false, "files": true},
+    "groups": {
+      "all": {"library": false, "write": false},
+      "individual": [{"groupID": 12, "library": true, "write": false}]
+    }
+  },
+  "expiresAt": "2027-06-01T00:00:00Z"
+}
+```
+
+- `name` is nonempty text of at most 255 bytes.
+- `access.user` needs all four flags. `notes`, `write` and `files` require
+  `library`.
+- `access.groups.all` needs both flags, and `access.groups.individual` is an
+  array that can be empty. `write` requires `library`. Each `groupID`
+  appears once. The user must be a member of each named group, and a write
+  grant requires that the user can write to the group. Otherwise the request
+  returns `403`.
+- Without `expiresAt` the key expires 7 days after its creation. `null`
+  means that the key does not expire. A string is an RFC 3339 time in the
+  future. A past or malformed time returns `400`.
+- An unknown field returns `400`.
+
+A key record has `id`, `name`, `createdAt`, `revokedAt`, `expiresAt` and
+`access` in the shape of the request. `revokedAt` and `expiresAt` are RFC
+3339 times or `null`. `token` is 64 hexadecimal characters and appears only
+in the creation response. xotero stores its SHA-256 digest.
+
+An expired key is refused like a revoked one, with `403` and the body
+`invalid API key`. Its record stays in the list.
+
+## Group management
+
+`/xotero/groups` manages the groups of the session's user by the user's role
+in each group. `/xotero/admin/groups` takes the same requests for every
+group and requires an instance administrator, who needs no membership. Send
+an access token in either header.
+
+| Request | Role | Response |
+| --- | --- | --- |
+| `GET /xotero/groups` | Any | `200` with an array of group records for the user's groups, and their number in `Total-Results`. The admin route lists every group. |
+| `POST /xotero/groups` | Any | `201` with `groupID` and `libraryID`. The caller becomes the owner. |
+| `GET /xotero/groups/<id>` | Member | `200` with the group record and its version in `ETag`. |
+| `PATCH /xotero/groups/<id>` | Owner or admin | `204`. |
+| `DELETE /xotero/groups/<id>` | Owner | `204`. Deletes the group and the data of its library. |
+| `PUT /xotero/groups/<id>/members/<userId>` | Owner | `204`. JSON with `role`, which is `member` or `admin`. Adds the user or changes the role. |
+| `DELETE /xotero/groups/<id>/members/<userId>` | Owner | `204`. Removes the member and the grants that the member's keys held for this group. |
+| `POST /xotero/groups/<id>/owner` | Owner | `204`. JSON with `ownerUserID`, which names a current member. The earlier owner becomes an admin. |
+
+A group record has `groupID`, `libraryID`, `ownerUserID`, `version`, `name`,
+`description`, `url`, `type`, `libraryReading`, `libraryEditing` and
+`fileEditing`.
+
+A creation body has `name` and can have `description`, `url`,
+`libraryEditing` and `fileEditing`. `POST /xotero/admin/groups` also
+requires `ownerUserID`, and the ordinary route refuses that field. A `PATCH`
+body has one or more of the five fields. `name` has at most 255 bytes,
+`description` at most 1024 characters and `url` at most 2048 bytes.
+`libraryEditing` is `members` or `admins`. `fileEditing` is `members`,
+`admins` or `none`. A `null` value or an unknown field returns `400`.
+
+Every request that changes an existing group sends the group's version in
+`If-Match`, as `ETag` returned it and with the quotes. For example,
+`If-Match: "4"` matches version 4. A change that takes effect adds one to
+the version. Read the group again to get the new value.
+
+| Status | Cause |
+| --- | --- |
+| `400` | A malformed ID, body or `If-Match` value, such as a bare `4`, or a body on a `DELETE`. |
+| `403` | The user is not a member, or the role does not allow the request. On the admin routes, the user is not an instance administrator. |
+| `404` | An unknown group, or an unknown user in the path or in `ownerUserID`. |
+| `409` | The request names the owner as the member to change or remove, a disabled user as a member or owner, or a new owner who is not a member. |
+| `412` | `If-Match` names another version. |
+| `428` | `If-Match` is missing. |
+
+## Instance administration
+
+`/xotero/admin` requires the session of an instance administrator. Send an
+access token in either header.
+
+| Request | Body | Response |
+| --- | --- | --- |
+| `GET /xotero/admin/users` | None | `200` with an array of users. |
+| `POST /xotero/admin/users` | `username`, `displayName`, `issuer`, `subject` | `201` with `userID` and `libraryID`. `409` when the username or the identity is taken, or an open invitation holds the username. |
+| `PATCH /xotero/admin/users/<id>` | `displayName`, `disabled`, or both | `204`. `404`. `409`. |
+| `PUT /xotero/admin/users/<id>/instance-admin` | `enabled` | `204`. `404`. `409`. |
+| `POST /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. `409` when the identity belongs to another user. |
+| `DELETE /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. `409`. |
+| `GET /xotero/admin/users/<id>/keys` | None | `200` with the user's [key records](#api-keys). `404` for an unknown user. |
+| `DELETE /xotero/admin/users/<id>/keys/<keyId>` | None | `204`. `404` when the user has no such key. |
+| `/xotero/admin/groups` and below | As for [group management](#group-management) | As for group management. |
+
+A user record has `userID`, `libraryID`, `username`, `displayName`,
+`disabled` and `instanceAdmin`. Bodies are JSON. A malformed body, an
+unknown field or a malformed ID returns `400`.
+
+- `POST /xotero/admin/users` creates an account with an external identity
+  and no password. xotero has no federated login yet, so such an account
+  cannot sign in. Create an account that can sign in with an
+  [invitation](#invitations).
+- Disabling a user revokes the user's sessions and API keys. Enabling the
+  user again restores neither. Unlinking an identity revokes nothing.
+- `409` protects reachability. xotero keeps one enabled instance
+  administrator who has a password or an external identity. It refuses to
+  disable that administrator, to take the role away, or to unlink the
+  administrator's only credential. It refuses to unlink the only credential
+  of an enabled account. It refuses to disable a user who owns a group, to
+  enable an account that has no credential, and to make such an account or
+  a disabled one an administrator.
+
+xotero writes an audit record for a request to `/xotero/me/keys`,
+`/xotero/groups` or `/xotero/admin`, also when it refuses the request for a
+missing credential or role.
+
+## Browser clients
+
+A page on any origin can call xotero with a header credential. The data
+routes, `GET /keys/current`, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
+and the refresh, logout and token routes answer CORS preflights and send
+these headers.
+
+| Header | Value |
+| --- | --- |
+| `Access-Control-Allow-Origin` | `*` |
+| `Access-Control-Allow-Methods` | The methods of the route, among `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` |
+| `Access-Control-Allow-Headers` | `Authorization`, `Content-Type`, `If-Match`, `If-None-Match`, `If-Modified-Since-Version`, `If-Unmodified-Since-Version`, `Zotero-API-Key`, `Zotero-API-Version`, `Zotero-Schema-Version`, `Zotero-Write-Token` |
+| `Access-Control-Expose-Headers` | `Backoff`, `ETag`, `Last-Modified-Version`, `Link`, `Retry-After`, `Total-Results`, `WWW-Authenticate`, `Zotero-API-Version`, `Zotero-Full-Text-Reindexing`, `Zotero-Schema-Version` |
+| `Access-Control-Max-Age` | `86400` |
+
+xotero never sends `Access-Control-Allow-Credentials`. A browser therefore
+refuses a request that would attach its own stored credentials, and a page
+can use only a token that it holds itself. Refusals from these routes carry
+the same headers, so a page can read a `401` and its challenge.
+
+`POST /xotero/auth/login`, both authorize routes, both accept routes, the
+account page and `DELETE /keys/current` send no CORS headers. A page on
+another origin cannot call them.
+
+A response to a request that a login session authenticated carries
+`Cache-Control: no-store`, on data routes and on `GET /keys/current`, for
+successes and refusals. The public metadata routes leave it out. Every
+response of `/xotero/me`, `/xotero/groups` and `/xotero/admin` carries it. A
+response to an API key carries it only where the route sets it, as the
+[signed download URL](#attachments) does.
+
+## Personal item updates
+
+`XOTERO_STREAMING=true`, the NixOS option `services.xotero.streaming.enable`,
+adds a WebSocket at `/xotero/web/stream`. Without it the path returns `404`.
+The stream reports new versions of the user's personal library after item
+changes. Each socket holds one subscription.
+
+The upgrade request needs no credential. Its `Origin` header must equal the
+[Web Library origin](#web-library-links) or an entry of `XOTERO_UI_ORIGINS`.
+Another origin returns `403`, and a query string returns `400`. xotero holds
+at most 16 sockets that have not subscribed yet, and a further upgrade
+returns `503`. It holds at most 128 subscribed sockets.
+
+1. xotero sends `{"event":"connected","retry":10000}`.
+2. The client sends its first message within 10 seconds. The message names
+   one subscription, and `apiKey` holds the access token.
+
+   ```json
+   {"action":"createSubscriptions","subscriptions":[{"apiKey":"xoa…"}]}
+   ```
+
+3. xotero answers with the topic of the user's personal library.
+
+   ```json
+   {"event":"subscriptionsCreated","subscriptions":[{"topics":["/users/101"]}],"errors":[]}
+   ```
+
+4. xotero sends the current library version when it is above zero, and
+   then the new version after each committed item change. The client
+   fetches the changes with a `since` read.
+
+   ```json
+   {"event":"topicUpdated","topic":"/users/101","version":42}
+   ```
+
+xotero sends a WebSocket ping every 20 seconds and closes the socket when no
+pong arrives within 10 seconds. It checks the session again before each
+update and closes the socket without the update when the session has ended.
+An open socket stays subscribed after its access token expires, while the
+session lives. A client can send the same message again with a new access
+token of the same user.
+
+| Close code | Reason |
+| --- | --- |
+| `4400` | The first message did not arrive in time, is not one subscription with one `apiKey`, or names topics. A later message is malformed or belongs to another user. |
+| `4403` | The token opens no live session, or the session ended. An API key and a refresh token get this code too. |
+| `1013` | xotero could not check the session in time, or 128 sockets are already subscribed. |
+| `1001` | The server is stopping, or the client missed a heartbeat. |
+
+## Web Library links
 
 `links.alternate` gives the HTML view of a record. Its `type` is `text/html`
-and its `href` uses the configured UI origin. If `webLibraryOrigin` is unset,
-the server takes the scheme, host and port from `publicUrl`. The request's
-`Host` and `Origin` headers do not set the link destination.
+and its `href` uses the Web Library origin, `XOTERO_WEB_LIBRARY_ORIGIN` or
+the NixOS option `services.xotero.webLibraryOrigin`. The value is an HTTPS
+origin, with its port when the port is not 443, and it requires an HTTPS
+public URL. Without it, the server takes the scheme, host and port from
+`XOTERO_PUBLIC_URL`. The request's `Host` and `Origin` headers do not set
+the link destination. Pagination, `self`, `up` and `enclosure` links use
+the public URL.
 
-For example, a browser using separate hosts can receive these links for a
+For example, a deployment with separate hosts returns these links for a
 personal item.
 
 ```json
 {
   "self": {
-    "href": "https://api.example.test/xotero/web/api/users/101/items/PRVREAD2",
+    "href": "https://api.example.test/users/101/items/PRVREAD2",
     "type": "application/json"
   },
   "alternate": {
@@ -269,12 +579,14 @@ separate HTML view. The other records add these paths to the library path.
 | Collection | `/collections/<key>` |
 | Tag | `/tags?tag=<form-encoded name>` |
 
-The Web Library host translates these paths to client routes after sign-in.
-It checks the personal library ID against the signed-in account before
-loading the client. Opening a link grants no permissions. If the group
-settings request returns `403`, the packaged client shows an access
-message and a link to the personal library. An item's `data.url` still
-identifies the source described by the item.
+The boot page of `nixosModules.web-library` translates these paths to client
+routes after sign-in. When the browser has no session, the page keeps the
+path through the login. It compares the user ID of a personal library path
+with the signed-in user before it loads the client, and shows a notice when
+they differ. Opening a link grants no permissions. If the group settings
+request returns `403`, the packaged client shows an access message and a
+link to the personal library. An item's `data.url` still identifies the
+source described by the item.
 
 The pinned Web Library identifies related items by the URI
 `http://zotero.org/users/<userId>/items/<key>` or
@@ -288,11 +600,11 @@ Use `links.alternate` to open the hosted page.
 - `GET /schema` returns the pinned schema. `/itemTypes`, `/itemFields`,
   `/creatorFields`, `/itemTypeFields`, `/itemTypeCreatorTypes`, and
   `/items/new` derive names and templates from that schema. These routes
-  accept requests without credentials or with a valid key. Metadata
+  accept requests without credentials or with a valid credential. Metadata
   responses carry `Zotero-Schema-Version`.
 - `GET /users/<id>/groups` returns visible group metadata or a
   `{groupID: version}` map with `format=versions`. Visibility intersects
-  membership and the requesting key's grants. A user with no visible
+  membership and, for an API key, the key's grants. A user with no visible
   memberships receives an empty array or an empty map.
 - `GET /groups/<id>` returns a visible group's metadata with
   `Last-Modified-Version`. `HEAD` returns the headers without a body.
@@ -325,9 +637,9 @@ to get a new `uploadKey`.
 
 [Item exports](#item-exports) return their own `503` with a JSON body when
 the translator is busy or unavailable. The `/xotero/web/stream` WebSocket
-handshake returns `503` without `Retry-After` for any database failure or
-delay. A group list request with `start` above 1000 returns an empty `503`
-without `Retry-After`.
+upgrade returns `503` without `Retry-After` while the server stops or while
+16 sockets wait for their first message. A group list request with `start`
+above 1000 returns an empty `503` without `Retry-After`.
 
 ## Data requests and versions
 
@@ -378,7 +690,8 @@ accepts a request without a version precondition.
 
 ### Single-object writes
 
-With a writable API key, use `<prefix>/{items,collections,searches}/<key>`.
+With a credential that can write, use
+`<prefix>/{items,collections,searches}/<key>`.
 `PUT` replaces the object's data. `PATCH` preserves omitted fields.
 Both accept a JSON object. For an existing object, supply its version in
 `If-Unmodified-Since-Version` or the JSON `version`. If both are present,
@@ -387,6 +700,8 @@ they must agree. `DELETE` requires the header.
 A missing required version returns `428`. A version older than the object
 returns `412` with the object's current version. A missing object can be
 created with an unconditional PUT or with a PUT or PATCH at version zero.
+The body of such a write is the whole object, so an item without `itemType`
+returns `400`. A PATCH without a version for a missing object returns `404`.
 A positive version for a missing object returns `412`.
 
 A changed write returns `204` and the new library version. When the submitted
@@ -416,8 +731,8 @@ lets the server assign a key. An empty batch returns `200` and the current
 library version.
 
 A collection's `parentCollection` is a collection key, `false`, or `null`.
-These rules apply to bulk writes, single-object writes and the browser gateway
-in both library scopes. Another value returns `400`. A key that names no
+These rules apply to bulk writes and single-object writes in both library
+scopes. Another value returns `400`. A key that names no
 collection in the library returns `409` with the message
 `Parent collection <key> not found` and `data.collection` set to the key. A bulk
 entry sees the collections that earlier entries of the same request wrote, so
@@ -440,8 +755,9 @@ returns `412`, and a malformed header returns `400`. A successful write returns
 `Last-Modified-Version` with the resulting library version.
 
 Setting writes accept the names and values that the Zotero dataserver accepts.
-The rules apply to single PUT, bulk POST and the browser gateway. A refused
-write returns `400` with an `error` message and stores nothing. In a bulk POST,
+The rules apply to single PUT and bulk POST. A refused write returns `400`
+with an `error` message and stores nothing. A name outside the table below
+is refused with `Invalid setting '<name>'`. In a bulk POST,
 one refused entry refuses the whole request. Each bulk entry must be an object
 with a non-null `value`.
 
@@ -661,7 +977,8 @@ without advancing it.
 
 ## Attachments
 
-With an API key, upload a file in three requests.
+Upload a file in three requests. An API key and a login session use the same
+routes.
 
 1. Authorize with `POST <prefix>/items/<key>/file`. Send the form fields
    `md5`, `filename`, `filesize`, and `mtime` in milliseconds. For a
@@ -674,42 +991,51 @@ With an API key, upload a file in three requests.
    For a compressed upload, `filesize` is the ZIP size.
 2. POST `prefix`, the file bytes, and `suffix` to `url` with the returned
    content type. The signed form expires after five minutes and permits one
-   object key and the declared size. Storage returns `201`.
+   object key and the declared size. Storage returns `201`. Send this
+   request without the xotero credential.
 3. Register with `POST <prefix>/items/<key>/file` and form field
    `upload=<uploadKey>`. The server copies the uploaded object, checks its
    size and MD5, and rechecks the authorization and stored precondition.
    Success returns `204` with `Last-Modified-Version`. The attachment data
    records the original `md5` and `mtime`.
 
-A Web Library session can upload a file to a personal or group library at
-`POST /xotero/web/api/users/<id>/items/<key>/file` or
-`POST /xotero/web/api/groups/<id>/items/<key>/file`. Send the same authorization
-form and file precondition, the session cookies, the configured UI origin and
-`X-Xotero-CSRF`. The response and the storage POST are the same as for an API
-key. Keep session cookies and the CSRF header on the API origin.
+Registration checks the credential that authorized the upload again. An
+upload that an API key authorized can be registered with any API key that
+can write files to the library. The server refuses it with `403` when the
+authorizing key has since been revoked or has lost the grant. An upload that
+a login session authorized must be registered with an access token of the
+same session. A token that the session got from a refresh counts. Another
+session returns `403`, also for the same user, and an ended session returns
+`401`. A key cannot register a session's upload, and a session cannot
+register a key's.
 
-For a new compressed file, send exactly one `If-None-Match: *` header
-and omit `If-Match`. A session cannot use a ZIP to replace a file.
-Supply the original file digest in `md5` and the ZIP digest in `zipMD5`.
-The server verifies the ZIP size and digest. It stores the supplied
-original digest without unpacking the archive.
+For a compressed file, supply the original file digest in `md5` and the ZIP
+digest in `zipMD5`. The server verifies the ZIP size and digest. It stores
+the supplied original digest without unpacking the archive.
 
-Register the file at the same API path with `upload=<uploadKey>` using the
-session that authorized it. The server copies the uploaded object, checks its
-size and MD5, and rechecks file write access and the original precondition.
-Registration returns 204 with `Last-Modified-Version`. Logging out before
-registration makes the session request return 401.
+In a group library, file requests require the group's `fileEditing` policy
+to allow the user. `members` allows any member who can write, and `admins`
+allows the owner and the admins. Otherwise the request returns `403` before
+the server records an upload.
+
+A login session can rename a stored file without an upload. It authorizes
+with `If-Match` set to the same MD5 that it sends in `md5`, the stored
+`filesize`, and the new `filename` and `mtime`. xotero stores the name and
+the time and returns `200` with `{"exists":1}` and `Last-Modified-Version`.
+Another stored MD5 returns `412`. A compressed file or another size returns
+`400`.
 
 To save an edit to an existing uncompressed personal PDF, authorize the new
 size and MD5 with the same filename. Use the current file MD5 as `If-Match`
 for both authorization and the subsequent
-`PATCH /xotero/web/api/users/<id>/items/<key>/file?upload=<uploadKey>&algorithm=xdelta`.
-Send the binary patch with the authorizing session and CSRF token. The body
+`PATCH /users/<id>/items/<key>/file?upload=<uploadKey>&algorithm=xdelta`.
+Send the binary patch with the credential that authorized it. The body
 can have no Content-Type or use `application/octet-stream`. The patch limit is
 8 MiB. The existing and reconstructed PDFs each have a 32 MiB limit. The
 configured upload size limit also applies to all three. A successful PATCH
 registers the reconstructed PDF and returns 204 with `Last-Modified-Version`.
-A missing file precondition returns 428, and a stale MD5 returns 412.
+A missing file precondition returns 428, and a stale MD5 returns 412. Group
+libraries have no such route, and the request returns `405`.
 
 `GET <prefix>/items/<key>/file` and `HEAD` on the same path return `302`
 with `Location`, `Zotero-File-MD5`, `Zotero-File-Modification-Time` and
@@ -729,7 +1055,7 @@ seconds or less. Storage answers the URL with
 `Cache-Control: private, max-age=<TTL>`, so a browser may keep the bytes. See
 [ADR 0005](adr/0005-reused-signed-downloads.md).
 
-Send storage requests without API or session credentials.
+Send storage requests without the xotero credential.
 A satisfiable byte range on GET returns `206`
 with `Content-Range`. An unsatisfiable range returns `416` with an XML
 `InvalidRange` error. Storage serves compressed uploads as `application/zip`.
@@ -856,7 +1182,9 @@ the creator. If the creator is unknown, an edit adds only the editor.
 Personal items omit both fields.
 
 Each user has a numeric `id`, a `username`, a display `name` and a
-[Web Library link](#web-library-links) at `links.alternate`.
+[Web Library link](#web-library-links) at `links.alternate`. The creator
+does not limit who can edit or delete an item. The group's permissions
+decide.
 Changing only `collections`, `inPublications` or `relations` preserves the
 last editor. Recreating a deleted key in the same group keeps its known
 creator and records the user who recreated it as the editor.

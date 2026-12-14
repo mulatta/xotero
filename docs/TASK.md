@@ -5,14 +5,15 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-The five groups below share builders and review time. When they compete,
+The groups below share builders and review time. When they compete,
 the work goes in this order.
 
-1. Preparation, in parallel: steps 1 to 3 of the upload change and the model
+1. Preparation, in parallel: step 3 of the upload change and the model
    crate of item validation.
-2. The [login change](#account-login-and-header-credentials). It moves every
-   browser journey to a new sign-in and removes one browser check, so the
-   changes after it rewrite their browser evidence once.
+2. The [rest of the login change](#account-login-and-header-credentials):
+   the three link journeys and the contract data. The upload change and
+   item validation rewrite browser evidence and contract data too, so
+   these go first.
 3. The upload change, one step at a time, with item validation beside
    it. Only one of the two changes the contract data at a time.
 4. The rest of the browser check cost work.
@@ -20,14 +21,8 @@ the work goes in this order.
    them.
 6. The alpha review, on code that holds all three changes.
 
-Stages 1 and 2 of the login change touch no browser journey and can run
-beside the upload change. Step 2 of the upload change merges the authority
-locks, which read the web session. Land it before P13 of the login change removes that
-session.
-
-The Quint tooling shares no file with these steps and can start at any
-time. The upload model is written while the login change is in its
-browser stages, so that it exists before upload step 7 is designed.
+The upload model in Quint shares no file with these steps. It is written
+before upload step 7 is designed.
 
 Request logging, the synthetic library and the Reader reproduction share
 no file with these steps and can run at any time. The Reader
@@ -35,39 +30,28 @@ reproduction is easier once the logging and the library exist.
 
 ### Account login and header credentials
 
-The steps and their checks are in the
-[login plan](ROADMAP.md#account-login-and-header-credentials).
+The alpha scope of the
+[login plan](ROADMAP.md#account-login-and-header-credentials) is in the
+code: accounts, sessions, API keys with expiry, the login and account
+pages, the boot page, and the removal of the cookie session, the gateway,
+the trusted proxy path and the browser checks that existed for them.
 
-The work lands as the pull requests below. Each one leaves the cookie
-session working. Only the last one removes it.
+The open items are independent of each other.
 
-| Stage | Change | Needs |
-| --- | --- | --- |
-| 1 | T0. Run the pinned Web Library with the standard header. Throwaway, no pull request | |
-| 1 | P2. Passwords on accounts, the first administrator from `xotero init`, the reset command | |
-| 1 | P3. API keys with expiry | P2, for the schema file |
-| 1 | P4. CORS on the data API | |
-| 1 | P5. The file patch route on the data API | P4, for the router file |
-| 2 | P6. Sessions: login, refresh, revocation, the login lock, "who am I" | P2 |
-| 2 | P7. Invitations | P6 |
-| 2 | P8. The stream takes a token in its first message | P6 |
-| 2 | P9. Keys issued, listed and revoked from a session | P3, P6 |
-| 3 | P10. The login page with the authorization code and PKCE | P6 |
-| 3 | P11. The account page | P9, P10 |
-| 4 | P12. The boot page and the browser journeys, in one layout | T0, P4, P5, P8, P10 |
-| 5 | P13. Removal of the cookie session, the gateway, the trusted proxy path and two browser checks | P12, upload step 2 |
+1. Restate the three link journeys in the browser check: returning to a
+   library link after signing in, the notice on a link to another user's
+   library, and a tag's alternate link.
+2. Rewrite the contract data for the key, group and administration routes,
+   and add the login and account routes.
+3. Decide what `xotero init` and `POST /xotero/admin/users` do with an
+   external identity before federated login, and what the rule for the
+   last administrator counts.
+4. Show the time of the last password change and of a key's last use on
+   the account page.
+5. Check a connection limit for the stream at the proxy.
 
-The plan had a change P1 that gathered credential checks into one place.
-It is dropped. The data API already resolves a credential in one function
-and accepts `Authorization: Bearer`. P6 adds the session token there.
-
-The schema lives in one file until alpha, so P2, P3 and P6 land one after
-another. P4, P5 and P6 edit the router and merge in that order. Within
-stage 1, P2 then P3 runs beside P4 then P5 and beside T0. After P6, the
-changes P7 to P10 are independent of each other. Stages 3 to 5 follow in
-order.
-
-Federated login follows alpha as a beta entry condition.
+Federated login follows alpha as a beta entry condition. It lets an account
+with an external identity and no password sign in.
 
 ### Upload and item validation changes
 
@@ -75,10 +59,10 @@ The upload change follows the
 [upload plan](ROADMAP.md#upload-verification-in-the-bucket). Steps 1 to
 4 are independent. Steps 5 to 10 follow in order.
 
-1. Move the bucket probe into the integration tests. Keep the cases
-   that the upload path relies on.
-2. Merge the two implementations of the authority locks. Behavior does
-   not change.
+1. Done. The [bucket tests](../integration/tests/bucket_contract.rs) hold
+   the cases that the upload path relies on.
+2. Done. File storage takes the authority locks through the one
+   implementation.
 3. Measure registration time for a large file, and the time Web Library
    takes from the authorization to the start of its POST.
 4. Done. [ADR 0007](adr/0007-bucket-verified-uploads.md) replaces
@@ -105,7 +89,7 @@ independently of the upload change.
    their own. Behavior does not change. This step does not wait for
    step 1.
 3. Validate items, then collections and searches. The two land together.
-4. Run both browser suites on the result.
+4. Run the browser check on the result.
 
 Both changes land before the alpha review. Validation added later would
 reject fields that the server had already stored, and the review would
@@ -113,22 +97,20 @@ have to collect its upload evidence again after the upload change.
 
 ### Browser check cost
 
-1. Done. [Times before the split](TESTING.md#browser-check-times-before-the-split),
-   [journey order](TESTING.md#browser-journey-order) and the
-   [profile](TESTING.md#browser-check-profile).
+1. Done. The [journey order](TESTING.md#browser-journey-order). The times
+   and the profile of the two earlier layouts went with those checks.
 2. Done. The journeys that read a response across a reload register the
    wait first.
-3. Done. The browser check VMs run with 4 vCPUs on a new journey baseline.
+3. Done. The browser check VM runs with 4 vCPUs on a new journey baseline.
 4. Done. The proxy deadline test runs beside the journeys.
-5. Remove the cross-origin check in step 7 of the login change.
+5. Done. One browser check remains. Measure it in its login layout.
 6. Separate the repeated PDF timing run from the first open and cached
    reopen.
 7. Decide whether to split the browser check and the operations check by
    fixture group. See the
    [browser check plan](ROADMAP.md#browser-check-cost).
 8. Move the database rejection subtests of the operations check into the
-   integration tests. This shares no file with the login change and can
-   run beside it.
+   integration tests.
 
 ### Additional checks before alpha
 
@@ -138,11 +120,11 @@ have to collect its upload evidence again after the upload change.
    investigation below.
 2. Scale the same generator to the large library and PDF cases after
    recording the small case. Keep these runs outside routine PR checks.
-3. Add Quint with a first small model of library versions. Then model
-   upload registration and retirement before step 7 of the upload change
-   is designed, and replay counterexamples in the sandbox. Add seeded
-   concurrent writes against the same rows and retain small
-   reproductions for CI.
+3. Model upload registration and retirement in Quint before step 7 of the
+   upload change is designed, and replay counterexamples in the sandbox.
+   The first model, of library versions, runs in
+   `checks.x86_64-linux.quint`. Add seeded concurrent writes against the
+   same rows and retain small reproductions for CI.
 
 These [proposed checks](ROADMAP.md#large-libraries-and-concurrent-writes)
 do not change the alpha entry criteria.
@@ -153,15 +135,15 @@ do not change the alpha entry criteria.
    in the Reader on the current pin. Decide whether a package patch
    limits the retries. The 1.8.4 update leaves the Reader code unchanged.
 2. Test PDF downloads with annotations.
-3. Match each browser workflow to its evidence on both deployments.
+3. Match each browser workflow to its evidence.
 4. Set request count limits by route class and check for missing timings.
 5. Verify write batch limits in personal and group libraries.
 6. Update Web Library to a release containing [the deletion fix](UPSTREAM.md#upstream-bugs).
    Rebase and review each package patch against that release. Update
    the client source entry in the contract data and the version in the
    README.
-7. Verify deletion before autosave and rerun the browser suite on both
-   deployments. Review changes to the workflow table and baselines.
+7. Verify deletion before autosave and rerun the browser check. Review
+   changes to the workflow table and baselines.
 8. Run Task 40 on the alpha candidate.
 
 The [browser and operations checks](#work-that-can-proceed-in-parallel)
@@ -200,11 +182,11 @@ VM driver in one change at a time.
 - 27 supplies the pinned translation engine.
 - 29 checks the [packaged assets](TESTING.md#verified-web-library-workflows)
   over HTTPS and records the files each browser journey requests.
-- 30 checks the [session gateway](API.md#browser-sessions-and-administration)
-  and requires an explicit proxy IP for login on the API host.
-- 31 ships `nixosModules.web-library` with its boot page. The reference VM
-  installs xotero and the UI on separate hosts behind oauth2-proxy and Dex.
-  It follows a personal item link through sign-in and checks a tag filter.
+- 30 checks a [login session](API.md#login-sessions) as the credential on
+  the data API and on the key, group and administration routes.
+- 31 ships `nixosModules.web-library` with its boot page. The browser check
+  serves the UI and xotero from separate HTTPS hosts and signs in through
+  xotero's login page.
 - 33, 34, and 36 are verified in `nixos-operations`. The VM covers the
   database-only migration command, systemd retry limits, single-server
   startup, and readiness during dependency outages.
@@ -214,9 +196,9 @@ in merged tasks from the remaining numbered tasks below.
 
 | Task | Available now | Next work |
 | --- | --- | --- |
-| 32 | Same-origin and cross-origin HTTPS browser checks and the two-host identity proxy test | Match browser and session checks to the Task 39 workflow table. |
+| 32 | The HTTPS browser check with the UI and the API on separate origins, and its session and account journeys | Match browser and session checks to the Task 39 workflow table. Add the three [link journeys](TESTING.md#remaining-browser-journeys). |
 | 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
-| 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey on both deployments, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Match the workflow table to both deployments and check each request class separately. |
+| 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Match the workflow table to the browser check and check each request class separately. |
 | 40 | Published support criteria and individual test evidence | Match Profile A and required Web Library calls to checks on one alpha candidate. Keep the production audits F1 to F4 separate. |
 
 The pre-alpha installation starts with an empty database and bucket. The
@@ -232,16 +214,17 @@ Tasks 3, 14 to 19 and 21 still have partial proofs. The
 [admin VM](TESTING.md#nixos-vm-checks) verifies the group list and a
 conditional group update independently of the Task 39 browser checks.
 
-For Task 30 the admin VM covers `global.web.config`. The
-[key tests](../integration/tests/keys.rs) verify `global.key.current`,
-the gateway's refusal to return the key and the unfiltered
-`global.web.gateway` response.
+For Task 30 the [key tests](../integration/tests/keys.rs) verify
+`global.key.current`. The entries for the key, group and administration
+routes still describe the cookie session and its CSRF header, and the login
+and account routes have no entry. See the
+[login plan](ROADMAP.md#account-login-and-header-credentials).
 
 ## Work that can proceed in parallel
 
 - **Web Library.** Extend the
-  [browser journeys](TESTING.md#remaining-browser-journeys) in both
-  deployment modes and add each new journey to its baseline.
+  [browser journeys](TESTING.md#remaining-browser-journeys) and add each
+  new journey to the baseline.
 - **Operations.** Verify [library isolation](TESTING.md#role-and-isolation-coverage)
   and [current-format recovery](TESTING.md#restore-timing) on each
   candidate. Test cross-version recovery once a supported predecessor
@@ -254,13 +237,13 @@ the gateway's refusal to return the key and the unfiltered
 
 - Task 32 already exercises version-checked editing and stale-edit recovery.
   The Task 23 contract proofs it waited on are complete.
-- The browser portion of 37 uses the sign-in flow verified in 32, until
-  the login change replaces that flow.
+- The browser portion of 37 signs in through xotero's login page, the
+  flow verified in 32.
 - Reader diagnosis can proceed alongside the VM split. Capture the retry
   sequence on the current pin if possible and replay it on the new pin.
   Include the deletion regression in the update review. The workflow
   inventory and batch checks can proceed during the investigation.
-- 39 uses both deployments from 32. Each new journey needs the API calls
+- 39 uses the deployment from 32. Each new journey needs the API calls
   it exercises. Group membership removal and file permission checks already
   run. Task 40 follows the full workflow inventory in 39. Run F1 to F4 for
   production readiness after the operations work.

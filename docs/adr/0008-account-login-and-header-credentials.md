@@ -1,6 +1,12 @@
 # ADR 0008: xotero accounts and a header credential on every request
 
-- Status: Accepted. The code still follows ADR 0002 and ADR 0004.
+- Status: Accepted. The alpha scope is in the code. The code differs from
+  this record in four places. Self-registration does not exist. The stream
+  closes when the session ends, not when the access token expires. The boot
+  page keeps its delete version adapter. The stream also accepts the origin
+  that `XOTERO_WEB_LIBRARY_ORIGIN` names, or the API origin without it. The
+  [roadmap](../ROADMAP.md#account-login-and-header-credentials) lists what
+  remains.
 - Date: 2026-12-14
 - Supersedes: the session, identity proxy and login session decisions of
   [ADR 0002](0002-web-library-client.md), and the sign-in and CSRF decisions

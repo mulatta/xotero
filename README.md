@@ -17,13 +17,20 @@ PostgreSQL and attachment bytes live in S3-compatible storage.
 - **Server.** A Rust/axum service backed by PostgreSQL. Library objects stay
   canonical `jsonb` documents, and each library has its own version counter so
   `since` reads and `If-Unmodified-Since-Version` writes stay coherent.
-- **Identity.** OIDC stays at a trusted reverse proxy. The server maps the verified
-  `(issuer, subject)` claims to a local user, and email is never an identity key.
+- **Accounts.** xotero stores accounts with Argon2id password hashes and
+  serves its own login page. A server command registers the first
+  administrator, and further users join through invitations. Email is never
+  an identity key.
+- **Credentials.** Every request carries a credential in a header: the
+  access token of a login session or an API key. xotero sets no cookie, so
+  a browser UI can run on any HTTPS origin that the deployer lists.
 - **Authorization.** Every request resolves to one user or group library and its
   permissions before a handler reads data. Group roles are owner, admin, and
   member.
-- **API keys.** Keys are stored as digests, owned by a user, scoped to libraries
-  and to read, write, notes, and files permissions, and revoked immediately.
+- **API keys.** Keys are stored as digests, owned by a user, and scoped to
+  libraries and to read, write, notes, and files permissions. A key expires
+  after 7 days unless its user chooses another expiry. A revoked key stops
+  working on the next request.
 - **Attachments.** Clients upload attachments directly to object storage with a
   signed POST form, so API-key clients must reach the object-storage endpoint
   as browsers do. The server verifies the stored bytes before registration.
@@ -37,11 +44,12 @@ response and verification status for each case, including unsupported cases.
 
 xotero releases the backend. Pinned upstream
 [Web Library 1.8.3](https://github.com/zotero/web-library) is the only human-facing
-client target. The deployer supplies the UI separately. The
+client target. The deployer hosts the UI separately, and on NixOS
+`nixosModules.web-library` does that. The
 [Web Library support table](docs/TESTING.md#verified-web-library-workflows)
-records workflows verified in both HTTPS deployments. For direct HTTP access,
-use a user-owned API key.
-The browser-approved `/keys/sessions` flow can issue keys. See the
+records the workflows that the browser check verifies. For direct HTTP
+access, sign in at `/xotero/account` on your deployment, create an API key
+there, and send it as `Authorization: Bearer`. See the
 [authenticated read example](docs/API.md#read-your-personal-library).
 
 ## Flake outputs
@@ -58,22 +66,11 @@ The browser-approved `/keys/sessions` flow can issue keys. See the
 ## Deployment
 
 The backend installs independently of Web Library. Bind the server to a
-loopback address behind a reverse proxy. The proxy authenticates the browser
-with OIDC, removes any identity headers sent by the caller, and sets
-`X-Xotero-OIDC-Issuer` and `X-Xotero-OIDC-Subject` from verified claims. Expose
-the server only over HTTPS.
-
-Set `services.xotero.trustedProxyIp` to the source IP the proxy uses to
-connect to xotero. It must be a loopback IP in the same address family as
-`bind`. For example, if nginx connects over IPv4 from `127.0.0.1`, use
-`"127.0.0.1"`. The [two-host example](nix/checks/nixos-web-library-reference/default.nix)
-uses `proxy_bind 127.0.0.2` on the API host and trusts that address.
-Changing the Web Library host does not change which proxy xotero trusts.
-
-Any local process able to connect from the trusted IP can supply an identity.
-Keep untrusted processes away from the listener. With the setting omitted,
-login approval and new browser sessions return `403`. Existing API keys
-still work.
+loopback address behind a reverse proxy that ends TLS, and expose it only
+over HTTPS. The proxy forwards every path to xotero and adds no identity.
+xotero authenticates each request itself, from the access token or API key
+in its header. The login page hands a session only to an HTTPS origin, and
+the account page at `/xotero/account` needs an HTTPS `publicUrl`.
 
 xotero's listener has no header read timeout or idle timeout, and it reads most
 request bodies without a deadline, so the proxy must cut slow clients. It must
@@ -102,14 +99,15 @@ forward to xotero if clients send larger full-text or PDF delta bodies. The
 against the deployed nginx. With another proxy, set its header, body, and idle
 timeouts and make it buffer request bodies.
 
-**Generate the secrets** (one line each):
+The service reads these secrets from files. Store them with sops-nix, clan
+vars, or another secret manager.
 
-```sh
-openssl rand -hex 32
-```
-
-Store them with sops-nix, clan vars, or another secret manager. The server reads
-them from files.
+- The S3 access key and secret key, in `services.xotero.s3.accessKeyFile`
+  and `secretKeyFile`.
+- The first administrator's password, 12 to 128 characters, in a file that
+  `xotero init` reads once.
+- Optional recovery keys, one line each, under `services.xotero.keys`.
+  Generate one with `openssl rand -hex 32`.
 
 ```nix
 imports = [ inputs.xotero.nixosModules.xotero ];
@@ -118,11 +116,7 @@ nixpkgs.overlays = [ inputs.xotero.overlays.default ];
 services.xotero = {
   enable = true;
   bind = "127.0.0.1:8189";
-  trustedProxyIp = "127.0.0.1";
-  publicUrl = "https://zotero.example.org";   # no trailing slash
-
-  # At least 32 bytes. Replicas must share this value.
-  loginKdfKeyFile = config.sops.secrets."xotero/login-kdf".path;
+  publicUrl = "https://zotero.example.test";   # no trailing slash
 
   s3 = {
     endpoint = "https://<account>.r2.cloudflarestorage.com";
@@ -130,7 +124,6 @@ services.xotero = {
     accessKeyFile = config.sops.secrets."xotero/s3-access".path;
     secretKeyFile = config.sops.secrets."xotero/s3-secret".path;
   };
-
 };
 ```
 
@@ -140,15 +133,19 @@ Prepare an empty database owned by the service user and an empty bucket
 dedicated to xotero. Databases from earlier development versions are
 unsupported. xotero rejects them before changing the database or bucket.
 
-Run the following with the `xotero` binary from the configured package. Use the issuer
-and subject that your trusted reverse proxy sends for the administrator.
+Run the following with the `xotero` binary from the configured package. Put
+the administrator's password in a file that the service user can read.
+`init` drops one trailing newline from the file.
 
 ```sh
 sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
-  xotero init --oidc-issuer 'https://id.example.org' --oidc-subject '248289761001' \
-  --username alice --display-name Alice
+  xotero init --username alice --display-name Alice \
+  --password-file /run/secrets/xotero/admin-password
 sudo systemctl start xotero.service
 ```
+
+The administrator then signs in at `/xotero/account` on the public URL, or
+through a Web Library that the deployment lists.
 
 `init` applies the database baseline and then registers the first administrator
 in an account transaction. It prints the allocated user ID. Run it once per
@@ -172,15 +169,38 @@ drops the `options` startup parameter.
 ```sh
 sudo systemd-run --wait --pipe --collect --uid=xotero --unit=xotero-init \
   --property=LoadCredential=pgpass:/run/secrets/xotero/postgres-pgpass \
+  --property=LoadCredential=password:/run/secrets/xotero/admin-password \
   --property=RuntimeDirectory=xotero-init --property=RuntimeDirectoryMode=0700 \
   --expand-environment=no \
-  --setenv='XOTERO_DATABASE_URL=postgres://xotero@db.example.org/xotero' \
+  --setenv='XOTERO_DATABASE_URL=postgres://xotero@db.example.test/xotero' \
   /bin/sh -ec 'umask 077; export PGPASSFILE="$RUNTIME_DIRECTORY/pgpass"
     /run/current-system/sw/bin/cat "$CREDENTIALS_DIRECTORY/pgpass" > "$PGPASSFILE"
-    exec "$@"' sh \
-  /path/to/xotero/bin/xotero init --oidc-issuer 'https://id.example.org' \
-  --oidc-subject '248289761001' --username alice --display-name Alice
+    exec "$@" --password-file "$CREDENTIALS_DIRECTORY/password"' sh \
+  /path/to/xotero/bin/xotero init --username alice --display-name Alice
 ```
+
+### Invite a user
+
+An account other than the first comes from an invitation. Create one with
+the service user and the same database URL as `init`.
+
+```console
+$ sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
+    xotero user invite --username bob --display-name Bob
+link: /xotero/auth/accept#xoi…
+expires: 2027-01-07T09:30:00Z
+```
+
+Put the public URL in front of the link, as in
+`https://zotero.example.test/xotero/auth/accept#xoi…`, and hand it to the
+user. The user opens it, sets a password of 12 to 128 characters, and then
+signs in with the username. The link works once and for 7 days. While it is
+open, no other account or invitation can take its username.
+
+Five failed logins in a row lock an account for 15 minutes. To replace a
+forgotten password or lift the lock, write a new password to a file and run
+`xotero user set-password --username bob --password-file <path>`. The
+command also ends the account's sessions.
 
 If you use recovery keys, set `services.xotero.recoveryUserId` to the existing
 database user the keys should authorize. Set each key's secret file under
@@ -215,8 +235,9 @@ Start the timer again after the backup. Set
 `services.xotero.blobCollection.schedule` to change the schedule, or set
 `services.xotero.blobCollection.enable` to false and run
 `xotero maintenance gc --once` yourself. Keep the database dump and
-bucket copy from the same maintenance window. Back up the deployment
-configuration and its login credential separately in the secret manager.
+bucket copy from the same maintenance window. The database dump holds the
+accounts and their password hashes. Back up the deployment configuration
+and its secrets separately in the secret manager.
 
 To restore a database initialized with `0001_baseline.sql`, use a database
 dump and object copy from the same maintenance window. Create a fresh database
@@ -230,72 +251,60 @@ switching traffic.
 
 ### Web Library deployment
 
-Deploy the UI host and API together or at separate HTTPS origins. Set
-`services.xotero.publicUrl` to the public API address. For separate origins,
-set `services.xotero.webLibraryOrigin` on the API host to the UI's HTTPS
-origin and `services.web-library.apiOrigin` on the UI host to the API's
-HTTPS origin. xotero uses the UI origin for HTML links and the API origin
-for data requests. The trusted proxy verifies OIDC claims. With a live
-session, users can read their library and create and edit personal items. See the
-[session origin contract](docs/API.md#web-library-session-origins).
+A browser deployment has three origins: the UI host that serves the static
+Web Library, the API host that runs xotero, and the object storage that the
+browser uploads to and downloads from. The UI and the API use HTTPS. The
+browser check and the demo run this layout, with their object storage on a
+loopback HTTP address.
 
-On NixOS, use `nixosModules.xotero` for the API and
-`nixosModules.web-library` for the UI host. The UI module serves the pinned
-Web Library and a boot page built from its options. The page signs in,
-loads the client configuration from xotero, routes template requests to the
-API, and adds the session CSRF token to writes. Tabs of one browser share the
-token, so a new tab can edit and sign out. The module does not configure TLS,
-the identity proxy, or the API routes. Set TLS on
+On the API host:
+
+- Set `services.xotero.publicUrl` to the public API address.
+- List the UI's origin in `services.xotero.uiOrigins`. xotero's login page
+  hands a session only to a redirect URI on a listed origin, and the stream
+  accepts sockets from those origins. The list is empty by default, so no
+  UI can sign in until you list it.
+- Set `services.xotero.webLibraryOrigin` to the same origin. xotero uses it
+  for the [HTML links](docs/API.md#web-library-links) in API responses.
+- Forward every path of the API origin to xotero. The data API answers CORS
+  preflights for any origin itself, so the proxy adds no CORS headers.
+
+On the UI host, `nixosModules.web-library` serves the pinned Web Library and
+a boot page built from its options.
+
+| Option | Meaning |
+| --- | --- |
+| `hostName` | Nginx virtual host that serves the UI. Required. |
+| `apiOrigin` | HTTPS origin of xotero, the origin of `services.xotero.publicUrl`. Required. |
+| `storageOrigin` | Origin of the object storage that xotero's pre-signed URLs point to. Required. |
+| `streaming` | Subscribe to xotero's stream. Set it to the API host's `services.xotero.streaming.enable`. Default `false`. |
+| `includeUserGroups` | List the user's groups beside My Library. Default `true`. |
+| `settings` | Web Library settings such as `translateUrl`, `recognizerUrl`, `stylesSourceUrl`, `stylesBaseUrl`, `citeprocURL` and `localesURL`. `settings.userSlug` is the path segment of My Library and defaults to `library`. It cannot be `groups` or `static`. |
+| `package` | The Web Library package. Defaults to `pkgs.web-library`. |
+
+The boot page sends the browser to xotero's login page, keeps the session
+in the page, renews the access token, and puts the token on each request to
+the API. It keeps the refresh token in `sessionStorage`, or in
+`localStorage` when the user ticks "Remember this device". The page is
+public, so keep credentials out of `settings`. Its Content-Security-Policy
+loads scripts from the UI host only, so `settings.citeprocURL` must stay on
+that host, and it lets the page connect only to the API origin, the storage
+origin and the origins named in `settings`.
+
+The module serves the page at `/` and at every other path, so that
+[library links](docs/API.md#web-library-links) under `/library/` open it,
+and the assets under `/static/`. It does not configure TLS. Set TLS on
 `services.nginx.virtualHosts.<hostName>`.
 
-- Serve the entry page at `/` and for [library links](docs/API.md#web-library-links)
-  under `/library/`. Serve the assets at `/static/web-library/`. The UI module
-  configures these routes. The personal library slug cannot be `groups` or
-  `static`, which have their own routes. Keep API keys and object storage
-  credentials out of the public page.
-- On the API origin, pass `/xotero/web/session`, `/xotero/web/session/logout`,
-  `/xotero/web/config`, and `/xotero/web/api/` to xotero. Preserve the browser's
-  `Origin`, cookies and `X-Xotero-CSRF` on these requests. Have the trusted proxy
-  strip caller-provided OIDC identity headers and set them only from verified
-  claims. Keep xotero's listener reachable only through the trusted proxy.
-- If the UI lets group owners remove members, also pass `/xotero/groups/` at
-  the API origin with the same header handling. The UI origin reads the group
-  with `GET /xotero/groups/<id>` and removes a member with
-  `DELETE /xotero/groups/<id>/members/<userId>`, as [the API notes](docs/API.md)
-  describe.
-- For the Web Library, require proxy sign-in only on `/xotero/web/session`.
-  If you also expose the [key approval route](docs/API.md), protect
-  `/login` with the same identity proxy. Set
-  `X-Xotero-OIDC-Subject` to the verified `sub` claim and
-  `X-Xotero-OIDC-Issuer` to the issuer. Answer an unauthenticated request there
-  with `401`. With separate origins, add the UI origin's
-  `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true`
-  to that `401` so the page can read it. The page then opens
-  `services.web-library.signInUrl` and finishes the sign-in when the browser
-  returns.
-- Forward `OPTIONS` requests to xotero without the proxy login. Browsers send
-  preflights without cookies, so a proxy that demands its login there blocks
-  sign-in and every write.
-- If streaming is enabled, forward `/xotero/web/stream` at the API origin
-  with WebSocket upgrade support. Preserve the browser's `Origin` and session
-  cookies. Use the `streamingApiUrl` returned by `/xotero/web/config`; an empty
-  value means streaming is disabled.
-- After signing in, bootstrap the client with `/xotero/web/config`. For
-  separate origins, bootstrap and client requests to the API origin need
-  `credentials: "include"`. Configure object-storage CORS separately for the
-  UI origin. The PDF reader fetches signed objects directly: allow `GET` and
-  `Range` and expose `Content-Range`. If the boot page enables uploads with
-  `isFileUploadAllowed` in the client config, also allow `POST` and
-  `Content-Type` as exercised by the HTTPS VM. Direct uploads do
-  not carry the API session cookies.
+Configure the bucket's CORS rule for the UI origin. The PDF reader fetches
+signed objects directly, and uploads post to the bucket. Allow `GET` and
+`POST`, allow the `Range` and `Content-Type` request headers, and expose
+`Content-Range`. Requests to the bucket carry no xotero credential.
 
-For a split-origin deployment, the API and UI options fit together as shown
-below. This is the module configuration only. Provide runtime credential file
-paths, TLS, the identity proxy, and the API routes described above. For a
-shared origin, omit `webLibraryOrigin` and `apiOrigin` and use the same host
-for `publicUrl` and `services.web-library.hostName`. This example uses the
-module's default local PostgreSQL database and peer role. If you provision
-PostgreSQL separately, set `createLocalDatabase = false` and supply
+The API and UI options fit together as shown below. Provide the credential
+file paths and TLS for both hosts. This example uses the module's default
+local PostgreSQL database and peer role. If you provision PostgreSQL
+separately, set `createLocalDatabase = false` and supply
 `services.xotero.database` for that database.
 
 ```nix
@@ -307,12 +316,12 @@ PostgreSQL separately, set `createLocalDatabase = false` and supply
   services.xotero = {
     enable = true;
     bind = "127.0.0.1:8189";
-    trustedProxyIp = "127.0.0.1";
-    publicUrl = "https://api.example.org";
-    webLibraryOrigin = "https://library.example.org";
-    loginKdfKeyFile = credentialFiles.loginKdf;
+    publicUrl = "https://api.example.test";
+    uiOrigins = [ "https://library.example.test" ];
+    webLibraryOrigin = "https://library.example.test";
+    streaming.enable = true;
     s3 = {
-      endpoint = "https://storage.example.org";
+      endpoint = "https://storage.example.test";
       region = "us-east-1";
       bucket = "library-attachments";
       accessKeyFile = credentialFiles.s3Access;
@@ -322,41 +331,64 @@ PostgreSQL separately, set `createLocalDatabase = false` and supply
 
   services.web-library = {
     enable = true;
-    hostName = "library.example.org";
-    apiOrigin = "https://api.example.org";
-    signInUrl = "https://api.example.org/oauth2/start?rd=https%3A%2F%2Flibrary.example.org%2F";
+    hostName = "library.example.test";
+    apiOrigin = "https://api.example.test";
+    storageOrigin = "https://storage.example.test";
+    streaming = true;
+  };
+
+  services.nginx.virtualHosts."api.example.test" = {
+    extraConfig = "client_max_body_size 256m;";
+    locations."/".proxyPass = "http://127.0.0.1:8189";
+    locations."= /xotero/web/stream" = {
+      proxyPass = "http://127.0.0.1:8189";
+      proxyWebsockets = true;
+    };
   };
 }
 ```
 
 The UI and API hosts can be separate machines. The
-[reference VM](nix/checks/nixos-web-library-reference/default.nix) installs
-xotero on one host and the UI module on another, with TLS on both. Its API
-host runs oauth2-proxy in front of `/xotero/web/session` with Dex as the
-identity provider, and its Nginx configuration shows the claim mapping, the
-`401` answer, and the forwarded preflights. Dex uses a fixture password
-connector there, so take only the routing from it.
+[browser check](nix/checks/nixos-web-library/default.nix) and the
+[demo](nix/demo/default.nix) show complete configurations with TLS on one
+machine.
 
 ### Personal item updates
 
-Set `services.xotero.streaming.enable = true` to refresh open Web Library tabs
-after personal item changes. On the API host, forward the WebSocket upgrade at
-`/xotero/web/stream` to xotero. Forward the browser’s Origin and cookies. Pass
-`streamingApiUrl` from `/xotero/web/config` into the Web Library boot settings,
-including the empty string when streaming is disabled.
+Set `services.xotero.streaming.enable = true` on the API host and
+`services.web-library.streaming = true` on the UI host to refresh open Web
+Library tabs after personal item changes. Forward the WebSocket upgrade at
+`/xotero/web/stream` to xotero with the browser's `Origin` header. xotero
+accepts the socket from the Web Library origin and from the origins in
+`uiOrigins`, and the page sends its access token in the first message.
+
+The upgrade itself needs no credential. xotero holds at most 16 sockets that
+have not sent a token yet and drops each after 10 seconds, so one client
+can keep those slots from others. Limit the connections that one client
+address can open to this path at the proxy, for example with nginx
+`limit_conn`. The NixOS modules set no such limit.
 
 ## Security
 
 - **Authorize first.** The server authorizes a request before it reads the body.
   Lookup failures stop the request.
-- **User-owned keys.** Each key belongs to one user and has explicit scopes. No
-  shared key is returned to several users.
+- **No ambient credentials.** xotero sets no cookie. A browser sends a token
+  only when a page puts it in a header, so a page on another site cannot
+  borrow a user's session.
+- **Stored secrets.** Passwords are stored as Argon2id hashes. Session
+  tokens, authorization codes, invitation tokens and API keys are stored as
+  SHA-256 digests.
+- **Short tokens.** An access token lasts 10 minutes. A refresh token works
+  once, and a refresh token that is replayed later ends its session.
+- **User-owned keys.** Each key belongs to one user and has explicit scopes
+  and an expiry. A key cannot list, issue or revoke keys.
 - **Recovery credentials.** Configured keys are validated at startup and kept only
   as digests.
 - **File access.** Registration rechecks the original upload authority. File
   downloads use expiring pre-signed URLs, so they need no API key.
-- **Secrets at rest.** API secrets and S3 keys are provisioned out of band and
-  loaded as systemd credentials. They never enter the Nix store or environment.
+- **Secrets at rest.** S3 keys and recovery keys are provisioned out of band
+  and loaded as systemd credentials. They never enter the Nix store or the
+  unit's environment.
 - **Encryption at rest** for attachment bytes is the object store's concern.
 
 ## Status
@@ -365,7 +397,8 @@ The sandbox integration tests and NixOS VM checks cover these features.
 
 - objects, settings, deletions, conditional writes, and full-text content
 - the three-step attachment upload and S3-backed download
-- OIDC identity mapping, database API keys, and browser login sessions
+- accounts with passwords, invitations, login sessions, the login and
+  account pages, and API keys with expiry
 - personal and private group libraries with role-based access
 - the read and query API, including search, filters, sorting, and pagination
 
@@ -378,8 +411,8 @@ No earlier schema version has a supported upgrade path.
 See the [browser workflows](docs/TESTING.md#verified-web-library-workflows)
 and [restore checks](docs/TESTING.md#release-verification) for the evidence.
 The [roadmap](docs/ROADMAP.md#alpha-readiness) lists the remaining work.
-A future [MCP adapter](docs/ROADMAP.md#mcp-integration) will use the same
-public HTTP API with user-owned keys.
+A future [MCP endpoint](docs/ROADMAP.md#mcp-integration) will accept the
+same login sessions.
 
 ## Development
 
@@ -399,15 +432,28 @@ run against that database and an S3-compatible store (for example, RustFS on
 XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
 XOTERO_S3_ENDPOINT='http://127.0.0.1:9000' XOTERO_S3_BUCKET='zotero' \
 XOTERO_S3_ACCESS_KEY='...' XOTERO_S3_SECRET_KEY='...' \
-XOTERO_LOGIN_KDF_KEY_FILE='./login-kdf' \
   result/bin/xotero serve
 ```
 
-Configuration uses environment variables. Set `XOTERO_TRUSTED_PROXY_IP` to the
-proxy's loopback source IP to enable OIDC login. The other main variables
-are `XOTERO_BIND`, `XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`,
-`XOTERO_UPLOAD_*`, `XOTERO_LOGIN_KDF_KEY_FILE`, and `XOTERO_KEYS`. If you configure recovery
-keys, set `XOTERO_RECOVERY_USER_ID` to the existing database user they should
+The server listens on `127.0.0.1:8189` and takes that address as its public
+URL. The login page and the account page need HTTPS, so over plain HTTP
+sign in with the password route and use the access token it returns.
+
+```sh
+curl --fail-with-body -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"<the password>"}' \
+  http://127.0.0.1:8189/xotero/auth/login
+curl --fail-with-body -H 'Authorization: Bearer xoa…' \
+  http://127.0.0.1:8189/keys/current
+```
+
+Configuration uses environment variables. The main ones are `XOTERO_BIND`,
+`XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`,
+`XOTERO_UPLOAD_*`, `XOTERO_UI_ORIGINS`, `XOTERO_WEB_LIBRARY_ORIGIN`,
+`XOTERO_STREAMING`, and `XOTERO_KEYS`. `XOTERO_UI_ORIGINS` is a
+comma-separated list of the HTTPS origins that may receive a session from
+the login page. If you configure recovery keys, set
+`XOTERO_RECOVERY_USER_ID` to the existing database user they should
 authorize. On NixOS, set `services.xotero.recoveryUserId`.
 
 See [`docs/TESTING.md`](docs/TESTING.md) for the verification tiers. For example,
@@ -422,7 +468,7 @@ boot page from `nixosModules.web-library`. Use it to try Web Library by hand.
 
 > **Warning.** The demo has one account whose password is written below, and
 > its console logs in as root without a password. Its TLS
-> key, S3 credentials, and login key sit in the Nix store. Never expose it
+> key, S3 credentials, and account password sit in the Nix store. Never expose it
 > beyond your machine or use it for production. PDF metadata recognition
 > sends the file name, the document properties, and the text of the first
 > five pages of each PDF it reads to Zotero's recognizer at
@@ -444,7 +490,7 @@ another version of it. The VM console runs in your terminal, and `poweroff`
 stops the VM.
 
 xotero has no recognizer of its own, so the demo's nginx relays recognition
-to Zotero's service without the browser's cookies or credentials. That
+to Zotero's service without the browser's credentials. That
 service is not offered for third-party servers and may refuse the demo at
 any time; recognition then fails and nothing else changes. Deployments of
 the NixOS modules have no relay.

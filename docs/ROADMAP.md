@@ -58,8 +58,8 @@ constrain xotero internals.
 Required before alpha:
 
 - API keys and current-key introspection
-- OIDC-backed browser sessions
-- Browser-approved login sessions that issue user-owned API keys
+- Accounts with passwords, and login sessions
+- API keys that a user creates from a session, with an expiry
 - Users and personal libraries
 - Groups, memberships, and upstream role semantics
 - Items, collections, saved searches, tags, and settings
@@ -100,17 +100,18 @@ checklist.
 xotero-specific APIs use a separate namespace and never alter upstream paths:
 
 ```text
-/xotero/capabilities
+/xotero/auth/...
+/xotero/account
+/xotero/me/...
+/xotero/groups/...
 /xotero/admin/...
-/xotero/web/...
+/xotero/web/stream
 ```
 
-Potential Profile C features:
-
-- Instance administration
-- Web Library session, configuration, and API gateway
-- Health, readiness, and diagnostics
-- Client capability discovery
+These routes cover login and sessions, the account page, API keys, group
+management, instance administration and the personal item stream. The
+health probes sit at `/health/live` and `/health/ready`. Client capability
+discovery at `/xotero/capabilities` is a candidate.
 
 ## Client strategy
 
@@ -118,14 +119,12 @@ Potential Profile C features:
 
 The `web-library` package builds pinned upstream assets from source. The
 `nixosModules.web-library` module hosts the assets and its boot page with
-Nginx. Today the proxy verifies OIDC claims, and xotero enforces a cookie
-session, its origin, CSRF and library permissions on two deployment layouts.
-See [ADR 0002](adr/0002-web-library-client.md).
-
-[ADR 0008](adr/0008-account-login-and-header-credentials.md) replaces that
-with xotero accounts and a header credential on every request, so that a
-Web Library on any site can use a deployment. The
-[login plan](#account-login-and-header-credentials) holds the steps.
+Nginx. The boot page signs in through xotero's login page and sends the
+session's access token in a header on every request, so a Web Library on
+any HTTPS site that the deployer lists can use a deployment. See
+[ADR 0002](adr/0002-web-library-client.md) and
+[ADR 0008](adr/0008-account-login-and-header-credentials.md). The
+[login plan](#account-login-and-header-credentials) holds what remains.
 
 Web Library's PDF metadata recognition needs a recognizer service that xotero
 does not provide. A local recognizer that finds DOI, arXiv, and ISBN
@@ -184,7 +183,7 @@ It is not a production-security claim.
 Deliverables:
 
 - Complete public API inventory and compatibility profiles
-- Multi-user relational identity foundation and OIDC identity mapping
+- Multi-user relational identity foundation, accounts and login
 - User-owned and scoped API keys
 - Personal libraries, private groups, memberships, and roles
 - Profile A user and group endpoints
@@ -297,7 +296,7 @@ scenario does not close the alpha gate.
 | Workstream | Evidence on main | What still blocks the alpha review |
 | --- | --- | --- |
 | Data API | The inventory covers conditional writes, group listings, full-text reads and writes, and settings in both library scopes where applicable. | Reconcile response headers, listing, Publications, file and session cases with Profile A and the calls the pinned client uses. Verify role and library isolation on the candidate. |
-| Web Library | Both HTTPS deployments verify the packaged assets and exercise edits, file uploads, PDF annotations and service recovery. The reference deployment verifies proxy trust with TLS, oauth2-proxy and Dex. | Match each required personal and group workflow to browser evidence and a request and timing baseline. |
+| Web Library | The browser check verifies the packaged assets and exercises sign-in through xotero's login page, edits, file uploads, PDF annotations and service recovery. | Match each required personal and group workflow to browser evidence and a request and timing baseline. |
 | Operations | The operations VM checks fresh installation, rejection of incompatible databases and recovery from a current-format backup, including PDF rendering. | Follow the installation and recovery instructions on the candidate. Check migration safeguards and verify the restored metadata and files. |
 
 Use [the alpha entry criteria](#pre-alpha-server-compatibility-construction)
@@ -309,105 +308,92 @@ needs, MCP, the Docker image and the Helm chart follow alpha entry.
 ### Account login and header credentials
 
 [ADR 0008](adr/0008-account-login-and-header-credentials.md) holds the
-decision. Each step below ends in a check that passes while the cookie
-session still works. The last step removes the cookie session.
+decision. Its alpha scope is in the code. [DESIGN.md](DESIGN.md#identity-and-authentication)
+describes the result and [API.md](API.md#authentication) the wire contract.
 
-- [ ] Run the pinned Web Library with `Authorization: Bearer` set through
-  its API settings and no key. If the client refuses to start without a
-  key, the boot page rewrites the header instead. This is a throwaway run
-  and decides how step 6 sends the token.
-- [ ] 1. Accounts. Store a password hash and the login lock on the user.
-  `xotero init` creates the first administrator without an OIDC identity.
-  Add the invitation, the password set through it, and the administrator's
-  reset command. Count failed logins and lock after five.
-- [ ] 2. Sessions. Issue an opaque access token and refresh token at login,
-  rotate on refresh, and revoke. Resolve a session token and an API key to
-  one principal in one place, from either header. Answer the "who am I"
-  request for both kinds.
-- [ ] 3. API keys with expiry. Create a key from a session with
-  permissions and an expiry. Refuse an expired key like a revoked one.
-- [ ] 4. Data API for a browser on another origin. Add CORS to the data
-  API. Let the stream take a token in its first message and close it when
-  the token expires. Add the file patch route that only the session
-  gateway has.
-- [ ] 5. Login and account pages. Serve the login page with the
-  authorization code and PKCE redirect, and the account page for sessions,
-  keys and the password.
-- [ ] 6. Boot page. Send the browser to the login page, keep and renew the
-  session, and put the token on each request. Move every browser journey
-  to this sign-in in one layout with the UI and the API on different
-  origins.
-- [ ] 7. Removal. Delete the cookie session, the CSRF token, the gateway
-  under `/xotero/web/api`, the trusted proxy path, the cross-origin browser
-  check and the reference check. Rewrite the deployment section of the
-  README, [API.md](API.md) and [DESIGN.md](DESIGN.md).
+- [x] 1. Accounts. A password hash and the login lock on the user, the
+  first administrator from `xotero init` with a password, invitations, and
+  the administrator's reset command.
+- [x] 2. Sessions. An opaque access token and refresh token at login,
+  rotation on refresh, reuse detection and revocation. A session token and
+  an API key resolve to one principal in one place, from either header.
+- [x] 3. API keys with expiry, created from a session.
+- [x] 4. Data API for a browser on another origin: CORS, the stream's
+  token in its first message, and the file patch route.
+- [x] 5. The login page with the authorization code and PKCE, and the
+  account page for sessions, keys and the password.
+- [x] 6. The boot page. Every browser journey signs in through the login
+  page in one layout with the UI and the API on different origins.
+- [x] 7. Removal of the cookie session, the CSRF token, the gateway under
+  `/xotero/web/api`, the trusted proxy path, the key issuing flow under
+  `/keys/sessions` and `/login`, and the two browser checks that existed
+  for them.
 
-Steps 1 to 4 are verified in the sandbox integration tests. Steps 5 to 7
-need the browser check. Steps 1 to 3 follow in order. Step 4 is independent
-of them until the stream takes a session token.
+What remains:
 
-Settled details for the first changes:
+- [ ] Federated login, a beta entry condition. It needs the OIDC client,
+  account creation behind a setting, linking from the account page,
+  verification at an interval, and the federated-only setting. A session
+  already records how the user logged in and when it was last verified, so
+  federated login adds no migration of sessions.
+- [ ] Until federated login exists, an account with an external identity
+  and no password cannot sign in. `POST /xotero/admin/users` and
+  `xotero init` with `--oidc-issuer` and `--oidc-subject` still create such
+  accounts. The plan kept the OIDC arguments of `xotero init` only until
+  the cookie session was removed. Decide whether both stay.
+- [ ] The rule that keeps one reachable administrator counts an
+  administrator whose only credential is an external identity. That
+  account cannot sign in yet, so a deployment can lose its last
+  administrator who can.
+- [ ] Self-registration behind a setting, which ADR 0008 names, does not
+  exist. An invitation is the only way to add a user with a password.
+- [ ] Restate three browser journeys that only the removed reference check
+  ran: returning to a library link after signing in, the notice on a link
+  to another user's library, and following a tag's alternate link. The
+  boot page implements all three. See the
+  [remaining journeys](TESTING.md#remaining-browser-journeys).
+- [ ] Rewrite the [contract data](../contracts/data/web-api.json) for the
+  key, group and administration routes. Its entries still name the cookie
+  session and the `X-Xotero-CSRF` header as the precondition. The data
+  route entries carry the authorization kind `key-or-gateway`. The data has
+  no entry for the routes under `/xotero/auth`, `/xotero/me/sessions` and
+  `/xotero/me/password`.
+- [ ] The account page shows neither when the password last changed nor
+  when a key was last used. xotero stores neither time.
+- [ ] The stream's WebSocket upgrade needs no credential. The README tells
+  the deployer to limit connections to that path at the proxy. No module
+  option and no check sets such a limit.
+- [ ] Run the browser journeys in a browser other than Chromium.
 
-- The schema stays in one baseline file until alpha. No deployment holds
-  data yet.
-- Passwords are hashed with Argon2id. A password has 12 to 128 characters
-  and no rule about character classes.
-- A user logs in with the username. The comparison ignores case. An email
-  address is never the identifier.
-- `xotero init` and the reset command read the password from standard
-  input or a file, never from an argument. `xotero init` keeps its OIDC
-  arguments until the cookie session is removed.
-- An existing key keeps no expiry. A new key without a stated expiry gets
-  7 days, and an explicit `null` means no expiry. An expired key answers
-  like a revoked one and its row stays, so the account page can show it.
-- xotero sends the CORS headers itself, so a deployment without the NixOS
-  module behaves the same. Any origin is allowed, without credentials.
-- A session token carries a prefix that tells it from an API key, so one
-  lookup resolves a credential. A session has the full access of its
-  user.
-
-Not verified yet: a token swapped into a running Web Library page, the
-stream reconnecting after its token expires, notes, Reader annotations and
-group file uploads on the data API, a read-only credential, and a browser
-other than Chromium.
-
-Federated login is a beta entry condition. It needs the OIDC client, account
-creation behind a setting, linking from the account page, verification at an
-interval, and the federated-only setting. A session records how the user
-logged in and when it was last verified from step 2 on, so that federated
-login adds no migration of sessions.
+After beta, ADR 0008 lists two-factor login, mail for invitations and
+password reset, and settings for the lock and the default key expiry.
 
 ### Browser check cost
 
-The two [browser checks](TESTING.md#tier-2-real-browser-web-library) run in
-parallel, so the slower one decides when both finish.
+One [browser check](TESTING.md#tier-2-real-browser-web-library) remains
+since the login change. Storage on its own origin is the deployer's check.
 
-- [x] Record the [times before the split](TESTING.md#browser-check-times-before-the-split)
-  and the [order the journeys depend on](TESTING.md#browser-journey-order).
-- [x] [Profile](TESTING.md#browser-check-profile) the same-origin check.
-  The single vCPU of the VM limited it.
+- [x] Record the [order the journeys depend on](TESTING.md#browser-journey-order).
 - [x] Make the journeys that wait for a response across a reload register
   the wait before the action.
-- [x] Run the browser check VMs with 4 vCPUs and record the
+- [x] Run the browser check VM with 4 vCPUs and record the
   [journey baseline](TESTING.md#browser-journey-baselines) again.
-- [x] Run the proxy deadline test beside the journeys. The same-origin
-  test script took about 524 s before and about 456 s after, as the median
-  of five local runs with both checks together. The test stays in the
-  browser check. A check of its own would boot another VM.
-- [ ] Remove the cross-origin check with
-  [step 7 of the login plan](#account-login-and-header-credentials). One
-  layout remains, so builder time for the browser checks halves. Wall time
-  does not change, because the two checks ran in parallel.
+- [x] Run the proxy deadline test beside the journeys. The test stays in
+  the browser check. A check of its own would boot another VM.
+- [x] Keep one layout. The login change removed the second browser check
+  and the reference check.
+- [ ] Measure the check in its login layout: the test script, the seconds
+  of each subtest, and the checks that Nix builds again after a change to
+  one file. The earlier figures came from the two removed layouts.
 - [ ] Keep the first PDF open and one cached reopen. Run the full
   [eleven opens](TESTING.md#large-pdf-open) separately for performance
   comparisons.
-- [ ] Decide whether to split the remaining browser check and the
-  operations check by fixture group once the login plan has moved the
-  journeys. A split of one without the other saves no wall time: the
-  browser check takes about 456 s and the operations check about 285 s,
-  and each further VM boots for about 26 s. More vCPUs do not shorten the
-  operations check. Its time goes to `aws` calls, `psql` calls and waits on
-  timeouts.
+- [ ] Decide whether to split the browser check and the operations check
+  by fixture group. A split of one without the other saves wall time only
+  while that one is the slower of the two, and each further VM boots for
+  about 26 s. The operations check took about 285 s before the login
+  change. More vCPUs do not shorten it. Its time goes to `aws` calls,
+  `psql` calls and waits on timeouts.
 - [ ] Move the database rejection subtests of the operations check into
   the sandbox integration tests. They run the binary against PostgreSQL
   and need no systemd unit, so the VM adds nothing to them. In one CI run
@@ -417,9 +403,6 @@ parallel, so the slower one decides when both finish.
   candidates on the same ground. Measure the check again after the move.
 - [ ] Collect the [comparison measurements](TESTING.md#browser-check-comparison)
   after each change to the suite. Report cache hits separately.
-
-The earlier open decision, a smaller cross-origin suite on ordinary PRs, is
-closed by ADR 0008. Storage on its own origin is the deployer's check.
 
 ### Upload verification in the bucket
 
@@ -453,8 +436,9 @@ prototype branch and is not merged.
 - A POST whose connection dropped halfway left no object one second
   later.
 
-- [ ] Move the probe into the integration tests. Keep the cases that the
-  upload path relies on.
+- [x] Move the probe into the integration tests. The
+  [bucket tests](../integration/tests/bucket_contract.rs) keep the cases
+  that the upload path relies on.
 - [x] Find where RustFS produces `InvalidAccessKeyId` for a failed policy
   condition. Its gateway answers every unreadable or refused policy as an
   unknown access key. See the [upstream bugs](UPSTREAM.md#upstream-bugs).
@@ -547,7 +531,7 @@ upstream fields.
   reject an unknown field with `400`. Follow the dataserver's checks for
   tags, creators, relations, attachment and annotation fields, the MD5
   format and `deleted`.
-- [ ] Use both browser suites as the gate. The pinned Web Library must not
+- [ ] Use the browser check as the gate. The pinned Web Library must not
   send a request that the validation rejects.
 - [ ] Update the data model statement with the code. Start the demo from
   an empty database.
@@ -595,14 +579,13 @@ upstream fields.
   between manual inspection and browser tests. Start with large lists
   and heavily annotated PDFs. [buildbot-torture](https://github.com/Mic92/buildbot-torture/blob/f6aa795d4af4365031bf35ce2ea80bf6b2065ba3/flake.nix)
   illustrates how to vary volume, delays and failures independently.
-- [ ] Add Quint to the development environment and a Nix check that
+- [x] Add Quint to the development environment and a Nix check that
   type-checks a model, runs its tests, samples it with `quint run` and
   confirms that a known broken variant fails, as the
   [nix-grpc-store example](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/nix/checks.nix)
-  does. Start with a small model of library versions under conditional
-  writes, which is stable behavior. Find out whether `quint verify` runs
-  inside a Nix check with either backend. If it does not, exhaustive runs
-  stay manual. This shares no file with the login change.
+  does. The [first model](../spec/versions.qnt) covers library versions
+  under conditional writes. `checks.x86_64-linux.quint` also runs
+  `quint verify` with the TLC backend.
 - [ ] Model [upload claims and retirement](TESTING.md#upload-and-write-checks)
   with Quint before step 7 of the
   [upload change](#upload-verification-in-the-bucket) is designed. That
@@ -637,10 +620,9 @@ upstream fields.
     `versions` formats, `start`/`limit`/`sort`/`direction` paging, and the
     unsupported-format and invalid-sort errors. Headers `Total-Results`, `Link`
     and `Last-Modified-Version` match the fixtures exactly, and list bodies
-    carry the upstream `library`, `links` and `meta` wrappers. Also add
-    `/keys/sessions` and `/login` to the inventory, split contract data into
-    `contracts/data/`, and separate verified behavior from target
-    support in `docs/API.md`.
+    carry the upstream `library`, `links` and `meta` wrappers. Also split
+    contract data into `contracts/data/`, and separate verified behavior
+    from target support in `docs/API.md`.
   - [x] 22b. Query filters (`q`/`qmode`, `tag` expressions, `itemType`,
     `itemKey`, `includeTrashed`), tag listings with
     `itemQ`/`itemQMode`/`itemTag`, and refusal of remote export URLs are
@@ -723,44 +705,35 @@ upstream fields.
   - The VM also checks both libraries' 503 status, JSON media type, and error
     body when the translator is stopped and when exports are disabled.
 - [x] 29. Verify the pinned Web Library assets
-  - Both browser VMs [check the inventory and HTTPS responses](TESTING.md#verified-web-library-workflows)
-    against the package and verify the origin and path of each static
+  - The browser check [compares the inventory and HTTPS responses](TESTING.md#verified-web-library-workflows)
+    with the package and verifies the origin and path of each static
     request across all journeys.
-- [x] 30. Verify the session gateway and identity proxy
-  - The [session gateway](API.md#browser-sessions-and-administration)
-    supports personal edits, group item creation and editing, and authorized
-    file uploads in both scopes. Verify further writes with their browser flows.
-  - The optional trusted HTTPS UI origin applies to web session and gateway
-    requests. The Chromium checks exercise cookie use, preflights and editing
-    in both deployment modes.
-  - The admin VM covers `global.web.config`. The
-    [key tests](../integration/tests/keys.rs) compare the unfiltered
-    `global.web.gateway` listing with its example and verify that
-    `global.key.current` returns the key only on the direct API.
-  - The API host checks the TCP peer against `trustedProxyIp` before
-    accepting OIDC claims. The [reference deployment](TESTING.md#nixos-vm-checks)
-    verifies the source IP independently of the Web Library origin.
+- [x] 30. Verify browser sessions against the API
+  - The [session tests](../integration/tests/session_credential.rs) and the
+    browser check verify a login session as the credential on the data API,
+    in personal and group libraries. The session gateway and the identity
+    proxy that this task first verified are removed. See the
+    [login change](#account-login-and-header-credentials).
+  - The [key tests](../integration/tests/keys.rs) verify that
+    `global.key.current` returns the key and its grants.
 - [x] 31. Document standalone server installation and external UI routing
   - `nixos-backend-boot` starts the server module without the UI module.
-    `nixos-web-library-reference` installs xotero and
-    `nixosModules.web-library` on separate hosts with TLS. Its API host runs
-    oauth2-proxy with Dex, maps the verified `sub` claim to xotero's identity
-    headers, answers an unauthenticated session request with a `401` the page
-    can read, and forwards preflights to xotero. The README documents the
-    routes and the proxy duties.
-  - The module builds the boot page from the API origin and the sign-in URL.
-    The page sets the credential mode, routes the template request to the
-    API, adds the CSRF token to writes, and shares the token across tabs. The
-    browser checks, the operations check, and the demo serve the same page.
-    See [ADR 0004](adr/0004-web-library-boot-page.md).
+    The browser check installs xotero and `nixosModules.web-library` behind
+    separate virtual hosts with TLS. The README documents the routes and
+    the proxy duties.
+  - The module builds the boot page from the API origin and the storage
+    origin. The page signs in through xotero's login page, keeps and renews
+    the session, puts the token on each request, and routes the template
+    request to the API. The browser check, the operations check, and the
+    demo serve the same page. See
+    [ADR 0004](adr/0004-web-library-boot-page.md) and
+    [ADR 0008](adr/0008-account-login-and-header-credentials.md).
 - [ ] 32. Complete the browser compatibility evidence
-  - Both HTTPS deployments exercise sign-in, private listing, item creation,
-    editing, reload, logout, revocation, and signed attachment reads. The
-    split-origin check inspects preflights and credential destinations.
-    Untrusted-origin writes leave the saved item unchanged. See the
+  - The browser check exercises sign-in, private listing, item creation,
+    editing, reload, sign-out, revocation, and signed attachment reads. It
+    inspects preflights and credential destinations. See the
     [browser support table](TESTING.md#verified-web-library-workflows).
-  - Task 30 covers the session, origin and proxy checks. Match the
-    remaining workflow and request records to Task 39.
+  - Match the remaining workflow and request records to Task 39.
 
 ### Wave F: operations and release gates
 
@@ -810,17 +783,17 @@ upstream fields.
 
 - [ ] 39. Exercise the authenticated Web Library workflows
   - The [browser support table](TESTING.md#verified-web-library-workflows)
-    lists workflows verified on both HTTPS deployments.
+    lists the workflows that the browser check verifies.
   - Inventory the active features of the pinned client. Record a browser
     result for each feature in personal and private group libraries wherever
     the UI offers it. Check rendered data against the API response and stored
     state. Test the permission denial for actions the user cannot perform.
   - The group checks combine a tag with a search, reload the empty
-    result and clear one filter at a time on both deployments.
+    result and clear one filter at a time.
   - A promoted group admin can upload a file and edit a child note. After
     demotion, the server rejects both writes in the same tab. The saved note
     and the attachment still appear after reload.
-  - Both deployments verify group collection moves and restores, and
+  - The browser check verifies group collection moves and restores, and
     permanent collection deletion in both library types.
   - The group owner assigns a tag color and deletes the tag. A read-only
     member sees the color after reload and the tag disappears after deletion.
@@ -828,7 +801,7 @@ upstream fields.
   - A group member creates, edits and deletes a PDF note. The Reader
     disables editing when the group restricts changes to admins. The
     owner can restore a book from Trash and delete it permanently.
-  - Both deployments save all six annotation types on a personal PDF.
+  - The browser check saves all six annotation types on a personal PDF.
     After reload, the tests compare the saved positions, selected words
     and text with what the reader submitted.
   - Reproduce [repeated attachment URL requests](UPSTREAM.md#repeated-attachment-url-requests)
@@ -855,11 +828,11 @@ upstream fields.
     update. Rebase each `web-library-*.patch`. Update the `WEB` source
     entry in `contracts/data/web-api.json` and
     `contracts/data/coverage.json`, and the version in the README.
-    Remove a package patch only when its regression passes without it. Rerun both browser suites with the candidate package and review
+    Remove a package patch only when its regression passes without it. Rerun the browser check with the candidate package and review
     the [Reader checks](TESTING.md#remaining-browser-journeys).
-  - Both deployments find newly indexed text after reloading an empty
-    Everything search. The same-origin check also simulates the start of
-    a rebuild to exercise the client's automatic refresh.
+  - The browser check finds newly indexed text after reloading an empty
+    Everything search. A second run simulates the start of a rebuild to
+    exercise the client's automatic refresh.
   - Read-only group members can export selected books and copy citations.
     The browser checks distinguish two books with the same key in a group
     and a personal library. The collection menu offers a bibliography.
@@ -875,23 +848,23 @@ upstream fields.
     the owner revokes both again. Reloading a selected item in that
     group shows a link back to the personal library. The owner's
     session keeps working. Voluntary departure remains deferred.
-  - Both deployments verify linked URLs, related books and manual parent
+  - The browser check verifies linked URLs, related books and manual parent
     changes in personal and private group libraries. A read-only member
     cannot add a link, relate books or create a parent.
-  - A personal user and a group owner paste an image into a note. Both
-    deployments check the file digest and display the image after reload.
+  - A personal user and a group owner paste an image into a note. The
+    browser check verifies the file digest and displays the image after reload.
     A read-only group member sees the image in the saved note.
   - Users can copy books and notes between personal and group libraries.
-    Both deployments verify ordinary files, ZIPs and images in notes, and
-    reject selections with files before writing to a group that disallows
+    The browser check verifies ordinary files, ZIPs and images in notes, and
+    rejects selections with files before writing to a group that disallows
     uploads. A failed request during a copy can leave a partial result.
-  - Opening a stored attachment requests a signed URL on demand. Both
-    deployments reopen the same row after the old URL expires. The restore
+  - Opening a stored attachment requests a signed URL on demand. The
+    browser check reopens the same row after the old URL expires. The restore
     check downloads the files and compares their digests.
-  - Both deployments open the [HTML links](API.md#web-library-links) from
-    personal and private group item responses and check the selected rows.
-  - Both browser checks compare request counts by route class and journey
-    timings with the [journey baselines](TESTING.md#browser-journey-baselines).
+  - The browser check opens the [HTML links](API.md#web-library-links) from
+    personal and private group item responses and checks the selected rows.
+  - The browser check compares request counts by route class and journey
+    timings with the [journey baseline](TESTING.md#browser-journey-baselines).
     The [large PDF open](TESTING.md#large-pdf-open) checks that a reopen
     reuses the signed URL and reads the PDF from the browser cache. See
     [ADR 0005](adr/0005-reused-signed-downloads.md).
@@ -937,8 +910,6 @@ upstream fields.
 - [x] Compare alternate title and date fields in Task 22b.
   [Selection tests](../integration/tests/selection.rs) check the full
   order in both scopes, including month and day within a year.
-- [x] Configure a trusted identity proxy. Without `XOTERO_TRUSTED_PROXY_IP`
-  the server refuses login approval and new browser sessions. See Task 30.
 - [x] Filter [settings reads](UPSTREAM.md#settings-reads) by setting version.
   Only `If-Modified-Since-Version` can produce a `304`.
 - [x] Return self-hosted [Web Library links](API.md#web-library-links) in
@@ -952,11 +923,9 @@ upstream fields.
   change is an explicit [manual tag type](UPSTREAM.md#manual-tag-types).
 - [ ] Measure a long collection batch. Each written collection costs one
   count query inside the write transaction.
-- [ ] Merge the two implementations of the authority locks in
-  [mutation authority](../xotero/src/store/mutation_authority.rs) and
-  [file storage](../xotero/src/store/files.rs) before the
-  [upload change](#upload-verification-in-the-bucket). Writes can
-  deadlock if the two take the locks in different orders.
+- [x] Merge the two implementations of the authority locks.
+  [File storage](../xotero/src/store/files.rs) takes its locks through
+  [mutation authority](../xotero/src/store/mutation_authority.rs).
 - [ ] Merge the batch and single-object write paths in the
   [object store](../xotero/src/store/objects.rs) once the
   [seeded concurrent writes](#large-libraries-and-concurrent-writes)
@@ -966,9 +935,8 @@ upstream fields.
   again to find it, and a handler panics when the access value is absent.
 - [ ] Pass the object kind as a type. Twenty signatures take it as a
   string.
-- [ ] Fail key generation when the random source fails. It now returns a
-  constant key. Read random bytes through `getrandom` here and in the web
-  session code.
+- [ ] Read random bytes through `getrandom`. Key creation, session tokens
+  and upload tokens each open `/dev/urandom`.
 - [ ] Read the deletion list and its library version in one snapshot. The
   [deleted listing](../xotero/src/handlers/settings.rs) reads them in two
   statements.
@@ -1000,8 +968,8 @@ upstream fields.
 
 ### P1: test and quality gates
 
-- [x] Verify private-library editing in Chromium with shared and separate
-  HTTPS origins. See Task 32 for remaining evidence.
+- [x] Verify private-library editing in Chromium over HTTPS. See Task 32
+  for remaining evidence.
 - [x] Match the [role and library checks](TESTING.md#role-and-isolation-coverage)
   to the alpha criteria. The API tests exchange two users' credentials
   for files with the same key. They keep the same API key as a member gains
@@ -1009,10 +977,10 @@ upstream fields.
 - [ ] Run dependency advisory/license checks in CI. Clippy, formatting, unit
   tests, and individual NixOS checks already run.
 - [x] Reproduce the [missing selected row](UPSTREAM.md#upstream-bugs)
-  on reload. Before the patch one of seven same-origin journeys failed.
-  All seven cross-origin journeys passed, but repeated reloads alone
-  reproduced the failure on both deployments. With the patch each
-  deployment passed seven journeys with normal and delayed timers.
+  on reload. Before the patch one of seven journeys failed in one of the
+  two layouts of that time, and repeated reloads alone reproduced the
+  failure in both. With the patch seven journeys passed in each with
+  normal and delayed timers.
 - [ ] Give each journey request class its own slack. The shared bound of the
   larger of 50% and 3 requests suits classes that alternate between two
   counts, but lets a large class such as `static` grow by hundreds unnoticed.
@@ -1049,13 +1017,6 @@ upstream fields.
   identity schema or authorization refactors.
 - [ ] Introduce a narrow object-storage trait when attachment tests can define
   its required semantics; do not create a generic storage framework first.
-- [ ] Keep the first revocation time of a key. A login that replaces a
-  session whose key an administrator already revoked overwrites `revoked_at`.
-- [ ] Decide what Sign out shows when logout returns `403` for a live session
-  whose CSRF token the page lost. The page shows Sign in, and the server
-  session lasts until it expires or the next login replaces it.
-- [ ] Simplify the boot page's CSRF token copy in `sessionStorage` now that
-  `localStorage` holds the shared token. Many browser check scripts read it.
 - [ ] Keep pure deterministic domain logic portable, but add `wasm-bindgen` only
   after a custom client demonstrates enough shared logic to justify the boundary.
 - [ ] Consider gRPC only for a future independently deployed native service with
@@ -1072,10 +1033,10 @@ upstream fields.
 | Implement multi-user/groups/roles during pre-alpha                  | Accepted   | They are foundational API semantics, not optional GUI features         |
 | Keep flexible Zotero objects canonical in JSONB                     | Accepted   | Supports object-level sync and upstream schema evolution               |
 | Normalize identities, keys, libraries, groups, and memberships      | Accepted   | Security invariants require relational constraints                     |
-| Authenticate OIDC at a trusted reverse proxy                        | Superseded | See ADR 0008. The code still follows this                              |
+| Authenticate OIDC at a trusted reverse proxy                        | Superseded | See ADR 0008. xotero owns accounts and login                           |
 | Map `(issuer, subject)` to local users                              | Accepted   | Email is not a stable identity key                                     |
 | Use pinned upstream Web Library as the only human-facing client      | Accepted   | See ADR 0002                                                           |
-| Keep `/keys/sessions` and `/login` login sessions                   | Superseded | See ADR 0008. Removal is an open detail                                |
+| Keep `/keys/sessions` and `/login` login sessions                   | Superseded | See ADR 0008. The flow is removed and the account page issues keys     |
 | Use patched official Zotero throughout pre-alpha                    | Superseded | Desktop support is removed                                             |
 | Begin custom browser Web Library after stable beta                  | Superseded | The deployer hosts upstream Web Library                               |
 | Begin custom agent-first client at alpha                            | Superseded | Agents use the public HTTP API                                         |
