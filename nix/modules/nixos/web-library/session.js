@@ -192,7 +192,37 @@ signOutButton.addEventListener("click", () =>
     end("signed-out");
   }));
 
+function libraryFetch(url, method, init, versions) {
+  const library = url.pathname.match(/^\/(users|groups)\/[1-9][0-9]*(?=\/)/)?.[0];
+  if (!library) {
+    return apiFetch(url.href, init);
+  }
+  const resource = url.pathname.slice(library.length);
+  if (method === "DELETE" && resource === "/items" && url.searchParams.has("itemKey")) {
+    const headers = new Headers(init?.headers);
+    const version = versions.get(library);
+    if (version && !headers.has("If-Unmodified-Since-Version")) {
+      headers.set("If-Unmodified-Since-Version", version);
+    }
+    init = { ...init, headers };
+  }
+  const response = apiFetch(url.href, init);
+  if (method === "GET" && resource !== "/items/trash") {
+    return response;
+  }
+  return response.then((answer) => {
+    const version = answer.headers.get("Last-Modified-Version");
+    const previous = versions.get(library);
+    if (answer.ok && version !== null && /^\d+$/.test(version) &&
+        (previous === undefined || BigInt(version) > BigInt(previous))) {
+      versions.set(library, version);
+    }
+    return answer;
+  });
+}
+
 function installFetch() {
+  const versions = new Map();
   window.fetch = (input, init) => {
     if (typeof input !== "string") {
       return send(input, init);
@@ -202,7 +232,7 @@ function installFetch() {
     if (method === "GET" && url.origin === "https://api.zotero.org" && url.pathname === "/items/new") {
       return apiFetch(api.origin + url.pathname + url.search, init);
     }
-    return url.origin === api.origin ? apiFetch(url.href, init) : send(input, init);
+    return url.origin === api.origin ? libraryFetch(url, method, init, versions) : send(input, init);
   };
   const sendFrame = WebSocket.prototype.send;
   WebSocket.prototype.send = function (data) {
@@ -243,15 +273,17 @@ function loadLibrary(userID) {
     history.replaceState(null, "", root + clientPath(resource || "/library"));
   }
   installFetch();
+  const groups = sessionStorage.getItem("includeUserGroups");
+  const streaming = host.streaming && sessionStorage.getItem("disableStreaming") !== "true";
   document.getElementById("zotero-web-library-config").textContent = JSON.stringify({
     ...host.settings,
     apiKey: placeholderKey,
     apiConfig: { apiAuthorityPart: api.host, apiScheme: api.protocol.slice(0, -1) },
-    streamingApiUrl: host.streaming ? streamUrl : "",
+    streamingApiUrl: streaming ? streamUrl : "",
     userId: String(userID),
     libraries: {
       includeMyLibrary: false,
-      includeUserGroups: host.includeUserGroups,
+      includeUserGroups: groups === null ? host.includeUserGroups : groups === "true",
       include: [{
         key: "u" + userID,
         name: "My Library",
