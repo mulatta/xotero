@@ -207,7 +207,6 @@ in
             proxy_set_header Host services.zotero.org;
             proxy_set_header Cookie "";
             proxy_set_header Authorization "";
-            proxy_set_header X-Xotero-CSRF "";
             proxy_set_header Origin "";
             proxy_set_header Referer "";
             proxy_ssl_server_name on;
