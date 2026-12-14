@@ -5,6 +5,7 @@ pub mod fixtures;
 pub mod ids;
 pub mod locks;
 pub mod login;
+pub mod pages;
 pub mod pg_relay;
 pub mod process;
 pub mod raw;

@@ -36,6 +36,7 @@ pub struct ServerConfig {
     pub request_body_budget_bytes: Option<usize>,
     pub streaming: bool,
     pub ui_origins: Option<String>,
+    pub public_url: Option<String>,
 }
 
 pub struct DatabasePoolLimits {
@@ -88,6 +89,7 @@ impl ServerConfig {
             request_body_budget_bytes: None,
             streaming: false,
             ui_origins: None,
+            public_url: None,
         }
     }
 
@@ -115,7 +117,12 @@ impl ServerConfig {
             .unwrap_or_else(|| services.s3_endpoint().to_owned());
         let mut env = vec![
             ("XOTERO_BIND", address.clone()),
-            ("XOTERO_PUBLIC_URL", format!("http://{address}")),
+            (
+                "XOTERO_PUBLIC_URL",
+                self.public_url
+                    .clone()
+                    .unwrap_or_else(|| format!("http://{address}")),
+            ),
             ("XOTERO_DATABASE_URL", database_url),
             (
                 "XOTERO_LOGIN_KDF_KEY_FILE",

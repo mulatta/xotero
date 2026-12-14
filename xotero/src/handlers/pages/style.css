@@ -14,8 +14,21 @@ main {
   margin: 0 auto;
 }
 
+main.account {
+  max-width: 48rem;
+}
+
 h1 {
   font-size: 1.5rem;
+}
+
+h2 {
+  font-size: 1.25rem;
+  margin-top: 2rem;
+}
+
+h3 {
+  font-size: 1rem;
 }
 
 form {
@@ -24,14 +37,26 @@ form {
   gap: 0.5rem;
 }
 
-form[hidden] {
-  display: none;
+[hidden] {
+  display: none !important;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
 input[type="text"],
-input[type="password"] {
+input[type="password"],
+input[type="date"],
+select {
   font: inherit;
   padding: 0.5rem;
+}
+
+#new-key-value {
+  font-family: ui-monospace, monospace;
 }
 
 .choice {
@@ -44,6 +69,23 @@ input[type="password"] {
 button {
   font: inherit;
   padding: 0.5rem 1rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.5rem;
+  border-bottom: 1px solid #8888;
+  text-align: left;
+  vertical-align: top;
+}
+
+td button {
+  padding: 0.25rem 0.75rem;
 }
 
 .error {

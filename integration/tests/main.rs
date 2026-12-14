@@ -1,4 +1,5 @@
 mod account;
+mod account_page;
 mod authorize;
 mod body_budget;
 mod bucket_contract;

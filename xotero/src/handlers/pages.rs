@@ -16,10 +16,14 @@ use crate::AppState;
 pub(crate) const AUTHORIZE_PATH: &str = "/xotero/auth/authorize";
 pub(crate) const STYLE_PATH: &str = "/xotero/auth/style.css";
 pub(crate) const ACCEPT_SCRIPT_PATH: &str = "/xotero/auth/accept.js";
+pub(crate) const ACCOUNT_PATH: &str = "/xotero/account";
+pub(crate) const ACCOUNT_SCRIPT_PATH: &str = "/xotero/auth/account.js";
 
 const STYLE: &str = include_str!("pages/style.css");
 const ACCEPT_PAGE: &str = include_str!("pages/accept.html");
 const ACCEPT_SCRIPT: &str = include_str!("pages/accept.js");
+const ACCOUNT_PAGE: &str = include_str!("pages/account.html");
+const ACCOUNT_SCRIPT: &str = include_str!("pages/account.js");
 
 const HTML: &str = "text/html; charset=utf-8";
 
@@ -57,11 +61,10 @@ fn escape(value: &str) -> String {
     escaped
 }
 
-fn policy(form_target: Option<&str>) -> String {
-    let form_target = form_target.map_or_else(String::new, |origin| format!(" {origin}"));
+fn policy(form_action: &str) -> String {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-         form-action 'self'{form_target}; frame-ancestors 'none'; base-uri 'none'"
+         form-action {form_action}; frame-ancestors 'none'; base-uri 'none'"
     )
 }
 
@@ -86,12 +89,12 @@ fn guarded(status: StatusCode, headers: Vec<(HeaderName, String)>, body: String)
     response
 }
 
-fn html(status: StatusCode, form_target: Option<&str>, body: String) -> Response {
+fn html(status: StatusCode, form_action: &str, body: String) -> Response {
     guarded(
         status,
         vec![
             (header::CONTENT_TYPE, HTML.to_owned()),
-            (header::CONTENT_SECURITY_POLICY, policy(form_target)),
+            (header::CONTENT_SECURITY_POLICY, policy(form_action)),
         ],
         body,
     )
@@ -109,7 +112,7 @@ fn document(title: &str, main: &str) -> String {
 fn unusable() -> Response {
     html(
         StatusCode::BAD_REQUEST,
-        None,
+        "'self'",
         document(
             "Login link not accepted",
             "<h1>This login link does not work</h1>\n\
@@ -169,7 +172,7 @@ fn login_page(
     );
     html(
         status,
-        Some(authorization.redirect.origin()),
+        &format!("'self' {}", authorization.redirect.origin()),
         document("Log in to xotero", &main),
     )
 }
@@ -241,7 +244,11 @@ pub(crate) async fn login(State(state): State<AppState>, body: Bytes) -> Respons
 }
 
 pub(crate) async fn accept() -> Response {
-    html(StatusCode::OK, None, ACCEPT_PAGE.to_owned())
+    html(StatusCode::OK, "'self'", ACCEPT_PAGE.to_owned())
+}
+
+pub(crate) async fn account() -> Response {
+    html(StatusCode::OK, "'none'", ACCOUNT_PAGE.to_owned())
 }
 
 fn asset(content_type: &str, body: &str) -> Response {
@@ -258,4 +265,8 @@ pub(crate) async fn style() -> Response {
 
 pub(crate) async fn accept_script() -> Response {
     asset("text/javascript; charset=utf-8", ACCEPT_SCRIPT)
+}
+
+pub(crate) async fn account_script() -> Response {
+    asset("text/javascript; charset=utf-8", ACCOUNT_SCRIPT)
 }

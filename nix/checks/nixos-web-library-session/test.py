@@ -56,6 +56,14 @@ assert status == 0, output
 report = json.loads((machine.out_dir / "session-journeys.json").read_text())
 print(json.dumps(report, indent=2))
 
+status, output = machine.execute("cd /etc/xotero-test && python -m account_journeys")
+print(output, flush=True)
+machine.succeed("test -d /tmp/account-shots")
+machine.copy_from_machine("/tmp/account-shots")
+machine.copy_from_machine("/tmp/account-journeys.json")
+assert status == 0, output
+print((machine.out_dir / "account-journeys.json").read_text())
+
 with subtest("The boot page sends its Content-Security-Policy"):
     headers = machine.succeed(
         "curl --fail --silent --show-error --max-time 15 --dump-header - --output /dev/null "

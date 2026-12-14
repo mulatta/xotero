@@ -22,7 +22,9 @@ use crate::domain::{
 use crate::error::{database_failure, server_error};
 use crate::handlers::account::{PASSWORD_PATH, SESSIONS_PATH};
 use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
-use crate::handlers::pages::{ACCEPT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH};
+use crate::handlers::pages::{
+    ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
+};
 use crate::handlers::web_session;
 use crate::http::access::{request_access_scope, request_library};
 use crate::http::headers::{if_modified_since, version_headers};
@@ -618,7 +620,12 @@ pub(crate) async fn log_and_auth(
         ) && method == axum::http::Method::POST)
         || (matches!(
             path.as_str(),
-            AUTHORIZE_PATH | ACCEPT_PATH | STYLE_PATH | ACCEPT_SCRIPT_PATH
+            AUTHORIZE_PATH
+                | ACCEPT_PATH
+                | STYLE_PATH
+                | ACCEPT_SCRIPT_PATH
+                | ACCOUNT_PATH
+                | ACCOUNT_SCRIPT_PATH
         ) && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD))
         || (matches!(segments.as_slice(), ["", "keys", "sessions", token] if !token.is_empty())
             && matches!(

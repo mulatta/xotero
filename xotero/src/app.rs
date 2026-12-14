@@ -35,7 +35,9 @@ use crate::handlers::objects::{
     item_children, items_get, items_top, items_trash, publications_items, publications_top, read,
     read_one, write, write_one,
 };
-use crate::handlers::pages::{self, ACCEPT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH};
+use crate::handlers::pages::{
+    self, ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
+};
 use crate::handlers::settings::{
     deleted, setting_delete, setting_read, setting_write, settings_delete, settings_read,
     settings_write,
@@ -494,6 +496,8 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(AUTHORIZE_PATH, get(pages::authorize).post(pages::login))
         .route(STYLE_PATH, get(pages::style))
         .route(ACCEPT_SCRIPT_PATH, get(pages::accept_script))
+        .route(ACCOUNT_PATH, get(pages::account))
+        .route(ACCOUNT_SCRIPT_PATH, get(pages::account_script))
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .merge(renewal)
         .layer(middleware::map_response(auth::no_store));

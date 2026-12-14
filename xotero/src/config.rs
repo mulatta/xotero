@@ -157,6 +157,15 @@ impl Config {
     }
 
     pub(crate) fn redirect_uri(&self, value: &str) -> Option<RedirectUri> {
+        if self.api_origin.starts_with("https://")
+            && value.strip_prefix(self.api_origin.as_str())
+                == Some(crate::handlers::pages::ACCOUNT_PATH)
+        {
+            return Some(RedirectUri {
+                uri: value.to_owned(),
+                origin: self.api_origin.clone(),
+            });
+        }
         redirect_uri(&self.ui_origins, value)
     }
 

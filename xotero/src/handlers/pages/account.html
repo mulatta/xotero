@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your xotero account</title>
+<link rel="stylesheet" href="/xotero/auth/style.css">
+<script src="/xotero/auth/account.js" defer></script>
+</head>
+<body>
+<main class="account">
+<h1>Your xotero account</h1>
+<noscript><p class="error">This page needs JavaScript to sign in.</p></noscript>
+<p id="notice" role="status"></p>
+<section id="signed-out" hidden>
+<button id="sign-in" type="button">Sign in</button>
+</section>
+<div id="signed-in" hidden>
+<p><button id="sign-out" type="button">Sign out</button></p>
+
+<section aria-labelledby="sessions-heading">
+<h2 id="sessions-heading">Sessions</h2>
+<p>Each sign-in is a session. A revoked session ends at once.</p>
+<table>
+<thead>
+<tr><th scope="col">Signed in</th><th scope="col">Ends</th><th scope="col">Remembered</th><th scope="col">Session</th></tr>
+</thead>
+<tbody id="sessions"></tbody>
+</table>
+<p id="sessions-message" role="status"></p>
+</section>
+
+<section aria-labelledby="keys-heading">
+<h2 id="keys-heading">API keys</h2>
+<p>A script uses an API key to read or change your libraries.</p>
+<table>
+<thead>
+<tr><th scope="col">Name</th><th scope="col">Access</th><th scope="col">Created</th><th scope="col">Expires</th><th scope="col">Key</th></tr>
+</thead>
+<tbody id="keys"></tbody>
+</table>
+<p id="no-keys" hidden>You have no API keys.</p>
+<div id="new-key" class="field" hidden>
+<label for="new-key-value">New API key</label>
+<input id="new-key-value" type="text" readonly autocomplete="off" spellcheck="false">
+<p>Copy the key now. xotero does not show it again.</p>
+<button id="new-key-done" type="button">Done</button>
+</div>
+<p id="keys-message" role="status"></p>
+<h3>Create a key</h3>
+<form id="create-key">
+<label for="key-name">Name</label>
+<input id="key-name" name="name" type="text" maxlength="255" autocomplete="off" required>
+<label for="key-library">Personal library</label>
+<select id="key-library" name="library">
+<option value="read">Read</option>
+<option value="write">Read and write</option>
+<option value="none">No access</option>
+</select>
+<p class="choice"><input id="key-notes" name="notes" type="checkbox">
+<label for="key-notes">Notes</label></p>
+<p class="choice"><input id="key-files" name="files" type="checkbox">
+<label for="key-files">Files</label></p>
+<label for="key-groups">Groups</label>
+<select id="key-groups" name="groups">
+<option value="none">No access</option>
+<option value="read">Read</option>
+<option value="write">Read and write</option>
+</select>
+<label for="key-expiry">Expires</label>
+<select id="key-expiry" name="expiry">
+<option value="7d">In 7 days</option>
+<option value="30d">In 30 days</option>
+<option value="3m">In 3 months</option>
+<option value="6m">In 6 months</option>
+<option value="1y">In 1 year</option>
+<option value="date">On a date</option>
+<option value="never">Never</option>
+</select>
+<div id="key-date-field" class="field" hidden>
+<label for="key-date">Expiry date</label>
+<input id="key-date" name="date" type="date">
+</div>
+<button type="submit">Create key</button>
+</form>
+</section>
+
+<section aria-labelledby="password-heading">
+<h2 id="password-heading">Password</h2>
+<p>A new password ends every session, this one too.</p>
+<form id="change-password">
+<label for="current-password">Current password</label>
+<input id="current-password" name="current" type="password" autocomplete="current-password" required>
+<label for="new-password">New password</label>
+<input id="new-password" name="replacement" type="password" autocomplete="new-password" required>
+<label for="repeat-password">Repeat the new password</label>
+<input id="repeat-password" name="repeat" type="password" autocomplete="new-password" required>
+<button type="submit">Change password</button>
+</form>
+<p id="password-message" role="status"></p>
+</section>
+</div>
+</main>
+</body>
+</html>
