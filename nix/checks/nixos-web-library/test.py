@@ -1100,6 +1100,16 @@ with subtest("A user manages sessions, keys and the password on the account page
     machine.copy_from_machine("/tmp/account-journeys.json")
     assert status == 0, output
 
+with subtest(
+    "A reader returns to a library link, follows a tag link and is refused another library"
+):
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m library_links {shlex.quote(api_origin)}"
+    )
+    print(output, flush=True)
+    machine.copy_from_machine("/tmp/web-library-library-links.json")
+    assert status == 0, output
+
 
 def content_security_policy(path: str) -> dict[str, str]:
     headers = machine.succeed(

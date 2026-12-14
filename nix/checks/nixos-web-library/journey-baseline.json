@@ -961,6 +961,35 @@
           10.39
         ]
       },
+      "library_links": {
+        "requests": {
+          "api-read": [
+            11,
+            11
+          ],
+          "document": [
+            8,
+            8
+          ],
+          "session": [
+            9,
+            9
+          ],
+          "static": [
+            76,
+            76
+          ],
+          "stream": [
+            2,
+            2
+          ]
+        },
+        "seconds": [
+          2.37,
+          2.41,
+          1.91
+        ]
+      },
       "manual_parent": {
         "requests": {
           "api-read": [
