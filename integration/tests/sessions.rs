@@ -185,16 +185,22 @@ async fn remember_keeps_the_refresh_token_for_thirty_days() {
         .json(&json!({"username": "owner", "password": PASSWORD, "remember": true}))
         .send()
         .await;
+    assert_eq!(remembered.json()["remember"], true);
     let remembered = issued(&remembered, 30 * DAY);
-    renewed(&refresh(&api, &remembered.refresh).await, 30 * DAY);
+    let renewal = refresh(&api, &remembered.refresh).await;
+    assert_eq!(renewal.json()["remember"], true);
+    renewed(&renewal, 30 * DAY);
 
     let forgotten = api
         .post(LOGIN)
         .json(&json!({"username": "owner", "password": PASSWORD, "remember": false}))
         .send()
         .await;
+    assert_eq!(forgotten.json()["remember"], false);
     let forgotten = issued(&forgotten, DAY);
-    renewed(&refresh(&api, &forgotten.refresh).await, DAY);
+    let renewal = refresh(&api, &forgotten.refresh).await;
+    assert_eq!(renewal.json()["remember"], false);
+    renewed(&renewal, DAY);
 }
 
 #[tokio::test]

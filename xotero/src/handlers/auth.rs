@@ -107,6 +107,7 @@ fn issued(pair: &Pair, lifetimes: &store::Lifetimes) -> Response {
         "accessTokenExpiresIn": lifetimes.access,
         "refreshToken": pair.refresh.as_str(),
         "refreshTokenExpiresIn": lifetimes.refresh,
+        "remember": lifetimes.remember,
     }))
     .into_response()
 }

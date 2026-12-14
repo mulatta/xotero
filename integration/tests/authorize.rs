@@ -304,7 +304,9 @@ async fn the_login_page_hands_a_listed_ui_a_session_through_a_code() {
         "1"
     );
 
-    let (access, refresh) = pair(&exchanged(&api, &code).await, DAY);
+    let answer = exchanged(&api, &code).await;
+    assert_eq!(answer.json()["remember"], false);
+    let (access, refresh) = pair(&answer, DAY);
     assert_eq!(count(&server, "sessions"), "1");
     assert_eq!(reads(&api, &access).await, StatusCode::OK);
     let renewed = api
@@ -315,7 +317,9 @@ async fn the_login_page_hands_a_listed_ui_a_session_through_a_code() {
     assert_eq!(renewed.status, StatusCode::OK, "{renewed:?}");
 
     let remembered = authorized(&api, true).await;
-    pair(&exchanged(&api, &remembered).await, 30 * DAY);
+    let answer = exchanged(&api, &remembered).await;
+    assert_eq!(answer.json()["remember"], true);
+    pair(&answer, 30 * DAY);
 
     let log = server.log();
     for secret in [

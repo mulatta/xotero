@@ -24,6 +24,7 @@ pub struct Pair {
 pub struct Lifetimes {
     pub access: i64,
     pub refresh: i64,
+    pub remember: bool,
 }
 
 impl Lifetimes {
@@ -35,6 +36,7 @@ impl Lifetimes {
             } else {
                 REFRESH_SECONDS
             },
+            remember,
         }
     }
 }
@@ -380,8 +382,8 @@ pub async fn refresh_session(
     .await?;
     tx.commit().await?;
     Ok(Renewal::Renewed(Lifetimes {
-        access: granted.access,
         refresh: remaining,
+        ..granted
     }))
 }
 
