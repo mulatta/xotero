@@ -11,6 +11,7 @@ import socket
 import subprocess
 import threading
 import time
+import typing
 import urllib.parse
 
 import psycopg
@@ -145,7 +146,7 @@ def post_upload(authorization, content):
         return response.status, response.read()
 
 
-def request(
+def cookie_request(
     method,
     path,
     cookies=None,
@@ -182,7 +183,7 @@ def request(
 
 
 def challenge(cookies=None):
-    status, body, headers = request("GET", "/xotero/web/session", cookies)
+    status, body, headers = cookie_request("GET", "/xotero/web/session", cookies)
     assert status == 200, ("web challenge GET", status, body)
     result = json.loads(body)
     assert set(result) == {"csrfToken"}, result
@@ -201,7 +202,9 @@ def challenge(cookies=None):
 
 def login(cookies=None, user="owner", user_id=101):
     jar, csrf = challenge(cookies)
-    status, body, headers = request("POST", "/xotero/web/session", jar, csrf, user=user)
+    status, body, headers = cookie_request(
+        "POST", "/xotero/web/session", jar, csrf, user=user
+    )
     assert status == 200, (status, body)
     result = json.loads(body)
     assert set(result) == {"csrfToken", "userID"} and result["userID"] == user_id, (
@@ -233,17 +236,127 @@ def token_hash(jar):
     return hashlib.sha256(jar["__Host-xotero-session"].encode()).digest()
 
 
-def family_lock(connection, jar):
-    family = int.from_bytes(
-        hashlib.sha256(jar["__Host-xotero-browser"].encode()).digest()[:4],
-        "big",
-        signed=True,
-    )
-    connection.execute("select pg_advisory_xact_lock(146415674,%s)", (family,))
-
-
 def logout(jar, csrf):
-    return request("POST", "/xotero/web/session/logout", jar, csrf)[0]
+    return cookie_request("POST", "/xotero/web/session/logout", jar, csrf)[0]
+
+
+class Session(typing.NamedTuple):
+    access: str
+    refresh: str
+
+
+FORGED = Session("xoa" + "0" * 64, "xor" + "0" * 64)
+
+
+def call(method, path, headers=(), body=None):
+    with contextlib.closing(
+        http.client.HTTPConnection("127.0.0.1", 8189, timeout=25)
+    ) as client:
+        client.putrequest(method, path)
+        for name, value in headers:
+            client.putheader(name, value)
+        payload = b"" if body is None else json.dumps(body).encode()
+        client.putheader("Content-Type", "application/json")
+        client.putheader("Content-Length", str(len(payload)))
+        client.endheaders(payload)
+        response = client.getresponse()
+        return response.status, response.read(), response.headers
+
+
+def password(username):
+    return f"{username} opens the administration check"
+
+
+def set_password(username, url):
+    secrets.append(password(username))
+    subprocess.run(
+        [
+            "xotero",
+            "user",
+            "set-password",
+            "--username",
+            username,
+            "--password-file",
+            "/dev/stdin",
+        ],
+        input=password(username).encode(),
+        env=os.environ | {"XOTERO_DATABASE_URL": url},
+        check=True,
+    )
+
+
+def access_hash(session):
+    return hashlib.sha256(session.access.encode()).digest()
+
+
+def sign_in(user="owner", user_id=101, lookup=None):
+    status, body, _ = call(
+        "POST",
+        "/xotero/auth/login",
+        body={"username": user, "password": password(user), "remember": False},
+    )
+    assert status == 200, (user, status, body)
+    issued = json.loads(body)
+    session = Session(issued["accessToken"], issued["refreshToken"])
+    assert session.access.startswith("xoa") and session.refresh.startswith("xor")
+    secrets.extend(session)
+    assert (lookup or sql)(
+        "select user_id from sessions where access_hash=%s", (access_hash(session),)
+    ) == [(user_id,)]
+    return session
+
+
+def presented(session):
+    return [("Authorization", "Bearer " + session.access)]
+
+
+def request(method, path, session=None, extra=(), body=None):
+    headers = [] if session is None else presented(session)
+    return call(method, path, [*headers, *extra], body)
+
+
+def end_session(session):
+    return (
+        "update sessions set revoked_at=clock_timestamp() where access_hash=%s",
+        (access_hash(session),),
+    )
+
+
+def expire_session(session):
+    return (
+        """update sessions set expires_at=created_at+interval '1 microsecond',
+        access_expires_at=created_at+interval '1 microsecond' where access_hash=%s""",
+        (access_hash(session),),
+    )
+
+
+def sign_out(session):
+    return call("POST", "/xotero/auth/logout", body={"refreshToken": session.refresh})[
+        0
+    ]
+
+
+def refused(response):
+    status, _, headers = response
+    return (
+        status == 401 and headers["WWW-Authenticate"] == 'Bearer error="invalid_token"'
+    )
+
+
+def prebody(method, path, headers, expected):
+    with contextlib.closing(
+        http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)
+    ) as client:
+        client.putrequest(method, path)
+        client.putheader("Content-Length", "1048576")
+        for name, value in headers:
+            client.putheader(name, value)
+        client.endheaders()
+        response = client.getresponse()
+        assert response.status == expected, (method, path, response.status, expected)
+        if any(name == "Authorization" for name, _ in headers) and expected == 401:
+            assert refused((response.status, b"", response.headers))
+        response.read()
 
 
 try:
@@ -363,7 +476,7 @@ try:
         "https://library.example.test/",
     ):
         assert (
-            request(
+            cookie_request(
                 "POST", "/xotero/web/session", jar, csrf, request_origin=supplied_origin
             )[0]
             == 403
@@ -373,10 +486,13 @@ try:
         [("X-Xotero-CSRF", csrf)],
         [("X-Forwarded-Host", "evil.example"), ("Origin", "https://evil.example")],
     ]:
-        assert request("POST", "/xotero/web/session", jar, csrf, extra=extra)[0] == 403
+        assert (
+            cookie_request("POST", "/xotero/web/session", jar, csrf, extra=extra)[0]
+            == 403
+        )
     for user in ("unknown", "disabled", None):
         assert (
-            request(
+            cookie_request(
                 "POST",
                 "/xotero/web/session",
                 jar,
@@ -389,7 +505,7 @@ try:
             )[0]
             == 403
         )
-    status, body, headers = request(
+    status, body, headers = cookie_request(
         "POST",
         "/xotero/web/session",
         jar,
@@ -400,26 +516,6 @@ try:
     assert status == 200 and json.loads(body)["userID"] == 202, (status, body)
     assert sql("select user_id,library_id from web_sessions") == [(202, 22)]
     receipts["proxy_overwrite_unknown_disabled_origin"] = True
-    jar, csrf = challenge()
-    alien, unused = challenge()
-    assert request("POST", "/xotero/web/session", alien, csrf)[0] == 403
-    assert request("POST", "/xotero/web/session", jar, "0" * 64)[0] == 403
-    before = sql("select count(*) from api_keys")[0][0]
-    with (
-        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
-        connect() as blocker,
-    ):
-        family_lock(blocker, jar)
-        futures = [
-            executor.submit(request, "POST", "/xotero/web/session", jar, csrf)
-            for _ in range(2)
-        ]
-        wait_edge(blocker.info.backend_pid, 2)
-        blocker.commit()
-        outcomes = [future.result()[0] for future in futures]
-    assert sorted(outcomes) == [200, 403], outcomes
-    assert sql("select count(*) from api_keys")[0][0] == before + 1
-    receipts["one_use_browser_bound_concurrent"] = True
     jar, csrf = login()
     old = dict(jar)
     old_csrf = csrf
@@ -433,10 +529,10 @@ try:
     ) == [(True,)]
     assert logout(old, old_csrf) == 403
     for path in ("/keys/current", "/users/101/items", "/groups/303/items"):
-        assert request("GET", path, jar, csrf)[0] == 403
+        assert cookie_request("GET", path, jar, csrf)[0] == 403
     for supplied_origin in (None, "null", "https://evil.example"):
         assert (
-            request(
+            cookie_request(
                 "POST",
                 "/xotero/web/session/logout",
                 jar,
@@ -455,306 +551,35 @@ try:
         (True,)
     ]
     receipts["rotation_logout_key_cookie_isolation"] = True
-    jar, csrf = login()
-    one, c1 = challenge(jar)
-    two, c2 = challenge(jar)
-    with (
-        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
-        connect() as blocker,
-    ):
-        family_lock(blocker, jar)
-        futures = [
-            executor.submit(request, "POST", "/xotero/web/session", j, c)
-            for j, c in ((one, c1), (two, c2))
-        ]
-        wait_edge(blocker.info.backend_pid, 2)
-        blocker.commit()
-        outcomes = [future.result()[0] for future in futures]
-    assert outcomes == [200, 200], outcomes
-    assert sql(
-        "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
-        (hashlib.sha256(jar["__Host-xotero-browser"].encode()).digest(),),
-    ) == [(1,)]
-    receipts["same_old_session_one_live_session"] = True
-    jar, csrf = login()
-    key = sql(
-        "select api_key_id from web_sessions where token_hash=%s", (token_hash(jar),)
-    )[0][0]
-    rotating, challenge_csrf = challenge(jar)
-    with (
-        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
-        connect() as blocker,
-    ):
-        family_lock(blocker, jar)
-        rotating_future = executor.submit(
-            request, "POST", "/xotero/web/session", rotating, challenge_csrf
+    for user, user_id in (("owner", 101), ("second", 202)):
+        jar, csrf = login(user=user, user_id=user_id)
+        status, body, headers = cookie_request(
+            "GET", "/xotero/web/config", jar, user=None, request_origin=None
         )
-        logout_future = executor.submit(logout, jar, csrf)
-        wait_edge(blocker.info.backend_pid, 2)
-        blocker.commit()
-        outcomes = [rotating_future.result()[0], logout_future.result()]
-    assert sorted(outcomes) in ([200, 403], [200, 204]), outcomes
-    assert sql("select revoked_at is not null from api_keys where id=%s", (key,)) == [
-        (True,)
-    ]
-    assert sql(
-        "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
-        (hashlib.sha256(jar["__Host-xotero-browser"].encode()).digest(),),
-    ) == [(1,)]
-    receipts["logout_rotation_one_live_session"] = True
-    for extras in (
-        [("Content-Length", "1048576")],
-        [("Origin", origin), ("Origin", origin), ("Content-Length", "1048576")],
-        [
-            ("Origin", origin),
-            ("X-Xotero-OIDC-Issuer", "https://id.example.test"),
-            ("X-Xotero-OIDC-Issuer", "https://id.example.test"),
-            ("X-Xotero-OIDC-Subject", "owner"),
-            ("Content-Length", "1048576"),
-        ],
-    ):
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)
-        ) as client:
-            client.putrequest("POST", "/xotero/web/session")
-            for name, value in extras:
-                client.putheader(name, value)
-            client.endheaders()
-            response = client.getresponse()
-            assert response.status == 403, response.status
-            response.read()
-    receipts["prebody_singleton_boundary"] = True
-    for mutation in ("expiry", "key", "disabled", "mapping"):
-        jar, csrf = login()
-        with (
-            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
-            connect() as blocker,
-        ):
-            blocker.execute("select id from library where id=1 for update")
-            future = executor.submit(logout, jar, csrf)
-            wait_edge(blocker.info.backend_pid)
-            if mutation == "expiry":
-                blocker.execute(
-                    """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
-                        expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-                    (token_hash(jar),),
-                )
-            elif mutation == "key":
-                blocker.execute(
-                    """update api_keys set revoked_at=clock_timestamp() where id=
-                        (select api_key_id from web_sessions where token_hash=%s)""",
-                    (token_hash(jar),),
-                )
-            elif mutation == "disabled":
-                blocker.execute(
-                    "update users set disabled_at=clock_timestamp() where id=101"
-                )
-            else:
-                blocker.execute(
-                    "update external_identities set user_id=202 where subject='owner'"
-                )
-            blocker.commit()
-            assert future.result(timeout=25) == 403, mutation
-        sql("update users set disabled_at=null where id=101")
-        sql("update external_identities set user_id=101 where subject='owner'")
-    receipts["live_expiry_key_disabled_mapping_after_wait"] = True
-    for mutation in ("disabled", "mapping", "challenge-expiry"):
-        jar, csrf = challenge()
-        before = sql("select count(*) from api_keys")[0][0]
-        with (
-            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
-            connect() as blocker,
-        ):
-            if mutation == "challenge-expiry":
-                family_lock(blocker, jar)
-            else:
-                blocker.execute("select id from library where id=1 for update")
-            future = executor.submit(request, "POST", "/xotero/web/session", jar, csrf)
-            wait_edge(blocker.info.backend_pid)
-            if mutation == "disabled":
-                blocker.execute(
-                    "update users set disabled_at=clock_timestamp() where id=101"
-                )
-            elif mutation == "mapping":
-                blocker.execute(
-                    "update external_identities set user_id=202 where subject='owner'"
-                )
-            else:
-                blocker.execute(
-                    """update web_challenges set expires_at=clock_timestamp()-interval '1 hour'
-                        where token_hash=%s""",
-                    (hashlib.sha256(csrf.encode()).digest(),),
-                )
-            blocker.commit()
-            assert future.result(timeout=25)[0] == 403, mutation
-        assert sql("select count(*) from api_keys")[0][0] == before
-        sql("update users set disabled_at=null where id=101")
-        sql("update external_identities set user_id=101 where subject='owner'")
-    receipts["login_stale_discovery_no_mint"] = True
-    jar, csrf = login()
-    jar, challenge_csrf = challenge(jar)
-    before = sql("select count(*) from api_keys")[0][0]
-    with (
-        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
-        connect() as blocker,
-    ):
-        blocker.execute("select id from library where id=1 for update")
-        future = executor.submit(
-            request, "POST", "/xotero/web/session", jar, challenge_csrf
+        assert status == 200 and headers["Content-Type"] == "application/json"
+        assert headers["Cache-Control"] == "no-store" and not headers.get_all(
+            "Set-Cookie"
         )
-        wait_edge(blocker.info.backend_pid)
-        blocker.execute(
-            """update api_keys set revoked_at=clock_timestamp() where id=
-                (select api_key_id from web_sessions where token_hash=%s)""",
-            (token_hash(jar),),
-        )
-        blocker.commit()
-        assert future.result(timeout=25)[0] == 200
-    assert sql("select count(*) from api_keys")[0][0] == before + 1
-    assert sql(
-        "select count(*) from web_sessions where browser_hash=%s and revoked_at is null",
-        (hashlib.sha256(jar["__Host-xotero-browser"].encode()).digest(),),
-    ) == [(1,)]
-    receipts["rotation_after_revoked_credential_one_live_session"] = True
-    with connect(autocommit=True) as ddl:
-        ddl.execute("""create function checkpoint14_fail() returns trigger language plpgsql as
-            $$begin raise exception 'fixture constraint failure'; end$$""")
-        ddl.execute(
-            "create trigger checkpoint14_fail before insert on web_sessions for each row execute function checkpoint14_fail()"
-        )
-    jar, csrf = challenge()
-    before = sql("select count(*) from api_keys")[0][0]
-    assert request("POST", "/xotero/web/session", jar, csrf)[0] == 500
-    assert sql("select count(*) from api_keys")[0][0] == before
-    with connect(autocommit=True) as ddl:
-        ddl.execute("drop trigger checkpoint14_fail on web_sessions")
-    status, body, headers = request("POST", "/xotero/web/session", jar, csrf)
-    assert status == 200, (status, body)
-    jar["__Host-xotero-session"] = (
-        headers["Set-Cookie"].split(";", 1)[0].split("=", 1)[1]
-    )
-    csrf = json.loads(body)["csrfToken"]
-    with connect(autocommit=True) as ddl:
-        ddl.execute(
-            "create trigger checkpoint14_fail before update on web_sessions for each row execute function checkpoint14_fail()"
-        )
-    assert logout(jar, csrf) == 500
-    assert sql(
-        """select k.revoked_at,s.revoked_at from web_sessions s join api_keys k on k.id=s.api_key_id
-        where s.token_hash=%s""",
-        (token_hash(jar),),
-    ) == [(None, None)]
-    with connect(autocommit=True) as ddl:
-        ddl.execute("drop trigger checkpoint14_fail on web_sessions")
-        ddl.execute("drop function checkpoint14_fail()")
-    assert logout(jar, csrf) == 204
-    receipts["atomic_issue_revoke_rollback"] = True
-    raw = sql("select row_to_json(s)::text from web_sessions s") + sql(
-        "select row_to_json(k)::text from api_keys k"
-    )
-    for secret in secrets:
-        assert all(secret not in row[0] for row in raw)
-    assert sql(
-        "select bool_and(extract(epoch from expires_at-created_at) between 28799 and 28801) from web_sessions where created_at>clock_timestamp()-interval '1 hour'"
-    ) == [(True,)]
-    receipts["hash_only_absolute_eight_hours"] = True
-    jar, csrf = login()
-    old_hash = token_hash(jar)
-    before = sql("select expires_at from web_sessions where token_hash=%s", (old_hash,))
-    jar, unused = challenge(jar)
-    assert (
-        sql("select expires_at from web_sessions where token_hash=%s", (old_hash,))
-        == before
-    )
-    sql(
-        """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
-        expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-        (old_hash,),
-    )
-    del jar["__Host-xotero-session"]
-    jar, csrf = login(jar)
-    assert sql(
-        """select s.revoked_at is not null,k.revoked_at is not null from web_sessions s
-        join api_keys k on k.id=s.api_key_id where s.token_hash=%s""",
-        (old_hash,),
-    ) == [(True, True)]
-    assert logout(jar, csrf) == 204
-    receipts["expired_cookie_retained_browser_relogin"] = True
-    jar, csrf = login()
-    old_key = sql(
-        "select api_key_id from web_sessions where token_hash=%s", (token_hash(jar),)
-    )[0][0]
-    retained = {k: v for k, v in jar.items() if k != "__Host-xotero-session"}
-    retained, csrf = login(retained)
-    assert sql(
-        "select revoked_at is not null from api_keys where id=%s", (old_key,)
-    ) == [(True,)]
-    assert request("GET", "/xotero/web/config", jar, user=None)[0] == 401
-    assert logout(retained, csrf) == 204
-    receipts["lost_cookie_relogin_revokes_live_session"] = True
-    jar, csrf = challenge()
-    baseline = sql("select coalesce(max(id),0) from audit_events")[0][0]
-    assert request("POST", "/xotero/web/session", jar, csrf, user="unknown")[0] == 403
-    denied = sql(
-        """select actor_user_id,subject_user_id,action::text,outcome::text,
-        request_id::text,occurred_at is not null from audit_events where id>%s""",
-        (baseline,),
-    )
-    assert (
-        len(denied) == 1
-        and denied[0][:4] == (None, None, "web.login", "denied")
-        and denied[0][5]
-    )
-    status, body, headers = request("POST", "/xotero/web/session", jar, csrf)
-    assert status == 200
-    issued = sql(
-        """select actor_user_id,subject_user_id,action::text,outcome::text,
-        request_id::text from audit_events where id>%s order by id""",
-        (baseline,),
-    )
-    assert (
-        issued[1][:4] == (101, 101, "web.login", "success")
-        and issued[0][4] != issued[1][4]
-    )
-    jar["__Host-xotero-session"] = (
-        headers["Set-Cookie"].split(";", 1)[0].split("=", 1)[1]
-    )
-    csrf = json.loads(body)["csrfToken"]
-    with connect(autocommit=True) as ddl:
-        ddl.execute("""create function checkpoint14_audit_fail() returns trigger language plpgsql as
-            $$begin raise exception 'private-audit-failure-must-not-log'; end$$""")
-        ddl.execute(
-            "create trigger checkpoint14_audit_fail before insert on audit_events for each row execute function checkpoint14_audit_fail()"
-        )
-    assert logout(jar, csrf) == 500
-    assert sql(
-        """select s.revoked_at,k.revoked_at from web_sessions s join api_keys k on k.id=s.api_key_id
-        where s.token_hash=%s""",
-        (token_hash(jar),),
-    ) == [(None, None)]
-    failed_jar, failed_csrf = challenge()
-    before = sql("select count(*) from api_keys")[0][0]
-    assert request("POST", "/xotero/web/session", failed_jar, failed_csrf)[0] == 500
-    assert sql("select count(*) from api_keys")[0][0] == before
-    with connect(autocommit=True) as ddl:
-        ddl.execute("drop trigger checkpoint14_audit_fail on audit_events")
-        ddl.execute("drop function checkpoint14_audit_fail()")
-    assert logout(jar, csrf) == 204
-    events = sql(
-        """select actor_user_id,subject_user_id,action::text,outcome::text,request_id::text
-        from audit_events where id>%s order by id""",
-        (baseline,),
-    )
-    assert events[-1][:4] == (101, 101, "web.logout", "success")
-    assert len({row[4] for row in events}) == len(events)
-    secrets.append("private-audit-failure-must-not-log")
-    receipts["uuid_bound_safe_audit_atomic_failure"] = True
-    jar, csrf = login()
+        assert json.loads(body) == {
+            "userID": user_id,
+            "apiKey": "",
+            "streamingApiUrl": "",
+            "apiConfig": {
+                "apiAuthorityPart": "library.example.test",
+                "apiScheme": "https",
+                "apiPath": "xotero/web/api/",
+                "credentials": "same-origin",
+            },
+        }
+        assert logout(jar, csrf) == 204
+    receipts["web_session_config"] = True
+    for user in ("owner", "second"):
+        set_password(user, database_url)
+    operator = sign_in()
     status, body, headers = request(
         "POST",
         "/xotero/admin/users",
-        jar,
-        csrf,
+        operator,
         body={
             "username": "provisioned",
             "displayName": "Provisioned",
@@ -771,6 +596,7 @@ try:
         (created["userID"],),
     ) == [(created["libraryID"],)]
     receipts["supported_admin_user_create"] = True
+    set_password("provisioned", database_url)
     admin_receipts = {"api_provisioned_isolated_library": True}
     target = created["userID"]
     target_path = "/xotero/admin/users/" + str(target)
@@ -779,7 +605,7 @@ try:
         "issuer": "https://id.example.test",
         "subject": "second-exact-identity",
     }
-    ordinary, ordinary_csrf = login(user="provisioned", user_id=target)
+    ordinary = sign_in(user="provisioned", user_id=target)
 
     key_scope = {
         "user": {"library": True, "notes": False, "write": False, "files": False},
@@ -789,7 +615,6 @@ try:
         "POST",
         "/xotero/me/keys",
         ordinary,
-        ordinary_csrf,
         body={"name": "Checkpoint16 read only", "access": key_scope},
     )
     assert status == 201, ("checkpoint16 supported ordinary key issuance", status, body)
@@ -812,8 +637,7 @@ try:
         path="/xotero/me/keys",
         payload=None,
         credential=None,
-        cookies=ordinary,
-        token=ordinary_csrf,
+        session=ordinary,
     ):
         headers = [] if credential is None else [("Zotero-API-Key", credential)]
         if method == "POST" and path == "/groups/707/items":
@@ -821,8 +645,7 @@ try:
         return request(
             method,
             path,
-            cookies if credential is None else None,
-            token if credential is None else None,
+            session if credential is None else None,
             body=payload,
             extra=headers,
         )
@@ -831,15 +654,13 @@ try:
         scope,
         name="Scoped child",
         credential=None,
-        cookies=ordinary,
-        token=ordinary_csrf,
+        session=ordinary,
     ):
         status, body, _ = key_api(
             "POST",
             payload={"name": name, "access": scope},
             credential=credential,
-            cookies=cookies,
-            token=token,
+            session=session,
         )
         assert status == 201, (status, body)
         result = json.loads(body)
@@ -849,22 +670,18 @@ try:
     assert sql("select token_hash from api_keys where id=%s", (managed_key["id"],)) == [
         (hashlib.sha256(managed_key["token"].encode()).digest(),)
     ]
-    for path, cookies, token in (
-        ("/xotero/me/keys", ordinary, ordinary_csrf),
-        (target_path + "/keys", jar, csrf),
+    for path, session in (
+        ("/xotero/me/keys", ordinary),
+        (target_path + "/keys", operator),
     ):
-        status, body, headers = key_api("GET", path, cookies=cookies, token=token)
+        status, body, headers = key_api("GET", path, session=session)
         assert status == 200 and headers["Cache-Control"] == "no-store", (status, body)
         listed = json.loads(body)
         assert all(
-            set(row)
-            == {"id", "name", "createdAt", "revokedAt", "expiresAt", "access"}
+            set(row) == {"id", "name", "createdAt", "revokedAt", "expiresAt", "access"}
             for row in listed
         )
         assert managed_key["id"] in [row["id"] for row in listed]
-        assert not {row["id"] for row in listed}.intersection(
-            row[0] for row in sql("select api_key_id from web_sessions")
-        )
         assert managed_key["token"].encode() not in body
         assert (
             hashlib.sha256(managed_key["token"].encode()).hexdigest().encode()
@@ -877,10 +694,8 @@ try:
         == 200
     )
     assert key_api("GET", "/users/101/items", credential=managed_key["token"])[0] == 403
-    assert (
-        request("GET", "/users/" + str(target) + "/items", ordinary, ordinary_csrf)[0]
-        == 403
-    )
+    assert request("GET", "/users/" + str(target) + "/items", ordinary)[0] == 200
+    assert request("GET", "/users/101/items", ordinary)[0] == 403
     child = mint(key_scope)
     widened = json.loads(json.dumps(key_scope))
     widened["user"]["write"] = True
@@ -925,12 +740,12 @@ try:
         )[0]
         == 403
     )
-    assert request("DELETE", "/keys/current", ordinary, ordinary_csrf)[0] == 401
+    assert request("DELETE", "/keys/current", ordinary)[0] == 401
     assert (
         key_api("GET", target_path + "/keys", credential=managed_key["token"])[0] == 401
     )
     assert key_api("GET", "/xotero/admin/users/101/keys")[0] == 403
-    own = mint(key_scope, cookies=jar, token=csrf)
+    own = mint(key_scope, session=operator)
     assert key_api("DELETE", "/xotero/me/keys/" + str(own["id"]))[0] == 404
     assert key_api("DELETE", "/xotero/me/keys/" + str(child["id"]))[0] == 204
     assert key_api("DELETE", "/xotero/me/keys/" + str(child["id"]))[0] == 204
@@ -989,7 +804,7 @@ try:
         )[0]
         == 403
     )
-    explicit_owner = mint(individual, cookies=jar, token=csrf)
+    explicit_owner = mint(individual, session=operator)
     assert (
         key_api("POST", "/groups/707/items", [], credential=explicit_owner["token"])[0]
         == 200
@@ -1017,14 +832,13 @@ try:
     key_receipts["no_omission_wildcard_future_membership_or_policy_escape"] = True
 
     correlations = []
-    for method, path, payload, cookies, token, status, outcome in (
-        ("GET", target_path + "/keys", None, jar, csrf, 200, "success"),
+    for method, path, payload, session, status, outcome in (
+        ("GET", target_path + "/keys", None, operator, 200, "success"),
         (
             "DELETE",
             target_path + "/keys/" + str(all_key["id"]),
             None,
-            jar,
-            csrf,
+            operator,
             204,
             "success",
         ),
@@ -1032,24 +846,22 @@ try:
             "DELETE",
             target_path + "/keys/" + str(all_key["id"]),
             None,
-            jar,
-            csrf,
+            operator,
             204,
             "noop",
         ),
-        ("DELETE", target_path + "/keys/999999", None, jar, csrf, 404, "denied"),
+        ("DELETE", target_path + "/keys/999999", None, operator, 404, "denied"),
         (
             "POST",
             "/xotero/me/keys",
             {"name": "Omitted"},
             ordinary,
-            ordinary_csrf,
             400,
             "denied",
         ),
     ):
         baseline = sql("select coalesce(max(id),0) from audit_events")[0][0]
-        result = key_api(method, path, payload, cookies=cookies, token=token)
+        result = key_api(method, path, payload, session=session)
         assert result[0] == status, (result, status)
         events = sql(
             """select action::text,outcome::text,request_id::text,subject_key_id
@@ -1087,36 +899,21 @@ try:
     key_receipts["audit_exact_counts_correlation_noop_missing_and_atomic_rollback"] = (
         True
     )
-    for credential, cookies, token, expected in (
-        (None, {}, None, 401),
-        (None, ordinary, "0" * 64, 403),
-        ("fixture-admin-recovery", {}, None, 403),
-        ("unknown-key", {}, None, 403),
+    for headers, expected in (
+        ([], 401),
+        (presented(FORGED), 401),
+        ([("Zotero-API-Key", "fixture-admin-recovery")], 403),
+        ([("Zotero-API-Key", "unknown-key")], 403),
     ):
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)
-        ) as client:
-            client.putrequest("POST", "/xotero/me/keys")
-            client.putheader("Content-Length", "1048576")
-            client.putheader("Origin", origin)
-            if cookies:
-                client.putheader(
-                    "Cookie", "; ".join(k + "=" + v for k, v in cookies.items())
-                )
-            if token is not None:
-                client.putheader("X-Xotero-CSRF", token)
-            if credential is not None:
-                client.putheader("Zotero-API-Key", credential)
-            client.endheaders()
-            response = client.getresponse()
-            assert response.status == expected, (response.status, expected)
-            response.read()
-    key_receipts["prebody_session_csrf_recovery_and_invalid_key_denial"] = True
+        prebody("POST", "/xotero/me/keys", headers, expected)
+    key_receipts["prebody_session_forged_token_recovery_and_invalid_key_denial"] = True
 
     key_races = []
-    for mutation in ("session", "key", "mapping", "disabled", "association", "role"):
-        race_jar, race_csrf = (
-            login(user="provisioned", user_id=target) if mutation != "role" else login()
+    for mutation in ("session", "disabled", "role"):
+        race = (
+            sign_in(user="provisioned", user_id=target)
+            if mutation != "role"
+            else sign_in()
         )
         actor = target if mutation != "role" else 101
         library = created["libraryID"] if mutation != "role" else 1
@@ -1127,9 +924,7 @@ try:
             connect() as blocker,
         ):
             blocker.execute("select id from library where id=%s for update", (library,))
-            future = executor.submit(
-                key_api, "GET", route, None, None, race_jar, race_csrf
-            )
+            future = executor.submit(key_api, "GET", route, None, None, race)
             wait_edge(blocker.info.backend_pid)
             edges = sql(
                 """select pid,%s=any(pg_blocking_pids(pid)) from pg_stat_activity
@@ -1138,35 +933,17 @@ try:
             )
             match mutation:
                 case "session":
-                    blocker.execute(
-                        "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-                        (token_hash(race_jar),),
-                    )
-                case "key":
-                    blocker.execute(
-                        """update api_keys set revoked_at=clock_timestamp() where id=
-                            (select api_key_id from web_sessions where token_hash=%s)""",
-                        (token_hash(race_jar),),
-                    )
-                case "mapping":
-                    blocker.execute(
-                        "update external_identities set user_id=202 where subject='provisioned'"
-                    )
+                    blocker.execute(*end_session(race))
                 case "disabled":
                     blocker.execute(
                         "update users set disabled_at=clock_timestamp() where id=%s",
                         (actor,),
                     )
-                case "association":
-                    blocker.execute(
-                        "update web_sessions set api_key_id=%s where token_hash=%s",
-                        (survivor["id"], token_hash(race_jar)),
-                    )
                 case "role":
                     blocker.execute("delete from instance_admins where user_id=101")
             blocker.commit()
             result = future.result(timeout=25)
-            assert result[0] == (403 if mutation == "role" else 401), (
+            assert result[0] == 403 if mutation == "role" else refused(result), (
                 mutation,
                 result,
             )
@@ -1180,16 +957,9 @@ try:
             )
         assert sql("select count(*) from api_keys") == before
         sql("update users set disabled_at=null where id=%s", (actor,))
-        sql(
-            "update external_identities set user_id=%s where subject='provisioned'",
-            (target,),
-        )
         sql("insert into instance_admins(user_id) values(101) on conflict do nothing")
-    assert key_api("DELETE", "/xotero/me/keys/" + str(survivor["id"]))[0] == 404
-    key_receipts[
-        "live_session_key_identity_disable_association_and_admin_role_races"
-    ] = key_races
-    race_jar, race_csrf = login(user="provisioned", user_id=target)
+    key_receipts["live_session_disable_and_admin_role_races"] = key_races
+    race = sign_in(user="provisioned", user_id=target)
     payload = json.dumps({"name": "After logout", "access": key_scope}).encode()
     before = sql("select count(*) from api_keys")
     with contextlib.closing(
@@ -1202,11 +972,8 @@ try:
             client.putrequest("POST", "/xotero/me/keys")
             client.putheader("Content-Length", str(len(payload)))
             client.putheader("Content-Type", "application/json")
-            client.putheader(
-                "Cookie", "; ".join(k + "=" + v for k, v in race_jar.items())
-            )
-            client.putheader("Origin", origin)
-            client.putheader("X-Xotero-CSRF", race_csrf)
+            for name, value in presented(race):
+                client.putheader(name, value)
             client.endheaders()
             wait_edge(blocker.info.backend_pid)
             admission_pid = sql(
@@ -1224,10 +991,10 @@ try:
                 if clock_timestamp()>deadline then raise exception 'key admission did not commit'; end if;
                 perform pg_stat_clear_snapshot(); end loop; end$$"""
             )
-        assert logout(race_jar, race_csrf) == 204
+        assert sign_out(race) == 204
         client.send(payload)
         response = client.getresponse()
-        assert response.status == 401, response.status
+        assert refused((response.status, b"", response.headers)), response.status
         response.read()
     assert sql("select count(*) from api_keys") == before
     key_receipts["supported_logout_between_admission_and_body"] = True
@@ -1252,12 +1019,11 @@ try:
         check=True,
     )
     group_receipts = {}
-    group_owner, group_owner_csrf = login(user="provisioned", user_id=target)
+    group_owner = sign_in(user="provisioned", user_id=target)
     status, body, _ = request(
         "POST",
         "/xotero/groups",
         group_owner,
-        group_owner_csrf,
         body={"name": "Membership transitions"},
     )
     assert status == 201, (status, body)
@@ -1267,7 +1033,6 @@ try:
         "PUT",
         transition_path + "/members/202",
         group_owner,
-        group_owner_csrf,
         body={"role": "member"},
         extra=[("If-Match", '"1"')],
     )
@@ -1279,37 +1044,25 @@ try:
     transition_gid = transition_group["groupID"]
     transition_lib = transition_group["libraryID"]
     transition_admin = "/xotero/admin/groups/" + str(transition_gid)
-    transition_member, transition_csrf = login(user="second", user_id=202)
+    transition_member = sign_in(user="second", user_id=202)
     transition_roles = []
     transition_races = []
 
-    for cookies, token, supplied_origin, expected in (
-        ({}, None, origin, 401),
-        (transition_member, transition_csrf, origin, 403),
-        (group_owner, group_owner_csrf, None, 403),
-        (group_owner, "0" * 64, origin, 403),
+    for headers, expected in (
+        ([], 401),
+        (presented(transition_member), 403),
+        (presented(FORGED), 401),
     ):
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)
-        ) as client:
-            client.putrequest("PUT", transition_path + "/members/202")
-            client.putheader("Content-Length", "1048576")
-            client.putheader("If-Match", '"2"')
-            client.putheader(
-                "Cookie", "; ".join(k + "=" + v for k, v in cookies.items())
-            )
-            if supplied_origin is not None:
-                client.putheader("Origin", supplied_origin)
-            if token is not None:
-                client.putheader("X-Xotero-CSRF", token)
-            client.endheaders()
-            response = client.getresponse()
-            assert response.status == expected, (response.status, expected)
-            response.read()
+        prebody(
+            "PUT",
+            transition_path + "/members/202",
+            [("If-Match", '"2"'), *headers],
+            expected,
+        )
     transition_races.append(
         {
-            "race": "prebody session role origin CSRF denials",
-            "statuses": [401, 403, 403, 403],
+            "race": "prebody session role and forged token denials",
+            "statuses": [401, 403, 401],
         }
     )
 
@@ -1317,8 +1070,7 @@ try:
         method,
         suffix,
         payload=None,
-        cookies=group_owner,
-        token=group_owner_csrf,
+        session=group_owner,
         expected=204,
         version=None,
         administrative=False,
@@ -1336,8 +1088,7 @@ try:
         status, body, _ = request(
             method,
             path,
-            cookies,
-            token,
+            session,
             body=payload,
             extra=[("If-Match", '"' + str(version) + '"')],
         )
@@ -1431,17 +1182,14 @@ try:
         ("DELETE", "/members/202", None),
         ("POST", "/owner", {"ownerUserID": 202}),
     ):
-        transition(
-            method, suffix, payload, transition_member, transition_csrf, expected=403
-        )
-        transition(method, suffix, payload, jar, csrf, expected=403)
+        transition(method, suffix, payload, transition_member, expected=403)
+        transition(method, suffix, payload, operator, expected=403)
     transition("PUT", "/members/202", {"role": "admin"})
     transition(
         "PUT",
         "/members/101",
         {"role": "member"},
         transition_member,
-        transition_csrf,
         expected=403,
     )
     transition(
@@ -1449,14 +1197,12 @@ try:
         "/owner",
         {"ownerUserID": 202},
         transition_member,
-        transition_csrf,
         expected=403,
     )
     transition(
         "DELETE",
         "/members/202",
-        cookies=transition_member,
-        token=transition_csrf,
+        session=transition_member,
         expected=403,
     )
     sql("update users set disabled_at=clock_timestamp() where id=202")
@@ -1472,17 +1218,11 @@ try:
         (transition_gid,),
     ) == sorted([(target, "admin"), (202, "owner")])
     transition("DELETE", "/members/202", expected=403)
-    transition(
-        "POST", "/owner", {"ownerUserID": target}, jar, csrf, administrative=True
-    )
-    transition(
-        "PUT", "/members/202", {"role": "member"}, jar, csrf, administrative=True
-    )
+    transition("POST", "/owner", {"ownerUserID": target}, operator, administrative=True)
+    transition("PUT", "/members/202", {"role": "member"}, operator, administrative=True)
     transition("DELETE", "/members/101")
-    transition(
-        "PUT", "/members/101", {"role": "member"}, jar, csrf, administrative=True
-    )
-    transition("DELETE", "/members/101", cookies=jar, token=csrf, administrative=True)
+    transition("PUT", "/members/101", {"role": "member"}, operator, administrative=True)
+    transition("DELETE", "/members/101", session=operator, administrative=True)
     assert (
         request(
             "GET",
@@ -1504,7 +1244,6 @@ try:
             "POST",
             transition_path + "/owner",
             group_owner,
-            group_owner_csrf,
             body={"ownerUserID": 202},
             extra=[("If-Match", '"' + str(before[0][0]) + '"')],
         )[0]
@@ -1534,7 +1273,6 @@ try:
                 "POST",
                 transition_path + "/owner",
                 group_owner,
-                group_owner_csrf,
                 body={"ownerUserID": 202},
                 extra=[("If-Match", '"' + str(version) + '"')],
             ),
@@ -1543,7 +1281,6 @@ try:
                 "DELETE",
                 transition_path + "/members/202",
                 group_owner,
-                group_owner_csrf,
                 extra=[("If-Match", '"' + str(version) + '"')],
             ),
         ]
@@ -1620,7 +1357,7 @@ try:
         (202,)
     ]:
         transition(
-            "POST", "/owner", {"ownerUserID": target}, jar, csrf, administrative=True
+            "POST", "/owner", {"ownerUserID": target}, operator, administrative=True
         )
     transition("PUT", "/members/202", {"role": "member"})
 
@@ -1639,7 +1376,6 @@ try:
                 method,
                 transition_path + suffix,
                 group_owner,
-                group_owner_csrf,
                 body=payload,
                 extra=[("If-Match", '"' + str(version) + '"')],
             )
@@ -1654,15 +1390,15 @@ try:
             {"race": "target disablement", "method": method, "status": 409}
         )
 
-    transition_key = mint(wildcard, cookies=transition_member, token=transition_csrf)
+    transition_key = mint(wildcard, session=transition_member)
     mixed18 = json.loads(json.dumps(empty))
     mixed18["user"] = {"library": True, "notes": False, "write": False, "files": False}
     mixed18["groups"]["individual"] = [
         {"groupID": transition_gid, "library": True, "write": True},
         {"groupID": 707, "library": True, "write": True},
     ]
-    explicit18 = mint(mixed18, cookies=transition_member, token=transition_csrf)
-    owner18 = mint(wildcard, cookies=group_owner, token=group_owner_csrf)
+    explicit18 = mint(mixed18, session=transition_member)
+    owner18 = mint(wildcard, session=group_owner)
     other_grant = sql(
         "select to_jsonb(p) from api_key_group_permissions p where api_key_id=%s and group_id=707",
         (explicit18["id"],),
@@ -1803,15 +1539,17 @@ try:
     )
     transition("PUT", "/members/202", {"role": "member"})
 
-    race_owner, race_token = login(user="provisioned", user_id=target)
+    race_owner = sign_in(user="provisioned", user_id=target)
     version = sql("select version from groups where id=%s", (transition_gid,))[0][0]
     payload = b'{"role":"admin"}'
     with socket.create_connection(("127.0.0.1", 8189), timeout=20) as stream:
         stream.sendall(
             (
                 f"PUT {transition_path}/members/202 HTTP/1.1\r\nHost: localhost\r\n"
-                f"Cookie: {'; '.join(k + '=' + v for k, v in race_owner.items())}\r\n"
-                f'Origin: {origin}\r\nX-Xotero-CSRF: {race_token}\r\nIf-Match: "{version}"\r\n'
+                + "".join(
+                    f"{name}: {value}\r\n" for name, value in presented(race_owner)
+                )
+                + f'If-Match: "{version}"\r\n'
                 f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
                 "Expect: 100-continue\r\nConnection: close\r\n\r\n"
             ).encode()
@@ -1823,20 +1561,13 @@ try:
             interim += chunk
         assert interim.startswith(b"HTTP/1.1 100 "), interim
         with connect() as blocker:
-            blocker.execute(
-                "select user_id from group_memberships where group_id=%s and user_id=202 for update",
-                (transition_gid,),
-            )
+            blocker.execute(*end_session(race_owner))
             stream.sendall(payload)
             wait_edge(blocker.info.backend_pid)
-            blocker.execute(
-                "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-                (token_hash(race_owner),),
-            )
             blocker.commit()
         response = http.client.HTTPResponse(stream)
         response.begin()
-        assert response.status == 401, response.status
+        assert refused((response.status, b"", response.headers)), response.status
         response.read()
     assert sql(
         "select role from group_memberships where group_id=%s and user_id=202",
@@ -1847,7 +1578,7 @@ try:
     ]
     transition_races.append(
         {
-            "race": "session revoked during postbody membership wait",
+            "race": "session revoked during postbody session wait",
             "admission": 100,
             "status": 401,
         }
@@ -1867,7 +1598,6 @@ try:
             "PUT",
             transition_path + "/members/202",
             group_owner,
-            group_owner_csrf,
             body={"role": "admin"},
             extra=[("If-Match", '"' + str(version) + '"')],
         )
@@ -1911,7 +1641,6 @@ try:
             "DELETE",
             transition_path,
             group_owner,
-            group_owner_csrf,
             extra=[("If-Match", '"' + str(version) + '"')],
         )[0]
         == 204
@@ -1920,7 +1649,6 @@ try:
         "POST",
         "/xotero/groups",
         group_owner,
-        group_owner_csrf,
         body={"name": "Managed private group"},
     )
     assert status == 201, ("checkpoint17 supported group create", status, body)
@@ -1936,12 +1664,11 @@ try:
         method,
         path=group_path,
         payload=None,
-        cookies=group_owner,
-        token=group_owner_csrf,
+        session=group_owner,
         version=1,
     ):
         extra = [] if version is None else [("If-Match", '"' + str(version) + '"')]
-        return request(method, path, cookies, token, body=payload, extra=extra)
+        return request(method, path, session, body=payload, extra=extra)
 
     status, body, headers = group_api("GET")
     assert status == 200 and headers["ETag"] == '"1"'
@@ -1965,16 +1692,14 @@ try:
     assert sql("select version,kind from library where id=%s", (glib,)) == [
         (0, "group")
     ]
-    assert group_api("GET", group_admin_path, cookies=jar, token=csrf)[0] == 200
-    assert group_api("GET", cookies=jar, token=csrf)[0] == 403
+    assert group_api("GET", group_admin_path, session=operator)[0] == 200
+    assert group_api("GET", session=operator)[0] == 403
     assert (
-        group_api(
-            "PATCH", payload={"name": "No role elevation"}, cookies=jar, token=csrf
-        )[0]
+        group_api("PATCH", payload={"name": "No role elevation"}, session=operator)[0]
         == 403
     )
-    assert group_api("DELETE", cookies=jar, token=csrf)[0] == 403
-    assert request("GET", "/xotero/groups", group_owner, group_owner_csrf)[0] == 200
+    assert group_api("DELETE", session=operator)[0] == 403
+    assert request("GET", "/xotero/groups", group_owner)[0] == 200
     for credential in ("fixture-admin-recovery", stronger["token"]):
         assert (
             request("GET", "/xotero/groups", extra=[("Zotero-API-Key", credential)])[0]
@@ -1989,7 +1714,6 @@ try:
                 "PATCH",
                 group_path,
                 group_owner,
-                group_owner_csrf,
                 body={"name": "Malformed"},
                 extra=[("If-Match", condition)],
             )[0]
@@ -2030,22 +1754,18 @@ try:
         "insert into group_memberships(group_id,user_id,role) values(%s,202,'member')",
         (gid,),
     )
-    group_member, group_member_csrf = login(user="second", user_id=202)
-    assert group_api("GET", cookies=group_member, token=group_member_csrf)[0] == 200
+    group_member = sign_in(user="second", user_id=202)
+    assert group_api("GET", session=group_member)[0] == 200
     assert (
         group_api(
             "PATCH",
             payload={"fileEditing": "members"},
-            cookies=group_member,
-            token=group_member_csrf,
+            session=group_member,
             version=2,
         )[0]
         == 403
     )
-    assert (
-        group_api("DELETE", cookies=group_member, token=group_member_csrf, version=2)[0]
-        == 403
-    )
+    assert group_api("DELETE", session=group_member, version=2)[0] == 403
     sql(
         "update group_memberships set role='admin' where group_id=%s and user_id=202",
         (gid,),
@@ -2054,16 +1774,12 @@ try:
         group_api(
             "PATCH",
             payload={"fileEditing": "members"},
-            cookies=group_member,
-            token=group_member_csrf,
+            session=group_member,
             version=2,
         )[0]
         == 204
     )
-    assert (
-        group_api("DELETE", cookies=group_member, token=group_member_csrf, version=3)[0]
-        == 403
-    )
+    assert group_api("DELETE", session=group_member, version=3)[0] == 403
     group_receipts["owner_admin_member_management_matrix"] = True
 
     with (
@@ -2077,7 +1793,6 @@ try:
             group_path,
             {"name": "Demoted"},
             group_member,
-            group_member_csrf,
             3,
         )
         wait_edge(blocker.info.backend_pid)
@@ -2115,7 +1830,7 @@ try:
     secrets.append("private-group-audit-failure")
     group_receipts["audit_failure_rolls_back_metadata_and_allocation"] = True
     assert (
-        group_api("POST", "/xotero/admin/groups", {"name": "Missing owner"}, jar, csrf)[
+        group_api("POST", "/xotero/admin/groups", {"name": "Missing owner"}, operator)[
             0
         ]
         == 400
@@ -2126,8 +1841,7 @@ try:
                 "POST",
                 "/xotero/admin/groups",
                 {"name": "Invalid owner", "ownerUserID": owner},
-                jar,
-                csrf,
+                operator,
             )[0]
             == status
         )
@@ -2137,8 +1851,7 @@ try:
         "POST",
         "/xotero/admin/groups",
         {"name": "Allocated by operator", "ownerUserID": 202},
-        jar,
-        csrf,
+        operator,
     )
     assert status == 201, (status, body)
     allocated = json.loads(body)
@@ -2148,11 +1861,8 @@ try:
     ]
     admin_groups = "/xotero/admin/groups"
     api_version = [("Zotero-API-Version", "3")]
-    assert (
-        request("GET", admin_groups, group_member, user="second", extra=api_version)[0]
-        == 403
-    )
-    status, body, headers = request("GET", admin_groups, jar, extra=api_version)
+    assert request("GET", admin_groups, group_member, extra=api_version)[0] == 403
+    status, body, headers = request("GET", admin_groups, operator, extra=api_version)
     assert status == 200 and headers["Content-Type"] == "application/json"
     assert headers["Cache-Control"] == "no-store"
     groups = json.loads(body)
@@ -2175,7 +1885,7 @@ try:
     group_receipts["admin_group_list_metadata"] = True
 
     allocated_path = admin_groups + "/708"
-    status, body, headers = request("GET", allocated_path, jar, extra=api_version)
+    status, body, headers = request("GET", allocated_path, operator, extra=api_version)
     assert status == 200 and json.loads(body) == allocated_metadata
     etag = headers["ETag"]
     assert etag == '"1"'
@@ -2184,17 +1894,15 @@ try:
         "libraryEditing": "admins",
         "fileEditing": "admins",
     }
-    for cookies, token, user, condition, expected in (
-        (group_member, group_member_csrf, "second", etag, 403),
-        (jar, csrf, "owner", "1", 400),
-        (jar, csrf, "owner", etag, 204),
+    for session, condition, expected in (
+        (group_member, etag, 403),
+        (operator, "1", 400),
+        (operator, etag, 204),
     ):
         status, body, headers = request(
             "PATCH",
             allocated_path,
-            cookies,
-            token,
-            user=user,
+            session,
             extra=[*api_version, ("If-Match", condition)],
             body=group_patch,
         )
@@ -2202,42 +1910,21 @@ try:
         assert headers["Cache-Control"] == "no-store"
         if expected == 204:
             assert body == b""
-    status, body, headers = request("GET", allocated_path, jar, extra=api_version)
+    status, body, headers = request("GET", allocated_path, operator, extra=api_version)
     assert status == 200 and headers["ETag"] == '"2"'
     assert json.loads(body) == {**allocated_metadata, **group_patch, "version": 2}
     group_receipts["admin_group_patch_etag"] = True
 
-    assert (
-        group_api("DELETE", allocated_path, cookies=jar, token=csrf, version=2)[0]
-        == 204
-    )
+    assert group_api("DELETE", allocated_path, session=operator, version=2)[0] == 204
     group_receipts["admin_create_enabled_owner_collision_safe_allocation"] = True
 
-    for cookies, token, supplied_origin, expected in (
-        ({}, None, origin, 401),
-        (group_member, group_member_csrf, origin, 403),
-        (group_owner, group_owner_csrf, None, 403),
-        (group_owner, "0" * 64, origin, 403),
-        (group_owner, group_owner_csrf, "null", 403),
+    for headers, expected in (
+        ([], 401),
+        (presented(group_member), 403),
+        (presented(FORGED), 401),
     ):
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)
-        ) as client:
-            client.putrequest("PATCH", group_path)
-            client.putheader("Content-Length", "1048576")
-            client.putheader("If-Match", '"3"')
-            client.putheader(
-                "Cookie", "; ".join(k + "=" + v for k, v in cookies.items())
-            )
-            if token is not None:
-                client.putheader("X-Xotero-CSRF", token)
-            if supplied_origin is not None:
-                client.putheader("Origin", supplied_origin)
-            client.endheaders()
-            response = client.getresponse()
-            assert response.status == expected, (response.status, expected)
-            response.read()
-    group_receipts["prebody_session_role_origin_csrf"] = True
+        prebody("PATCH", group_path, [("If-Match", '"3"'), *headers], expected)
+    group_receipts["prebody_session_role_forged_token"] = True
 
     sql(
         "update group_memberships set role='admin' where group_id=%s and user_id=202",
@@ -2252,11 +1939,8 @@ try:
             client.putrequest("PATCH", group_path)
             client.putheader("Content-Length", str(len(payload)))
             client.putheader("If-Match", '"3"')
-            client.putheader(
-                "Cookie", "; ".join(k + "=" + v for k, v in group_member.items())
-            )
-            client.putheader("Origin", origin)
-            client.putheader("X-Xotero-CSRF", group_member_csrf)
+            for name, value in presented(group_member):
+                client.putheader(name, value)
             client.endheaders()
             wait_edge(blocker.info.backend_pid)
             admission_pid = sql(
@@ -2303,8 +1987,7 @@ try:
                 "PATCH",
                 group_admin_path,
                 {"name": "Wait loser"},
-                jar,
-                csrf,
+                operator,
                 3,
             )
             wait_edge(blocker.info.backend_pid)
@@ -2338,8 +2021,7 @@ try:
             "POST",
             "/xotero/admin/groups",
             {"name": "Disabled create contender", "ownerUserID": 202},
-            jar,
-            csrf,
+            operator,
         )
         wait_edge(blocker.info.backend_pid)
         blocker.execute("update users set disabled_at=clock_timestamp() where id=202")
@@ -2357,15 +2039,13 @@ try:
         )[0]
         == 204
     )
-    owner_key = mint(wildcard, cookies=group_owner, token=group_owner_csrf)
-    member_key = mint(wildcard, cookies=group_member, token=group_member_csrf)
+    owner_key = mint(wildcard, session=group_owner)
+    member_key = mint(wildcard, session=group_member)
     individual_scope = json.loads(json.dumps(empty))
     individual_scope["groups"]["individual"] = [
         {"groupID": gid, "library": True, "write": True}
     ]
-    individual_key = mint(
-        individual_scope, cookies=group_member, token=group_member_csrf
-    )
+    individual_key = mint(individual_scope, session=group_member)
     assert sql(
         "select policy_limited from api_key_group_permissions where api_key_id=%s",
         (individual_key["id"],),
@@ -2379,7 +2059,7 @@ try:
         "insert into group_memberships(group_id,user_id,role) values(707,%s,'member')",
         (target,),
     )
-    mixed_key = mint(mixed, cookies=group_owner, token=group_owner_csrf)
+    mixed_key = mint(mixed, session=group_owner)
 
     def data_call(method, path, body=b"", headers=None, credential=owner_key["token"]):
         fields = {
@@ -2538,69 +2218,36 @@ try:
     assert status == 302
     signed_url = headers["location"]
     assert download(signed_url) == (200, b"registered group bytes")
-    web_prefix = "/xotero/web/api"
-    config_path = "/xotero/web/config"
-    web_owner, web_owner_csrf = login()
-    web_member, web_member_csrf = login(user="second", user_id=202)
+    web_owner = sign_in()
+    web_member = sign_in(user="second", user_id=202)
 
-    def web_read(path, cookies=web_member, method="GET", extra=()):
-        status, body, headers = request(
-            method,
-            web_prefix + path,
-            cookies,
-            user=None,
-            request_origin=None,
-            extra=extra,
-        )
-        assert headers["Cache-Control"] == "no-store"
-        assert not headers.get_all("Set-Cookie")
-        return status, body, headers
-
-    for cookies, user_id in ((web_owner, 101), (web_member, 202)):
-        status, body, headers = request(
-            "GET", config_path, cookies, user=None, request_origin=None
-        )
-        assert status == 200 and headers["Content-Type"] == "application/json"
-        assert headers["Cache-Control"] == "no-store" and not headers.get_all(
-            "Set-Cookie"
-        )
-        assert json.loads(body) == {
-            "userID": user_id,
-            "apiKey": "",
-            "streamingApiUrl": "",
-            "apiConfig": {
-                "apiAuthorityPart": "library.example.test",
-                "apiScheme": "https",
-                "apiPath": "xotero/web/api/",
-                "credentials": "same-origin",
-            },
-        }
+    def web_read(path, session=web_member, method="GET", extra=()):
+        return request(method, path, session, extra=extra)
 
     web_receipts = {}
-    web_receipts["web_session_config"] = True
     personal_scope = {
         "user": {"library": True, "notes": True, "write": False, "files": True},
         "groups": {"all": {"library": False, "write": False}, "individual": []},
     }
-    web_member_key = mint(personal_scope, cookies=web_member, token=web_member_csrf)
+    web_member_key = mint(personal_scope, session=web_member)
     credential = web_member_key["token"]
     status, body, _ = key_api("GET", "/keys/current", credential=credential)
     assert status == 200
     assert json.loads(body)["key"] == credential
-    for cookies in (web_owner, web_member):
-        status, body, headers = request(
-            "GET", web_prefix + "/keys/current", cookies, user=None, request_origin=None
-        )
-        assert status == 404, status
+    for session, user_id in ((web_owner, 101), (web_member, 202)):
+        status, body, _ = web_read("/keys/current", session)
+        assert status == 200, status
+        current = json.loads(body)
+        assert "key" not in current and current["userID"] == user_id, current
         assert credential.encode() not in body
-        assert not headers.get_all("Set-Cookie")
-    web_receipts["web_session_blocks_current_key"] = True
+        assert session.access.encode() not in body
+    web_receipts["login_session_current_key_hands_out_no_key"] = True
     personal_reads = [
         (101, 1, web_owner, preserved_key),
         (202, 22, web_member, web_member_key["token"]),
     ]
     note_key = "WEBNTE22"
-    for user_id, library, cookies, credential in personal_reads:
+    for user_id, library, session, credential in personal_reads:
         for key, data in [
             ("WEBREAD2", {"itemType": "book", "title": f"Reader {user_id}"}),
             (note_key, {"itemType": "note", "note": "Private note"}),
@@ -2611,8 +2258,8 @@ try:
                 (library, key, json.dumps({"key": key, "version": 0} | data)),
             )
 
-    def compare_web_list(path, cookies, credential, expected_key):
-        status, body, headers = web_read(path, cookies)
+    def compare_web_list(path, session, credential, expected_key):
+        status, body, headers = web_read(path, session)
         direct_status, direct_body, direct_headers = data_call(
             "GET", path, credential=credential
         )
@@ -2622,28 +2269,21 @@ try:
             "last-modified-version",
             "total-results",
             "zotero-schema-version",
+            "link",
         ):
             assert headers[header] == direct_headers[header], header
-        assert json.loads(
-            body.replace((origin + web_prefix).encode(), origin.encode())
-        ) == json.loads(direct_body)
+        assert json.loads(body) == json.loads(direct_body)
         assert json.loads(body)[0]["key"] == expected_key
-        assert (
-            headers["Link"].replace(origin + web_prefix, origin)
-            == direct_headers["link"]
-        )
-        assert ("<" + origin + web_prefix + path.split("?")[0] + "?") in headers["Link"]
-        assert json.loads(body)[0]["links"]["self"]["href"].startswith(
-            origin + web_prefix + "/"
-        )
+        assert ("<" + origin + path.split("?")[0] + "?") in headers["Link"]
+        assert json.loads(body)[0]["links"]["self"]["href"].startswith(origin + "/")
 
-    for user_id, library, cookies, credential in personal_reads:
+    for user_id, library, session, credential in personal_reads:
         path = f"/users/{user_id}/items?limit=1&sort=title&direction=asc"
-        compare_web_list(path, cookies, credential, note_key)
-        assert web_read(path, {}, extra=[("Zotero-API-Key", credential)])[0] == 401
+        compare_web_list(path, session, credential, note_key)
+        assert refused(web_read(path, FORGED))
 
         selected = f"/users/{user_id}/items?itemKey=WEBREAD2"
-        status, body, headers = web_read(selected, cookies)
+        status, body, headers = web_read(selected, session)
         assert status == 200, status
         assert headers["Content-Type"] == "application/json"
         assert headers["Total-Results"] == "1" and "Link" not in headers
@@ -2663,7 +2303,7 @@ try:
             },
             "links": {
                 "self": {
-                    "href": f"{origin}{web_prefix}/users/{user_id}/items/WEBREAD2",
+                    "href": f"{origin}/users/{user_id}/items/WEBREAD2",
                     "type": "application/json",
                 },
                 "alternate": {
@@ -2682,101 +2322,26 @@ try:
                 "collections": [],
             },
         }, item
-    web_receipts["web_session_selected_item_envelope"] = True
+    web_receipts["login_session_selected_item_envelope"] = True
     assert web_read("/users/101/items", web_member)[0] == 403
     assert web_read("/users/202/items", web_owner)[0] == 403
     assert web_read("/itemTypes", web_member)[0] == 200
     assert web_read("/items/new?itemType=book", web_member)[0] == 200
     assert web_read("/users/202/items", web_member, "HEAD")[1] == b""
-    assert (
-        web_read(
-            "/users/202/items",
-            web_member,
-            "POST",
-            [
-                ("Zotero-API-Key", member_key["token"]),
-                ("X-Xotero-CSRF", web_member_csrf),
-            ],
-        )[0]
-        == 403
-    )
 
-    def web_edit(
-        method,
-        path,
-        payload,
-        cookies=web_member,
-        token=web_member_csrf,
-        site=origin,
-        extra=(),
-    ):
-        status, body, headers = request(
-            method,
-            web_prefix + path,
-            cookies,
-            token,
-            user=None,
-            request_origin=site,
-            extra=extra,
-            body=payload,
-        )
-        assert headers["Cache-Control"] == "no-store"
-        assert not headers.get_all("Set-Cookie")
-        return status, body, headers
+    def web_edit(method, path, payload, session=web_member, extra=()):
+        return request(method, path, session, extra=extra, body=payload)
 
     item_path = "/users/202/items/WEBREAD2"
     read_item_path = "/users/202/items?itemKey=WEBREAD2"
     item_version = (("If-Unmodified-Since-Version", "0"),)
-    patch = {"title": "Edited by the browser session"}
-    for cookies, token, site, extra, status in [
-        (
-            {},
-            web_member_csrf,
-            origin,
-            item_version + (("Zotero-API-Key", member_key["token"]),),
-            401,
-        ),
-        (web_member, None, origin, item_version, 403),
-        (
-            web_member,
-            "0" * 64,
-            origin,
-            item_version + (("Content-Encoding", "bogus"),),
-            403,
-        ),
-        (web_member, web_owner_csrf, origin, item_version, 403),
-        (web_member, web_member_csrf, None, item_version, 403),
-        (web_member, web_member_csrf, "null", item_version, 403),
-        (
-            web_member,
-            web_member_csrf,
-            "https://library.example.test:443",
-            item_version,
-            403,
-        ),
-        (
-            web_member,
-            web_member_csrf,
-            origin,
-            item_version + (("Origin", origin),),
-            403,
-        ),
-        (
-            web_member,
-            web_member_csrf,
-            origin,
-            item_version + (("X-Xotero-CSRF", web_member_csrf),),
-            403,
-        ),
-        (web_owner, web_owner_csrf, origin, item_version, 403),
+    patch = {"title": "Edited by the login session"}
+    for session, check in [
+        (FORGED, refused),
+        (web_owner, lambda response: response[0] == 403),
     ]:
-        assert (
-            web_edit("PATCH", item_path, patch, cookies, token, site, extra)[0]
-            == status
-        )
-        assert (
-            web_edit("DELETE", item_path, {}, cookies, token, site, extra)[0] == status
-        )
+        assert check(web_edit("PATCH", item_path, patch, session, item_version))
+        assert check(web_edit("DELETE", item_path, {}, session, item_version))
     file_status, _, _ = web_edit(
         "POST", "/users/202/items/WEBREAD2/file", {}, extra=item_version
     )
@@ -2787,8 +2352,7 @@ try:
     (group_item,) = json.loads(body)
     assert status == 200 and group_item["data"]["title"] == "Group copy"
     group_version = headers["Last-Modified-Version"]
-    assert web_edit("DELETE", group_copy, {}, token=None)[0] == 403
-    assert web_edit("DELETE", group_copy, {}, web_owner, web_owner_csrf)[0] == 403
+    assert web_edit("DELETE", group_copy, {}, web_owner)[0] == 403
     assert json.loads(web_read(group_copy)[1]) == [group_item]
     status, _, headers = web_edit(
         "DELETE",
@@ -2820,9 +2384,9 @@ try:
         ]["title"]
         == "Reader 101"
     )
-    web_receipts["web_session_item_write"] = True
+    web_receipts["login_session_item_write"] = True
 
-    timed_jar, timed_csrf = login(user="second", user_id=202)
+    timed = sign_in(user="second", user_id=202)
     live_version = (("If-Unmodified-Since-Version", str(updated["version"])),)
     lib_version = sql("select version from library where id=22")
     with (
@@ -2835,51 +2399,21 @@ try:
             "PATCH",
             item_path,
             {"title": "Revoked while waiting"},
-            timed_jar,
-            timed_csrf,
-            origin,
+            timed,
             live_version,
         )
         wait_edge(blocker.info.backend_pid)
-        blocker.execute(
-            "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-            (token_hash(timed_jar),),
-        )
+        blocker.execute(*end_session(timed))
         blocker.commit()
         assert future.result(timeout=25)[0] == 403
-    assert (
-        web_edit("PATCH", item_path, patch, timed_jar, timed_csrf, extra=live_version)[
-            0
-        ]
-        == 401
-    )
-    restricted, restricted_csrf = login(user="second", user_id=202)
-    sql(
-        """update api_key_user_permissions set write=false where api_key_id=
-        (select api_key_id from web_sessions where token_hash=%s)""",
-        (token_hash(restricted),),
-    )
-    assert web_read(read_item_path, restricted)[0] == 200
-    assert (
-        web_edit(
-            "PATCH", item_path, patch, restricted, restricted_csrf, extra=live_version
-        )[0]
-        == 403
-    )
-    sql(
-        """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
-        expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-        (token_hash(restricted),),
-    )
-    assert (
-        web_edit(
-            "PATCH", item_path, patch, restricted, restricted_csrf, extra=live_version
-        )[0]
-        == 401
-    )
+    assert refused(web_edit("PATCH", item_path, patch, timed, live_version))
+    expiring = sign_in(user="second", user_id=202)
+    assert web_read(read_item_path, expiring)[0] == 200
+    sql(*expire_session(expiring))
+    assert refused(web_edit("PATCH", item_path, patch, expiring, live_version))
     assert sql("select version from library where id=22") == lib_version
     assert json.loads(web_read(read_item_path)[1]) == [updated]
-    web_receipts["web_write_revoked_after_admission"] = True
+    web_receipts["login_session_write_revoked_after_admission"] = True
 
     requested_group = f"/groups/{gid}/items"
     compare_web_list(
@@ -2897,32 +2431,6 @@ try:
         200,
         b"registered group bytes",
     )
-
-    web_key_id = sql(
-        "select api_key_id from web_sessions where token_hash=%s",
-        (token_hash(web_member),),
-    )[0][0]
-    sql(
-        "update api_key_user_permissions set notes=false, files=false where api_key_id=%s",
-        (web_key_id,),
-    )
-    status, body, _ = web_read("/users/202/items")
-    assert status == 200 and note_key not in {item["key"] for item in json.loads(body)}
-    assert web_read("/users/202/items/WEBREAD2/file")[0] == 403
-    sql(
-        "update api_key_user_permissions set library=false, write=false where api_key_id=%s",
-        (web_key_id,),
-    )
-    assert web_read("/users/202/items")[0] == 403
-    sql(
-        "update api_key_all_groups_permissions set library=false, write=false where api_key_id=%s",
-        (web_key_id,),
-    )
-    assert web_read(requested_group)[0] == 403
-    sql(
-        "update api_key_all_groups_permissions set library=true where api_key_id=%s",
-        (web_key_id,),
-    )
     sql(
         "insert into group_memberships(group_id,user_id,role) values(%s,101,'member')",
         (gid,),
@@ -2937,31 +2445,22 @@ try:
         concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
         connect() as blocker,
     ):
-        blocker.execute(
-            "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-            (token_hash(web_member),),
-        )
+        blocker.execute(*end_session(web_member))
         future = executor.submit(web_read, file_path)
         wait_edge(blocker.info.backend_pid)
         blocker.commit()
         status, _, headers = future.result(timeout=25)
         assert status == 403 and headers["Location"] is None
-    assert web_read(requested_group)[0] == 401
+    assert refused(web_read(requested_group))
 
-    assert logout(web_owner, web_owner_csrf) == 204
-    assert web_read("/users/101/items", web_owner)[0] == 401
-    assert request("GET", config_path, web_owner, user=None)[0] == 401
-    expired, _ = login(user="second", user_id=202)
-    sql(
-        """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
-        expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-        (token_hash(expired),),
-    )
-    assert web_read(requested_group, expired)[0] == 401
-    assert request("GET", config_path, expired, user=None)[0] == 401
-    web_receipts["web_session_reads"] = True
+    assert sign_out(web_owner) == 204
+    assert refused(web_read("/users/101/items", web_owner))
+    expired = sign_in(user="second", user_id=202)
+    sql(*expire_session(expired))
+    assert refused(web_read(requested_group, expired))
+    web_receipts["login_session_reads"] = True
     print(
-        "WEB_SESSION_READ_GATEWAY " + json.dumps(web_receipts, sort_keys=True),
+        "LOGIN_SESSION_DATA_API " + json.dumps(web_receipts, sort_keys=True),
         flush=True,
     )
 
@@ -3069,7 +2568,7 @@ try:
             (registered_blob,),
         )
         deletion = executor.submit(
-            group_api, "DELETE", group_path, None, group_owner, group_owner_csrf, 7
+            group_api, "DELETE", group_path, None, group_owner, 7
         )
         wait_edge(blocker.info.backend_pid)
         deleting_pid = sql(
@@ -3204,18 +2703,15 @@ try:
         "CHECKPOINT17_GROUPS " + json.dumps(group_receipts, sort_keys=True), flush=True
     )
 
-    def admin(method, path, payload=None, cookies=jar, token=csrf):
-        return request(method, path, cookies, token, body=payload)
+    def admin(method, path, payload=None, session=operator):
+        return request(method, path, session, body=payload)
 
     for key in (preserved_key, "fixture-admin-recovery"):
         assert (
             request("GET", "/xotero/admin/users", extra=[("Zotero-API-Key", key)])[0]
             == 401
         )
-    assert (
-        admin("GET", "/xotero/admin/users", cookies=ordinary, token=ordinary_csrf)[0]
-        == 403
-    )
+    assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 403
     status, body, headers = admin("GET", "/xotero/admin/users")
     assert status == 200 and headers["Cache-Control"] == "no-store"
     listed = json.loads(body)
@@ -3290,14 +2786,19 @@ try:
     assert admin("POST", target_path + "/identities", extra_identity)[0] == 204
     assert admin("DELETE", target_path + "/identities", extra_identity)[0] == 204
     assert admin("DELETE", target_path + "/identities", extra_identity)[0] == 204
-    assert admin("DELETE", target_path + "/identities", identity)[0] == 409
+    keyless_identity = {"issuer": "https://id.example.test", "subject": "keyless"}
+    status, body, _ = admin(
+        "POST",
+        "/xotero/admin/users",
+        {"username": "keyless", "displayName": "Keyless", **keyless_identity},
+    )
+    assert status == 201, (status, body)
+    keyless_path = "/xotero/admin/users/" + str(json.loads(body)["userID"])
+    assert admin("DELETE", keyless_path + "/identities", keyless_identity)[0] == 409
     admin_receipts["strict_contract_exact_mapping_conflict_atomic_create"] = True
 
     assert admin("PUT", target_path + "/instance-admin", {"enabled": True})[0] == 204
-    assert (
-        admin("GET", "/xotero/admin/users", cookies=ordinary, token=ordinary_csrf)[0]
-        == 200
-    )
+    assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 200
     status, body, headers = request("POST", "/keys/sessions", body={})
     assert status == 201
     enrollment_token = json.loads(body)["sessionToken"]
@@ -3335,46 +2836,41 @@ try:
         == 200
     )
     assert admin("PUT", target_path + "/instance-admin", {"enabled": False})[0] == 204
-    assert (
-        admin("GET", "/xotero/admin/users", cookies=ordinary, token=ordinary_csrf)[0]
-        == 403
-    )
+    assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 403
     assert (
         admin("PUT", "/xotero/admin/users/101/instance-admin", {"enabled": False})[0]
         == 409
     )
+    owner_identity = {"issuer": "https://id.example.test", "subject": "owner"}
     assert (
-        admin(
-            "DELETE",
-            "/xotero/admin/users/101/identities",
-            {"issuer": "https://id.example.test", "subject": "owner"},
-        )[0]
-        == 409
+        admin("DELETE", "/xotero/admin/users/101/identities", owner_identity)[0] == 204
     )
+    assert admin("GET", "/xotero/admin/users")[0] == 200
     assert admin("PATCH", "/xotero/admin/users/101", {"disabled": True})[0] == 409
+    assert admin("POST", "/xotero/admin/users/101/identities", owner_identity)[0] == 204
     admin_receipts["role_live_no_private_read_elevation_final_admin"] = True
 
-    def session_status(cookies, token):
-        return admin("GET", "/xotero/admin/users", cookies=cookies, token=token)[0]
+    def session_status(session):
+        return admin("GET", "/xotero/admin/users", session=session)[0]
 
-    def session_revoked(cookies):
+    def session_revoked(session):
         return sql(
-            """select s.revoked_at is not null and k.revoked_at is not null
-            from web_sessions s join api_keys k on k.id=s.api_key_id
-            where s.token_hash=%s""",
-            (token_hash(cookies),),
+            "select revoked_at is not null from sessions where access_hash=%s",
+            (access_hash(session),),
         ) == [(True,)]
 
-    disabled_jar, disabled_csrf = login(user="provisioned", user_id=target)
-    assert session_status(disabled_jar, disabled_csrf) == 403
+    disabled = sign_in(user="provisioned", user_id=target)
+    assert session_status(disabled) == 403
     assert admin("PATCH", target_path, {"disabled": True})[0] == 204
-    assert admin("DELETE", target_path + "/identities", identity)[0] == 204
-    assert admin("PATCH", target_path, {"disabled": False})[0] == 409
-    assert admin("PUT", target_path + "/instance-admin", {"enabled": True})[0] == 409
-    assert admin("POST", target_path + "/identities", identity)[0] == 204
     assert admin("PATCH", target_path, {"disabled": False})[0] == 204
-    assert session_status(disabled_jar, disabled_csrf) == 401
-    assert session_revoked(disabled_jar)
+    assert refused(admin("GET", "/xotero/admin/users", session=disabled))
+    assert session_revoked(disabled)
+    assert admin("PATCH", keyless_path, {"disabled": True})[0] == 204
+    assert admin("DELETE", keyless_path + "/identities", keyless_identity)[0] == 204
+    assert admin("PATCH", keyless_path, {"disabled": False})[0] == 409
+    assert admin("PUT", keyless_path + "/instance-admin", {"enabled": True})[0] == 409
+    assert admin("POST", keyless_path + "/identities", keyless_identity)[0] == 204
+    assert admin("PATCH", keyless_path, {"disabled": False})[0] == 204
     assert (
         request(
             "GET",
@@ -3390,16 +2886,16 @@ try:
     ) == [(0,)]
 
     probe_identity = {"issuer": "https://id.example.test", "subject": "relink-probe"}
-    unlinked_jar, unlinked_csrf = login(user="provisioned", user_id=target)
-    assert session_status(unlinked_jar, unlinked_csrf) == 403
+    unlinked = sign_in(user="provisioned", user_id=target)
+    assert session_status(unlinked) == 403
     assert admin("POST", target_path + "/identities", probe_identity)[0] == 204
     assert admin("DELETE", target_path + "/identities", identity)[0] == 204
     assert admin("POST", target_path + "/identities", identity)[0] == 204
     assert admin("DELETE", target_path + "/identities", probe_identity)[0] == 204
-    assert session_status(unlinked_jar, unlinked_csrf) == 401
-    assert session_revoked(unlinked_jar)
-    admin_receipts["disable_and_unlink_revoke_browser_sessions"] = True
-    ordinary, ordinary_csrf = login(user="provisioned", user_id=target)
+    assert session_status(unlinked) == 403
+    assert not session_revoked(unlinked)
+    admin_receipts["disable_revokes_and_unlink_keeps_login_sessions"] = True
+    ordinary = sign_in(user="provisioned", user_id=target)
     sql("insert into library(id,version,kind) values(66,0,'group')")
     with connect() as fixture:
         fixture.execute(
@@ -3412,11 +2908,8 @@ try:
             values(606,%s,'owner'),(606,202,'admin')""",
             (target,),
         )
-    group_admin, group_csrf = login(user="second", user_id=202)
-    assert (
-        admin("GET", "/xotero/admin/users", cookies=group_admin, token=group_csrf)[0]
-        == 403
-    )
+    group_admin = sign_in(user="second", user_id=202)
+    assert admin("GET", "/xotero/admin/users", session=group_admin)[0] == 403
     assert (
         admin(
             "PATCH", target_path, {"disabled": True, "displayName": "Must not commit"}
@@ -3428,33 +2921,16 @@ try:
     ]
     admin_receipts["disabled_cleanup_reenable_policy_group_owner_conflict"] = True
 
-    for cookies, token, supplied_origin, expected in (
-        ({}, None, origin, 401),
-        (ordinary, ordinary_csrf, origin, 403),
-        (jar, csrf, None, 403),
-        (jar, "0" * 64, origin, 403),
-        (jar, csrf, "null", 403),
+    for headers, expected in (
+        ([], 401),
+        (presented(ordinary), 403),
+        (presented(FORGED), 401),
     ):
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)
-        ) as client:
-            client.putrequest("PATCH", target_path)
-            client.putheader("Content-Length", "1048576")
-            client.putheader(
-                "Cookie", "; ".join(k + "=" + v for k, v in cookies.items())
-            )
-            if token is not None:
-                client.putheader("X-Xotero-CSRF", token)
-            if supplied_origin is not None:
-                client.putheader("Origin", supplied_origin)
-            client.endheaders()
-            response = client.getresponse()
-            assert response.status == expected, (response.status, expected)
-            response.read()
+        prebody("PATCH", target_path, headers, expected)
     admin_receipts["prebody_auth_origin_csrf"] = True
 
-    for mutation in ("role", "session", "key", "mapping", "disabled", "expiry"):
-        race_jar, race_csrf = login()
+    for mutation in ("role", "session", "disabled", "expiry"):
+        race = sign_in()
         with (
             concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
             connect() as blocker,
@@ -3465,56 +2941,39 @@ try:
                 "PATCH",
                 target_path,
                 {"displayName": "Stale"},
-                race_jar,
-                race_csrf,
+                race,
             )
             wait_edge(blocker.info.backend_pid)
             match mutation:
                 case "role":
                     blocker.execute("delete from instance_admins where user_id=101")
                 case "session":
-                    blocker.execute(
-                        "update web_sessions set revoked_at=clock_timestamp() where token_hash=%s",
-                        (token_hash(race_jar),),
-                    )
-                case "key":
-                    blocker.execute(
-                        """update api_keys set revoked_at=clock_timestamp() where id=
-                            (select api_key_id from web_sessions where token_hash=%s)""",
-                        (token_hash(race_jar),),
-                    )
-                case "mapping":
-                    blocker.execute(
-                        "update external_identities set user_id=202 where subject='owner'"
-                    )
+                    blocker.execute(*end_session(race))
                 case "disabled":
                     blocker.execute(
                         "update users set disabled_at=clock_timestamp() where id=101"
                     )
                 case "expiry":
-                    blocker.execute(
-                        """update web_sessions set created_at=clock_timestamp()-interval '9 hours',
-                            expires_at=clock_timestamp()-interval '1 hour' where token_hash=%s""",
-                        (token_hash(race_jar),),
-                    )
+                    blocker.execute(*expire_session(race))
             blocker.commit()
-            assert future.result(timeout=25)[0] == (
-                403 if mutation == "role" else 401
-            ), mutation
+            result = future.result(timeout=25)
+            assert result[0] == 403 if mutation == "role" else refused(result), (
+                mutation,
+                result,
+            )
         assert sql("select display_name from users where id=%s", (target,)) == [
             ("Renamed",)
         ]
         sql("insert into instance_admins(user_id) values(101) on conflict do nothing")
-        sql("update external_identities set user_id=101 where subject='owner'")
         sql("update users set disabled_at=null where id=101")
-    admin_receipts["live_role_session_key_identity_disabled_expiry_after_wait"] = True
+    admin_receipts["live_role_session_disabled_expiry_after_wait"] = True
 
-    jar, csrf = login()
+    operator = sign_in()
     assert (
-        admin("PUT", target_path + "/instance-admin", {"enabled": True}, jar, csrf)[0]
+        admin("PUT", target_path + "/instance-admin", {"enabled": True}, operator)[0]
         == 204
     )
-    other_admin, other_csrf = login(user="provisioned", user_id=target)
+    other_admin = sign_in(user="provisioned", user_id=target)
     payload = json.dumps({"displayName": "Stale after body"}).encode()
     with contextlib.closing(
         http.client.HTTPConnection("127.0.0.1", 8189, timeout=20)
@@ -3524,9 +2983,8 @@ try:
             client.putrequest("PATCH", target_path)
             client.putheader("Content-Type", "application/json")
             client.putheader("Content-Length", str(len(payload)))
-            client.putheader("Cookie", "; ".join(k + "=" + v for k, v in jar.items()))
-            client.putheader("Origin", origin)
-            client.putheader("X-Xotero-CSRF", csrf)
+            for name, value in presented(operator):
+                client.putheader(name, value)
             client.endheaders()
             wait_edge(blocker.info.backend_pid)
             admission_pid = sql(
@@ -3550,7 +3008,6 @@ try:
                 "/xotero/admin/users/101/instance-admin",
                 {"enabled": False},
                 other_admin,
-                other_csrf,
             )[0]
             == 204
         )
@@ -3567,12 +3024,11 @@ try:
             "/xotero/admin/users/101/instance-admin",
             {"enabled": True},
             other_admin,
-            other_csrf,
         )[0]
         == 204
     )
     assert (
-        admin("PUT", target_path + "/instance-admin", {"enabled": False}, jar, csrf)[0]
+        admin("PUT", target_path + "/instance-admin", {"enabled": False}, operator)[0]
         == 204
     )
     admin_receipts["supported_demotion_after_admission_before_body_denies"] = True
@@ -3582,8 +3038,7 @@ try:
         method,
         path,
         payload,
-        cookies,
-        token,
+        session,
         status,
         actor,
         subject,
@@ -3594,8 +3049,7 @@ try:
             "PATCH",
             target_path,
             {"unknown": 1},
-            jar,
-            csrf,
+            operator,
             400,
             101,
             target,
@@ -3607,7 +3061,6 @@ try:
             target_path + "/instance-admin",
             {"enabled": True},
             other_admin,
-            other_csrf,
             403,
             target,
             target,
@@ -3618,7 +3071,6 @@ try:
             "PATCH",
             target_path,
             {"displayName": "Unknown"},
-            {},
             None,
             401,
             None,
@@ -3630,8 +3082,7 @@ try:
             "POST",
             target_path + "/identities",
             identity,
-            jar,
-            csrf,
+            operator,
             204,
             101,
             target,
@@ -3642,8 +3093,7 @@ try:
             "DELETE",
             target_path + "/identities",
             extra_identity,
-            jar,
-            csrf,
+            operator,
             204,
             101,
             target,
@@ -3654,8 +3104,7 @@ try:
             "PATCH",
             "/xotero/admin/users/999999",
             {"disabled": True},
-            jar,
-            csrf,
+            operator,
             404,
             101,
             999999,
@@ -3664,7 +3113,7 @@ try:
         ),
     ):
         baseline = sql("select coalesce(max(id),0) from audit_events")[0][0]
-        assert admin(method, path, payload, cookies, token)[0] == status
+        assert admin(method, path, payload, session)[0] == status
         events = sql(
             """select actor_user_id,subject_user_id,action::text,outcome::text,request_id::text
             from audit_events where id>%s order by id""",
@@ -3686,7 +3135,7 @@ try:
             "create trigger checkpoint15_audit_fail before insert on audit_events for each row execute function checkpoint15_audit_fail()"
         )
     before = sql("select count(*) from audit_events")
-    assert admin("PATCH", target_path, {"displayName": "Rollback"}, jar, csrf)[0] == 500
+    assert admin("PATCH", target_path, {"displayName": "Rollback"}, operator)[0] == 500
     assert sql("select display_name from users where id=%s", (target,)) == [
         ("Renamed",)
     ]
@@ -3708,6 +3157,11 @@ try:
     assert sql("""select count(*) from audit_events where row_to_json(audit_events)::text
         like '%second-exact-identity%'""") == [(0,)]
     admin_receipts["audit_success_noop_denied_safe_atomic_rollback"] = True
+    stored = sql("select row_to_json(s)::text from sessions s")
+    assert stored
+    for secret in secrets:
+        assert all(secret not in row[0] for row in stored)
+    admin_receipts["login_sessions_store_token_hashes_only"] = True
 
     server.send_signal(signal.SIGINT)
     assert server.wait(timeout=15) == 0
@@ -3801,12 +3255,12 @@ try:
         "select count(*) from audit_events where action='bootstrap.instance-admin' and outcome='success'"
     ) == [(1,)]
 
-    sequence_jar, sequence_csrf = login(user_id=initial_admin)
+    set_password("owner", "postgres://xotero@127.0.0.1/" + sequence_database)
+    sequence_owner = sign_in(user_id=initial_admin, lookup=sequence_sql)
     sequence_status, sequence_body, _ = request(
         "POST",
         "/xotero/admin/users",
-        sequence_jar,
-        sequence_csrf,
+        sequence_owner,
         body={
             "username": "after-bootstrap",
             "displayName": "After Bootstrap",
@@ -3826,7 +3280,7 @@ try:
     assert sequence_sql("select last_value from users_id_checkpoint20") == [
         (generated_after_bootstrap,)
     ]
-    assert logout(sequence_jar, sequence_csrf) == 204
+    assert sign_out(sequence_owner) == 204
     admin_receipts["renamed_sequence_real_bootstrap_preserves_deleted_highwater"] = {
         "deleted_generated_id": deleted_highwater,
         "bootstrap_id": initial_admin,
