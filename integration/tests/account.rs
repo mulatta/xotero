@@ -4,7 +4,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Request, Response};
-use crate::support::fixtures::{listing_server, Listing};
+use crate::support::fixtures::{listing_server, Fixture, Listing};
 use crate::support::ids::ApiToken;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER};
 use crate::support::sessions::{
@@ -171,6 +171,7 @@ async fn a_session_lists_its_users_live_sessions_and_marks_itself() {
     let carols = log_in(&api, "carol").await;
 
     let response = list(&api, &caller.access).await;
+    Fixture::global(server, "me.sessions.list").assert_answered(&response, &[]);
     let rows = listed(&response);
     let own = session_id(server, &caller.access);
     let other = session_id(server, &remembered);
@@ -232,10 +233,15 @@ async fn a_session_revokes_another_session_and_then_itself() {
     let kept = log_in(&api, "alice").await;
     let own = session_id(server, &caller.access);
     let target = session_id(server, &other.access);
+    let revoked = Fixture::global(server, "me.sessions.revoke");
 
-    no_content(&revoke(&api, &caller.access, target).await, "other");
+    let answer = revoke(&api, &caller.access, target).await;
+    revoked.assert_answered(&answer, &[]);
+    no_content(&answer, "other");
     ended(&api, &other, "revoked by another session").await;
-    no_content(&revoke(&api, &caller.access, target).await, "repeated");
+    let answer = revoke(&api, &caller.access, target).await;
+    revoked.assert_answered(&answer, &[]);
+    no_content(&answer, "repeated");
     let rows = listed(&list(&api, &caller.access).await);
     assert_eq!(
         listed_ids(&rows),
@@ -243,7 +249,9 @@ async fn a_session_revokes_another_session_and_then_itself() {
     );
     assert_eq!(audited(server, "session.logout", "success"), "1");
 
-    no_content(&revoke(&api, &caller.access, own).await, "own");
+    let answer = revoke(&api, &caller.access, own).await;
+    revoked.assert_answered(&answer, &[]);
+    no_content(&answer, "own");
     ended(&api, &caller, "revoked itself").await;
     assert_eq!(audited(server, "session.logout", "success"), "2");
     let rows = listed(&list(&api, &kept.access).await);
@@ -294,10 +302,9 @@ async fn a_new_password_ends_every_session_of_the_account() {
     set_password(server, "carol", PASSWORD).await;
     let carol = log_in(&api, "carol").await;
 
-    no_content(
-        &change(&api, &caller.access, PASSWORD, NEW_PASSWORD).await,
-        "change",
-    );
+    let changed = change(&api, &caller.access, PASSWORD, NEW_PASSWORD).await;
+    Fixture::global(server, "me.password").assert_answered(&changed, &[]);
+    no_content(&changed, "change");
     ended(&api, &caller, "the caller").await;
     ended(&api, &other, "another session").await;
     assert_eq!(
@@ -330,6 +337,7 @@ async fn a_wrong_current_password_counts_toward_the_login_lock() {
     let before = server.sql(stored);
 
     let first = change(&api, &caller.access, "not the password", NEW_PASSWORD).await;
+    Fixture::global(server, "me.password.wrong").assert_answered(&first, &[]);
     assert_eq!(first.status, StatusCode::FORBIDDEN, "{first:?}");
     assert_eq!(first.header("cache-control"), Some("no-store"));
     assert_eq!(first.header("WWW-Authenticate"), None);
@@ -472,6 +480,8 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
     let api = server.api();
     set_password(server, "alice", PASSWORD).await;
     let stored = "select password_hash from users where username = 'alice'";
+    let session_ended = Fixture::global(server, "me.sessions.ended");
+    let session_ended = &session_ended;
     let refused = |token: ApiToken, what: &'static str| {
         let api = api.clone();
         async move {
@@ -482,7 +492,9 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
                     .bearer(&token)
                     .json(&change_body(PASSWORD, NEW_PASSWORD)),
             ] {
-                invalid_token(&attempt.send().await, what);
+                let answer = attempt.send().await;
+                session_ended.assert_answered(&answer, &[]);
+                invalid_token(&answer, what);
             }
         }
     };
@@ -556,6 +568,7 @@ async fn a_key_is_refused_without_a_lookup() {
                         (select count(*) from sessions where revoked_at is null)";
     let before = server.sql(state);
     let own = session_id(&server, &session.access);
+    let foreign = Fixture::global(&server, "me.sessions.api-key");
 
     let attempts: Vec<(&str, Box<dyn Fn(Request) -> Request + '_>)> = vec![
         ("API key", Box::new(|request: Request| request.key(&key))),
@@ -583,6 +596,7 @@ async fn a_key_is_refused_without_a_lookup() {
                 "{what} {method} {path}: {answer:?}"
             );
             assert_eq!(answer.header("cache-control"), Some("no-store"));
+            foreign.assert_answered(&answer, &[]);
             let lookups: Vec<_> = statements
                 .iter()
                 .filter(|statement| {

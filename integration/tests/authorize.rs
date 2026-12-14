@@ -6,6 +6,7 @@ use reqwest::{StatusCode, Url};
 use serde_json::json;
 
 use crate::support::api::{Api, Response};
+use crate::support::fixtures::Fixture;
 use crate::support::ids::ApiToken;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER, OWNER_USERNAME};
 use crate::support::services::Services;
@@ -262,7 +263,8 @@ fn grant<'a>(code: &'a str, verifier: &'a str, redirect: &'a str) -> [(&'a str, 
     ]
 }
 
-fn invalid_grant(response: &Response) {
+fn invalid_grant(fixture: &Fixture, response: &Response) {
+    fixture.assert_answered(response, &[]);
     assert_eq!(response.status, StatusCode::BAD_REQUEST, "{response:?}");
     assert_eq!(response.header("cache-control"), Some("no-store"));
     assert_eq!(response.header("access-control-allow-origin"), Some("*"));
@@ -292,7 +294,35 @@ async fn the_login_page_hands_a_listed_ui_a_session_through_a_code() {
     assert_eq!(login_form(&html), expected_fields());
     assets_are_served(&api, &html).await;
 
-    let code = authorized(&api, false).await;
+    let submitted = submit(
+        &api,
+        &login_form(&html),
+        &[("username", OWNER_USERNAME), ("password", PASSWORD)],
+    )
+    .await;
+    let fixture = Fixture::global(&server, "auth.authorize");
+    fixture.assert_answered(&submitted, &["Location"]);
+    let target = |location: &str| {
+        let url = Url::parse(location).expect("location");
+        let names: Vec<String> = url
+            .query_pairs()
+            .map(|(name, _)| name.into_owned())
+            .collect();
+        (
+            format!(
+                "{}://{}{}",
+                url.scheme(),
+                url.host_str().expect("host"),
+                url.path()
+            ),
+            names,
+        )
+    };
+    assert_eq!(
+        target(submitted.header("location").expect("location")),
+        target(fixture.header("Location").expect("fixture location"))
+    );
+    let code = redirected_code(&submitted);
     assert!(code.starts_with("xoc"), "{code}");
     assert_eq!(count(&server, "sessions"), "0");
     assert_eq!(
@@ -304,6 +334,7 @@ async fn the_login_page_hands_a_listed_ui_a_session_through_a_code() {
     );
 
     let answer = exchanged(&api, &code).await;
+    Fixture::global(&server, "auth.token").assert_answered(&answer, &[]);
     assert_eq!(answer.json()["remember"], false);
     let (access, refresh) = pair(&answer, DAY);
     assert_eq!(count(&server, "sessions"), "1");
@@ -511,6 +542,7 @@ async fn every_refused_exchange_answers_alike() {
     let server = listed().await;
     let api = server.api();
     let code = authorized(&api, false).await;
+    let grant_refused = Fixture::global(&server, "auth.token.invalid-grant");
     let other_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXl";
     let unknown = format!("xoc{}", "0".repeat(64));
     for form in [
@@ -521,13 +553,13 @@ async fn every_refused_exchange_answers_alike() {
         grant("not-a-code", VERIFIER, REDIRECT),
         grant(&code, "short", REDIRECT),
     ] {
-        invalid_grant(&exchange(&api, &form).await);
+        invalid_grant(&grant_refused, &exchange(&api, &form).await);
     }
     assert_eq!(count(&server, "sessions"), "0");
 
     let (first, _) = pair(&exchanged(&api, &code).await, DAY);
     assert_eq!(reads(&api, &first).await, StatusCode::OK);
-    invalid_grant(&exchanged(&api, &code).await);
+    invalid_grant(&grant_refused, &exchanged(&api, &code).await);
     assert_eq!(reads(&api, &first).await, StatusCode::UNAUTHORIZED);
     assert_eq!(
         server.sql(
@@ -542,17 +574,17 @@ async fn every_refused_exchange_answers_alike() {
         "update authorization_codes set expires_at = expires_at - interval '61 seconds' \
          where session_id is null",
     );
-    invalid_grant(&exchanged(&api, &expired).await);
+    invalid_grant(&grant_refused, &exchanged(&api, &expired).await);
 
     let changed = authorized(&api, false).await;
     set_password(&server, OWNER_USERNAME, PASSWORD).await;
-    invalid_grant(&exchanged(&api, &changed).await);
+    invalid_grant(&grant_refused, &exchanged(&api, &changed).await);
 
     let disabled = authorized(&api, false).await;
     server.sql(&format!(
         "update users set disabled_at = now() where id = {OWNER}"
     ));
-    invalid_grant(&exchanged(&api, &disabled).await);
+    invalid_grant(&grant_refused, &exchanged(&api, &disabled).await);
     assert_eq!(
         server.sql("select count(*) from sessions where revoked_at is null"),
         "0"

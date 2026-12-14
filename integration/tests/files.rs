@@ -642,11 +642,6 @@ async fn a_file_writing_key_patches_an_authorized_pdf_replacement_with_an_xdelta
             StatusCode::FORBIDDEN,
         ),
         (
-            "missing If-Match",
-            patch(PERSONAL, &query, &owner()),
-            StatusCode::PRECONDITION_REQUIRED,
-        ),
-        (
             "stale If-Match",
             patch(PERSONAL, &query, &owner()).header("If-Match", &md5_hex(b"stale")),
             StatusCode::PRECONDITION_FAILED,
@@ -675,12 +670,20 @@ async fn a_file_writing_key_patches_an_authorized_pdf_replacement_with_an_xdelta
         let refused = request.send().await;
         assert_eq!(refused.status, status, "{case}: {refused:?}");
     }
+    let fixtures = Scope::Personal.fixtures();
+    let absent = patch(PERSONAL, &query, &owner()).send().await;
+    fixtures
+        .get("file.patch.absent-condition")
+        .assert_answered(&absent, &[]);
     assert_served(&server, ATTACHMENT, &source).await;
 
     let before = current(&server);
     let patched = matching(patch(PERSONAL, &query, &other_writer))
         .send()
         .await;
+    fixtures
+        .get("file.patch")
+        .assert_answered(&patched, &["Last-Modified-Version"]);
     assert_eq!(patched.status, StatusCode::NO_CONTENT, "{patched:?}");
     let version = current(&server);
     assert!(version.get() > before.get(), "{before} -> {version}");

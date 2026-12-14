@@ -2,6 +2,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
+use crate::support::fixtures::Fixture;
 use crate::support::server::{
     Keys, Server, ServerConfig, Uninitialized, OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_USERNAME,
 };
@@ -185,6 +186,7 @@ async fn remember_keeps_the_refresh_token_for_thirty_days() {
         .json(&json!({"username": "owner", "password": PASSWORD, "remember": true}))
         .send()
         .await;
+    Fixture::global(&server, "auth.login").assert_answered(&remembered, &[]);
     assert_eq!(remembered.json()["remember"], true);
     let remembered = issued(&remembered, 30 * DAY);
     let renewal = refresh(&api, &remembered.refresh).await;
@@ -239,6 +241,7 @@ async fn every_failed_login_answers_alike() {
         .sql("update users set locked_until = now() + interval '1 hour' where username = 'locked'");
     let api = server.api();
 
+    let fixture = Fixture::global(&server, "auth.login.refused");
     let mut answers = Vec::new();
     for (username, password) in [
         ("nobody", PASSWORD),
@@ -249,6 +252,7 @@ async fn every_failed_login_answers_alike() {
     ] {
         let answer = login(&api, username, password).await;
         refused(&answer);
+        fixture.assert_answered(&answer, &[]);
         answers.push((username, answer));
     }
     let (_, first) = &answers[0];
@@ -304,13 +308,17 @@ async fn refresh_rotates_and_a_replayed_token_ends_the_session() {
     let api = server.api();
 
     let first = issued(&login(&api, "owner", PASSWORD).await, DAY);
-    let second = renewed(&refresh(&api, &first.refresh).await, DAY);
+    let renewal = refresh(&api, &first.refresh).await;
+    Fixture::global(&server, "auth.refresh").assert_answered(&renewal, &[]);
+    assert_eq!(renewal.json()["remember"], false);
+    let second = renewed(&renewal, DAY);
     assert_ne!(second.access, first.access);
     assert_ne!(second.refresh, first.refresh);
 
     let racing = refresh(&api, &first.refresh).await;
     assert_eq!(racing.status, StatusCode::CONFLICT, "{racing:?}");
     assert_eq!(racing.header("cache-control"), Some("no-store"));
+    Fixture::global(&server, "auth.refresh.reused").assert_answered(&racing, &[]);
     let third = renewed(&refresh(&api, &second.refresh).await, DAY);
 
     server.sql("update refresh_tokens set spent_at = spent_at - interval '31 seconds'");
@@ -329,11 +337,13 @@ async fn logout_revokes_the_session_and_repeats() {
     let api = server.api();
     let pair = issued(&login(&api, "owner", PASSWORD).await, DAY);
     let other = issued(&login(&api, "owner", PASSWORD).await, DAY);
+    let fixture = Fixture::global(&server, "auth.logout");
 
     for _ in 0..2 {
         let answer = logout(&api, &pair.refresh).await;
         assert_eq!(answer.status, StatusCode::NO_CONTENT, "{answer:?}");
         assert_eq!(answer.header("cache-control"), Some("no-store"));
+        fixture.assert_answered(&answer, &[]);
     }
     refused(&refresh(&api, &pair.refresh).await);
     renewed(&refresh(&api, &other.refresh).await, DAY);
@@ -341,6 +351,7 @@ async fn logout_revokes_the_session_and_repeats() {
 
     let unknown = logout(&api, &format!("xor{}", "0".repeat(64))).await;
     assert_eq!(unknown.status, StatusCode::NO_CONTENT, "{unknown:?}");
+    fixture.assert_answered(&unknown, &[]);
 }
 
 #[tokio::test]

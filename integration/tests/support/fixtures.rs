@@ -137,6 +137,55 @@ impl Fixture {
             .next()
             .expect("request path ends in a key")
     }
+
+    pub fn assert_answered(&self, response: &api::Response, varying: &[&str]) {
+        let contract = &self.contract;
+        assert_eq!(
+            response.status, self.response.status,
+            "{contract}: {response:?}"
+        );
+        for (name, value) in &self.response.headers {
+            let answered = response.single(name);
+            if varying.iter().any(|other| other.eq_ignore_ascii_case(name)) {
+                assert!(answered.is_ok(), "{contract} {name}: {answered:?}");
+            } else {
+                assert_eq!(answered, Ok(value.as_str()), "{contract} {name}");
+            }
+        }
+        match &self.response.body {
+            Value::Null => assert!(response.body.is_empty(), "{contract}: {response:?}"),
+            expected if self.response.status.is_success() => assert_eq!(
+                shape(&response.json()),
+                shape(expected),
+                "{contract}: {response:?}"
+            ),
+            expected => assert_eq!(&response.json(), expected, "{contract}: {response:?}"),
+        }
+    }
+}
+
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, field)| (name.clone(), shape(field)))
+                .collect(),
+        ),
+        Value::Array(entries) => {
+            let mut shapes = Vec::new();
+            for entry in entries.iter().map(shape) {
+                if !shapes.contains(&entry) {
+                    shapes.push(entry);
+                }
+            }
+            Value::Array(shapes)
+        }
+        Value::String(_) => json!("string"),
+        Value::Number(_) => json!("number"),
+        Value::Bool(_) => json!("boolean"),
+        Value::Null => json!("null"),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
