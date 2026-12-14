@@ -8,6 +8,7 @@ use crate::support::login::web_session;
 use crate::support::seed::{BOB, GROUP};
 use crate::support::server::{Keys, Server, ServerConfig, StatementLogging};
 use crate::support::services::Services;
+use crate::support::sessions::password_session;
 use crate::support::upload::Upload;
 
 async fn logging_server(services: &Services) -> (StatementLogging<'_>, ApiToken) {
@@ -73,6 +74,37 @@ async fn item_writes() {
             ("group_memberships", "share"),
             ("api_key_all_groups_permissions", "share"),
             ("api_key_group_permissions", "share"),
+            ("object", "update"),
+        ]
+    );
+
+    let session = password_session(&server, "alice").await;
+    let (_, statements) = server
+        .statements_during(personal.patch(&api, &session.access))
+        .await;
+    assert_eq!(
+        locks(&statements),
+        [
+            ("library", "update"),
+            ("users", "share"),
+            ("personal_libraries", "share"),
+            ("sessions", "share"),
+            ("object", "update"),
+        ]
+    );
+    let (_, statements) = server
+        .statements_during(group.patch(&api, &session.access))
+        .await;
+    assert_eq!(
+        locks(&statements),
+        [
+            ("library", "share"),
+            ("library", "update"),
+            ("groups", "share"),
+            ("users", "share"),
+            ("personal_libraries", "share"),
+            ("sessions", "share"),
+            ("group_memberships", "share"),
             ("object", "update"),
         ]
     );
@@ -208,6 +240,55 @@ async fn upload_registration_and_signing() {
             ),
         }
     }
+    let session = password_session(&server, "alice").await;
+    let path = Scope::Personal.library().path("/items/SESS2222/file");
+    server.sql(&format!(
+        r#"insert into object (library_id, kind, key, version, data)
+           values ({}, 'item', 'SESS2222', 0,
+                   '{{"key":"SESS2222","itemType":"attachment","linkMode":"imported_file"}}')"#,
+        Scope::Personal.id()
+    ));
+    let authorized = api
+        .post(&path)
+        .bearer(&session.access)
+        .header("If-None-Match", "*")
+        .form(&[
+            ("md5", "5d41402abc4b2a76b9719d911017c592"),
+            ("filename", "file.txt"),
+            ("filesize", "5"),
+            ("mtime", "1"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let upload = Upload::parse(&authorized.json());
+    let uploaded = upload.send(&api, b"hello").await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let register = api
+        .post(&path)
+        .bearer(&session.access)
+        .form(&[("upload", upload.key.as_str())]);
+    let (response, statements) = server.statements_during(register.send()).await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
+    let session_file_write = [
+        ("library", "update"),
+        ("users", "share"),
+        ("personal_libraries", "share"),
+        ("sessions", "share"),
+        ("api_keys", "share"),
+        ("api_key_user_permissions", "share"),
+    ];
+    assert_eq!(
+        locks(&statements),
+        [
+            &session_file_write[..],
+            &[("pending_uploads", "update")],
+            &session_file_write[..],
+            &[("object", "update")],
+        ]
+        .concat()
+    );
+
     let path = Scope::Personal.library().path("/items/FILE2222/file");
     let (response, statements) = server
         .statements_during(api.get(&path).key(&owner).send())

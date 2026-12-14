@@ -7,7 +7,7 @@ use axum::{
     body::{Body, Bytes, HttpBody},
     extract::{Request, State},
     http::{
-        header::{AUTHORIZATION, RETRY_AFTER},
+        header::{AUTHORIZATION, RETRY_AFTER, WWW_AUTHENTICATE},
         HeaderMap, Method, StatusCode,
     },
     middleware::Next,
@@ -16,7 +16,9 @@ use axum::{
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
+use crate::domain::{
+    Access, AccessToken, LibraryAccess, Permissions, RequestContext, RequestCredential, TokenKind,
+};
 use crate::error::{database_failure, server_error};
 use crate::handlers::auth::{LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH};
 use crate::handlers::web_session;
@@ -231,23 +233,36 @@ fn decode_gzip(
     }
 }
 
-struct PresentedApiKey<'a> {
-    token: &'a str,
-    allow_recovery: bool,
+enum Presented<'a> {
+    ApiKey {
+        token: &'a str,
+        allow_recovery: bool,
+    },
+    Session(&'a str),
 }
 
-fn request_api_key(
+impl<'a> Presented<'a> {
+    fn new(token: &'a str, allow_recovery: bool) -> Self {
+        if token.starts_with(Access::PREFIX) {
+            Self::Session(token)
+        } else {
+            Self::ApiKey {
+                token,
+                allow_recovery,
+            }
+        }
+    }
+}
+
+fn request_credential(
     headers: &HeaderMap,
-) -> Result<Option<PresentedApiKey<'_>>, (StatusCode, &'static str)> {
+) -> Result<Option<Presented<'_>>, (StatusCode, &'static str)> {
     const BEARER: &[u8] = b"bearer";
 
     let zotero_key = headers.get("zotero-api-key");
     if let Some(value) = zotero_key.filter(|value| !value.is_empty()) {
         let token = value.to_str().map_err(|_| INVALID_API_KEY)?;
-        return Ok(Some(PresentedApiKey {
-            token,
-            allow_recovery: true,
-        }));
+        return Ok(Some(Presented::new(token, true)));
     }
 
     let bearer = headers
@@ -270,44 +285,87 @@ fn request_api_key(
             StatusCode::BAD_REQUEST,
             "Invalid Authorization header format",
         ))?;
-    Ok(Some(PresentedApiKey {
-        token,
-        allow_recovery: false,
-    }))
+    Ok(Some(Presented::new(token, false)))
+}
+
+enum Refusal {
+    ApiKey,
+    AccessToken,
+    Database(&'static str, sqlx::Error),
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::ApiKey => INVALID_API_KEY.into_response(),
+            Self::AccessToken => (
+                StatusCode::UNAUTHORIZED,
+                [(WWW_AUTHENTICATE, r#"Bearer error="invalid_token""#)],
+                "invalid access token",
+            )
+                .into_response(),
+            Self::Database(operation, error) => server_error(operation, error),
+        }
+    }
 }
 
 async fn authenticate_request(
     state: &AppState,
-    PresentedApiKey {
-        token,
-        allow_recovery,
-    }: PresentedApiKey<'_>,
-) -> sqlx::Result<Option<RequestContext>> {
+    presented: Presented<'_>,
+) -> Result<RequestContext, Refusal> {
+    let (token, allow_recovery) = match presented {
+        Presented::Session(token) => {
+            let token = AccessToken::parse(token).ok_or(Refusal::AccessToken)?;
+            return match store::authenticate_access_token(&state.pool, &token).await {
+                Ok(Some((session, principal))) => Ok(RequestContext {
+                    credential: RequestCredential::Session(session),
+                    principal,
+                    permissions: Permissions::FULL,
+                    api_key_id: None,
+                }),
+                Ok(None) => Err(Refusal::AccessToken),
+                Err(error) => Err(Refusal::Database("session authentication", error)),
+            };
+        }
+        Presented::ApiKey {
+            token,
+            allow_recovery,
+        } => (token, allow_recovery),
+    };
     let digest = Sha256::digest(token.as_bytes());
     let recovery_grant = if allow_recovery {
         state.config.recovery_grant(&digest)
     } else {
         None
     };
-    if let Some((owner, permissions)) = recovery_grant {
-        return Ok(store::recovery_principal(&state.pool, owner)
-            .await?
-            .map(|principal| RequestContext {
-                credential: RequestCredential::ApiKey(token.to_owned()),
-                principal,
-                permissions,
-                api_key_id: None,
-            }));
+    let context = if let Some((owner, permissions)) = recovery_grant {
+        store::recovery_principal(&state.pool, owner)
+            .await
+            .map(|principal| {
+                principal.map(|principal| RequestContext {
+                    credential: RequestCredential::ApiKey(token.to_owned()),
+                    principal,
+                    permissions,
+                    api_key_id: None,
+                })
+            })
+    } else {
+        store::authenticate_api_key(&state.pool, digest.as_slice())
+            .await
+            .map(|found| {
+                found.map(|(api_key_id, principal, permissions)| RequestContext {
+                    credential: RequestCredential::ApiKey(token.to_owned()),
+                    principal,
+                    permissions,
+                    api_key_id: Some(api_key_id),
+                })
+            })
+    };
+    match context {
+        Ok(Some(context)) => Ok(context),
+        Ok(None) => Err(Refusal::ApiKey),
+        Err(error) => Err(Refusal::Database("API key authentication", error)),
     }
-
-    Ok(store::authenticate_api_key(&state.pool, digest.as_slice())
-        .await?
-        .map(|(api_key_id, principal, permissions)| RequestContext {
-            credential: RequestCredential::ApiKey(token.to_owned()),
-            principal,
-            permissions,
-            api_key_id: Some(api_key_id),
-        }))
 }
 
 enum LibraryAccessError {
@@ -555,11 +613,10 @@ pub(crate) async fn log_and_auth(
                 axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::DELETE
             ));
     let context = if !is_bootstrap || is_public_metadata {
-        match request_api_key(&parts.headers) {
-            Ok(Some(key)) => match authenticate_request(&state, key).await {
-                Ok(Some(context)) => Some(context),
-                Ok(None) => return INVALID_API_KEY.into_response(),
-                Err(error) => return server_error("API key authentication", error),
+        match request_credential(&parts.headers) {
+            Ok(Some(presented)) => match authenticate_request(&state, presented).await {
+                Ok(context) => Some(context),
+                Err(refusal) => return refusal.into_response(),
             },
             Ok(None) if is_public_metadata => None,
             Ok(None) => return INVALID_API_KEY.into_response(),

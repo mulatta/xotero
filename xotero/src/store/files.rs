@@ -3,7 +3,9 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
 use crate::config::Config;
-use crate::domain::{GroupId, LibraryAccess, LibraryId, RequestContext, RequestCredential, UserId};
+use crate::domain::{
+    GroupId, LibraryAccess, LibraryId, RequestContext, RequestCredential, SessionId, UserId,
+};
 
 use super::is_stored_file_attachment;
 use super::mutation_authority::{Credential, FileMode, Permission};
@@ -81,9 +83,7 @@ pub enum PendingUploadState {
 pub struct PendingUpload {
     pub library_id: LibraryId,
     pub group_id: Option<GroupId>,
-    pub authorizer_key_hash: Vec<u8>,
-    pub bootstrap_user_id: Option<UserId>,
-    pub web_session_hash: Option<Vec<u8>>,
+    pub authorizer: UploadAuthorizer,
     pub item_key: String,
     pub expected_md5: Option<String>,
     pub blob_key: String,
@@ -100,16 +100,119 @@ fn staging_key(blob_key: &str) -> String {
     format!("{blob_key}.post")
 }
 
+struct AuthorizerColumns<'a> {
+    key_hash: Option<&'a [u8]>,
+    bootstrap_user_id: Option<i64>,
+    web_session_hash: Option<&'a [u8]>,
+    session_id: Option<i64>,
+}
+
+#[derive(Clone)]
+pub enum UploadAuthorizer {
+    Key {
+        hash: Vec<u8>,
+        bootstrap_user_id: Option<UserId>,
+    },
+    WebSession {
+        key_hash: Vec<u8>,
+        session_hash: Vec<u8>,
+    },
+    Session(SessionId),
+}
+
+impl UploadAuthorizer {
+    fn credential(&self, caller: &RequestCredential) -> Option<Credential<'_>> {
+        match (self, caller) {
+            (
+                Self::Key {
+                    hash,
+                    bootstrap_user_id,
+                },
+                RequestCredential::ApiKey(_),
+            ) => Some(Credential::Key {
+                hash,
+                bootstrap_user_id: *bootstrap_user_id,
+            }),
+            (
+                Self::WebSession {
+                    key_hash,
+                    session_hash,
+                },
+                RequestCredential::WebSession { proof, .. },
+            ) if session_hash.as_slice() == proof.token.as_slice() => Some(Credential::Key {
+                hash: key_hash,
+                bootstrap_user_id: None,
+            }),
+            (Self::Session(authorizer), RequestCredential::Session(session))
+                if authorizer == session =>
+            {
+                Some(Credential::Session(*authorizer))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn admits(&self, caller: &RequestCredential) -> bool {
+        self.credential(caller).is_some()
+    }
+
+    fn columns(&self) -> AuthorizerColumns<'_> {
+        let none = AuthorizerColumns {
+            key_hash: None,
+            bootstrap_user_id: None,
+            web_session_hash: None,
+            session_id: None,
+        };
+        match self {
+            Self::Key {
+                hash,
+                bootstrap_user_id,
+            } => AuthorizerColumns {
+                key_hash: Some(hash),
+                bootstrap_user_id: bootstrap_user_id.map(UserId::get),
+                ..none
+            },
+            Self::WebSession {
+                key_hash,
+                session_hash,
+            } => AuthorizerColumns {
+                key_hash: Some(key_hash),
+                web_session_hash: Some(session_hash),
+                ..none
+            },
+            Self::Session(session) => AuthorizerColumns {
+                session_id: Some(session.get()),
+                ..none
+            },
+        }
+    }
+
+    fn from_row(row: &PgRow) -> Self {
+        let key_hash: Option<Vec<u8>> = row.get("authorizer_key_hash");
+        let session_hash: Option<Vec<u8>> = row.get("web_session_hash");
+        let session: Option<i64> = row.get("session_id");
+        match (key_hash, session_hash, session) {
+            (Some(key_hash), Some(session_hash), None) => Self::WebSession {
+                key_hash,
+                session_hash,
+            },
+            (Some(hash), None, None) => Self::Key {
+                hash,
+                bootstrap_user_id: row
+                    .get::<Option<i64>, _>("bootstrap_user_id")
+                    .map(|id| UserId::new(id).expect("pending upload user IDs are positive")),
+            },
+            (None, None, Some(session)) => Self::Session(
+                SessionId::new(session).expect("pending upload session IDs are positive"),
+            ),
+            _ => unreachable!("pending upload authorizer constraint"),
+        }
+    }
+}
+
 impl PendingUpload {
     fn authorizer(&self, context: &RequestContext) -> Option<Credential<'_>> {
-        let session_hash = match &context.credential {
-            RequestCredential::ApiKey(_) => None,
-            RequestCredential::WebSession { proof, .. } => Some(proof.token.as_slice()),
-        };
-        (self.web_session_hash.as_deref() == session_hash).then_some(Credential {
-            hash: &self.authorizer_key_hash,
-            bootstrap_user_id: self.bootstrap_user_id,
-        })
+        self.authorizer.credential(&context.credential)
     }
 
     pub(crate) fn staging_key(&self) -> String {
@@ -283,21 +386,16 @@ pub(super) async fn remove_file_reference(
 const PENDING_UPLOAD_COLUMNS: &str = "\
     library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
     item_key, expected_md5, blob_key, md5, upload_md5, filename, filesize, \
-    mtime, compressed, state, web_session_hash";
+    mtime, compressed, state, web_session_hash, session_id";
 
 fn pending_upload_from_row(row: PgRow) -> PendingUpload {
-    let bootstrap_user_id = row
-        .get::<Option<i64>, _>("bootstrap_user_id")
-        .map(|id| UserId::new(id).expect("pending upload user IDs are positive"));
     PendingUpload {
         library_id: LibraryId::new(row.get("library_id"))
             .expect("pending upload library IDs are positive"),
         group_id: row
             .get::<Option<i64>, _>("group_id")
             .map(|id| GroupId::new(id).expect("pending upload group IDs are positive")),
-        authorizer_key_hash: row.get("authorizer_key_hash"),
-        bootstrap_user_id,
-        web_session_hash: row.get("web_session_hash"),
+        authorizer: UploadAuthorizer::from_row(&row),
         item_key: row.get("item_key"),
         expected_md5: row.get("expected_md5"),
         blob_key: row.get("blob_key"),
@@ -323,21 +421,22 @@ pub async fn create_pending_upload(
     token_hash: &[u8],
     upload: &PendingUpload,
 ) -> sqlx::Result<()> {
+    let authorizer = upload.authorizer.columns();
     sqlx::query(
         "insert into pending_uploads ( \
              token_hash, library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
              item_key, expected_md5, blob_key, md5, upload_md5, filename, \
-             filesize, mtime, compressed, web_session_hash, state \
+             filesize, mtime, compressed, web_session_hash, session_id, state \
          ) values ( \
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
              'authorized' \
          )",
     )
     .bind(token_hash)
     .bind(upload.library_id.get())
     .bind(upload.group_id.map(GroupId::get))
-    .bind(&upload.authorizer_key_hash)
-    .bind(upload.bootstrap_user_id.map(UserId::get))
+    .bind(authorizer.key_hash)
+    .bind(authorizer.bootstrap_user_id)
     .bind(&upload.item_key)
     .bind(&upload.expected_md5)
     .bind(&upload.blob_key)
@@ -347,7 +446,8 @@ pub async fn create_pending_upload(
     .bind(upload.filesize)
     .bind(upload.mtime)
     .bind(upload.compressed)
-    .bind(&upload.web_session_hash)
+    .bind(authorizer.web_session_hash)
+    .bind(authorizer.session_id)
     .execute(pool)
     .await?;
     Ok(())

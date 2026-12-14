@@ -270,31 +270,46 @@ pub async fn logout_session(pool: &PgPool, presented: &RefreshToken) -> sqlx::Re
     tx.commit().await
 }
 
-#[expect(dead_code, reason = "P6b authenticates requests with access tokens")]
+const LIVE_SESSION: &str = "\
+    select s.id as session_id, u.id as user_id, u.username, u.display_name, pl.library_id \
+    from sessions s \
+    join users u on u.id = s.user_id \
+    join personal_libraries pl on pl.user_id = u.id \
+    join library l on l.id = pl.library_id and l.kind = pl.library_kind \
+    where s.revoked_at is null and s.expires_at > clock_timestamp() \
+      and u.disabled_at is null and l.kind = 'personal'";
+
+fn session_from_row(row: &sqlx::postgres::PgRow) -> sqlx::Result<(SessionId, Principal)> {
+    let raw = row.get::<i64, _>("session_id");
+    let session = SessionId::new(raw)
+        .ok_or_else(|| sqlx::Error::Protocol(format!("invalid session ID {raw}")))?;
+    Ok((session, principal_from_row(row)?))
+}
+
 pub async fn authenticate_access_token<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     token: &AccessToken,
 ) -> sqlx::Result<Option<(SessionId, Principal)>> {
-    let row = sqlx::query(
-        "select s.id as session_id, u.id as user_id, u.username, u.display_name, pl.library_id \
-         from sessions s \
-         join users u on u.id = s.user_id \
-         join personal_libraries pl on pl.user_id = u.id \
-         join library l on l.id = pl.library_id and l.kind = pl.library_kind \
-         where s.access_hash = $1 and s.revoked_at is null \
-           and s.expires_at > clock_timestamp() \
-           and s.access_expires_at > clock_timestamp() \
-           and u.disabled_at is null and l.kind = 'personal'",
-    )
+    sqlx::query(&format!(
+        "{LIVE_SESSION} and s.access_hash = $1 and s.access_expires_at > clock_timestamp()"
+    ))
     .bind(token.digest().as_slice())
     .fetch_optional(executor)
-    .await?;
-    row.as_ref()
-        .map(|row| {
-            let raw = row.get::<i64, _>("session_id");
-            let session = SessionId::new(raw)
-                .ok_or_else(|| sqlx::Error::Protocol(format!("invalid session ID {raw}")))?;
-            Ok((session, principal_from_row(row)?))
-        })
+    .await?
+    .as_ref()
+    .map(session_from_row)
+    .transpose()
+}
+
+pub async fn session_principal<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    session: SessionId,
+) -> sqlx::Result<Option<Principal>> {
+    sqlx::query(&format!("{LIVE_SESSION} and s.id = $1"))
+        .bind(session.get())
+        .fetch_optional(executor)
+        .await?
+        .as_ref()
+        .map(|row| session_from_row(row).map(|(_, principal)| principal))
         .transpose()
 }

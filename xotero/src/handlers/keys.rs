@@ -51,8 +51,12 @@ pub(crate) async fn key_current(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
 ) -> Response {
-    let crate::domain::RequestCredential::ApiKey(token) = context.credential else {
-        return StatusCode::FORBIDDEN.into_response();
+    let key = match context.credential {
+        crate::domain::RequestCredential::ApiKey(token) => Some(token),
+        crate::domain::RequestCredential::Session(_) => None,
+        crate::domain::RequestCredential::WebSession { .. } => {
+            return StatusCode::FORBIDDEN.into_response();
+        }
     };
     let group_grants = match context.api_key_id {
         Some(api_key_id) => match store::api_key_group_grants(&state.pool, api_key_id).await {
@@ -66,14 +70,18 @@ pub(crate) async fn key_current(
         }],
         None => Vec::new(),
     };
-    Json(json!({
-        "key": token,
-        "userID": context.principal.user_id.get(),
-        "username": context.principal.username,
-        "displayName": context.principal.display_name,
-        "access": access_payload(context.permissions, &group_grants),
-    }))
-    .into_response()
+    let mut current = Map::new();
+    if let Some(key) = key {
+        current.insert("key".into(), Value::String(key));
+    }
+    current.insert("userID".into(), context.principal.user_id.get().into());
+    current.insert("username".into(), context.principal.username.into());
+    current.insert("displayName".into(), context.principal.display_name.into());
+    current.insert(
+        "access".into(),
+        access_payload(context.permissions, &group_grants),
+    );
+    Json(Value::Object(current)).into_response()
 }
 
 fn failure() -> Response {

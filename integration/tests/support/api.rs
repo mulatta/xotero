@@ -65,6 +65,13 @@ impl Request {
         Self(self.0.header("Zotero-API-Key", token.as_str()))
     }
 
+    pub fn bearer(self, token: &ApiToken) -> Self {
+        Self(
+            self.0
+                .header("Authorization", format!("Bearer {}", token.as_str())),
+        )
+    }
+
     pub fn header(self, name: &str, value: &str) -> Self {
         Self(self.0.header(name, value))
     }

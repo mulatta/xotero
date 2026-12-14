@@ -21,6 +21,7 @@ mod perf;
 mod queries;
 mod registration;
 mod selection;
+mod session_credential;
 mod sessions;
 mod settings;
 mod sql_counts;

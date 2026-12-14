@@ -4,7 +4,7 @@ use sqlx::PgConnection;
 use crate::config::Config;
 use crate::domain::{
     ApiKeyId, LibraryAccess, LibraryId, Permissions, Principal, RequestContext, RequestCredential,
-    UserId,
+    SessionId, UserId,
 };
 
 use super::web_sessions::SessionCandidate;
@@ -28,9 +28,12 @@ pub(super) enum FileMode<'a> {
     Write(Option<Credential<'a>>),
 }
 
-pub(super) struct Credential<'a> {
-    pub hash: &'a [u8],
-    pub bootstrap_user_id: Option<UserId>,
+pub(super) enum Credential<'a> {
+    Key {
+        hash: &'a [u8],
+        bootstrap_user_id: Option<UserId>,
+    },
+    Session(SessionId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,20 +59,38 @@ impl Credential<'_> {
         conn: &mut PgConnection,
         config: &Config,
     ) -> sqlx::Result<Option<(Identity, Permissions)>> {
-        if let Some(user) = self.bootstrap_user_id {
-            let Some((owner, permissions)) = config.recovery_grant(self.hash) else {
-                return Ok(None);
-            };
-            if user != owner {
-                return Ok(None);
+        match *self {
+            Self::Key {
+                hash,
+                bootstrap_user_id: Some(user),
+            } => {
+                let Some((owner, permissions)) = config.recovery_grant(hash) else {
+                    return Ok(None);
+                };
+                if user != owner {
+                    return Ok(None);
+                }
+                Ok(super::recovery_principal(conn, owner)
+                    .await?
+                    .map(|principal| (Identity::new(None, &principal), permissions)))
             }
-            return Ok(super::recovery_principal(conn, owner)
+            Self::Key {
+                hash,
+                bootstrap_user_id: None,
+            } => Ok(super::authenticate_api_key(conn, hash).await?.map(
+                |(key, principal, permissions)| (Identity::new(Some(key), &principal), permissions),
+            )),
+            Self::Session(session) => Ok(super::auth::session_principal(conn, session)
                 .await?
-                .map(|principal| (Identity::new(None, &principal), permissions)));
+                .map(|principal| (Identity::new(None, &principal), Permissions::FULL))),
         }
-        Ok(super::authenticate_api_key(conn, self.hash).await?.map(
-            |(key, principal, permissions)| (Identity::new(Some(key), &principal), permissions),
-        ))
+    }
+
+    fn session(&self) -> Option<i64> {
+        match self {
+            Self::Key { .. } => None,
+            Self::Session(session) => Some(session.get()),
+        }
     }
 }
 
@@ -84,8 +105,17 @@ impl MutationProof<'_> {
         let context = self.context;
         let access = self.access;
         let caller = Identity::new(context.api_key_id, &context.principal);
-        let (hash, session) = match &context.credential {
-            RequestCredential::ApiKey(token) => (Sha256::digest(token.as_bytes()).into(), None),
+        let digest: [u8; 32];
+        let (credential, session) = match &context.credential {
+            RequestCredential::ApiKey(token) => {
+                digest = Sha256::digest(token.as_bytes()).into();
+                let credential = Credential::Key {
+                    hash: &digest,
+                    bootstrap_user_id: caller.key.is_none().then_some(caller.user),
+                };
+                (credential, None)
+            }
+            RequestCredential::Session(session) => (Credential::Session(*session), None),
             RequestCredential::WebSession { proof, key_digest } => {
                 if matches!(permission, Permission::LibraryWrite)
                     && (proof.csrf.is_none() || proof.origin != self.config.web_origin)
@@ -101,12 +131,12 @@ impl MutationProof<'_> {
                 {
                     return Ok(None);
                 }
-                (*key_digest, Some((proof, candidate)))
+                let credential = Credential::Key {
+                    hash: key_digest,
+                    bootstrap_user_id: None,
+                };
+                (credential, Some((proof, candidate)))
             }
-        };
-        let credential = Credential {
-            hash: &hash,
-            bootstrap_user_id: caller.key.is_none().then_some(caller.user),
         };
         let mut credentials = vec![(&credential, caller)];
         let expected_owner = match (&permission, access.group_id) {
@@ -203,6 +233,22 @@ impl MutationProof<'_> {
         ] {
             let rows = sqlx::query(query).bind(ids).fetch_all(&mut *conn).await?;
             if rows.len() != ids.len() {
+                return Ok(None);
+            }
+        }
+        let mut sessions: Vec<i64> = credentials
+            .iter()
+            .filter_map(|(credential, _)| credential.session())
+            .collect();
+        sessions.sort_unstable();
+        sessions.dedup();
+        if !sessions.is_empty() {
+            let rows =
+                sqlx::query("select id from sessions where id = any($1) order by id for share")
+                    .bind(&sessions)
+                    .fetch_all(&mut *conn)
+                    .await?;
+            if rows.len() != sessions.len() {
                 return Ok(None);
             }
         }
