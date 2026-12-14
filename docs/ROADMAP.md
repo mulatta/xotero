@@ -336,13 +336,10 @@ What remains:
   verification at an interval, and the federated-only setting. A session
   already records how the user logged in and when it was last verified, so
   federated login adds no migration of sessions.
-- [ ] `POST /xotero/admin/users` creates no account and always answers
-  `409`, because it takes no password. Decide whether to remove the route
-  or keep it for federated login.
 - [ ] Federated login must widen `xotero_has_sign_in_method` to count a
   linked identity, refuse again to unlink an account's last way to sign
-  in, and allow `xotero init` and the administration route to create an
-  account with an identity alone.
+  in, allow `xotero init` to create an account with an identity alone,
+  and add an administration route that creates such an account.
 - [ ] Self-registration behind a setting, which ADR 0008 names, does not
   exist. An invitation is the only way to add a user with a password.
 - [ ] The [contract data](../contracts/data/web-api.json) marks most

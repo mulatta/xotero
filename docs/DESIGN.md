@@ -113,8 +113,8 @@ Accounts come from two places, and both give the account a password.
   password on xotero's invitation page, and that request creates the
   account.
 
-`POST /xotero/admin/users` creates no account and answers `409`. An account
-that an earlier version created with an external identity and no password
+No administration route creates an account. An account that an earlier
+version created with an external identity and no password
 stays in the database, and `xotero user set-password` gives it a password.
 
 `xotero user set-password` replaces a password. It clears the login lock

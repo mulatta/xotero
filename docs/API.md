@@ -427,7 +427,6 @@ access token in either header.
 | Request | Body | Response |
 | --- | --- | --- |
 | `GET /xotero/admin/users` | None | `200` with an array of users. |
-| `POST /xotero/admin/users` | Any | `409` with an empty body. The route creates no account. |
 | `PATCH /xotero/admin/users/<id>` | `displayName`, `disabled`, or both | `204`. `404`. `409`. |
 | `PUT /xotero/admin/users/<id>/instance-admin` | `enabled` | `204`. `404`. `409`. |
 | `POST /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. `409` when the identity belongs to another user. |
@@ -440,10 +439,8 @@ A user record has `userID`, `libraryID`, `username`, `displayName`,
 `disabled` and `instanceAdmin`. Bodies are JSON. A malformed body, an
 unknown field or a malformed ID returns `400`.
 
-- `POST /xotero/admin/users` creates no account. A person signs in with a
-  password only, and the route takes none, so it answers `409` to an
-  instance administrator whatever the body holds. Create an account with
-  an [invitation](#invitations).
+- No administration route creates an account. Create one with an
+  [invitation](#invitations).
 - Disabling a user revokes the user's sessions and API keys. Enabling the
   user again restores neither. Unlinking an identity revokes nothing.
 - `409` protects reachability. xotero keeps one enabled instance

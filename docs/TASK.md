@@ -40,11 +40,9 @@ The open items are independent of each other.
 1. Correct the contract entry for the personal file patch route, and
    assert the response headers that keep the login and account entries
    partly proven.
-2. Decide whether `POST /xotero/admin/users`, which now creates no
-   account, is removed or kept for federated login.
-3. Show the time of the last password change and of a key's last use on
+2. Show the time of the last password change and of a key's last use on
    the account page.
-4. Check a connection limit for the stream at the proxy.
+3. Check a connection limit for the stream at the proxy.
 
 Federated login follows alpha as a beta entry condition. It lets an account
 with an external identity and no password sign in.
