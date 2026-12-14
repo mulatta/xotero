@@ -1,4 +1,5 @@
 mod body_budget;
+mod bucket_contract;
 mod collection_hierarchy;
 mod cors;
 mod file_contracts;
@@ -11,6 +12,7 @@ mod items;
 mod key_expiry;
 mod keys;
 mod listing_conditions;
+mod lock_order;
 mod login;
 mod metadata;
 mod passwords;

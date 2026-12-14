@@ -3065,6 +3065,7 @@ dependencies = [
  "libc",
  "md-5",
  "reqwest",
+ "rust-s3",
  "serde_json",
  "sha2",
  "tokio",

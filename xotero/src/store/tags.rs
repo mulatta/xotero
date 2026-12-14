@@ -2,6 +2,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row};
 
 use crate::{domain::LibraryId, query::TagQuery};
 
+use super::mutation_authority::Permission;
 use super::objects::{escape_like, push_item_filters};
 use super::{guarded_version, no_change, Outcome};
 
@@ -127,7 +128,8 @@ pub async fn delete_tags(
 ) -> sqlx::Result<Outcome<i64>> {
     let library_id = proof.access.library_id;
     let mut tx = pool.begin().await?;
-    if super::mutation_authority::lock_mutation_authority(&mut tx, &proof)
+    if proof
+        .lock_authority(&mut tx, Permission::LibraryWrite)
         .await?
         .is_none()
     {
