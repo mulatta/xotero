@@ -528,8 +528,16 @@ pub(crate) fn router(state: AppState) -> Router {
             "/xotero/admin/groups/{id}/owner",
             post(crate::handlers::groups::manage),
         )
-        .route("/xotero/me/keys", get(manage).post(manage))
-        .route("/xotero/me/keys/{id}", route_delete(manage))
+        .route(
+            "/xotero/me/keys",
+            get(manage)
+                .post(manage)
+                .layer(data_api_cors().allow_methods([Method::GET, Method::POST])),
+        )
+        .route(
+            "/xotero/me/keys/{id}",
+            route_delete(manage).layer(data_api_cors().allow_methods([Method::DELETE])),
+        )
         .route("/xotero/admin/users/{id}/keys", get(manage))
         .route(
             "/xotero/admin/users/{id}/keys/{keyId}",

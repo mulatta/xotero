@@ -4,7 +4,8 @@ use sqlx::{PgPool, Row};
 use super::audit::{append_key, AuditOutcome};
 use super::web_sessions::{admin_guard_with_key, AdminDenial, SessionCandidate};
 use crate::domain::{
-    AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, UserId, WebSessionProof,
+    AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, SessionId, UserId,
+    WebSessionProof,
 };
 
 pub async fn deny_key(
@@ -55,6 +56,12 @@ pub async fn admin_key_guard<'a>(
     }))
 }
 
+enum Issuer {
+    Cookie(SessionCandidate),
+    Login(SessionId),
+    Key,
+}
+
 #[derive(Clone, Copy)]
 pub enum ApiKeyTarget {
     None,
@@ -70,13 +77,31 @@ pub async fn key_guard<'a>(
     creation: Option<CreateKey>,
 ) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
     let mut tx = pool.begin().await?;
-    let (session, key, user, library) = match proof {
+    let (issuer, key, user, library) = match proof {
         KeyProof::Session(proof) => {
             let Some(candidate) = SessionCandidate::discover(&mut tx, proof).await? else {
                 return Ok(Err(AdminDenial::Unauthenticated));
             };
             let binding = (candidate.key, candidate.user(), candidate.library());
-            (Some(candidate), binding.0, binding.1, binding.2)
+            (
+                Issuer::Cookie(candidate),
+                Some(binding.0),
+                binding.1,
+                binding.2,
+            )
+        }
+        KeyProof::Access(token) => {
+            let Some((session, principal)) =
+                super::authenticate_access_token(&mut *tx, token).await?
+            else {
+                return Ok(Err(AdminDenial::Unauthenticated));
+            };
+            (
+                Issuer::Login(session),
+                None,
+                principal.user_id.get(),
+                principal.library_id.get(),
+            )
         }
         KeyProof::Database(hash) => {
             let Some((key, principal, _)) = super::authenticate_api_key(&mut *tx, hash).await?
@@ -84,17 +109,18 @@ pub async fn key_guard<'a>(
                 return Ok(Err(AdminDenial::Unauthenticated));
             };
             (
-                None,
-                key.get(),
+                Issuer::Key,
+                Some(key.get()),
                 principal.user_id.get(),
                 principal.library_id.get(),
             )
         }
     };
+    let by_key = matches!(issuer, Issuer::Key);
     let target = match target {
         ApiKeyTarget::None => None,
         ApiKeyTarget::Named(key) => Some(key),
-        ApiKeyTarget::Current => ApiKeyId::new(key),
+        ApiKeyTarget::Current => key.and_then(ApiKeyId::new),
     };
     // Requested scopes determine a complete lock plan before taking any row
     // locks. A changed group binding is denied, never chased after a wait.
@@ -158,12 +184,19 @@ pub async fn key_guard<'a>(
     if !ownership {
         return Ok(Err(AdminDenial::Unauthenticated));
     }
-    if let Some(session) = &session {
-        if !session.lock_identity(&mut tx).await? {
-            return Ok(Err(AdminDenial::Unauthenticated));
-        }
+    let identified = match &issuer {
+        Issuer::Cookie(candidate) => candidate.lock_identity(&mut tx).await?,
+        Issuer::Login(session) => sqlx::query("select id from sessions where id=$1 for share")
+            .bind(session.get())
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some(),
+        Issuer::Key => true,
+    };
+    if !identified {
+        return Ok(Err(AdminDenial::Unauthenticated));
     }
-    let mut keys = vec![key];
+    let mut keys: Vec<i64> = key.into_iter().collect();
     keys.extend(target.map(ApiKeyId::get));
     keys.sort_unstable();
     keys.dedup();
@@ -214,16 +247,27 @@ pub async fn key_guard<'a>(
     .await?;
     // Session validation may itself wait, so all permission reads below are
     // fresh and only positively locked optional grants can contribute.
-    match (proof, &session) {
-        (KeyProof::Session(proof), Some(session)) => {
+    match (proof, &issuer) {
+        (KeyProof::Session(proof), Issuer::Cookie(session)) => {
             if let Err(denial) = session.validate(&mut tx, proof, audit).await? {
                 return Ok(Err(denial));
             }
         }
-        (KeyProof::Database(hash), None) => {
+        (KeyProof::Access(token), Issuer::Login(session)) => {
+            let current = super::authenticate_access_token(&mut *tx, token).await?;
+            if !current.is_some_and(|(id, principal)| {
+                id == *session
+                    && principal.user_id.get() == user
+                    && principal.library_id.get() == library
+            }) {
+                return Ok(Err(AdminDenial::Unauthenticated));
+            }
+            audit.actor = UserId::new(user);
+        }
+        (KeyProof::Database(hash), Issuer::Key) => {
             let current = super::authenticate_api_key(&mut *tx, hash).await?;
             if !current.is_some_and(|(id, principal, _)| {
-                id.get() == key
+                Some(id.get()) == key
                     && principal.user_id.get() == user
                     && principal.library_id.get() == library
             }) || personal.is_none()
@@ -244,7 +288,7 @@ pub async fn key_guard<'a>(
     }
     audit.subject = UserId::new(user);
     if let Some(input) = &creation {
-        if session.is_none() {
+        if by_key {
             let current = sqlx::query(
                 "select library,notes,write,files from api_key_user_permissions where api_key_id=$1",
             )
@@ -282,8 +326,8 @@ pub async fn key_guard<'a>(
                 &mut *tx,
                 group_id,
                 user_id,
-                ApiKeyId::new(key).filter(|_| session.is_none()),
-                session.as_ref().map(|_| Permissions::recovery(true)),
+                key.and_then(ApiKeyId::new).filter(|_| by_key),
+                (!by_key).then_some(Permissions::recovery(true)),
                 (all.is_some(), explicit.contains(&group.group_id)),
             )
             .await?;
@@ -296,7 +340,7 @@ pub async fn key_guard<'a>(
             // Explicit write bypasses group editing policy in the data API.
             // Converting a policy-limited wildcard would escape future policy
             // tightening even if the issuer can write at this instant.
-            if session.is_none() && group.write {
+            if by_key && group.write {
                 let inherited: bool = sqlx::query_scalar(
                     "select exists(select 1 from api_key_group_permissions \
                      where api_key_id=$1 and group_id=$2 and library and write)",
@@ -321,6 +365,16 @@ pub async fn key_guard<'a>(
     }))
 }
 
+fn rfc3339(micros: i64) -> sqlx::Result<String> {
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000)
+        .ok()
+        .and_then(|at| {
+            at.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .ok_or_else(|| sqlx::Error::Protocol("unformattable key time".into()))
+}
+
 impl KeyGuard<'_> {
     pub async fn admit(self) -> sqlx::Result<()> {
         self.tx.commit().await
@@ -328,7 +382,9 @@ impl KeyGuard<'_> {
 
     async fn metadata(&mut self, key: Option<ApiKeyId>) -> sqlx::Result<Vec<Value>> {
         let rows = sqlx::query(
-            "select k.id,k.name,k.created_at::text,k.revoked_at::text,k.expires_at::text, \
+            "select k.id,k.name,(extract(epoch from k.created_at)*1000000)::bigint as created_at, \
+             (extract(epoch from k.revoked_at)*1000000)::bigint as revoked_at, \
+             (extract(epoch from k.expires_at)*1000000)::bigint as expires_at, \
              p.library,p.notes,p.write,p.files, \
              coalesce(a.library,false) as all_library,coalesce(a.write,false) as all_write \
              from api_keys k join api_key_user_permissions p on p.api_key_id=k.id \
@@ -361,9 +417,9 @@ impl KeyGuard<'_> {
                 .collect();
             metadata.push(json!({
                 "id":id,"name":row.get::<String,_>("name"),
-                "createdAt":row.get::<String,_>("created_at"),
-                "revokedAt":row.get::<Option<String>,_>("revoked_at"),
-                "expiresAt":row.get::<Option<String>,_>("expires_at"),
+                "createdAt":rfc3339(row.get("created_at"))?,
+                "revokedAt":row.get::<Option<i64>,_>("revoked_at").map(rfc3339).transpose()?,
+                "expiresAt":row.get::<Option<i64>,_>("expires_at").map(rfc3339).transpose()?,
                 "access":{"user":{
                     "library":row.get::<bool,_>("library"),"notes":row.get::<bool,_>("notes"),
                     "write":row.get::<bool,_>("write"),"files":row.get::<bool,_>("files")

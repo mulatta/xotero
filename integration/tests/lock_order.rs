@@ -309,3 +309,97 @@ async fn upload_registration_and_signing() {
     assert_eq!(download.status, StatusCode::OK, "{download:?}");
     assert_eq!(download.body, b"hello");
 }
+
+#[tokio::test]
+async fn key_revocation() {
+    let services = Services::dedicated().await;
+    let (server, key) = logging_server(&services).await;
+    let api = server.api();
+    let scope = json!({
+        "user": {"library": true, "notes": false, "write": false, "files": false},
+        "groups": {"all": {"library": false, "write": false}, "individual": []}
+    });
+    server.sql("select setval(pg_get_serial_sequence('api_keys', 'id'), 8000)");
+    let mut targets = Vec::new();
+    for name in ["Key target", "Session target", "Cookie target"] {
+        let issued = api
+            .post("/xotero/me/keys")
+            .key(&key)
+            .json(&json!({"name": name, "access": scope}))
+            .send()
+            .await;
+        assert_eq!(issued.status, StatusCode::CREATED, "{issued:?}");
+        targets.push(issued.json()["id"].as_i64().expect("issued key ID"));
+    }
+    let session = password_session(&server, "alice").await;
+    let origin = server.public_url();
+    let (cookies, csrf) = web_session(&api, &origin).await;
+    let path = |id: i64| format!("/xotero/me/keys/{id}");
+
+    let (response, statements) = server
+        .statements_during(api.delete(&path(targets[0])).key(&key).send())
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
+    let by_key = locks(&statements);
+    let (response, statements) = server
+        .statements_during(api.delete(&path(targets[1])).bearer(&session.access).send())
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
+    let by_session = locks(&statements);
+    let (response, statements) = server
+        .statements_during(
+            api.delete(&path(targets[2]))
+                .header("Origin", &origin)
+                .header("Cookie", &cookies)
+                .header("X-Xotero-CSRF", &csrf)
+                .send(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
+    let by_cookie = locks(&statements);
+
+    let before = [
+        ("library", "share"),
+        ("groups", "share"),
+        ("users", "share"),
+        ("personal_libraries", "share"),
+    ];
+    let grants = [
+        ("api_key_user_permissions", "share"),
+        ("group_memberships", "share"),
+        ("api_key_all_groups_permissions", "share"),
+        ("api_key_group_permissions", "share"),
+    ];
+    assert_eq!(
+        by_key,
+        [
+            &before[..],
+            &[("api_keys", "share"), ("api_keys", "update")],
+            &grants[..],
+        ]
+        .concat()
+    );
+    assert_eq!(
+        by_session,
+        [
+            &before[..],
+            &[("sessions", "share"), ("api_keys", "update")],
+            &grants[..],
+        ]
+        .concat()
+    );
+    assert_eq!(
+        by_cookie,
+        [
+            &before[..],
+            &[
+                ("external_identities", "share"),
+                ("api_keys", "update"),
+                ("api_keys", "share"),
+            ],
+            &grants[..],
+            &[("web_sessions", "share")],
+        ]
+        .concat()
+    );
+}

@@ -16,4 +16,5 @@ pub mod services;
 pub mod sessions;
 pub mod settings;
 pub mod upload;
+pub mod websocket;
 pub mod write_report;

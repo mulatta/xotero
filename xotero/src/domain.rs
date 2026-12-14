@@ -183,6 +183,7 @@ pub struct WebSessionProof {
 
 pub enum KeyProof {
     Session(WebSessionProof),
+    Access(AccessToken),
     Database([u8; 32]),
 }
 
