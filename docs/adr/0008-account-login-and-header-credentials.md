@@ -47,6 +47,10 @@ because it accepts only the cookie. No request to the API carried a cookie.
   and xotero checks them in PostgreSQL on every request, so disabling an
   account or revoking a session takes effect at once. A refresh rotates the
   refresh token.
+- An access token lasts 10 minutes. A refresh token lasts 1 day, or 30
+  days with "Remember this device". A refresh token that is presented a
+  second time revokes its session, because one of the two presenters stole
+  it.
 - A browser and an MCP client authenticate with a session. They never
   hold an API key.
 - A user creates an API key after login and chooses its permissions and its
@@ -66,8 +70,14 @@ because it accepts only the cookie. No request to the API carried a cookie.
 - The first administrator is created by a server command. An administrator
   invites further users. Self-registration exists behind a setting that is
   off by default.
-- Five failed logins lock further attempts on the account for a time. A
-  session that is already open is not affected.
+- Five failed logins lock further attempts on the account for 15 minutes.
+  The lock belongs to the account, not to the caller's address. A session
+  that is already open is not affected.
+- Setting a password, by the user or by the administrator's command,
+  revokes every session of that account.
+- The rule that keeps one reachable administrator counts an administrator
+  who can log in with a password, as it counts one with an external
+  identity.
 - "Remember this device" keeps the refresh token after the browser closes.
 - The login page and an account page are part of xotero. The account page
   lists sessions and keys and revokes them.
@@ -111,9 +121,6 @@ providers. Distribution to deployments without Nix waits until after alpha.
 
 These are proposed values. A review can change them without a new ADR.
 
-- Access token lifetime: 10 minutes. Refresh token lifetime: 1 day, or 30
-  days with "Remember this device".
-- Lock after five failed logins: 15 minutes.
 - An invitation is a link that the administrator hands to the user. The
   user sets a password there.
 - A password reset in alpha is an administrator command.
