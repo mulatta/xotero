@@ -11,17 +11,25 @@ let
   common = import ../checks/common.nix { inherit inputs pkgs; };
   fixtures = ../checks/nixos-web-library;
   cfg = config.services.xotero;
-  origin = "https://localhost:8443";
+  uiPort = 8443;
+  apiPort = 8444;
   s3Port = 19000;
-  issuer = "https://id.example.test";
-  subject = "demo";
+  origin = "https://localhost:${toString uiPort}";
+  apiOrigin = "https://localhost:${toString apiPort}";
+  password = pkgs.writeText "xotero-demo-password" "xotero demo reader";
 
-  tls = pkgs.runCommand "xotero-demo-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+  certificate = pkgs.runCommand "xotero-demo-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir "$out"
     openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
       -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
       -keyout "$out/key.pem" -out "$out/cert.pem"
   '';
+
+  tls = {
+    onlySSL = true;
+    sslCertificate = "${certificate}/cert.pem";
+    sslCertificateKey = "${certificate}/key.pem";
+  };
 
   citationAssets = pkgs.runCommand "xotero-demo-citation-assets" { } ''
     mkdir -p "$out/csl"
@@ -47,24 +55,24 @@ in
     cores = 4;
     diskSize = 8192;
     graphics = false;
-    forwardPorts = [
-      {
-        from = "host";
-        host.address = "127.0.0.1";
-        host.port = 8443;
-        guest.port = 443;
-      }
-      {
-        from = "host";
-        host.address = "127.0.0.1";
-        host.port = s3Port;
-        guest.port = s3Port;
-      }
-    ];
+    forwardPorts =
+      map
+        (port: {
+          from = "host";
+          host.address = "127.0.0.1";
+          host.port = port;
+          guest.port = port;
+        })
+        [
+          uiPort
+          apiPort
+          s3Port
+        ];
   };
 
   networking.firewall.allowedTCPPorts = [
-    443
+    uiPort
+    apiPort
     s3Port
   ];
   services.getty.autologinUser = "root";
@@ -79,8 +87,9 @@ in
 
   services.xotero = {
     enable = true;
-    publicUrl = origin;
-    trustedProxyIp = "127.0.0.1";
+    publicUrl = apiOrigin;
+    uiOrigins = [ origin ];
+    webLibraryOrigin = origin;
     translationServer.enable = true;
     streaming.enable = true;
     inherit (common) loginKdfKeyFile;
@@ -135,14 +144,12 @@ in
       ExecStart = lib.escapeShellArgs [
         (lib.getExe cfg.package)
         "init"
-        "--oidc-issuer"
-        issuer
-        "--oidc-subject"
-        subject
         "--username"
         "reader"
         "--display-name"
         "Reader"
+        "--password-file"
+        password
       ];
     };
   };
@@ -165,6 +172,10 @@ in
   services.web-library = {
     enable = true;
     hostName = "localhost";
+    session = "login";
+    inherit apiOrigin;
+    storageOrigin = "http://127.0.0.1:${toString s3Port}";
+    streaming = true;
     settings = {
       userSlug = "reader";
       translateUrl = "${origin}/translate";
@@ -178,37 +189,51 @@ in
 
   services.nginx = {
     resolver.addresses = [ "10.0.2.3" ];
-    virtualHosts.localhost = {
-      onlySSL = true;
-      sslCertificate = "${tls}/cert.pem";
-      sslCertificateKey = "${tls}/key.pem";
-      extraConfig = "client_max_body_size 256m;";
-      locations =
-        common.xoteroLocations {
-          upstream = "http://${cfg.bind}";
-          inherit issuer subject;
+    virtualHosts.localhost = tls // {
+      listen = [
+        {
+          addr = "0.0.0.0";
+          port = uiPort;
+          ssl = true;
         }
-        // {
-          "/csl/".root = citationAssets;
-          "/translate/".proxyPass = "http://127.0.0.1:1971/";
-          "= /recognizer/recognize" = {
-            proxyPass = "https://$recognizer/recognizer/recognize";
-            recommendedProxySettings = false;
-            extraConfig = ''
-              limit_except POST { deny all; }
-              set $recognizer services.zotero.org;
-              proxy_set_header Host services.zotero.org;
-              proxy_set_header Cookie "";
-              proxy_set_header Authorization "";
-              proxy_set_header X-Xotero-CSRF "";
-              proxy_set_header Origin "";
-              proxy_set_header Referer "";
-              proxy_ssl_server_name on;
-              proxy_ssl_verify on;
-              proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-            '';
-          };
+      ];
+      locations = {
+        "/csl/".root = citationAssets;
+        "/translate/".proxyPass = "http://127.0.0.1:1971/";
+        "= /recognizer/recognize" = {
+          proxyPass = "https://$recognizer/recognizer/recognize";
+          recommendedProxySettings = false;
+          extraConfig = ''
+            limit_except POST { deny all; }
+            set $recognizer services.zotero.org;
+            proxy_set_header Host services.zotero.org;
+            proxy_set_header Cookie "";
+            proxy_set_header Authorization "";
+            proxy_set_header X-Xotero-CSRF "";
+            proxy_set_header Origin "";
+            proxy_set_header Referer "";
+            proxy_ssl_server_name on;
+            proxy_ssl_verify on;
+            proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+          '';
         };
+      };
+    };
+    virtualHosts.api = tls // {
+      serverName = "localhost";
+      listen = [
+        {
+          addr = "0.0.0.0";
+          port = apiPort;
+          ssl = true;
+        }
+      ];
+      extraConfig = "client_max_body_size 256m;";
+      locations."= /xotero/web/stream" = {
+        proxyPass = "http://${cfg.bind}";
+        proxyWebsockets = true;
+      };
+      locations."/".proxyPass = "http://${cfg.bind}";
     };
   };
 }
