@@ -2,7 +2,6 @@ import concurrent.futures
 import contextlib
 import hashlib
 import http.client
-import http.server
 import json
 import os
 import selectors
@@ -24,7 +23,6 @@ print(
 server = None
 server_output = bytearray()
 server_log_thread = None
-proxy = None
 receipts = {}
 secrets = []
 origin = "https://library.example.test"
@@ -63,73 +61,6 @@ def wait_edge(blocker, count=1):
         )
 
 
-class Proxy(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.forward()
-
-    def do_HEAD(self):
-        self.forward()
-
-    def do_POST(self):
-        self.forward()
-
-    def do_PATCH(self):
-        self.forward()
-
-    def do_PUT(self):
-        self.forward()
-
-    def do_DELETE(self):
-        self.forward()
-
-    def log_message(self, format: str, *args: object) -> None:
-        pass
-
-    def forward(self):
-        # Stand-in for verified local OIDC authentication. Caller identity
-        # headers never reach the trusted backend, including duplicate copies.
-        identity = {
-            "Bearer fixture-owner-auth": "owner",
-            "Bearer fixture-second-auth": "second",
-            "Bearer fixture-disabled-auth": "disabled",
-            "Bearer fixture-unknown-auth": "unknown",
-            "Bearer fixture-provisioned-auth": "provisioned",
-        }.get(self.headers.get("Authorization"))
-        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=20)
-        ) as backend:
-            backend.putrequest(self.command, self.path)
-            for name, value in self.headers.items():
-                if name.lower() not in (
-                    "host",
-                    "connection",
-                    "content-length",
-                    "authorization",
-                    "x-xotero-oidc-issuer",
-                    "x-xotero-oidc-subject",
-                ):
-                    backend.putheader(name, value)
-            if identity is not None:
-                backend.putheader("X-Xotero-OIDC-Issuer", "https://id.example.test")
-                backend.putheader("X-Xotero-OIDC-Subject", identity)
-            backend.putheader("Content-Length", str(len(body)))
-            backend.endheaders(body)
-            response = backend.getresponse()
-            body = response.read()
-            self.send_response(response.status)
-            for name, value in response.getheaders():
-                if name.lower() not in (
-                    "connection",
-                    "transfer-encoding",
-                    "content-length",
-                ):
-                    self.send_header(name, value)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-
 def post_upload(authorization, content):
     url = urllib.parse.urlsplit(authorization["url"])
     body = authorization["prefix"].encode() + content + authorization["suffix"].encode()
@@ -144,100 +75,6 @@ def post_upload(authorization, content):
         )
         response = client.getresponse()
         return response.status, response.read()
-
-
-def cookie_request(
-    method,
-    path,
-    cookies=None,
-    csrf=None,
-    user="owner",
-    request_origin=origin,
-    extra=(),
-    body=None,
-):
-    assert proxy is not None
-    with contextlib.closing(
-        http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=25)
-    ) as client:
-        client.putrequest(method, path)
-        if cookies:
-            client.putheader(
-                "Cookie", "; ".join(k + "=" + v for k, v in cookies.items())
-            )
-        if request_origin is not None:
-            client.putheader("Origin", request_origin)
-        if csrf is not None:
-            client.putheader("X-Xotero-CSRF", csrf)
-        if user is not None:
-            client.putheader("Authorization", "Bearer fixture-" + user + "-auth")
-        for name, value in extra:
-            client.putheader(name, value)
-        payload = b"" if body is None else json.dumps(body).encode()
-        client.putheader("Content-Type", "application/json")
-        client.putheader("Content-Length", str(len(payload)))
-        client.endheaders(payload)
-        response = client.getresponse()
-        body = response.read()
-        return response.status, body, response.headers
-
-
-def challenge(cookies=None):
-    status, body, headers = cookie_request("GET", "/xotero/web/session", cookies)
-    assert status == 200, ("web challenge GET", status, body)
-    result = json.loads(body)
-    assert set(result) == {"csrfToken"}, result
-    assert len(result["csrfToken"]) == 64
-    secrets.append(result["csrfToken"])
-    values = headers.get_all("Set-Cookie")
-    assert len(values) == 1 and values[0].startswith("__Host-xotero-browser="), values
-    assert "HttpOnly" in values[0] and "Secure" in values[0] and "Path=/" in values[0]
-    jar = dict(cookies or {})
-    name, value = values[0].split(";", 1)[0].split("=", 1)
-    jar[name] = value
-    secrets.append(value)
-    assert headers["Cache-Control"] == "no-store"
-    return jar, result["csrfToken"]
-
-
-def login(cookies=None, user="owner", user_id=101):
-    jar, csrf = challenge(cookies)
-    status, body, headers = cookie_request(
-        "POST", "/xotero/web/session", jar, csrf, user=user
-    )
-    assert status == 200, (status, body)
-    result = json.loads(body)
-    assert set(result) == {"csrfToken", "userID"} and result["userID"] == user_id, (
-        result
-    )
-    values = headers.get_all("Set-Cookie")
-    assert len(values) == 2, values
-    assert {value.split("=", 1)[0] for value in values} == {
-        "__Host-xotero-session",
-        "__Host-xotero-browser",
-    }, values
-    for value in values:
-        for attribute in (
-            "Secure",
-            "HttpOnly",
-            "SameSite=Lax",
-            "Path=/",
-            "Max-Age=28800",
-        ):
-            assert attribute in value, values
-        name, token = value.split(";", 1)[0].split("=", 1)
-        jar[name] = token
-        secrets.append(token)
-    secrets.append(result["csrfToken"])
-    return jar, result["csrfToken"]
-
-
-def token_hash(jar):
-    return hashlib.sha256(jar["__Host-xotero-session"].encode()).digest()
-
-
-def logout(jar, csrf):
-    return cookie_request("POST", "/xotero/web/session/logout", jar, csrf)[0]
 
 
 class Session(typing.NamedTuple):
@@ -403,7 +240,6 @@ try:
         "XOTERO_DATABASE_URL": database_url,
         "XOTERO_BIND": "127.0.0.1:8189",
         "XOTERO_PUBLIC_URL": "https://library.example.test",
-        "XOTERO_LOGIN_KDF_KEY_FILE": "/etc/xotero-test/kdf",
         "XOTERO_S3_ENDPOINT": "http://127.0.0.1:9000",
         "XOTERO_S3_ACCESS_KEY": "rustfsadmin",
         "XOTERO_S3_SECRET_KEY": "rustfsadmin",
@@ -436,14 +272,6 @@ try:
 
     server_log_thread = threading.Thread(target=drain_server_log, args=(server.stdout,))
     server_log_thread.start()
-    proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
-    proxy_thread = threading.Thread(target=proxy.serve_forever)
-    proxy_thread.start()
-    print(
-        "CHECKPOINT14_PROXY "
-        + json.dumps({"port": proxy.server_port, "backend": 8189}),
-        flush=True,
-    )
     assert sql(startup_snapshot) == preserved
     assert (
         sql("select version,checksum from _sqlx_migrations order by version")
@@ -465,114 +293,6 @@ try:
     sql("""insert into external_identities(issuer,subject,user_id) values
         ('https://id.example.test','second',202),('https://id.example.test','disabled',303)""")
     sql("update users set disabled_at=clock_timestamp() where id=303")
-    jar, csrf = challenge()
-    assert sql("select count(*) from web_sessions") == [(0,)]
-    assert sql("select count(*) from api_keys") == [(1,)]
-    receipts["challenge_only"] = True
-    for supplied_origin in (
-        None,
-        "null",
-        "https://evil.example",
-        "https://library.example.test/",
-    ):
-        assert (
-            cookie_request(
-                "POST", "/xotero/web/session", jar, csrf, request_origin=supplied_origin
-            )[0]
-            == 403
-        )
-    for extra in [
-        [("Origin", origin)],
-        [("X-Xotero-CSRF", csrf)],
-        [("X-Forwarded-Host", "evil.example"), ("Origin", "https://evil.example")],
-    ]:
-        assert (
-            cookie_request("POST", "/xotero/web/session", jar, csrf, extra=extra)[0]
-            == 403
-        )
-    for user in ("unknown", "disabled", None):
-        assert (
-            cookie_request(
-                "POST",
-                "/xotero/web/session",
-                jar,
-                csrf,
-                user=user,
-                extra=[
-                    ("X-Xotero-OIDC-Issuer", "https://id.example.test"),
-                    ("X-Xotero-OIDC-Subject", "owner"),
-                ],
-            )[0]
-            == 403
-        )
-    status, body, headers = cookie_request(
-        "POST",
-        "/xotero/web/session",
-        jar,
-        csrf,
-        user="second",
-        extra=[("X-Xotero-OIDC-Issuer", "forged"), ("X-Xotero-OIDC-Subject", "owner")],
-    )
-    assert status == 200 and json.loads(body)["userID"] == 202, (status, body)
-    assert sql("select user_id,library_id from web_sessions") == [(202, 22)]
-    receipts["proxy_overwrite_unknown_disabled_origin"] = True
-    jar, csrf = login()
-    old = dict(jar)
-    old_csrf = csrf
-    old_key = sql(
-        "select api_key_id from web_sessions where token_hash=%s", (token_hash(old),)
-    )[0][0]
-    jar, csrf = login(jar)
-    assert jar["__Host-xotero-session"] != old["__Host-xotero-session"]
-    assert sql(
-        "select revoked_at is not null from api_keys where id=%s", (old_key,)
-    ) == [(True,)]
-    assert logout(old, old_csrf) == 403
-    for path in ("/keys/current", "/users/101/items", "/groups/303/items"):
-        assert cookie_request("GET", path, jar, csrf)[0] == 403
-    for supplied_origin in (None, "null", "https://evil.example"):
-        assert (
-            cookie_request(
-                "POST",
-                "/xotero/web/session/logout",
-                jar,
-                csrf,
-                request_origin=supplied_origin,
-            )[0]
-            == 403
-        )
-    assert logout(jar, "0" * 64) == 403
-    key = sql(
-        "select api_key_id from web_sessions where token_hash=%s", (token_hash(jar),)
-    )[0][0]
-    assert logout(jar, csrf) == 204
-    assert logout(jar, csrf) == 403
-    assert sql("select revoked_at is not null from api_keys where id=%s", (key,)) == [
-        (True,)
-    ]
-    receipts["rotation_logout_key_cookie_isolation"] = True
-    for user, user_id in (("owner", 101), ("second", 202)):
-        jar, csrf = login(user=user, user_id=user_id)
-        status, body, headers = cookie_request(
-            "GET", "/xotero/web/config", jar, user=None, request_origin=None
-        )
-        assert status == 200 and headers["Content-Type"] == "application/json"
-        assert headers["Cache-Control"] == "no-store" and not headers.get_all(
-            "Set-Cookie"
-        )
-        assert json.loads(body) == {
-            "userID": user_id,
-            "apiKey": "",
-            "streamingApiUrl": "",
-            "apiConfig": {
-                "apiAuthorityPart": "library.example.test",
-                "apiScheme": "https",
-                "apiPath": "xotero/web/api/",
-                "credentials": "same-origin",
-            },
-        }
-        assert logout(jar, csrf) == 204
-    receipts["web_session_config"] = True
     for user in ("owner", "second"):
         set_password(user, database_url)
     operator = sign_in()
@@ -2799,30 +2519,7 @@ try:
 
     assert admin("PUT", target_path + "/instance-admin", {"enabled": True})[0] == 204
     assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 200
-    status, body, headers = request("POST", "/keys/sessions", body={})
-    assert status == 201
-    enrollment_token = json.loads(body)["sessionToken"]
-    with contextlib.closing(
-        http.client.HTTPConnection("127.0.0.1", 8189, timeout=10)
-    ) as client:
-        payload = "session=" + enrollment_token
-        client.request(
-            "POST",
-            "/login",
-            payload,
-            {
-                "Content-Type": "application/x-www-form-urlencoded",
-                "X-Xotero-OIDC-Issuer": "https://id.example.test",
-                "X-Xotero-OIDC-Subject": "provisioned",
-            },
-        )
-        response = client.getresponse()
-        assert response.status == 200, response.read()
-        response.read()
-    status, body, headers = request("GET", "/keys/sessions/" + enrollment_token)
-    assert status == 200
-    issued_key = json.loads(body)["apiKey"]
-    secrets.append(issued_key)
+    issued_key = mint(key_scope, name="Provisioned reader")["token"]
     assert (
         request("GET", "/users/101/items", extra=[("Zotero-API-Key", issued_key)])[0]
         == 403
@@ -3297,11 +2994,6 @@ try:
     )
     print("CHECKPOINT14_SESSIONS " + json.dumps(receipts, sort_keys=True), flush=True)
 finally:
-    if proxy is not None:
-        proxy.shutdown()
-        proxy.server_close()
-        proxy_thread.join(timeout=10)
-        assert not proxy_thread.is_alive()
     if server is not None:
         if server.poll() is None:
             server.send_signal(signal.SIGINT)

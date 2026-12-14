@@ -163,10 +163,9 @@ def validate_wire(contract: Contract, fixture: Fixture) -> None:
                 raise ContractError(f"{identity}: object selection")
             for key in values:
                 check_key(key, identity)
-    path = request.path.removeprefix("/xotero/web/api")
     library_data = re.match(
         r"/(?:users|groups)/\d+/(?:items|collections|searches|fulltext|deleted)(?:/|$)",
-        path,
+        request.path,
     )
     if library_data:
         check_data(request.body, identity)

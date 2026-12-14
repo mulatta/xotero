@@ -1,10 +1,10 @@
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 
+use super::admin::admin_guard_with_key;
 use super::audit::{append_key, AuditOutcome};
-use super::caller::Candidate;
-use super::web_sessions::{admin_guard_with_key, AdminDenial};
-use crate::domain::{AdminAudit, ApiKeyId, Caller, CreateKey, KeyAction, Permissions, UserId};
+use super::caller::{AdminDenial, Candidate};
+use crate::domain::{AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, Permissions, UserId};
 
 pub async fn deny_key(
     pool: &PgPool,
@@ -28,7 +28,7 @@ pub struct KeyGuard<'a> {
 
 pub async fn admin_key_guard<'a>(
     pool: &'a PgPool,
-    caller: &Caller,
+    caller: &AccessToken,
     audit: &mut AdminAudit,
     key: Option<ApiKeyId>,
 ) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
@@ -50,13 +50,13 @@ pub async fn admin_key_guard<'a>(
 }
 
 enum Issuer<'p> {
-    Caller(Candidate, &'p Caller),
+    Caller(Candidate, &'p AccessToken),
     Key(&'p [u8; 32]),
 }
 
 pub async fn key_guard<'a>(
     pool: &'a PgPool,
-    caller: &Caller,
+    caller: &AccessToken,
     audit: &mut AdminAudit,
     target: Option<ApiKeyId>,
     creation: Option<CreateKey>,
@@ -65,7 +65,7 @@ pub async fn key_guard<'a>(
     let Some(candidate) = Candidate::discover(&mut tx, caller).await? else {
         return Ok(Err(AdminDenial::Unauthenticated));
     };
-    let binding = (candidate.key(), candidate.user(), candidate.library());
+    let binding = (None, candidate.user(), candidate.library());
     let issuer = Issuer::Caller(candidate, caller);
     guard(tx, issuer, binding, audit, target, creation).await
 }
@@ -217,14 +217,6 @@ async fn guard<'a>(
             {
                 return Ok(Err(AdminDenial::Unauthenticated));
             }
-            let internal: bool =
-                sqlx::query_scalar("select exists(select 1 from web_sessions where api_key_id=$1)")
-                    .bind(key)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if internal {
-                return Ok(Err(AdminDenial::Unauthorized));
-            }
             audit.actor = UserId::new(user);
         }
     }
@@ -288,8 +280,7 @@ impl KeyGuard<'_> {
              coalesce(a.library,false) as all_library,coalesce(a.write,false) as all_write \
              from api_keys k join api_key_user_permissions p on p.api_key_id=k.id \
              left join api_key_all_groups_permissions a on a.api_key_id=k.id \
-             where k.user_id=$1 and ($2::bigint is null or k.id=$2) \
-             and not exists(select 1 from web_sessions s where s.api_key_id=k.id) order by k.id",
+             where k.user_id=$1 and ($2::bigint is null or k.id=$2) order by k.id",
         )
         .bind(self.user)
         .bind(key.map(ApiKeyId::get))
@@ -429,8 +420,7 @@ impl KeyGuard<'_> {
             .target
             .ok_or_else(|| sqlx::Error::Protocol("key target required".into()))?;
         let revoked: Option<bool> = sqlx::query_scalar(
-            "select revoked_at is not null from api_keys k where id=$1 and user_id=$2 and $3 \
-             and not exists(select 1 from web_sessions s where s.api_key_id=k.id)",
+            "select revoked_at is not null from api_keys k where id=$1 and user_id=$2 and $3",
         )
         .bind(key.get())
         .bind(self.user)

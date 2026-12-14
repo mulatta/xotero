@@ -20,12 +20,10 @@ pub const OWNER_USERNAME: &str = "owner";
 pub const OWNER_DISPLAY_NAME: &str = "Owner";
 pub const OIDC_ISSUER: &str = "https://id.example.test";
 pub const OIDC_SUBJECT: &str = "owner-subject";
-pub const LOGIN_KDF_KEY: &str = "0123456789abcdef0123456789abcdef";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ServerConfig {
     pub keys: Keys,
-    pub trusted_proxy_ip: Option<String>,
     pub presign_ttl: Option<u32>,
     pub s3_endpoint: Option<String>,
     pub database_socket_dir: Option<PathBuf>,
@@ -78,7 +76,6 @@ impl ServerConfig {
     pub fn new(keys: Keys) -> Self {
         Self {
             keys,
-            trusted_proxy_ip: Some("127.0.0.1".to_owned()),
             presign_ttl: None,
             s3_endpoint: None,
             database_socket_dir: None,
@@ -124,10 +121,6 @@ impl ServerConfig {
                     .unwrap_or_else(|| format!("http://{address}")),
             ),
             ("XOTERO_DATABASE_URL", database_url),
-            (
-                "XOTERO_LOGIN_KDF_KEY_FILE",
-                write(&tenant.dir, "login-kdf-key", LOGIN_KDF_KEY),
-            ),
             ("XOTERO_S3_ENDPOINT", s3_endpoint),
             ("XOTERO_S3_REGION", S3_REGION.to_owned()),
             ("XOTERO_S3_BUCKET", tenant.name.clone()),
@@ -135,9 +128,6 @@ impl ServerConfig {
             ("XOTERO_S3_SECRET_KEY", S3_SECRET_KEY.to_owned()),
             ("XOTERO_S3_PATH_STYLE", "true".to_owned()),
         ];
-        if let Some(ip) = &self.trusted_proxy_ip {
-            env.push(("XOTERO_TRUSTED_PROXY_IP", ip.clone()));
-        }
         if let Some(ttl) = self.presign_ttl {
             env.push(("XOTERO_S3_PRESIGN_TTL", ttl.to_string()));
         }

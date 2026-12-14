@@ -7,8 +7,6 @@ use crate::domain::{
     SessionId, UserId,
 };
 
-use super::web_sessions::SessionCandidate;
-
 /// Original server-authenticated coordinates, never authority cached across
 /// body collection. Store callers pass this explicitly; no HTTP task-local is
 /// consulted inside a transaction.
@@ -106,37 +104,15 @@ impl MutationProof<'_> {
         let access = self.access;
         let caller = Identity::new(context.api_key_id, &context.principal);
         let digest: [u8; 32];
-        let (credential, session) = match &context.credential {
+        let credential = match &context.credential {
             RequestCredential::ApiKey(token) => {
                 digest = Sha256::digest(token.as_bytes()).into();
-                let credential = Credential::Key {
+                Credential::Key {
                     hash: &digest,
                     bootstrap_user_id: caller.key.is_none().then_some(caller.user),
-                };
-                (credential, None)
-            }
-            RequestCredential::Session(session) => (Credential::Session(*session), None),
-            RequestCredential::WebSession { proof, key_digest } => {
-                if matches!(permission, Permission::LibraryWrite)
-                    && (proof.csrf.is_none() || proof.origin != self.config.web_origin)
-                {
-                    return Ok(None);
                 }
-                let Some(candidate) = SessionCandidate::discover(conn, proof).await? else {
-                    return Ok(None);
-                };
-                if Some(candidate.key) != caller.key.map(ApiKeyId::get)
-                    || candidate.user() != caller.user.get()
-                    || candidate.library() != caller.library.get()
-                {
-                    return Ok(None);
-                }
-                let credential = Credential::Key {
-                    hash: key_digest,
-                    bootstrap_user_id: None,
-                };
-                (credential, Some((proof, candidate)))
             }
+            RequestCredential::Session(session) => Credential::Session(*session),
         };
         let mut credentials = vec![(&credential, caller)];
         let expected_owner = match (&permission, access.group_id) {
@@ -252,11 +228,6 @@ impl MutationProof<'_> {
                 return Ok(None);
             }
         }
-        if let Some((_, candidate)) = &session {
-            if !candidate.lock_identity(conn).await? {
-                return Ok(None);
-            }
-        }
         keys.sort_unstable();
         keys.dedup();
         let check_keys = !keys.is_empty() || matches!(permission, Permission::File(_));
@@ -302,19 +273,6 @@ impl MutationProof<'_> {
                 .bind(&keys)
                 .fetch_all(&mut *conn)
                 .await?;
-            }
-        }
-        if let Some((proof, candidate)) = session {
-            let valid = if read {
-                candidate.valid_read(conn, proof).await?
-            } else {
-                let Some(csrf) = &proof.csrf else {
-                    return Ok(None);
-                };
-                candidate.valid_item_write(conn, proof, csrf).await?
-            };
-            if !valid {
-                return Ok(None);
             }
         }
         // Recompute after the last wait, preserving every original association.

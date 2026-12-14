@@ -4,12 +4,8 @@ let
   inherit (pkgs) lib;
   s3AccessKey = "rustfsadmin";
   s3SecretKey = "rustfsadmin";
-  kdfKey = "0123456789abcdef0123456789abcdef";
 in
 {
-  inherit kdfKey;
-  loginKdfKeyFile = pkgs.writeText "xotero-login-kdf-key" kdfKey;
-
   s3 = {
     endpoint = "http://127.0.0.1:9000";
     accessKeyFile = pkgs.writeText "xotero-s3-access" s3AccessKey;
@@ -30,42 +26,6 @@ in
           RUSTFS_SECRET_KEY=${secretKey}
         ''
       );
-    };
-
-  xoteroLocations =
-    {
-      upstream,
-      issuer,
-      subject,
-    }:
-    {
-      "= /xotero/web/stream" = {
-        proxyPass = upstream;
-        proxyWebsockets = true;
-      };
-      "= /xotero/web/session" = {
-        proxyPass = upstream;
-        extraConfig = ''
-          proxy_set_header Authorization "";
-          proxy_set_header X-Xotero-OIDC-Issuer ${issuer};
-          proxy_set_header X-Xotero-OIDC-Subject ${subject};
-        '';
-      };
-      "/xotero/groups/" = {
-        proxyPass = upstream;
-        extraConfig = ''
-          proxy_set_header Authorization "";
-          proxy_set_header X-Xotero-OIDC-Issuer "";
-          proxy_set_header X-Xotero-OIDC-Subject "";
-        '';
-      };
-      "/xotero/web/" = {
-        proxyPass = upstream;
-        extraConfig = ''
-          proxy_set_header X-Xotero-OIDC-Issuer "";
-          proxy_set_header X-Xotero-OIDC-Subject "";
-        '';
-      };
     };
 
   bucketCors = origins: {

@@ -16,7 +16,7 @@ use crate::app::{router, AppState};
 use crate::config::Config;
 use sqlx::Connection;
 use std::path::{Path, PathBuf};
-use std::{ffi::OsString, future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
+use std::{ffi::OsString, future::IntoFuture, sync::Arc, time::Duration};
 
 use crate::handlers::files::{
     cleanup_pending_uploads, cleanup_retired_blobs, pending_upload_cleanup_loop,
@@ -448,7 +448,7 @@ async fn run(command: Command) {
         tokio::signal::ctrl_c().await.expect("receive SIGINT");
     };
     let (drain, draining) = tokio::sync::oneshot::channel();
-    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let app = router(state).into_make_service();
     let mut server = std::pin::pin!(axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = draining.await;

@@ -200,11 +200,10 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
             return deny_management(state, &audit, target, StatusCode::BAD_REQUEST).await;
         }
     }
-    let caller =
-        match super::caller::caller(&parts.headers, &state.config.web_origin, action.mutation()) {
-            Ok(caller) => caller,
-            Err(status) => return deny_management(state, &audit, target, status).await,
-        };
+    let caller = match super::caller::caller(&parts.headers) {
+        Ok(caller) => caller,
+        Err(status) => return deny_management(state, &audit, target, status).await,
+    };
     if action.mutation() && !matches!(action, GroupAction::Create) {
         target.expected = match metadata_version(&parts.headers) {
             Ok(version) => Some(version),

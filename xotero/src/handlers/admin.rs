@@ -88,11 +88,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
         },
         None => None,
     };
-    let caller = match caller(
-        &parts.headers,
-        &state.config.web_origin,
-        parts.method != Method::GET,
-    ) {
+    let caller = match caller(&parts.headers) {
         Ok(caller) => caller,
         Err(status) => return deny(state, (action, &audit), status).await,
     };

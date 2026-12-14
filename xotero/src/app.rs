@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, RawQuery, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
     http::{header, HeaderMap, HeaderName, Method, StatusCode, Uri},
     middleware,
     response::IntoResponse,
@@ -12,7 +12,7 @@ use axum::{
     Extension, Router,
 };
 use sqlx::PgPool;
-use tower_http::cors::{AllowCredentials, AllowMethods, AllowOrigin, Any, CorsLayer};
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
 use crate::handlers::account::{self, PASSWORD_PATH, SESSIONS_PATH, SESSION_PATH};
@@ -23,9 +23,6 @@ use crate::handlers::fulltext::{
 };
 use crate::handlers::groups::{group_get, groups};
 use crate::handlers::keys::{key_current, manage};
-use crate::handlers::login::{
-    cancel_session, check_session, create_session, login_authorize, login_page,
-};
 use crate::handlers::metadata::{
     creator_field_names, item_fields, item_type_creator_types, item_type_fields, item_types,
     new_item, schema, stamp_schema_version,
@@ -43,10 +40,7 @@ use crate::handlers::settings::{
     settings_write,
 };
 use crate::handlers::tags::{tags_delete, tags_route};
-use crate::handlers::web_session::{self, WEB_API_PREFIX, WEB_CONFIG_PATH};
-use crate::http::middleware::{
-    log_and_auth, not_found, not_modified, web_read, web_write, MAX_BODY,
-};
+use crate::http::middleware::{log_and_auth, not_found, not_modified, MAX_BODY};
 use crate::query::{ListKind, Parent, TagScope};
 use crate::s3;
 
@@ -273,26 +267,6 @@ fn write_routes() -> Router<AppState> {
     routes
 }
 
-fn web_writable_setting(key: &str) -> bool {
-    if matches!(key, "tagColors" | "readerCustomThemes") {
-        return true;
-    }
-    let Some((library, item)) = key
-        .strip_prefix("lastPageIndex_")
-        .and_then(|rest| rest.split_once('_'))
-    else {
-        return false;
-    };
-    let group = library.strip_prefix('g').is_some_and(|id| {
-        id.starts_with(|c: char| ('1'..='9').contains(&c)) && id.bytes().all(|b| b.is_ascii_digit())
-    });
-    (library == "u" || group)
-        && item.len() == 8
-        && item
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
-
 const DATA_API_HEADERS: [&str; 10] = [
     "authorization",
     "content-type",
@@ -336,37 +310,6 @@ fn data_api_cors() -> CorsLayer {
         .max_age(Duration::from_secs(86400))
 }
 
-fn management_cors(
-    config: &Config,
-    methods: impl Into<AllowMethods>,
-    browser: Option<Method>,
-) -> CorsLayer {
-    let cors = data_api_cors().allow_methods(methods);
-    let Some(browser) = browser.filter(|_| config.separate_web_origin()) else {
-        return cors;
-    };
-    let ui = header::HeaderValue::from_str(&config.web_origin).expect("validated UI origin");
-    cors.allow_origin(AllowOrigin::mirror_request())
-        .allow_credentials(AllowCredentials::predicate(move |origin, parts| {
-            let method = if parts.method == Method::OPTIONS {
-                parts
-                    .headers
-                    .get(header::ACCESS_CONTROL_REQUEST_METHOD)
-                    .map(|method| method.as_bytes() == browser.as_str().as_bytes())
-            } else {
-                Some(parts.method == browser)
-            };
-            origin == ui && method == Some(true)
-        }))
-        .allow_headers(
-            DATA_API_HEADERS
-                .into_iter()
-                .chain(["x-xotero-csrf"])
-                .map(HeaderName::from_static)
-                .collect::<Vec<_>>(),
-        )
-}
-
 async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
     let ready = tokio::time::timeout(Duration::from_secs(2), async {
         let (database, storage) = tokio::join!(
@@ -386,114 +329,12 @@ async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 pub(crate) fn router(state: AppState) -> Router {
-    let mut web_state = state.clone();
-    Arc::make_mut(&mut web_state.config).public_url =
-        format!("{}{WEB_API_PREFIX}", state.config.api_origin);
-    let web_auth = middleware::from_fn_with_state(web_state.clone(), web_read);
-    let web_write_auth = middleware::from_fn_with_state(web_state.clone(), web_write);
-    let web_items =
-        batch_write_and_delete("item", MethodFilter::POST).route_layer(web_write_auth.clone());
-    let web_item = single_write(
-        ListKind::Items,
-        MethodFilter::PATCH.or(MethodFilter::DELETE),
-    )
-    .route_layer(web_write_auth.clone());
-    let web_collections = batch_write_and_delete("collection", MethodFilter::POST)
-        .route_layer(web_write_auth.clone());
-    let web_collection = single_write(ListKind::Collections, MethodFilter::PATCH)
-        .route_layer(web_write_auth.clone());
-    let web_tags = route_delete(tags_delete).route_layer(web_write_auth.clone());
-    let web_settings = |writable: fn(&str) -> bool| {
-        put(setting_write)
-            .delete(setting_delete)
-            .route_layer(web_write_auth.clone())
-            .route_layer(middleware::from_fn(
-                move |Path((_id, key)): Path<(String, String)>,
-                      request: Request,
-                      next: middleware::Next| async move {
-                    if !writable(&key) {
-                        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-                    }
-                    next.run(request).await
-                },
-            ))
-    };
-    let web_routes = Router::new()
-        .route(WEB_CONFIG_PATH, get(web_session::config))
-        .route_layer(web_auth.clone())
-        .nest(
-            WEB_API_PREFIX,
-            read_routes(&web_state)
-                .route_layer(web_auth)
-                .route("/users/{id}/items", web_items.clone())
-                .route("/groups/{id}/items", web_items)
-                .route("/users/{id}/collections", web_collections.clone())
-                .route("/groups/{id}/collections", web_collections)
-                .route("/users/{id}/items/{key}", web_item.clone())
-                .route("/groups/{id}/items/{key}", web_item)
-                .route("/users/{id}/collections/{key}", web_collection.clone())
-                .route("/groups/{id}/collections/{key}", web_collection)
-                .route("/users/{id}/tags", web_tags.clone())
-                .route("/groups/{id}/tags", web_tags)
-                .route(
-                    "/users/{id}/items/{key}/file",
-                    post(file_post)
-                        .patch(file_patch)
-                        .route_layer(web_write_auth.clone()),
-                )
-                .route(
-                    "/groups/{id}/items/{key}/file",
-                    post(file_post).route_layer(web_write_auth.clone()),
-                )
-                .route(
-                    "/users/{id}/settings/{key}",
-                    web_settings(web_writable_setting),
-                )
-                .route(
-                    "/groups/{id}/settings/{key}",
-                    web_settings(|key| key == "tagColors"),
-                )
-                .fallback(web_session::not_found),
-        )
-        .layer(middleware::map_response(|response| async {
-            web_session::private(response)
-        }));
-    let web_routes = web_session::browser_routes(
-        web_routes,
-        &state,
-        &[
-            Method::GET,
-            Method::HEAD,
-            Method::POST,
-            Method::PATCH,
-            Method::PUT,
-            Method::DELETE,
-        ],
-        false,
-    )
-    .with_state(web_state);
-
-    let session_auth = middleware::from_fn_with_state(state.clone(), log_and_auth);
-    let login = Router::new()
-        .route(
-            "/xotero/web/session",
-            get(web_session::challenge).post(web_session::login),
-        )
-        .route_layer(session_auth.clone());
-    let logout = Router::new()
-        .route("/xotero/web/session/logout", post(web_session::logout))
-        .route_layer(session_auth);
     let stream_routes = if state.stream.is_some() {
         Router::new().route(crate::stream::PATH, get(crate::stream::upgrade))
     } else {
         Router::new()
     };
-    let group_read =
-        web_session::group_management_origin(get(crate::handlers::groups::manage), &state);
-    let group_remove_member =
-        web_session::group_management_origin(route_delete(crate::handlers::groups::manage), &state);
-    let config = &state.config;
-    let cors = |methods: &[Method]| management_cors(config, methods.to_vec(), None);
+    let cors = |methods: &[Method]| data_api_cors().allow_methods(methods.to_vec());
     let data_api = read_routes(&state)
         .merge(write_routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
@@ -533,14 +374,10 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/xotero/groups/{id}",
-            group_read
+            get(crate::handlers::groups::manage)
                 .patch(crate::handlers::groups::manage)
                 .delete(crate::handlers::groups::manage)
-                .layer(management_cors(
-                    config,
-                    [Method::GET, Method::PATCH, Method::DELETE],
-                    Some(Method::GET),
-                )),
+                .layer(cors(&[Method::GET, Method::PATCH, Method::DELETE])),
         )
         .route(
             "/xotero/admin/groups",
@@ -557,13 +394,9 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/xotero/groups/{id}/members/{userId}",
-            group_remove_member
-                .put(crate::handlers::groups::manage)
-                .layer(management_cors(
-                    config,
-                    [Method::PUT, Method::DELETE],
-                    Some(Method::DELETE),
-                )),
+            put(crate::handlers::groups::manage)
+                .delete(crate::handlers::groups::manage)
+                .layer(cors(&[Method::PUT, Method::DELETE])),
         )
         .route(
             "/xotero/admin/groups/{id}/members/{userId}",
@@ -629,12 +462,6 @@ pub(crate) fn router(state: AppState) -> Router {
                 .delete(crate::handlers::admin::users)
                 .layer(cors(&[Method::POST, Method::DELETE])),
         )
-        .route("/keys/sessions", post(create_session))
-        .route(
-            "/keys/sessions/{token}",
-            get(check_session).delete(cancel_session),
-        )
-        .route("/login", get(login_page).post(login_authorize))
         // Attachment uploads exceed the default 2 MiB extractor limit; raise it
         // to MAX_BODY; middleware and the capability handler enforce body bounds.
         // Route before authenticating, as dataserver does: an unknown path is
@@ -653,20 +480,7 @@ pub(crate) fn router(state: AppState) -> Router {
             }),
         )
         .route("/health/ready", get(readiness))
-        .merge(web_routes)
         .merge(stream_routes)
-        .merge(web_session::browser_routes(
-            login,
-            &state,
-            &[Method::GET, Method::POST],
-            true,
-        ))
-        .merge(web_session::browser_routes(
-            logout,
-            &state,
-            &[Method::POST],
-            false,
-        ))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(stamp_schema_version))
@@ -678,24 +492,18 @@ mod body_tests {
     use super::*;
     use std::convert::Infallible;
     use std::io::Write;
-    use std::net::SocketAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Poll;
     use std::time::Duration;
 
     use axum::body::Body;
-    use axum::extract::connect_info::MockConnectInfo;
     use axum::http::{Request, StatusCode};
+    use axum::response::Response;
     use futures_util::stream;
     use tower::ServiceExt;
 
     fn test_router() -> Router {
-        test_router_for("https://library.example.test")
-    }
-
-    fn test_router_for(api_origin: &str) -> Router {
-        router(test_state(api_origin))
-            .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))))
+        router(test_state("https://library.example.test"))
     }
 
     fn test_state(api_origin: &str) -> AppState {
@@ -713,9 +521,7 @@ mod body_tests {
             web_origin: "https://library.example.test".into(),
             ui_origins: Vec::new(),
             recovery_keys: None,
-            login_kdf_key: vec![0; 32],
             bind: "127.0.0.1:8189".into(),
-            trusted_proxy_ip: None,
             public_url: "http://localhost:8189".into(),
             canonical_public_url: "http://localhost:8189".into(),
             database_url: "postgres://localhost/test".into(),
@@ -1027,28 +833,6 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn web_file_post_requires_session() {
-        let request = Request::post("/xotero/web/api/users/1/items/WEBATT22/file")
-            .header("origin", "https://library.example.test")
-            .body(Body::empty())
-            .unwrap();
-        let response = test_router().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn web_file_patch_requires_session() {
-        let request = Request::patch(
-            "/xotero/web/api/users/1/items/WEBATT22/file?upload=fixture&algorithm=xdelta",
-        )
-        .header("origin", "https://library.example.test")
-        .body(Body::empty())
-        .unwrap();
-        let response = test_router().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
     async fn missing_key_returns_forbidden_without_polling_incomplete_body() {
         let polls = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&polls);
@@ -1069,11 +853,7 @@ mod body_tests {
 
     #[tokio::test]
     async fn public_prefix_lookalikes_are_rejected_before_body_poll() {
-        for path in [
-            "/uploadsuffix/token",
-            "/keys/sessionssuffix",
-            "/uploads/token/extra",
-        ] {
+        for path in ["/uploadsuffix/token", "/uploads/token/extra"] {
             let polls = Arc::new(AtomicUsize::new(0));
             let observed = Arc::clone(&polls);
             let body = Body::from_stream(stream::poll_fn(move |_| {
@@ -1089,634 +869,6 @@ mod body_tests {
             .unwrap();
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
             assert_eq!(polls.load(Ordering::SeqCst), 0, "{path}");
-        }
-    }
-
-    #[tokio::test]
-    async fn web_config_and_library_reads_require_a_browser_session() {
-        for path in [
-            "/xotero/web/config",
-            "/xotero/web/api/users/1/items",
-            "/xotero/web/api/users/1/settings/tagColors",
-            "/xotero/web/api/users/1/settings/other",
-            "/xotero/web/api/users/1/publications/items/top?start=0&limit=25&sort=title",
-            "/xotero/web/api/users/1/publications/items/tags",
-            "/xotero/web/api/users/1/items/WEBBOOK2/children",
-            "/xotero/web/api/groups/1/items/WEBBOOK2/children",
-            "/xotero/web/api/itemTypes",
-            "/xotero/web/api/groups/1/fulltext/index",
-        ] {
-            let request = Request::get(path).body(Body::empty()).unwrap();
-            let response = test_router().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
-            assert!(!response
-                .headers()
-                .contains_key("access-control-allow-origin"));
-            assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
-        }
-    }
-
-    #[tokio::test]
-    async fn separate_ui_can_read_errors_and_preflight_session_writes() {
-        let router = test_router_for("https://api.example.test");
-        let origin = "https://library.example.test";
-        for (path, method, login) in [
-            ("/xotero/web/session", "POST", true),
-            ("/xotero/web/session/logout", "POST", false),
-            ("/xotero/web/api/users/1/items/WEBBOOK2", "PATCH", false),
-            ("/xotero/web/api/users/1/settings/tagColors", "PUT", false),
-            (
-                "/xotero/web/api/users/1/settings/tagColors",
-                "DELETE",
-                false,
-            ),
-            ("/xotero/web/api/groups/1/items/WEBBOOK2", "PATCH", false),
-            (
-                "/xotero/web/api/users/1/items?itemKey=WEBBOOK2",
-                "DELETE",
-                false,
-            ),
-            ("/xotero/web/api/users/1/items/WEBBOOK2", "DELETE", false),
-            ("/xotero/web/api/groups/1/items/WEBBOOK2", "DELETE", false),
-        ] {
-            let request = Request::builder()
-                .method("OPTIONS")
-                .uri(path)
-                .header("origin", origin)
-                .header("access-control-request-method", method)
-                .header(
-                    "access-control-request-headers",
-                    "x-xotero-csrf, if-unmodified-since-version",
-                )
-                .body(Body::empty())
-                .unwrap();
-            let response = router.clone().oneshot(request).await.unwrap();
-            assert!(response.status().is_success(), "{path}");
-            let headers = response.headers();
-            assert_eq!(headers["access-control-allow-origin"], origin);
-            assert_eq!(headers["access-control-allow-credentials"], "true");
-            let methods = headers["access-control-allow-methods"].to_str().unwrap();
-            assert!(methods.split(',').any(|m| m.trim() == method));
-            if !path.starts_with(WEB_API_PREFIX) {
-                assert!(!methods.contains("DELETE"));
-                assert!(!methods.contains("PUT"));
-            }
-            let allowed = headers["access-control-allow-headers"].to_str().unwrap();
-            assert!(allowed.contains("x-xotero-csrf"));
-            assert!(allowed
-                .split(',')
-                .any(|header| header.trim() == "if-unmodified-since-version"));
-            assert_eq!(allowed.contains("authorization"), login);
-            assert!(!allowed.contains("x-xotero-oidc"));
-            let vary = headers["vary"].to_str().unwrap();
-            for header in [
-                "origin",
-                "access-control-request-method",
-                "access-control-request-headers",
-            ] {
-                assert!(vary.to_ascii_lowercase().contains(header));
-            }
-        }
-        let request = Request::builder()
-            .uri("/xotero/web/config")
-            .header("origin", origin)
-            .body(Body::empty())
-            .unwrap();
-        let response = router.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(response.headers()["access-control-allow-origin"], origin);
-        assert!(response.headers()["access-control-expose-headers"]
-            .to_str()
-            .unwrap()
-            .contains("last-modified-version"));
-    }
-
-    #[tokio::test]
-    async fn owner_group_read_admits_credentials_only_from_configured_ui() {
-        let ui = "https://library.example.test";
-        let api = "https://api.example.test";
-        let third = "https://third.example.test";
-        for api_origin in [api, ui] {
-            let separate = api_origin != ui;
-            let state = test_state(api_origin);
-            state.pool.close().await;
-            let router = router(state);
-            for origin in [None, Some(api_origin), Some(ui), Some(third)] {
-                let mut request = Request::get("/xotero/groups/1");
-                if let Some(origin) = origin {
-                    request = request.header("origin", origin);
-                }
-                let response = router
-                    .clone()
-                    .oneshot(request.body(Body::empty()).unwrap())
-                    .await
-                    .unwrap();
-                let refused = separate && origin == Some(third);
-                assert_eq!(
-                    response.status(),
-                    if refused {
-                        StatusCode::FORBIDDEN
-                    } else {
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    },
-                    "{api_origin} {origin:?}"
-                );
-                assert_eq!(response.headers()["cache-control"], "no-store");
-                let headers = response.headers();
-                assert_eq!(
-                    headers
-                        .get("access-control-allow-credentials")
-                        .map(|value| value.to_str().unwrap()),
-                    (separate && origin == Some(ui)).then_some("true"),
-                    "{api_origin} {origin:?}"
-                );
-                let allowed = headers
-                    .get("access-control-allow-origin")
-                    .map(|value| value.to_str().unwrap());
-                match (separate, origin) {
-                    (true, Some(origin)) => assert_eq!(allowed, Some(origin)),
-                    (true, None) => assert_eq!(allowed, None),
-                    (false, _) => assert_eq!(allowed, Some("*")),
-                }
-                if allowed.is_some() {
-                    assert!(headers["access-control-expose-headers"]
-                        .to_str()
-                        .unwrap()
-                        .split(',')
-                        .any(|header| header.trim() == "etag"));
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn management_cors_admits_credentials_only_for_the_browser_operations() {
-        let router = test_router_for("https://api.example.test");
-        let ui = "https://library.example.test";
-        let third = "https://third.example.test";
-        let member = "/xotero/groups/1/members/2";
-        let request = |path, origin, method| {
-            Request::builder()
-                .method("OPTIONS")
-                .uri(path)
-                .header("origin", origin)
-                .header("access-control-request-method", method)
-                .header(
-                    "access-control-request-headers",
-                    "authorization, if-match, x-xotero-csrf",
-                )
-                .body(Body::empty())
-                .unwrap()
-        };
-        for (path, origin, method, credentials) in [
-            (member, ui, "DELETE", true),
-            ("/xotero/groups/1", ui, "GET", true),
-            (member, ui, "PUT", false),
-            ("/xotero/groups/1", ui, "PATCH", false),
-            (member, third, "DELETE", false),
-            ("/xotero/groups", ui, "POST", false),
-            ("/xotero/admin/groups/1", ui, "GET", false),
-            ("/xotero/admin/groups/1/members/2", ui, "DELETE", false),
-            ("/xotero/admin/users/2/identities", third, "DELETE", false),
-        ] {
-            let what = format!("{method} {path} from {origin}");
-            let response = router
-                .clone()
-                .oneshot(request(path, origin, method))
-                .await
-                .unwrap();
-            assert!(response.status().is_success(), "{what}");
-            let headers = response.headers();
-            assert_eq!(
-                headers.contains_key("access-control-allow-credentials"),
-                credentials,
-                "{what}"
-            );
-            let allowed = headers["access-control-allow-origin"].to_str().unwrap();
-            assert!(allowed == origin || allowed == "*", "{what}");
-            assert!(headers["access-control-allow-methods"]
-                .to_str()
-                .unwrap()
-                .split(',')
-                .any(|allowed| allowed.trim() == method));
-            let allowed = headers["access-control-allow-headers"].to_str().unwrap();
-            for header in ["authorization", "if-match"] {
-                assert!(allowed.split(',').any(|h| h.trim() == header), "{what}");
-            }
-            assert_eq!(
-                allowed.split(',').any(|h| h.trim() == "x-xotero-csrf"),
-                path.starts_with("/xotero/groups/1"),
-                "{what}"
-            );
-        }
-
-        for (request, credentials) in [
-            (
-                Request::get("/xotero/groups/1")
-                    .header("origin", third)
-                    .body(Body::empty())
-                    .unwrap(),
-                false,
-            ),
-            (
-                Request::delete(member)
-                    .header("origin", third)
-                    .body(Body::empty())
-                    .unwrap(),
-                false,
-            ),
-            (
-                Request::get("/xotero/groups/1")
-                    .header("origin", ui)
-                    .header("origin", ui)
-                    .body(Body::empty())
-                    .unwrap(),
-                true,
-            ),
-        ] {
-            let response = router.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-            assert_eq!(
-                response
-                    .headers()
-                    .contains_key("access-control-allow-credentials"),
-                credentials
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn separate_ui_requires_one_trusted_origin_before_issuing_a_cookie() {
-        let router = test_router_for("https://api.example.test");
-        for origins in [
-            vec![],
-            vec!["null"],
-            vec!["https://third.example.test"],
-            vec![
-                "https://library.example.test",
-                "https://library.example.test",
-            ],
-        ] {
-            for method in ["GET", "OPTIONS"] {
-                let mut request = Request::builder().method(method).uri("/xotero/web/session");
-                for origin in &origins {
-                    request = request.header("origin", *origin);
-                }
-                let response = router
-                    .clone()
-                    .oneshot(request.body(Body::empty()).unwrap())
-                    .await
-                    .unwrap();
-                assert_eq!(response.status(), StatusCode::FORBIDDEN);
-                for header in ["set-cookie", "access-control-allow-origin"] {
-                    assert!(!response.headers().contains_key(header));
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn browser_gateway_limits_session_writes() {
-        let router = test_router();
-        for (method, path, status) in [
-            (
-                "DELETE",
-                "/xotero/web/api/users/1/items?itemKey=WEBBOOK2",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/users/1/items",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/users/1/items/WEBBOOK2",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/users/1/items",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/users/1/collections",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/users/1/collections",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/users/1/collections/WEBCLL01",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/users/1/collections/WEBCLL01",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/groups/1/items/WEBBOOK2",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/groups/1/items/WEBBOOK2",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/items/WEBBOOK2",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/items/WEBBOOK2",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/groups/1/items",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/groups/1/items",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/items?itemKey=WEBBOOK2",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/items?itemKey=WEBBOOK2",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/groups/1/items/ATTACH22/file",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/groups/1/items/ATTACH22/file",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/groups/1/items/ATTACH22/file",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/groups/1/items/ATTACH22/file",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/groups/1/collections",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "POST",
-                "/xotero/web/api/groups/1/collections",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/groups/1/collections/WEBCLL01",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/groups/1/collections/WEBCLL01",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/collections?collectionKey=WEBCLL01",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/collections?collectionKey=WEBCLL01",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/users/1/collections?collectionKey=WEBCLL01",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/users/1/collections?collectionKey=WEBCLL01",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/collections/WEBCLL01",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/groups/1/collections/WEBCLL01",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/users/1/collections/WEBCLL01",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PATCH",
-                "/xotero/web/api/groups/1/items",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/tagColors",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/users/1/settings/tagColors",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/readerCustomThemes",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/users/1/settings/readerCustomThemes",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_u_WEBPDF22",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_g12_WEBPDF22",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/other",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/feeds",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastRead_g12_WEBPDF22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_g0_WEBPDF22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_g_WEBPDF22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_x_WEBPDF22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_u_WEBPDF2",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_u_webpdf22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/settings/lastPageIndex_u_WEBPDF22_",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/groups/1/settings/lastPageIndex_u_WEBPDF22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/groups/1/settings/tagColors",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/groups/1/settings/tagColors",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/settings/tagColors",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/settings/tagColors",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/tags?tag=Shared",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/tags?tag=Shared",
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/settings/readerCustomThemes",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/groups/1/settings/lastPageIndex_g1_WEBPDF22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/groups/1/settings/other",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "DELETE",
-                "/xotero/web/api/users/1/tags",
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/items/ATTACH22/fulltext",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (
-                "PUT",
-                "/xotero/web/api/users/1/items/ATTACH22",
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            ("GET", "/xotero/web/api/keys/current", StatusCode::NOT_FOUND),
-            (
-                "POST",
-                "/xotero/web/api/uploads/fake",
-                StatusCode::NOT_FOUND,
-            ),
-            (
-                "GET",
-                "/xotero/web/api/xotero/admin/users",
-                StatusCode::NOT_FOUND,
-            ),
-            (
-                "GET",
-                "/xotero/web/api/../keys/current",
-                StatusCode::NOT_FOUND,
-            ),
-            (
-                "GET",
-                "/xotero/web/apilookalike/users/1/items",
-                StatusCode::NOT_FOUND,
-            ),
-        ] {
-            let has_cookies = status == StatusCode::FORBIDDEN;
-            let request = Request::builder().method(method).uri(path);
-            let request = if has_cookies {
-                request.header(
-                    "cookie",
-                    format!(
-                        "__Host-xotero-session={0}; __Host-xotero-browser={0}",
-                        "0".repeat(64)
-                    ),
-                )
-            } else {
-                request
-            };
-            let request = request.body(Body::empty()).unwrap();
-            let response = router.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), status, "{method} {path}");
         }
     }
 
@@ -1743,7 +895,7 @@ mod body_tests {
     }
 
     fn gzip_login_request(body: impl Into<Body>) -> Request<Body> {
-        Request::post("/login")
+        Request::post(crate::handlers::pages::AUTHORIZE_PATH)
             .header("content-type", "application/x-www-form-urlencoded")
             .header("content-encoding", "gzip")
             .body(body.into())
@@ -1758,13 +910,21 @@ mod body_tests {
         encoder.finish().unwrap()
     }
 
+    async fn rejected_body(response: Response) -> bool {
+        response.status() == StatusCode::BAD_REQUEST
+            && axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap()
+                .is_empty()
+    }
+
     #[tokio::test]
     async fn corrupt_gzip_is_bad_request_instead_of_raw_fallback() {
         let response = test_router()
             .oneshot(gzip_login_request("not gzip"))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(rejected_body(response).await);
     }
 
     #[tokio::test]
@@ -1775,11 +935,11 @@ mod body_tests {
             .oneshot(gzip_login_request(gzip_login_form(1024 * 1024)))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let body = axum::body::to_bytes(response.into_body(), 64)
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
             .await
             .unwrap();
-        assert_eq!(body, "missing verified OIDC identity");
+        assert!(String::from_utf8_lossy(&body).contains("This login link does not work"));
 
         let response = router
             .oneshot(gzip_login_request(gzip_login_form(1024 * 1024 + 1)))
@@ -1803,20 +963,18 @@ mod body_tests {
             .await
             .unwrap();
         let bad_crc_response = router.oneshot(gzip_login_request(bad_crc)).await.unwrap();
-        assert_eq!(
-            (truncated_response.status(), bad_crc_response.status()),
-            (StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST)
-        );
+        assert!(rejected_body(truncated_response).await);
+        assert!(rejected_body(bad_crc_response).await);
     }
 
     #[tokio::test]
     async fn public_encoded_limit_accepts_boundary_and_rejects_extra_byte() {
         for (size, encoding, expected) in [
-            (1024 * 1024, "identity", StatusCode::FORBIDDEN),
+            (1024 * 1024, "identity", StatusCode::BAD_REQUEST),
             (1024 * 1024 + 1, "identity", StatusCode::PAYLOAD_TOO_LARGE),
             (1024 * 1024 + 1, "gzip", StatusCode::PAYLOAD_TOO_LARGE),
         ] {
-            let request = Request::post("/login")
+            let request = Request::post(crate::handlers::pages::AUTHORIZE_PATH)
                 .header("content-type", "application/x-www-form-urlencoded")
                 .header("content-encoding", encoding)
                 .body(Body::from(vec![b'x'; size]))

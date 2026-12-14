@@ -840,7 +840,6 @@ try:
         routing["pagingLink"] = paging["link"]
         assert paging["status"] == 200, paging
         assert paging["link"] is not None, paging
-        assert "/xotero/web/api/xotero/web/api/" not in paging["link"], paging
         links = re.findall(r"<([^>]+)>", paging["link"])
         assert links and all(
             url.split("?", 1)[0] == api_origin + library_path + "/collections"

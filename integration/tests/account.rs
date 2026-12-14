@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Request, Response};
 use crate::support::fixtures::{listing_server, Listing};
 use crate::support::ids::ApiToken;
-use crate::support::login::web_session;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER};
 use crate::support::sessions::{
     log_in, log_out, password_session, renew, set_password, Pair, LOGIN, PASSWORD, REFRESH,
@@ -545,7 +544,7 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
 }
 
 #[tokio::test]
-async fn a_key_or_the_cookie_is_refused_without_a_lookup() {
+async fn a_key_is_refused_without_a_lookup() {
     let Listing { server, key } = listing_server().await;
     let server = server
         .log_statements(ServerConfig::new(Keys::None))
@@ -553,8 +552,6 @@ async fn a_key_or_the_cookie_is_refused_without_a_lookup() {
         .expect("server restarts with statement logging");
     let api = server.api();
     let session = password_session(&server, "alice").await;
-    let origin = server.public_url();
-    let (cookies, csrf) = web_session(&api, &origin).await;
     let state = "select (select string_agg(password_hash, '') from users), \
                         (select count(*) from sessions where revoked_at is null)";
     let before = server.sql(state);
@@ -569,15 +566,6 @@ async fn a_key_or_the_cookie_is_refused_without_a_lookup() {
         (
             "access token as API key",
             Box::new(|request: Request| request.key(&session.access)),
-        ),
-        (
-            "cookie",
-            Box::new(|request: Request| {
-                request
-                    .header("Cookie", &cookies)
-                    .header("Origin", &origin)
-                    .header("X-Xotero-CSRF", &csrf)
-            }),
         ),
     ];
     for (what, credential) in &attempts {

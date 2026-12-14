@@ -38,7 +38,7 @@ PDF_TITLE = "Session reader PDF"
 PDF_FILENAME = "session-reader.pdf"
 GROUP_ID = 912
 GROUP_TITLE = "Shared group book"
-CREDENTIALS = {"authorization", "cookie", "zotero-api-key", "x-xotero-csrf"}
+CREDENTIALS = {"authorization", "cookie", "zotero-api-key"}
 SHOTS = Path("/tmp/session-shots")
 REPORT = Path("/tmp/session-journeys.json")
 TLS = ssl.create_default_context(cafile="/run/web-library-tls/ca.pem")

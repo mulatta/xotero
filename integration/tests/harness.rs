@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 use crate::support::api::Api;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::locks::{blocked_by, lock_waiters, Holder};
-use crate::support::login::web_session;
 use crate::support::process::{NotReady, Probe, Process};
 use crate::support::server::{
     DatabasePoolLimits, DatabaseTimeouts, KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY,
@@ -148,10 +147,6 @@ async fn saturated_database_pool_times_out_and_recovers() {
     let api = server.api();
     let before = api.get("/keys/current").key(&key).send().await;
     assert_eq!(before.status, StatusCode::OK, "{before:?}");
-    let (cookies, _) = web_session(&api, &server.public_url()).await;
-    let web_config = || api.get("/xotero/web/config").header("Cookie", &cookies);
-    let web_before = web_config().send().await;
-    assert_eq!(web_before.status, StatusCode::OK, "{web_before:?}");
 
     let holder = Holder::begin(&server, "lock table users in access exclusive mode");
     let occupying = api.get("/keys/current").key(&key);
@@ -164,7 +159,6 @@ async fn saturated_database_pool_times_out_and_recovers() {
     )
     .await;
     let elapsed = started.elapsed();
-    let web_waiting = tokio::time::timeout(Duration::from_secs(6), web_config().send()).await;
     let live = tokio::time::timeout(Duration::from_secs(3), api.get("/health/live").send()).await;
     let ready = tokio::time::timeout(Duration::from_secs(4), api.get("/health/ready").send()).await;
     let still_blocked = server.sql(&format!(
@@ -187,15 +181,6 @@ async fn saturated_database_pool_times_out_and_recovers() {
     let retry_after = waiting.single("Retry-After").map(str::parse::<u64>);
     assert!(matches!(retry_after, Ok(Ok(1..))), "{waiting:?}");
     assert!(waiting.body.is_empty(), "{waiting:?}");
-    let web_waiting = web_waiting.expect("web request returns before the outer deadline");
-    assert_eq!(
-        web_waiting.status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "{web_waiting:?}"
-    );
-    let retry_after = web_waiting.single("Retry-After").map(str::parse::<u64>);
-    assert!(matches!(retry_after, Ok(Ok(1..))), "{web_waiting:?}");
-    assert!(web_waiting.body.is_empty(), "{web_waiting:?}");
     assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
     assert_eq!(still_blocked, "t");
     let occupying = occupying.await.expect("occupying request finishes");

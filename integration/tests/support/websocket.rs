@@ -18,20 +18,16 @@ pub struct WebSocket {
     buffer: Vec<u8>,
 }
 
-pub fn connect(address: &str, origin: &str, cookie: Option<&str>) -> Result<WebSocket, u16> {
+pub fn connect(address: &str, origin: &str) -> Result<WebSocket, u16> {
     let mut stream = TcpStream::connect(address).expect("connect to xotero");
     stream
         .set_read_timeout(Some(READ_TIMEOUT))
         .expect("set read timeout");
-    let mut request = format!(
+    let request = format!(
         "GET /xotero/web/stream HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\n\
          Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\n"
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\n\r\n"
     );
-    if let Some(cookie) = cookie {
-        request.push_str(&format!("Cookie: {cookie}\r\n"));
-    }
-    request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
         .expect("send handshake");

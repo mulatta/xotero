@@ -15,7 +15,7 @@ testPkgs.testers.runNixOSTest {
     services.xotero = {
       enable = true;
       publicUrl = "http://localhost:8189";
-      inherit (common) loginKdfKeyFile s3;
+      inherit (common) s3;
     };
     systemd.services.xotero.wantedBy = testPkgs.lib.mkForce [ ];
     services.postgresql.authentication = testPkgs.lib.mkAfter ''
@@ -24,7 +24,6 @@ testPkgs.testers.runNixOSTest {
     services.rustfs = common.rustfs { };
     environment.etc."xotero-test/instance_admin.py".source = ./instance_admin.py;
     environment.etc."xotero-test/web_admin.py".source = ./web_admin.py;
-    environment.etc."xotero-test/kdf".text = common.kdfKey;
     environment.etc."xotero-test/recovery-key".text = "fixture-recovery";
     environment.etc."xotero-test/admin-recovery-key".text = "fixture-admin-recovery";
     environment.systemPackages = [

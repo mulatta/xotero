@@ -20,9 +20,7 @@ AUTHORIZE_URL = re.compile(r"^https://[^/]+" + re.escape(AUTHORIZE_PATH) + r"(\?
 REFRESH_KEY = "xotero.refreshToken"
 SIGNED_OUT = "You are signed out."
 ENDED = "Your session has ended. Sign in again to continue."
-CREDENTIAL_HEADERS = frozenset(
-    {"authorization", "cookie", "x-xotero-csrf", "zotero-api-key"}
-)
+CREDENTIAL_HEADERS = frozenset({"authorization", "cookie", "zotero-api-key"})
 READ_CREDENTIALS = frozenset({"authorization"})
 WRITE_CREDENTIALS = READ_CREDENTIALS
 FORGED_PROOF: Proof = "xoa" + "0" * 64

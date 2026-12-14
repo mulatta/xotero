@@ -21,7 +21,6 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
-      inherit (common) loginKdfKeyFile;
       s3 = {
         inherit (common.s3) endpoint accessKeyFile secretKeyFile;
         region = "us-east-1";

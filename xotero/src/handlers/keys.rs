@@ -5,16 +5,20 @@ use axum::{
     Extension, Json,
 };
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use super::caller::{caller, presented_access, sealed};
-use super::web_session::digest;
 use crate::domain::{
-    AdminAudit, ApiKeyId, Caller, CreateKey, KeyAction, Permissions, RequestContext, UserId,
+    AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, Permissions, RequestContext, UserId,
 };
 use crate::error::{database_failure, server_error};
 use crate::http::headers::singleton;
 use crate::http::middleware::{buffered_body, BodyError};
 use crate::{store, AppState};
+
+fn digest(value: &str) -> [u8; 32] {
+    Sha256::digest(value.as_bytes()).into()
+}
 
 /// Zotero omits false permission fields and empty access families.
 fn access_payload(permissions: Permissions, group_grants: &[store::GroupGrant]) -> Value {
@@ -55,9 +59,6 @@ pub(crate) async fn key_current(
     let key = match context.credential {
         crate::domain::RequestCredential::ApiKey(token) => Some(token),
         crate::domain::RequestCredential::Session(_) => None,
-        crate::domain::RequestCredential::WebSession { .. } => {
-            return StatusCode::FORBIDDEN.into_response();
-        }
     };
     let group_grants = match context.api_key_id {
         Some(api_key_id) => match store::api_key_group_grants(&state.pool, api_key_id).await {
@@ -104,8 +105,8 @@ async fn denied(
 }
 
 enum Proof {
-    Admin(Caller),
-    Manager(Caller),
+    Admin(AccessToken),
+    Manager(AccessToken),
     OwnKey([u8; 32]),
 }
 
@@ -160,9 +161,8 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
             None => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
         };
     }
-    let mutation = parts.method != Method::GET;
     let proof = if admin {
-        caller(&parts.headers, &state.config.web_origin, mutation).map(Proof::Admin)
+        caller(&parts.headers).map(Proof::Admin)
     } else if current {
         match singleton(&parts.headers, "zotero-api-key") {
             Some(token) => {
@@ -178,7 +178,7 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
     } else if !access && parts.headers.contains_key("zotero-api-key") {
         Err(StatusCode::FORBIDDEN)
     } else {
-        caller(&parts.headers, &state.config.web_origin, mutation).map(Proof::Manager)
+        caller(&parts.headers).map(Proof::Manager)
     };
     let proof = match proof {
         Ok(proof) => proof,

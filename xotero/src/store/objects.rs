@@ -5,7 +5,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
-use crate::domain::{LibraryAccess, LibraryId, RequestCredential};
+use crate::domain::{LibraryAccess, LibraryId};
 use crate::envelope::{
     is_trashed, AttachmentFile, BestAttachment, Children, ItemAuthors, Library, LibraryKind,
 };
@@ -1602,15 +1602,6 @@ pub async fn write_one(
     let kind = object_kind(kind);
     let snapshot = write_snapshot(&mut tx, library_id, kind, Some(key)).await?;
     let current_version = snapshot.object_version;
-    if access.group_id.is_some()
-        && matches!(
-            &proof.context.credential,
-            RequestCredential::WebSession { .. }
-        )
-        && current_version.is_none()
-    {
-        return Ok(Missing);
-    }
     let existing = snapshot
         .data
         .zip(current_version)

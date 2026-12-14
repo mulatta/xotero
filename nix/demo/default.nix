@@ -92,7 +92,6 @@ in
     webLibraryOrigin = origin;
     translationServer.enable = true;
     streaming.enable = true;
-    inherit (common) loginKdfKeyFile;
     s3 = {
       endpoint = "http://127.0.0.1:${toString s3Port}";
       region = "us-east-1";

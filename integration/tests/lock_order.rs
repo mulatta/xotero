@@ -4,7 +4,6 @@ use serde_json::json;
 use crate::support::baseline::SingleObject;
 use crate::support::fixtures::{bob, seed_listing, BobKey, Scope};
 use crate::support::ids::{ApiToken, ObjectKey};
-use crate::support::login::web_session;
 use crate::support::seed::{BOB, GROUP};
 use crate::support::server::{Keys, Server, ServerConfig, StatementLogging};
 use crate::support::services::Services;
@@ -105,37 +104,6 @@ async fn item_writes() {
             ("personal_libraries", "share"),
             ("sessions", "share"),
             ("group_memberships", "share"),
-            ("object", "update"),
-        ]
-    );
-
-    let origin = server.public_url();
-    let (cookies, csrf) = web_session(&api, &origin).await;
-    let path = Scope::PrivateGroup.library().path("/items/GRPP2222");
-    let patch = api
-        .patch(&format!("/xotero/web/api{path}"))
-        .header("Origin", &origin)
-        .header("Cookie", &cookies)
-        .header("X-Xotero-CSRF", &csrf)
-        .unmodified_since(group.version())
-        .json(&json!({"title": "Web edit"}));
-    let (response, statements) = server.statements_during(patch.send()).await;
-    assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
-    assert_eq!(
-        locks(&statements),
-        [
-            ("library", "share"),
-            ("library", "update"),
-            ("groups", "share"),
-            ("users", "share"),
-            ("personal_libraries", "share"),
-            ("external_identities", "share"),
-            ("api_keys", "share"),
-            ("api_key_user_permissions", "share"),
-            ("group_memberships", "share"),
-            ("api_key_all_groups_permissions", "share"),
-            ("api_key_group_permissions", "share"),
-            ("web_sessions", "share"),
             ("object", "update"),
         ]
     );
@@ -322,7 +290,7 @@ async fn key_revocation() {
     server.sql("select setval(pg_get_serial_sequence('api_keys', 'id'), 8000)");
     let session = password_session(&server, "alice").await;
     let mut targets = Vec::new();
-    for name in ["Key target", "Session target", "Cookie target"] {
+    for name in ["Key target", "Session target"] {
         let issued = api
             .post("/xotero/me/keys")
             .bearer(&session.access)
@@ -336,8 +304,6 @@ async fn key_revocation() {
             ApiToken::new(issued["token"].as_str().expect("issued token")),
         ));
     }
-    let origin = server.public_url();
-    let (cookies, csrf) = web_session(&api, &origin).await;
     let path = |id: i64| format!("/xotero/me/keys/{id}");
 
     let (response, statements) = server
@@ -354,17 +320,6 @@ async fn key_revocation() {
         .await;
     assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
     let by_session = locks(&statements);
-    let (response, statements) = server
-        .statements_during(
-            api.delete(&path(targets[2].0))
-                .header("Origin", &origin)
-                .header("Cookie", &cookies)
-                .header("X-Xotero-CSRF", &csrf)
-                .send(),
-        )
-        .await;
-    assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
-    let by_cookie = locks(&statements);
 
     let before = [
         ("library", "share"),
@@ -386,20 +341,6 @@ async fn key_revocation() {
             &before[..],
             &[("sessions", "share"), ("api_keys", "update")],
             &grants[..],
-        ]
-        .concat()
-    );
-    assert_eq!(
-        by_cookie,
-        [
-            &before[..],
-            &[
-                ("external_identities", "share"),
-                ("api_keys", "update"),
-                ("api_keys", "share"),
-            ],
-            &grants[..],
-            &[("web_sessions", "share")],
         ]
         .concat()
     );

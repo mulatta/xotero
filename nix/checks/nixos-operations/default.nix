@@ -50,14 +50,12 @@ testPkgs.testers.runNixOSTest {
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
       uiOrigins = [ "https://localhost:8190" ];
-      trustedProxyIp = "127.0.0.1";
       recoveryUserId = 101;
       keys.recovery.file = testPkgs.writeText "xotero-recovery-key" "recoverytoken";
       keys.readonly = {
         file = testPkgs.writeText "xotero-readonly-recovery-key" "recoveryreadonly";
         readOnly = true;
       };
-      inherit (common) loginKdfKeyFile;
       s3 = {
         inherit (common.s3) endpoint accessKeyFile secretKeyFile;
         region = "us-east-1";
@@ -75,7 +73,6 @@ testPkgs.testers.runNixOSTest {
       ''
     );
 
-    environment.etc."xotero-test/kdf".text = common.kdfKey;
     environment.etc."xotero-test/restore-aws-config".text = ''
       [default]
       endpoint_url = http://restore:9000
@@ -100,21 +97,6 @@ testPkgs.testers.runNixOSTest {
       testPkgs.unzip
       testPkgs.xotero
     ];
-  };
-
-  nodes.keyless = {
-    imports = [
-      self.nixosModules.xotero
-      (common.seedServiceIdentity { subject = "alice-subject"; })
-    ];
-    services.xotero = {
-      enable = true;
-      bind = "127.0.0.1:8189";
-      publicUrl = "http://localhost:8189";
-      trustedProxyIp = "127.0.0.1";
-      inherit (common) loginKdfKeyFile s3;
-    };
-    environment.systemPackages = [ testPkgs.python3 ];
   };
 
   nodes.restore = {

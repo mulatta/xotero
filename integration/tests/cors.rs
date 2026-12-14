@@ -169,29 +169,3 @@ async fn data_api_answers_browsers_on_any_origin() {
         assert_any_origin(&answer, &what);
     }
 }
-
-#[tokio::test]
-async fn session_api_keeps_its_own_origin_policy() {
-    let owner = ApiToken::new("corssessiontoken");
-    let config = ServerConfig::owner_keys(KeySpec::read_write(&owner), vec![]);
-    let server = Server::start(Services::shared().await, config)
-        .await
-        .expect("server starts");
-    let api = server.api();
-    let path = format!("/xotero/web/api{}", Library::User(OWNER).path("/items"));
-
-    let preflight = preflight(&api, &path, "GET", &["zotero-api-version"]).await;
-    let read = api.get(&path).header("Origin", ORIGIN).send().await;
-    for answer in [preflight, read] {
-        assert_eq!(
-            answer.header("Access-Control-Allow-Origin"),
-            None,
-            "{answer:?}"
-        );
-        assert_eq!(
-            answer.header("Access-Control-Allow-Credentials"),
-            None,
-            "{answer:?}"
-        );
-    }
-}

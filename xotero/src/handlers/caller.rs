@@ -3,8 +3,7 @@ use axum::{
     response::Response,
 };
 
-use super::web_session::session_proof;
-use crate::domain::{Access, AccessToken, Caller, TokenKind};
+use crate::domain::{Access, AccessToken, TokenKind};
 use crate::http::headers::singleton;
 
 pub(crate) fn presented_access(headers: &HeaderMap) -> Option<String> {
@@ -20,17 +19,10 @@ pub(crate) fn presented_access(headers: &HeaderMap) -> Option<String> {
     token.starts_with(Access::PREFIX).then(|| token.to_owned())
 }
 
-pub(crate) fn caller(
-    headers: &HeaderMap,
-    web_origin: &str,
-    mutation: bool,
-) -> Result<Caller, StatusCode> {
-    match presented_access(headers) {
-        Some(token) => AccessToken::parse(&token)
-            .map(Caller::Login)
-            .ok_or(StatusCode::UNAUTHORIZED),
-        None => session_proof(headers, web_origin, mutation).map(Caller::Cookie),
-    }
+pub(crate) fn caller(headers: &HeaderMap) -> Result<AccessToken, StatusCode> {
+    presented_access(headers)
+        .and_then(|token| AccessToken::parse(&token))
+        .ok_or(StatusCode::UNAUTHORIZED)
 }
 
 pub(crate) fn sealed(mut response: Response, access: bool) -> Response {

@@ -53,14 +53,6 @@ pub(crate) fn is_attachment_permission_path(path: &str) -> bool {
     )
 }
 
-pub(crate) fn request_log_path(path: &str) -> &str {
-    if path.starts_with("/keys/sessions/") {
-        "/keys/sessions/{token}"
-    } else {
-        path
-    }
-}
-
 pub(crate) fn is_public_metadata_path(path: &str) -> bool {
     matches!(
         path,

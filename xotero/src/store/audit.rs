@@ -86,28 +86,6 @@ pub(super) async fn append_admin(
 }
 
 #[derive(Clone, Copy)]
-pub enum WebSessionAction {
-    Login,
-    Logout,
-}
-
-pub(super) async fn append_web(
-    tx: &mut Transaction<'_, Postgres>,
-    action: WebSessionAction,
-    user: Option<i64>,
-) -> sqlx::Result<()> {
-    let action = match action {
-        WebSessionAction::Login => "web.login",
-        WebSessionAction::Logout => "web.logout",
-    };
-    let outcome = match user {
-        Some(_) => AuditOutcome::Success,
-        None => AuditOutcome::Denied,
-    };
-    append_event(tx, user, user, action, outcome).await
-}
-
-#[derive(Clone, Copy)]
 pub(super) enum SessionAction {
     Login,
     Logout,

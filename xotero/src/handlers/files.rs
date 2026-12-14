@@ -58,15 +58,6 @@ pub(crate) async fn file_post(
                 .is_none()
                 .then_some(context.principal.user_id),
         },
-        RequestCredential::WebSession { proof, key_digest }
-            if access.file_write && proof.csrf.is_some() =>
-        {
-            store::UploadAuthorizer::WebSession {
-                key_hash: key_digest.to_vec(),
-                session_hash: proof.token.to_vec(),
-            }
-        }
-        RequestCredential::WebSession { .. } => return StatusCode::FORBIDDEN.into_response(),
         RequestCredential::Session(session) => store::UploadAuthorizer::Session(*session),
     };
     if !valid_key(&key) {
@@ -184,11 +175,8 @@ pub(crate) async fn file_post(
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let web_session = matches!(authorizer, store::UploadAuthorizer::WebSession { .. });
-    let rename = matches!(
-        authorizer,
-        store::UploadAuthorizer::WebSession { .. } | store::UploadAuthorizer::Session(_)
-    ) && !if_none_match
+    let rename = matches!(authorizer, store::UploadAuthorizer::Session(_))
+        && !if_none_match
         && if_match
             .as_ref()
             .is_some_and(|want| want.eq_ignore_ascii_case(&md5));
@@ -196,13 +184,6 @@ pub(crate) async fn file_post(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
     let md5_hex = |value: &str| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit());
-    if compressed
-        && web_session
-        && (headers.contains_key(header::IF_MATCH)
-            || !headers.get_all(header::IF_NONE_MATCH).iter().eq(["*"]))
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
     if !md5_hex(&md5) || (compressed && !zip_md5.is_some_and(|v| md5_hex(v))) {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -340,10 +321,7 @@ pub(crate) async fn file_patch(
     request: Request,
 ) -> Response {
     let access = request_access();
-    if matches!(&context.credential, RequestCredential::WebSession { proof, .. } if proof.csrf.is_none())
-        || access.group_id.is_some()
-        || !access.file_write
-    {
+    if access.group_id.is_some() || !access.file_write {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !valid_key(&key)

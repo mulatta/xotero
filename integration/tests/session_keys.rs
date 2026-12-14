@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Request, Response};
 use crate::support::fixtures::{bob, listing_server, BobKey, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library};
-use crate::support::login::web_session;
 use crate::support::seed::{BOB, GROUP};
 use crate::support::server::{Server, OWNER};
 use crate::support::sessions::{log_in, log_out, password_session, renew, set_password, PASSWORD};
@@ -529,66 +528,9 @@ async fn the_key_routes_answer_any_origin_without_credentials() {
 }
 
 #[tokio::test]
-async fn the_cookie_session_keeps_its_key_routes_and_origin_policy() {
+async fn the_key_routes_refuse_a_request_without_credentials() {
     let listing = listing_server().await;
-    let server = &listing.server;
-    let api = server.api();
-    let origin = server.public_url();
-    let (cookies, csrf) = web_session(&api, &origin).await;
-    let cookie = |request: Request| request.header("Cookie", &cookies);
-
-    let listed_keys = rows(&cookie(api.get(KEYS)).send().await);
-    assert!(
-        ids(&listed_keys).contains(&LISTING_KEY_ID),
-        "{listed_keys:?}"
-    );
-    let elsewhere = cookie(api.get(KEYS))
-        .header("Origin", ELSEWHERE)
-        .send()
-        .await;
-    assert_eq!(elsewhere.status, StatusCode::OK, "{elsewhere:?}");
-    assert_eq!(
-        elsewhere.header("Access-Control-Allow-Credentials"),
-        None,
-        "{elsewhere:?}"
-    );
-
-    for (origin, csrf, what) in [
-        (ELSEWHERE, Some(csrf.as_str()), "foreign origin"),
-        (origin.as_str(), None, "missing CSRF"),
-    ] {
-        let attempt = cookie(api.post(KEYS))
-            .header("Origin", origin)
-            .json(&request("Refused"));
-        let attempt = match csrf {
-            Some(csrf) => attempt.header("X-Xotero-CSRF", csrf),
-            None => attempt,
-        };
-        let refused = attempt.send().await;
-        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{what}: {refused:?}");
-    }
-    let (id, token, _) = issued(
-        cookie(api.post(KEYS))
-            .header("Origin", &origin)
-            .header("X-Xotero-CSRF", &csrf),
-        &request("From the cookie"),
-    )
-    .await;
-    assert_eq!(reads(&api, &token).await, StatusCode::OK);
-    let refused = cookie(api.delete(&revoke_path(id)))
-        .header("Origin", ELSEWHERE)
-        .header("X-Xotero-CSRF", &csrf)
-        .send()
-        .await;
-    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
-    let revoked = cookie(api.delete(&revoke_path(id)))
-        .header("Origin", &origin)
-        .header("X-Xotero-CSRF", &csrf)
-        .send()
-        .await;
-    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{revoked:?}");
-    assert_eq!(reads(&api, &token).await, StatusCode::FORBIDDEN);
-
+    let api = listing.server.api();
     let unauthenticated = api.get(KEYS).send().await;
     assert_eq!(
         unauthenticated.status,

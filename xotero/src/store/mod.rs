@@ -17,17 +17,16 @@ mod invitations;
 mod keys;
 mod mutation_authority;
 mod objects;
-mod sessions;
 mod settings;
 mod tags;
 mod versions;
-mod web_sessions;
-pub use admin::{admin_audit, deny_admin, AdminMutation, AdminResult};
+pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
     authenticate_access_token, authorize_login, change_password, exchange_code, live_sessions,
     logout_session, password_login, refresh_session, revoke_own_session, session_principal,
     CodeGrant, Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification,
 };
+pub use caller::AdminDenial;
 pub use files::{
     claim_pending_upload, claim_pending_upload_garbage, claim_retired_blob, create_pending_upload,
     delete_pending_upload_garbage, due_blob_keys, file_for_signing, file_meta, finish_retired_blob,
@@ -56,19 +55,11 @@ pub use objects::{
     query_items, query_named, write, write_one, BatchFailure, BatchMetadata, BatchObject,
     BatchOutcome, ListedObject, ObjectMutation, SingleObjectMutation, SingleObjectWrite,
 };
-pub use sessions::{
-    cancel_login_session, complete_login_session, create_login_session, login_session,
-    LoginSession, LoginSessionChange,
-};
 pub use settings::{delete_settings, settings, write_settings};
 pub(crate) use settings::{edit_setting, setting, SettingEdit, SettingEditResult};
 pub use tags::{collection_exists, delete_tags, tags};
 pub(super) use versions::version_map;
 pub use versions::{current_version, deleted};
-pub use web_sessions::{
-    admin_guard, authenticate_web_read, complete_web_login, create_web_challenge, deny_web_session,
-    logout_web_session, AdminDenial, WebLogin, WebSessionAction,
-};
 
 pub enum Outcome<T> {
     Done(T),

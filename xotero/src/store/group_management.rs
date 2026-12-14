@@ -2,10 +2,9 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 
 use super::audit::{append_group, AuditOutcome};
-use super::caller::Candidate;
-use super::web_sessions::AdminDenial;
+use super::caller::{AdminDenial, Candidate};
 use crate::domain::{
-    AdminAudit, Caller, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
+    AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
 };
 
 pub enum GroupDenial {
@@ -55,7 +54,7 @@ pub async fn deny_group(
 
 pub async fn group_guard<'a>(
     pool: &'a PgPool,
-    caller: &Caller,
+    caller: &AccessToken,
     audit: &mut AdminAudit,
     mut target: GroupTarget,
 ) -> sqlx::Result<Result<GroupGuard<'a>, GroupDenial>> {
@@ -154,14 +153,6 @@ pub async fn group_guard<'a>(
     .await?
     .is_some();
     let identity = session.lock_identity(&mut tx).await?;
-    let key = match session.key() {
-        Some(key) => sqlx::query("select id from api_keys where id=$1 for share")
-            .bind(key)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some(),
-        None => true,
-    };
     let mut guard = GroupGuard {
         tx,
         audit: audit.clone(),
@@ -208,7 +199,7 @@ pub async fn group_guard<'a>(
         .validate(&mut guard.tx, caller, &mut guard.audit)
         .await?;
     audit.actor = guard.audit.actor;
-    let result = if !mapping || !identity || !key {
+    let result = if !mapping || !identity {
         Err(GroupDenial::Unauthenticated)
     } else if let Err(denial) = session_result {
         Err(denial.into())
@@ -350,7 +341,7 @@ impl GroupGuard<'_> {
 
     pub async fn mutate(
         mut self,
-        caller: &Caller,
+        caller: &AccessToken,
         changes: GroupChanges,
     ) -> sqlx::Result<Result<Option<Value>, GroupDenial>> {
         let mut file_keys = Vec::<String>::new();
@@ -381,7 +372,7 @@ impl GroupGuard<'_> {
         // This method requests no earlier lock after the object/blob set.
         if let Err(denial) = self
             .session
-            .validate_locked(&mut self.tx, caller, &mut self.audit)
+            .validate(&mut self.tx, caller, &mut self.audit)
             .await?
         {
             self.finish(AuditOutcome::Denied).await?;
@@ -421,7 +412,7 @@ impl GroupGuard<'_> {
         ) {
             if let Err(denial) = self
                 .session
-                .validate_locked(&mut self.tx, caller, &mut self.audit)
+                .validate(&mut self.tx, caller, &mut self.audit)
                 .await?
             {
                 sqlx::query("rollback to savepoint group_mutation")

@@ -103,7 +103,6 @@ fn staging_key(blob_key: &str) -> String {
 struct AuthorizerColumns<'a> {
     key_hash: Option<&'a [u8]>,
     bootstrap_user_id: Option<i64>,
-    web_session_hash: Option<&'a [u8]>,
     session_id: Option<i64>,
 }
 
@@ -112,10 +111,6 @@ pub enum UploadAuthorizer {
     Key {
         hash: Vec<u8>,
         bootstrap_user_id: Option<UserId>,
-    },
-    WebSession {
-        key_hash: Vec<u8>,
-        session_hash: Vec<u8>,
     },
     Session(SessionId),
 }
@@ -132,16 +127,6 @@ impl UploadAuthorizer {
             ) => Some(Credential::Key {
                 hash,
                 bootstrap_user_id: *bootstrap_user_id,
-            }),
-            (
-                Self::WebSession {
-                    key_hash,
-                    session_hash,
-                },
-                RequestCredential::WebSession { proof, .. },
-            ) if session_hash.as_slice() == proof.token.as_slice() => Some(Credential::Key {
-                hash: key_hash,
-                bootstrap_user_id: None,
             }),
             (Self::Session(authorizer), RequestCredential::Session(session))
                 if authorizer == session =>
@@ -160,7 +145,6 @@ impl UploadAuthorizer {
         let none = AuthorizerColumns {
             key_hash: None,
             bootstrap_user_id: None,
-            web_session_hash: None,
             session_id: None,
         };
         match self {
@@ -172,14 +156,6 @@ impl UploadAuthorizer {
                 bootstrap_user_id: bootstrap_user_id.map(UserId::get),
                 ..none
             },
-            Self::WebSession {
-                key_hash,
-                session_hash,
-            } => AuthorizerColumns {
-                key_hash: Some(key_hash),
-                web_session_hash: Some(session_hash),
-                ..none
-            },
             Self::Session(session) => AuthorizerColumns {
                 session_id: Some(session.get()),
                 ..none
@@ -189,20 +165,15 @@ impl UploadAuthorizer {
 
     fn from_row(row: &PgRow) -> Self {
         let key_hash: Option<Vec<u8>> = row.get("authorizer_key_hash");
-        let session_hash: Option<Vec<u8>> = row.get("web_session_hash");
         let session: Option<i64> = row.get("session_id");
-        match (key_hash, session_hash, session) {
-            (Some(key_hash), Some(session_hash), None) => Self::WebSession {
-                key_hash,
-                session_hash,
-            },
-            (Some(hash), None, None) => Self::Key {
+        match (key_hash, session) {
+            (Some(hash), None) => Self::Key {
                 hash,
                 bootstrap_user_id: row
                     .get::<Option<i64>, _>("bootstrap_user_id")
                     .map(|id| UserId::new(id).expect("pending upload user IDs are positive")),
             },
-            (None, None, Some(session)) => Self::Session(
+            (None, Some(session)) => Self::Session(
                 SessionId::new(session).expect("pending upload session IDs are positive"),
             ),
             _ => unreachable!("pending upload authorizer constraint"),
@@ -386,7 +357,7 @@ pub(super) async fn remove_file_reference(
 const PENDING_UPLOAD_COLUMNS: &str = "\
     library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
     item_key, expected_md5, blob_key, md5, upload_md5, filename, filesize, \
-    mtime, compressed, state, web_session_hash, session_id";
+    mtime, compressed, state, session_id";
 
 fn pending_upload_from_row(row: PgRow) -> PendingUpload {
     PendingUpload {
@@ -426,9 +397,9 @@ pub async fn create_pending_upload(
         "insert into pending_uploads ( \
              token_hash, library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
              item_key, expected_md5, blob_key, md5, upload_md5, filename, \
-             filesize, mtime, compressed, web_session_hash, session_id, state \
+             filesize, mtime, compressed, session_id, state \
          ) values ( \
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
              'authorized' \
          )",
     )
@@ -446,7 +417,6 @@ pub async fn create_pending_upload(
     .bind(upload.filesize)
     .bind(upload.mtime)
     .bind(upload.compressed)
-    .bind(authorizer.web_session_hash)
     .bind(authorizer.session_id)
     .execute(pool)
     .await?;
@@ -614,10 +584,7 @@ impl FileRegistrationOutcome {
         mtime: i64,
     ) -> sqlx::Result<Self> {
         let access = proof.access;
-        if !matches!(
-            proof.context.credential,
-            RequestCredential::WebSession { .. } | RequestCredential::Session(_)
-        ) {
+        if !matches!(proof.context.credential, RequestCredential::Session(_)) {
             return Ok(Self::Denied);
         }
         let mut tx = pool.begin().await?;

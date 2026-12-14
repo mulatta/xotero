@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use hmac::digest::CtOutput;
 use sha2::{Digest, Sha256};
@@ -10,11 +10,9 @@ use crate::s3;
 #[derive(Clone)]
 pub(crate) struct Config {
     pub(crate) recovery_keys: Option<RecoveryKeys>,
-    pub(crate) login_kdf_key: Vec<u8>,
     pub(crate) bind: String,
-    pub(crate) trusted_proxy_ip: Option<IpAddr>,
     /// Client-facing base URL (e.g. the reverse-proxy address). Used for the
-    /// login and upload URLs handed to the client, which must be reachable by it
+    /// upload URLs handed to the client, which must be reachable by it
     /// — not the internal bind address. (Downloads use a pre-signed bucket URL.)
     pub(crate) public_url: String,
     pub(crate) canonical_public_url: String,
@@ -169,10 +167,6 @@ impl Config {
         redirect_uri(&self.ui_origins, value)
     }
 
-    pub(crate) fn separate_web_origin(&self) -> bool {
-        self.api_origin != self.web_origin
-    }
-
     pub(crate) fn recovery_permissions(&self, digest: &[u8]) -> Option<Permissions> {
         self.recovery_grant(digest)
             .map(|(_, permissions)| permissions)
@@ -197,15 +191,6 @@ impl Config {
             bind_address.ip().is_loopback(),
             "XOTERO_BIND must be loopback"
         );
-        let trusted_proxy_ip = match std::env::var("XOTERO_TRUSTED_PROXY_IP") {
-            Ok(value) => Some(
-                value.parse::<IpAddr>().ok()
-                    .filter(|ip| ip.is_loopback() && ip.is_ipv4() == bind_address.is_ipv4())
-                    .expect("XOTERO_TRUSTED_PROXY_IP must be a loopback IP in the XOTERO_BIND address family"),
-            ),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(_) => panic!("invalid XOTERO_TRUSTED_PROXY_IP"),
-        };
         let public_url =
             std::env::var("XOTERO_PUBLIC_URL").unwrap_or_else(|_| format!("http://{bind}"));
         let api_origin =
@@ -231,7 +216,6 @@ impl Config {
         };
         Self {
             recovery_keys,
-            login_kdf_key: load_login_kdf_key(),
             canonical_public_url: public_url.trim_end_matches('/').to_owned(),
             public_url,
             translation_addr,
@@ -244,7 +228,6 @@ impl Config {
             web_origin,
             ui_origins,
             bind,
-            trusted_proxy_ip,
             database_url: database_url(),
             database_pool: DatabasePool::from_env(),
             s3: load_s3(),
@@ -482,21 +465,6 @@ fn load_keys_from(
         }
     }
     Ok(keys)
-}
-
-fn load_login_kdf_key() -> Vec<u8> {
-    let path = std::env::var("XOTERO_LOGIN_KDF_KEY_FILE")
-        .expect("XOTERO_LOGIN_KDF_KEY_FILE must point to a stable login KDF credential");
-    let mut key =
-        std::fs::read(&path).unwrap_or_else(|error| panic!("read login KDF key {path}: {error}"));
-    while matches!(key.last(), Some(b'\n' | b'\r')) {
-        key.pop();
-    }
-    assert!(
-        key.len() >= 32,
-        "login KDF credential must contain at least 32 bytes"
-    );
-    key
 }
 
 /// Object storage settings from the environment. The access/secret keys prefer

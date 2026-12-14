@@ -128,11 +128,7 @@ let
     # %d expands to the systemd credentials directory at runtime.
     XOTERO_S3_ACCESS_KEY_FILE = "%d/s3-access-key";
     XOTERO_S3_SECRET_KEY_FILE = "%d/s3-secret-key";
-    XOTERO_LOGIN_KDF_KEY_FILE = "%d/login-kdf-key";
     RUST_LOG = "info";
-  }
-  // lib.optionalAttrs (cfg.trustedProxyIp != null) {
-    XOTERO_TRUSTED_PROXY_IP = cfg.trustedProxyIp;
   }
   // lib.optionalAttrs (cfg.databasePoolMaxConnections != null) {
     XOTERO_DB_POOL_MAX_CONNECTIONS = toString cfg.databasePoolMaxConnections;
@@ -171,7 +167,6 @@ let
     LoadCredential = (lib.mapAttrsToList (name: k: "${credName name}:${k.file}") cfg.keys) ++ [
       "s3-access-key:${cfg.s3.accessKeyFile}"
       "s3-secret-key:${cfg.s3.secretKeyFile}"
-      "login-kdf-key:${cfg.loginKdfKeyFile}"
     ];
     ProtectSystem = "strict";
     ProtectHome = true;
@@ -211,31 +206,14 @@ in
       description = "Internal loopback listen address. Front it with a trusted local reverse proxy.";
     };
 
-    trustedProxyIp = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.addCheck lib.types.str loopbackIp
-        // {
-          description = "IPv4 or IPv6 loopback address without a port";
-        }
-      );
-      default = null;
-      example = "127.0.0.1";
-      description = ''
-        Source IP of the local reverse proxy that supplies verified OIDC
-        issuer and subject headers. Leave this unset to disable login
-        approval and new browser sessions. Every process able to connect
-        from this address shares the proxy's authority.
-      '';
-    };
-
     publicUrl = lib.mkOption {
       type = lib.types.addCheck lib.types.str (value: httpUrlSuffix value != null) // {
         description = "absolute HTTP or HTTPS URL with a valid host and optional port, without credentials";
       };
       example = "https://zotero.example.org";
       description = ''
-        Client-facing base URL (the reverse-proxy address). Used for the login,
-        upload and download URLs handed to the client. No trailing slash.
+        Client-facing base URL (the reverse-proxy address). Used for the upload
+        and download URLs handed to the client. No trailing slash.
         The Rust server validates the URI and normalizes its origin at startup.
       '';
     };
@@ -270,8 +248,8 @@ in
         HTTPS origins of the UIs that may receive a session through the login
         page at /xotero/auth/authorize. A UI receives the authorization code
         only at a redirect URI on one of these origins, and the change stream
-        accepts a socket without the session cookie from them. The default
-        lists none, so no UI receives a session until it is listed.
+        accepts a socket from them. The default lists none, so no UI receives
+        a session until it is listed.
       '';
     };
 
@@ -313,15 +291,6 @@ in
       type = lib.types.nullOr (lib.types.ints.between 1 2147483);
       default = null;
       description = "Maximum seconds a statement from the server pool waits for one lock before PostgreSQL cancels it and the request answers 503. Null uses the server default of 10. Maintenance commands have no limit.";
-    };
-
-    loginKdfKeyFile = lib.mkOption {
-      type = lib.types.path;
-      description = ''
-        File containing at least 32 bytes of stable secret material used only to
-        derive browser-login API keys. All replicas must use the same value.
-        Loaded as a systemd credential.
-      '';
     };
 
     uploadConcurrency = lib.mkOption {
@@ -423,8 +392,7 @@ in
       '';
       description = ''
         Optional named recovery API keys, each loaded from a secret file
-        as a systemd credential and retained only as a digest. Browser login mints separate
-        database-owned keys and never returns these static credentials.
+        as a systemd credential and retained only as a digest.
       '';
     };
 
@@ -466,11 +434,6 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
-      {
-        assertion =
-          cfg.trustedProxyIp != null -> (lib.hasInfix ":" cfg.trustedProxyIp == lib.hasPrefix "[" cfg.bind);
-        message = "services.xotero.trustedProxyIp must use the same address family as services.xotero.bind.";
-      }
       {
         assertion = cfg.keys == { } || cfg.recoveryUserId != null;
         message = "services.xotero.recoveryUserId is required when recovery keys are configured.";

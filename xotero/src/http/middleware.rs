@@ -8,7 +8,7 @@ use axum::{
     extract::{Request, State},
     http::{
         header::{AUTHORIZATION, CACHE_CONTROL, RETRY_AFTER, WWW_AUTHENTICATE},
-        HeaderMap, HeaderValue, Method, StatusCode,
+        HeaderMap, HeaderValue, StatusCode,
     },
     middleware::Next,
     response::{IntoResponse, Response},
@@ -19,18 +19,17 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::domain::{
     Access, AccessToken, LibraryAccess, Permissions, RequestContext, RequestCredential, TokenKind,
 };
-use crate::error::{database_failure, server_error};
+use crate::error::server_error;
 use crate::handlers::account::{PASSWORD_PATH, SESSIONS_PATH};
 use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
 use crate::handlers::pages::{
     ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
 };
-use crate::handlers::web_session;
 use crate::http::access::{request_access_scope, request_library};
 use crate::http::headers::{if_modified_since, version_headers};
 use crate::http::validation::{
     is_attachment_permission_path, is_group_discovery_path, is_public_metadata_path,
-    path_group_data_id, path_user_id, request_log_path,
+    path_group_data_id, path_user_id,
 };
 use crate::{store, AppState};
 
@@ -466,91 +465,13 @@ pub(crate) async fn not_modified(
     }
 }
 
-pub(crate) async fn web_read(
-    State(state): State<AppState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let method = request.method();
-    let path = request.uri().path();
-    tracing::info!(%method, path, "web read");
-    if !matches!(*method, Method::GET | Method::HEAD) {
-        return next.run(request).await;
-    }
-    let proof = match web_session::session_proof(request.headers(), &state.config.web_origin, false)
-    {
-        Ok(proof) => Arc::new(proof),
-        Err(status) => return status.into_response(),
-    };
-    let context = match store::authenticate_web_read(&state.pool, proof).await {
-        Ok(Some((context, _))) => context,
-        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
-        Err(error) => return database_failure(&error, web_session::failure),
-    };
-    let access = if is_public_metadata_path(path) || path == web_session::WEB_CONFIG_PATH {
-        None
-    } else {
-        match library_access(&state, path, &context).await {
-            Ok(access) => access.map(|mut access| {
-                access.permissions.write = false;
-                access.file_write = false;
-                access
-            }),
-            Err(error) => return error.into_response(),
-        }
-    };
-    request.extensions_mut().insert(context);
-    match access {
-        Some(access) => request_access_scope(access, next.run(request)).await,
-        None => next.run(request).await,
-    }
-}
-
-pub(crate) async fn web_write(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let (mut parts, body) = request.into_parts();
-    tracing::info!(method = %parts.method, path = parts.uri.path(), "web write");
-    let proof = match web_session::session_proof(&parts.headers, &state.config.web_origin, true) {
-        Ok(proof) => Arc::new(proof),
-        Err(status) => return status.into_response(),
-    };
-    let context = match store::authenticate_web_read(&state.pool, proof).await {
-        Ok(Some((context, true))) => context,
-        Ok(Some((_, false))) => return StatusCode::FORBIDDEN.into_response(),
-        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
-        Err(error) => return database_failure(&error, web_session::failure),
-    };
-    let access = match library_access(&state, parts.uri.path(), &context).await {
-        Ok(Some(access)) if access.permissions.write => access,
-        Ok(_) => return StatusCode::FORBIDDEN.into_response(),
-        Err(error) => return error.into_response(),
-    };
-    let body = if parts.method == Method::PATCH && is_attachment_permission_path(parts.uri.path()) {
-        body
-    } else {
-        let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, MAX_BODY).await
-        {
-            Ok(bytes) => bytes,
-            Err(error) => return error.into_response(),
-        };
-        parts.headers.remove("content-encoding");
-        parts.headers.remove("content-length");
-        Body::from(bytes)
-    };
-    parts.extensions.insert(context);
-    request_access_scope(access, next.run(Request::from_parts(parts, body))).await
-}
-
 /// Decode gzip write bodies, log safe routing metadata, and reject anything
 /// without the configured key except bootstrap endpoints. Query strings, form
 /// values, and content never enter logs because they can hold capability tokens
 /// and private library data.
 /// Unmatched paths skip the auth layer, so log them here.
 pub(crate) async fn not_found(method: axum::http::Method, uri: axum::http::Uri) -> Response {
-    tracing::info!(%method, path = %request_log_path(uri.path()), "request");
+    tracing::info!(%method, path = %uri.path(), "request");
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
@@ -570,22 +491,13 @@ pub(crate) async fn log_and_auth(
     };
     let method = parts.method.clone();
     let path = parts.uri.path().to_owned();
-    let log_path = request_log_path(&path).to_owned();
     tracing::info!(
         %method,
-        path = %log_path,
+        %path,
         api_version = %header("zotero-api-version"),
         if_unmod = %header("if-unmodified-since-version"),
         "request"
     );
-    // These handlers use request parts only. Dispatch before any body polling;
-    // Origin, browser binding, claims and CSRF are checked at their boundary.
-    if (path == "/xotero/web/session"
-        && matches!(method, axum::http::Method::GET | axum::http::Method::POST))
-        || (path == "/xotero/web/session/logout" && method == axum::http::Method::POST)
-    {
-        return next.run(Request::from_parts(parts, body)).await;
-    }
     // Admin handlers own the distinct live-session boundary and must see the
     // unpolled body. A data key cannot authorize these routes.
     if path.starts_with("/xotero/admin/")
@@ -604,16 +516,9 @@ pub(crate) async fn log_and_auth(
     }
 
     let mut selected_access = None;
-    let segments: Vec<_> = path.split('/').collect();
     let is_public_metadata = is_public_metadata_path(&path)
         && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
     let is_bootstrap = is_public_metadata
-        || (path == "/login"
-            && matches!(
-                method,
-                axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::POST
-            ))
-        || (path == "/keys/sessions" && method == axum::http::Method::POST)
         || (matches!(
             path.as_str(),
             LOGIN_PATH | REFRESH_PATH | LOGOUT_PATH | ACCEPT_PATH | AUTHORIZE_PATH | TOKEN_PATH
@@ -626,12 +531,7 @@ pub(crate) async fn log_and_auth(
                 | ACCEPT_SCRIPT_PATH
                 | ACCOUNT_PATH
                 | ACCOUNT_SCRIPT_PATH
-        ) && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD))
-        || (matches!(segments.as_slice(), ["", "keys", "sessions", token] if !token.is_empty())
-            && matches!(
-                method,
-                axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::DELETE
-            ));
+        ) && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD));
     let context = if !is_bootstrap || is_public_metadata {
         match request_credential(&parts.headers) {
             Ok(Some(presented)) => match authenticate_request(&state, presented).await {
@@ -705,7 +605,7 @@ pub(crate) async fn log_and_auth(
     if status.is_client_error() || status.is_server_error() {
         tracing::warn!(
             %method,
-            path = %log_path,
+            %path,
             status = status.as_u16(),
             "response error"
         );

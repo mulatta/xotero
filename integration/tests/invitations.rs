@@ -5,10 +5,9 @@ use serde_json::json;
 
 use crate::support::api::{Api, Request, Response};
 use crate::support::ids::{ApiToken, Library, UserId};
-use crate::support::login::web_session;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
-use crate::support::sessions::{set_password, LOGIN, PASSWORD};
+use crate::support::sessions::{password_session, set_password, LOGIN, PASSWORD};
 
 const ACCEPT: &str = "/xotero/auth/accept";
 const ORIGIN: &str = "https://elsewhere.example.test";
@@ -111,30 +110,20 @@ fn add_user(server: &Server<'_>, username: &str) -> String {
 
 struct Administrator {
     api: Api,
-    origin: String,
-    cookies: String,
-    csrf: String,
+    access: ApiToken,
 }
 
 impl Administrator {
     async fn of(server: &Server<'_>) -> Self {
-        let api = server.api();
-        let origin = server.public_url();
-        let (cookies, csrf) = web_session(&api, &origin).await;
+        let access = password_session(server, OWNER_USERNAME).await.access;
         Self {
-            api,
-            origin,
-            cookies,
-            csrf,
+            api: server.api(),
+            access,
         }
     }
 
     fn request(&self, method: Method, path: &str) -> Request {
-        self.api
-            .request(method, path)
-            .header("Origin", &self.origin)
-            .header("Cookie", &self.cookies)
-            .header("X-Xotero-CSRF", &self.csrf)
+        self.api.request(method, path).bearer(&self.access)
     }
 
     async fn create(&self, username: &str) -> StatusCode {

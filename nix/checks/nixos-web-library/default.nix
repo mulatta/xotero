@@ -84,11 +84,9 @@ testPkgs.testers.runNixOSTest {
         publicUrl = "https://${apiHost}";
         uiOrigins = [ "https://${host}" ];
         webLibraryOrigin = "https://${host}";
-        trustedProxyIp = "127.0.0.1";
         translationServer.enable = true;
         recoveryUserId = userId;
         keys.app.file = appKeyFile;
-        inherit (common) loginKdfKeyFile;
         streaming.enable = true;
         s3 = {
           presignTtl = 4;
@@ -134,8 +132,8 @@ testPkgs.testers.runNixOSTest {
         enable = true;
         commonHttpConfig = ''
           log_format web_group_request '$request_method $uri $status';
-          map "$http_cookie:$http_authorization:$http_x_xotero_csrf:$http_zotero_api_key" $fixture_credentials {
-            ":::" absent;
+          map "$http_cookie:$http_authorization:$http_zotero_api_key" $fixture_credentials {
+            "::" absent;
             default present;
           }
           map $request_uri $web_public_path {
@@ -212,22 +210,13 @@ testPkgs.testers.runNixOSTest {
               proxyPass = "http://127.0.0.1:8189";
               proxyWebsockets = true;
             };
-            locations."/xotero/web/".return = "404";
             locations."/xotero/groups/" = {
               proxyPass = "http://127.0.0.1:8189";
               extraConfig = ''
                 access_log /var/log/nginx/web-group-management.log web_group_request;
-                proxy_set_header X-Xotero-OIDC-Issuer "";
-                proxy_set_header X-Xotero-OIDC-Subject "";
               '';
             };
-            locations."/" = {
-              proxyPass = "http://127.0.0.1:8189";
-              extraConfig = ''
-                proxy_set_header X-Xotero-OIDC-Issuer "";
-                proxy_set_header X-Xotero-OIDC-Subject "";
-              '';
-            };
+            locations."/".proxyPass = "http://127.0.0.1:8189";
           };
           ${thirdHost} = tls // {
             root = citationAssets;

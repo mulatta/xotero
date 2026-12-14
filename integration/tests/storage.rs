@@ -10,12 +10,11 @@ use crate::support::api::{Api, Request, Response};
 use crate::support::delta::append_newline_delta;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::locks::{lock_waiters, Holder};
-use crate::support::login::identity;
 use crate::support::pg_relay::{CommitRelay, Outcome};
 use crate::support::process::Process;
 use crate::support::s3_stub::{Event, FakeProvider, Mode, Stage, StorageRelay};
 use crate::support::seed::sha256_hex;
-use crate::support::server::{KeySpec, Server, ServerConfig, OIDC_SUBJECT, OWNER, OWNER_LIBRARY};
+use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
 use crate::support::upload::Upload;
 
@@ -390,23 +389,6 @@ fn file_count(server: &Server, item: ObjectKey) -> String {
     ))
 }
 
-fn set_cookie(response: &Response, name: &str) -> String {
-    response
-        .headers
-        .get_all("set-cookie")
-        .iter()
-        .find_map(|value| {
-            let (token, _) = value
-                .to_str()
-                .ok()?
-                .strip_prefix(name)?
-                .strip_prefix('=')?
-                .split_once(';')?;
-            Some(token.to_owned())
-        })
-        .unwrap_or_else(|| panic!("{name}: {response:?}"))
-}
-
 #[tokio::test]
 async fn pdf_delta_stores_a_multipart_object_under_an_encoded_key() {
     let services = Services::shared().await;
@@ -440,45 +422,10 @@ async fn pdf_delta_stores_a_multipart_object_under_an_encoded_key() {
         StatusCode::NO_CONTENT
     );
 
-    let origin = server.public_url();
-    let challenge = api.get("/xotero/web/session").send().await;
-    assert_eq!(challenge.status, StatusCode::OK, "{challenge:?}");
-    let browser = format!(
-        "__Host-xotero-browser={}",
-        set_cookie(&challenge, "__Host-xotero-browser")
-    );
-    let login = identity(OIDC_SUBJECT)
-        .iter()
-        .fold(api.post("/xotero/web/session"), |request, (name, value)| {
-            request.header(name, value)
-        })
-        .header("Origin", &origin)
-        .header("Cookie", &browser)
-        .header(
-            "X-Xotero-CSRF",
-            challenge.json()["csrfToken"].as_str().expect("challenge"),
-        )
-        .send()
-        .await;
-    assert_eq!(login.status, StatusCode::OK, "{login:?}");
-    let cookies = format!(
-        "{browser}; __Host-xotero-session={}",
-        set_cookie(&login, "__Host-xotero-session")
-    );
-    let csrf = login.json()["csrfToken"]
-        .as_str()
-        .expect("session csrf")
-        .to_owned();
-    let web = |request: Request| {
-        request
-            .header("Origin", &origin)
-            .header("Cookie", &cookies)
-            .header("X-Xotero-CSRF", &csrf)
-            .header("If-Match", &source_md5)
-    };
+    let web = |request: Request| request.key(&writer()).header("If-Match", &source_md5);
 
     let target = [source.as_slice(), b"\n"].concat();
-    let file = format!("/xotero/web/api{}", file_path(item));
+    let file = file_path(item);
     let authorized = web(api.post(&file))
         .form(&[
             ("md5", md5_hex(&target).as_str()),

@@ -231,23 +231,7 @@ pub struct RequestContext {
 #[derive(Clone)]
 pub enum RequestCredential {
     ApiKey(String),
-    WebSession {
-        proof: std::sync::Arc<WebSessionProof>,
-        key_digest: [u8; 32],
-    },
     Session(SessionId),
-}
-
-pub struct WebSessionProof {
-    pub token: [u8; 32],
-    pub browser: [u8; 32],
-    pub csrf: Option<[u8; 32]>,
-    pub origin: String,
-}
-
-pub enum Caller {
-    Cookie(WebSessionProof),
-    Login(AccessToken),
 }
 
 #[derive(Clone, Copy)]

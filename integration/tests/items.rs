@@ -4,12 +4,10 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Response};
 use crate::support::fixtures::{listing_server, send_fixture, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
-use crate::support::login::web_session;
 use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
-use crate::support::server::{
-    KeySpec, Server, ServerConfig, OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_LIBRARY,
-};
+use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
+use crate::support::sessions::password_session;
 use crate::support::write_report::{Outcome, WriteReport};
 
 const PERSONAL: Library = Library::User(OWNER);
@@ -120,27 +118,21 @@ async fn item(api: &Api, key: &str) -> Value {
 }
 
 #[tokio::test]
-async fn web_group_item_deletion_checks_the_current_role_and_file_policy() {
+async fn session_group_item_deletion_checks_the_current_role_and_file_policy() {
     let (server, _) = seed::key_auth_server().await;
     server.sql(&format!(
-        "update external_identities set user_id = {BOB}
-         where issuer = '{OIDC_ISSUER}' and subject = '{OIDC_SUBJECT}';
-         insert into object (library_id, kind, key, version, created_by_user_id, data)
+        "insert into object (library_id, kind, key, version, created_by_user_id, data)
             select {GROUP_LIBRARY}, kind, key, version, {OWNER}, data - 'collections'
             from object where library_id = {BOB_LIBRARY} and kind = 'item'
                 and key in ('PRIVATCH', 'PRIVANN2')"
     ));
     let api = server.api();
-    let origin = server.public_url();
-    let (cookies, csrf) = web_session(&api, &origin).await;
+    let session = password_session(&server, "bob").await;
     let group = Library::Group(GROUP);
     let personal = Library::User(BOB);
     let web = |method, library: Library, suffix: &str| {
         let path = library.path(&format!("/items{suffix}"));
-        api.request(method, &format!("/xotero/web/api{path}"))
-            .header("Origin", &origin)
-            .header("Cookie", &cookies)
-            .header("X-Xotero-CSRF", &csrf)
+        api.request(method, &path).bearer(&session.access)
     };
     let annotation = |library| web(Method::GET, library, "/PRIVANN2").send();
     let remove = || web(Method::DELETE, group, "?itemKey=PRIVANN2");

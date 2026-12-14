@@ -6,9 +6,8 @@ use serde_json::{json, Map, Value};
 use crate::support::api::{Api, Response};
 use crate::support::fixtures::{listing_server, Scope};
 use crate::support::ids::{ApiToken, Library};
-use crate::support::login::web_session;
 use crate::support::seed::{key_auth_server, BOB, GROUP, GROUP_LIBRARY};
-use crate::support::server::{OIDC_ISSUER, OIDC_SUBJECT};
+use crate::support::sessions::password_session;
 
 struct Caller {
     api: Api,
@@ -111,21 +110,13 @@ fn failure(report: &Value, index: &str) -> Value {
 }
 
 #[tokio::test]
-async fn web_collection_writes_follow_the_live_group_role_and_library() {
+async fn session_collection_writes_follow_the_live_group_role_and_library() {
     let (server, _) = key_auth_server().await;
-    server.sql(&format!(
-        "update external_identities set user_id = {BOB}
-         where issuer = '{OIDC_ISSUER}' and subject = '{OIDC_SUBJECT}'"
-    ));
     let api = server.api();
-    let origin = server.public_url();
-    let (cookies, csrf) = web_session(&api, &origin).await;
+    let session = password_session(&server, "bob").await;
     let web = |method, library: Library, suffix: &str| {
         let path = library.path(&format!("/collections{suffix}"));
-        api.request(method, &format!("/xotero/web/api{path}"))
-            .header("Origin", &origin)
-            .header("Cookie", &cookies)
-            .header("X-Xotero-CSRF", &csrf)
+        api.request(method, &path).bearer(&session.access)
     };
     let group = Library::Group(GROUP);
     let personal = Library::User(BOB);

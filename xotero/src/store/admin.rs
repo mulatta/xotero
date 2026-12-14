@@ -2,10 +2,78 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 
 use super::audit::{append_admin, AuditOutcome};
-use super::web_sessions::AdminGuard;
+use super::caller::{AdminDenial, Candidate};
 use crate::domain::{
-    AdminAction, AdminAudit, CreateUser, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
+    AccessToken, AdminAction, AdminAudit, ApiKeyId, CreateUser, ExternalIdentity, SetInstanceAdmin,
+    UpdateUser, UserId,
 };
+
+/// Only this constructor can produce a transaction carrying live instance
+/// authority. Admission drops it before reading a body; mutation obtains a new
+/// guard, keeping validation, mutation and audit in one transaction.
+pub struct AdminGuard<'a> {
+    pub(super) tx: sqlx::Transaction<'a, sqlx::Postgres>,
+    pub(super) actor: i64,
+    pub(super) audit: AdminAudit,
+    pub(super) target_key_locked: bool,
+}
+
+pub async fn admin_guard<'a>(
+    pool: &'a PgPool,
+    caller: &AccessToken,
+    audit: &mut AdminAudit,
+) -> sqlx::Result<Result<AdminGuard<'a>, AdminDenial>> {
+    admin_guard_with_key(pool, caller, audit, None).await
+}
+
+pub(super) async fn admin_guard_with_key<'a>(
+    pool: &'a PgPool,
+    caller: &AccessToken,
+    audit: &mut AdminAudit,
+    target_key: Option<ApiKeyId>,
+) -> sqlx::Result<Result<AdminGuard<'a>, AdminDenial>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("select xotero_lock_instance_authority()")
+        .execute(&mut *tx)
+        .await?;
+    let candidate = Candidate::discover(&mut tx, caller).await?;
+    let Some(candidate) = candidate else {
+        return Ok(Err(AdminDenial::Unauthenticated));
+    };
+    sqlx::query("select xotero_lock_admin_users($1,$2)")
+        .bind(candidate.user())
+        .bind(audit.subject.map(UserId::get))
+        .execute(&mut *tx)
+        .await?;
+    if !candidate.lock_identity(&mut tx).await? {
+        return Ok(Err(AdminDenial::Unauthenticated));
+    }
+    let mut target_key_locked = false;
+    if let Some(target) = target_key {
+        target_key_locked = sqlx::query("select id from api_keys where id=$1 for update")
+            .bind(target.get())
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+    }
+    if let Err(denial) = candidate.validate(&mut tx, caller, audit).await? {
+        return Ok(Err(denial));
+    }
+    let role: bool =
+        sqlx::query_scalar("select exists(select 1 from instance_admins where user_id=$1)")
+            .bind(candidate.user())
+            .fetch_one(&mut *tx)
+            .await?;
+    if !role {
+        return Ok(Err(AdminDenial::Unauthorized));
+    }
+    Ok(Ok(AdminGuard {
+        tx,
+        actor: candidate.user(),
+        audit: audit.clone(),
+        target_key_locked,
+    }))
+}
 
 pub enum AdminMutation {
     Create(CreateUser),
@@ -97,9 +165,6 @@ impl AdminGuard<'_> {
             let outcome = self
                 .reduce(target, "unlink-identity", Some(&identity))
                 .await?;
-            if outcome == "success" {
-                self.revoke_access(target, Some(&identity)).await?;
-            }
             let result = match outcome.as_str() {
                 "success" | "noop" => AdminResult::Changed,
                 "missing" => AdminResult::Missing,
@@ -182,7 +247,7 @@ impl AdminGuard<'_> {
                     }
                     match self.reduce(target, "disable-user", None).await?.as_str() {
                         "conflict" => return Ok((AdminResult::Conflict, AuditOutcome::Denied)),
-                        "success" => self.revoke_access(target, None).await?,
+                        "success" => self.revoke_access(target).await?,
                         _ => {}
                     }
                 }
@@ -276,33 +341,14 @@ impl AdminGuard<'_> {
         .await
     }
 
-    // Credential validity follows live user and identity state, so without an
-    // explicit revocation a later re-enable or relink would revive them.
-    // Disabling ends every key the user owns; unlinking ends only the sessions
-    // bound to that identity. Keys lock before sessions, matching logout.
-    async fn revoke_access(
-        &mut self,
-        target: UserId,
-        identity: Option<&ExternalIdentity>,
-    ) -> sqlx::Result<()> {
-        const BOUND: &str = "user_id=$1 and revoked_at is null \
-             and ($2::text is null or (issuer=$2 and subject=$3))";
-        sqlx::query(&format!(
+    // Key validity follows live user state, so without an explicit
+    // revocation a later re-enable would revive them.
+    async fn revoke_access(&mut self, target: UserId) -> sqlx::Result<()> {
+        sqlx::query(
             "update api_keys set revoked_at=clock_timestamp() \
-             where user_id=$1 and revoked_at is null \
-             and ($2::text is null or id in (select api_key_id from web_sessions where {BOUND}))"
-        ))
+             where user_id=$1 and revoked_at is null",
+        )
         .bind(target.get())
-        .bind(identity.map(|i| i.issuer.as_str()))
-        .bind(identity.map(|i| i.subject.as_str()))
-        .execute(&mut *self.tx)
-        .await?;
-        sqlx::query(&format!(
-            "update web_sessions set revoked_at=clock_timestamp() where {BOUND}"
-        ))
-        .bind(target.get())
-        .bind(identity.map(|i| i.issuer.as_str()))
-        .bind(identity.map(|i| i.subject.as_str()))
         .execute(&mut *self.tx)
         .await?;
         Ok(())

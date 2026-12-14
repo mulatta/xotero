@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use crate::support::api::Api;
 use crate::support::fixtures::{seed_listing, Listing};
 use crate::support::ids::{ApiToken, Library};
-use crate::support::login::web_session;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
 use crate::support::sessions::{log_in, log_out, set_password, Pair, PASSWORD};
@@ -29,8 +28,8 @@ fn topic() -> String {
     format!("/users/{OWNER}")
 }
 
-fn open(server: &Server<'_>, cookie: Option<&str>) -> WebSocket {
-    let mut socket = connect(&server.address(), &server.public_url(), cookie)
+fn open(server: &Server<'_>) -> WebSocket {
+    let mut socket = connect(&server.address(), &server.public_url())
         .unwrap_or_else(|status| panic!("upgrade answered {status}"));
     assert_eq!(
         socket.next(),
@@ -59,7 +58,7 @@ fn acknowledged(socket: &mut WebSocket) {
 }
 
 fn subscribed(server: &Server<'_>, token: &ApiToken) -> WebSocket {
-    let mut socket = open(server, None);
+    let mut socket = open(server);
     subscribe_with(&mut socket, token.as_str());
     acknowledged(&mut socket);
     socket
@@ -173,7 +172,7 @@ async fn the_stream_refuses_tokens_that_do_not_open_a_live_session() {
         ("refresh token", refresh.as_str()),
         ("API key", listing.key.as_str()),
     ] {
-        let mut socket = open(server, None);
+        let mut socket = open(server);
         subscribe_with(&mut socket, token);
         assert_eq!(socket.next(), Some(Frame::Close(DENIED)), "{what}");
         assert_eq!(socket.rest(), [], "{what}");
@@ -195,7 +194,7 @@ async fn a_token_stream_takes_one_key_subscription_and_nothing_else() {
         ("topics", json!([{"apiKey": token, "topics": [topic()]}])),
         ("not a string", json!([{"apiKey": 7}])),
     ] {
-        let mut socket = open(server, None);
+        let mut socket = open(server);
         create_subscriptions(&mut socket, subscriptions);
         assert_eq!(socket.next(), Some(Frame::Close(INVALID)), "{what}");
         assert_eq!(socket.rest(), [], "{what}");
@@ -278,28 +277,4 @@ async fn the_session_outlives_its_access_token_on_an_open_socket() {
     ));
     let version = write(&api, &log_in(&api, "alice").await.access).await;
     hears(&mut socket, version);
-}
-
-#[tokio::test]
-async fn the_cookie_stream_still_subscribes_without_a_key() {
-    let listing = streaming_server().await;
-    let server = &listing.server;
-    let api = server.api();
-    set_password(server, "alice", PASSWORD).await;
-    let session = log_in(&api, "alice").await;
-    let (cookies, _) = web_session(&api, &server.public_url()).await;
-
-    let mut socket = open(server, Some(&cookies));
-    create_subscriptions(&mut socket, json!([]));
-    acknowledged(&mut socket);
-    let version = write(&api, &session.access).await;
-    hears(&mut socket, version);
-
-    let mut socket = open(server, Some(&cookies));
-    subscribe_with(&mut socket, session.access.as_str());
-    assert_eq!(socket.next(), Some(Frame::Close(INVALID)));
-    assert_eq!(socket.rest(), []);
-
-    let rejected = connect(&server.address(), "https://elsewhere.example.test", None);
-    assert_eq!(rejected.err(), Some(403));
 }

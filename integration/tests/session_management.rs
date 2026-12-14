@@ -4,37 +4,11 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Request, Response};
 use crate::support::fixtures::{bob, listing_server, LISTING_KEY_ID};
 use crate::support::ids::ApiToken;
-use crate::support::login::web_session;
 use crate::support::seed::{BOB, GROUP};
 use crate::support::server::{Server, OWNER};
 use crate::support::sessions::{log_in, log_out, password_session, renew, set_password, PASSWORD};
 
 const ELSEWHERE: &str = "https://elsewhere.example.test";
-
-enum Caller {
-    Login(ApiToken),
-    Cookie {
-        origin: String,
-        cookies: String,
-        csrf: String,
-    },
-}
-
-impl Caller {
-    fn sign(&self, request: Request) -> Request {
-        match self {
-            Self::Login(token) => request.bearer(token),
-            Self::Cookie {
-                origin,
-                cookies,
-                csrf,
-            } => request
-                .header("Origin", origin)
-                .header("Cookie", cookies)
-                .header("X-Xotero-CSRF", csrf),
-        }
-    }
-}
 
 struct Call {
     method: Method,
@@ -78,8 +52,8 @@ impl Call {
         request
     }
 
-    async fn by(&self, api: &Api, caller: &Caller) -> Response {
-        caller.sign(self.request(api)).send().await
+    async fn by(&self, api: &Api, caller: &ApiToken) -> Response {
+        self.request(api).bearer(caller).send().await
     }
 }
 
@@ -138,16 +112,6 @@ fn every_route() -> Vec<Call> {
             &format!("/xotero/admin/users/{OWNER}/keys/{LISTING_KEY_ID}"),
         ),
     ]
-}
-
-fn audit(server: &Server<'_>) -> String {
-    server.sql(
-        "select coalesce(string_agg(concat_ws(' ', action, outcome, actor_user_id, \
-         subject_user_id, subject_group_id, subject_key_id), E'\\n' order by id), '') \
-         from audit_events \
-         where action::text ~ '^(groups|admin|keys)\\.' \
-            or action = 'authority.unlink-identity'",
-    )
 }
 
 fn private(response: &Response, what: &str) {
@@ -209,8 +173,8 @@ async fn a_session_manages_groups_with_its_users_roles() {
     let server = &listing.server;
     let api = server.api();
     bob(server, &[]);
-    let alice = Caller::Login(password_session(server, "alice").await.access);
-    let robert = Caller::Login(password_session(server, "bob").await.access);
+    let alice = password_session(server, "alice").await.access;
+    let robert = password_session(server, "bob").await.access;
 
     let groups = call(Method::GET, "/xotero/groups").by(&api, &alice).await;
     assert_eq!(groups.status, StatusCode::OK, "{groups:?}");
@@ -381,8 +345,8 @@ async fn a_session_administers_only_as_an_instance_admin() {
     let server = &listing.server;
     let api = server.api();
     bob(server, &[]);
-    let alice = Caller::Login(password_session(server, "alice").await.access);
-    let robert = Caller::Login(password_session(server, "bob").await.access);
+    let alice = password_session(server, "alice").await.access;
+    let robert = password_session(server, "bob").await.access;
 
     for attempt in every_route()
         .into_iter()
@@ -533,7 +497,7 @@ async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
     ];
     for attempt in every_route() {
         for (what, token) in &ended {
-            let refused = attempt.by(&api, &Caller::Login(token.clone())).await;
+            let refused = attempt.by(&api, &token.clone()).await;
             invalid_token(&refused, &format!("{what}, {}", attempt.what()));
         }
         for refused in [
@@ -550,7 +514,7 @@ async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
         }
     }
     let alive = call(Method::GET, "/xotero/groups")
-        .by(&api, &Caller::Login(renewed.access.clone()))
+        .by(&api, &renewed.access.clone())
         .await;
     assert_eq!(alive.status, StatusCode::OK, "{alive:?}");
 
@@ -559,7 +523,7 @@ async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
         "update users set disabled_at = now() where id = {OWNER}"
     ));
     let refused = call(Method::GET, "/xotero/admin/users")
-        .by(&api, &Caller::Login(disabled.access.clone()))
+        .by(&api, &disabled.access.clone())
         .await;
     invalid_token(&refused, "disabled user");
     server.sql(&format!(
@@ -581,138 +545,6 @@ async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
                and action::text ~ '^(groups|admin|keys)\\.'"
         ),
         "1"
-    );
-}
-
-struct Script<'c> {
-    api: Api,
-    caller: &'c Caller,
-    answers: Vec<String>,
-}
-
-impl Script<'_> {
-    async fn run(&mut self, step: Call) -> Response {
-        let response = step.by(&self.api, self.caller).await;
-        let mut body = if response.body.is_empty() {
-            Value::Null
-        } else {
-            response.json()
-        };
-        if let Some(rows) = body.as_array_mut() {
-            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
-                row.retain(|name, _| !name.ends_with("At"));
-            }
-        }
-        self.answers.push(format!(
-            "{} -> {} {body} etag={:?} total={:?} cache={:?}",
-            step.what(),
-            response.status,
-            response.header("ETag"),
-            response.header("Total-Results"),
-            response.header("Cache-Control"),
-        ));
-        response
-    }
-}
-
-async fn steps(server: &Server<'_>, caller: &Caller) -> Vec<String> {
-    let mut script = Script {
-        api: server.api(),
-        caller,
-        answers: Vec::new(),
-    };
-    script.run(call(Method::GET, "/xotero/groups")).await;
-    script
-        .run(call(Method::GET, &format!("/xotero/groups/{GROUP}")))
-        .await;
-    let created = script
-        .run(call(Method::POST, "/xotero/groups").json(json!({"name": "Reading circle"})))
-        .await;
-    let id = created.json()["groupID"].as_i64().expect("group ID");
-    let path = format!("/xotero/groups/{id}");
-    let member = format!("{path}/members/{BOB}");
-    for step in [
-        call(Method::PATCH, &path)
-            .at(1)
-            .json(json!({"description": "Weekly"})),
-        call(Method::PATCH, &path)
-            .at(1)
-            .json(json!({"description": "Stale"})),
-        call(Method::PUT, &member)
-            .at(2)
-            .json(json!({"role": "member"})),
-        call(Method::DELETE, &member).at(3),
-        call(Method::PUT, &member)
-            .at(4)
-            .json(json!({"role": "admin"})),
-        call(Method::POST, &format!("{path}/owner"))
-            .at(5)
-            .json(json!({"ownerUserID": BOB.get()})),
-        call(Method::DELETE, &path).at(6),
-        call(Method::GET, "/xotero/admin/groups"),
-        call(Method::GET, &format!("/xotero/admin/groups/{id}")),
-        call(Method::POST, "/xotero/admin/groups")
-            .json(json!({"name": "Allocated", "ownerUserID": BOB.get()})),
-        call(Method::GET, "/xotero/admin/users"),
-        call(Method::POST, "/xotero/admin/users").json(json!({
-            "username": "carol",
-            "displayName": "Carol",
-            "issuer": "https://id.example.test",
-            "subject": "carol-subject",
-        })),
-    ] {
-        script.run(step).await;
-    }
-    let user = format!("/xotero/admin/users/{BOB}");
-    for step in [
-        call(Method::PATCH, &user).json(json!({"displayName": "Robert"})),
-        call(Method::POST, &format!("{user}/identities")).json(identity()),
-        call(Method::DELETE, &format!("{user}/identities")).json(identity()),
-        call(Method::PUT, &format!("{user}/instance-admin")).json(json!({"enabled": true})),
-        call(Method::GET, &format!("/xotero/admin/users/{OWNER}/keys")),
-        call(
-            Method::DELETE,
-            &format!("/xotero/admin/users/{OWNER}/keys/{LISTING_KEY_ID}"),
-        ),
-        call(Method::DELETE, &format!("/xotero/groups/{GROUP}")).at(1),
-    ] {
-        script.run(step).await;
-    }
-    script.answers
-}
-
-async fn compared(cookie: bool) -> (Vec<String>, String) {
-    let listing = listing_server().await;
-    let server = &listing.server;
-    let api = server.api();
-    bob(server, &[]);
-    let access = password_session(server, "alice").await.access;
-    let origin = server.public_url();
-    let (cookies, csrf) = web_session(&api, &origin).await;
-    let caller = if cookie {
-        Caller::Cookie {
-            origin,
-            cookies,
-            csrf,
-        }
-    } else {
-        Caller::Login(access)
-    };
-    let answers = steps(server, &caller).await;
-    (answers, audit(server))
-}
-
-#[tokio::test]
-async fn a_session_gets_the_answers_and_audit_of_the_same_users_cookie() {
-    let (cookie_answers, cookie_audit) = compared(true).await;
-    let (login_answers, login_audit) = compared(false).await;
-    assert_eq!(login_answers, cookie_answers);
-    assert_eq!(login_audit, cookie_audit);
-    assert!(
-        cookie_answers
-            .iter()
-            .all(|answer| !answer.contains("-> 401")),
-        "{cookie_answers:#?}"
     );
 }
 

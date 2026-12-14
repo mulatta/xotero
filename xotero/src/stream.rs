@@ -14,10 +14,8 @@ use tokio::time::{sleep, timeout, Instant};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::app::AppState;
-use crate::domain::{AccessToken, LibraryId, SessionId, UserId, WebSessionProof};
-use crate::handlers::web_session::session_proof;
+use crate::domain::{AccessToken, LibraryId, SessionId, UserId};
 use crate::http::headers::singleton;
-use crate::http::middleware::personal_library_access;
 use crate::store;
 
 pub(crate) const PATH: &str = "/xotero/web/stream";
@@ -60,14 +58,7 @@ impl Notice {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum ClientMessage {
-    CreateSubscriptions { subscriptions: Subscriptions },
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Subscriptions {
-    Cookie([(); 0]),
-    Key([KeySubscription; 1]),
+    CreateSubscriptions { subscriptions: [KeySubscription; 1] },
 }
 
 #[derive(Deserialize)]
@@ -109,26 +100,9 @@ impl PersonalLibrary {
     }
 }
 
-#[derive(Clone)]
-enum Credential {
-    Cookie(Arc<WebSessionProof>),
-    Login(SessionId),
-}
-
-#[derive(Clone)]
 struct Session {
-    credential: Credential,
+    id: SessionId,
     library: PersonalLibrary,
-}
-
-impl Session {
-    async fn check(&self, stream: &Stream, pool: &PgPool) -> Result<(), StatusCode> {
-        if stream.authorize(pool, &self.credential).await? == self.library {
-            Ok(())
-        } else {
-            Err(StatusCode::FORBIDDEN)
-        }
-    }
 }
 
 fn access_close(status: StatusCode) -> (u16, &'static str) {
@@ -230,31 +204,13 @@ impl Stream {
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     }
 
-    async fn authorize(
-        &self,
-        pool: &PgPool,
-        credential: &Credential,
-    ) -> Result<PersonalLibrary, StatusCode> {
-        self.checked(authorize(pool, credential)).await
-    }
-
     async fn admit(
         &self,
         pool: &PgPool,
-        cookie: Option<&Session>,
-        request: Subscriptions,
+        [key]: [KeySubscription; 1],
     ) -> Result<Session, StatusCode> {
-        match (cookie, request) {
-            (Some(session), Subscriptions::Cookie([])) => {
-                session.check(self, pool).await?;
-                Ok(session.clone())
-            }
-            (None, Subscriptions::Key([key])) => {
-                let token = AccessToken::parse(&key.api_key).ok_or(StatusCode::UNAUTHORIZED)?;
-                self.checked(log_in(pool, token)).await
-            }
-            _ => Err(StatusCode::BAD_REQUEST),
-        }
+        let token = AccessToken::parse(&key.api_key).ok_or(StatusCode::UNAUTHORIZED)?;
+        self.checked(log_in(pool, token)).await
     }
 
     async fn version(
@@ -264,7 +220,7 @@ impl Stream {
         update: Update,
     ) -> Result<Option<Version>, StatusCode> {
         self.checked(async {
-            if authorize(pool, &session.credential).await? != session.library {
+            if authorize(pool, session.id).await? != session.library {
                 return Err(StatusCode::FORBIDDEN);
             }
 
@@ -289,30 +245,15 @@ async fn listen_for_items(database: &str) -> sqlx::Result<PgListener> {
     Ok(listener)
 }
 
-async fn authorize(pool: &PgPool, credential: &Credential) -> Result<PersonalLibrary, StatusCode> {
-    match credential {
-        Credential::Cookie(proof) => {
-            let (context, _) = store::authenticate_web_read(pool, proof.clone())
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                .ok_or(StatusCode::UNAUTHORIZED)?;
-            let access = personal_library_access(&context).ok_or(StatusCode::FORBIDDEN)?;
-            Ok(PersonalLibrary {
-                user_id: context.principal.user_id,
-                library_id: access.library_id,
-            })
-        }
-        Credential::Login(session) => {
-            let principal = store::session_principal(pool, *session)
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                .ok_or(StatusCode::UNAUTHORIZED)?;
-            Ok(PersonalLibrary {
-                user_id: principal.user_id,
-                library_id: principal.library_id,
-            })
-        }
-    }
+async fn authorize(pool: &PgPool, session: SessionId) -> Result<PersonalLibrary, StatusCode> {
+    let principal = store::session_principal(pool, session)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    Ok(PersonalLibrary {
+        user_id: principal.user_id,
+        library_id: principal.library_id,
+    })
 }
 
 async fn log_in(pool: &PgPool, token: AccessToken) -> Result<Session, StatusCode> {
@@ -321,7 +262,7 @@ async fn log_in(pool: &PgPool, token: AccessToken) -> Result<Session, StatusCode
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Session {
-        credential: Credential::Login(session),
+        id: session,
         library: PersonalLibrary {
             user_id: principal.user_id,
             library_id: principal.library_id,
@@ -340,41 +281,20 @@ pub(crate) async fn upgrade(
     if stream.cancel.is_cancelled() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let cookie = session_proof(&headers, &state.config.web_origin, false);
-    let origin = singleton(&headers, header::ORIGIN.as_str());
-    let web_origin = state.config.web_origin.as_str();
-    let admitted = match &cookie {
-        Ok(_) => origin == Some(web_origin),
-        Err(_) => origin.is_some_and(|origin| {
-            origin == web_origin || state.config.ui_origins.iter().any(|ui| ui == origin)
-        }),
-    };
+    let admitted = singleton(&headers, header::ORIGIN.as_str()).is_some_and(|origin| {
+        origin == state.config.web_origin || state.config.ui_origins.iter().any(|ui| ui == origin)
+    });
     if !admitted {
         return Err(StatusCode::FORBIDDEN);
     }
     if query.is_some_and(|query| !query.is_empty()) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let proof = cookie.ok();
-    let permits = if proof.is_some() {
-        &stream.sockets
-    } else {
-        &stream.handshakes
-    };
-    let permit = permits
+    let permit = stream
+        .handshakes
         .clone()
         .try_acquire_owned()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let cookie = match proof {
-        Some(proof) => {
-            let credential = Credential::Cookie(Arc::new(proof));
-            Some(Session {
-                library: stream.authorize(&state.pool, &credential).await?,
-                credential,
-            })
-        }
-        None => None,
-    };
     Ok(upgrade
         .max_frame_size(4096)
         .max_message_size(4096)
@@ -385,7 +305,7 @@ pub(crate) async fn upgrade(
             let mut permit = permit;
             let end = tokio::select! {
                 () = stream.cancel.cancelled() => Some((close_code::AWAY, "server stopping")),
-                end = serve(&mut socket, &stream, &state.pool, cookie, &mut permit) => end,
+                end = serve(&mut socket, &stream, &state.pool, &mut permit) => end,
             };
             if let Some((code, reason)) = end {
                 let _ = send(
@@ -429,7 +349,6 @@ async fn serve(
     socket: &mut WebSocket,
     stream: &Stream,
     pool: &PgPool,
-    cookie: Option<Session>,
     permit: &mut OwnedSemaphorePermit,
 ) -> Option<(u16, &'static str)> {
     event(socket, Event::Connected { retry: 10_000 }).await?;
@@ -449,16 +368,14 @@ async fn serve(
         Ok(None) => return None,
         Err(_) => return Some((4400, "subscription timed out")),
     };
-    let mut session = match stream.admit(pool, cookie.as_ref(), request).await {
+    let mut session = match stream.admit(pool, request).await {
         Ok(session) => session,
         Err(status) => return Some(access_close(status)),
     };
-    if cookie.is_none() {
-        let Ok(socket_permit) = stream.sockets.clone().try_acquire_owned() else {
-            return Some((close_code::AGAIN, "stream busy"));
-        };
-        *permit = socket_permit;
-    }
+    let Ok(socket_permit) = stream.sockets.clone().try_acquire_owned() else {
+        return Some((close_code::AGAIN, "stream busy"));
+    };
+    *permit = socket_permit;
     let mut sub = Subscription {
         notices: stream.notices.subscribe(),
         listener: stream.listener.subscribe(),
@@ -487,7 +404,7 @@ async fn serve(
                     let Some(request) = parse_subscription(&text) else {
                         return Some((4400, "invalid subscription"));
                     };
-                    match stream.admit(pool, cookie.as_ref(), request).await {
+                    match stream.admit(pool, request).await {
                         Ok(again) if again.library == session.library => session = again,
                         Ok(_) => return Some((4400, "invalid subscription")),
                         Err(status) => return Some(access_close(status)),
@@ -587,7 +504,7 @@ impl Subscription {
     }
 }
 
-fn parse_subscription(text: &str) -> Option<Subscriptions> {
+fn parse_subscription(text: &str) -> Option<[KeySubscription; 1]> {
     let ClientMessage::CreateSubscriptions { subscriptions } = serde_json::from_str(text).ok()?;
     Some(subscriptions)
 }
@@ -601,16 +518,13 @@ mod tests {
     #[test]
     fn personal_subscription_uses_the_web_library_exchange() {
         assert!(matches!(
-            parse_subscription(r#"{"action":"createSubscriptions","subscriptions":[]}"#),
-            Some(Subscriptions::Cookie([]))
-        ));
-        assert!(matches!(
             parse_subscription(
                 r#"{"action":"createSubscriptions","subscriptions":[{"apiKey":"xoa1"}]}"#
             ),
-            Some(Subscriptions::Key([KeySubscription { api_key }])) if api_key == "xoa1"
+            Some([KeySubscription { api_key }]) if api_key == "xoa1"
         ));
         for invalid in [
+            r#"{"action":"createSubscriptions","subscriptions":[]}"#,
             r#"{"action":"createSubscriptions"}"#,
             r#"{"action":"createSubscriptions","subscriptions":null}"#,
             r#"{"action":"createSubscriptions","subscriptions":[null]}"#,

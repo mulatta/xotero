@@ -195,7 +195,7 @@ def test_wrapped_proving_subtest_requires_exact_name(tmp_path, matches):
     proof = next(
         contract["proof"]
         for contract in inventory["contracts"]
-        if contract["id"] == "personal.file.patch.pdf"
+        if contract["id"] == "personal.unsupported.remote-export"
     )
     driver = tmp_path / proof["file"]
     name = proof["subtest"]
@@ -213,7 +213,10 @@ def test_wrapped_proving_subtest_requires_exact_name(tmp_path, matches):
         assert json.loads(result.stdout)["accepted"] is True
     else:
         assert result.returncode == 1, result.stdout
-        assert "personal.file.patch.pdf: nonexistent proving subtest" in result.stderr
+        assert (
+            "personal.unsupported.remote-export: nonexistent proving subtest"
+            in result.stderr
+        )
 
 
 RUST_PROOF = "integration/tests/keys.rs"

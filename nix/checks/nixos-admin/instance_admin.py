@@ -9,7 +9,6 @@ import shutil
 import signal
 import subprocess
 import tempfile
-import urllib.parse
 import uuid
 
 import psycopg
@@ -84,7 +83,6 @@ def prepare_first_admin(database):
 def start(
     database,
     expect_failure=False,
-    keep_running=False,
     **extra,
 ):
     environment = (
@@ -92,7 +90,6 @@ def start(
         | {
             "XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database,
             "XOTERO_BIND": "127.0.0.1:8189",
-            "XOTERO_LOGIN_KDF_KEY_FILE": "/etc/xotero-test/kdf",
             "XOTERO_S3_ENDPOINT": "http://127.0.0.1:9000",
             "XOTERO_S3_ACCESS_KEY": "rustfsadmin",
             "XOTERO_S3_SECRET_KEY": "rustfsadmin",
@@ -142,8 +139,6 @@ def start(
             response = client.getresponse()
             assert response.status == 403
             response.read()
-        if keep_running:
-            return process
         process.send_signal(signal.SIGINT)
         assert process.wait(timeout=15) == 0
     return process
@@ -175,34 +170,6 @@ def wait_edges(database, predicate):
               perform pg_stat_clear_snapshot();
             end loop; end $$"""
         )
-
-
-def request(method, path, body=None, headers=None):
-    with contextlib.closing(
-        http.client.HTTPConnection("127.0.0.1", 8189, timeout=20)
-    ) as client:
-        client.request(method, path, body, headers or {})
-        response = client.getresponse()
-        return response.status, response.read()
-
-
-def enrollment():
-    status, body = request("POST", "/keys/sessions", b"{}")
-    assert status == 201, (status, body)
-    return json.loads(body)["sessionToken"]
-
-
-def approve(token):
-    return request(
-        "POST",
-        "/login",
-        urllib.parse.urlencode({"session": token}),
-        {
-            "Content-Type": "application/x-www-form-urlencoded",
-            "X-Xotero-OIDC-Issuer": "https://id.example.test",
-            "X-Xotero-OIDC-Subject": "owner",
-        },
-    )[0]
 
 
 try:
@@ -522,96 +489,6 @@ try:
     sql(race, "update users set disabled_at=null where id=202 returning id")
     receipts["unreachable_roles_not_counted"] = True
 
-    sql(
-        race,
-        """insert into external_identities(issuer,subject,user_id)
-        values('https://id.example.test','backup',101) returning user_id""",
-    )
-    server = start(race, keep_running=True)
-    for change in ("unlink-identity", "disable-user"):
-        for order in ("authority-first", "enrollment-first"):
-            sql(race, "update users set disabled_at=null returning id")
-            sql(
-                race,
-                """insert into external_identities(issuer,subject,user_id)
-                values('https://id.example.test','owner',101) on conflict do nothing returning user_id""",
-            )
-            token = enrollment()
-            keys_before = sql(race, "select count(*) from api_keys")[0][0]
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                if order == "authority-first":
-                    with connect(race) as mutation:
-                        assert (
-                            mutation.execute(
-                                "select xotero_change_authority(101,%s,'https://id.example.test','owner',202,%s)",
-                                (change, uuid.uuid4()),
-                            ).fetchone()[0]
-                            == "success"
-                        )
-                        pending = executor.submit(approve, token)
-                        wait_edges(
-                            race,
-                            f"""exists(select 1 from pg_stat_activity
-                            where {mutation.info.backend_pid}=any(pg_blocking_pids(pid)))""",
-                        )
-                        mutation.commit()
-                        assert pending.result(timeout=20) == 403
-                    assert (
-                        sql(race, "select count(*) from api_keys")[0][0] == keys_before
-                    )
-                else:
-                    with connect(race, autocommit=True) as ddl:
-                        ddl.execute("""create or replace function checkpoint13_key_gate() returns trigger
-                            language plpgsql as $$begin perform pg_advisory_xact_lock(772213);
-                            return new; end$$""")
-                        ddl.execute("""create trigger checkpoint13_key_gate before insert on api_keys
-                            for each row execute function checkpoint13_key_gate()""")
-                    try:
-                        with connect(race) as gate:
-                            gate.execute("select pg_advisory_xact_lock(772213)")
-                            pending = executor.submit(approve, token)
-                            wait_edges(
-                                race,
-                                f"""exists(select 1 from pg_stat_activity
-                                where {gate.info.backend_pid}=any(pg_blocking_pids(pid)))""",
-                            )
-                            mutation = executor.submit(
-                                transition, 101, change, "enrollment-contender"
-                            )
-                            wait_edges(
-                                race,
-                                """exists(select 1 from pg_stat_activity
-                                where application_name='enrollment-contender' and wait_event_type='Lock')""",
-                            )
-                            gate.commit()
-                            assert pending.result(timeout=20) == 200
-                            assert mutation.result(timeout=20) == "success"
-                    finally:
-                        with connect(race, autocommit=True) as ddl:
-                            ddl.execute(
-                                "drop trigger checkpoint13_key_gate on api_keys"
-                            )
-                            ddl.execute("drop function checkpoint13_key_gate()")
-                    assert (
-                        sql(race, "select count(*) from api_keys")[0][0]
-                        == keys_before + 1
-                    )
-                assert approve(enrollment()) == 403
-                print(
-                    "ENROLLMENT_RACE "
-                    + json.dumps(
-                        {
-                            "change": change,
-                            "order": order,
-                            "revoked_approval": 403,
-                            "stale_keys": 0,
-                        }
-                    ),
-                    flush=True,
-                )
-    server.send_signal(signal.SIGINT)
-    assert server.wait(timeout=15) == 0
-    receipts["ordered_enrollment_revocation"] = True
     assert not any("secret-claim-conflict" in line for line in logs), logs
     assert sql(
         conflict_db,

@@ -7,7 +7,6 @@ use serde_json::json;
 
 use crate::support::api::{Api, Response};
 use crate::support::ids::ApiToken;
-use crate::support::login::web_session;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{set_password, PASSWORD};
@@ -660,21 +659,17 @@ async fn an_invited_person_sets_a_password_on_the_accept_page_and_logs_in() {
     assert_eq!(read.status, StatusCode::OK, "{read:?}");
 }
 
-fn upgrade(server: &Server<'_>, origin: &str, cookie: Option<&str>) -> u16 {
+fn upgrade(server: &Server<'_>, origin: &str) -> u16 {
     let address = server.address();
     let mut stream = TcpStream::connect(&address).expect("connect to xotero");
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("read timeout");
-    let mut request = format!(
+    let request = format!(
         "GET /xotero/web/stream HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\n\
          Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\n"
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\n\r\n"
     );
-    if let Some(cookie) = cookie {
-        request.push_str(&format!("Cookie: {cookie}\r\n"));
-    }
-    request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
         .expect("send handshake");
@@ -687,7 +682,7 @@ fn upgrade(server: &Server<'_>, origin: &str, cookie: Option<&str>) -> u16 {
 }
 
 #[tokio::test]
-async fn the_stream_admits_a_listed_origin_only_for_a_socket_without_the_cookie() {
+async fn the_stream_admits_its_own_and_listed_origins() {
     let config = ServerConfig {
         streaming: true,
         ui_origins: Some(UI.to_owned()),
@@ -696,10 +691,8 @@ async fn the_stream_admits_a_listed_origin_only_for_a_socket_without_the_cookie(
     let server = Server::start(Services::shared().await, config)
         .await
         .expect("server starts");
-    let (cookies, _) = web_session(&server.api(), &server.public_url()).await;
 
-    assert_eq!(upgrade(&server, UI, None), 101);
-    assert_eq!(upgrade(&server, OTHER_UI, None), 403);
-    assert_eq!(upgrade(&server, UI, Some(&cookies)), 403);
-    assert_eq!(upgrade(&server, &server.public_url(), Some(&cookies)), 101);
+    assert_eq!(upgrade(&server, UI), 101);
+    assert_eq!(upgrade(&server, OTHER_UI), 403);
+    assert_eq!(upgrade(&server, &server.public_url()), 101);
 }

@@ -2,7 +2,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ORIGIN = "https://library.example.test"
-CREDENTIALS = ("Authorization", "Cookie", "X-Xotero-CSRF", "Zotero-API-Key")
+CREDENTIALS = ("Authorization", "Cookie", "Zotero-API-Key")
 
 
 class Recognizer(BaseHTTPRequestHandler):

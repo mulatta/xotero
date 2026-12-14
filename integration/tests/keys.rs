@@ -7,14 +7,14 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Response};
 use crate::support::fixtures::Fixture;
 use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
-use crate::support::login::{self, approve, completed, create_session, identity, minted_key};
 use crate::support::raw::{self, Framing};
 use crate::support::seed::{self, admission_snapshot, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
 use crate::support::server::{
-    KeySpec, Keys, NonEmpty, Recovery, Server, ServerConfig, OIDC_ISSUER, OWNER,
-    OWNER_DISPLAY_NAME, OWNER_LIBRARY, OWNER_USERNAME,
+    KeySpec, Keys, NonEmpty, Recovery, Server, ServerConfig, OWNER, OWNER_DISPLAY_NAME,
+    OWNER_LIBRARY, OWNER_USERNAME,
 };
 use crate::support::services::Services;
+use crate::support::sessions::password_session;
 use crate::support::upload::Upload;
 
 #[tokio::test]
@@ -315,51 +315,6 @@ async fn group_only_key_can_read_its_own_grants() {
 }
 
 #[tokio::test]
-async fn session_gateway_lists_items_without_exposing_the_current_key() {
-    let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
-        .await
-        .expect("server starts");
-    let api = server.api();
-    let (cookies, _) = login::web_session(&api, &server.public_url()).await;
-    let denied = api
-        .get("/xotero/web/api/keys/current")
-        .header("Cookie", &cookies)
-        .send()
-        .await;
-    assert_eq!(denied.status, StatusCode::NOT_FOUND);
-    assert_eq!(denied.body, b"Not found");
-    assert_eq!(
-        denied.single("Content-Type"),
-        Ok("text/plain; charset=utf-8")
-    );
-    assert_eq!(denied.single("Cache-Control"), Ok("no-store"));
-    assert_eq!(denied.header("Last-Modified-Version"), None);
-
-    server.sql(&format!(
-        r#"insert into object (library_id, kind, key, version, data)
-           values ({OWNER_LIBRARY}, 'item', 'WEBREAD2', 0,
-           '{{"key":"WEBREAD2","version":0,"itemType":"book","title":"Reader 101"}}')"#
-    ));
-    let case = Fixture::global(&server, "web.gateway");
-    assert!(case.request.query.is_empty());
-    let listing = api
-        .get(&case.request.path)
-        .header("Cookie", &cookies)
-        .send()
-        .await;
-    assert_eq!(listing.status, case.response.status, "{listing:?}");
-    for (name, value) in case.response.headers {
-        assert_eq!(listing.single(&name), Ok(value.as_str()), "{name}");
-    }
-    for response in [&denied, &listing] {
-        assert_eq!(response.header("Zotero-API-Key"), None);
-        assert_eq!(response.header("Set-Cookie"), None);
-    }
-    assert_eq!(listing.header("Link"), None);
-    assert_eq!(listing.json(), case.response.body);
-}
-
-#[tokio::test]
 async fn unknown_and_revoked_keys_fail_closed() {
     let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
@@ -412,7 +367,6 @@ async fn authorization_denies_incomplete_bodies_without_continuation() {
         "/uploads/unknown-capability",
         "/uploadsuffix/token",
         "/uploads/token/extra",
-        "/keys/sessionssuffix",
     ] {
         assert_eq!(
             incomplete("POST", path, None, Framing::ContentLength),
@@ -774,7 +728,7 @@ async fn invalid_recovery_configuration_fails_before_listening() {
     let stopped = server.stop().await;
     let root = stopped.dir().join("config");
     std::fs::create_dir(&root).expect("create config directory");
-    let contents: [(&str, &[u8]); 8] = [
+    let contents: [(&str, &[u8]); 7] = [
         ("rw", b"RECOVERY_RW_MARKER_417\n"),
         ("ro", b"RECOVERY_RO_MARKER_628\n"),
         ("same", b"RECOVERY_RW_MARKER_417\n"),
@@ -782,14 +736,12 @@ async fn invalid_recovery_configuration_fails_before_listening() {
         ("blank", b" \t\r\n"),
         ("multiline", b"alpha\nbeta\n"),
         ("bad-utf8", b"\xff"),
-        ("kdf", b"KDF_SECRET_MARKER_32_BYTES_12345678\r\n"),
     ];
     for (name, content) in contents {
         std::fs::write(root.join(name), content).expect("write config file");
     }
     let path = |name: &str| root.join(name).display().to_string();
     let (rw, ro, same) = (path("rw"), path("ro"), path("same"));
-    let kdf = path("kdf");
     let owner = OWNER.to_string();
     let entries = "XOTERO_KEYS requires nonempty role:path entries";
     let role = "XOTERO_KEYS role must be exactly rw or ro";
@@ -844,7 +796,6 @@ async fn invalid_recovery_configuration_fails_before_listening() {
     for (label, manifest, error) in &cases {
         let rejected = stopped
             .serve_with(&[
-                ("XOTERO_LOGIN_KDF_KEY_FILE", Some(OsStr::new(&kdf))),
                 ("XOTERO_RECOVERY_USER_ID", Some(OsStr::new(&owner))),
                 ("XOTERO_KEYS", Some(manifest)),
             ])
@@ -870,39 +821,6 @@ async fn invalid_recovery_configuration_fails_before_listening() {
             );
         }
     }
-    std::fs::write(
-        root.join("short"),
-        &b"KDF_SHORT_SECRET_31_BYTES_1234567"[..31],
-    )
-    .expect("write short KDF file");
-    let (empty, short) = (path("empty"), path("short"));
-    let too_short = "login KDF credential must contain at least 32 bytes";
-    for (label, file, error) in [
-        (
-            "missing",
-            None,
-            "XOTERO_LOGIN_KDF_KEY_FILE must point to a stable login KDF credential",
-        ),
-        ("empty", Some(OsStr::new(&empty)), too_short),
-        ("short", Some(OsStr::new(&short)), too_short),
-    ] {
-        let rejected = stopped
-            .serve_with(&[("XOTERO_LOGIN_KDF_KEY_FILE", file)])
-            .await;
-        assert!(
-            rejected.status.is_some_and(|status| !status.success()),
-            "kdf {label}: {:?}\n{}",
-            rejected.status,
-            String::from_utf8_lossy(&rejected.log)
-        );
-        assert!(
-            rejected.contains(error.as_bytes()),
-            "kdf {label}: expected {error:?} in\n{}",
-            String::from_utf8_lossy(&rejected.log)
-        );
-        assert!(!rejected.contains(b"connect to database"), "kdf {label}");
-        assert!(!rejected.contains(b"xotero listening"), "kdf {label}");
-    }
 
     let server = stopped
         .start(seed::key_auth_config())
@@ -920,19 +838,9 @@ async fn invalid_recovery_configuration_fails_before_listening() {
 #[tokio::test]
 async fn database_stores_only_fixed_length_key_digests() {
     let (server, keys) = seed::key_auth_server().await;
-    server.sql(&format!(
-        "insert into external_identities (issuer, subject, user_id)
-         values ('{OIDC_ISSUER}', 'bob-subject', {BOB})"
-    ));
-    let api = server.api();
-    let (_, first) = login::login(&api).await;
-    let (_, second) = login::login(&api).await;
-    let session = create_session(&api).await;
-    assert_eq!(
-        approve(&api, &session, &identity("bob-subject")).await,
-        StatusCode::OK
-    );
-    let bob = minted_key(&completed(&api, &session).await);
+    let first = issued_key(&server, OWNER_USERNAME).await;
+    let second = issued_key(&server, OWNER_USERNAME).await;
+    let bob = issued_key(&server, "bob").await;
 
     let mut issued: Vec<String> = [
         &keys.owner.token,
@@ -964,6 +872,25 @@ async fn database_stores_only_fixed_length_key_digests() {
             .sql("select count(*) from api_keys where encode(token_hash, 'escape') like '%token%'"),
         "0"
     );
+}
+
+async fn issued_key(server: &Server<'_>, username: &str) -> ApiToken {
+    let session = password_session(server, username).await;
+    let issued = server
+        .api()
+        .post("/xotero/me/keys")
+        .bearer(&session.access)
+        .json(&json!({
+            "name": "Issued",
+            "access": {
+                "user": {"library": true, "notes": true, "write": true, "files": true},
+                "groups": {"all": {"library": false, "write": false}, "individual": []},
+            },
+        }))
+        .send()
+        .await;
+    assert_eq!(issued.status, StatusCode::CREATED, "{issued:?}");
+    ApiToken::new(issued.json()["token"].as_str().expect("issued token"))
 }
 
 async fn authorize_recovery_upload(server: &Server<'_>, file: &str, recovery: &ApiToken) -> Upload {
@@ -1023,7 +950,7 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
          values ({GROUP}, {OWNER}, 'owner'), ({GROUP}, {BOB}, 'member')"
     ));
     let api = server.api();
-    let (session, login_key) = login::login(&api).await;
+    let database_key = issued_key(&server, OWNER_USERNAME).await;
 
     assert_eq!(
         status(&api, "/keys/current", &recovery).await,
@@ -1149,13 +1076,8 @@ async fn recovery_roles_and_pending_upload_authority_survive_restart() {
             }
         }
         assert_eq!(
-            status(&api, "/keys/current", &login_key).await,
+            status(&api, "/keys/current", &database_key).await,
             StatusCode::OK,
-            "{mode}"
-        );
-        assert_eq!(
-            completed(&api, &session).await["apiKey"],
-            login_key.as_str(),
             "{mode}"
         );
         assert_eq!(
