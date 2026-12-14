@@ -3,62 +3,91 @@ import json
 import sys
 from urllib.parse import urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 
 
-def check_outsider(browser, origin, files):
-    context = browser.new_context(service_workers="block")
-    page = context.new_page()
-    session = origin + "/xotero/web/session"
+def launch(playwright):
+    return playwright.chromium.launch(
+        executable_path="/run/current-system/sw/bin/chromium",
+        args=[
+            "--proxy-server=http://127.0.0.1:9",
+            "--proxy-bypass-list=localhost;restore",
+            "--unsafely-treat-insecure-origin-as-secure=http://restore:9000",
+        ],
+    )
 
-    def sign_in_as_outsider(route):
-        if route.request.method == "POST":
-            route.continue_(
-                headers=route.request.headers
-                | {"authorization": "Bearer fixture-restore-outsider"}
-            )
-        else:
-            route.continue_()
 
-    page.route(session, sign_in_as_outsider)
+def new_page(browser):
+    context = browser.new_context(service_workers="block", ignore_https_errors=True)
+    return context, context.new_page()
+
+
+def sign_in(page: Page, origin, username, password):
+    tokens = []
+
+    def seen(request):
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if token.startswith("xoa") and token not in tokens:
+            tokens.append(token)
+
+    page.on("request", seen)
     page.goto(origin)
+    form = page.get_by_label("Username")
+    start = page.get_by_role("button", name="Sign in")
+    expect(form.or_(start)).to_be_visible()
+    if not form.is_visible():
+        start.click()
+    form.fill(username)
+    page.get_by_label("Password", exact=True).fill(password)
     with page.expect_response(
-        lambda response: response.url == session and response.request.method == "POST"
-    ) as logged_in:
-        page.get_by_role("button", name="Sign in").click()
-    assert logged_in.value.ok, logged_in.value.status
+        lambda response: urlsplit(response.url).path == "/xotero/auth/token"
+    ) as exchanged:
+        page.get_by_role("button", name="Log in").click()
+    assert exchanged.value.status == 200, exchanged.value.status
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
-    identity = page.evaluate(
-        """async () => {
-            const response = await fetch('/xotero/web/config');
-            return [response.status, (await response.json()).userID];
-        }"""
+    assert tokens, "the page sent no access token"
+    return tokens
+
+
+def fetch(page, url, token, **options):
+    return page.evaluate(
+        """async ({url, token, options}) => {
+            const response = await fetch(url, {
+                ...options, credentials: 'omit', cache: 'no-store',
+                headers: {Authorization: 'Bearer ' + token},
+            });
+            return {
+                status: response.status,
+                text: await response.text(),
+                headers: Object.fromEntries(response.headers),
+            };
+        }""",
+        {"url": url, "token": token, "options": options},
     )
-    assert identity == [200, 4242], identity
-    own = page.evaluate(
-        """async () => {
-            const response = await fetch('/xotero/web/api/users/4242/items');
-            return [response.status, await response.json()];
-        }"""
-    )
-    assert own == [200, []], own
+
+
+def check_outsider(browser, origin, api_origin, password, files):
+    context, page = new_page(browser)
+    token = sign_in(page, origin, "restore-outsider", password)[-1]
+    current = fetch(page, f"{api_origin}/keys/current", token)
+    assert current["status"] == 200, current
+    assert json.loads(current["text"])["userID"] == 4242, current
+    own = fetch(page, f"{api_origin}/users/4242/items", token)
+    assert [own["status"], json.loads(own["text"])] == [200, []], own
     for key, _ in files:
-        path = f"/xotero/web/api/users/101/items/{key}/file/view/url"
-        result = page.evaluate(
-            """async path => {
-                const response = await fetch(path, {redirect: 'error'});
-                return [response.status, await response.text() === 'user access denied',
-                        response.headers.has('Location')];
-            }""",
-            path,
-        )
-        assert result == [403, True, False], (key, result)
+        path = f"{api_origin}/users/101/items/{key}/file/view/url"
+        result = fetch(page, path, token, redirect="error")
+        assert [
+            result["status"],
+            result["text"] == "user access denied",
+            "location" in result["headers"],
+        ] == [403, True, False], (key, result)
     context.close()
 
 
-def check_restored_viewer(context, page, grid, origin, digest):
+def check_restored_viewer(context, page, grid, api_origin, digest):
     key = "RSTRPDF2"
-    view_url = f"{origin}/xotero/web/api/users/101/items/{key}/file/view/url"
+    view_url = f"{api_origin}/users/101/items/{key}/file/view/url"
 
     def restored_object(response):
         url = urlsplit(response.url)
@@ -117,19 +146,11 @@ def check_restored_viewer(context, page, grid, origin, digest):
     popup.close()
 
 
-def check_restored_library(origin, files):
+def check_restored_library(origin, api_origin, files, passwords):
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path="/run/current-system/sw/bin/chromium",
-            args=[
-                "--proxy-server=http://127.0.0.1:9",
-                "--proxy-bypass-list=localhost;restore",
-            ],
-        )
-        context = browser.new_context(service_workers="block")
-        page = context.new_page()
-        page.goto(origin)
-        page.get_by_role("button", name="Sign in").click()
+        browser = launch(playwright)
+        context, page = new_page(browser)
+        sign_in(page, origin, "alice", passwords["alice"])
         grid = page.locator('.items-table[role="grid"]')
         for attempt in range(2):
             if attempt:
@@ -140,7 +161,7 @@ def check_restored_library(origin, files):
                 expect(grid.locator(f'[role="row"][data-key="{key}"]')).to_be_visible()
         for key, digest in files:
             row = grid.locator(f'[role="row"][data-key="{key}"]')
-            view_url = f"{origin}/xotero/web/api/users/101/items/{key}/file/view/url"
+            view_url = f"{api_origin}/users/101/items/{key}/file/view/url"
             row.click()
             link = page.get_by_role("button", name="Download Attachment", exact=True)
             with (
@@ -164,10 +185,14 @@ def check_restored_library(origin, files):
             assert hashlib.sha256(download.path().read_bytes()).hexdigest() == digest, (
                 key
             )
-        check_restored_viewer(context, page, grid, origin, dict(files)["ATTACH22"])
-        check_outsider(browser, origin, files)
+        check_restored_viewer(context, page, grid, api_origin, dict(files)["ATTACH22"])
+        check_outsider(
+            browser, origin, api_origin, passwords["restore-outsider"], files
+        )
         browser.close()
 
 
 if __name__ == "__main__":
-    check_restored_library(sys.argv[1], json.loads(sys.argv[2]))
+    check_restored_library(
+        sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4])
+    )

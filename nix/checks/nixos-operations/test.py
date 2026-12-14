@@ -72,6 +72,10 @@ with zipfile.ZipFile(archive_stream, "w") as archive:
     archive.writestr(zipfile.ZipInfo("preserved.txt"), archive_content)
 archive_bytes = archive_stream.getvalue()
 api_headers = "-H 'Zotero-API-Version: 3' -H 'Zotero-Schema-Version: 42'"
+passwords = {
+    "alice": "alice restores the operations check",
+    "restore-outsider": "the outsider restores the operations check",
+}
 identity_tables = [
     "users",
     "external_identities",
@@ -264,45 +268,106 @@ def signed_attachment(
     assert digest == hashlib.sha256(content).hexdigest(), digest
 
 
-def verify_restored_session():
-    session = f"{base}/xotero/web/session"
-    cookies = "-b /tmp/restored-cookies -c /tmp/restored-cookies"
-    headers = f"-H 'Origin: {base}'"
-    challenge = json.loads(
-        machine.succeed(f"curl -fsS --max-time 10 {cookies} {headers} {session}")
-    )["csrfToken"]
-    login = json.loads(
-        machine.succeed(
-            f"curl -fsS --max-time 10 -X POST {cookies} {headers} "
-            "-H 'X-Xotero-OIDC-Issuer: https://id.example.test' "
-            "-H 'X-Xotero-OIDC-Subject: alice-subject' "
-            f"-H {shlex.quote(f'X-Xotero-CSRF: {challenge}')} {session}"
+def set_password(username):
+    path = f"/tmp/{username}-password"
+    machine.succeed(
+        f"printf %s {shlex.quote(passwords[username])} > {path} "
+        f"&& chown xotero {path} && chmod 400 {path}"
+    )
+    status, output = run_with_database_env(
+        "XOTERO_DATABASE_URL",
+        "user",
+        "set-password",
+        "--username",
+        username,
+        "--password-file",
+        path,
+    )
+    assert status == 0, output
+    machine.succeed(f"rm {path}")
+
+
+def auth_post(path, body):
+    raw = machine.succeed(
+        f"curl -sS --max-time 10 -w '\\n%{{http_code}}' -H 'Content-Type: application/json' "
+        f"-d {shlex.quote(json.dumps(body))} {base}{path}"
+    )
+    body, _, status = raw.rpartition("\n")
+    return status, body
+
+
+def log_in(username):
+    status, body = auth_post(
+        "/xotero/auth/login",
+        {"username": username, "password": passwords[username], "remember": False},
+    )
+    assert status == "200", (status, body)
+    session = json.loads(body)
+    assert session["accessToken"].startswith("xoa"), session
+    return session
+
+
+def bearer(session):
+    return f"-H 'Authorization: Bearer {session['accessToken']}'"
+
+
+def assert_token_refused(session, path):
+    head = machine.succeed(
+        f"curl -sS --max-time 10 -o /dev/null -D - {api_headers} {bearer(session)} "
+        f"{base}{path}"
+    ).lower()
+    assert head.startswith("http/1.1 401"), head
+    assert 'www-authenticate: bearer error="invalid_token"' in head, head
+    assert "location:" not in head, head
+
+
+def verify_restored_session(backed_up):
+    prefix = "/users/101"
+    for item, content in (
+        ("ATTACH22", attachment),
+        ("RSTZIP22", archive_bytes),
+        ("RSTRPL22", replacement),
+    ):
+        signed_attachment("restored-library", bearer(backed_up), prefix, item, content)
+        if item == "RSTZIP22":
+            digest = machine.succeed(
+                "unzip -p /tmp/restored-attachment preserved.txt "
+                "> /tmp/expanded-attachment && sha256sum /tmp/expanded-attachment"
+            ).split()[0]
+            assert digest == hashlib.sha256(archive_content).hexdigest(), digest
+    status, body = auth_post(
+        "/xotero/auth/refresh", {"refreshToken": backed_up["refreshToken"]}
+    )
+    assert status == "200", (status, body)
+    renewed = json.loads(body)
+    assert renewed["accessToken"] != backed_up["accessToken"], renewed
+    signed_attachment("restored-library", bearer(renewed), prefix)
+    fresh = log_in("alice")
+    for item, content in (
+        ("ATTACH22", attachment),
+        ("RSTZIP22", archive_bytes),
+        ("RSTRPL22", replacement),
+    ):
+        redirect = machine.succeed(
+            f"curl -sS --max-time 10 -o /dev/null -w '%{{http_code}}|%{{redirect_url}}' "
+            f"{api_headers} {bearer(fresh)} {base}{prefix}/items/{item}/file"
         )
+        status, _, url = redirect.partition("|")
+        target = urlsplit(url)
+        assert status == "302", redirect
+        assert target.netloc == "restore:9000", target.netloc
+        assert target.path.startswith("/restored-library/"), target.path
+        digest = machine.succeed(
+            f"curl -fsS --max-time 10 {shlex.quote(url)} | sha256sum"
+        ).split()[0]
+        assert digest == hashlib.sha256(content).hexdigest(), item
+    forged = {"accessToken": "xoa" + "0" * 64}
+    assert_token_refused(forged, f"{prefix}/items/ATTACH22/file/view/url")
+    status, body = auth_post(
+        "/xotero/auth/logout", {"refreshToken": fresh["refreshToken"]}
     )
-    assert login["userID"] == 101
-    signed_attachment(
-        "restored-library", f"{cookies} {headers}", "/xotero/web/api/users/101"
-    )
-    signed_attachment(
-        "restored-library",
-        f"{cookies} {headers}",
-        "/xotero/web/api/users/101",
-        "RSTZIP22",
-        archive_bytes,
-    )
-    digest = machine.succeed(
-        "unzip -p /tmp/restored-attachment preserved.txt > /tmp/expanded-attachment "
-        "&& sha256sum /tmp/expanded-attachment"
-    ).split()[0]
-    assert digest == hashlib.sha256(archive_content).hexdigest(), digest
-    signed_attachment(
-        "restored-library",
-        f"{cookies} {headers}",
-        "/xotero/web/api/users/101",
-        "RSTRPL22",
-        replacement,
-    )
-    machine.succeed("rm /tmp/restored-cookies")
+    assert status == "204", (status, body)
+    assert_token_refused(fresh, f"{prefix}/items/ATTACH22/file/view/url")
 
 
 def journal_cursor():
@@ -1482,6 +1547,9 @@ with subtest("restored database and bucket serve registered attachment bytes"):
         item="RSTRPL22",
         content=replacement,
     )
+    for username in passwords:
+        set_password(username)
+    backed_up = log_in("alice")
     manifest = {path: get_json(path, fixture_key) for path in manifest_paths}
     machine.succeed("systemctl stop xotero.service")
     restore.wait_for_unit("rustfs.service")
@@ -1496,10 +1564,12 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     machine.fail("aws --endpoint-url http://restore:9000 s3 ls")
     restore_aws = "env AWS_CONFIG_FILE=/etc/xotero-test/restore-aws-config aws"
     machine.succeed(f"{restore_aws} s3 mb s3://restored-library")
+    web_origin = "https://localhost:8190"
+    api_origin = "https://localhost:8191"
     reader_cors = {
         "CORSRules": [
             {
-                "AllowedOrigins": ["http://localhost:8190"],
+                "AllowedOrigins": [web_origin],
                 "AllowedMethods": ["GET"],
                 "AllowedHeaders": ["Range"],
                 "ExposeHeaders": ["Content-Range"],
@@ -1542,7 +1612,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
     ready_seconds = perf_counter() - restore_started
     assert migration_state("restored_library") == expected_state
     assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
-    verify_restored_session()
+    verify_restored_session(backed_up)
     verified_seconds = perf_counter() - restore_started
     for key, filename in (("RSTZIP22", "preserved.txt"), ("RSTRPL22", "replacement.pdf")):
         data = get_json(f"/users/101/items/{key}", fixture_key)["data"]
@@ -1555,19 +1625,6 @@ with subtest("restored database and bucket serve registered attachment bytes"):
             ("RSTRPL22", replacement),
         )
     ]
-    machine.succeed(
-        shlex.join(
-            ["python3", "/etc/xotero-test/restored_files.py", base, json.dumps(browser_files)]
-        )
-    )
-    for item in ("ATTACH22", "RSTZIP22"):
-        path = f"{base}/xotero/web/api/users/101/items/{item}/file/view/url"
-        denied = machine.succeed(
-            "curl -sS --max-time 10 -o /dev/null "
-            "-w '%{http_code}|%{size_download}|%{redirect_url}' "
-            f"{api_headers} {path}"
-        )
-        assert denied == "401|0|", (item, denied)
     assert get_json("/users/4242/items", restore_outsider) == []
     for item in ("ATTACH22", "RSTZIP22"):
         path = f"{base}/users/101/items/{item}/file/view/url"
@@ -1619,13 +1676,21 @@ with subtest("restored database and bucket serve registered attachment bytes"):
         flush=True,
     )
     machine.succeed("systemctl stop xotero.service")
-    web_origin = "http://localhost:8190"
-    web_environment = shlex.quote(f"Environment=XOTERO_PUBLIC_URL={web_origin}\n")
+    web_environment = shlex.quote(f"Environment=XOTERO_PUBLIC_URL={api_origin}\n")
     machine.succeed(f"printf %s {web_environment} >> {drop_in}")
     machine.succeed("systemctl daemon-reload")
     start_xotero()
+    machine.succeed(
+        "install -d -m 750 -g nginx /run/operations-tls",
+        "openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=localhost "
+        "-addext subjectAltName=DNS:localhost "
+        "-keyout /run/operations-tls/key.pem -out /run/operations-tls/cert.pem",
+        "chgrp nginx /run/operations-tls/key.pem",
+        "chmod 640 /run/operations-tls/key.pem",
+    )
     machine.succeed("systemctl start nginx.service")
     machine.wait_for_open_port(8190)
+    machine.wait_for_open_port(8191)
     browser_started = perf_counter()
     machine.succeed(
         shlex.join(
@@ -1633,7 +1698,9 @@ with subtest("restored database and bucket serve registered attachment bytes"):
                 "python3",
                 "/etc/xotero-test/restored_library.py",
                 web_origin,
+                api_origin,
                 json.dumps(browser_files),
+                json.dumps(passwords),
             ]
         )
     )

@@ -7,6 +7,18 @@ let
     inherit inputs;
     pkgs = testPkgs;
   };
+  tls = port: {
+    onlySSL = true;
+    sslCertificate = "/run/operations-tls/cert.pem";
+    sslCertificateKey = "/run/operations-tls/key.pem";
+    listen = [
+      {
+        addr = "127.0.0.1";
+        inherit port;
+        ssl = true;
+      }
+    ];
+  };
 in
 testPkgs.testers.runNixOSTest {
   name = "xotero-operations";
@@ -22,35 +34,15 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       hostName = "localhost";
       package = testPkgs.web-library;
+      session = "login";
+      apiOrigin = "https://localhost:8191";
+      storageOrigin = "http://restore:9000";
       includeUserGroups = false;
     };
-    services.nginx.commonHttpConfig = ''
-      map $http_authorization $restore_subject {
-        default "";
-        "" alice-subject;
-        "Bearer fixture-reader-auth" alice-subject;
-        "Bearer fixture-restore-outsider" restore-outsider-subject;
-      }
-      map $restore_subject $restore_issuer {
-        "" "";
-        default https://id.example.test;
-      }
-    '';
-    services.nginx.virtualHosts.localhost = {
-      listen = [
-        {
-          addr = "127.0.0.1";
-          port = 8190;
-        }
-      ];
-      locations."/xotero/web/".proxyPass = "http://127.0.0.1:8189";
-      locations."= /xotero/web/session" = {
-        proxyPass = "http://127.0.0.1:8189";
-        extraConfig = ''
-          proxy_set_header X-Xotero-OIDC-Issuer $restore_issuer;
-          proxy_set_header X-Xotero-OIDC-Subject $restore_subject;
-        '';
-      };
+    services.nginx.virtualHosts.localhost = tls 8190;
+    services.nginx.virtualHosts.api = tls 8191 // {
+      serverName = "localhost";
+      locations."/".proxyPass = "http://127.0.0.1:8189";
     };
     systemd.services.nginx.wantedBy = testPkgs.lib.mkForce [ ];
 
@@ -58,6 +50,7 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       bind = "127.0.0.1:8189";
       publicUrl = "http://localhost:8189";
+      uiOrigins = [ "https://localhost:8190" ];
       trustedProxyIp = "127.0.0.1";
       recoveryUserId = 101;
       keys.recovery.file = testPkgs.writeText "xotero-recovery-key" "recoverytoken";
@@ -97,12 +90,12 @@ testPkgs.testers.runNixOSTest {
     '';
     environment.etc."xotero-test/restore-s3-access".text = "restore-access";
     environment.etc."xotero-test/restore-s3-secret".text = "restore-secret";
-    environment.etc."xotero-test/restored_files.py".source = ./restored_files.py;
     environment.etc."xotero-test/restored_library.py".source = ./restored_library.py;
     environment.systemPackages = [
       testPkgs.chromium
       testPkgs.curl
       testPkgs.jq
+      testPkgs.openssl
       testPkgs.postgresql
       (testPkgs.python3.withPackages (ps: [ ps.playwright ]))
       testPkgs.unzip

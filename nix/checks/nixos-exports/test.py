@@ -9,9 +9,10 @@ from html.parser import HTMLParser
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from shutil import chown
 from socket import create_connection, getaddrinfo
 from socketserver import BaseRequestHandler, TCPServer
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -20,6 +21,7 @@ from xml.etree import ElementTree
 TOKEN = "export-fixture-key"
 NO_NOTES = "export-without-notes"
 UNAVAILABLE_TOKEN = "fixture-alice-key"
+PASSWORD = "xotero exports the library check"
 SELECTION = {"itemKey": "BQQK2222", "includeTrashed": 1}
 
 
@@ -63,6 +65,47 @@ def sql(statement):
         ],
         text=True,
     ).strip()
+
+
+def log_in():
+    with NamedTemporaryFile("w") as password_file:
+        password_file.write(PASSWORD)
+        password_file.flush()
+        chown(password_file.name, "xotero")
+        subprocess.run(
+            [
+                "runuser",
+                "-u",
+                "xotero",
+                "--",
+                "env",
+                "XOTERO_DATABASE_URL=postgres:///xotero?host=/run/postgresql",
+                "xotero",
+                "user",
+                "set-password",
+                "--username",
+                "xotero",
+                "--password-file",
+                password_file.name,
+            ],
+            check=True,
+        )
+    connection = HTTPConnection("127.0.0.1", 8189, timeout=35)
+    try:
+        connection.request(
+            "POST",
+            "/xotero/auth/login",
+            json.dumps({"username": "xotero", "password": PASSWORD}),
+            {"Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        body = response.read()
+    finally:
+        connection.close()
+    assert response.status == 200, (response.status, body)
+    token = json.loads(body)["accessToken"]
+    assert token.startswith("xoa"), token
+    return token
 
 
 def create(path, entries, *, token=TOKEN):
@@ -336,75 +379,47 @@ def verify(inventory):
 def verify_export_identity(*, projection):
     origin = "http://localhost:8189"
     public_base = origin + "/reference"
-    session = origin + "/xotero/web/session"
     sql("""
         update object set data = data || '{"inPublications":true,"tags":[{"tag":"private"}]}'
         where library_id = 1 and kind = 'item' and key = 'BQQK2222'
     """)
-    with TemporaryDirectory() as tmp:
-        cookies = str(Path(tmp) / "cookies")
-        curl = ["curl", "-fsS", "-b", cookies, "-c", cookies]
-        challenge = json.loads(subprocess.check_output([*curl, session]))
-        subprocess.run(
+    api_key = ["-H", f"Zotero-API-Key: {TOKEN}"]
+    login_session = ["-H", f"Authorization: Bearer {log_in()}"]
+    for auth, scope, publications in [
+        (api_key, "/users/1", False),
+        (api_key, "/users/1", True),
+        (api_key, "/groups/303", False),
+        (login_session, "/users/1", False),
+        (login_session, "/users/1", True),
+    ]:
+        path = scope + ("/publications/items/top" if publications else "/items")
+        url = origin + path
+        body = subprocess.check_output(
             [
-                *curl,
-                "-X",
-                "POST",
-                "-H",
-                f"Origin: {origin}",
-                "-H",
-                "X-Xotero-OIDC-Issuer: https://id.example.test",
-                "-H",
-                "X-Xotero-OIDC-Subject: owner-subject",
-                "-H",
-                f"X-Xotero-CSRF: {challenge['csrfToken']}",
-                session,
-            ],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
-        api_key = ["-H", f"Zotero-API-Key: {TOKEN}"]
-        web_api = origin + "/xotero/web/api"
-        web_session = ["-b", cookies]
-        for base, auth, scope, publications in [
-            (origin, api_key, "/users/1", False),
-            (origin, api_key, "/users/1", True),
-            (origin, api_key, "/groups/303", False),
-            (web_api, web_session, "/users/1", False),
-            (web_api, web_session, "/users/1", True),
-        ]:
-            path = scope + ("/publications/items/top" if publications else "/items")
-            url = base + path
-            body = subprocess.check_output(
-                [
-                    "curl",
-                    "-fsS",
-                    *auth,
-                    url + "?format=csljson&itemKey=BQQK2222,BQQK2223",
-                ]
-            )
-            items = json.loads(body)
-            expected_keys = ["BQQK2222"] if publications else ["BQQK2222", "BQQK2223"]
-            expected_uris = [
-                f"{public_base}{scope}/items/{key}" for key in expected_keys
+                "curl",
+                "-fsS",
+                *auth,
+                url + "?format=csljson&itemKey=BQQK2222,BQQK2223",
             ]
-            field = "uri" if projection else "id"
-            assert sorted(item[field] for item in items) == expected_uris, (
-                url,
-                field,
-                items,
-            )
-            if not projection:
-                continue
-            assert sorted(item["key"] for item in items) == expected_keys, items
-            selected = next(item for item in items if item["key"] == "BQQK2222")
-            if publications:
-                assert selected["tags"] == [] and "collections" not in selected, (
-                    selected
-                )
-                assert "inPublications" not in selected, selected
-            elif scope == "/users/1":
-                assert selected["tags"] == [{"tag": "private"}], selected
+        )
+        items = json.loads(body)
+        expected_keys = ["BQQK2222"] if publications else ["BQQK2222", "BQQK2223"]
+        expected_uris = [f"{public_base}{scope}/items/{key}" for key in expected_keys]
+        field = "uri" if projection else "id"
+        assert sorted(item[field] for item in items) == expected_uris, (
+            url,
+            field,
+            items,
+        )
+        if not projection:
+            continue
+        assert sorted(item["key"] for item in items) == expected_keys, items
+        selected = next(item for item in items if item["key"] == "BQQK2222")
+        if publications:
+            assert selected["tags"] == [] and "collections" not in selected, selected
+            assert "inPublications" not in selected, selected
+        elif scope == "/users/1":
+            assert selected["tags"] == [{"tag": "private"}], selected
 
 
 def verify_limits(remote_fixtures=None):

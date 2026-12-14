@@ -45,6 +45,7 @@ testPkgs.testers.runNixOSTest {
         testPkgs.curl
         testPkgs.python3
         testPkgs.postgresql
+        config.services.xotero.package
       ];
       systemd.services.xotero-baseline = pkgs.lib.mkIf (baselinePackage != null) {
         description = "Baseline xotero release for export latency measurements";
