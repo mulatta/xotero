@@ -1,5 +1,6 @@
 use argon2::password_hash::{phc, PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use std::sync::LazyLock;
 
 const LENGTH: std::ops::RangeInclusive<usize> = 12..=128;
 
@@ -47,18 +48,22 @@ pub fn hash(password: &Password) -> argon2::password_hash::Result<PasswordHash> 
     Ok(PasswordHash(hash.to_string()))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the login route verifies passwords")
-)]
 #[derive(Debug, PartialEq)]
 pub struct MalformedHash;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the login route verifies passwords")
-)]
-pub fn verify(candidate: &str, stored: &str) -> Result<bool, MalformedHash> {
+static UNKNOWN_ACCOUNT: LazyLock<String> = LazyLock::new(|| {
+    Argon2::default()
+        .hash_password(b"no account has this password")
+        .expect("Argon2 hashes with its default parameters")
+        .to_string()
+});
+
+pub fn matches(candidate: &str, stored: Option<&str>) -> bool {
+    let checked = verify(candidate, stored.unwrap_or(&UNKNOWN_ACCOUNT));
+    stored.is_some() && checked == Ok(true)
+}
+
+fn verify(candidate: &str, stored: &str) -> Result<bool, MalformedHash> {
     let stored = phc::PasswordHash::new(stored).map_err(|_| MalformedHash)?;
     match Argon2::default().verify_password(candidate.as_bytes(), &stored) {
         Ok(()) => Ok(true),
@@ -108,6 +113,17 @@ mod tests {
         let stored = stored("correct horse battery");
         assert_eq!(verify("correct horse batterz", &stored), Ok(false));
         assert_eq!(verify("", &stored), Ok(false));
+    }
+
+    #[test]
+    fn matches_is_false_without_a_stored_hash() {
+        assert!(!matches("no account has this password", None));
+        assert!(!matches("correct horse battery", None));
+        assert!(matches(
+            "correct horse battery",
+            Some(&stored("correct horse battery"))
+        ));
+        assert!(!matches("correct horse battery", Some("plaintext")));
     }
 
     #[test]

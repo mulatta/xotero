@@ -50,6 +50,65 @@ impl GroupId {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionId(i64);
+
+impl SessionId {
+    #[expect(dead_code, reason = "P6b authenticates requests with access tokens")]
+    pub fn new(value: i64) -> Option<Self> {
+        (value > 0).then_some(Self(value))
+    }
+}
+
+pub trait TokenKind {
+    const PREFIX: &'static str;
+}
+
+pub enum Access {}
+
+impl TokenKind for Access {
+    const PREFIX: &'static str = "xoa";
+}
+
+pub enum Refresh {}
+
+impl TokenKind for Refresh {
+    const PREFIX: &'static str = "xor";
+}
+
+pub struct Token<K>(String, std::marker::PhantomData<K>);
+
+pub type AccessToken = Token<Access>;
+pub type RefreshToken = Token<Refresh>;
+
+impl<K: TokenKind> Token<K> {
+    pub fn issue() -> std::io::Result<Self> {
+        use std::io::Read;
+        let mut bytes = [0u8; 32];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self(
+            format!("{}{hex}", K::PREFIX),
+            std::marker::PhantomData,
+        ))
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let hex = value.strip_prefix(K::PREFIX)?;
+        (hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| Self(value.to_owned(), std::marker::PhantomData))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::Digest;
+        sha2::Sha256::digest(self.0.as_bytes()).into()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Principal {
     pub user_id: UserId,
@@ -453,7 +512,38 @@ pub struct GroupTarget {
 
 #[cfg(test)]
 mod tests {
-    use super::{ApiKeyId, GroupId, LibraryId, Permissions, UserId};
+    use super::{AccessToken, ApiKeyId, GroupId, LibraryId, Permissions, RefreshToken, UserId};
+
+    #[test]
+    fn session_tokens_carry_their_kind_and_256_random_bits() {
+        let access = AccessToken::issue().unwrap();
+        let refresh = RefreshToken::issue().unwrap();
+        assert!(access.as_str().starts_with("xoa"));
+        assert!(refresh.as_str().starts_with("xor"));
+        assert_eq!(access.as_str().len(), 67);
+        assert!(access.as_str().bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert_ne!(access.as_str(), AccessToken::issue().unwrap().as_str());
+        assert!(AccessToken::parse(access.as_str()).is_some());
+        assert!(RefreshToken::parse(access.as_str()).is_none());
+        assert!(AccessToken::parse(refresh.as_str()).is_none());
+    }
+
+    #[test]
+    fn session_tokens_parse_only_lowercase_hex_of_the_issued_length() {
+        let hex = "0123456789abcdef".repeat(4);
+        assert!(RefreshToken::parse(&format!("xor{hex}")).is_some());
+        for refused in [
+            String::new(),
+            hex.clone(),
+            format!("xor{}", &hex[1..]),
+            format!("xor{hex}0"),
+            format!("xor{}", hex.to_uppercase()),
+            format!("XOR{hex}"),
+            format!("xor{}g", &hex[1..]),
+        ] {
+            assert!(RefreshToken::parse(&refused).is_none(), "{refused}");
+        }
+    }
 
     #[test]
     fn database_ids_are_positive() {

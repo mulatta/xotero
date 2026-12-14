@@ -103,7 +103,8 @@ pub async fn set_password(
 ) -> sqlx::Result<Option<UserId>> {
     let mut tx = sqlx::Connection::begin(connection).await?;
     let id: Option<i64> = sqlx::query_scalar(
-        "update users set password_hash=$2 where lower(username)=lower($1) returning id",
+        "update users set password_hash=$2, failed_logins=0, locked_until=null \
+         where lower(username)=lower($1) returning id",
     )
     .bind(username)
     .bind(hash.as_str())
@@ -114,6 +115,12 @@ pub async fn set_password(
     };
     let user_id =
         UserId::new(id).ok_or_else(|| sqlx::Error::Protocol(format!("invalid user ID {id}")))?;
+    sqlx::query(
+        "update sessions set revoked_at=clock_timestamp() where user_id=$1 and revoked_at is null",
+    )
+    .bind(user_id.get())
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "select xotero_append_audit(null,$1,'authority.set-password',\
          'success',gen_random_uuid())",

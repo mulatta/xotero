@@ -15,6 +15,7 @@ use sqlx::PgPool;
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
+use crate::handlers::auth::{self, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH};
 use crate::handlers::files::{file_get, file_patch, file_post, file_view_url};
 use crate::handlers::fulltext::{
     fulltext_index, fulltext_item, fulltext_item_put, fulltext_versions, fulltext_write,
@@ -470,6 +471,16 @@ pub(crate) fn router(state: AppState) -> Router {
         .merge(write_routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .layer(data_api_cors());
+    let renewal = Router::new()
+        .route(REFRESH_PATH, post(auth::refresh))
+        .route(LOGOUT_PATH, post(auth::logout))
+        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .layer(data_api_cors());
+    let sessions = Router::new()
+        .route(LOGIN_PATH, post(auth::login))
+        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .merge(renewal)
+        .layer(middleware::map_response(auth::no_store));
 
     Router::new()
         .route(
@@ -544,6 +555,7 @@ pub(crate) fn router(state: AppState) -> Router {
         // 404 whatever the key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .merge(data_api)
+        .merge(sessions)
         .route(
             "/health/live",
             get(|| async {
