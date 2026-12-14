@@ -313,42 +313,50 @@ async fn upload_registration_and_signing() {
 #[tokio::test]
 async fn key_revocation() {
     let services = Services::dedicated().await;
-    let (server, key) = logging_server(&services).await;
+    let (server, _) = logging_server(&services).await;
     let api = server.api();
     let scope = json!({
         "user": {"library": true, "notes": false, "write": false, "files": false},
         "groups": {"all": {"library": false, "write": false}, "individual": []}
     });
     server.sql("select setval(pg_get_serial_sequence('api_keys', 'id'), 8000)");
+    let session = password_session(&server, "alice").await;
     let mut targets = Vec::new();
     for name in ["Key target", "Session target", "Cookie target"] {
         let issued = api
             .post("/xotero/me/keys")
-            .key(&key)
+            .bearer(&session.access)
             .json(&json!({"name": name, "access": scope}))
             .send()
             .await;
         assert_eq!(issued.status, StatusCode::CREATED, "{issued:?}");
-        targets.push(issued.json()["id"].as_i64().expect("issued key ID"));
+        let issued = issued.json();
+        targets.push((
+            issued["id"].as_i64().expect("issued key ID"),
+            ApiToken::new(issued["token"].as_str().expect("issued token")),
+        ));
     }
-    let session = password_session(&server, "alice").await;
     let origin = server.public_url();
     let (cookies, csrf) = web_session(&api, &origin).await;
     let path = |id: i64| format!("/xotero/me/keys/{id}");
 
     let (response, statements) = server
-        .statements_during(api.delete(&path(targets[0])).key(&key).send())
+        .statements_during(api.delete("/keys/current").key(&targets[0].1).send())
         .await;
     assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
-    let by_key = locks(&statements);
+    let by_itself = locks(&statements);
     let (response, statements) = server
-        .statements_during(api.delete(&path(targets[1])).bearer(&session.access).send())
+        .statements_during(
+            api.delete(&path(targets[1].0))
+                .bearer(&session.access)
+                .send(),
+        )
         .await;
     assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
     let by_session = locks(&statements);
     let (response, statements) = server
         .statements_during(
-            api.delete(&path(targets[2]))
+            api.delete(&path(targets[2].0))
                 .header("Origin", &origin)
                 .header("Cookie", &cookies)
                 .header("X-Xotero-CSRF", &csrf)
@@ -367,17 +375,10 @@ async fn key_revocation() {
     let grants = [
         ("api_key_user_permissions", "share"),
         ("group_memberships", "share"),
-        ("api_key_all_groups_permissions", "share"),
-        ("api_key_group_permissions", "share"),
     ];
     assert_eq!(
-        by_key,
-        [
-            &before[..],
-            &[("api_keys", "share"), ("api_keys", "update")],
-            &grants[..],
-        ]
-        .concat()
+        by_itself,
+        [&before[..], &[("api_keys", "update")], &grants[..]].concat()
     );
     assert_eq!(
         by_session,

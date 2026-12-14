@@ -4,8 +4,8 @@ use sqlx::{PgPool, Row};
 use super::audit::{append_key, AuditOutcome};
 use super::web_sessions::{admin_guard_with_key, AdminDenial, SessionCandidate};
 use crate::domain::{
-    AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, SessionId, UserId,
-    WebSessionProof,
+    AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, SessionId,
+    UserId, WebSessionProof,
 };
 
 pub async fn deny_key(
@@ -32,13 +32,8 @@ pub async fn admin_key_guard<'a>(
     pool: &'a PgPool,
     proof: &WebSessionProof,
     audit: &mut AdminAudit,
-    target: ApiKeyTarget,
+    key: Option<ApiKeyId>,
 ) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
-    let key = match target {
-        ApiKeyTarget::Named(key) => Some(key),
-        ApiKeyTarget::None => None,
-        ApiKeyTarget::Current => return Ok(Err(AdminDenial::Unauthorized)),
-    };
     let guard = match admin_guard_with_key(pool, proof, audit, key).await? {
         Ok(guard) => guard,
         Err(denial) => return Ok(Err(denial)),
@@ -56,24 +51,17 @@ pub async fn admin_key_guard<'a>(
     }))
 }
 
-enum Issuer {
-    Cookie(SessionCandidate),
-    Login(SessionId),
-    Key,
-}
-
-#[derive(Clone, Copy)]
-pub enum ApiKeyTarget {
-    None,
-    Named(ApiKeyId),
-    Current,
+enum Issuer<'p> {
+    Cookie(SessionCandidate, &'p WebSessionProof),
+    Login(SessionId, &'p AccessToken),
+    Key(&'p [u8; 32]),
 }
 
 pub async fn key_guard<'a>(
     pool: &'a PgPool,
     proof: &KeyProof,
     audit: &mut AdminAudit,
-    target: ApiKeyTarget,
+    target: Option<ApiKeyId>,
     creation: Option<CreateKey>,
 ) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
     let mut tx = pool.begin().await?;
@@ -84,7 +72,7 @@ pub async fn key_guard<'a>(
             };
             let binding = (candidate.key, candidate.user(), candidate.library());
             (
-                Issuer::Cookie(candidate),
+                Issuer::Cookie(candidate, proof),
                 Some(binding.0),
                 binding.1,
                 binding.2,
@@ -97,31 +85,41 @@ pub async fn key_guard<'a>(
                 return Ok(Err(AdminDenial::Unauthenticated));
             };
             (
-                Issuer::Login(session),
+                Issuer::Login(session, token),
                 None,
                 principal.user_id.get(),
                 principal.library_id.get(),
             )
         }
-        KeyProof::Database(hash) => {
-            let Some((key, principal, _)) = super::authenticate_api_key(&mut *tx, hash).await?
-            else {
-                return Ok(Err(AdminDenial::Unauthenticated));
-            };
-            (
-                Issuer::Key,
-                Some(key.get()),
-                principal.user_id.get(),
-                principal.library_id.get(),
-            )
-        }
     };
-    let by_key = matches!(issuer, Issuer::Key);
-    let target = match target {
-        ApiKeyTarget::None => None,
-        ApiKeyTarget::Named(key) => Some(key),
-        ApiKeyTarget::Current => key.and_then(ApiKeyId::new),
+    guard(tx, issuer, (key, user, library), audit, target, creation).await
+}
+
+pub async fn own_key_guard<'a>(
+    pool: &'a PgPool,
+    hash: &[u8; 32],
+    audit: &mut AdminAudit,
+) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
+    let mut tx = pool.begin().await?;
+    let Some((key, principal, _)) = super::authenticate_api_key(&mut *tx, hash).await? else {
+        return Ok(Err(AdminDenial::Unauthenticated));
     };
+    let binding = (
+        Some(key.get()),
+        principal.user_id.get(),
+        principal.library_id.get(),
+    );
+    guard(tx, Issuer::Key(hash), binding, audit, Some(key), None).await
+}
+
+async fn guard<'a>(
+    mut tx: sqlx::Transaction<'a, sqlx::Postgres>,
+    issuer: Issuer<'_>,
+    (key, user, library): (Option<i64>, i64, i64),
+    audit: &mut AdminAudit,
+    target: Option<ApiKeyId>,
+    creation: Option<CreateKey>,
+) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
     // Requested scopes determine a complete lock plan before taking any row
     // locks. A changed group binding is denied, never chased after a wait.
     let requested: Vec<i64> = creation
@@ -185,13 +183,13 @@ pub async fn key_guard<'a>(
         return Ok(Err(AdminDenial::Unauthenticated));
     }
     let identified = match &issuer {
-        Issuer::Cookie(candidate) => candidate.lock_identity(&mut tx).await?,
-        Issuer::Login(session) => sqlx::query("select id from sessions where id=$1 for share")
+        Issuer::Cookie(candidate, _) => candidate.lock_identity(&mut tx).await?,
+        Issuer::Login(session, _) => sqlx::query("select id from sessions where id=$1 for share")
             .bind(session.get())
             .fetch_optional(&mut *tx)
             .await?
             .is_some(),
-        Issuer::Key => true,
+        Issuer::Key(_) => true,
     };
     if !identified {
         return Ok(Err(AdminDenial::Unauthenticated));
@@ -231,29 +229,15 @@ pub async fn key_guard<'a>(
     .bind(&requested)
     .fetch_all(&mut *tx)
     .await?;
-    let all = sqlx::query(
-        "select library,write from api_key_all_groups_permissions where api_key_id=$1 for share",
-    )
-    .bind(key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let explicit: Vec<i64> = sqlx::query_scalar(
-        "select group_id from api_key_group_permissions \
-         where api_key_id=$1 and group_id=any($2) order by group_id for share",
-    )
-    .bind(key)
-    .bind(&requested)
-    .fetch_all(&mut *tx)
-    .await?;
-    // Session validation may itself wait, so all permission reads below are
-    // fresh and only positively locked optional grants can contribute.
-    match (proof, &issuer) {
-        (KeyProof::Session(proof), Issuer::Cookie(session)) => {
+    // Session validation may itself wait, so the permission reads below are
+    // fresh.
+    match &issuer {
+        Issuer::Cookie(session, proof) => {
             if let Err(denial) = session.validate(&mut tx, proof, audit).await? {
                 return Ok(Err(denial));
             }
         }
-        (KeyProof::Access(token), Issuer::Login(session)) => {
+        Issuer::Login(session, token) => {
             let current = super::authenticate_access_token(&mut *tx, token).await?;
             if !current.is_some_and(|(id, principal)| {
                 id == *session
@@ -264,8 +248,8 @@ pub async fn key_guard<'a>(
             }
             audit.actor = UserId::new(user);
         }
-        (KeyProof::Database(hash), Issuer::Key) => {
-            let current = super::authenticate_api_key(&mut *tx, hash).await?;
+        Issuer::Key(hash) => {
+            let current = super::authenticate_api_key(&mut *tx, *hash).await?;
             if !current.is_some_and(|(id, principal, _)| {
                 Some(id.get()) == key
                     && principal.user_id.get() == user
@@ -284,36 +268,9 @@ pub async fn key_guard<'a>(
             }
             audit.actor = UserId::new(user);
         }
-        _ => return Err(sqlx::Error::Protocol("invalid session candidate".into())),
     }
     audit.subject = UserId::new(user);
     if let Some(input) = &creation {
-        if by_key {
-            let current = sqlx::query(
-                "select library,notes,write,files from api_key_user_permissions where api_key_id=$1",
-            )
-            .bind(key)
-            .fetch_one(&mut *tx)
-            .await?;
-            let wanted = input.access.user;
-            if [
-                ("library", wanted.library),
-                ("notes", wanted.notes),
-                ("write", wanted.write),
-                ("files", wanted.files),
-            ]
-            .iter()
-            .any(|(bit, wanted)| *wanted && !current.get::<bool, _>(*bit))
-            {
-                return Ok(Err(AdminDenial::Unauthorized));
-            }
-            let wanted = input.access.groups.all;
-            if (wanted.library && !all.as_ref().is_some_and(|row| row.get("library")))
-                || (wanted.write && !all.as_ref().is_some_and(|row| row.get("write")))
-            {
-                return Ok(Err(AdminDenial::Unauthorized));
-            }
-        }
         for group in &input.access.groups.individual {
             if !memberships.contains(&group.group_id) {
                 return Ok(Err(AdminDenial::Unauthorized));
@@ -322,13 +279,12 @@ pub async fn key_guard<'a>(
                 .ok_or_else(|| sqlx::Error::Protocol("invalid group scope".into()))?;
             let user_id = UserId::new(user)
                 .ok_or_else(|| sqlx::Error::Protocol("invalid key owner".into()))?;
-            let access = super::groups::resolve_group_library_with_grants(
+            let access = super::groups::resolve_group_library(
                 &mut *tx,
                 group_id,
                 user_id,
-                key.and_then(ApiKeyId::new).filter(|_| by_key),
-                (!by_key).then_some(Permissions::recovery(true)),
-                (all.is_some(), explicit.contains(&group.group_id)),
+                None,
+                Some(Permissions::recovery(true)),
             )
             .await?;
             let super::GroupLibraryResolution::Allowed(access) = access else {
@@ -336,22 +292,6 @@ pub async fn key_guard<'a>(
             };
             if group.write && !access.permissions.write {
                 return Ok(Err(AdminDenial::Unauthorized));
-            }
-            // Explicit write bypasses group editing policy in the data API.
-            // Converting a policy-limited wildcard would escape future policy
-            // tightening even if the issuer can write at this instant.
-            if by_key && group.write {
-                let inherited: bool = sqlx::query_scalar(
-                    "select exists(select 1 from api_key_group_permissions \
-                     where api_key_id=$1 and group_id=$2 and library and write)",
-                )
-                .bind(key)
-                .bind(group.group_id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if !explicit.contains(&group.group_id) || !inherited {
-                    return Ok(Err(AdminDenial::Unauthorized));
-                }
             }
         }
     }

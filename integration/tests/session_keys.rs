@@ -300,6 +300,43 @@ async fn a_session_reaches_only_its_own_users_keys() {
 }
 
 #[tokio::test]
+async fn an_api_key_cannot_list_issue_or_revoke_keys() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    let session = password_session(server, "alice").await;
+    let (target, target_token, _) =
+        issued(api.post(KEYS).bearer(&session.access), &request("Target")).await;
+    let keys = "select count(*), count(revoked_at) from api_keys";
+    let before = server.sql(keys);
+    let denials = |action: &str| {
+        server.sql(&format!(
+            "select count(*) from audit_events where action = '{action}' and outcome = 'denied'"
+        ))
+    };
+
+    for (attempt, action) in [
+        (api.get(KEYS), "keys.list"),
+        (api.post(KEYS).json(&request("Refused")), "keys.create"),
+        (api.delete(&revoke_path(target)), "keys.revoke"),
+        (api.delete(&revoke_path(LISTING_KEY_ID)), "keys.revoke"),
+    ] {
+        let denied: i64 = denials(action).parse().expect("count");
+        let refused = attempt.key(&listing.key).send().await;
+        assert_eq!(
+            refused.status,
+            StatusCode::FORBIDDEN,
+            "{action}: {refused:?}"
+        );
+        assert!(!String::from_utf8_lossy(&refused.body).contains("token"));
+        assert_eq!(denials(action), (denied + 1).to_string(), "{action}");
+    }
+    assert_eq!(server.sql(keys), before);
+    assert_eq!(reads(&api, &target_token).await, StatusCode::OK);
+    assert_eq!(reads(&api, &listing.key).await, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn every_end_of_a_session_answers_401_on_the_key_routes() {
     let listing = listing_server().await;
     let server = &listing.server;
