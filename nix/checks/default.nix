@@ -172,6 +172,7 @@ in
     crossOrigin = true;
   };
   nixos-web-library-reference = import ./nixos-web-library-reference { inherit inputs pkgs; };
+  nixos-web-library-session = import ./nixos-web-library-session { inherit inputs pkgs; };
 }
 // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
   demo = inputs.self.nixosConfigurations.demo.config.system.build.toplevel;
