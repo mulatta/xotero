@@ -12,6 +12,7 @@ pkgs.mkShell {
     pkgs.rustfmt
     pkgs.clippy
     pkgs.postgresql_16
+    pkgs.quint
     pkgs.sqlx-cli
 
     formatter

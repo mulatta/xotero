@@ -57,6 +57,41 @@ in
         cp contracts/data/*.json "$out/"
       '';
 
+  quint = pkgs.runCommand "xotero-quint" { nativeBuildInputs = [ pkgs.quint ]; } ''
+    cp -r ${../../spec} spec
+    chmod -R u+w spec
+    cd spec
+    export HOME=$TMPDIR
+    mkdir -p "$out"
+    echo '{"workers":2,"maxHeap":"-Xmx1G"}' > "$TMPDIR/tlc.json"
+    for model in *.qnt; do
+      quint typecheck "$model"
+    done
+    witnesses="readHappened libraryWriteCommitted objectWriteCommitted unchangedWrite staleView versionBound"
+    quint test versions_test.qnt --main versionsTestFixed --seed=1 --max-samples=100
+    quint run versions.qnt --main versionsFixed --invariant=noLostUpdate \
+      --witnesses $witnesses --seed=1 --max-steps=20 --max-samples=10000 > "$out/fixed-run.log" 2>&1 \
+      || { cat "$out/fixed-run.log"; exit 1; }
+    set -- $witnesses
+    test "$(grep -c 'was witnessed in [1-9]' "$out/fixed-run.log")" -eq $# \
+      || { grep -F 'was witnessed' "$out/fixed-run.log"; exit 1; }
+    quint verify versions.qnt --main versionsFixed --invariant=noLostUpdate \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/fixed-tlc.log" 2>&1 \
+      || { cat "$out/fixed-tlc.log"; exit 1; }
+    # quint exits 1 for a parse error too, so match the failure itself.
+    for variant in NoPrecondition NoStamp; do
+      quint run versions.qnt --main "versions$variant" --invariant=noLostUpdate \
+        --seed=1 --max-steps=20 --max-samples=10000 > "$out/$variant-run.log" 2>&1 || true
+      grep -qF '[violation]' "$out/$variant-run.log"
+      quint verify versions.qnt --main "versions$variant" --invariant=noLostUpdate \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$variant-tlc.log" 2>&1 || true
+      grep -qF 'found a counterexample' "$out/$variant-tlc.log"
+      quint test versions_test.qnt --main "versionsTest$variant" \
+        --seed=1 --max-samples=100 > "$out/$variant-test.log" 2>&1 || true
+      grep -qF 'versions_test::staleObjectTest failed' "$out/$variant-test.log"
+    done
+  '';
+
   clippy = xotero.overrideAttrs (old: {
     pname = "xotero-clippy";
     nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.clippy ];

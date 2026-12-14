@@ -4,3 +4,4 @@ result-*
 target/
 /xotero-demo.qcow2
 __pycache__/
+_apalache-out/
