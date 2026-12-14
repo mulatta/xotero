@@ -3,7 +3,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from credentials import api_url, sign_in
+from credentials import api_url, is_auth_request, sign_in
 from guest_sql import sql
 from origin_links import UI_ORIGIN, launch_browser, navigation_response
 from playwright.sync_api import Page, Request, expect, sync_playwright
@@ -66,7 +66,9 @@ def check_membership(
     target = tree.locator(f'[data-collection-key="{TARGET}"]')
 
     def record_write(request: Request) -> None:
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not is_auth_request(
+            request.url
+        ):
             writes.append(request)
 
     page.on("request", record_write)

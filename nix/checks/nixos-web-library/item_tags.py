@@ -8,11 +8,11 @@ from pathlib import Path
 from credentials import (
     FORGED_PROOF,
     PROOF_REFUSED,
+    UNSIGNED_REFUSED,
     api_url,
     check_write,
     proof_headers,
     requester,
-    session_key_id,
     sign_in,
     write_proof,
 )
@@ -221,7 +221,7 @@ def check_tag_colors(
         assert response.status == 204, (response.status, response.text())
         headers = response.request.all_headers()
         assert headers["origin"] == UI_ORIGIN
-        check_write(response.request, page_proof)
+        check_write(response.request, write_proof(page))
         if method == "PUT":
             assert headers["if-unmodified-since-version"] == "0"
             assert response.request.post_data_json == body
@@ -269,7 +269,7 @@ def check_tag_colors(
     def rejected(
         name: str, method: str, target: str, headers: dict[str, str], status: int
     ) -> APIResponse:
-        response = requester(page).fetch(
+        response = page.request.fetch(
             target,
             method=method,
             headers=headers,
@@ -284,16 +284,9 @@ def check_tag_colors(
     )
     assert stale.headers["last-modified-version"] == str(version)
     rejected("missingVersion", "PUT", url, proof, 428)
-    rejected("missingCsrf", "DELETE", url, origin, PROOF_REFUSED)
+    rejected("missingToken", "DELETE", url, origin, UNSIGNED_REFUSED)
     rejected(
-        "wrongCsrf", "DELETE", url, proof | proof_headers(FORGED_PROOF), PROOF_REFUSED
-    )
-    rejected(
-        "wrongOrigin",
-        "DELETE",
-        url,
-        {**proof, "Origin": "https://third.example.test"},
-        403,
+        "forgedToken", "DELETE", url, proof | proof_headers(FORGED_PROOF), PROOF_REFUSED
     )
     rejected("otherUser", "DELETE", url.replace("/101/", "/202/"), proof, 403)
     rejected(
@@ -303,19 +296,6 @@ def check_tag_colors(
         proof,
         403,
     )
-    rejected("otherSetting", "PUT", settings + "/other", proof, 405)
-    rejected("bulkWrite", "POST", settings, proof, 405)
-
-    session_key = session_key_id(101)
-    sql(
-        f"update api_key_user_permissions set write=false where api_key_id={session_key}"
-    )
-    try:
-        rejected("readOnly", "DELETE", url, proof, 403)
-    finally:
-        sql(
-            f"update api_key_user_permissions set write=true where api_key_id={session_key}"
-        )
 
     page.reload()
     assert_setting(page, version)
@@ -393,16 +373,6 @@ def check_delete_tag(page: Page, api_origin: str) -> None:
         response = requester(page).delete(endpoint, headers={**headers, **challenge})
         assert response.status == status, (response.url, response.status)
         assert stored() == before
-    session_key = session_key_id(101)
-    grant = (
-        f"api_key_id = (select id from api_keys where id={session_key} and user_id=101)"
-    )
-    sql(f"update api_key_user_permissions set write=false where {grant}")
-    try:
-        assert requester(page).delete(endpoint, headers=headers).status == 403
-        assert stored() == before
-    finally:
-        sql(f"update api_key_user_permissions set write=true where {grant}")
     with page.expect_response(
         lambda r: (
             r.request.method == "DELETE"

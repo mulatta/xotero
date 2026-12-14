@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import api_path, check_write, sign_in, write_proof
+from credentials import REFRESH_PATH, api_path, check_write, sign_in, write_proof
 from origin_links import UI_ORIGIN, launch_browser, navigation_response
 from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 
@@ -114,9 +114,9 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
             and parse_qs(urlsplit(response.url).query).get("itemKey") == [key]
         )
 
-    proof = write_proof(page)
     for text in (INITIAL, EDITED):
         expect(editor).to_be_visible()
+        proof = write_proof(page)
         with page.expect_response(
             lambda r: (
                 r.request.method == "PATCH" and r.url.partition("?")[0] == item_url
@@ -155,10 +155,17 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
         receipt["saves"].append({"version": version, "html": html, "text": text})
 
     requests = receipt["requests"][start:]
-    api_requests = [(m, u) for m, u in requests if API_PATH in urlsplit(u).path]
-    assert all(u.startswith(api_origin + API_PATH) for _, u in api_requests), (
-        api_requests
-    )
+    api_requests = [
+        (m, u)
+        for m, u in requests
+        if u.startswith(api_origin + "/")
+        and not urlsplit(u).path.startswith("/xotero/")
+    ]
+    assert not any(
+        urlsplit(u).path.startswith(("/users/", "/groups/", "/items/"))
+        for _, u in requests
+        if not u.startswith(api_origin + "/")
+    ), requests
     assert [
         (m, u.partition("?")[0])
         for m, u in api_requests
@@ -180,9 +187,8 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
         )
         == 2
     ), api_requests
-    assert not any(urlsplit(u).path == "/xotero/web/session" for _, u in requests), (
-        requests
-    )
+    renewals = [u for m, u in requests if (m, u) == ("POST", api_origin + REFRESH_PATH)]
+    assert len(renewals) == len(receipt["saves"]), requests
 
 
 if __name__ == "__main__":

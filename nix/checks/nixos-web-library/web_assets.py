@@ -69,9 +69,7 @@ def check_assets(
     origins = {
         ui_origin: set(files),
         f"https://{CITATION_HOST}": {
-            path
-            for path in files
-            if path == pins["citeproc"] or path.startswith(pins["locales"])
+            path for path in files if path.startswith(pins["locales"])
         },
     }
     for origin, paths in origins.items():

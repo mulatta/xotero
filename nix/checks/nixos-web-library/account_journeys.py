@@ -7,7 +7,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from origin_links import chromium_launch_options
 from playwright.sync_api import Browser, Page, expect, sync_playwright
-
 from session_journeys import (
     API,
     AUTHORIZE,

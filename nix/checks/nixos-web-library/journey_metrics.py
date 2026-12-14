@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlsplit
 
-from credentials import api_path
 from web_assets import CITATION_HOST, check_assets
 
 UI_ORIGIN = "https://library.example.test"
+API_ORIGIN = "https://api.example.test"
 STORAGE_ORIGIN = "http://127.0.0.1:9000"
 SERVICE_HOSTS = {
     CITATION_HOST,
@@ -54,14 +54,12 @@ def route_class(method: str, url: str) -> str:
         return "external"
     if parts.path == "/xotero/web/stream":
         return "stream"
-    if parts.path == "/xotero/web/config" or parts.path.startswith(
-        "/xotero/web/session"
-    ):
+    if parts.path == "/keys/current" or parts.path.startswith("/xotero/auth/"):
         return "session"
-    if parts.path.startswith(api_path("/")):
-        return "api-read" if method in {"GET", "HEAD"} else "api-write"
     if parts.path.startswith("/xotero/"):
         return "xotero-other"
+    if origin == API_ORIGIN:
+        return "api-read" if method in {"GET", "HEAD"} else "api-write"
     if origin == UI_ORIGIN and parts.path.startswith("/static/"):
         return "static"
     return "document"

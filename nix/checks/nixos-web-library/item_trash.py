@@ -7,10 +7,10 @@ from urllib.parse import parse_qs, urlsplit
 from credentials import (
     FORGED_PROOF,
     PROOF_REFUSED,
+    UNSIGNED_REFUSED,
     api_url,
     check_write,
     fetch_head_in_page,
-    forget_session,
     proof_headers,
     sign_in,
     write_proof,
@@ -284,7 +284,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
     denied_writes = {}
     for trial, expected_version, proof, expected_status in (
         ("staleDelete", version - 1, write_proof(page), 412),
-        ("wrongCsrfDelete", version, FORGED_PROOF, PROOF_REFUSED),
+        ("forgedTokenDelete", version, FORGED_PROOF, PROOF_REFUSED),
     ):
         denial = fetch_head_in_page(
             page,
@@ -348,15 +348,13 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
     )
     assert tombstones["items"] == [KEY], tombstones
     assert writes == [response]
-    forget_session(page)
-    denied = page.evaluate(
-        """async ([url, version]) => (await fetch(url, {
-        method: "DELETE", credentials: "include",
-        headers: {"If-Unmodified-Since-Version": String(version)}
-    })).status""",
-        [items + "?itemKey=WEBTRSH2", version],
-    )
-    assert denied == 401, denied
+    denied = fetch_head_in_page(
+        page,
+        items + "?itemKey=WEBTRSH2",
+        "DELETE",
+        {"If-Unmodified-Since-Version": str(version)},
+    )["status"]
+    assert denied == UNSIGNED_REFUSED, denied
     assert sql(other_rows_query) == before
     stored = sql(f"""
         select l.version, d.version, count(o.key) from personal_libraries p

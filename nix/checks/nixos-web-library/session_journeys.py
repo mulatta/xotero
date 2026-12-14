@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from origin_links import chromium_launch_options
+from origin_links import INCLUDE_GROUPS, chromium_launch_options
 from pdf_reader import FIRST_PAGE, SERVER_ERROR, pdf_fixture, psql
 from playwright.sync_api import (
     Browser,
@@ -411,6 +411,7 @@ def run(
 
     with subtest_step("2 login"):
         first = network.watch(browser.new_context())
+        first.add_init_script(INCLUDE_GROUPS)
         first.route_web_socket(STREAM, relay.handle)
         page = first.new_page()
         visits = navigations(page)

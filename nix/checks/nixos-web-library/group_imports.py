@@ -3,7 +3,7 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import api_url, check_write
+from credentials import api_url, check_write, is_auth_request
 from file_import import IMPORT_URL, import_ris
 from group_navigation import sign_in_group_user
 from guest_sql import sql
@@ -58,6 +58,8 @@ def check_imports(api_origin: str) -> None:
         def record(request: Request) -> None:
             if request.method in {"GET", "HEAD", "OPTIONS"}:
                 return
+            if is_auth_request(request.url):
+                return
             if request.method == "POST" and request.url in {SEARCH_URL, IMPORT_URL}:
                 return
             writes.append(request)
@@ -78,7 +80,7 @@ def check_imports(api_origin: str) -> None:
         after = items()
         saved = [journal, preprint, article, monograph, book]
         assert len(after) == len(before) + len(saved)
-        assert len(writes) == len(saved), len(writes)
+        assert len(writes) == len(saved), [(r.method, r.url) for r in writes]
         for request, item in zip(writes, saved, strict=True):
             assert (
                 request.method == "POST" and request.url.partition("?")[0] == endpoint

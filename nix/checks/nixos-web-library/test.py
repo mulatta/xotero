@@ -7,8 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 title = f"Private Web Library book {uuid.uuid4().hex}"
 term = "index" + uuid.uuid4().hex
 content = f"The manuscript contains {term}."
-api_origin = "@apiOrigin@"
-full_coverage = json.loads("@fullCoverage@")
+api_origin = "https://api.example.test"
 start_all()
 machine.wait_for_unit("rustfs.service")
 machine.wait_for_unit("xotero.service")
@@ -86,11 +85,30 @@ machine.succeed(
     "chgrp nginx /run/web-library-tls/host-key.pem",
     "chmod 640 /run/web-library-tls/host-key.pem",
 )
-machine.succeed(
-    "umask 077 && cd /run/web-library-tls && openssl rand -hex 16 > owner-token "
-    """&& sed 's/.*/"Bearer &" group-owner;/' owner-token > owner.map """
-    "&& chgrp nginx owner.map && chmod 640 owner.map"
-)
+
+
+def set_password(username: str) -> None:
+    pipeline = (
+        "cd /etc/xotero-test && "
+        + shlex.join(["python", "-c", PASSWORD_SCRIPT, username])
+        + " | XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' "
+        + shlex.join(
+            [
+                "xotero",
+                "user",
+                "set-password",
+                "--username",
+                username,
+                "--password-file",
+                "/dev/stdin",
+            ]
+        )
+    )
+    machine.succeed(shlex.join(["sudo", "-u", "xotero", "sh", "-c", pipeline]))
+
+
+PASSWORD_SCRIPT = "import sys, credentials; print(credentials.password(sys.argv[1]))"
+set_password("reader")
 machine.succeed("systemctl start nginx.service")
 machine.wait_for_open_port(443)
 machine.succeed("install -d -m 1777 /tmp/web-library-requests")
@@ -102,8 +120,9 @@ with subtest("Web Library serves the configured page at root and browser routes"
             "--cacert /run/web-library-tls/ca.pem "
             f"https://library.example.test{route}"
         )
-        assert '<button id="sign-in"' in page, route
+        assert '<button id="sign-in" type="button" hidden>' in page, route
         assert 'id="zotero-web-library-config"' in page, route
+        assert '<script type="module" src="/session.js">' in page, route
 
 with subtest("Missing assets do not fall back to the Web Library page"):
     for path in (
@@ -145,27 +164,26 @@ with subtest("HTTPS serves the pinned Web Library assets"):
             size,
         )
 
-deadline_marker = f"/xotero/web/deadline-{uuid.uuid4().hex}"
-if full_coverage:
-    machine.succeed(
-        shlex.join(
-            [
-                "systemd-run",
-                "--unit=proxy-deadlines",
-                "--no-block",
-                "--service-type=oneshot",
-                "--property=RemainAfterExit=yes",
-                "--property=StandardOutput=file:/tmp/proxy-deadlines.json",
-                "--working-directory=/etc/xotero-test",
-                "--setenv=PATH",
-                "python",
-                "-m",
-                "proxy_deadlines",
-                urlsplit(api_origin).hostname or "",
-                deadline_marker,
-            ]
-        )
+deadline_marker = f"/xotero/deadline-{uuid.uuid4().hex}"
+machine.succeed(
+    shlex.join(
+        [
+            "systemd-run",
+            "--unit=proxy-deadlines",
+            "--no-block",
+            "--service-type=oneshot",
+            "--property=RemainAfterExit=yes",
+            "--property=StandardOutput=file:/tmp/proxy-deadlines.json",
+            "--working-directory=/etc/xotero-test",
+            "--setenv=PATH",
+            "python",
+            "-m",
+            "proxy_deadlines",
+            urlsplit(api_origin).hostname or "",
+            deadline_marker,
+        ]
     )
+)
 
 status, output = machine.execute(
     "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
@@ -188,31 +206,31 @@ assert re.fullmatch(r"[2-9A-NP-Z]{8}", uploaded_key)
 assert re.fullmatch(r"[2-9A-NP-Z]{8}", unregistered_key)
 assert upload["storage"] == 201 and upload["registration"] == 204
 assert upload["afterLogout"] == 401
-if api_origin != "https://library.example.test":
-    with subtest("Chromium preflights reach the API"):
-        requests = machine.succeed("cat /var/log/nginx/web-preflight.log").splitlines()
-        base = "https://library.example.test"
-        for method, path in [
-            ("POST", "/xotero/web/session"),
-            ("POST", "/xotero/web/api/users/101/items"),
-            ("POST", f"/xotero/web/api/users/101/items/{uploaded_key}/file"),
-            ("PATCH", f"/xotero/web/api/users/101/items/{key}"),
-        ]:
-            assert any(
-                line.split()[:3] == [base, method, path]
-                and 200 <= int(line.split()[3]) < 300
-                for line in requests
-            ), requests
-        machine.copy_from_machine("/var/log/nginx/web-preflight.log")
-    with subtest("The UI and third host receive no credentials"):
-        received = machine.succeed(
-            "cat /var/log/nginx/web-public-requests.log"
-        ).splitlines()
-        assert "library.example.test GET / absent" in received, received
-        assert "third.example.test GET /probe absent" in received, received
-        assert "third.example.test GET / absent" in received, received
-        assert all(line.split()[-1] == "absent" for line in received), received
-        machine.copy_from_machine("/var/log/nginx/web-public-requests.log")
+with subtest("Chromium preflights reach the API"):
+    requests = machine.succeed("cat /var/log/nginx/web-preflight.log").splitlines()
+    base = "https://library.example.test"
+    for method, path in [
+        ("GET", "/keys/current"),
+        ("POST", "/xotero/auth/refresh"),
+        ("POST", "/users/101/items"),
+        ("POST", f"/users/101/items/{uploaded_key}/file"),
+        ("PATCH", f"/users/101/items/{key}"),
+    ]:
+        assert any(
+            line.split()[:3] == [base, method, path]
+            and 200 <= int(line.split()[3]) < 300
+            for line in requests
+        ), requests
+    machine.copy_from_machine("/var/log/nginx/web-preflight.log")
+with subtest("The UI and third host receive no credentials"):
+    received = machine.succeed(
+        "cat /var/log/nginx/web-public-requests.log"
+    ).splitlines()
+    assert "library.example.test GET / absent" in received, received
+    assert "third.example.test GET /probe absent" in received, received
+    assert "third.example.test GET / absent" in received, received
+    assert all(line.split()[-1] == "absent" for line in received), received
+    machine.copy_from_machine("/var/log/nginx/web-public-requests.log")
 stored = f"""
     select count(*), count(*) filter (
         where key = '{key}' and version = {int(edit["editedVersion"])}
@@ -305,12 +323,11 @@ with subtest("Reloading an Everything search finds newly indexed text"):
         f"cd /etc/xotero-test && python -m fulltext_refresh {shlex.quote(api_origin)}"
     )
 
-if full_coverage:
-    with subtest("The client refreshes an Everything search after a simulated rebuild"):
-        machine.succeed(
-            "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
-            + shlex.join(["python", "-m", "fulltext_refresh", api_origin, "--rebuild"])
-        )
+with subtest("The client refreshes an Everything search after a simulated rebuild"):
+    machine.succeed(
+        "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+        + shlex.join(["python", "-m", "fulltext_refresh", api_origin, "--rebuild"])
+    )
 
 with subtest("A reader adds and removes a personal item from a collection"):
     status, output = machine.execute(
@@ -319,11 +336,10 @@ with subtest("A reader adds and removes a personal item from a collection"):
     machine.copy_from_machine("/tmp/web-library-collection-membership.json")
     assert status == 0, output
 
-if api_origin != "https://library.example.test":
-    with subtest("Schema, group, and attachment links use the configured API"):
-        machine.succeed(
-            f"cd /etc/xotero-test && python -m origin_links {shlex.quote(api_origin)}"
-        )
+with subtest("Schema, group, and attachment links use the configured API"):
+    machine.succeed(
+        f"cd /etc/xotero-test && python -m origin_links {shlex.quote(api_origin)}"
+    )
 
 attachment_parent_sql = """
     insert into object (library_id, kind, key, version, data)
@@ -352,7 +368,7 @@ machine.succeed(
 
 with subtest("A reader opens the selected book's attachments in fresh profiles"):
     failed_profiles = []
-    profiles = range(1, 6) if full_coverage else (1,)
+    profiles = range(1, 6)
     for profile in profiles:
         status, output = machine.execute(
             f"cd /etc/xotero-test && python -m attachment_exploration {profile} {shlex.quote(api_origin)}"
@@ -370,8 +386,6 @@ def check_exports(*, group: bool) -> None:
     arguments = ["python", "-m", "selected_exports", api_origin]
     if group:
         arguments.append("--group")
-    if not full_coverage:
-        arguments.append("--csl-only")
     print(machine.succeed("cd /etc/xotero-test && " + shlex.join(arguments)))
 
 
@@ -390,13 +404,14 @@ def check_citations(*, group: bool) -> None:
     machine.copy_from_machine(result)
     receipt = json.loads(machine.succeed(f"cat {result}"))
     requests = machine.succeed(f"tail -n +{offset + 1} {log}").splitlines()
-    for path in receipt["assets"]:
+    for asset in receipt["assets"]:
+        url = urlsplit(asset)
         received = [
             line.split()[-1]
             for line in requests
-            if line.split()[:3] == ["third.example.test", "GET", path]
+            if line.split()[:3] == [url.hostname, "GET", url.path]
         ]
-        assert received and set(received) == {"absent"}, (path, received)
+        assert received and set(received) == {"absent"}, (asset, received)
 
 
 with subtest("A reader exports two books and receives IDs from the configured API"):
@@ -448,6 +463,7 @@ with subtest("A member opens and filters a group before its owner removes them")
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(group_sql)}"
     )
+    set_password("group-owner")
     status, output = machine.execute(
         f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/group_navigation.py {shlex.quote(api_origin)}"
     )
@@ -463,25 +479,22 @@ with subtest("A reader adds and removes a tag on a personal item"):
         f"PYTHONPATH=/etc/xotero-test python /etc/xotero-test/item_tags.py {shlex.quote(api_origin)}"
     )
 
-if full_coverage:
-    with subtest("The proxy cuts slow and idle clients before xotero reads them"):
-        machine.wait_for_unit("proxy-deadlines.service")
-        timings = json.loads(machine.succeed("cat /tmp/proxy-deadlines.json"))
-        print(timings, flush=True)
-        received = machine.succeed("journalctl -u xotero.service --no-pager -o cat")
-        assert f"{deadline_marker}-control" in received, (
-            "the control request never reached xotero"
-        )
-        assert f"{deadline_marker}-header" not in received, (
-            "a partial header reached xotero"
-        )
-        assert f"{deadline_marker}-body" not in received, (
-            "a partial body reached xotero"
-        )
-        assert 58 <= timings["header"] <= 62, timings
-        assert 58 <= timings["body_since_last_byte"] <= 62, timings
-        assert timings["body_since_headers"] >= 70, timings
-        assert 73 <= timings["keepalive"] <= 77, timings
+with subtest("The proxy cuts slow and idle clients before xotero reads them"):
+    machine.wait_for_unit("proxy-deadlines.service")
+    timings = json.loads(machine.succeed("cat /tmp/proxy-deadlines.json"))
+    print(timings, flush=True)
+    received = machine.succeed("journalctl -u xotero.service --no-pager -o cat")
+    assert f"{deadline_marker}-control" in received, (
+        "the control request never reached xotero"
+    )
+    assert f"{deadline_marker}-header" not in received, (
+        "a partial header reached xotero"
+    )
+    assert f"{deadline_marker}-body" not in received, "a partial body reached xotero"
+    assert 58 <= timings["header"] <= 62, timings
+    assert 58 <= timings["body_since_last_byte"] <= 62, timings
+    assert timings["body_since_headers"] >= 70, timings
+    assert 73 <= timings["keepalive"] <= 77, timings
 
 with subtest("A reader trashes, restores and permanently deletes a personal item"):
     status, output = machine.execute(
@@ -589,6 +602,7 @@ with subtest("The first stream update reaches empty and loading personal librari
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(first_stream_sql)}"
     )
+    set_password("first-stream")
     print(
         machine.succeed(
             "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
@@ -605,24 +619,19 @@ with subtest("Native Web Library streaming recovers from a listener disconnect")
     )
 
 with subtest("Disabled streaming opens no WebSocket"):
-    override = "/run/systemd/system/xotero.service.d/no-stream.conf"
     machine.succeed(
-        "install -d /run/systemd/system/xotero.service.d && "
-        "printf '[Service]\nEnvironment=XOTERO_STREAMING=false\n' > " + override
+        "/run/booted-system/specialisation/no-stream/bin/switch-to-configuration test"
     )
     try:
-        machine.succeed("systemctl daemon-reload && systemctl restart xotero.service")
+        machine.wait_for_unit("xotero.service")
         machine.wait_for_open_port(8189)
         machine.succeed(
             "cd /etc/xotero-test && python -m native_stream --disabled "
             + shlex.join([api_origin, search["titleAfterReload"]])
         )
     finally:
-        machine.succeed(
-            "rm "
-            + override
-            + " && systemctl daemon-reload && systemctl restart xotero.service"
-        )
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        machine.wait_for_unit("xotero.service")
         machine.wait_for_open_port(8189)
 
 with subtest("Sorting and virtual list selection survive reloading"):
@@ -816,6 +825,7 @@ with subtest("Private group item titles respect group membership and grants"):
     machine.succeed(
         f"sudo -u xotero psql -v ON_ERROR_STOP=1 -d xotero -c {shlex.quote(edit_sql)}"
     )
+    set_password("group-viewer")
     machine.succeed(
         "cd /etc/xotero-test && sudo -u xotero env NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
         f"python -m group_navigation {shlex.quote(api_origin)} --edit"
@@ -1060,14 +1070,74 @@ with subtest("The Zotero Reader renders the first page of a large PDF"):
         )
         machine.wait_for_open_port(8189)
 
-with subtest("Journey request counts and timings stay within the recorded baseline"):
-    deployment = (
-        "same-origin"
-        if api_origin == "https://library.example.test"
-        else "cross-origin"
+with subtest("An invited user signs in, works, and signs out across tabs"):
+    invited = machine.succeed(
+        "sudo -u xotero XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' "
+        "xotero user invite --username ines --display-name Ines"
+    )
+    link = next(
+        line.removeprefix("link: ")
+        for line in invited.splitlines()
+        if line.startswith("link: ")
     )
     status, output = machine.execute(
-        f"cd /etc/xotero-test && python -m journey_metrics check {deployment}"
+        "cd /etc/xotero-test && "
+        + shlex.join(["python", "-m", "session_journeys", link])
+    )
+    print(output, flush=True)
+    machine.succeed("test -d /tmp/session-shots")
+    machine.copy_from_machine("/tmp/session-shots")
+    machine.copy_from_machine("/tmp/session-journeys.json")
+    assert status == 0, output
+
+with subtest("A user manages sessions, keys and the password on the account page"):
+    status, output = machine.execute(
+        "cd /etc/xotero-test && python -m account_journeys"
+    )
+    print(output, flush=True)
+    machine.succeed("test -d /tmp/account-shots")
+    machine.copy_from_machine("/tmp/account-shots")
+    machine.copy_from_machine("/tmp/account-journeys.json")
+    assert status == 0, output
+
+
+def content_security_policy(path: str) -> dict[str, str]:
+    headers = machine.succeed(
+        "curl --fail --silent --show-error --max-time 15 --dump-header - --output /dev/null "
+        f"--cacert /run/web-library-tls/ca.pem https://library.example.test{path}"
+    )
+    policy = next(
+        line.split(":", 1)[1].strip()
+        for line in headers.splitlines()
+        if line.lower().startswith("content-security-policy:")
+    )
+    print(f"{path} policy: {policy}")
+    return dict((part.split(" ", 1) + [""])[:2] for part in policy.split("; "))
+
+
+with subtest("The boot page and the reader and editor pages send their policy"):
+    boot = content_security_policy("/library")
+    assert boot["script-src"] == "'self' 'wasm-unsafe-eval'", boot
+    assert boot["frame-ancestors"] == "'none'", boot
+    assert boot["connect-src"].split() == [
+        "'self'",
+        "https://api.example.test",
+        "wss://api.example.test",
+        "http://127.0.0.1:9000",
+        "https://third.example.test",
+        "https://translation.example.test",
+        "https://recognizer.example.test",
+    ], boot
+    for path in (
+        "/static/web-library/reader/reader.html",
+        "/static/web-library/note-editor/editor.html",
+    ):
+        framed = content_security_policy(path)
+        assert framed == boot | {"frame-ancestors": "'self'"}, (path, framed)
+
+with subtest("Journey request counts and timings stay within the recorded baseline"):
+    status, output = machine.execute(
+        "cd /etc/xotero-test && python -m journey_metrics check login"
     )
     print(output, flush=True)
     machine.copy_from_machine("/tmp/web-library-journeys.json")

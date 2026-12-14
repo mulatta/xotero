@@ -8,13 +8,22 @@ from urllib.parse import parse_qs, urlsplit
 
 from credentials import (
     CREDENTIAL_HEADERS,
+    LOGOUT_PATH,
+    UNSIGNED_REFUSED,
     api_url,
     check_write,
     proof_headers,
     sign_in,
+    stored_refresh,
     write_proof,
 )
-from origin_links import UI_ORIGIN, launch_browser, navigation_response, web_get
+from origin_links import (
+    INCLUDE_GROUPS,
+    UI_ORIGIN,
+    launch_browser,
+    navigation_response,
+    web_get,
+)
 from playwright.sync_api import (
     BrowserContext,
     FrameLocator,
@@ -242,7 +251,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
                 "async url => (await fetch(url, {credentials: 'include'})).status",
                 view_url,
             )
-            == 401
+            == UNSIGNED_REFUSED
         )
         with library.expect_response(
             lambda r: matches(r, items) or matches(r, items + "/top")
@@ -643,30 +652,32 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         ).to_be_visible()
 
         revoked = popup.evaluate(
-            """async ({fileURL, credentials, digest, filename, proof}) => {
+            """async ({fileURL, digest, filename, proof, logout, refreshToken}) => {
                 const response = await fetch(fileURL, {
-                    method: "POST", credentials,
+                    method: "POST",
                     headers: {"Content-Type": "application/x-www-form-urlencoded", "If-Match": digest},
                     body: new URLSearchParams({md5: "0".repeat(32), filename, filesize: "9", mtime: "1"}),
                 });
                 if (!response.ok) throw new Error("delta authorization: " + response.status);
                 const {uploadKey} = await response.json();
-                const logout = new URL("/xotero/web/session/logout", fileURL);
-                const ended = await fetch(logout, {
-                    method: "POST", credentials, headers: proof,
-                });
-                const patch = await fetch(fileURL + "?algorithm=xdelta&upload=" + uploadKey, {
-                    method: "PATCH", credentials, headers: {"If-Match": digest},
+                const ended = await fetch(new Request(logout, {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({refreshToken}),
+                }));
+                const patch = await fetch(new Request(fileURL + "?algorithm=xdelta&upload=" + uploadKey, {
+                    method: "PATCH", headers: {...proof, "If-Match": digest},
                     body: Uint8Array.of(1, 2, 3).buffer,
-                });
+                }));
                 return [ended.status, patch.status];
             }""",
             {
                 "fileURL": file_url,
-                "credentials": credentials,
                 "digest": new_digest,
                 "filename": FILENAME,
                 "proof": proof_headers(write_proof(popup)),
+                "logout": api_origin + LOGOUT_PATH,
+                "refreshToken": stored_refresh(popup),
             },
         )
         assert revoked == [204, 401], revoked
@@ -849,8 +860,8 @@ def check_group_page(api_origin: str) -> int:
         library = browser.new_context(
             service_workers="block", color_scheme="light", locale="en-US"
         ).new_page()
+        library.add_init_script(INCLUDE_GROUPS)
         library.goto(UI_ORIGIN)
-        library.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
         sign_in(library)
         library.get_by_role("navigation", name="collection tree").locator(
             f'[role="treeitem"][data-key="g{GROUP_ID}"]'

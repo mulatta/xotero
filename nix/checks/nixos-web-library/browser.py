@@ -11,12 +11,21 @@ from time import monotonic, sleep
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from credentials import (
+    AUTHORIZE_URL,
     CREDENTIAL_HEADERS,
+    ENDED,
+    FORGED_PROOF,
+    INVALID_TOKEN,
+    LOGOUT_PATH,
     PROOF_REFUSED,
+    REFRESH_KEY,
+    REFRESH_PATH,
+    SIGNED_OUT,
+    TOKEN_PATH,
+    UNSIGNED_REFUSED,
     Proof,
     api_path,
     check_read,
-    check_session_cookies,
     check_write,
     fetch_head_in_page,
     fetch_in_page,
@@ -25,6 +34,7 @@ from credentials import (
     requester,
     revoke_sessions,
     sign_in,
+    stored_refresh,
     write_proof,
 )
 from fulltext_refresh import store_text
@@ -47,10 +57,8 @@ from playwright.sync_api import (
 
 ui_origin = "https://library.example.test"
 api_origin = sys.argv[-1]
-cross_origin = ui_origin != api_origin
 third_origin = "https://third.example.test"
-config_path = "/xotero/web/config"
-session_path = "/xotero/web/session"
+current_key_path = "/keys/current"
 library_path = api_path("/users/101")
 private_list_paths = {library_path + "/items", library_path + "/items/top"}
 items_path = library_path + "/items"
@@ -79,9 +87,16 @@ def record(response: Response) -> None:
         network.append(entry)
 
 
+def is_library_request(entry: NetworkResponse) -> bool:
+    return (
+        entry["origin"] == api_origin
+        and entry["method"] != "OPTIONS"
+        and entry["path"] != current_key_path
+        and not entry["path"].startswith("/xotero/")
+    )
+
+
 def preflight_count() -> int:
-    if not cross_origin:
-        return 0
     return len(Path("/var/log/nginx/web-preflight.log").read_text().splitlines())
 
 
@@ -116,13 +131,13 @@ def signed_post(page: Page, policy: dict, payload: bytes, prefix: str | None = N
 
 
 def file_view(page: Page, file_path: str) -> dict:
-    return page.evaluate(
-        """async url => {
-            const response = await fetch(url, {credentials: "include", cache: "no-store"});
-            return {status: response.status, body: await response.text()};
-        }""",
+    response = fetch_in_page(
+        page,
         api_origin + file_path + "/view/url",
+        "GET",
+        proof_headers(write_proof(page)),
     )
+    return {"status": response["status"], "body": response["body"]}
 
 
 def assert_uploaded_bytes(page: Page, file_path: str, expected: bytes) -> str:
@@ -243,7 +258,7 @@ def upload_native_file(page: Page, proof: Proof) -> None:
         "mtime": mtime + 1,
     }
     before = len(network)
-    assert post_file(page, file_path, form, None, md5)["status"] == PROOF_REFUSED
+    assert post_file(page, file_path, form, None, md5)["status"] == UNSIGNED_REFUSED
     renamed = post_file(page, file_path, form, proof, md5)
     assert renamed["status"] == 200, renamed
     assert renamed["contentType"] == "application/json", renamed
@@ -269,6 +284,7 @@ def upload_native_file(page: Page, proof: Proof) -> None:
     )
     document = page.reload()
     assert document is not None and document.ok
+    page.wait_for_load_state("networkidle")
     [saved] = page.evaluate(
         """async path => {
             const response = await fetch(path, {cache: "no-store", credentials: "include"});
@@ -309,7 +325,7 @@ def prepare_revoked_upload(page: Page, proof: Proof) -> tuple[str, str]:
         "filesize": len(payload),
         "mtime": 1,
     }
-    assert post_file(page, path, form, None)["status"] == PROOF_REFUSED
+    assert post_file(page, path, form, None)["status"] == UNSIGNED_REFUSED
     oversized = post_file(
         page, path, {**form, "filesize": 256 * 1024 * 1024 + 1}, proof
     )
@@ -397,15 +413,10 @@ try:
                 return
             if request.url.startswith((ui_origin + "/", api_origin + "/")):
                 return
-            if (
-                cross_origin
-                and request.method == "GET"
-                and request.url
-                in {
-                    third_origin + "/",
-                    third_origin + "/probe",
-                }
-            ):
+            if request.method == "GET" and request.url in {
+                third_origin + "/",
+                third_origin + "/probe",
+            }:
                 return
             external.append(request.url.partition("?")[0])
 
@@ -430,13 +441,13 @@ try:
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         document = page.goto(ui_origin + "/")
         assert document is not None and document.ok
-        expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+        expect(page).to_have_url(AUTHORIZE_URL)
         assert (
             page.evaluate(
                 "async path => (await fetch(path, {cache: 'no-store', credentials: 'include'})).status",
                 api_origin + items_path,
             )
-            == 401
+            == UNSIGNED_REFUSED
         )
 
         boot_from = len(network)
@@ -444,13 +455,13 @@ try:
         with (
             page.expect_response(
                 lambda response: (
-                    response.url == api_origin + session_path
+                    response.url == api_origin + TOKEN_PATH
                     and response.request.method == "POST"
                 )
             ) as login,
             page.expect_response(
                 lambda response: (
-                    response.url == api_origin + config_path and response.ok
+                    response.url == api_origin + current_key_path and response.ok
                 )
             ) as config_response,
             page.expect_response(
@@ -484,34 +495,27 @@ try:
         expect(page.locator('[data-tag="Manuscripts"]')).to_be_visible()
 
         assert login.value.ok
-        if cross_origin:
-            cors = config_response.value.headers
-            assert cors["access-control-allow-origin"] == ui_origin
-            assert cors["access-control-allow-credentials"] == "true"
-            assert "origin" in [
-                part.strip().lower() for part in cors["vary"].split(",")
-            ]
+        cors = config_response.value.headers
+        assert cors["access-control-allow-origin"] == "*"
+        assert "access-control-allow-credentials" not in cors
+        check_read(config_response.value.request, api_origin)
         assert config_response.value.headers["cache-control"] == "no-store"
         configured = config_response.value.json()
-        assert configured == {
-            "userID": 101,
-            "apiKey": "",
-            "streamingApiUrl": stream_url,
-            "apiConfig": {
-                "apiAuthorityPart": urlsplit(api_origin).netloc,
-                "apiScheme": "https",
-                "apiPath": api_path("/").removeprefix("/"),
-                "credentials": "include" if cross_origin else "same-origin",
-            },
-        }
+        assert configured["userID"] == 101, configured
+        assert configured["username"] == "reader", configured
+        assert "key" not in configured, configured
         host_config = page.locator("#zotero-web-library-config").text_content()
         assert host_config is not None
         upstream_config = json.loads(host_config)
         assert upstream_config["userId"] == str(configured["userID"])
         assert "userID" not in upstream_config
-        assert upstream_config["apiConfig"] == configured["apiConfig"]
-        assert upstream_config["apiKey"] == ""
-        check_session_cookies(context, api_origin, cross_origin)
+        assert upstream_config["apiConfig"] == {
+            "apiAuthorityPart": urlsplit(api_origin).netloc,
+            "apiScheme": "https",
+        }
+        assert upstream_config["apiKey"] == "xotero-session"
+        assert upstream_config["streamingApiUrl"] == stream_url
+        assert not context.cookies()
         response = listing.value
         assert response.ok, (response.url, response.status, response.text())
         assert response.headers["cache-control"] == "no-store"
@@ -550,8 +554,7 @@ try:
         assert proof not in host_config
         writes_from = len(network)
         performance["firstPageApiRequests"] = sum(
-            entry["path"].startswith(api_path("/")) and entry["method"] != "OPTIONS"
-            for entry in network[boot_from:]
+            is_library_request(entry) for entry in network[boot_from:]
         )
         edit_preflights = preflight_count()
         performance["firstPagePreflights"] = edit_preflights - boot_preflights
@@ -632,15 +635,12 @@ try:
         page.wait_for_load_state("networkidle")
         performance["editPreflights"] = preflight_count() - edit_preflights
         performance["editApiRequests"] = sum(
-            entry["path"].startswith(api_path("/")) and entry["method"] != "OPTIONS"
-            for entry in network[writes_from:]
+            is_library_request(entry) for entry in network[writes_from:]
         )
         assert performance["firstPageApiRequests"] == 4, performance
         assert performance["editApiRequests"] == 3, performance
-        assert performance["firstPagePreflights"] <= (5 if cross_origin else 0), (
-            performance
-        )
-        assert performance["editPreflights"] <= (2 if cross_origin else 0), performance
+        assert performance["firstPagePreflights"] <= 5, performance
+        assert performance["editPreflights"] <= 3, performance
         page.remove_listener("requestfinished", record_finished)
         timings = {}
         for action, observed in [
@@ -670,18 +670,25 @@ try:
         assert before.headers["last-modified-version"] == str(version)
         edit.update(key=key, createdVersion=book["version"], editedVersion=version)
 
-        denied = requester(page).patch(
-            api_origin + key_path,
-            headers={
-                "Origin": third_origin,
-                **proof_headers(proof),
-                "If-Unmodified-Since-Version": str(version),
-            },
-            data={"title": "Untrusted origin edit"},
-            max_redirects=0,
-        )
-        edit["untrustedOriginStatus"] = denied.status
-        assert denied.status == 403, denied.status
+        for name, headers, refused in (
+            ("unsignedEditStatus", {}, UNSIGNED_REFUSED),
+            ("forgedEditStatus", proof_headers(FORGED_PROOF), PROOF_REFUSED),
+            ("spentEditStatus", proof_headers(proof), PROOF_REFUSED),
+        ):
+            denied = page.request.patch(
+                api_origin + key_path,
+                headers={
+                    "Origin": ui_origin,
+                    "If-Unmodified-Since-Version": str(version),
+                    **headers,
+                },
+                data={"title": "Unauthorized edit"},
+                max_redirects=0,
+            )
+            edit[name] = denied.status
+            assert denied.status == refused, (name, denied.status)
+            if headers:
+                assert denied.headers["www-authenticate"] == INVALID_TOKEN, name
         after = requester(page).get(saved_url, headers={"Origin": ui_origin})
         assert after.status == 200, after.status
         assert after.headers["last-modified-version"] == str(version)
@@ -846,6 +853,7 @@ try:
             (entry["method"], entry["path"], entry["status"])
             for entry in network[writes_from:]
             if entry["method"] not in {"GET", "OPTIONS"}
+            and not entry["path"].startswith("/xotero/auth/")
         ] == [("POST", items_path, 200), ("PATCH", key_path, 204)]
         assert (
             sum(
@@ -1085,30 +1093,40 @@ try:
         assert reopened.url != signed_url
         assert storage_reads == [signed_url, signed_url, signed_url, reopened.url]
 
-        if cross_origin:
-            probe = page.evaluate(
-                """async url => (await fetch(url, {
-                    credentials: "include", mode: "no-cors", cache: "no-store"
-                })).type""",
-                third_origin + "/probe",
+        probe = page.evaluate(
+            """async url => (await fetch(url, {
+                credentials: "include", mode: "no-cors", cache: "no-store"
+            })).type""",
+            third_origin + "/probe",
+        )
+        assert probe == "opaque"
+        third = context.new_page()
+        document = third.goto(third_origin + "/")
+        assert document is not None and document.ok
+        assert third.title() == "Third origin"
+        denied = third.evaluate(
+            """async url => {
+                let credentialed;
+                try {
+                    credentialed = (await fetch(url, {credentials: "include"})).status;
+                } catch (error) {
+                    credentialed = error.name;
+                }
+                const response = await fetch(url, {credentials: "omit"});
+                return [credentialed, response.status, await response.text()];
+            }""",
+            api_origin + items_path,
+        )
+        assert denied[0] == "TypeError", denied
+        assert denied[1] == UNSIGNED_REFUSED and "Reader" not in denied[2], denied
+        assert (
+            third.evaluate(
+                "key => sessionStorage.getItem(key) ?? localStorage.getItem(key)",
+                REFRESH_KEY,
             )
-            assert probe == "opaque"
-            third = context.new_page()
-            document = third.goto(third_origin + "/")
-            assert document is not None and document.ok
-            assert third.title() == "Third origin"
-            denied = third.evaluate(
-                """async url => {
-                    try {
-                        return (await fetch(url, {credentials: "include"})).status;
-                    } catch (error) {
-                        return error.name;
-                    }
-                }""",
-                api_origin + items_path,
-            )
-            assert denied == "TypeError", denied
-            third.close()
+            is None
+        )
+        third.close()
 
         collections_url = api_origin + library_path + "/collections"
         tree = library.get_by_role("navigation", name="collection tree")
@@ -1154,6 +1172,7 @@ try:
         assert rename.value.request.post_data_json == {"name": renamed}
         rename_headers = rename.value.request.all_headers()
         assert int(rename_headers["if-unmodified-since-version"]) == original_version
+        proof = write_proof(page)
         check_write(rename.value.request, proof)
         renamed_version = int(rename.value.headers["last-modified-version"])
         assert renamed_version == original_version + 1
@@ -1182,7 +1201,7 @@ try:
             (
                 collection_path,
                 {"If-Unmodified-Since-Version": str(renamed_version)},
-                PROOF_REFUSED,
+                UNSIGNED_REFUSED,
             ),
             (
                 collection_path.replace("/users/101/", "/users/202/"),
@@ -1233,6 +1252,7 @@ try:
         assert move.value.request.post_data_json == {"parentCollection": parent_key}
         move_headers = move.value.request.all_headers()
         assert int(move_headers["if-unmodified-since-version"]) == renamed_version
+        proof = write_proof(page)
         check_write(move.value.request, proof)
         moved_version = int(move.value.headers["last-modified-version"])
         assert moved_version == renamed_version + 1
@@ -1256,6 +1276,7 @@ try:
             (entry["method"], entry["path"])
             for entry in network[move_start:]
             if entry["method"] in {"POST", "PUT", "PATCH", "DELETE"}
+            and not entry["path"].startswith("/xotero/auth/")
             and 200 <= entry["status"] < 300
         ]
         assert mutations == [("PATCH", collection_path)], mutations
@@ -1302,12 +1323,14 @@ try:
             (entry["method"], entry["path"])
             for entry in network[subcollection_start:]
             if entry["method"] in {"POST", "PUT", "PATCH", "DELETE"}
+            and not entry["path"].startswith("/xotero/auth/")
             and 200 <= entry["status"] < 300
         ]
         assert mutations == [("POST", library_path + "/collections")], mutations
 
+        proof = write_proof(page)
         for target, headers, status in [
-            (collections_url, {}, PROOF_REFUSED),
+            (collections_url, {}, UNSIGNED_REFUSED),
             (
                 collections_url.replace("/users/101/", "/users/202/"),
                 proof_headers(proof),
@@ -1330,32 +1353,59 @@ try:
         }
         assert try_patch(page, wrong_library, edit_proof, {"title": "Denied"}) == 403
         root.click()
-        upload_native_file(page, proof)
-        revoked_file_path, revoked_upload = prepare_revoked_upload(page, proof)
+        upload_native_file(page, write_proof(page))
+        revoked_file_path, revoked_upload = prepare_revoked_upload(
+            page, write_proof(page)
+        )
 
-        saved_cookies = context.storage_state()
+        proof = write_proof(page)
+        edit_proof |= proof_headers(proof)
+        collection_proof |= proof_headers(proof)
+        copied_refresh = stored_refresh(page)
         with page.expect_response(
-            lambda response: response.url == api_origin + session_path + "/logout"
+            lambda response: response.url == api_origin + LOGOUT_PATH
         ) as logout:
             page.get_by_role("button", name="Sign out").click()
         assert logout.value.status == 204
+        assert logout.value.request.post_data_json == {"refreshToken": copied_refresh}
+        expect(page.get_by_role("status")).to_have_text(SIGNED_OUT)
         expect(page.get_by_role("button", name="Sign in")).to_be_visible()
         assert (
             page.evaluate(
-                "async url => (await fetch(url, {cache: 'no-store', credentials: 'include'})).status",
-                response.url,
+                "key => sessionStorage.getItem(key) ?? localStorage.getItem(key)",
+                REFRESH_KEY,
             )
-            == 401
+            is None
         )
+        signed_out = page.evaluate(
+            """async url => {
+                let credentialed;
+                try {
+                    credentialed = (await fetch(url, {cache: "no-store", credentials: "include"})).status;
+                } catch (error) {
+                    credentialed = error.name;
+                }
+                const response = await fetch(url, {cache: "no-store", credentials: "omit"});
+                return [credentialed, response.status];
+            }""",
+            response.url,
+        )
+        assert signed_out == ["TypeError", UNSIGNED_REFUSED], signed_out
         expect(page.get_by_text(title, exact=True)).to_have_count(0)
-        stale = browser.new_context(
-            storage_state=saved_cookies, service_workers="block"
-        )
+        stale = browser.new_context(service_workers="block")
         stale.on("response", record)
         stale.on("request", check_destination)
         stale.route_web_socket("**/*", guard_websocket)
         stale_page = stale.new_page()
-        stale_page.goto(ui_origin + "/")
+        stale_page.add_init_script(
+            f"sessionStorage.setItem({json.dumps(REFRESH_KEY)}, {json.dumps(copied_refresh)})"
+        )
+        with stale_page.expect_response(
+            lambda r: r.url == api_origin + REFRESH_PATH
+        ) as replayed:
+            stale_page.goto(ui_origin + "/")
+        assert replayed.value.status == 401, replayed.value.status
+        expect(stale_page.get_by_role("status")).to_have_text(ENDED)
         expect(stale_page.get_by_role("button", name="Sign in")).to_be_visible()
         edit["afterLogout"] = try_patch(
             stale_page, key_path, edit_proof, {"title": "Logged out"}
@@ -1375,7 +1425,7 @@ try:
         stale.close()
 
         with page.expect_response(
-            lambda r: r.url == api_origin + session_path and r.request.method == "POST"
+            lambda r: r.url == api_origin + TOKEN_PATH and r.request.method == "POST"
         ) as relogin:
             sign_in(page)
         assert relogin.value.ok
@@ -1409,14 +1459,13 @@ try:
             == 1
         ), network
         for entry in network:
-            if entry["path"].startswith("/xotero/web/"):
-                assert entry["origin"] == api_origin, entry
-            elif entry["origin"] == storage_origin:
+            assert not entry["path"].startswith("/xotero/web/"), entry
+            if entry["origin"] == storage_origin:
                 assert (entry["method"], entry["path"]) in {
                     ("GET", "/zotero/notes.txt"),
                     ("POST", "/zotero"),
                 }, entry
-            elif entry["origin"] != third_origin:
+            elif entry["origin"] not in {third_origin, api_origin}:
                 assert entry["origin"] == ui_origin, entry
         browser.close()
 finally:

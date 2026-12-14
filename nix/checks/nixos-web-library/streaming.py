@@ -7,9 +7,9 @@ from playwright.sync_api import Page, expect
 TOPIC = "/users/101"
 
 
-def sign_in_to_library(page: Page, title: str) -> None:
+def sign_in_to_library(page: Page, title: str, username: str = "reader") -> None:
     page.goto(UI_ORIGIN)
-    sign_in(page)
+    sign_in(page, username)
     expect(page.get_by_text(title, exact=True)).to_be_visible()
 
 
@@ -91,7 +91,9 @@ def open_native_stream(page: Page, endpoint: str) -> None:
             socket.onmessage = ({data}) => state.frames.push(JSON.parse(data));
             socket.onclose = ({code}) => { state.closeCode = code; };
             socket.onopen = () => {
-                const request = JSON.stringify({action: "createSubscriptions", subscriptions: []});
+                const request = JSON.stringify({
+                    action: "createSubscriptions", subscriptions: [{apiKey: "xotero-session"}],
+                });
                 socket.send(request);
                 socket.send(request);
             };
@@ -99,6 +101,6 @@ def open_native_stream(page: Page, endpoint: str) -> None:
         endpoint,
     )
     page.wait_for_function(
-        """window.sessionStream.frames.filter(frame => frame.event === "subscriptionsCreated")
+        """() => window.sessionStream.frames.filter(frame => frame.event === "subscriptionsCreated")
             .length === 2"""
     )

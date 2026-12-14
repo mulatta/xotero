@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import api_url, session_digest, sign_in
+from credentials import api_url, session_id, sign_in
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
@@ -30,7 +30,8 @@ def check_book(response: Response, title: str, version: int) -> None:
 
 
 def check_conflict(a: Page, b: Page, api_origin: str, version: int) -> None:
-    api = api_origin + "/xotero/web/"
+    api = api_origin + "/"
+    auth = api_origin + "/xotero/auth/"
     library = api_url(api_origin, "/users/101")
     items = library + "/items"
     listing = items + "/top"
@@ -54,7 +55,9 @@ def check_conflict(a: Page, b: Page, api_origin: str, version: int) -> None:
         return Counter(
             (response.request.method, response.url.partition("?")[0], response.status)
             for response in responses
-            if response.url.startswith(api) and response.request.method != "OPTIONS"
+            if response.url.startswith(api)
+            and not response.url.startswith(auth)
+            and response.request.method != "OPTIONS"
         )
 
     try:
@@ -67,7 +70,7 @@ def check_conflict(a: Page, b: Page, api_origin: str, version: int) -> None:
             with page.expect_response(lambda r: matches(r, "GET", listing)) as loaded:
                 sign_in(page)
             check_book(loaded.value, ORIGINAL, version)
-            sessions.add(session_digest(page.context, api_origin))
+            sessions.add(session_id(page))
             row = page.locator(f'[role="row"][data-key="{KEY}"]')
             row.get_by_text(ORIGINAL, exact=True).click()
             title = page.locator('[data-key="title"]')
@@ -135,8 +138,10 @@ def check_conflict(a: Page, b: Page, api_origin: str, version: int) -> None:
         )
 
         with b.expect_response(
-            lambda r: matches(r, "GET", listing)
-            and parse_qs(urlsplit(r.url).query).get("format") == ["json"]
+            lambda r: (
+                matches(r, "GET", listing)
+                and parse_qs(urlsplit(r.url).query).get("format") == ["json"]
+            )
         ) as reloaded:
             b.reload()
         check_book(reloaded.value, WINNER, version + 1)

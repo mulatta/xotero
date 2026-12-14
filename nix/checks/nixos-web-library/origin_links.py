@@ -13,7 +13,13 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import CREDENTIAL_HEADERS, api_path, api_url, check_read, sign_in
+from credentials import (
+    CREDENTIAL_HEADERS,
+    api_url,
+    check_read,
+    sign_in,
+    url_origin,
+)
 from journey_metrics import STORAGE_ORIGIN
 from playwright.sync_api import (
     Browser,
@@ -28,6 +34,10 @@ from playwright.sync_api import (
 )
 
 UI_ORIGIN = "https://library.example.test"
+INCLUDE_GROUPS = (
+    f"if (location.origin === {json.dumps(UI_ORIGIN)}) "
+    "sessionStorage.setItem('includeUserGroups', 'true')"
+)
 BLOB_KEY = "origin-links/WEBFULL2"
 JOURNAL_DIR = Path("/tmp/web-library-requests")
 browser_launches = itertools.count()
@@ -59,6 +69,7 @@ def is_successful_api_write(response: Response, api_prefix: str) -> bool:
     return (
         response.ok
         and response.url.startswith(api_prefix)
+        and not urlsplit(response.url).path.startswith("/xotero/auth/")
         and response.request.method in {"POST", "PATCH", "PUT", "DELETE"}
     )
 
@@ -121,7 +132,7 @@ def open_stored_file(
     )
     query = parse_qs(urlsplit(view.value.url).query, keep_blank_values=True)
     assert query.get("format", ["json"]) == ["json"]
-    check_read(view.value.request, file_url.partition(api_path("/"))[0])
+    check_read(view.value.request, url_origin(file_url))
     response = stored.value
     assert response.status == 200, response.status
     assert response.url == view.value.text()
@@ -335,11 +346,10 @@ def check_links(api_origin: str) -> None:
         host_config = page.locator("#zotero-web-library-config").text_content()
         assert host_config is not None
         config = json.loads(host_config)["apiConfig"]
-        api = (
-            f"{config['apiScheme']}://{config['apiAuthorityPart']}/{config['apiPath']}"
-        )
+        assert {"apiPath", "credentials"}.isdisjoint(config), config
+        api = f"{config['apiScheme']}://{config['apiAuthorityPart']}/"
         assert api == api_url(api_origin, "/")
-        credentials = config["credentials"]
+        credentials = "omit"
         children = api + "users/101/items/WEBBQQK2/children"
         with page.expect_response(
             lambda response: (

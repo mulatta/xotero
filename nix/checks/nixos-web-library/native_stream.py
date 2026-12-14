@@ -2,19 +2,23 @@ import json
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from time import monotonic
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from credentials import (
-    SESSION_PATH,
-    api_path,
+    LOGOUT_PATH,
+    TLS,
+    TOKEN_PATH,
     api_url,
     check_read,
     expire_session,
     sign_in,
-    signing_in_as,
+    stored_refresh,
+    url_origin,
 )
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import (
@@ -36,13 +40,19 @@ from streaming import (
 
 OWNER_TOPIC = "/users/202"
 CONNECTED = {"event": "connected", "retry": 10000}
-SUBSCRIBE = {"action": "createSubscriptions", "subscriptions": []}
 LISTENERS = """
     select pid from pg_stat_activity
     where datname = current_database() and usename = 'xotero'
       and backend_type = 'client backend' and state = 'idle'
       and query = 'LISTEN "xotero_personal_item_version"'
 """
+
+
+def check_subscription(sent: list[dict[str, Any]]) -> None:
+    [frame] = sent
+    assert frame["action"] == "createSubscriptions", frame
+    [subscription] = frame["subscriptions"]
+    assert subscription["apiKey"].startswith("xoa"), frame
 
 
 def acknowledge(topic: str) -> dict[str, object]:
@@ -106,24 +116,39 @@ def check_handshakes(
         assert response.status == 403, response.status
 
 
-def sign_in_for_stream(page: Page, api_origin: str) -> None:
+def sign_in_for_stream(page: Page, api_origin: str, username: str = "reader") -> None:
     page.goto(UI_ORIGIN)
     with page.expect_response(
-        lambda response: response.url == api_origin + SESSION_PATH
-        and response.request.method == "POST"
+        lambda response: (
+            response.url == api_origin + TOKEN_PATH
+            and response.request.method == "POST"
+        )
     ) as establishment:
-        sign_in(page)
+        sign_in(page, username)
     assert establishment.value.ok, establishment.value.status
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
 
 
-def sign_in_owner(page: Page, api_origin: str) -> None:
-    with signing_in_as(page, api_origin, "owner"):
-        sign_in_for_stream(page, api_origin)
+def open_tab(page: Page) -> Page:
+    with page.context.expect_page() as opened:
+        page.evaluate("window.open('about:blank')")
+    return opened.value
+
+
+def log_out(api_origin: str, refresh: str) -> None:
+    request = urllib.request.Request(
+        api_origin + LOGOUT_PATH,
+        data=json.dumps({"refreshToken": refresh}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, context=TLS, timeout=30) as response:
+        assert response.status == 204, response.status
 
 
 def check_duplicate(page: Page, endpoint: str, topic: str, version: int) -> None:
     page.goto(UI_ORIGIN)
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
     open_native_stream(page, endpoint)
     frames = page.evaluate("window.sessionStream.frames")
     assert frames[0] == CONNECTED, frames
@@ -142,7 +167,7 @@ def stream_updates(page: Page) -> list[dict[str, object]]:
 
 def check_delta(response: Response, item_key: str, title: str, version: int) -> None:
     assert response.ok, response.status
-    check_read(response.request, response.url.partition(api_path("/"))[0])
+    check_read(response.request, url_origin(response.url))
     assert int(response.headers["last-modified-version"]) == version
     assert any(
         item["key"] == item_key and item["data"]["title"] == title
@@ -170,9 +195,9 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
         observer_context = browser.new_context(service_workers="block")
         session = observer_context.new_page()
         sign_in_to_library(session, initial_title)
-        observer = observer_context.new_page()
+        observer = open_tab(session)
         sockets: list[WebSocket] = []
-        sent: list[dict[str, object]] = []
+        sent: list[dict[str, Any]] = []
         frames: list[dict[str, object]] = []
 
         def attach(socket: WebSocket) -> None:
@@ -194,12 +219,12 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
             )
         expected = [CONNECTED, acknowledge(TOPIC), snapshot]
         assert frames == expected, frames
-        assert sent == [SUBSCRIBE], sent
+        check_subscription(sent)
         expect(observer.get_by_text(initial_title, exact=True)).to_be_visible()
         check_handshakes(browser.new_context(), writer_context, api_origin + path)
 
         other = browser.new_context(service_workers="block").new_page()
-        sign_in_owner(other, api_origin)
+        sign_in_for_stream(other, api_origin, "group-owner")
         owner_initial = rename(
             other,
             owner_item,
@@ -253,7 +278,7 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
         assert sockets == [socket] and not socket.is_closed()
         assert not navigations
         observer_socket_count = len(sockets)
-        assert sent == [SUBSCRIBE], sent
+        check_subscription(sent)
         assert stream_updates(other) == [update(OWNER_TOPIC, owner_initial)]
         assert item_version(writer, item) == recovered
 
@@ -273,18 +298,17 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
         assert rename(other, owner_item, owner_updated, "Owner reading") > owner_updated
         other.close()
 
-        duplicate = observer_context.new_page()
+        duplicate = open_tab(session)
         check_duplicate(duplicate, endpoint, TOPIC, recovered)
         expired_context = browser.new_context(service_workers="block")
         expired = expired_context.new_page()
         sign_in_for_stream(expired, api_origin)
         check_duplicate(expired, endpoint, TOPIC, recovered)
-        expire_session(expired_context, api_origin)
-        session.get_by_role("button", name="Sign out").click()
-        expect(session.get_by_role("button", name="Sign in")).to_be_visible()
+        expire_session(expired, 101)
+        log_out(api_origin, stored_refresh(session))
         assert rename(writer, item, recovered, title) > recovered
         for page in (duplicate, expired):
-            page.wait_for_function("window.sessionStream.closeCode === 4403")
+            page.wait_for_function("() => window.sessionStream.closeCode === 4403")
             assert stream_updates(page) == [update(TOPIC, recovered)]
         if not socket.is_closed():
             socket.wait_for_event("close")
@@ -313,14 +337,11 @@ def check_disabled(api_origin: str, title: str) -> None:
         sockets: list[str] = []
         page.on("websocket", lambda socket: sockets.append(socket.url))
         page.goto(UI_ORIGIN)
-        with page.expect_response(
-            lambda response: (
-                response.url == api_origin + "/xotero/web/config" and response.ok
-            )
-        ) as config:
-            sign_in(page)
-        assert config.value.json()["streamingApiUrl"] == ""
+        sign_in(page)
         expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+        config = page.locator("#zotero-web-library-config").text_content()
+        assert config is not None
+        assert json.loads(config)["streamingApiUrl"] == "", config
         expect(page.get_by_text(title, exact=True)).to_be_visible()
         assert not sockets, sockets
         browser.close()

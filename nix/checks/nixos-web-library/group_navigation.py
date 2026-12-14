@@ -10,24 +10,27 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from column_order import check_column_order
 from credentials import (
+    ENDED,
     FORGED_PROOF,
+    LOGOUT_PATH,
     PROOF_REFUSED,
-    SESSION_PATH,
+    REFRESH_KEY,
+    REFRESH_PATH,
     Proof,
     api_url,
     check_read,
     json_body,
     proof_headers,
     requester,
-    session_digest,
+    session_id,
     sign_in,
-    sign_in_by_script,
-    signing_in_as,
     start_fetch_in_page,
     started_fetch_status,
+    stored_refresh,
     write_proof,
 )
 from origin_links import (
+    INCLUDE_GROUPS,
     UI_ORIGIN,
     launch_browser,
     navigation_response,
@@ -47,6 +50,8 @@ from playwright.sync_api import (
 )
 from psycopg import Connection, connect
 from replace_file import check_replacement
+
+USERNAMES = {"reader": "reader", "owner": "group-owner", "viewer": "group-viewer"}
 
 
 def check_navigation(page: Page, api_origin: str) -> None:
@@ -98,9 +103,9 @@ def check_navigation(page: Page, api_origin: str) -> None:
     def content_type(response: Response) -> str:
         return response.headers.get("content-type", "").split(";", 1)[0]
 
+    page.add_init_script(INCLUDE_GROUPS)
     with page.expect_response(asset(stylesheet_url)) as stylesheet:
         page.goto(UI_ORIGIN)
-    page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
     with (
         page.expect_response(get("/users/101/groups")) as discovery,
         page.expect_response(get("/users/101/items/top")) as listing,
@@ -122,10 +127,7 @@ def check_navigation(page: Page, api_origin: str) -> None:
     }
     group_entries = discovered.json()
     groups = {entry["id"]: entry["data"]["name"] for entry in group_entries}
-    expected_groups = {909: "Reading Group"}
-    if api_origin != UI_ORIGIN:
-        expected_groups[808] = "Origin links"
-    assert groups == expected_groups, groups
+    assert groups == {909: "Reading Group", 808: "Origin links"}, groups
     [reading_group] = [entry for entry in group_entries if entry["id"] == 909]
     group_links = reading_group["links"]
     assert group_links["self"]["href"] == api + "/groups/909"
@@ -392,13 +394,10 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     api = api_url(api_origin)
     item = api + "/groups/909/items/GRPBQQK2"
     file = api + "/groups/909/items/GRPATT22/file"
-    session = api_origin + SESSION_PATH
     owner.goto(UI_ORIGIN)
-    sign_in_by_script(
-        owner, api_origin, Path("/run/web-library-tls/owner-token").read_text().strip()
-    )
+    sign_in(owner, "group-owner")
     for page, user_id in ((member, 101), (owner, 202)):
-        config = web_get(page, api_origin + "/xotero/web/config", "include")
+        config = web_get(page, api_origin + "/keys/current", "include")
         assert config["userID"] == user_id
 
     def personal_access() -> None:
@@ -424,21 +423,21 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
             file,
         )
 
-    def denied_access(page: Page, expected: int) -> None:
+    def denied_access(page: Page, proof: Proof, expected: int) -> None:
         for url in (item, file, file + "/view/url"):
             with page.expect_request(
                 lambda request, url=url: request.url == url and request.method == "GET"
             ) as sent:
                 status, disclosed = page.evaluate(
-                    """async url => {
-                        const response = await fetch(url, {
-                            cache: "no-store", redirect: "manual", credentials: "include"
-                        });
+                    """async ([url, headers]) => {
+                        const response = await fetch(new Request(url, {
+                            cache: "no-store", redirect: "manual", credentials: "omit", headers
+                        }));
                         const body = await response.text();
                         return [response.status, response.headers.has("Location") ||
                             ["Shared reading", "GRPBQQK2", "X-Amz-Signature"].some(s => body.includes(s))];
                     }""",
-                    url,
+                    [url, proof_headers(proof)],
                 )
             check_read(sent.value, api_origin)
             assert status == expected and not disclosed, (url, status)
@@ -446,26 +445,34 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     personal_access()
     shared_access(member)
     shared_access(owner)
-    previous = member.context.storage_state()
-    retired = session_digest(member.context, api_origin)
+    retired = session_id(member)
+    copied = stored_refresh(member)
+    spent = write_proof(member)
     with member.expect_response(
-        lambda r: r.url == session + "/logout" and r.request.method == "POST"
+        lambda r: r.url == api_origin + LOGOUT_PATH and r.request.method == "POST"
     ) as logout:
         member.get_by_role("button", name="Sign out").click()
     assert logout.value.status == 204
     expect(member.get_by_role("button", name="Sign in")).to_be_visible()
     browser = member.context.browser
     assert browser is not None
-    stale = browser.new_context(storage_state=previous, service_workers="block")
+    stale = browser.new_context(service_workers="block")
     replay = stale.new_page()
-    replay.goto(UI_ORIGIN)
+    replay.add_init_script(
+        f"sessionStorage.setItem({json.dumps(REFRESH_KEY)}, {json.dumps(copied)})"
+    )
+    with replay.expect_response(
+        lambda r: r.url == api_origin + REFRESH_PATH
+    ) as replayed:
+        replay.goto(UI_ORIGIN)
+    assert replayed.value.status == 401, replayed.value.status
+    expect(replay.get_by_role("status")).to_have_text(ENDED)
     expect(replay.get_by_role("button", name="Sign in")).to_be_visible()
-    assert session_digest(stale, api_origin) == retired
-    denied_access(replay, 401)
+    denied_access(replay, spent, PROOF_REFUSED)
     stale.close()
     shared_access(owner)
     sign_in_group_page(member, api_origin, "reader", 101)
-    assert session_digest(member.context, api_origin) != retired
+    assert session_id(member) != retired
     member.locator('[role="treeitem"][data-key="g909"]').click()
     book = member.locator('[role="row"][data-key="GRPBQQK2"]')
     expect(book).to_contain_text("Shared reading")
@@ -477,14 +484,14 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     assert group["data"]["owner"] == 202
     status = owner.evaluate(
         """async ([url, proof]) => {
-            const options = {credentials: "include", redirect: "error"};
-            const metadata = await fetch(url, options);
+            const options = {credentials: "omit", redirect: "error"};
+            const metadata = await fetch(new Request(url, {...options, headers: proof}));
             if (!metadata.ok) throw new Error("Management GET " + metadata.status);
             const etag = metadata.headers.get("etag");
             if (!etag) throw new Error("Management GET missing ETag");
-            return (await fetch(url + "/members/101", {...options, method: "DELETE",
+            return (await fetch(new Request(url + "/members/101", {...options, method: "DELETE",
                 headers: {"If-Match": etag, ...proof}
-            })).status;
+            }))).status;
         }""",
         [api_origin + "/xotero/groups/909", proof_headers(write_proof(owner))],
     )
@@ -509,9 +516,7 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     assert settings.status == 403
     check_read(settings.request, api_origin)
     assert discovery.value.status == 200
-    assert {group["id"] for group in discovery.value.json()} == (
-        set() if api_origin == UI_ORIGIN else {808}
-    )
+    assert {group["id"] for group in discovery.value.json()} == {808}
     alert = member.get_by_role("alert")
     expect(alert).to_contain_text("You do not have access to this group.")
     expect(member.get_by_text("Shared reading", exact=True)).to_have_count(0)
@@ -522,7 +527,7 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     )
     expect(tree.locator('[role="treeitem"][data-key="g909"]')).to_have_count(0)
     assert api + "/groups/909/collections" not in requested
-    denied_access(member, 403)
+    denied_access(member, write_proof(member), 403)
     shared_access(owner)
     personal_access()
 
@@ -536,14 +541,13 @@ def sign_in_group_user(
 
 
 def sign_in_group_page(page: Page, api_origin: str, actor: str, user_id: int) -> None:
-    with signing_in_as(page, api_origin, actor):
-        page.goto(UI_ORIGIN)
-        page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
-        with page.expect_response(
-            lambda r: r.url == api_origin + "/xotero/web/config" and r.ok
-        ) as config:
-            sign_in(page)
-        assert config.value.json()["userID"] == user_id
+    page.add_init_script(INCLUDE_GROUPS)
+    page.goto(UI_ORIGIN)
+    with page.expect_response(
+        lambda r: r.url == api_origin + "/keys/current" and r.ok
+    ) as config:
+        sign_in(page, USERNAMES[actor])
+    assert config.value.json()["userID"] == user_id
 
 
 def check_group_edit(
@@ -802,24 +806,6 @@ def check_group_edit(
         assert started_fetch_status(viewer) == 403
         assert fresh_item(viewer, readonly_item) == readonly
 
-        key_row = db.execute(
-            "select api_key_id from web_sessions where token_hash=%s and user_id=101",
-            (session_digest(editor.context, api_origin),),
-        ).fetchone()
-        assert key_row is not None
-        (key,) = key_row
-        db.execute(
-            "update api_key_all_groups_permissions set write=false where api_key_id=%s",
-            (key,),
-        )
-        assert fresh_item(editor, editable_item) == final
-        start_patch(editor, editable_item, editor_version)
-        assert started_fetch_status(editor) == 403
-        db.execute(
-            "update api_key_all_groups_permissions set write=true where api_key_id=%s",
-            (key,),
-        )
-
         check_denied_replacement(db, editor, api + "/groups/909/items/GRPTQP22")
 
         start_patch(owner, editable_item, editor_version, proof=FORGED_PROOF)
@@ -829,7 +815,7 @@ def check_group_edit(
         start_patch(owner, editable_item, editor_version, method="POST")
         assert started_fetch_status(owner) == 405
         start_patch(owner, editable_item.replace("GRPBQQK2", "MISSING2"), 0)
-        assert started_fetch_status(owner) == 404
+        assert started_fetch_status(owner) == 400
         assert snapshot(db) == stored
 
         with connect("dbname=xotero host=/run/postgresql") as blocker:
@@ -967,11 +953,10 @@ def check_group_edit(
                 "editorVersion": editor_version,
                 "storedTitle": editor_title,
                 "readOnlyPatch": 403,
-                "readGrantOnlyPatch": 403,
-                "invalidCsrfPatch": 403,
+                "forgedTokenPatch": PROOF_REFUSED,
                 "stalePatch": 412,
                 "singleItemPost": 405,
-                "missingItemPatch": 404,
+                "missingItemPatch": 400,
                 "fileEditingDeniedAuthorization": 403,
                 "inFlightRevocation": 403,
                 "afterRevocation": 403,

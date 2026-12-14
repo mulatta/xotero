@@ -14,6 +14,7 @@ ASSET_ORIGIN = "https://third.example.test"
 CSL_PATH = "/csl/"
 STATIC_PATH = "/static/web-library/"
 CITEPROC_PATH = STATIC_PATH + "js/citeproc.js"
+CITEPROC_URL = UI_ORIGIN + CITEPROC_PATH
 MLA = "modern-language-association"
 TURABIAN = "turabian-notes-bibliography"
 PARENT = "chicago-notes-bibliography-subsequent-author-title-17th-edition"
@@ -154,18 +155,24 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
         receipt["itemRead"] = {
             "path": urlsplit(response.url).path,
             "status": response.status,
-            "sessionCookie": True,
+            "accessToken": True,
         }
 
         requests = []
         responses = []
 
         def record_collection_asset_request(request: Request) -> None:
-            if request.url.startswith(ASSET_ORIGIN + "/"):
+            if (
+                request.url.startswith(ASSET_ORIGIN + "/")
+                or request.url == CITEPROC_URL
+            ):
                 requests.append(request)
 
         def record_collection_asset_response(response: Response) -> None:
-            if response.url.startswith(ASSET_ORIGIN + "/"):
+            if (
+                response.url.startswith(ASSET_ORIGIN + "/")
+                or response.url == CITEPROC_URL
+            ):
                 responses.append(response)
 
         page.on("request", record_collection_asset_request)
@@ -244,7 +251,7 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
             url = urlsplit(request.url)
             origin = f"{url.scheme}://{url.netloc}"
             assert request.method == "GET", (request.method, origin, url.path)
-            if origin == ASSET_ORIGIN:
+            if origin == ASSET_ORIGIN or origin + url.path == CITEPROC_URL:
                 assert (
                     url.path.startswith(CSL_PATH)
                     or url.path == CITEPROC_PATH
@@ -252,7 +259,7 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
                 ), url.path
                 assert CREDENTIAL_HEADERS.isdisjoint(request.all_headers()), url.path
                 assert not url.query, url.path
-                assets.add(url.path)
+                assets.add(origin + url.path)
             elif origin == UI_ORIGIN and url.path.startswith(STATIC_PATH + "icons/"):
                 assert url.path.endswith(".svg"), url.path
             else:
@@ -261,18 +268,19 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
                 assert parse_qs(url.query).get("format", ["json"]) == ["json"], url.path
 
         assert {
-            CSL_PATH + MLA,
-            CSL_PATH + TURABIAN,
-            CSL_PATH + PARENT,
-            CITEPROC_PATH,
-            STATIC_PATH + "locales/locales-en-US.xml",
+            ASSET_ORIGIN + CSL_PATH + MLA,
+            ASSET_ORIGIN + CSL_PATH + TURABIAN,
+            ASSET_ORIGIN + CSL_PATH + PARENT,
+            CITEPROC_URL,
+            ASSET_ORIGIN + STATIC_PATH + "locales/locales-en-US.xml",
         } <= assets, assets
         for response in responses:
-            if response.url.startswith(ASSET_ORIGIN + "/"):
+            url = urlsplit(response.url)
+            asset = f"{url.scheme}://{url.netloc}{url.path}"
+            if response.url.startswith(ASSET_ORIGIN + "/") or asset == CITEPROC_URL:
                 assert response.status == 200, (response.url, response.status)
-                path = urlsplit(response.url).path
-                receipt["assets"].append(path)
-                if path == CITEPROC_PATH:
+                receipt["assets"].append(asset)
+                if asset == CITEPROC_URL:
                     media_type = (response.header_value("content-type") or "").split(
                         ";", 1
                     )[0]

@@ -6,7 +6,7 @@ import tempfile
 import zipfile
 from urllib.parse import parse_qs
 
-from credentials import CREDENTIAL_HEADERS, api_url, check_write
+from credentials import CREDENTIAL_HEADERS, api_url, check_write, is_auth_request
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from journey_metrics import STORAGE_ORIGIN
@@ -169,12 +169,11 @@ def check_group_denials(page: Page, api_origin: str) -> None:
     writes: list[str] = []
 
     def record(request: Request) -> None:
-        if request.method in {
-            "POST",
-            "PUT",
-            "DELETE",
-            "PATCH",
-        } and request.url.startswith(f"{api_url(api_origin)}/"):
+        if (
+            request.method in {"POST", "PUT", "DELETE", "PATCH"}
+            and request.url.startswith(f"{api_url(api_origin)}/")
+            and not is_auth_request(request.url)
+        ):
             writes.append(request.method)
 
     def refused(reason: str = "You cannot upload files to this group.") -> None:

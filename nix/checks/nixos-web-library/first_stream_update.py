@@ -3,8 +3,8 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import api_url, proof_headers, signing_in_as, write_proof
-from native_stream import acknowledge, check_delta, update
+from credentials import api_url, proof_headers, write_proof
+from native_stream import acknowledge, check_delta, open_tab, update
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import (
     APIResponse,
@@ -113,17 +113,16 @@ def check_first_update(api_origin: str) -> None:
         browser = launch_browser(playwright, data)
         context = browser.new_context(service_workers="block")
         writer = context.new_page()
-        with signing_in_as(writer, api_origin, "first-stream"):
-            sign_in_to_library(writer, EMPTY)
+        sign_in_to_library(writer, EMPTY, "first-stream")
 
-        ready = context.new_page()
+        ready = open_tab(writer)
         ready_deltas = track_deltas(ready)
         with ready.expect_response(matches_top) as initial:
             ready_socket, ready_frames = observe(ready, endpoint)
         check_empty(initial.value)
         expect(ready.get_by_text(EMPTY, exact=True)).to_be_visible()
 
-        loading = context.new_page()
+        loading = open_tab(writer)
         loading_deltas = track_deltas(loading)
         held: list[tuple[Route, APIResponse]] = []
 
@@ -136,7 +135,7 @@ def check_first_update(api_origin: str) -> None:
 
         loading.route(is_top_url, hold)
         loading_socket, loading_frames = observe(loading, endpoint)
-        loading.wait_for_function("window.initialItemListHeld === true")
+        loading.wait_for_function("() => window.initialItemListHeld === true")
         [(route, pending)] = held
         check_empty(pending)
 
@@ -186,7 +185,7 @@ def check_first_update(api_origin: str) -> None:
         ready.close()
         loading.close()
 
-        ordered = context.new_page()
+        ordered = open_tab(writer)
         ordered_deltas = track_deltas(ordered)
         intercepted: list[WebSocketRoute] = []
 
@@ -216,7 +215,7 @@ def check_first_update(api_origin: str) -> None:
         ordered.route(is_top_url, hold_ordered)
         ordered.goto(UI_ORIGIN)
         ordered.wait_for_function(
-            "window.initialItemListHeld && window.firstStreamSubscribed"
+            "() => window.initialItemListHeld && window.firstStreamSubscribed"
         )
         [(route, pending)] = held
         assert pending.headers["last-modified-version"] == str(committed)

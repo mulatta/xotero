@@ -89,7 +89,6 @@ def check_search(api_origin: str, simulate: bool) -> None:
 
         page.on("request", observe_request)
         if simulate:
-            assert api_origin == UI_ORIGIN
             page.route(api_origin + INDEX + "*", wait_for_write)
             page.route(api_origin + ITEMS + "/top*", signal_rebuild, times=1)
         library.get_by_title("Search Mode", exact=True).click()

@@ -5,7 +5,13 @@ import subprocess
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import CREDENTIAL_HEADERS, api_url, check_write, sign_in
+from credentials import (
+    CREDENTIAL_HEADERS,
+    api_url,
+    check_write,
+    is_auth_request,
+    sign_in,
+)
 from group_navigation import sign_in_group_page, sign_in_group_user
 from guest_sql import sql
 from origin_links import UI_ORIGIN, launch_browser, web_get
@@ -193,7 +199,9 @@ def recognize(
         return [
             (r.method, r.url.partition("?")[0])
             for r in requests
-            if r.url.startswith(api) and r.method in {"POST", "PUT", "PATCH", "DELETE"}
+            if r.url.startswith(api)
+            and not is_auth_request(r.url)
+            and r.method in {"POST", "PUT", "PATCH", "DELETE"}
         ]
 
     preflight = [
@@ -365,6 +373,7 @@ def recognize(
             r
             for r in responses
             if r.url.startswith(api)
+            and not is_auth_request(r.url)
             and r.request.method in {"POST", "PATCH", "DELETE", "PUT"}
         ]
         undo = [

@@ -2,7 +2,7 @@ import subprocess
 import sys
 import tempfile
 
-from credentials import api_url, sign_in
+from credentials import api_url, is_auth_request, sign_in
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import FileChooser, Page, Response, expect, sync_playwright
 
@@ -33,7 +33,9 @@ def import_ris(page: Page, items_url: str) -> dict:
     page.on(
         "request",
         lambda request: (
-            writes.append(request.url) if request.method == "POST" else None
+            writes.append(request.url)
+            if request.method == "POST" and not is_auth_request(request.url)
+            else None
         ),
     )
 

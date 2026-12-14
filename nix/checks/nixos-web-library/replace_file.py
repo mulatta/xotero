@@ -5,7 +5,13 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import CREDENTIAL_HEADERS, api_url, check_write, sign_in
+from credentials import (
+    CREDENTIAL_HEADERS,
+    api_url,
+    check_write,
+    is_auth_request,
+    sign_in,
+)
 from origin_links import UI_ORIGIN, launch_browser, open_stored_file, web_get
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
@@ -37,7 +43,12 @@ def check_replacement(
     writes: list[Response] = []
 
     def record(response: Response) -> None:
-        if response.request.method in {"POST", "PATCH", "PUT", "DELETE"}:
+        if response.request.method in {
+            "POST",
+            "PATCH",
+            "PUT",
+            "DELETE",
+        } and not is_auth_request(response.url):
             writes.append(response)
 
     page.on("response", record)
