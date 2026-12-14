@@ -22,6 +22,7 @@ mod queries;
 mod registration;
 mod selection;
 mod session_credential;
+mod session_keys;
 mod sessions;
 mod settings;
 mod sql_counts;

@@ -1,6 +1,6 @@
 use axum::{
     extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode},
+    http::{header::WWW_AUTHENTICATE, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
@@ -8,7 +8,8 @@ use serde_json::{json, Map, Value};
 
 use super::web_session::{digest, session_proof};
 use crate::domain::{
-    AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, RequestContext, UserId,
+    Access, AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions,
+    RequestContext, TokenKind, UserId,
 };
 use crate::error::{database_failure, server_error};
 use crate::http::headers::singleton;
@@ -113,15 +114,41 @@ fn denial_status(denial: store::AdminDenial) -> StatusCode {
     }
 }
 
+fn presented_access(headers: &HeaderMap) -> Option<String> {
+    let token = if headers.contains_key("zotero-api-key") {
+        singleton(headers, "zotero-api-key")?
+    } else {
+        let (scheme, token) = singleton(headers, "authorization")?.split_once(' ')?;
+        if !scheme.eq_ignore_ascii_case("bearer") {
+            return None;
+        }
+        token.trim_start_matches(' ')
+    };
+    token.starts_with(Access::PREFIX).then(|| token.to_owned())
+}
+
 pub(crate) async fn manage(State(state): State<AppState>, request: Request) -> Response {
-    let mut response = handle(&state, request).await;
+    let access = request
+        .uri()
+        .path()
+        .starts_with("/xotero/me/keys")
+        .then(|| presented_access(request.headers()))
+        .flatten();
+    let session = access.is_some();
+    let mut response = handle(&state, request, access).await;
+    if session && response.status() == StatusCode::UNAUTHORIZED {
+        response.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static(r#"Bearer error="invalid_token""#),
+        );
+    }
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static("no-store"));
     response
 }
 
-async fn handle(state: &AppState, request: Request) -> Response {
+async fn handle(state: &AppState, request: Request, access: Option<String>) -> Response {
     let (parts, body) = request.into_parts();
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, admin, raw_user, raw_key, current) = match (parts.method.clone(), path.as_slice())
@@ -170,6 +197,10 @@ async fn handle(state: &AppState, request: Request) -> Response {
             parts.method != Method::GET,
         )
         .map(KeyProof::Session)
+    } else if let Some(token) = access {
+        AccessToken::parse(&token)
+            .map(KeyProof::Access)
+            .ok_or(StatusCode::UNAUTHORIZED)
     } else if parts.headers.contains_key("zotero-api-key") {
         match singleton(&parts.headers, "zotero-api-key") {
             Some(token) => {
