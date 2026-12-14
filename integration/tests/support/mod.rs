@@ -13,6 +13,7 @@ pub mod s3_stub;
 pub mod seed;
 pub mod server;
 pub mod services;
+pub mod sessions;
 pub mod settings;
 pub mod upload;
 pub mod write_report;

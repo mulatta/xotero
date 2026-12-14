@@ -576,7 +576,7 @@ CREATE TABLE public.pending_uploads (
     token_hash bytea NOT NULL,
     library_id bigint NOT NULL,
     group_id bigint,
-    authorizer_key_hash bytea NOT NULL,
+    authorizer_key_hash bytea,
     bootstrap_user_id bigint,
     item_key text NOT NULL,
     expected_md5 text,
@@ -592,12 +592,14 @@ CREATE TABLE public.pending_uploads (
     upload_md5 text NOT NULL,
     compressed boolean DEFAULT false NOT NULL,
     web_session_hash bytea,
+    session_id bigint,
     CONSTRAINT pending_uploads_authorizer_key_hash_length CHECK ((octet_length(authorizer_key_hash) = 32)),
     CONSTRAINT pending_uploads_blob_key_nonempty CHECK ((btrim(blob_key) <> ''::text)),
     CONSTRAINT pending_uploads_check CHECK (((web_session_hash IS NULL) OR ((octet_length(web_session_hash) = 32) AND (bootstrap_user_id IS NULL)))),
     CONSTRAINT pending_uploads_expiry_valid CHECK ((expires_at > created_at)),
     CONSTRAINT pending_uploads_filesize_nonnegative CHECK ((filesize >= 0)),
     CONSTRAINT pending_uploads_item_key_nonempty CHECK ((btrim(item_key) <> ''::text)),
+    CONSTRAINT pending_uploads_one_authorizer CHECK ((((authorizer_key_hash IS NULL) <> (session_id IS NULL)) AND ((session_id IS NULL) OR ((bootstrap_user_id IS NULL) AND (web_session_hash IS NULL))))),
     CONSTRAINT pending_uploads_state_valid CHECK ((state = ANY (ARRAY['authorized'::text, 'uploading'::text, 'uploaded'::text, 'discarded'::text, 'deleting'::text]))),
     CONSTRAINT pending_uploads_token_hash_length CHECK ((octet_length(token_hash) = 32))
 );

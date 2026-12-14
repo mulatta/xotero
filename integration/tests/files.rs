@@ -7,8 +7,9 @@ use crate::support::delta::append_newline_delta;
 use crate::support::fixtures::{listing_server, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
 use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP};
-use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY, OWNER_USERNAME};
 use crate::support::services::Services;
+use crate::support::sessions::{log_in, password_session, renew};
 use crate::support::upload::Upload;
 use crate::support::write_report::{Outcome, WriteReport};
 
@@ -692,6 +693,109 @@ async fn a_file_writing_key_patches_an_authorized_pdf_replacement_with_an_xdelta
 
     let replayed = matching(patch(PERSONAL, &query, &owner())).send().await;
     assert_eq!(replayed.status, StatusCode::BAD_REQUEST, "{replayed:?}");
+}
+
+#[tokio::test]
+async fn an_upload_authorized_by_a_session_completes_only_in_that_session() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let first = password_session(&server, OWNER_USERNAME).await;
+    let other = log_in(&api, OWNER_USERNAME).await;
+    let path = file_path(ATTACHMENT);
+
+    let hello_md5 = md5_hex(HELLO);
+    let hello_size = HELLO.len().to_string();
+    let authorized = api
+        .post(&path)
+        .bearer(&first.access)
+        .header("If-None-Match", "*")
+        .form(&[
+            ("md5", hello_md5.as_str()),
+            ("filename", "t.pdf"),
+            ("filesize", hello_size.as_str()),
+            ("mtime", MTIME),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let upload = Upload::parse(&authorized.json());
+    let uploaded = upload.send(&api, HELLO).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let renewed = renew(&api, &first).await;
+
+    let registration = || api.post(&path).form(&[("upload", upload.key.as_str())]);
+    for (case, request) in [
+        ("another session", registration().bearer(&other.access)),
+        ("an API key", registration().key(&owner())),
+    ] {
+        let refused = request.send().await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{case}: {refused:?}");
+    }
+    let registered = registration().bearer(&renewed.access).send().await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    assert_served(&server, ATTACHMENT, HELLO).await;
+
+    let source = b"%PDF-1.4\n".to_vec();
+    let source_md5 = md5_hex(&source);
+    store(
+        &server,
+        ATTACHMENT,
+        Precondition::Replacing(&hello_md5),
+        &source,
+    )
+    .await;
+    let target = [source.as_slice(), b"\n"].concat();
+    let target_md5 = md5_hex(&target);
+    let target_size = target.len().to_string();
+    let authorized = api
+        .post(&path)
+        .key(&renewed.access)
+        .header("If-Match", &source_md5)
+        .form(&[
+            ("md5", target_md5.as_str()),
+            ("filename", "t.pdf"),
+            ("filesize", target_size.as_str()),
+            ("mtime", "1700000000001"),
+        ])
+        .send()
+        .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let token = Upload::parse(&authorized.json()).key;
+    let latest = renew(&api, &renewed).await;
+    let delta = append_newline_delta(source.len());
+    let patch = || {
+        api.patch(&format!("{path}?algorithm=xdelta&upload={token}"))
+            .header("Content-Type", "application/octet-stream")
+            .header("If-Match", &source_md5)
+            .body(delta.clone())
+    };
+    for (case, request) in [
+        ("another session", patch().bearer(&other.access)),
+        ("an API key", patch().key(&owner())),
+    ] {
+        let refused = request.send().await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{case}: {refused:?}");
+    }
+    let patched = patch().bearer(&latest.access).send().await;
+    assert_eq!(patched.status, StatusCode::NO_CONTENT, "{patched:?}");
+    assert_served(&server, ATTACHMENT, &target).await;
+
+    let session: String = server.sql("select id from sessions order by id limit 1");
+    for (case, authorizer, session) in [
+        ("both", "decode(repeat('00', 32), 'hex')", session.as_str()),
+        ("neither", "null", "null"),
+    ] {
+        let stored = server.try_sql(&format!(
+            "insert into pending_uploads (
+               token_hash, library_id, authorizer_key_hash, session_id,
+               item_key, blob_key, md5, upload_md5, filename, filesize, mtime)
+             values (decode(repeat('11', 32), 'hex'), {OWNER_LIBRARY}, {authorizer}, {session},
+                     '{ATTACHMENT}', 'libraries/{OWNER_LIBRARY}/uploads/{case}',
+                     '{target_md5}', '{target_md5}', 't.pdf', 0, 0)"
+        ));
+        assert!(stored.is_err(), "{case}: {stored:?}");
+    }
 }
 
 #[tokio::test]

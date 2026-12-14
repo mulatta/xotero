@@ -54,9 +54,12 @@ impl GroupId {
 pub struct SessionId(i64);
 
 impl SessionId {
-    #[expect(dead_code, reason = "P6b authenticates requests with access tokens")]
     pub fn new(value: i64) -> Option<Self> {
         (value > 0).then_some(Self(value))
+    }
+
+    pub fn get(self) -> i64 {
+        self.0
     }
 }
 
@@ -127,6 +130,13 @@ pub struct Permissions {
 }
 
 impl Permissions {
+    pub const FULL: Self = Self {
+        library: true,
+        notes: true,
+        write: true,
+        files: true,
+    };
+
     pub fn recovery(write: bool) -> Self {
         Self {
             library: true,
@@ -161,6 +171,7 @@ pub enum RequestCredential {
         proof: std::sync::Arc<WebSessionProof>,
         key_digest: [u8; 32],
     },
+    Session(SessionId),
 }
 
 pub struct WebSessionProof {

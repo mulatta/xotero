@@ -21,14 +21,17 @@ mod tags;
 mod versions;
 mod web_sessions;
 pub use admin::{admin_audit, deny_admin, AdminMutation, AdminResult};
-pub use auth::{logout_session, password_login, refresh_session, Lifetimes, Pair, Renewal};
+pub use auth::{
+    authenticate_access_token, logout_session, password_login, refresh_session, Lifetimes, Pair,
+    Renewal,
+};
 pub use files::{
     claim_pending_upload, claim_pending_upload_garbage, claim_retired_blob, create_pending_upload,
     delete_pending_upload_garbage, due_blob_keys, file_for_signing, file_meta, finish_retired_blob,
     mark_pending_upload_uploaded, pending_upload, pending_upload_cleanup_cutoff,
     record_presign_ttl, register_file, stored_file_attachment_exists, upload_authorized, FileMeta,
     FileRegistration, FileRegistrationOutcome, FileSigningOutcome, PendingUpload,
-    PendingUploadState,
+    PendingUploadState, UploadAuthorizer,
 };
 pub use fulltext::{
     fulltext_item, fulltext_versions, write_fulltext, write_fulltext_item, FulltextItemWrite,

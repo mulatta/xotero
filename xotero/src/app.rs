@@ -323,6 +323,7 @@ fn data_api_cors() -> CorsLayer {
                 "link",
                 "retry-after",
                 "total-results",
+                "www-authenticate",
                 "zotero-api-version",
                 "zotero-full-text-reindexing",
                 "zotero-schema-version",
@@ -476,6 +477,14 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(LOGOUT_PATH, post(auth::logout))
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .layer(data_api_cors());
+    let current_key = get(key_current)
+        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .options(|| async { StatusCode::METHOD_NOT_ALLOWED })
+        .layer(data_api_cors().allow_methods([Method::GET, Method::HEAD]))
+        .merge(
+            route_delete(manage)
+                .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth)),
+        );
     let sessions = Router::new()
         .route(LOGIN_PATH, post(auth::login))
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
@@ -542,7 +551,6 @@ pub(crate) fn router(state: AppState) -> Router {
             "/xotero/admin/users/{id}/identities",
             post(crate::handlers::admin::users).delete(crate::handlers::admin::users),
         )
-        .route("/keys/current", get(key_current).delete(manage))
         .route("/keys/sessions", post(create_session))
         .route(
             "/keys/sessions/{token}",
@@ -554,6 +562,7 @@ pub(crate) fn router(state: AppState) -> Router {
         // Route before authenticating, as dataserver does: an unknown path is
         // 404 whatever the key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+        .route("/keys/current", current_key)
         .merge(data_api)
         .merge(sessions)
         .route(

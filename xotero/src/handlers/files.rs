@@ -50,14 +50,24 @@ pub(crate) async fn file_post(
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
     let access = request_access();
-    let (authorizer_key_hash, web_session_hash) = match &context.credential {
-        RequestCredential::ApiKey(token) => (key_hash(token), None),
+    let authorizer = match &context.credential {
+        RequestCredential::ApiKey(token) => store::UploadAuthorizer::Key {
+            hash: key_hash(token),
+            bootstrap_user_id: context
+                .api_key_id
+                .is_none()
+                .then_some(context.principal.user_id),
+        },
         RequestCredential::WebSession { proof, key_digest }
             if access.file_write && proof.csrf.is_some() =>
         {
-            (key_digest.to_vec(), Some(proof.token.to_vec()))
+            store::UploadAuthorizer::WebSession {
+                key_hash: key_digest.to_vec(),
+                session_hash: proof.token.to_vec(),
+            }
         }
         RequestCredential::WebSession { .. } => return StatusCode::FORBIDDEN.into_response(),
+        RequestCredential::Session(session) => store::UploadAuthorizer::Session(*session),
     };
     if !valid_key(&key) {
         return (StatusCode::BAD_REQUEST, "invalid item key").into_response();
@@ -80,7 +90,7 @@ pub(crate) async fn file_post(
         if upload.group_id != access.group_id {
             return (StatusCode::FORBIDDEN, "upload token group mismatch").into_response();
         }
-        if upload.web_session_hash != web_session_hash {
+        if !upload.authorizer.admits(&context.credential) {
             return StatusCode::FORBIDDEN.into_response();
         }
         match upload.state {
@@ -174,7 +184,7 @@ pub(crate) async fn file_post(
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let web_session = web_session_hash.is_some();
+    let web_session = matches!(authorizer, store::UploadAuthorizer::WebSession { .. });
     let rename = web_session
         && !if_none_match
         && if_match
@@ -282,12 +292,7 @@ pub(crate) async fn file_post(
     let upload = store::PendingUpload {
         library_id: request_library(),
         group_id: request_access().group_id,
-        authorizer_key_hash,
-        web_session_hash,
-        bootstrap_user_id: context
-            .api_key_id
-            .is_none()
-            .then_some(context.principal.user_id),
+        authorizer,
         item_key: key.clone(),
         expected_md5: if if_none_match {
             None
@@ -333,14 +338,10 @@ pub(crate) async fn file_patch(
     request: Request,
 ) -> Response {
     let access = request_access();
-    let web_session = match &context.credential {
-        RequestCredential::ApiKey(_) => None,
-        RequestCredential::WebSession { proof, .. } if proof.csrf.is_some() => {
-            Some(proof.token.as_slice())
-        }
-        RequestCredential::WebSession { .. } => return StatusCode::FORBIDDEN.into_response(),
-    };
-    if access.group_id.is_some() || !access.file_write {
+    if matches!(&context.credential, RequestCredential::WebSession { proof, .. } if proof.csrf.is_none())
+        || access.group_id.is_some()
+        || !access.file_write
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !valid_key(&key)
@@ -377,7 +378,7 @@ pub(crate) async fn file_patch(
     };
     if upload.library_id != access.library_id
         || upload.group_id.is_some()
-        || upload.web_session_hash.as_deref() != web_session
+        || !upload.authorizer.admits(&context.credential)
     {
         return StatusCode::FORBIDDEN.into_response();
     }
