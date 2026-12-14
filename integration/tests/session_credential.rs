@@ -340,3 +340,67 @@ async fn keys_current_answers_pages_on_any_origin_but_delete_stays_closed() {
         "{deleted:?}"
     );
 }
+
+#[tokio::test]
+async fn a_session_keeps_its_library_responses_out_of_caches() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    bob(server, &[]);
+    let api = server.api();
+    let owner = password_session(server, "alice").await;
+    let personal = Scope::Personal.library();
+    let group = Scope::PrivateGroup.library();
+    let private = |response: &Response, what: &str| {
+        assert_eq!(
+            response.header("Cache-Control"),
+            Some("no-store"),
+            "{what}: {response:?}"
+        );
+    };
+
+    for header in Header::BOTH {
+        let what = format!("{header:?}");
+        let listed = read(&api, personal, header, &owner.access).await;
+        assert_eq!(listed.status, StatusCode::OK, "{what}: {listed:?}");
+        private(&listed, &what);
+        let written = create(&api, group, header, &owner.access).await;
+        created(&written, &what);
+        private(&written, &what);
+        let current = header
+            .apply(api.get("/keys/current"), &owner.access)
+            .send()
+            .await;
+        assert_eq!(current.status, StatusCode::OK, "{what}: {current:?}");
+        private(&current, &what);
+        let refused = read(&api, Library::User(BOB), header, &owner.access).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{what}: {refused:?}");
+        private(&refused, &what);
+        let missing = header
+            .apply(api.get(&personal.path("/items/ABCD2345")), &owner.access)
+            .send()
+            .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{what}: {missing:?}");
+        private(&missing, &what);
+    }
+
+    {
+        let header = Header::ZoteroKey;
+        let what = "API key".to_owned();
+        let listed = read(&api, personal, header, &listing.key).await;
+        assert_eq!(listed.status, StatusCode::OK, "{what}: {listed:?}");
+        let written = create(&api, group, header, &listing.key).await;
+        created(&written, &what);
+        let missing = header
+            .apply(api.get(&personal.path("/items/ABCD2345")), &listing.key)
+            .send()
+            .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{what}: {missing:?}");
+        for response in [&listed, &written, &missing] {
+            assert_eq!(
+                response.header("Cache-Control"),
+                None,
+                "{what}: {response:?}"
+            );
+        }
+    }
+}

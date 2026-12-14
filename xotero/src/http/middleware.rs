@@ -7,8 +7,8 @@ use axum::{
     body::{Body, Bytes, HttpBody},
     extract::{Request, State},
     http::{
-        header::{AUTHORIZATION, RETRY_AFTER, WWW_AUTHENTICATE},
-        HeaderMap, Method, StatusCode,
+        header::{AUTHORIZATION, CACHE_CONTROL, RETRY_AFTER, WWW_AUTHENTICATE},
+        HeaderMap, HeaderValue, Method, StatusCode,
     },
     middleware::Next,
     response::{IntoResponse, Response},
@@ -645,10 +645,22 @@ pub(crate) async fn log_and_auth(
     } else {
         None
     };
+    let session = !is_public_metadata
+        && context
+            .as_ref()
+            .is_some_and(|context| matches!(context.credential, RequestCredential::Session(_)));
+    let private = |mut response: Response| {
+        if session {
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+        response
+    };
     if let Some(context) = context.filter(|_| !is_public_metadata) {
         let access = match library_access(&state, &path, &context).await {
             Ok(access) => access,
-            Err(error) => return error.into_response(),
+            Err(error) => return private(error.into_response()),
         };
         let is_attachment_path = is_attachment_permission_path(&path);
         let mutating = matches!(
@@ -659,10 +671,10 @@ pub(crate) async fn log_and_auth(
                 | axum::http::Method::DELETE
         );
         if mutating && is_attachment_path && access.is_some_and(|access| !access.file_write) {
-            return (StatusCode::FORBIDDEN, "file editing denied").into_response();
+            return private((StatusCode::FORBIDDEN, "file editing denied").into_response());
         }
         if mutating && access.is_some_and(|access| !access.permissions.write) {
-            return (StatusCode::FORBIDDEN, "Write access denied").into_response();
+            return private((StatusCode::FORBIDDEN, "Write access denied").into_response());
         }
         selected_access = access;
         parts.extensions.insert(context);
@@ -678,7 +690,7 @@ pub(crate) async fn log_and_auth(
         };
         let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, limit).await {
             Ok(bytes) => bytes,
-            Err(error) => return error.into_response(),
+            Err(error) => return private(error.into_response()),
         };
         parts.headers.remove("content-encoding");
         parts.headers.remove("content-length");
@@ -698,7 +710,7 @@ pub(crate) async fn log_and_auth(
             "response error"
         );
     }
-    response
+    private(response)
 }
 
 #[cfg(test)]
