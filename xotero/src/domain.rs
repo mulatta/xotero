@@ -79,10 +79,17 @@ impl TokenKind for Refresh {
     const PREFIX: &'static str = "xor";
 }
 
+pub enum Invitation {}
+
+impl TokenKind for Invitation {
+    const PREFIX: &'static str = "xoi";
+}
+
 pub struct Token<K>(String, std::marker::PhantomData<K>);
 
 pub type AccessToken = Token<Access>;
 pub type RefreshToken = Token<Refresh>;
+pub type InvitationToken = Token<Invitation>;
 
 impl<K: TokenKind> Token<K> {
     pub fn issue() -> std::io::Result<Self> {
@@ -523,7 +530,10 @@ pub struct GroupTarget {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessToken, ApiKeyId, GroupId, LibraryId, Permissions, RefreshToken, UserId};
+    use super::{
+        AccessToken, ApiKeyId, GroupId, InvitationToken, LibraryId, Permissions, RefreshToken,
+        UserId,
+    };
 
     #[test]
     fn session_tokens_carry_their_kind_and_256_random_bits() {
@@ -537,6 +547,11 @@ mod tests {
         assert!(AccessToken::parse(access.as_str()).is_some());
         assert!(RefreshToken::parse(access.as_str()).is_none());
         assert!(AccessToken::parse(refresh.as_str()).is_none());
+        let invitation = InvitationToken::issue().unwrap();
+        assert!(invitation.as_str().starts_with("xoi"));
+        assert!(InvitationToken::parse(invitation.as_str()).is_some());
+        assert!(InvitationToken::parse(refresh.as_str()).is_none());
+        assert!(RefreshToken::parse(invitation.as_str()).is_none());
     }
 
     #[test]

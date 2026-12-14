@@ -317,6 +317,10 @@ impl<'s> Server<'s> {
         &self.tenant.dir
     }
 
+    pub fn log(&self) -> String {
+        self.process.log()
+    }
+
     pub fn bucket_name(&self) -> &str {
         &self.tenant.name
     }

@@ -266,10 +266,14 @@ impl AdminGuard<'_> {
 
     async fn usable(&mut self, target: UserId) -> sqlx::Result<bool> {
         sqlx::query_scalar(
-            "select exists(select 1 from personal_libraries p join library l \
-             on l.id=p.library_id and l.kind=p.library_kind where p.user_id=$1 \
-             and l.kind='personal' and exists(select 1 from external_identities e where e.user_id=$1))",
-        ).bind(target.get()).fetch_one(&mut *self.tx).await
+            "select exists(select 1 from users u join personal_libraries p on p.user_id=u.id \
+             join library l on l.id=p.library_id and l.kind=p.library_kind \
+             where u.id=$1 and l.kind='personal' and (u.password_hash is not null \
+             or exists(select 1 from external_identities e where e.user_id=u.id)))",
+        )
+        .bind(target.get())
+        .fetch_one(&mut *self.tx)
+        .await
     }
 
     // Credential validity follows live user and identity state, so without an

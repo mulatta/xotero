@@ -12,6 +12,7 @@ mod fulltext;
 mod group_management;
 mod groups;
 mod identity;
+mod invitations;
 mod keys;
 mod mutation_authority;
 mod objects;
@@ -45,6 +46,7 @@ pub use identity::{
     administrator_initialized, authenticate_api_key, initialize_administrator, recovery_principal,
     set_password,
 };
+pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard};
 pub use mutation_authority::MutationProof;
 pub use objects::{

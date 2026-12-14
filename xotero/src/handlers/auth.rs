@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::domain::{AccessToken, RefreshToken};
+use crate::domain::{AccessToken, InvitationToken, RefreshToken};
 use crate::error::database_failure;
 use crate::store::{self, Pair, Renewal};
 use crate::{password, AppState};
@@ -18,6 +18,7 @@ use crate::{password, AppState};
 pub(crate) const LOGIN_PATH: &str = "/xotero/auth/login";
 pub(crate) const REFRESH_PATH: &str = "/xotero/auth/refresh";
 pub(crate) const LOGOUT_PATH: &str = "/xotero/auth/logout";
+pub(crate) const ACCEPT_PATH: &str = "/xotero/auth/accept";
 
 static VERIFIERS: LazyLock<Semaphore> = LazyLock::new(|| {
     Semaphore::new(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
@@ -38,6 +39,13 @@ pub(crate) struct RefreshRequest {
     refresh_token: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AcceptRequest {
+    token: String,
+    password: String,
+}
+
 fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
@@ -52,6 +60,10 @@ fn login_refused() -> Response {
 
 fn refresh_refused() -> Response {
     error(StatusCode::UNAUTHORIZED, "Invalid refresh token")
+}
+
+fn invitation_refused() -> Response {
+    error(StatusCode::UNAUTHORIZED, "Invalid or expired invitation")
 }
 
 pub(crate) async fn no_store(mut response: Response) -> Response {
@@ -92,6 +104,14 @@ async fn verify(candidate: String, stored: Option<String>) -> bool {
     tokio::task::spawn_blocking(move || password::matches(&candidate, stored.as_deref()))
         .await
         .unwrap_or(false)
+}
+
+async fn hash(password: password::Password) -> Option<password::PasswordHash> {
+    let _permit = VERIFIERS.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || password::hash(&password).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 pub(crate) async fn login(
@@ -154,5 +174,34 @@ pub(crate) async fn logout(
     match store::logout_session(&state.pool, &presented).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => failure("log out session", &error),
+    }
+}
+
+pub(crate) async fn accept(
+    State(state): State<AppState>,
+    request: Result<Json<AcceptRequest>, JsonRejection>,
+) -> Response {
+    let Ok(Json(request)) = request else {
+        return malformed();
+    };
+    let password = match password::Password::parse(request.password) {
+        Ok(password) => password,
+        Err(reason) => return error(StatusCode::BAD_REQUEST, &reason.to_string()),
+    };
+    let Some(token) = InvitationToken::parse(&request.token) else {
+        return invitation_refused();
+    };
+    match store::invitation_open(&state.pool, &token).await {
+        Ok(true) => {}
+        Ok(false) => return invitation_refused(),
+        Err(error) => return failure("check invitation", &error),
+    }
+    let Some(hash) = hash(password).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match store::accept_invitation(&state.pool, &token, hash).await {
+        Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => invitation_refused(),
+        Err(error) => failure("accept invitation", &error),
     }
 }

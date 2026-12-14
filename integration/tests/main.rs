@@ -8,6 +8,7 @@ mod fulltext;
 mod groups;
 mod harness;
 mod history;
+mod invitations;
 mod items;
 mod key_expiry;
 mod keys;

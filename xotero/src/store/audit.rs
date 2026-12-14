@@ -147,6 +147,34 @@ pub(super) async fn append_initial_administrator(
     .await
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum InvitationAction {
+    Invite,
+    Accept,
+}
+
+pub(super) async fn append_invitation(
+    tx: &mut Transaction<'_, Postgres>,
+    action: InvitationAction,
+    user: Option<UserId>,
+    invitation: &str,
+) -> sqlx::Result<()> {
+    let action = match action {
+        InvitationAction::Invite => "authority.invite-user",
+        InvitationAction::Accept => "authority.accept-invitation",
+    };
+    let user = user.map(UserId::get);
+    sqlx::query(
+        "select xotero_append_audit($1,$1,$2::audit_action,'success'::audit_outcome,$3::uuid)",
+    )
+    .bind(user)
+    .bind(action)
+    .bind(invitation)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn append_event(
     tx: &mut Transaction<'_, Postgres>,
     actor: Option<i64>,

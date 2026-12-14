@@ -120,9 +120,26 @@ impl SetPasswordInput {
 }
 
 #[derive(Debug, PartialEq)]
+struct InviteInput {
+    username: String,
+    display_name: String,
+}
+
+impl InviteInput {
+    fn parse(arguments: &[OsString]) -> Option<Self> {
+        let [username, display_name] = flags(arguments, ["--username", "--display-name"])?;
+        Some(Self {
+            username: username?,
+            display_name: display_name?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 enum Command {
     Init(InitAdminInput),
     SetPassword(SetPasswordInput),
+    Invite(InviteInput),
     Serve,
     Migrate,
     CollectGarbage,
@@ -133,6 +150,9 @@ fn parse_command(arguments: &[OsString]) -> Option<Command> {
         [init, args @ ..] if init == "init" => InitAdminInput::parse(args).map(Command::Init),
         [user, set_password, args @ ..] if user == "user" && set_password == "set-password" => {
             SetPasswordInput::parse(args).map(Command::SetPassword)
+        }
+        [user, invite, args @ ..] if user == "user" && invite == "invite" => {
+            InviteInput::parse(args).map(Command::Invite)
         }
         [serve] if serve == "serve" => Some(Command::Serve),
         [migrate] if migrate == "migrate" => Some(Command::Migrate),
@@ -174,15 +194,16 @@ fn hash_password_file(path: &Path) -> password::PasswordHash {
 }
 
 fn main() {
-    const USAGE: &str =
-        "Usage: xotero <init | serve | migrate | maintenance gc --once | user set-password>";
+    const USAGE: &str = "Usage: xotero <init | serve | migrate | maintenance gc --once | \
+         user set-password | user invite>";
     const INIT_USAGE: &str = "Usage: xotero init --username USERNAME --display-name NAME \
          (--oidc-issuer URL --oidc-subject SUBJECT | --password-file PATH)";
     const SET_PASSWORD_USAGE: &str =
         "Usage: xotero user set-password --username USERNAME --password-file PATH";
+    const INVITE_USAGE: &str = "Usage: xotero user invite --username USERNAME --display-name NAME";
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if matches!(arguments.as_slice(), [help] if help == "--help") {
-        println!("{USAGE}\n{INIT_USAGE}\n{SET_PASSWORD_USAGE}");
+        println!("{USAGE}\n{INIT_USAGE}\n{SET_PASSWORD_USAGE}\n{INVITE_USAGE}");
         return;
     }
     if matches!(arguments.as_slice(), [init, help] if init == "init" && help == "--help") {
@@ -195,6 +216,13 @@ fn main() {
             if user == "user" && set_password == "set-password" && help == "--help"
     ) {
         println!("{SET_PASSWORD_USAGE}");
+        return;
+    }
+    if matches!(
+        arguments.as_slice(),
+        [user, invite, help] if user == "user" && invite == "invite" && help == "--help"
+    ) {
+        println!("{INVITE_USAGE}");
         return;
     }
     let Some(command) = parse_command(&arguments) else {
@@ -255,17 +283,7 @@ async fn run(command: Command) {
 
     if let Command::SetPassword(input) = command {
         let hash = hash_password_file(&input.password_file);
-        let mut connection = match sqlx::PgConnection::connect(&config::database_url()).await {
-            Ok(connection) => connection,
-            Err(error) => {
-                tracing::error!(%error, "connect to the database");
-                std::process::exit(1);
-            }
-        };
-        if check_database_schema(&mut connection).await == store::DatabaseSchema::Empty {
-            eprintln!("The database schema is not installed. Run xotero init first.");
-            std::process::exit(1);
-        }
+        let mut connection = command_connection().await;
         match store::set_password(&mut connection, &input.username, &hash).await {
             Ok(Some(user)) => println!("Password set for user {}.", user.get()),
             Ok(None) => {
@@ -274,6 +292,41 @@ async fn run(command: Command) {
             }
             Err(_) => {
                 tracing::error!(step = "write password", "password change failed");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if let Command::Invite(input) = command {
+        let Ok(token) = domain::InvitationToken::issue() else {
+            tracing::error!("read random bytes for the invitation");
+            std::process::exit(1);
+        };
+        let mut connection = command_connection().await;
+        match store::invite(
+            &mut connection,
+            &input.username,
+            &input.display_name,
+            &token,
+        )
+        .await
+        {
+            Ok(Some(invited)) => println!(
+                "token: {}\naccept: POST {}\nexpires: {}",
+                token.as_str(),
+                handlers::auth::ACCEPT_PATH,
+                invited.expires_at
+            ),
+            Ok(None) => {
+                eprintln!(
+                    "An account or an open invitation already holds the username {}.",
+                    input.username
+                );
+                std::process::exit(1);
+            }
+            Err(_) => {
+                tracing::error!(step = "write invitation", "invitation failed");
                 std::process::exit(1);
             }
         }
@@ -422,6 +475,21 @@ async fn run(command: Command) {
     }
 }
 
+async fn command_connection() -> sqlx::PgConnection {
+    let mut connection = match sqlx::PgConnection::connect(&config::database_url()).await {
+        Ok(connection) => connection,
+        Err(error) => {
+            tracing::error!(%error, "connect to the database");
+            std::process::exit(1);
+        }
+    };
+    if check_database_schema(&mut connection).await == store::DatabaseSchema::Empty {
+        eprintln!("The database schema is not installed. Run xotero init first.");
+        std::process::exit(1);
+    }
+    connection
+}
+
 async fn check_database_schema(connection: &mut sqlx::PgConnection) -> store::DatabaseSchema {
     match store::database_schema(connection).await {
         Ok(schema) => schema,
@@ -444,7 +512,9 @@ async fn startup_connection(url: &str) -> sqlx::PgConnection {
 
 #[cfg(test)]
 mod command_tests {
-    use super::{parse_command, AdministratorCredential, Command, OsString, SetPasswordInput};
+    use super::{
+        parse_command, AdministratorCredential, Command, InviteInput, OsString, SetPasswordInput,
+    };
 
     fn parse(arguments: &[&str]) -> Option<Command> {
         let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
@@ -532,6 +602,48 @@ mod command_tests {
             parse(&["user", "set-password", "--password", "secret secret"]),
             None
         );
+    }
+
+    #[test]
+    fn user_invite_requires_a_username_and_a_display_name() {
+        assert_eq!(
+            parse(&[
+                "user",
+                "invite",
+                "--username",
+                "alice",
+                "--display-name",
+                "Alice Liddell",
+            ]),
+            Some(Command::Invite(InviteInput {
+                username: "alice".to_owned(),
+                display_name: "Alice Liddell".to_owned(),
+            }))
+        );
+        for arguments in [
+            &["user", "invite", "--username", "alice"][..],
+            &["user", "invite", "--display-name", "Alice"],
+            &[
+                "user",
+                "invite",
+                "--username",
+                " ",
+                "--display-name",
+                "Alice",
+            ],
+            &[
+                "user",
+                "invite",
+                "--username",
+                "alice",
+                "--display-name",
+                "Alice",
+                "--password-file",
+                "/dev/stdin",
+            ],
+        ] {
+            assert_eq!(parse(arguments), None, "{arguments:?}");
+        }
     }
 
     #[test]

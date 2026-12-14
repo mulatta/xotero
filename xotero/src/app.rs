@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
-use crate::handlers::auth::{self, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH};
+use crate::handlers::auth::{self, ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH};
 use crate::handlers::files::{file_get, file_patch, file_post, file_view_url};
 use crate::handlers::fulltext::{
     fulltext_index, fulltext_item, fulltext_item_put, fulltext_versions, fulltext_write,
@@ -487,6 +487,7 @@ pub(crate) fn router(state: AppState) -> Router {
         );
     let sessions = Router::new()
         .route(LOGIN_PATH, post(auth::login))
+        .route(ACCEPT_PATH, post(auth::accept))
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .merge(renewal)
         .layer(middleware::map_response(auth::no_store));
