@@ -4,8 +4,8 @@ use sqlx::{PgPool, Row};
 use super::audit::{append_admin, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
 use crate::domain::{
-    AccessToken, AdminAction, AdminAudit, ApiKeyId, CreateUser, ExternalIdentity, SetInstanceAdmin,
-    UpdateUser, UserId,
+    AccessToken, AdminAction, AdminAudit, ApiKeyId, ExternalIdentity, SetInstanceAdmin, UpdateUser,
+    UserId,
 };
 
 /// Only this constructor can produce a transaction carrying live instance
@@ -76,7 +76,6 @@ pub(super) async fn admin_guard_with_key<'a>(
 }
 
 pub enum AdminMutation {
-    Create(CreateUser),
     Update(UpdateUser),
     Role(SetInstanceAdmin),
     Link(ExternalIdentity),
@@ -84,7 +83,6 @@ pub enum AdminMutation {
 }
 
 pub enum AdminResult {
-    Created { user: i64, library: i64 },
     Changed,
     Missing,
     Conflict,
@@ -175,14 +173,13 @@ impl AdminGuard<'_> {
             return Ok(result);
         }
         let action = match &mutation {
-            AdminMutation::Create(_) => AdminAction::Create,
             AdminMutation::Update(_) => AdminAction::Update,
             AdminMutation::Role(_) => AdminAction::Role,
             AdminMutation::Link(_) => AdminAction::Link,
             AdminMutation::Unlink(_) => AdminAction::Unlink,
         };
-        // A failed uniqueness check must roll back library allocation too, but
-        // its safe denial event must survive. Unexpected SQL/audit errors abort
+        // A failed uniqueness check must roll back the mutation, but its safe
+        // denial event must survive. Unexpected SQL/audit errors abort
         // the whole transaction and are never logged with failing row contents.
         sqlx::query("savepoint admin_mutation")
             .execute(&mut *self.tx)
@@ -198,11 +195,7 @@ impl AdminGuard<'_> {
             Err(error) => return Err(error),
             Ok(result) => result,
         };
-        let subject = match &result {
-            AdminResult::Created { user, .. } => UserId::new(*user),
-            AdminResult::Changed | AdminResult::Missing | AdminResult::Conflict => target,
-        };
-        self.audit(subject, action, outcome).await?;
+        self.audit(target, action, outcome).await?;
         self.tx.commit().await?;
         Ok(result)
     }
@@ -212,14 +205,6 @@ impl AdminGuard<'_> {
         target: Option<UserId>,
         mutation: AdminMutation,
     ) -> sqlx::Result<(AdminResult, AuditOutcome)> {
-        if let AdminMutation::Create(input) = mutation {
-            let (user, library) =
-                super::identity::create_personal_account(&mut self.tx, input).await?;
-            return Ok((
-                AdminResult::Created { user, library },
-                AuditOutcome::Success,
-            ));
-        }
         let target = target.ok_or_else(|| sqlx::Error::Protocol("admin target required".into()))?;
         let row = sqlx::query(
             "select display_name,disabled_at is not null as disabled from users where id=$1",
@@ -231,9 +216,6 @@ impl AdminGuard<'_> {
             return Ok((AdminResult::Missing, AuditOutcome::Denied));
         };
         let changed = match mutation {
-            AdminMutation::Create(_) => {
-                return Err(sqlx::Error::Protocol("unexpected create".into()))
-            }
             AdminMutation::Update(input) => {
                 if input.disabled == Some(true) {
                     let owns: bool = sqlx::query_scalar(
@@ -251,7 +233,7 @@ impl AdminGuard<'_> {
                         _ => {}
                     }
                 }
-                if input.disabled == Some(false) && !self.usable(target).await? {
+                if input.disabled == Some(false) && !self.has_sign_in_method(target).await? {
                     return Ok((AdminResult::Conflict, AuditOutcome::Denied));
                 }
                 let changed = input
@@ -274,7 +256,7 @@ impl AdminGuard<'_> {
             }
             AdminMutation::Role(input) => {
                 if input.enabled {
-                    if row.get::<bool, _>("disabled") || !self.usable(target).await? {
+                    if row.get::<bool, _>("disabled") || !self.has_sign_in_method(target).await? {
                         return Ok((AdminResult::Conflict, AuditOutcome::Denied));
                     }
                     sqlx::query(
@@ -329,16 +311,11 @@ impl AdminGuard<'_> {
         ))
     }
 
-    async fn usable(&mut self, target: UserId) -> sqlx::Result<bool> {
-        sqlx::query_scalar(
-            "select exists(select 1 from users u join personal_libraries p on p.user_id=u.id \
-             join library l on l.id=p.library_id and l.kind=p.library_kind \
-             where u.id=$1 and l.kind='personal' and (u.password_hash is not null \
-             or exists(select 1 from external_identities e where e.user_id=u.id)))",
-        )
-        .bind(target.get())
-        .fetch_one(&mut *self.tx)
-        .await
+    async fn has_sign_in_method(&mut self, target: UserId) -> sqlx::Result<bool> {
+        sqlx::query_scalar("select xotero_has_sign_in_method($1)")
+            .bind(target.get())
+            .fetch_one(&mut *self.tx)
+            .await
     }
 
     // Key validity follows live user state, so without an explicit

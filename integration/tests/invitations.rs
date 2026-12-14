@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::support::api::{Api, Request, Response};
 use crate::support::ids::{ApiToken, Library, UserId};
-use crate::support::server::{Keys, Server, ServerConfig, OWNER_USERNAME};
+use crate::support::server::{Keys, Server, ServerConfig, Uninitialized, OWNER, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{password_session, set_password, LOGIN, PASSWORD};
 
@@ -97,6 +97,17 @@ fn expire(server: &Server<'_>, username: &str) {
     ));
 }
 
+fn add_identity_only_admin(server: &Server<'_>, username: &str) -> String {
+    let user = add_user(server, username);
+    server.sql(&format!(
+        "with i as (insert into external_identities(issuer, subject, user_id) \
+                    values ('https://id.example.test', '{username}-subject', {user}) \
+                    returning user_id), \
+              a as (insert into instance_admins(user_id) select user_id from i returning user_id) \
+         select user_id from a"
+    ))
+}
+
 fn add_user(server: &Server<'_>, username: &str) -> String {
     server.sql(&format!(
         "with l as (insert into library(version, kind) values (0, 'personal') returning id), \
@@ -148,11 +159,26 @@ impl Administrator {
     }
 
     async fn make_admin(&self, user: &str) -> StatusCode {
+        self.set_admin(user, true).await
+    }
+
+    async fn set_admin(&self, user: &str, enabled: bool) -> StatusCode {
         self.request(
             Method::PUT,
             &format!("/xotero/admin/users/{user}/instance-admin"),
         )
-        .json(&json!({"enabled": true}))
+        .json(&json!({"enabled": enabled}))
+        .send()
+        .await
+        .status
+    }
+
+    async fn link(&self, user: &str, subject: &str) -> StatusCode {
+        self.request(
+            Method::POST,
+            &format!("/xotero/admin/users/{user}/identities"),
+        )
+        .json(&json!({"issuer": "https://id.example.test", "subject": subject}))
         .send()
         .await
         .status
@@ -338,7 +364,6 @@ async fn the_accept_route_answers_no_other_origin() {
 #[tokio::test]
 async fn an_account_or_an_open_invitation_holds_a_username() {
     let server = started().await;
-    let administrator = Administrator::of(&server).await;
 
     let taken = invite(&server, &OWNER_USERNAME.to_uppercase(), "Owner").await;
     assert!(taken.is_err(), "an account holds the name");
@@ -347,7 +372,6 @@ async fn an_account_or_an_open_invitation_holds_a_username() {
     let first = invited(&server, "carol").await;
     let again = invite(&server, "CAROL", "Carol").await;
     assert!(again.is_err(), "an open invitation holds the name");
-    assert_eq!(administrator.create("Carol").await, StatusCode::CONFLICT);
     assert_eq!(user_named(&server, "carol"), "none");
 
     expire(&server, "carol");
@@ -358,7 +382,7 @@ async fn an_account_or_an_open_invitation_holds_a_username() {
         StatusCode::UNAUTHORIZED
     );
 
-    assert_eq!(administrator.create("dave").await, StatusCode::CREATED);
+    add_user(&server, "dave");
     assert!(invite(&server, "DAVE", "Dave").await.is_err());
     assert_eq!(
         server.sql("select count(*) from invitations where lower(username) = 'dave'"),
@@ -471,18 +495,31 @@ async fn a_password_counts_as_a_credential_for_administrators() {
     let password_only = add_user(&server, "grace");
     set_password(&server, "grace", PASSWORD).await;
     let without_credential = add_user(&server, "henry");
+    let identity_only = add_user(&server, "iris");
+    assert_eq!(
+        administrator.link(&identity_only, "iris-subject").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        administrator.link(&password_only, "grace-subject").await,
+        StatusCode::NO_CONTENT
+    );
 
     assert_eq!(
         administrator.make_admin(&password_only).await,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(
-        administrator.make_admin(&without_credential).await,
-        StatusCode::CONFLICT
-    );
+    for user in [&without_credential, &identity_only] {
+        assert_eq!(
+            administrator.make_admin(user).await,
+            StatusCode::CONFLICT,
+            "{user}"
+        );
+    }
     for (user, enabled) in [
         (&password_only, StatusCode::NO_CONTENT),
         (&without_credential, StatusCode::CONFLICT),
+        (&identity_only, StatusCode::CONFLICT),
     ] {
         assert_eq!(
             administrator.set_disabled(user, true).await,
@@ -500,8 +537,119 @@ async fn a_password_counts_as_a_credential_for_administrators() {
             "select string_agg(u.id || ':' || (u.disabled_at is null) || ':' || \
              (a.user_id is not null), ',' order by u.id) from users u \
              left join instance_admins a on a.user_id = u.id \
-             where u.id in ({password_only}, {without_credential})"
+             where u.id in ({password_only}, {without_credential}, {identity_only})"
         )),
-        format!("{password_only}:true:true,{without_credential}:false:false")
+        format!(
+            "{password_only}:true:true,{without_credential}:false:false,\
+             {identity_only}:false:false"
+        )
     );
+    assert_eq!(
+        server.sql(&format!(
+            "select count(*) from external_identities \
+             where user_id in ({password_only}, {identity_only})"
+        )),
+        "2"
+    );
+}
+
+#[tokio::test]
+async fn the_administration_route_creates_no_account() {
+    let server = started().await;
+    let administrator = Administrator::of(&server).await;
+    let before = accounts(&server);
+
+    assert_eq!(administrator.create("judy").await, StatusCode::CONFLICT);
+    assert_eq!(accounts(&server), before);
+    assert_eq!(user_named(&server, "judy"), "none");
+    assert_eq!(
+        server.sql("select count(*) from external_identities where subject = 'judy-subject'"),
+        "0"
+    );
+    assert_eq!(
+        server.sql(
+            "select string_agg(outcome::text, ',') from audit_events \
+             where action = 'admin.create-user'"
+        ),
+        "denied"
+    );
+}
+
+#[tokio::test]
+async fn only_administrators_who_can_sign_in_keep_the_last_one() {
+    let server = started().await;
+    let administrator = Administrator::of(&server).await;
+    let owner = OWNER.to_string();
+    let first = add_identity_only_admin(&server, "kim");
+    let second = add_identity_only_admin(&server, "lee");
+
+    assert_eq!(
+        administrator.set_disabled(&owner, true).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        administrator.set_admin(&owner, false).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        administrator.set_admin(&first, false).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        administrator.set_disabled(&second, true).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        server.sql(&format!(
+            "select string_agg(u.id || ':' || (u.disabled_at is null) || ':' || \
+             (a.user_id is not null), ',' order by u.id) from users u \
+             left join instance_admins a on a.user_id = u.id \
+             where u.id in ({owner}, {first}, {second})"
+        )),
+        format!("{owner}:true:true,{first}:true:false,{second}:false:true")
+    );
+
+    set_password(&server, "kim", PASSWORD).await;
+    assert_eq!(
+        administrator.make_admin(&first).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        administrator.set_disabled(&owner, true).await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_database_with_only_an_identity_only_administrator_still_serves() {
+    let services = Services::shared().await;
+    let fresh = Uninitialized::new(services).await;
+    let migrate = fresh.run(["migrate"]).await;
+    assert!(migrate.status.success(), "{}", migrate.log);
+    fresh.sql(
+        "insert into users (id, username, display_name) values (1, 'legacy', 'Legacy'); \
+         insert into library (kind) values ('personal'); \
+         insert into personal_libraries (user_id, library_id) values (1, 1); \
+         insert into external_identities (issuer, subject, user_id) \
+             values ('https://id.example.test', 'legacy-subject', 1); \
+         insert into instance_admins (user_id) values (1); \
+         insert into bootstrap_state (name) values ('identity'), ('instance-admin'); \
+         select setval(pg_get_serial_sequence('users', 'id'), 1)",
+    );
+
+    let server = fresh
+        .start(ServerConfig::new(Keys::None))
+        .await
+        .expect("an identity-only administrator does not block startup");
+    let api = server.api();
+    let refused = api
+        .post(LOGIN)
+        .json(&json!({"username": "legacy", "password": PASSWORD}))
+        .send()
+        .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
+
+    let legacy = password_session(&server, "legacy").await.access;
+    let users = api.get("/xotero/admin/users").bearer(&legacy).send().await;
+    assert_eq!(users.status, StatusCode::OK, "{users:?}");
 }

@@ -32,16 +32,17 @@ pub(crate) fn upload_token() -> Option<String> {
 }
 
 #[derive(Debug, PartialEq)]
-enum AdministratorCredential {
-    Oidc { issuer: String, subject: String },
-    PasswordFile(PathBuf),
+struct OidcIdentity {
+    issuer: String,
+    subject: String,
 }
 
 #[derive(Debug, PartialEq)]
 struct InitAdminInput {
     username: String,
     display_name: String,
-    credential: AdministratorCredential,
+    password_file: PathBuf,
+    identity: Option<OidcIdentity>,
 }
 
 fn flags<const N: usize>(arguments: &[OsString], names: [&str; N]) -> Option<[Option<String>; N]> {
@@ -60,7 +61,7 @@ fn flags<const N: usize>(arguments: &[OsString], names: [&str; N]) -> Option<[Op
     Some(values)
 }
 
-fn oidc_credential(issuer: String, subject: String) -> Option<AdministratorCredential> {
+fn oidc_identity(issuer: String, subject: String) -> Option<OidcIdentity> {
     for claim in [&issuer, &subject] {
         let header = axum::http::HeaderValue::from_str(claim).ok()?;
         if claim.trim() != claim.as_str() || header.to_str().is_err() {
@@ -75,7 +76,7 @@ fn oidc_credential(issuer: String, subject: String) -> Option<AdministratorCrede
     {
         return None;
     }
-    Some(AdministratorCredential::Oidc { issuer, subject })
+    Some(OidcIdentity { issuer, subject })
 }
 
 impl InitAdminInput {
@@ -90,15 +91,16 @@ impl InitAdminInput {
                 "--password-file",
             ],
         )?;
-        let credential = match (issuer, subject, password_file) {
-            (Some(issuer), Some(subject), None) => oidc_credential(issuer, subject)?,
-            (None, None, Some(path)) => AdministratorCredential::PasswordFile(path.into()),
+        let identity = match (issuer, subject) {
+            (Some(issuer), Some(subject)) => Some(oidc_identity(issuer, subject)?),
+            (None, None) => None,
             _ => return None,
         };
         Some(Self {
             username: username?,
             display_name: display_name?,
-            credential,
+            password_file: password_file?.into(),
+            identity,
         })
     }
 }
@@ -197,7 +199,10 @@ fn main() {
     const USAGE: &str = "Usage: xotero <init | serve | migrate | maintenance gc --once | \
          user set-password | user invite>";
     const INIT_USAGE: &str = "Usage: xotero init --username USERNAME --display-name NAME \
-         (--oidc-issuer URL --oidc-subject SUBJECT | --password-file PATH)";
+         --password-file PATH [--oidc-issuer URL --oidc-subject SUBJECT]";
+    const INIT_NEEDS_PASSWORD: &str = "xotero init needs --password-file. People sign in \
+         with a password only, so an administrator with only an external identity could not \
+         sign in.";
     const SET_PASSWORD_USAGE: &str =
         "Usage: xotero user set-password --username USERNAME --password-file PATH";
     const INVITE_USAGE: &str = "Usage: xotero user invite --username USERNAME --display-name NAME";
@@ -226,7 +231,12 @@ fn main() {
         return;
     }
     let Some(command) = parse_command(&arguments) else {
-        eprintln!("{USAGE}");
+        match arguments.as_slice() {
+            [init, args @ ..] if init == "init" && !args.iter().any(|a| a == "--password-file") => {
+                eprintln!("{INIT_NEEDS_PASSWORD}\n{INIT_USAGE}");
+            }
+            _ => eprintln!("{USAGE}"),
+        }
         std::process::exit(2);
     };
 
@@ -242,14 +252,7 @@ async fn run(command: Command) {
         .init();
 
     if let Command::Init(input) = command {
-        let credential = match input.credential {
-            AdministratorCredential::Oidc { issuer, subject } => {
-                domain::Credential::External(domain::ExternalIdentity { issuer, subject })
-            }
-            AdministratorCredential::PasswordFile(path) => {
-                domain::Credential::Password(hash_password_file(&path))
-            }
-        };
+        let password = hash_password_file(&input.password_file);
         let mut startup = startup_connection(&config::database_url()).await;
         if let Err(error) = store::migrate(&mut startup).await {
             tracing::error!(%error, "apply migrations");
@@ -260,7 +263,10 @@ async fn run(command: Command) {
             domain::NewAccount {
                 username: input.username,
                 display_name: input.display_name,
-                credential,
+                password,
+                identity: input.identity.map(|OidcIdentity { issuer, subject }| {
+                    domain::ExternalIdentity { issuer, subject }
+                }),
             },
         )
         .await;
@@ -513,7 +519,8 @@ async fn startup_connection(url: &str) -> sqlx::PgConnection {
 #[cfg(test)]
 mod command_tests {
     use super::{
-        parse_command, AdministratorCredential, Command, InviteInput, OsString, SetPasswordInput,
+        parse_command, Command, InitAdminInput, InviteInput, OidcIdentity, OsString,
+        SetPasswordInput,
     };
 
     fn parse(arguments: &[&str]) -> Option<Command> {
@@ -533,9 +540,11 @@ mod command_tests {
             "https://id.example.test/realms/xotero",
             "--oidc-subject",
             "first-reader",
+            "--password-file",
+            "/run/password",
         ];
         assert!(matches!(parse(&valid), Some(Command::Init(_))));
-        assert_eq!(parse(&valid[..valid.len() - 1]), None);
+        assert_eq!(parse(&valid[..valid.len() - 3]), None);
         for invalid in [
             "",
             "https://",
@@ -557,7 +566,7 @@ mod command_tests {
     }
 
     #[test]
-    fn init_takes_either_an_oidc_identity_or_a_password_file() {
+    fn init_needs_a_password_file_and_takes_an_identity_only_as_a_pair() {
         let base = ["init", "--username", "admin", "--display-name", "Admin"];
         let oidc = [
             "--oidc-issuer",
@@ -566,14 +575,28 @@ mod command_tests {
             "admin",
         ];
         let password = ["--password-file", "/run/password"];
-        let Some(Command::Init(input)) = parse(&[&base[..], &password].concat()) else {
-            panic!("password form is accepted");
-        };
         assert_eq!(
-            input.credential,
-            AdministratorCredential::PasswordFile("/run/password".into())
+            parse(&[&base[..], &password].concat()),
+            Some(Command::Init(InitAdminInput {
+                username: "admin".to_owned(),
+                display_name: "Admin".to_owned(),
+                password_file: "/run/password".into(),
+                identity: None,
+            }))
         );
-        assert_eq!(parse(&[&base[..], &oidc, &password].concat()), None);
+        assert_eq!(
+            parse(&[&base[..], &oidc, &password].concat()),
+            Some(Command::Init(InitAdminInput {
+                username: "admin".to_owned(),
+                display_name: "Admin".to_owned(),
+                password_file: "/run/password".into(),
+                identity: Some(OidcIdentity {
+                    issuer: "https://id.example.test".to_owned(),
+                    subject: "admin".to_owned(),
+                }),
+            }))
+        );
+        assert_eq!(parse(&[&base[..], &oidc].concat()), None);
         assert_eq!(parse(&[&base[..], &oidc[..2], &password].concat()), None);
         assert_eq!(parse(&base), None);
     }

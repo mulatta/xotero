@@ -1,7 +1,7 @@
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 
-use crate::domain::{ApiKeyId, Credential, LibraryId, NewAccount, Permissions, Principal, UserId};
+use crate::domain::{ApiKeyId, LibraryId, NewAccount, Permissions, Principal, UserId};
 use crate::password::PasswordHash;
 
 pub(super) fn principal_from_row(row: &PgRow) -> sqlx::Result<Principal> {
@@ -21,17 +21,14 @@ pub(super) fn principal_from_row(row: &PgRow) -> sqlx::Result<Principal> {
 
 pub(super) async fn create_personal_account(
     connection: &mut sqlx::PgConnection,
-    input: impl Into<NewAccount>,
+    input: NewAccount,
 ) -> sqlx::Result<(i64, i64)> {
     let NewAccount {
         username,
         display_name,
-        credential,
-    } = input.into();
-    let password_hash = match &credential {
-        Credential::Password(hash) => Some(hash.as_str()),
-        Credential::External(_) => None,
-    };
+        password,
+        identity,
+    } = input;
     let library: i64 =
         sqlx::query_scalar("insert into library(version,kind) values(0,'personal') returning id")
             .fetch_one(&mut *connection)
@@ -41,7 +38,7 @@ pub(super) async fn create_personal_account(
     )
     .bind(username)
     .bind(display_name)
-    .bind(password_hash)
+    .bind(password.as_str())
     .fetch_one(&mut *connection)
     .await?;
     sqlx::query("insert into personal_libraries(user_id,library_id) values($1,$2)")
@@ -49,7 +46,7 @@ pub(super) async fn create_personal_account(
         .bind(library)
         .execute(&mut *connection)
         .await?;
-    if let Credential::External(identity) = credential {
+    if let Some(identity) = identity {
         sqlx::query("insert into external_identities(issuer,subject,user_id) values($1,$2,$3)")
             .bind(identity.issuer)
             .bind(identity.subject)

@@ -120,15 +120,8 @@ begin
                select 1 from external_identities where user_id=target_id
                and issuer=identity_issuer and subject=identity_subject)) then
         result := 'noop';
-    elsif (change='unlink-identity' and exists(
-           select 1 from users where id=target_id and disabled_at is null
-           and password_hash is null) and
-           (select count(*) from external_identities where user_id=target_id)<=1)
-       or (target_reachable and (select count(*) from xotero_reachable_admins())<=1
-           and (change<>'unlink-identity' or (
-                (select count(*) from external_identities where user_id=target_id)<=1
-                and exists(select 1 from users where id=target_id
-                           and password_hash is null)))) then
+    elsif change<>'unlink-identity' and target_reachable
+       and (select count(*) from xotero_reachable_admins())<=1 then
         result := 'conflict';
     else
         case change
@@ -168,6 +161,15 @@ begin
     delete from authorization_codes where user_id=new.id;
     return null;
 end
+$$;
+
+CREATE FUNCTION public.xotero_has_sign_in_method(target_id bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+    select exists(select 1 from users u
+        join personal_libraries p on p.user_id=u.id
+        join library l on l.id=p.library_id and l.kind=p.library_kind
+        where u.id=target_id and l.kind='personal' and u.password_hash is not null)
 $$;
 
 CREATE FUNCTION public.xotero_item_text(data jsonb) RETURNS text
@@ -239,11 +241,7 @@ CREATE FUNCTION public.xotero_reachable_admins() RETURNS TABLE(user_id bigint)
     AS $$
     select a.user_id from instance_admins a
     join users u on u.id=a.user_id and u.disabled_at is null
-    join personal_libraries p on p.user_id=u.id
-    join library l on l.id=p.library_id and l.kind=p.library_kind
-    where l.kind='personal'
-      and (u.password_hash is not null
-           or exists(select 1 from external_identities e where e.user_id=u.id))
+    where xotero_has_sign_in_method(u.id)
 $$;
 
 CREATE FUNCTION public.xotero_sort_creator(data jsonb) RETURNS text

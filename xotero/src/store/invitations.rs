@@ -2,7 +2,7 @@ use sqlx::PgPool;
 
 use super::audit::{append_invitation, InvitationAction};
 use super::identity::create_personal_account;
-use crate::domain::{Credential, InvitationToken, NewAccount, UserId};
+use crate::domain::{InvitationToken, NewAccount, UserId};
 use crate::password::PasswordHash;
 
 pub struct Invited {
@@ -80,7 +80,8 @@ pub async fn accept_invitation(
         NewAccount {
             username,
             display_name,
-            credential: Credential::Password(password),
+            password,
+            identity: None,
         },
     )
     .await?;

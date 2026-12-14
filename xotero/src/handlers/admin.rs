@@ -7,7 +7,7 @@ use axum::{
 
 use super::caller::{caller, presented_access, sealed};
 use crate::domain::{
-    AdminAction, AdminAudit, CreateUser, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
+    AdminAction, AdminAudit, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
 use crate::error::database_failure;
 use crate::http::middleware::{buffered_body, BodyError};
@@ -39,7 +39,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, StatusCode> 
 
 fn parse(action: AdminAction, body: &[u8]) -> Result<store::AdminMutation, StatusCode> {
     match action {
-        AdminAction::Create => decode::<CreateUser>(body).map(store::AdminMutation::Create),
+        AdminAction::Create => Err(StatusCode::CONFLICT),
         AdminAction::Update => {
             let input: UpdateUser = decode(body)?;
             if input.display_name.is_none() && input.disabled.is_none() {
@@ -124,11 +124,6 @@ async fn handle(state: &AppState, request: Request) -> Response {
         Err(error) => return database_failure(&error, failure),
     };
     match guard.mutate(audit.subject, mutation).await {
-        Ok(store::AdminResult::Created { user, library }) => (
-            StatusCode::CREATED,
-            Json(serde_json::json!({"userID":user,"libraryID":library})),
-        )
-            .into_response(),
         Ok(store::AdminResult::Changed) => StatusCode::NO_CONTENT.into_response(),
         Ok(store::AdminResult::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(store::AdminResult::Conflict) => StatusCode::CONFLICT.into_response(),
@@ -159,18 +154,16 @@ mod tests {
     }
 
     #[test]
-    fn create_preserves_exact_identity_and_requires_mapping() {
-        let body =
-            br#"{"username":"new","displayName":"New","issuer":" issuer ","subject":"Subject"}"#;
-        let store::AdminMutation::Create(input) = parse(AdminAction::Create, body).unwrap() else {
-            panic!("wrong mutation");
-        };
-        assert_eq!(input.issuer, " issuer ");
-        assert_eq!(input.subject, "Subject");
-        assert!(parse(
-            AdminAction::Create,
-            br#"{"username":"new","displayName":"New"}"#
-        )
-        .is_err());
+    fn create_refuses_every_body() {
+        for body in [
+            r#"{"username":"new","displayName":"New","issuer":"https://id.example.test","subject":"new"}"#,
+            r#"{"username":"new","displayName":"New","password":"correct horse battery"}"#,
+            r#"{}"#,
+        ] {
+            assert!(matches!(
+                parse(AdminAction::Create, body.as_bytes()),
+                Err(StatusCode::CONFLICT)
+            ));
+        }
     }
 }

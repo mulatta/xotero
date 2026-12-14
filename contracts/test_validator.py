@@ -177,7 +177,7 @@ def copy_tree(tmp_path):
 def test_admin_proof_requires_receipt(tmp_path):
     contracts = copy_tree(tmp_path)
     script = tmp_path / "nix" / "checks" / "nixos-admin" / "web_admin.py"
-    receipt = 'receipts["supported_admin_user_create"]'
+    receipt = 'receipts["admin_user_create_refused"]'
     source = script.read_text()
     assert source.count(receipt) == 1
     script.write_text(source.replace(receipt, 'receipts["renamed_admin_user_create"]'))

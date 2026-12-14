@@ -362,41 +362,11 @@ impl AdminAction {
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct CreateUser {
-    #[serde(deserialize_with = "admin_text")]
-    pub username: String,
-    #[serde(deserialize_with = "admin_text")]
-    pub display_name: String,
-    #[serde(deserialize_with = "admin_text")]
-    pub issuer: String,
-    #[serde(deserialize_with = "admin_text")]
-    pub subject: String,
-}
-
-pub enum Credential {
-    External(ExternalIdentity),
-    Password(crate::password::PasswordHash),
-}
-
 pub struct NewAccount {
     pub username: String,
     pub display_name: String,
-    pub credential: Credential,
-}
-
-impl From<CreateUser> for NewAccount {
-    fn from(input: CreateUser) -> Self {
-        Self {
-            username: input.username,
-            display_name: input.display_name,
-            credential: Credential::External(ExternalIdentity {
-                issuer: input.issuer,
-                subject: input.subject,
-            }),
-        }
-    }
+    pub password: crate::password::PasswordHash,
+    pub identity: Option<ExternalIdentity>,
 }
 
 #[derive(serde::Deserialize)]

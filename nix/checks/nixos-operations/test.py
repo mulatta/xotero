@@ -20,16 +20,19 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "bfcec27bd6ff62e29c1232768995e4efbfd7c786910a4ee2d3294ccdcdc96da7f2"
-    "5b68b90db2bf42a2badb1df6b3abf9"
+    "6cdb707f5faf64a6c05c2d3d6c96e6d0ceb925531a7ddcc5e3518c56ee611544f2"
+    "85ceb3385c1d68ef01b588db983b9b"
 )
-catalog_checksum = "c67c9120b5d1c6ba5b950d22229cdc1799fb8709971b391976594418f2aa6c26"
+catalog_checksum = "02c216e701b838fc390e47982b0849fc985039c3b757ac60452636d7e43d46c5"
+init_password_file = "/tmp/xotero-init-password"
 init_args = (
     "init",
     "--username",
     "alice",
     "--display-name",
     "Alice",
+    "--password-file",
+    init_password_file,
     "--oidc-issuer",
     "https://id.example.test",
     "--oidc-subject",
@@ -390,6 +393,10 @@ def start_xotero():
 machine.wait_for_unit("postgresql.service")
 machine.wait_for_unit("rustfs.service")
 machine.succeed("aws s3 mb s3://zotero")
+machine.succeed(
+    f"printf %s {shlex.quote(passwords['alice'])} > {init_password_file} "
+    f"&& chown xotero {init_password_file} && chmod 400 {init_password_file}"
+)
 expected_state = f"[{migration_version}]|true"
 runtime_env = (
     "XOTERO_S3_REGION=us-east-1",

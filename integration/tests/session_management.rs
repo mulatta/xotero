@@ -392,7 +392,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
         }))
         .by(&api, &alice)
         .await;
-    assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
+    assert_eq!(created.status, StatusCode::CONFLICT, "{created:?}");
     let user = format!("/xotero/admin/users/{BOB}");
     for attempt in [
         call(Method::PATCH, &user).json(json!({"displayName": "Robert"})),
@@ -461,7 +461,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
                               'authority.unlink-identity', 'groups.list', 'groups.create', \
                               'groups.read', 'keys.list', 'keys.revoke')"
         )),
-        "11"
+        "10"
     );
 }
 

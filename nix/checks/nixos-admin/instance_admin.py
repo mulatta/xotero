@@ -22,6 +22,8 @@ databases = []
 processes = []
 logs = []
 receipts = {}
+owner_password = root / "owner-password"
+owner_password.write_text("the owner signs in with this password\n")
 
 
 def connect(database, **kwargs):
@@ -62,6 +64,7 @@ def init_admin(database, subject="owner"):
     return subprocess.run(
         [
             "xotero", "init", "--username", "owner", "--display-name", "Owner",
+            "--password-file", str(owner_password),
             "--oidc-issuer", "https://id.example.test", "--oidc-subject", subject,
         ],
         env={"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database},
@@ -145,14 +148,7 @@ def start(
 
 
 def reachable(database):
-    return sql(
-        database,
-        """select count(*) from instance_admins a
-        join users u on u.id=a.user_id and u.disabled_at is null
-        join personal_libraries p on p.user_id=u.id
-        join library l on l.id=p.library_id and l.kind=p.library_kind
-        where exists(select 1 from external_identities e where e.user_id=u.id)""",
-    )[0][0]
+    return sql(database, "select count(*) from xotero_reachable_admins()")[0][0]
 
 
 def wait_edges(database, predicate):
@@ -325,7 +321,8 @@ try:
     )
     sql(
         race,
-        "insert into users(id,username,display_name) values(202,'second','Second') returning id",
+        """insert into users(id,username,display_name,password_hash)
+        values(202,'second','Second','fixture-hash') returning id""",
     )
     sql(
         race,
@@ -354,7 +351,7 @@ try:
     for changes in [
         ("revoke-admin", "revoke-admin"),
         ("disable-user", "revoke-admin"),
-        ("unlink-identity", "disable-user"),
+        ("disable-user", "disable-user"),
     ]:
         sql(race, "update users set disabled_at=null returning id")
         sql(
@@ -426,21 +423,16 @@ try:
         )
         blocker.commit()
         outcomes = [future.result(timeout=25) for future in futures]
-    assert sorted(outcomes) == ["conflict", "success"], outcomes
+    assert outcomes == ["success", "success"], outcomes
     assert sql(race, "select count(*) from external_identities where user_id=303") == [
-        (1,)
+        (0,)
     ]
-    remaining = sql(race, "select subject from external_identities where user_id=303")[
-        0
-    ][0]
-    assert transition(303, "unlink-identity", "enabled-final", remaining) == "conflict"
-    sql(race, "update users set disabled_at=now() where id=303 returning id")
-    assert transition(303, "unlink-identity", "disabled-final", remaining) == "success"
-    assert transition(303, "unlink-identity", "absent-identity", remaining) == "noop"
-    receipts["last_enabled_identity_serialized"] = True
+    assert transition(303, "unlink-identity", "absent-identity", "identity-a") == "noop"
+    receipts["identities_are_not_a_sign_in_method"] = True
     assert transition(999, "revoke-admin", "missing") == "missing"
     survivor = sql(race, "select user_id from xotero_reachable_admins()")[0][0]
-    assert transition(survivor, "unlink-identity", "last-identity") == "conflict"
+    assert transition(survivor, "unlink-identity", "last-identity") == "success"
+    assert reachable(race) == 1
     assert transition(survivor, "disable-user", "last-enabled") == "conflict"
     assert transition(survivor, "revoke-admin", "last-role") == "conflict"
     assert transition(101, "disable-user", "already-disabled") in ("noop", "conflict")
@@ -468,6 +460,11 @@ try:
 
     sql(race, "update users set disabled_at=now() where id=202 returning id")
     sql(race, "update users set disabled_at=null where id=303 returning id")
+    sql(
+        race,
+        """insert into external_identities(issuer,subject,user_id)
+        values('https://id.example.test','identity-a',303) returning user_id""",
+    )
     sql(
         race,
         """insert into users(id,username,display_name) values
@@ -503,6 +500,7 @@ finally:
             process.wait(timeout=15)
     for name in databases:
         subprocess.run(["sudo", "-u", "postgres", "dropdb", name], check=True)
+    owner_password.unlink()
     root.rmdir()
     print(
         "CHECKPOINT13_CLEANUP "

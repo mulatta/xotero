@@ -122,6 +122,41 @@ def set_password(username, url):
     )
 
 
+def invite_and_accept(username, display_name, url, lookup=None):
+    invited = subprocess.run(
+        [
+            "xotero",
+            "user",
+            "invite",
+            "--username",
+            username,
+            "--display-name",
+            display_name,
+        ],
+        env=os.environ | {"XOTERO_DATABASE_URL": url},
+        stdout=subprocess.PIPE,
+        check=True,
+        text=True,
+    ).stdout
+    token = next(
+        line.split("#", 1)[1]
+        for line in invited.splitlines()
+        if line.startswith("link: /xotero/auth/accept#")
+    )
+    secrets.extend((token, password(username)))
+    status, body, _ = call(
+        "POST",
+        "/xotero/auth/accept",
+        body={"token": token, "password": password(username)},
+    )
+    assert status == 204, (username, status, body)
+    return (lookup or sql)(
+        """select u.id,p.library_id from users u
+        join personal_libraries p on p.user_id=u.id where u.username=%s""",
+        (username,),
+    )[0]
+
+
 def access_hash(session):
     return hashlib.sha256(session.access.encode()).digest()
 
@@ -296,6 +331,8 @@ try:
     for user in ("owner", "second"):
         set_password(user, database_url)
     operator = sign_in()
+    accounts = "select (select count(*) from users), (select count(*) from library)"
+    before_refusal = sql(accounts)
     status, body, headers = request(
         "POST",
         "/xotero/admin/users",
@@ -307,20 +344,23 @@ try:
             "subject": "provisioned",
         },
     )
-    assert status == 201, ("checkpoint15 supported admin user create", status, body)
-    created = json.loads(body)
-    assert set(created) == {"userID", "libraryID"}
-    assert created["userID"] > 0 and created["libraryID"] != 1
+    assert status == 409 and body == b"", ("admin user create is refused", status, body)
+    assert headers["Cache-Control"] == "no-store"
+    assert sql(accounts) == before_refusal
     assert sql(
-        "select library_id from personal_libraries where user_id=%s",
-        (created["userID"],),
-    ) == [(created["libraryID"],)]
-    receipts["supported_admin_user_create"] = True
-    set_password("provisioned", database_url)
-    admin_receipts = {"api_provisioned_isolated_library": True}
+        """select outcome::text,actor_user_id from audit_events
+        where action='admin.create-user'"""
+    ) == [("denied", 101)]
+    receipts["admin_user_create_refused"] = True
+    user_id, library_id = invite_and_accept("provisioned", "Provisioned", database_url)
+    created = {"userID": user_id, "libraryID": library_id}
+    assert created["userID"] > 0 and created["libraryID"] != 1
+    admin_receipts = {"invited_isolated_library": True}
     target = created["userID"]
     target_path = "/xotero/admin/users/" + str(target)
     identity = {"issuer": "https://id.example.test", "subject": "provisioned"}
+    status, body, _ = request("POST", target_path + "/identities", operator, body=identity)
+    assert status == 204, ("an identity links to an account with a password", status, body)
     extra_identity = {
         "issuer": "https://id.example.test",
         "subject": "second-exact-identity",
@@ -2507,14 +2547,16 @@ try:
     assert admin("DELETE", target_path + "/identities", extra_identity)[0] == 204
     assert admin("DELETE", target_path + "/identities", extra_identity)[0] == 204
     keyless_identity = {"issuer": "https://id.example.test", "subject": "keyless"}
-    status, body, _ = admin(
-        "POST",
-        "/xotero/admin/users",
-        {"username": "keyless", "displayName": "Keyless", **keyless_identity},
-    )
-    assert status == 201, (status, body)
-    keyless_path = "/xotero/admin/users/" + str(json.loads(body)["userID"])
-    assert admin("DELETE", keyless_path + "/identities", keyless_identity)[0] == 409
+    keyless = sql(
+        """with l as (insert into library(version,kind) values(0,'personal') returning id),
+        u as (insert into users(username,display_name) values('keyless','Keyless') returning id),
+        p as (insert into personal_libraries(user_id,library_id)
+              select u.id,l.id from u,l returning user_id)
+        select user_id from p"""
+    )[0][0]
+    keyless_path = "/xotero/admin/users/" + str(keyless)
+    assert admin("POST", keyless_path + "/identities", keyless_identity)[0] == 204
+    assert admin("PUT", keyless_path + "/instance-admin", {"enabled": True})[0] == 409
     admin_receipts["strict_contract_exact_mapping_conflict_atomic_create"] = True
 
     assert admin("PUT", target_path + "/instance-admin", {"enabled": True})[0] == 204
@@ -2563,10 +2605,12 @@ try:
     assert refused(admin("GET", "/xotero/admin/users", session=disabled))
     assert session_revoked(disabled)
     assert admin("PATCH", keyless_path, {"disabled": True})[0] == 204
-    assert admin("DELETE", keyless_path + "/identities", keyless_identity)[0] == 204
     assert admin("PATCH", keyless_path, {"disabled": False})[0] == 409
     assert admin("PUT", keyless_path + "/instance-admin", {"enabled": True})[0] == 409
+    assert admin("DELETE", keyless_path + "/identities", keyless_identity)[0] == 204
     assert admin("POST", keyless_path + "/identities", keyless_identity)[0] == 204
+    assert admin("PATCH", keyless_path, {"disabled": False})[0] == 409
+    set_password("keyless", database_url)
     assert admin("PATCH", keyless_path, {"disabled": False})[0] == 204
     assert (
         request(
@@ -2909,11 +2953,14 @@ try:
             "owner",
             "--display-name",
             "Owner",
+            "--password-file",
+            "/dev/stdin",
             "--oidc-issuer",
             "https://id.example.test",
             "--oidc-subject",
             "owner",
         ],
+        input=password("owner").encode(),
         env=environment,
         check=True,
     )
@@ -2952,21 +2999,13 @@ try:
         "select count(*) from audit_events where action='bootstrap.instance-admin' and outcome='success'"
     ) == [(1,)]
 
-    set_password("owner", "postgres://xotero@127.0.0.1/" + sequence_database)
     sequence_owner = sign_in(user_id=initial_admin, lookup=sequence_sql)
-    sequence_status, sequence_body, _ = request(
-        "POST",
-        "/xotero/admin/users",
-        sequence_owner,
-        body={
-            "username": "after-bootstrap",
-            "displayName": "After Bootstrap",
-            "issuer": "https://id.example.test",
-            "subject": "after-bootstrap",
-        },
+    generated_after_bootstrap, _ = invite_and_accept(
+        "after-bootstrap",
+        "After Bootstrap",
+        "postgres://xotero@127.0.0.1/" + sequence_database,
+        lookup=sequence_sql,
     )
-    assert sequence_status == 201, (sequence_status, sequence_body)
-    generated_after_bootstrap = json.loads(sequence_body)["userID"]
     assert generated_after_bootstrap > deleted_highwater, (
         deleted_highwater,
         generated_after_bootstrap,
@@ -2981,7 +3020,7 @@ try:
     admin_receipts["renamed_sequence_real_bootstrap_preserves_deleted_highwater"] = {
         "deleted_generated_id": deleted_highwater,
         "bootstrap_id": initial_admin,
-        "next_supported_admin_id": generated_after_bootstrap,
+        "next_invited_id": generated_after_bootstrap,
     }
     server.send_signal(signal.SIGINT)
     assert server.wait(timeout=15) == 0

@@ -20,6 +20,7 @@ pub const OWNER_USERNAME: &str = "owner";
 pub const OWNER_DISPLAY_NAME: &str = "Owner";
 pub const OIDC_ISSUER: &str = "https://id.example.test";
 pub const OIDC_SUBJECT: &str = "owner-subject";
+const OWNER_INITIAL_PASSWORD: &str = "the owner starts with this password";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ServerConfig {
@@ -247,10 +248,12 @@ impl<'s> Server<'s> {
                  alter table library alter column id restart with {OWNER_LIBRARY}"
             ),
         );
+        let password = write(&tenant.dir, "owner-password", OWNER_INITIAL_PASSWORD);
         run(
             xotero(services, &tenant, &config, free_port())
                 .args(["init", "--username", OWNER_USERNAME])
                 .args(["--display-name", OWNER_DISPLAY_NAME])
+                .args(["--password-file", &password])
                 .args(["--oidc-issuer", OIDC_ISSUER, "--oidc-subject", OIDC_SUBJECT]),
             &log,
         )
