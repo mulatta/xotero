@@ -616,7 +616,7 @@ impl FileRegistrationOutcome {
         let access = proof.access;
         if !matches!(
             proof.context.credential,
-            RequestCredential::WebSession { .. }
+            RequestCredential::WebSession { .. } | RequestCredential::Session(_)
         ) {
             return Ok(Self::Denied);
         }

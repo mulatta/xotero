@@ -185,8 +185,10 @@ pub(crate) async fn file_post(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let web_session = matches!(authorizer, store::UploadAuthorizer::WebSession { .. });
-    let rename = web_session
-        && !if_none_match
+    let rename = matches!(
+        authorizer,
+        store::UploadAuthorizer::WebSession { .. } | store::UploadAuthorizer::Session(_)
+    ) && !if_none_match
         && if_match
             .as_ref()
             .is_some_and(|want| want.eq_ignore_ascii_case(&md5));

@@ -1901,3 +1901,73 @@ async fn parent_links_choose_a_registered_attachment_in_the_same_library() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_session_renames_a_stored_attachment_without_a_new_upload() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    let session = password_session(&server, OWNER_USERNAME).await;
+    let path = file_path(ATTACHMENT);
+    let md5 = md5_hex(HELLO);
+    let size = HELLO.len().to_string();
+    let rename = |md5: &str, filename: &str, size: &str, mtime: &str| {
+        api.post(&path).header("If-Match", md5).form(&[
+            ("md5", md5),
+            ("filename", filename),
+            ("filesize", size),
+            ("mtime", mtime),
+        ])
+    };
+
+    let stored = current(&server);
+    let keyed = rename(&md5, "renamed.pdf", &size, "1700000000001")
+        .key(&owner())
+        .send()
+        .await;
+    assert_eq!(keyed.status, StatusCode::OK, "{keyed:?}");
+    assert!(keyed.json().get("exists").is_none(), "{keyed:?}");
+    assert!(keyed.json()["uploadKey"].is_string(), "{keyed:?}");
+    assert_eq!(current(&server), stored);
+    assert_eq!(listed_data(&api, ATTACHMENT).await["filename"], "t.pdf");
+
+    let pending = pending_count(&server, "true");
+    let renamed = rename(&md5, "renamed.pdf", &size, "1700000000001")
+        .bearer(&session.access)
+        .send()
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{renamed:?}");
+    assert_eq!(renamed.json(), json!({"exists": 1}));
+    let version = LibraryVersion::new(stored.get() + 1);
+    assert_eq!(renamed.version(), Ok(version));
+    assert_eq!(current(&server), version);
+    let data = listed_data(&api, ATTACHMENT).await;
+    assert_eq!(data["filename"], "renamed.pdf", "{data}");
+    assert_eq!(data["md5"], md5.as_str(), "{data}");
+    assert_eq!(data["mtime"], 1_700_000_000_001_i64, "{data}");
+    assert_eq!(pending_count(&server, "true"), pending);
+
+    let stale_md5 = "0".repeat(32);
+    let stale = rename(&stale_md5, "unwanted.pdf", &size, "1700000000002")
+        .bearer(&session.access)
+        .send()
+        .await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED, "{stale:?}");
+    assert_eq!(stale.version(), Ok(version));
+    let wrong_size = rename(&md5, "unwanted.pdf", "4", "1700000000002")
+        .bearer(&session.access)
+        .send()
+        .await;
+    assert_eq!(wrong_size.status, StatusCode::BAD_REQUEST, "{wrong_size:?}");
+    let repeated = rename(&md5, "renamed.pdf", &size, "1700000000002")
+        .key(&session.access)
+        .send()
+        .await;
+    assert_eq!(repeated.status, StatusCode::OK, "{repeated:?}");
+    assert_eq!(repeated.json(), json!({"exists": 1}));
+    assert_eq!(repeated.version(), Ok(version));
+    assert_eq!(current(&server), version);
+    assert_eq!(pending_count(&server, "true"), pending);
+    assert_served(&server, ATTACHMENT, HELLO).await;
+}
