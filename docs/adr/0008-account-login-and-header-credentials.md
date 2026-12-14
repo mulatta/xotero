@@ -47,10 +47,13 @@ because it accepts only the cookie. No request to the API carried a cookie.
   and xotero checks them in PostgreSQL on every request, so disabling an
   account or revoking a session takes effect at once. A refresh rotates the
   refresh token.
-- An access token lasts 10 minutes. A refresh token lasts 1 day, or 30
-  days with "Remember this device". A refresh token that is presented a
-  second time revokes its session, because one of the two presenters stole
-  it.
+- An access token lasts 10 minutes. A session lasts 1 day, or 30 days
+  with "Remember this device", counted from the login. A refresh rotates
+  the tokens and does not extend the session, so the user logs in again
+  when it ends. A refresh token that is presented a second time revokes
+  its session, because one of the two presenters stole it. Within 30
+  seconds of being spent it is only refused, so two tabs that renew
+  together do not end the session.
 - A browser and an MCP client authenticate with a session. They never
   hold an API key.
 - A user creates an API key after login and chooses its permissions and its
