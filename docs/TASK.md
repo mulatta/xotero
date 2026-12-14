@@ -16,13 +16,18 @@ the work goes in this order.
 3. The upload change, one step at a time, with item validation beside
    it. Only one of the two changes the contract data at a time.
 4. The rest of the browser check cost work.
-5. The Quint model and the seeded concurrent writes.
+5. The seeded concurrent writes and the model of library versions under
+   them.
 6. The alpha review, on code that holds all three changes.
 
 Stages 1 and 2 of the login change touch no browser journey and can run
 beside the upload change. Step 2 of the upload change merges the authority
 locks, which read the web session. Land it before P13 of the login change removes that
 session.
+
+The Quint tooling shares no file with these steps and can start at any
+time. The upload model is written while the login change is in its
+browser stages, so that it exists before upload step 7 is designed.
 
 Request logging, the synthetic library and the Reader reproduction share
 no file with these steps and can run at any time. The Reader
@@ -133,9 +138,10 @@ have to collect its upload evidence again after the upload change.
    investigation below.
 2. Scale the same generator to the large library and PDF cases after
    recording the small case. Keep these runs outside routine PR checks.
-3. Model upload registration and retirement in Quint after the upload
-   change above. Replay counterexamples in the sandbox. In parallel, add
-   seeded concurrent writes against the same rows and retain small
+3. Add Quint with a first small model of library versions. Then model
+   upload registration and retirement before step 7 of the upload change
+   is designed, and replay counterexamples in the sandbox. Add seeded
+   concurrent writes against the same rows and retain small
    reproductions for CI.
 
 These [proposed checks](ROADMAP.md#large-libraries-and-concurrent-writes)
