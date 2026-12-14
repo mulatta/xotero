@@ -121,6 +121,9 @@ have to collect its upload evidence again after the upload change.
 7. Decide whether to split the browser check and the operations check by
    fixture group. See the
    [browser check plan](ROADMAP.md#browser-check-cost).
+8. Move the database rejection subtests of the operations check into the
+   integration tests. This shares no file with the login change and can
+   run beside it.
 
 ### Additional checks before alpha
 

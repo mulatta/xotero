@@ -408,6 +408,13 @@ parallel, so the slower one decides when both finish.
   and each further VM boots for about 26 s. More vCPUs do not shorten the
   operations check. Its time goes to `aws` calls, `psql` calls and waits on
   timeouts.
+- [ ] Move the database rejection subtests of the operations check into
+  the sandbox integration tests. They run the binary against PostgreSQL
+  and need no systemd unit, so the VM adds nothing to them. In one CI run
+  of about 308 s, "incompatible databases are rejected before writes or
+  listening" took 99 s and "relations outside public also prevent baseline
+  installation" took 19 s. The installation retry subtests beside them are
+  candidates on the same ground. Measure the check again after the move.
 - [ ] Collect the [comparison measurements](TESTING.md#browser-check-comparison)
   after each change to the suite. Report cache hits separately.
 
