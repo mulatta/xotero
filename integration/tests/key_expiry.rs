@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Response};
 use crate::support::ids::{ApiToken, Library};
 use crate::support::seed;
-use crate::support::server::{Server, OWNER};
+use crate::support::server::{Server, OWNER, OWNER_USERNAME};
+use crate::support::sessions::password_session;
 
 const KEYS: &str = "/xotero/me/keys";
 
@@ -25,7 +26,7 @@ fn with_expiry(name: &str, expires: Value) -> Value {
 }
 
 async fn issue(api: &Api, issuer: &ApiToken, body: &Value) -> Response {
-    api.post(KEYS).key(issuer).json(body).send().await
+    api.post(KEYS).bearer(issuer).json(body).send().await
 }
 
 async fn issued(api: &Api, issuer: &ApiToken, body: &Value) -> (i64, ApiToken, Value) {
@@ -43,16 +44,16 @@ fn same_instant(server: &Server, reported: &Value, expected: &str) -> bool {
 }
 
 async fn listed(api: &Api, issuer: &ApiToken) -> Vec<Value> {
-    let response = api.get(KEYS).key(issuer).send().await;
+    let response = api.get(KEYS).bearer(issuer).send().await;
     assert_eq!(response.status, StatusCode::OK, "{response:?}");
     response.json().as_array().expect("key list").clone()
 }
 
 #[tokio::test]
 async fn issued_keys_report_the_expiry_their_user_chose() {
-    let (server, keys) = seed::key_auth_server().await;
+    let (server, _) = seed::key_auth_server().await;
     let api = server.api();
-    let issuer = &keys.owner.token;
+    let issuer = &password_session(&server, OWNER_USERNAME).await.access;
 
     let (default_id, default, default_expiry) =
         issued(&api, issuer, &request("Default expiry")).await;
@@ -100,8 +101,9 @@ async fn issued_keys_report_the_expiry_their_user_chose() {
 
 #[tokio::test]
 async fn past_or_malformed_expiry_issues_nothing() {
-    let (server, keys) = seed::key_auth_server().await;
+    let (server, _) = seed::key_auth_server().await;
     let api = server.api();
+    let issuer = password_session(&server, OWNER_USERNAME).await.access;
     let count = "select count(*) from api_keys";
     let before = server.sql(count);
 
@@ -113,12 +115,7 @@ async fn past_or_malformed_expiry_issues_nothing() {
         json!(1_900_000_000),
         json!({}),
     ] {
-        let refused = issue(
-            &api,
-            &keys.owner.token,
-            &with_expiry("Refused", expires.clone()),
-        )
-        .await;
+        let refused = issue(&api, &issuer, &with_expiry("Refused", expires.clone())).await;
         assert_eq!(
             refused.status,
             StatusCode::BAD_REQUEST,
@@ -132,7 +129,7 @@ async fn past_or_malformed_expiry_issues_nothing() {
 async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
     let (server, keys) = seed::key_auth_server().await;
     let api = server.api();
-    let issuer = &keys.owner.token;
+    let issuer = &password_session(&server, OWNER_USERNAME).await.access;
     let (expired_id, expired, _) = issued(
         &api,
         issuer,
@@ -158,13 +155,6 @@ async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
             "{path}"
         );
     }
-    let refused = issue(&api, &expired, &request("From expired")).await;
-    let revoked = issue(&api, &keys.revoked.token, &request("From revoked")).await;
-    assert_eq!(
-        (refused.status, refused.body),
-        (revoked.status, revoked.body)
-    );
-
     let rows = listed(&api, issuer).await;
     let row = rows
         .iter()
@@ -173,7 +163,7 @@ async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
     assert!(row["expiresAt"].is_string(), "{row}");
     assert_eq!(row["revokedAt"], Value::Null, "{row}");
 
-    for token in [&never, issuer] {
+    for token in [&never, &keys.owner.token] {
         let read = api.get(&items).key(token).send().await;
         assert_eq!(read.status, StatusCode::OK, "{read:?}");
     }

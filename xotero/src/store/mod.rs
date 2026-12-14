@@ -45,7 +45,7 @@ pub use identity::{
     administrator_initialized, authenticate_api_key, initialize_administrator, recovery_principal,
     set_password,
 };
-pub use keys::{admin_key_guard, deny_key, key_guard, ApiKeyTarget};
+pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard};
 pub use mutation_authority::MutationProof;
 pub use objects::{
     child_metadata, collection_counts, delete, library_envelope, listing_snapshot, objects,

@@ -870,7 +870,6 @@ try:
             hashlib.sha256(managed_key["token"].encode()).hexdigest().encode()
             not in body
         )
-    assert key_api("GET", credential=managed_key["token"])[0] == 200
     assert (
         key_api(
             "GET", "/users/" + str(target) + "/items", credential=managed_key["token"]
@@ -882,7 +881,10 @@ try:
         request("GET", "/users/" + str(target) + "/items", ordinary, ordinary_csrf)[0]
         == 403
     )
-    child = mint(key_scope, credential=managed_key["token"])
+    child = mint(key_scope)
+    widened = json.loads(json.dumps(key_scope))
+    widened["user"]["write"] = True
+    stronger = mint(widened, name="Unrelated stronger same-user key")
     for payload in (
         {},
         {"name": "Missing scope"},
@@ -890,21 +892,27 @@ try:
         {"name": "Null", "access": None},
         {"name": "Unknown", "access": key_scope, "userID": 101},
     ):
-        assert (
-            key_api("POST", payload=payload, credential=managed_key["token"])[0] == 400
+        assert key_api("POST", payload=payload)[0] == 400
+    keys_before = sql("select count(*), count(revoked_at) from api_keys")
+    baseline = sql("select coalesce(max(id),0) from audit_events")[0][0]
+    for method, path, payload in (
+        ("GET", "/xotero/me/keys", None),
+        ("POST", "/xotero/me/keys", {"name": "From a key", "access": key_scope}),
+        ("DELETE", "/xotero/me/keys/" + str(child["id"]), None),
+    ):
+        status, body, _ = key_api(
+            method, path, payload, credential=managed_key["token"]
         )
-    widened = json.loads(json.dumps(key_scope))
-    widened["user"]["write"] = True
-    stronger = mint(widened, name="Unrelated stronger same-user key")
-    assert (
-        key_api(
-            "POST",
-            payload={"name": "Widen", "access": widened},
-            credential=managed_key["token"],
-        )[0]
-        == 403
-    )
-    assert key_api("GET", "/keys/current", credential=stronger["token"])[0] == 200
+        assert status == 403 and b"token" not in body, (method, status, body)
+    assert sql("select count(*), count(revoked_at) from api_keys") == keys_before
+    assert sql(
+        "select action::text,outcome::text from audit_events where id>%s order by id",
+        (baseline,),
+    ) == [
+        ("keys.list", "denied"),
+        ("keys.create", "denied"),
+        ("keys.revoke", "denied"),
+    ]
     for path in ("/xotero/me/keys", target_path + "/keys"):
         assert request(
             "GET", path, extra=[("Zotero-API-Key", "fixture-admin-recovery")]
@@ -958,40 +966,8 @@ try:
         key_api("POST", "/groups/707/items", [], credential=member_explicit["token"])[0]
         == 200
     )
-    before = (
-        sql("select count(*) from api_keys"),
-        sql("select count(*) from api_key_user_permissions"),
-        sql("select count(*) from api_key_all_groups_permissions"),
-        sql("select count(*) from api_key_group_permissions"),
-    )
-    baseline = sql("select coalesce(max(id),0) from audit_events")[0][0]
-    rejected = key_api(
-        "POST",
-        payload={"name": "Policy escape", "access": individual},
-        credential=all_key["token"],
-    )
-    assert rejected[0] == 403 and b"token" not in rejected[1], rejected[:2]
-    assert (
-        sql("select count(*) from api_keys"),
-        sql("select count(*) from api_key_user_permissions"),
-        sql("select count(*) from api_key_all_groups_permissions"),
-        sql("select count(*) from api_key_group_permissions"),
-    ) == before
-    assert sql(
-        """select actor_user_id,subject_user_id,action::text,outcome::text
-        from audit_events where id>%s""",
-        (baseline,),
-    ) == [(target, target, "keys.create", "denied")]
     individual["groups"]["individual"][0]["write"] = False
-    explicit_key = mint(individual, credential=all_key["token"])
-    assert (
-        key_api(
-            "POST",
-            payload={"name": "Future groups", "access": wildcard},
-            credential=explicit_key["token"],
-        )[0]
-        == 403
-    )
+    explicit_key = mint(individual)
     assert (
         key_api("GET", "/groups/707/items", credential=explicit_key["token"])[0] == 200
     )
@@ -1009,26 +985,11 @@ try:
     individual["groups"]["individual"][0]["write"] = True
     assert (
         key_api(
-            "POST",
-            payload={"name": "Current policy escape", "access": individual},
-            credential=all_key["token"],
-        )[0]
-        == 403
-    )
-    assert (
-        key_api(
             "POST", payload={"name": "Session policy escape", "access": individual}
         )[0]
         == 403
     )
     explicit_owner = mint(individual, cookies=jar, token=csrf)
-    inherited_explicit = mint(individual, credential=explicit_owner["token"])
-    assert (
-        key_api(
-            "POST", "/groups/707/items", [], credential=inherited_explicit["token"]
-        )[0]
-        == 200
-    )
     assert (
         key_api("POST", "/groups/707/items", [], credential=explicit_owner["token"])[0]
         == 200
@@ -1043,12 +1004,6 @@ try:
         fixture.execute("update groups set owner_user_id=202 where id=707")
     assert (
         key_api("POST", "/groups/707/items", [], credential=explicit_owner["token"])[0]
-        == 403
-    )
-    assert (
-        key_api(
-            "POST", "/groups/707/items", [], credential=inherited_explicit["token"]
-        )[0]
         == 403
     )
     sql("delete from group_memberships where group_id=707 and user_id=%s", (target,))
@@ -1136,7 +1091,7 @@ try:
         (None, {}, None, 401),
         (None, ordinary, "0" * 64, 403),
         ("fixture-admin-recovery", {}, None, 403),
-        ("unknown-key", {}, None, 401),
+        ("unknown-key", {}, None, 403),
     ):
         with contextlib.closing(
             http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)

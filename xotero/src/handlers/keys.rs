@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use super::web_session::{digest, session_proof};
 use crate::domain::{
     Access, AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions,
-    RequestContext, TokenKind, UserId,
+    RequestContext, TokenKind, UserId, WebSessionProof,
 };
 use crate::error::{database_failure, server_error};
 use crate::http::headers::singleton;
@@ -94,17 +94,19 @@ async fn denied(
     state: &AppState,
     audit: &AdminAudit,
     action: KeyAction,
-    target: store::ApiKeyTarget,
+    target: Option<ApiKeyId>,
     status: StatusCode,
 ) -> Response {
-    let target = match target {
-        store::ApiKeyTarget::Named(key) => Some(key),
-        store::ApiKeyTarget::None | store::ApiKeyTarget::Current => None,
-    };
     match store::deny_key(&state.pool, audit, action, target).await {
         Ok(()) => status.into_response(),
         Err(error) => database_failure(&error, failure),
     }
+}
+
+enum Proof {
+    Admin(WebSessionProof),
+    Manager(KeyProof),
+    OwnKey([u8; 32]),
 }
 
 fn denial_status(denial: store::AdminDenial) -> StatusCode {
@@ -173,14 +175,10 @@ async fn handle(state: &AppState, request: Request, access: Option<String>) -> R
         Ok(audit) => audit,
         Err(error) => return database_failure(&error, failure),
     };
-    let mut target = if current {
-        store::ApiKeyTarget::Current
-    } else {
-        store::ApiKeyTarget::None
-    };
+    let mut target = None;
     if let Some(raw) = raw_key {
         target = match raw.parse().ok().and_then(ApiKeyId::new) {
-            Some(key) => store::ApiKeyTarget::Named(key),
+            Some(key) => Some(key),
             None => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
         };
     }
@@ -196,44 +194,43 @@ async fn handle(state: &AppState, request: Request, access: Option<String>) -> R
             &state.config.web_origin,
             parts.method != Method::GET,
         )
-        .map(KeyProof::Session)
+        .map(Proof::Admin)
     } else if let Some(token) = access {
         AccessToken::parse(&token)
-            .map(KeyProof::Access)
+            .map(|token| Proof::Manager(KeyProof::Access(token)))
             .ok_or(StatusCode::UNAUTHORIZED)
-    } else if parts.headers.contains_key("zotero-api-key") {
+    } else if current {
         match singleton(&parts.headers, "zotero-api-key") {
             Some(token) => {
                 let hash = digest(token);
                 if state.config.recovery_permissions(&hash).is_some() {
                     Err(StatusCode::FORBIDDEN)
                 } else {
-                    Ok(KeyProof::Database(hash))
+                    Ok(Proof::OwnKey(hash))
                 }
             }
             None => Err(StatusCode::UNAUTHORIZED),
         }
-    } else if current {
-        Err(StatusCode::UNAUTHORIZED)
+    } else if parts.headers.contains_key("zotero-api-key") {
+        Err(StatusCode::FORBIDDEN)
     } else {
         session_proof(
             &parts.headers,
             &state.config.web_origin,
             parts.method != Method::GET,
         )
-        .map(KeyProof::Session)
+        .map(|proof| Proof::Manager(KeyProof::Session(proof)))
     };
     let proof = match proof {
         Ok(proof) => proof,
         Err(status) => return denied(state, &audit, action, target, status).await,
     };
-    let guard = if admin {
-        let KeyProof::Session(proof) = &proof else {
-            return failure();
-        };
-        store::admin_key_guard(&state.pool, proof, &mut audit, target).await
-    } else {
-        store::key_guard(&state.pool, &proof, &mut audit, target, None).await
+    let guard = match &proof {
+        Proof::Admin(proof) => store::admin_key_guard(&state.pool, proof, &mut audit, target).await,
+        Proof::Manager(proof) => {
+            store::key_guard(&state.pool, proof, &mut audit, target, None).await
+        }
+        Proof::OwnKey(hash) => store::own_key_guard(&state.pool, hash, &mut audit).await,
     };
     let guard = match guard {
         Ok(Ok(guard)) => guard,
@@ -270,15 +267,17 @@ async fn handle(state: &AppState, request: Request, access: Option<String>) -> R
                 Ok(input) if input.valid(time::OffsetDateTime::now_utc()) => input,
                 _ => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
             };
-            let guard = match store::key_guard(&state.pool, &proof, &mut audit, target, Some(input))
-                .await
-            {
-                Ok(Ok(guard)) => guard,
-                Ok(Err(reason)) => {
-                    return denied(state, &audit, action, target, denial_status(reason)).await
-                }
-                Err(error) => return database_failure(&error, failure),
+            let Proof::Manager(proof) = &proof else {
+                return failure();
             };
+            let guard =
+                match store::key_guard(&state.pool, proof, &mut audit, target, Some(input)).await {
+                    Ok(Ok(guard)) => guard,
+                    Ok(Err(reason)) => {
+                        return denied(state, &audit, action, target, denial_status(reason)).await
+                    }
+                    Err(error) => return database_failure(&error, failure),
+                };
             use tokio::io::AsyncReadExt;
             let mut random = [0u8; 32];
             let Ok(mut rng) = tokio::fs::File::open("/dev/urandom").await else {
