@@ -228,7 +228,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
                     Err(busy) => return busy.into_response(),
                 };
             let input: CreateKey = match serde_json::from_slice::<CreateKey>(&bytes) {
-                Ok(input) if input.valid() => input,
+                Ok(input) if input.valid(time::OffsetDateTime::now_utc()) => input,
                 _ => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
             };
             let guard = match store::key_guard(&state.pool, &proof, &mut audit, target, Some(input))
@@ -270,7 +270,7 @@ mod tests {
         let groups = r#""groups":{"all":{"library":false,"write":false},"individual":[]}"#;
         let valid = format!(r#"{{"name":"Named","access":{{{user},{groups}}}}}"#);
         let parsed: CreateKey = serde_json::from_str(&valid).unwrap();
-        assert!(parsed.valid());
+        assert!(parsed.valid(time::OffsetDateTime::UNIX_EPOCH));
         for body in [
             r#"{"name":"Missing"}"#.to_owned(),
             format!(r#"{{"name":"Missing","access":{{{user}}}}}"#),

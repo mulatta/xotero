@@ -142,11 +142,14 @@ pub async fn recovery_principal<'e>(
     row.as_ref().map(principal_from_row).transpose()
 }
 
+pub(super) const LIVE_KEY: &str =
+    "k.revoked_at is null and (k.expires_at is null or k.expires_at>clock_timestamp())";
+
 pub async fn authenticate_api_key<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     token_hash: &[u8],
 ) -> sqlx::Result<Option<(ApiKeyId, Principal, Permissions)>> {
-    let row = sqlx::query(
+    let row = sqlx::query(&format!(
         "select k.id as api_key_id, u.id as user_id, u.username, u.display_name, pl.library_id, \
                 p.library, p.notes, p.write, p.files \
          from api_keys k \
@@ -154,9 +157,9 @@ pub async fn authenticate_api_key<'e>(
          join personal_libraries pl on pl.user_id = u.id \
          join library l on l.id = pl.library_id and l.kind = pl.library_kind \
          join api_key_user_permissions p on p.api_key_id = k.id \
-         where k.token_hash = $1 and k.revoked_at is null \
+         where k.token_hash = $1 and {LIVE_KEY} \
            and u.disabled_at is null and l.kind = 'personal'",
-    )
+    ))
     .bind(token_hash)
     .fetch_optional(executor)
     .await?;

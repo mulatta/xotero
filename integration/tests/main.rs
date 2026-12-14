@@ -7,6 +7,7 @@ mod groups;
 mod harness;
 mod history;
 mod items;
+mod key_expiry;
 mod keys;
 mod listing_conditions;
 mod login;

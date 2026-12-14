@@ -799,6 +799,7 @@ try:
         "name",
         "createdAt",
         "revokedAt",
+        "expiresAt",
         "access",
         "token",
     }
@@ -856,7 +857,8 @@ try:
         assert status == 200 and headers["Cache-Control"] == "no-store", (status, body)
         listed = json.loads(body)
         assert all(
-            set(row) == {"id", "name", "createdAt", "revokedAt", "access"}
+            set(row)
+            == {"id", "name", "createdAt", "revokedAt", "expiresAt", "access"}
             for row in listed
         )
         assert managed_key["id"] in [row["id"] for row in listed]

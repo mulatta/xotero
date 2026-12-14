@@ -328,7 +328,7 @@ impl KeyGuard<'_> {
 
     async fn metadata(&mut self, key: Option<ApiKeyId>) -> sqlx::Result<Vec<Value>> {
         let rows = sqlx::query(
-            "select k.id,k.name,k.created_at::text,k.revoked_at::text, \
+            "select k.id,k.name,k.created_at::text,k.revoked_at::text,k.expires_at::text, \
              p.library,p.notes,p.write,p.files, \
              coalesce(a.library,false) as all_library,coalesce(a.write,false) as all_write \
              from api_keys k join api_key_user_permissions p on p.api_key_id=k.id \
@@ -363,6 +363,7 @@ impl KeyGuard<'_> {
                 "id":id,"name":row.get::<String,_>("name"),
                 "createdAt":row.get::<String,_>("created_at"),
                 "revokedAt":row.get::<Option<String>,_>("revoked_at"),
+                "expiresAt":row.get::<Option<String>,_>("expires_at"),
                 "access":{"user":{
                     "library":row.get::<bool,_>("library"),"notes":row.get::<bool,_>("notes"),
                     "write":row.get::<bool,_>("write"),"files":row.get::<bool,_>("files")
@@ -399,12 +400,20 @@ impl KeyGuard<'_> {
             .creation
             .take()
             .ok_or_else(|| sqlx::Error::Protocol("validated creation required".into()))?;
+        let expires_at = input
+            .expiry
+            .resolve(time::OffsetDateTime::now_utc())
+            .map(|at| at.format(&time::format_description::well_known::Rfc3339))
+            .transpose()
+            .map_err(|_| sqlx::Error::Protocol("unformattable key expiry".into()))?;
         let id: i64 = sqlx::query_scalar(
-            "insert into api_keys(user_id,name,token_hash) values($1,$2,$3) returning id",
+            "insert into api_keys(user_id,name,token_hash,expires_at) \
+             values($1,$2,$3,$4::timestamptz) returning id",
         )
         .bind(self.user)
         .bind(input.name)
         .bind(hash.as_slice())
+        .bind(expires_at)
         .fetch_one(&mut *self.tx)
         .await?;
         let permissions = input.access.user;

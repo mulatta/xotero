@@ -20,10 +20,10 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "ac84566eae540caafe2bd4ebb3c3ca0636e0a99939f855ae8394dbcf0fb8648dac"
-    "9e8ff93d6341a158135905b4bba479"
+    "fa77b6b3666b5ccd388589a0f3f7f75a8f151b63e73a7710d7fd7f1f59491df7b5"
+    "180726c69bc7f4805c2d6a59075d64"
 )
-catalog_checksum = "d5c707c25d1c13c3a34997027bd81752030121c3453f8a380ec419b04c84ca64"
+catalog_checksum = "ca13c6929f2a4769f83f7b75339dd89e026e261c87f74e1e7062f0e76214f238"
 init_args = (
     "init",
     "--username",

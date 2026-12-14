@@ -352,6 +352,7 @@ CREATE TABLE public.api_keys (
     token_hash bytea NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
+    expires_at timestamp with time zone,
     CONSTRAINT api_keys_id_positive CHECK ((id > 0)),
     CONSTRAINT api_keys_name_nonempty CHECK ((btrim(name) <> ''::text)),
     CONSTRAINT api_keys_sha256_length CHECK ((octet_length(token_hash) = 32))

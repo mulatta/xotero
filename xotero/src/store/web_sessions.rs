@@ -3,6 +3,7 @@ use std::sync::Arc;
 use sqlx::{PgConnection, PgPool, Row};
 
 use super::audit::append_web;
+use super::identity::LIVE_KEY;
 use crate::domain::{ApiKeyId, Permissions, RequestContext, RequestCredential, WebSessionProof};
 
 pub use super::audit::WebSessionAction;
@@ -11,7 +12,7 @@ pub async fn authenticate_web_read<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     proof: Arc<WebSessionProof>,
 ) -> sqlx::Result<Option<(RequestContext, bool)>> {
-    let row = sqlx::query(
+    let row = sqlx::query(&format!(
         "select s.user_id, s.library_id, u.username, u.display_name, k.id as api_key_id, \
                 k.token_hash, p.library, p.notes, p.files, \
                 p.write, (s.csrf_hash=$4) is true as csrf_valid \
@@ -23,8 +24,8 @@ pub async fn authenticate_web_read<'e>(
          join library l on l.id=pl.library_id and l.kind=pl.library_kind and l.kind='personal' \
          join external_identities e on e.user_id=s.user_id and e.issuer=s.issuer and e.subject=s.subject \
          where s.token_hash=$1 and s.browser_hash=$2 and s.origin=$3 \
-           and s.revoked_at is null and k.revoked_at is null and s.expires_at>clock_timestamp()",
-    )
+           and s.revoked_at is null and {LIVE_KEY} and s.expires_at>clock_timestamp()",
+    ))
     .bind(proof.token.as_slice())
     .bind(proof.browser.as_slice())
     .bind(&proof.origin)
@@ -343,13 +344,13 @@ pub async fn logout_web_session(
         .bind(token.as_slice())
         .fetch_optional(&mut *tx)
         .await?;
-    let live: bool = sqlx::query_scalar(
+    let live: bool = sqlx::query_scalar(&format!(
         "select exists(select 1 from web_sessions s join api_keys k \
          on k.id=s.api_key_id and k.user_id=s.user_id \
          where s.token_hash=$1 and s.browser_hash=$2 and s.csrf_hash=$3 \
-         and s.revoked_at is null and k.revoked_at is null \
+         and s.revoked_at is null and {LIVE_KEY} \
          and s.expires_at>clock_timestamp() and k.id=$4 and s.origin=$5)",
-    )
+    ))
     .bind(token.as_slice())
     .bind(browser.as_slice())
     .bind(csrf.as_slice())
@@ -468,14 +469,14 @@ impl SessionCandidate {
     }
 
     async fn live(&self, conn: &mut PgConnection, proof: &WebSessionProof) -> sqlx::Result<bool> {
-        let live: bool = sqlx::query_scalar(
+        let live: bool = sqlx::query_scalar(&format!(
             "select exists(select 1 from web_sessions s join api_keys k \
              on k.id=s.api_key_id and k.user_id=s.user_id \
              where s.token_hash=$1 and s.browser_hash=$2 and s.origin=$3 \
              and s.user_id=$4 and s.library_id=$5 and s.issuer=$6 and s.subject=$7 \
-             and s.api_key_id=$8 and s.revoked_at is null and k.revoked_at is null \
+             and s.api_key_id=$8 and s.revoked_at is null and {LIVE_KEY} \
              and s.expires_at>clock_timestamp())",
-        )
+        ))
         .bind(proof.token.as_slice())
         .bind(proof.browser.as_slice())
         .bind(&proof.origin)
