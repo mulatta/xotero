@@ -172,7 +172,6 @@ in
   services.web-library = {
     enable = true;
     hostName = "localhost";
-    session = "login";
     inherit apiOrigin;
     storageOrigin = "http://127.0.0.1:${toString s3Port}";
     streaming = true;

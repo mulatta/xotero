@@ -65,7 +65,6 @@ testPkgs.testers.runNixOSTest {
         package = testPkgs.web-library;
         hostName = host;
         apiOrigin = "https://${apiHost}";
-        session = "login";
         inherit storageOrigin;
         streaming = true;
         includeUserGroups = false;

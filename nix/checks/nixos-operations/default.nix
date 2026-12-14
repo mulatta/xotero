@@ -34,7 +34,6 @@ testPkgs.testers.runNixOSTest {
       enable = true;
       hostName = "localhost";
       package = testPkgs.web-library;
-      session = "login";
       apiOrigin = "https://localhost:8191";
       storageOrigin = "http://restore:9000";
       includeUserGroups = false;

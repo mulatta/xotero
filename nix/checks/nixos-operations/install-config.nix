@@ -118,14 +118,13 @@ let
           enable = true;
           package = pkgs.hello;
           hostName = "library.example.test";
+          apiOrigin = "https://api.example.test";
+          storageOrigin = "https://storage.example.test";
         }
         // settings;
       }
     ];
-  webOnly = webLibrary {
-    apiOrigin = "https://api.example.test";
-    signInUrl = "https://api.example.test/oauth2/start";
-  };
+  webOnly = webLibrary { };
   rejectsWebLibrary =
     settings:
     !(builtins.tryEval
