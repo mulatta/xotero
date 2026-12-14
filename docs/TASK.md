@@ -19,9 +19,9 @@ the work goes in this order.
 5. The Quint model and the seeded concurrent writes.
 6. The alpha review, on code that holds all three changes.
 
-Steps 1 to 4 of the login change touch no browser journey and can run
+Stages 1 and 2 of the login change touch no browser journey and can run
 beside the upload change. Step 2 of the upload change merges the authority
-locks, which read the web session. Land it before login step 7 removes that
+locks, which read the web session. Land it before P13 of the login change removes that
 session.
 
 Request logging, the synthetic library and the Reader reproduction share
@@ -33,15 +33,34 @@ reproduction is easier once the logging and the library exist.
 The steps and their checks are in the
 [login plan](ROADMAP.md#account-login-and-header-credentials).
 
-0. Run the pinned Web Library with the standard header. Throwaway.
-1. Accounts, invitations and the login lock.
-2. Sessions and one place that resolves a credential.
-3. API keys with expiry.
-4. CORS, the stream credential and the file patch route on the data API.
-5. The login and account pages.
-6. The boot page and the browser journeys, in one layout.
-7. Removal of the cookie session, the gateway, the trusted proxy path and
-   two browser checks.
+The work lands as the pull requests below. Each one leaves the cookie
+session working. Only the last one removes it.
+
+| Stage | Change | Needs |
+| --- | --- | --- |
+| 1 | T0. Run the pinned Web Library with the standard header. Throwaway, no pull request | |
+| 1 | P2. Passwords on accounts, the first administrator from `xotero init`, the reset command | |
+| 1 | P3. API keys with expiry | P2, for the schema file |
+| 1 | P4. CORS on the data API | |
+| 1 | P5. The file patch route on the data API | P4, for the router file |
+| 2 | P6. Sessions: login, refresh, revocation, the login lock, "who am I" | P2 |
+| 2 | P7. Invitations | P6 |
+| 2 | P8. The stream takes a token in its first message | P6 |
+| 2 | P9. Keys issued, listed and revoked from a session | P3, P6 |
+| 3 | P10. The login page with the authorization code and PKCE | P6 |
+| 3 | P11. The account page | P9, P10 |
+| 4 | P12. The boot page and the browser journeys, in one layout | T0, P4, P5, P8, P10 |
+| 5 | P13. Removal of the cookie session, the gateway, the trusted proxy path and two browser checks | P12, upload step 2 |
+
+The plan had a change P1 that gathered credential checks into one place.
+It is dropped. The data API already resolves a credential in one function
+and accepts `Authorization: Bearer`. P6 adds the session token there.
+
+The schema lives in one file until alpha, so P2, P3 and P6 land one after
+another. P4, P5 and P6 edit the router and merge in that order. Within
+stage 1, P2 then P3 runs beside P4 then P5 and beside T0. After P6, the
+changes P7 to P10 are independent of each other. Stages 3 to 5 follow in
+order.
 
 Federated login follows alpha as a beta entry condition.
 

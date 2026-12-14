@@ -346,6 +346,26 @@ Steps 1 to 4 are verified in the sandbox integration tests. Steps 5 to 7
 need the browser check. Steps 1 to 3 follow in order. Step 4 is independent
 of them until the stream takes a session token.
 
+Settled details for the first changes:
+
+- The schema stays in one baseline file until alpha. No deployment holds
+  data yet.
+- Passwords are hashed with Argon2id. A password has 12 to 128 characters
+  and no rule about character classes.
+- A user logs in with the username. The comparison ignores case. An email
+  address is never the identifier.
+- `xotero init` and the reset command read the password from standard
+  input or a file, never from an argument. `xotero init` keeps its OIDC
+  arguments until the cookie session is removed.
+- An existing key keeps no expiry. A new key without a stated expiry gets
+  7 days, and an explicit `null` means no expiry. An expired key answers
+  like a revoked one and its row stays, so the account page can show it.
+- xotero sends the CORS headers itself, so a deployment without the NixOS
+  module behaves the same. Any origin is allowed, without credentials.
+- A session token carries a prefix that tells it from an API key, so one
+  lookup resolves a credential. A session has the full access of its
+  user.
+
 Not verified yet: a token swapped into a running Web Library page, the
 stream reconnecting after its token expires, notes, Reader annotations and
 group file uploads on the data API, a read-only credential, and a browser
