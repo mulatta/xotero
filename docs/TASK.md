@@ -37,9 +37,7 @@ the trusted proxy path and the browser checks that existed for them.
 
 The open items are independent of each other.
 
-1. Correct the contract entry for the personal file patch route, and
-   assert the response headers that keep the login and account entries
-   partly proven.
+1. Send a group file patch in a test and correct its contract entry.
 2. Show the time of the last password change and of a key's last use on
    the account page.
 3. Check a connection limit for the stream at the proxy.
