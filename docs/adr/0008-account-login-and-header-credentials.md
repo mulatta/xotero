@@ -56,6 +56,9 @@ because it accepts only the cookie. No request to the API carried a cookie.
   together do not end the session.
 - A browser and an MCP client authenticate with a session. They never
   hold an API key.
+- An API key cannot list, issue or revoke keys. Only a session manages
+  keys. A key may still revoke itself. Otherwise a key that expires could
+  issue one that does not.
 - A user creates an API key after login and chooses its permissions and its
   expiry: 7 days, 30 days, 3 months, 6 months, 1 year, a custom date or no
   expiry. The default is 7 days. An expired key is refused like a revoked
@@ -70,6 +73,10 @@ because it accepts only the cookie. No request to the API carried a cookie.
 - xotero serves the login page on its own origin. A UI sends the browser
   there and receives the session through an authorization code with PKCE.
   A password never passes through a UI on another site.
+- xotero hands a session only to a UI whose origin the deployer listed.
+  Without the list, a page on any site could borrow the real login page
+  and receive the session. The stream accepts connections from the same
+  list. A new UI therefore needs a change of the server's settings.
 - The first administrator is created by a server command. An administrator
   invites further users. Self-registration exists behind a setting that is
   off by default.
@@ -125,7 +132,9 @@ providers. Distribution to deployments without Nix waits until after alpha.
 These are proposed values. A review can change them without a new ADR.
 
 - An invitation is a link that the administrator hands to the user. The
-  user sets a password there.
+  user sets a password there. In alpha the administrator creates it with
+  a server command. It lasts 7 days and works once, and the account is
+  created when it is accepted.
 - A password reset in alpha is an administrator command.
 - The browser keeps the access token in memory and the refresh token in
   `sessionStorage`, or in `localStorage` with "Remember this device".
