@@ -7,24 +7,31 @@ from contextlib import contextmanager
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import (
+    SESSION_PATH,
+    api_path,
+    api_url,
+    check_read,
+    expire_session,
+    sign_in,
+    signing_in_as,
+)
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import (
     BrowserContext,
     Page,
     Response,
-    Route,
     WebSocket,
     expect,
     sync_playwright,
 )
 from streaming import (
     TOPIC,
-    expire_session,
     item_version,
     open_native_stream,
     rename,
     roll_back_item_update,
-    sign_in,
+    sign_in_to_library,
 )
 
 OWNER_TOPIC = "/users/202"
@@ -102,28 +109,17 @@ def check_handshakes(
 def sign_in_for_stream(page: Page, api_origin: str) -> None:
     page.goto(UI_ORIGIN)
     with page.expect_response(
-        lambda response: response.url == api_origin + "/xotero/web/session"
+        lambda response: response.url == api_origin + SESSION_PATH
         and response.request.method == "POST"
     ) as establishment:
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
     assert establishment.value.ok, establishment.value.status
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
 
 
 def sign_in_owner(page: Page, api_origin: str) -> None:
-    def login(route: Route) -> None:
-        request = route.request
-        if request.method == "POST":
-            route.continue_(
-                headers=request.headers | {"authorization": "Bearer fixture-owner-auth"}
-            )
-        else:
-            route.continue_()
-
-    session = api_origin + "/xotero/web/session"
-    page.route(session, login)
-    sign_in_for_stream(page, api_origin)
-    page.unroute(session, login)
+    with signing_in_as(page, api_origin, "owner"):
+        sign_in_for_stream(page, api_origin)
 
 
 def check_duplicate(page: Page, endpoint: str, topic: str, version: int) -> None:
@@ -146,9 +142,7 @@ def stream_updates(page: Page) -> list[dict[str, object]]:
 
 def check_delta(response: Response, item_key: str, title: str, version: int) -> None:
     assert response.ok, response.status
-    headers = response.request.all_headers()
-    assert "__Host-xotero-session=" in headers.get("cookie", "")
-    assert "authorization" not in headers and "zotero-api-key" not in headers
+    check_read(response.request, response.url.partition(api_path("/"))[0])
     assert int(response.headers["last-modified-version"]) == version
     assert any(
         item["key"] == item_key and item["data"]["title"] == title
@@ -159,7 +153,7 @@ def check_delta(response: Response, item_key: str, title: str, version: int) -> 
 def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
     path = "/xotero/web/stream"
     endpoint = f"wss://{api_origin.removeprefix('https://')}{path}"
-    api = api_origin + "/xotero/web/api"
+    api = api_url(api_origin)
     items = f"{api}{TOPIC}/items"
     item = f"{items}/{item_key}"
     owner_item = f"{api}{OWNER_TOPIC}/items/PRIVATE2"
@@ -170,12 +164,12 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
         browser = launch_browser(playwright, data)
         writer_context = browser.new_context(service_workers="block")
         writer = writer_context.new_page()
-        sign_in(writer, title)
+        sign_in_to_library(writer, title)
         initial = rename(writer, item, item_version(writer, item), initial_title)
 
         observer_context = browser.new_context(service_workers="block")
         session = observer_context.new_page()
-        sign_in(session, initial_title)
+        sign_in_to_library(session, initial_title)
         observer = observer_context.new_page()
         sockets: list[WebSocket] = []
         sent: list[dict[str, object]] = []
@@ -324,7 +318,7 @@ def check_disabled(api_origin: str, title: str) -> None:
                 response.url == api_origin + "/xotero/web/config" and response.ok
             )
         ) as config:
-            page.get_by_role("button", name="Sign in").click()
+            sign_in(page)
         assert config.value.json()["streamingApiUrl"] == ""
         expect(page.get_by_role("button", name="Sign out")).to_be_visible()
         expect(page.get_by_text(title, exact=True)).to_be_visible()

@@ -3,6 +3,7 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_url, sign_in
 from origin_links import UI_ORIGIN, launch_browser, open_stored_file, web_get
 from playwright.sync_api import APIRequestContext, Page, Route, expect, sync_playwright
 
@@ -89,16 +90,16 @@ if __name__ == "__main__":
         download = playwright.request.new_context()
         page = context.new_page()
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in", exact=True).click()
+        sign_in(page)
         key = check_parent_upload(
             page,
             download,
-            sys.argv[1] + "/xotero/web/api/users/101/items",
+            api_url(sys.argv[1], "/users/101/items"),
             PARENT,
             "First source",
             ("ATTACH22", "First source appendix"),
         )
-        file_url = f"{sys.argv[1]}/xotero/web/api/users/101/items/{key}/file"
+        file_url = f"{api_url(sys.argv[1])}/users/101/items/{key}/file"
         row = page.get_by_role("list", name="Attachments").locator(
             f'[data-key="{key}"]'
         )

@@ -5,6 +5,7 @@ import sys
 import tempfile
 from urllib.parse import quote
 
+from credentials import api_path, sign_in
 from origin_links import (
     UI_ORIGIN,
     NetworkResponse,
@@ -22,7 +23,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
-ITEMS_PATH = "/xotero/web/api/users/101/items"
+ITEMS_PATH = api_path("/users/101/items")
 SEARCH_URL = "https://translation.example.test/search"
 
 
@@ -113,7 +114,7 @@ def check_pmid(api_origin: str) -> None:
         context = browser.new_context(service_workers="block")
         page = context.new_page()
         page.goto(UI_ORIGIN + "/")
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
         add = page.get_by_role("button", name="Add By Identifier")
         field = page.get_by_role("dialog", name="Add By Identifier").get_by_role(
             "textbox"
@@ -146,7 +147,7 @@ def check_isbn(api_origin: str) -> None:
         browser = launch_browser(playwright, data)
         page = browser.new_page(service_workers="block")
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
 
         isbn = "9780000000019"
         title = "Local ISBN book"
@@ -241,7 +242,7 @@ def check_doi_arxiv(api_origin: str) -> None:
         browser = launch_browser(playwright, data)
         page = browser.new_page(service_workers="block")
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
         add_doi_arxiv(page, api_origin + ITEMS_PATH)
         browser.close()
 

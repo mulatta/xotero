@@ -93,6 +93,7 @@ testPkgs.testers.runNixOSTest {
       environment.etc."xotero-test/session_journeys.py".source = ./session_journeys.py;
       environment.etc."xotero-test/account_journeys.py".source = ./account_journeys.py;
       environment.etc."xotero-test/origin_links.py".source = ../nixos-web-library/origin_links.py;
+      environment.etc."xotero-test/credentials.py".source = ../nixos-web-library/credentials.py;
       environment.etc."xotero-test/journey_metrics.py".source = ../nixos-web-library/journey_metrics.py;
       environment.etc."xotero-test/web_assets.py".source = ../nixos-web-library/web_assets.py;
       environment.etc."xotero-test/pdf_reader.py".source = ../nixos-web-library/pdf_reader.py;

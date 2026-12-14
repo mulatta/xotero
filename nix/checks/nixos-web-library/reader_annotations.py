@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 
+from credentials import api_url, sign_in
 from origin_links import UI_ORIGIN, launch_browser, web_get
 from pdf_reader import (
     PDF_KEY,
@@ -18,7 +19,7 @@ from playwright.sync_api import Page, Response, expect, sync_playwright
 
 
 def check_annotations(popup: Page, api_origin: str) -> None:
-    items = f"{api_origin}/xotero/web/api/users/101/items"
+    items = f"{api_url(api_origin)}/users/101/items"
     deletions: list[list[str]] = []
     watch_item_deletions(popup, items, deletions)
     reader = popup.frame_locator(".reader-wrapper iframe")
@@ -153,7 +154,7 @@ def check_reader_tools(api_origin: str) -> None:
             service_workers="block", color_scheme="light", locale="en-US"
         )
         library.goto(UI_ORIGIN)
-        library.get_by_role("button", name="Sign in").click()
+        sign_in(library)
         with library.expect_popup() as opened:
             library.locator(f'[role="row"][data-key="{PDF_KEY}"]').get_by_text(
                 TITLE, exact=True

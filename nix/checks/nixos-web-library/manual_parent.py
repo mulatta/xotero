@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 
+from credentials import api_url
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from item_links import pick_book
@@ -227,7 +228,7 @@ if __name__ == "__main__":
         seed(22)
     with sync_playwright() as p, tempfile.TemporaryDirectory() as d:
         browser = launch_browser(p, d)
-        items = f"{api_origin}/xotero/web/api/{scope}/items"
+        items = f"{api_url(api_origin)}/{scope}/items"
         if group:
             viewer = sign_in_group_user(browser, api_origin, "viewer", 303)
             select_attachment(viewer, library, ATTACHMENT).click()

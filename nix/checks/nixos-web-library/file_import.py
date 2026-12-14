@@ -2,6 +2,7 @@ import subprocess
 import sys
 import tempfile
 
+from credentials import api_url, sign_in
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import FileChooser, Page, Response, expect, sync_playwright
 
@@ -112,7 +113,7 @@ def import_ris(page: Page, items_url: str) -> dict:
 
 
 def check_file_import(api_origin: str) -> None:
-    items_url = api_origin + "/xotero/web/api/users/101/items"
+    items_url = api_url(api_origin, "/users/101/items")
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
         page = browser.new_context(service_workers="block").new_page()
@@ -124,7 +125,7 @@ def check_file_import(api_origin: str) -> None:
                 and response.ok
             )
         ):
-            page.get_by_role("button", name="Sign in").click()
+            sign_in(page)
         import_ris(page, items_url)
         browser.close()
 

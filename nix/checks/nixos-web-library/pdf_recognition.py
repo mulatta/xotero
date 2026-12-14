@@ -5,9 +5,10 @@ import subprocess
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import CREDENTIAL_HEADERS, api_url, check_write, sign_in
 from group_navigation import sign_in_group_page, sign_in_group_user
 from guest_sql import sql
-from origin_links import CREDENTIALS, UI_ORIGIN, launch_browser, web_get
+from origin_links import UI_ORIGIN, launch_browser, web_get
 from playwright.sync_api import Page, Request, Response, Route, expect, sync_playwright
 
 RECOGNIZER = "https://recognizer.example.test/fixture/recognize"
@@ -122,7 +123,7 @@ def recognize(
     page: Page, api_origin: str, pdf: bytes, library_id: int, group: bool
 ) -> None:
     target = "groups/910" if group else "users/101"
-    api = api_origin + "/xotero/web/api/"
+    api = api_url(api_origin, "/")
     items = f"{api}{target}/items"
     denied: list[str] = []
     responses: list[Response] = []
@@ -131,7 +132,7 @@ def recognize(
 
     def check_submission(request: Request) -> None:
         headers = request.all_headers()
-        assert CREDENTIALS.isdisjoint(headers), headers.keys()
+        assert CREDENTIAL_HEADERS.isdisjoint(headers), headers.keys()
         label = "group" if group else "personal"
         payload = request.post_data_json
         assert isinstance(payload, dict)
@@ -184,7 +185,7 @@ def recognize(
         expect(library).to_have_attribute("aria-selected", "true")
     else:
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
     retrieve = page.get_by_title("Retrieve Metadata", exact=True)
     dialog = page.get_by_role("dialog", name="Metadata Retrieval")
 
@@ -353,11 +354,7 @@ def recognize(
         assert removed.value.status == 204, (removed.value.status, removed.value.text())
         guard = removed.value.request.header_value("if-unmodified-since-version")
         assert guard == str(parent["version"]), (guard, parent["version"])
-        headers = removed.value.request.all_headers()
-        assert CREDENTIALS & headers.keys() == {"cookie", "x-xotero-csrf"}
-        assert (
-            "__Host-xotero-session=" in headers["cookie"] and headers["x-xotero-csrf"]
-        )
+        check_write(removed.value.request)
         assert "key" not in parse_qs(
             urlsplit(removed.value.url).query, keep_blank_values=True
         )

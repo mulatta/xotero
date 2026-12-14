@@ -3,6 +3,7 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_url, proof_headers, signing_in_as, write_proof
 from native_stream import acknowledge, check_delta, update
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import (
@@ -16,7 +17,7 @@ from playwright.sync_api import (
     expect,
     sync_playwright,
 )
-from streaming import rename, sign_in
+from streaming import rename, sign_in_to_library
 
 TOPIC = "/users/404"
 EMPTY = "No items in this view"
@@ -58,21 +59,19 @@ def check_empty(response: APIResponse | Response) -> None:
 
 def create_book(page: Page, items: str) -> tuple[str, int]:
     status, version, payload = page.evaluate(
-        """async ({url, title}) => {
-            const csrfToken = sessionStorage.getItem("csrfToken");
-            if (!csrfToken) throw new Error("Missing writer CSRF token");
+        """async ({url, title, proof}) => {
             const response = await fetch(url, {
                 credentials: "include",
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "X-Xotero-CSRF": csrfToken,
+                    ...proof,
                 },
                 body: JSON.stringify([{itemType: "book", title}]),
             });
             return [response.status, response.headers.get("Last-Modified-Version"), await response.json()];
         }""",
-        {"url": items, "title": TITLE},
+        {"url": items, "title": TITLE, "proof": proof_headers(write_proof(page))},
     )
     assert status == 200, (status, payload)
     committed = int(version)
@@ -84,7 +83,7 @@ def create_book(page: Page, items: str) -> tuple[str, int]:
 
 def check_first_update(api_origin: str) -> None:
     endpoint = f"wss://{urlsplit(api_origin).netloc}/xotero/web/stream"
-    items = f"{api_origin}/xotero/web/api{TOPIC}/items"
+    items = f"{api_url(api_origin)}{TOPIC}/items"
     top = items + "/top"
 
     def is_top_url(url: str) -> bool:
@@ -110,23 +109,12 @@ def check_first_update(api_origin: str) -> None:
         page.on("request", record)
         return deltas
 
-    def login(route: Route) -> None:
-        if route.request.method == "POST":
-            route.continue_(
-                headers=route.request.headers
-                | {"authorization": "Bearer fixture-first-stream-auth"}
-            )
-        else:
-            route.continue_()
-
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
         context = browser.new_context(service_workers="block")
         writer = context.new_page()
-        session = api_origin + "/xotero/web/session"
-        writer.route(session, login)
-        sign_in(writer, EMPTY)
-        writer.unroute(session, login)
+        with signing_in_as(writer, api_origin, "first-stream"):
+            sign_in_to_library(writer, EMPTY)
 
         ready = context.new_page()
         ready_deltas = track_deltas(ready)

@@ -3,11 +3,12 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_url, check_write
 from file_import import IMPORT_URL, import_ris
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from identifiers import SEARCH_URL, add_doi_arxiv, add_identifier
-from origin_links import CREDENTIALS, launch_browser
+from origin_links import launch_browser
 from playwright.sync_api import Request, expect, sync_playwright
 
 
@@ -49,7 +50,7 @@ def check_imports(api_origin: str) -> None:
         group.click()
         expect(group).to_have_attribute("aria-expanded", "true")
         page.get_by_role("treeitem", name="Field library", exact=True).click()
-        endpoint = f"{api_origin}/xotero/web/api/groups/910/items"
+        endpoint = f"{api_url(api_origin)}/groups/910/items"
         others = other_items()
         before = items()
         writes: list[Request] = []
@@ -85,12 +86,7 @@ def check_imports(api_origin: str) -> None:
             assert "key" not in parse_qs(
                 urlsplit(request.url).query, keep_blank_values=True
             )
-            headers = request.all_headers()
-            assert (CREDENTIALS & headers.keys()) == {"cookie", "x-xotero-csrf"}
-            assert (
-                "__Host-xotero-session=" in headers["cookie"]
-                and headers["x-xotero-csrf"]
-            )
+            check_write(request)
             records = request.post_data_json
             assert isinstance(records, list)
             (posted,) = records

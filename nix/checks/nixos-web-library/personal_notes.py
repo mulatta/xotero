@@ -5,12 +5,13 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_path, check_write, sign_in, write_proof
 from origin_links import UI_ORIGIN, launch_browser, navigation_response
 from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 
 INITIAL = "Transcribe the first page."
 EDITED = "Transcribe the first page and its margin."
-API_PATH = "/xotero/web/api/"
+API_PATH = api_path("/")
 FONT_PATH = "/static/web-library/fonts/36AC02_5_0.woff2"
 EDITOR_ROOT = "/static/web-library/note-editor/"
 EDITOR_PATH = EDITOR_ROOT + "editor.html"
@@ -31,7 +32,7 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
         lambda r: r.request.method == "GET" and r.url == UI_ORIGIN + FONT_PATH
     ) as font:
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
 
     response = font.value
     media_type = (response.header_value("content-type") or "").split(";", 1)[0]
@@ -113,8 +114,7 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
             and parse_qs(urlsplit(response.url).query).get("itemKey") == [key]
         )
 
-    csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
-    assert csrf
+    proof = write_proof(page)
     for text in (INITIAL, EDITED):
         expect(editor).to_be_visible()
         with page.expect_response(
@@ -132,7 +132,7 @@ def check_personal_note(page: Page, api_origin: str, receipt: dict) -> None:
             version
         )
         assert response.request.header_value("origin") == UI_ORIGIN
-        assert response.request.header_value("x-xotero-csrf") == csrf
+        check_write(response.request, proof)
         payload = response.request.post_data_json
         assert isinstance(payload, dict) and isinstance(payload.get("note"), str), (
             payload

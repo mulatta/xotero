@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlsplit
 
+from credentials import api_path
 from web_assets import CITATION_HOST, check_assets
 
 UI_ORIGIN = "https://library.example.test"
@@ -57,7 +58,7 @@ def route_class(method: str, url: str) -> str:
         "/xotero/web/session"
     ):
         return "session"
-    if parts.path.startswith("/xotero/web/api/"):
+    if parts.path.startswith(api_path("/")):
         return "api-read" if method in {"GET", "HEAD"} else "api-write"
     if parts.path.startswith("/xotero/"):
         return "xotero-other"

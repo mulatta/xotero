@@ -2,7 +2,6 @@ import base64
 import hashlib
 import json
 import re
-import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -11,6 +10,23 @@ from pathlib import Path
 from time import monotonic, sleep
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+from credentials import (
+    CREDENTIAL_HEADERS,
+    PROOF_REFUSED,
+    Proof,
+    api_path,
+    check_read,
+    check_session_cookies,
+    check_write,
+    fetch_head_in_page,
+    fetch_in_page,
+    json_body,
+    proof_headers,
+    requester,
+    revoke_sessions,
+    sign_in,
+    write_proof,
+)
 from fulltext_refresh import store_text
 from origin_links import (
     NetworkResponse,
@@ -35,13 +51,12 @@ cross_origin = ui_origin != api_origin
 third_origin = "https://third.example.test"
 config_path = "/xotero/web/config"
 session_path = "/xotero/web/session"
-library_path = "/xotero/web/api/users/101"
+library_path = api_path("/users/101")
 private_list_paths = {library_path + "/items", library_path + "/items/top"}
 items_path = library_path + "/items"
 storage_origin = "http://127.0.0.1:9000"
 storage_post_url = storage_origin + "/zotero"
-private_headers = {"authorization", "cookie", "zotero-api-key", "x-xotero-csrf"}
-template_path = "/xotero/web/api/items/new"
+template_path = api_path("/items/new")
 
 
 network: list[NetworkResponse] = []
@@ -71,30 +86,22 @@ def preflight_count() -> int:
 
 
 def post_file(
-    page: Page, path: str, form: dict, csrf: str | None, if_match: str | None = None
+    page: Page, path: str, form: dict, proof: Proof | None, if_match: str | None = None
 ) -> dict:
-    return page.evaluate(
-        """async ({url, body, csrf, ifMatch}) => {
-            const headers = {"Content-Type": "application/x-www-form-urlencoded"};
-            if (ifMatch === null) headers["If-None-Match"] = "*";
-            else headers["If-Match"] = ifMatch;
-            if (csrf !== null) headers["X-Xotero-CSRF"] = csrf;
-            const response = await fetch(new Request(url, {
-                method: "POST", credentials: "include", headers, body,
-            }));
-            return {
-                status: response.status, body: await response.text(),
-                version: response.headers.get("Last-Modified-Version"),
-                contentType: response.headers.get("Content-Type"),
-            };
-        }""",
-        {
-            "url": api_origin + path,
-            "body": urlencode(form),
-            "csrf": csrf,
-            "ifMatch": if_match,
-        },
-    )
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if if_match is None:
+        headers["If-None-Match"] = "*"
+    else:
+        headers["If-Match"] = if_match
+    if proof is not None:
+        headers |= proof_headers(proof)
+    response = fetch_in_page(page, api_origin + path, "POST", headers, urlencode(form))
+    return {
+        "status": response["status"],
+        "body": response["body"],
+        "version": response["headers"].get("last-modified-version"),
+        "contentType": response["headers"].get("content-type"),
+    }
 
 
 def signed_post(page: Page, policy: dict, payload: bytes, prefix: str | None = None):
@@ -129,7 +136,7 @@ def assert_uploaded_bytes(page: Page, file_path: str, expected: bytes) -> str:
     return urlsplit(url).path
 
 
-def upload_native_file(page: Page, csrf: str) -> None:
+def upload_native_file(page: Page, proof: Proof) -> None:
     payload = b"w9\x00\x80\xff\n"
     filename = "w9.bin"
     before = len(network)
@@ -201,10 +208,8 @@ def upload_native_file(page: Page, csrf: str) -> None:
     assert registered.value.status == 204
     assert registered.value.headers["last-modified-version"].isdigit()
     for response in (approved.value, registered.value):
-        headers = response.request.all_headers()
-        assert {"cookie", "x-xotero-csrf"} <= headers.keys()
-        assert {"authorization", "zotero-api-key"}.isdisjoint(headers)
-    assert private_headers.isdisjoint(stored.value.request.all_headers())
+        check_write(response.request)
+    assert CREDENTIAL_HEADERS.isdisjoint(stored.value.request.all_headers())
     assert stored.value.headers["access-control-allow-origin"] == ui_origin
     writes = [
         (entry["origin"], entry["path"], entry["status"])
@@ -238,8 +243,8 @@ def upload_native_file(page: Page, csrf: str) -> None:
         "mtime": mtime + 1,
     }
     before = len(network)
-    assert post_file(page, file_path, form, None, md5)["status"] == 403
-    renamed = post_file(page, file_path, form, csrf, md5)
+    assert post_file(page, file_path, form, None, md5)["status"] == PROOF_REFUSED
+    renamed = post_file(page, file_path, form, proof, md5)
     assert renamed["status"] == 200, renamed
     assert renamed["contentType"] == "application/json", renamed
     assert json.loads(renamed["body"]) == {"exists": 1}
@@ -248,15 +253,15 @@ def upload_native_file(page: Page, csrf: str) -> None:
     wrong_filename = {**form, "filename": "unwanted.bin"}
     stale_md5 = "0" * 32
     stale = post_file(
-        page, file_path, {**wrong_filename, "md5": stale_md5}, csrf, stale_md5
+        page, file_path, {**wrong_filename, "md5": stale_md5}, proof, stale_md5
     )
     assert stale["status"] == 412, stale
     assert stale["version"] == str(version)
     wrong_size = post_file(
-        page, file_path, {**wrong_filename, "filesize": len(payload) - 1}, csrf, md5
+        page, file_path, {**wrong_filename, "filesize": len(payload) - 1}, proof, md5
     )
     assert wrong_size["status"] == 400, wrong_size
-    repeated = post_file(page, file_path, {**form, "mtime": mtime + 2}, csrf, md5)
+    repeated = post_file(page, file_path, {**form, "mtime": mtime + 2}, proof, md5)
     assert repeated == renamed, repeated
     assert all(
         entry["origin"] != storage_origin or entry["method"] != "POST"
@@ -280,10 +285,10 @@ def upload_native_file(page: Page, csrf: str) -> None:
     upload_receipt["renamedVersion"] = version
 
 
-def prepare_revoked_upload(page: Page, csrf: str) -> tuple[str, str]:
-    response = page.request.post(
+def prepare_revoked_upload(page: Page, proof: Proof) -> tuple[str, str]:
+    response = requester(page).post(
         api_origin + items_path,
-        headers={"Origin": ui_origin, "X-Xotero-CSRF": csrf},
+        headers={"Origin": ui_origin, **proof_headers(proof)},
         data=[
             {
                 "itemType": "attachment",
@@ -304,12 +309,14 @@ def prepare_revoked_upload(page: Page, csrf: str) -> tuple[str, str]:
         "filesize": len(payload),
         "mtime": 1,
     }
-    assert post_file(page, path, form, None)["status"] == 403
-    oversized = post_file(page, path, {**form, "filesize": 256 * 1024 * 1024 + 1}, csrf)
+    assert post_file(page, path, form, None)["status"] == PROOF_REFUSED
+    oversized = post_file(
+        page, path, {**form, "filesize": 256 * 1024 * 1024 + 1}, proof
+    )
     assert oversized["status"] == 413, oversized["status"]
 
     def approve() -> dict:
-        response = post_file(page, path, form, csrf)
+        response = post_file(page, path, form, proof)
         assert response["status"] == 200, response["status"]
         policy = json.loads(response["body"])
         assert policy["url"] == storage_post_url
@@ -337,7 +344,9 @@ def prepare_revoked_upload(page: Page, csrf: str) -> tuple[str, str]:
     assert 400 <= signed_post(page, policy, payload, switched_key).status < 500
     assert 400 <= signed_post(page, policy, payload + b"!").status < 500
     assert signed_post(page, policy, b"wrong").status == 201
-    assert post_file(page, path, {"upload": policy["uploadKey"]}, csrf)["status"] == 400
+    assert (
+        post_file(page, path, {"upload": policy["uploadKey"]}, proof)["status"] == 400
+    )
     assert file_view(page, path)["status"] == 404
 
     policy = approve()
@@ -350,14 +359,13 @@ def prepare_revoked_upload(page: Page, csrf: str) -> tuple[str, str]:
 def try_patch(
     page: Page, path: str, headers: dict[str, str], fields: dict[str, str]
 ) -> int:
-    return page.evaluate(
-        """async ({path, headers, fields}) => (await fetch(new Request(path, {
-            method: "PATCH", credentials: "include",
-            headers: {...headers, "Content-Type": "application/json"},
-            body: JSON.stringify(fields),
-        }))).status""",
-        {"path": api_origin + path, "headers": headers, "fields": fields},
-    )
+    return fetch_head_in_page(
+        page,
+        api_origin + path,
+        "PATCH",
+        {**headers, "Content-Type": "application/json"},
+        json_body(fields),
+    )["status"]
 
 
 title = sys.argv[1]
@@ -381,11 +389,11 @@ try:
                 == storage_origin + "/zotero/notes.txt"
             ):
                 storage_reads.append(request.url)
-                assert private_headers.isdisjoint(request.all_headers())
+                assert CREDENTIAL_HEADERS.isdisjoint(request.all_headers())
                 return
             if request.method == "POST" and request.url == storage_post_url:
                 headers = request.all_headers()
-                assert private_headers.isdisjoint(headers)
+                assert CREDENTIAL_HEADERS.isdisjoint(headers)
                 return
             if request.url.startswith((ui_origin + "/", api_origin + "/")):
                 return
@@ -459,7 +467,7 @@ try:
             ) as tags,
         ):
             first_page_started = monotonic()
-            page.get_by_role("button", name="Sign in").click()
+            sign_in(page)
 
         expect(
             page.locator("#zotero-web-library").get_by_text(title, exact=True)
@@ -492,7 +500,7 @@ try:
             "apiConfig": {
                 "apiAuthorityPart": urlsplit(api_origin).netloc,
                 "apiScheme": "https",
-                "apiPath": "xotero/web/api/",
+                "apiPath": api_path("/").removeprefix("/"),
                 "credentials": "include" if cross_origin else "same-origin",
             },
         }
@@ -503,20 +511,11 @@ try:
         assert "userID" not in upstream_config
         assert upstream_config["apiConfig"] == configured["apiConfig"]
         assert upstream_config["apiKey"] == ""
-        cookies = {cookie["name"]: cookie for cookie in context.cookies()}
-        for name in ("__Host-xotero-session", "__Host-xotero-browser"):
-            cookie = cookies[name]
-            assert cookie["secure"] and cookie["httpOnly"]
-            assert cookie["sameSite"] == ("None" if cross_origin else "Lax")
-            assert cookie["domain"] == urlsplit(api_origin).hostname
-            assert cookie["path"] == "/"
+        check_session_cookies(context, api_origin, cross_origin)
         response = listing.value
         assert response.ok, (response.url, response.status, response.text())
         assert response.headers["cache-control"] == "no-store"
-        headers = response.request.all_headers()
-        assert "__Host-xotero-session=" in headers["cookie"]
-        assert "zotero-api-key" not in headers and "authorization" not in headers
-        assert "key" not in parse_qs(urlsplit(response.url).query)
+        check_read(response.request, api_origin)
         assert any(item["data"]["title"] == title for item in response.json())
         page.wait_for_load_state("networkidle")
         assert not page_errors, page_errors
@@ -547,13 +546,11 @@ try:
                 for theme in ("light", "dark")
             ), bounds
             assert bounds["width"] > 0 and bounds["height"] > 0, bounds
-        csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
-        assert isinstance(csrf, str) and csrf
-        assert csrf not in host_config
+        proof = write_proof(page)
+        assert proof not in host_config
         writes_from = len(network)
         performance["firstPageApiRequests"] = sum(
-            entry["path"].startswith("/xotero/web/api/")
-            and entry["method"] != "OPTIONS"
+            entry["path"].startswith(api_path("/")) and entry["method"] != "OPTIONS"
             for entry in network[boot_from:]
         )
         edit_preflights = preflight_count()
@@ -624,18 +621,18 @@ try:
         patch_payload = patch.value.request.post_data_json
         assert isinstance(patch_payload, dict)
         assert patch_payload["title"] == edited_title
-        for headers in (create_headers, patch_headers):
+        for headers, request in (
+            (create_headers, create.value.request),
+            (patch_headers, patch.value.request),
+        ):
             assert headers["origin"] == ui_origin
-            assert headers["x-xotero-csrf"] == csrf
-            assert "__Host-xotero-session=" in headers["cookie"]
-            assert "zotero-api-key" not in headers and "authorization" not in headers
+            check_write(request, proof)
         version = int(patch.value.headers["last-modified-version"])
         assert version == book["version"] + 1
         page.wait_for_load_state("networkidle")
         performance["editPreflights"] = preflight_count() - edit_preflights
         performance["editApiRequests"] = sum(
-            entry["path"].startswith("/xotero/web/api/")
-            and entry["method"] != "OPTIONS"
+            entry["path"].startswith(api_path("/")) and entry["method"] != "OPTIONS"
             for entry in network[writes_from:]
         )
         assert performance["firstPageApiRequests"] == 4, performance
@@ -665,7 +662,7 @@ try:
         assert page.url == item_url
         page.wait_for_load_state("networkidle")
         saved_url = f"{api_origin}{items_path}?itemKey={key}"
-        before = page.request.get(saved_url, headers={"Origin": ui_origin})
+        before = requester(page).get(saved_url, headers={"Origin": ui_origin})
         assert before.status == 200, before.status
         [saved] = before.json()
         assert saved["key"] == key and saved["data"]["title"] == edited_title
@@ -673,11 +670,11 @@ try:
         assert before.headers["last-modified-version"] == str(version)
         edit.update(key=key, createdVersion=book["version"], editedVersion=version)
 
-        denied = page.request.patch(
+        denied = requester(page).patch(
             api_origin + key_path,
             headers={
                 "Origin": third_origin,
-                "X-Xotero-CSRF": csrf,
+                **proof_headers(proof),
                 "If-Unmodified-Since-Version": str(version),
             },
             data={"title": "Untrusted origin edit"},
@@ -685,7 +682,7 @@ try:
         )
         edit["untrustedOriginStatus"] = denied.status
         assert denied.status == 403, denied.status
-        after = page.request.get(saved_url, headers={"Origin": ui_origin})
+        after = requester(page).get(saved_url, headers={"Origin": ui_origin})
         assert after.status == 200, after.status
         assert after.headers["last-modified-version"] == str(version)
         [unchanged] = after.json()
@@ -1157,9 +1154,7 @@ try:
         assert rename.value.request.post_data_json == {"name": renamed}
         rename_headers = rename.value.request.all_headers()
         assert int(rename_headers["if-unmodified-since-version"]) == original_version
-        assert rename_headers["x-xotero-csrf"] == csrf
-        assert "__Host-xotero-session=" in rename_headers["cookie"]
-        assert {"authorization", "zotero-api-key"}.isdisjoint(rename_headers)
+        check_write(rename.value.request, proof)
         renamed_version = int(rename.value.headers["last-modified-version"])
         assert renamed_version == original_version + 1
         collection.update(key=collection_key, version=renamed_version)
@@ -1180,14 +1175,14 @@ try:
 
         assert_renamed()
         collection_proof = {
-            "X-Xotero-CSRF": csrf,
+            **proof_headers(proof),
             "If-Unmodified-Since-Version": str(renamed_version),
         }
         for path, headers, status in [
             (
                 collection_path,
                 {"If-Unmodified-Since-Version": str(renamed_version)},
-                403,
+                PROOF_REFUSED,
             ),
             (
                 collection_path.replace("/users/101/", "/users/202/"),
@@ -1238,8 +1233,7 @@ try:
         assert move.value.request.post_data_json == {"parentCollection": parent_key}
         move_headers = move.value.request.all_headers()
         assert int(move_headers["if-unmodified-since-version"]) == renamed_version
-        assert move_headers["x-xotero-csrf"] == csrf
-        assert "__Host-xotero-session=" in move_headers["cookie"]
+        check_write(move.value.request, proof)
         moved_version = int(move.value.headers["last-modified-version"])
         assert moved_version == renamed_version + 1
         expect(picker).to_have_count(0)
@@ -1312,32 +1306,32 @@ try:
         ]
         assert mutations == [("POST", library_path + "/collections")], mutations
 
-        for target, headers in [
-            (collections_url, {}),
+        for target, headers, status in [
+            (collections_url, {}, PROOF_REFUSED),
             (
                 collections_url.replace("/users/101/", "/users/202/"),
-                {"X-Xotero-CSRF": csrf},
+                proof_headers(proof),
+                403,
             ),
         ]:
-            denied_create = page.evaluate(
-                """async ({target, headers}) => (await fetch(new Request(target, {
-                    method: "POST", credentials: "include",
-                    headers: {...headers, "Content-Type": "application/json"},
-                    body: JSON.stringify([{name: "Denied collection"}])
-                }))).status""",
-                {"target": target, "headers": headers},
-            )
-            assert denied_create == 403, denied_create
+            denied_create = fetch_head_in_page(
+                page,
+                target,
+                "POST",
+                {**headers, "Content-Type": "application/json"},
+                json_body([{"name": "Denied collection"}]),
+            )["status"]
+            assert denied_create == status, denied_create
 
         wrong_library = key_path.replace("/users/101/", "/users/202/")
-        proof = {
-            "X-Xotero-CSRF": csrf,
+        edit_proof = {
+            **proof_headers(proof),
             "If-Unmodified-Since-Version": str(version),
         }
-        assert try_patch(page, wrong_library, proof, {"title": "Denied"}) == 403
+        assert try_patch(page, wrong_library, edit_proof, {"title": "Denied"}) == 403
         root.click()
-        upload_native_file(page, csrf)
-        revoked_file_path, revoked_upload = prepare_revoked_upload(page, csrf)
+        upload_native_file(page, proof)
+        revoked_file_path, revoked_upload = prepare_revoked_upload(page, proof)
 
         saved_cookies = context.storage_state()
         with page.expect_response(
@@ -1364,11 +1358,11 @@ try:
         stale_page.goto(ui_origin + "/")
         expect(stale_page.get_by_role("button", name="Sign in")).to_be_visible()
         edit["afterLogout"] = try_patch(
-            stale_page, key_path, proof, {"title": "Logged out"}
+            stale_page, key_path, edit_proof, {"title": "Logged out"}
         )
         assert edit["afterLogout"] == 401
         revoked_registration = post_file(
-            stale_page, revoked_file_path, {"upload": revoked_upload}, csrf
+            stale_page, revoked_file_path, {"upload": revoked_upload}, proof
         )
         assert revoked_registration["status"] == 401, revoked_registration["status"]
         upload_receipt["afterLogout"] = revoked_registration["status"]
@@ -1383,40 +1377,24 @@ try:
         with page.expect_response(
             lambda r: r.url == api_origin + session_path and r.request.method == "POST"
         ) as relogin:
-            page.get_by_role("button", name="Sign in").click()
+            sign_in(page)
         assert relogin.value.ok
         expect(page.get_by_title("New Item", exact=True)).to_be_visible()
-        csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
-        assert isinstance(csrf, str) and csrf
+        proof = write_proof(page)
         assert (
-            post_file(page, revoked_file_path, {"upload": revoked_upload}, csrf)[
+            post_file(page, revoked_file_path, {"upload": revoked_upload}, proof)[
                 "status"
             ]
             == 403
         )
         assert file_view(page, revoked_file_path)["status"] == 404
-        proof["X-Xotero-CSRF"] = csrf
-        subprocess.run(
-            [
-                "sudo",
-                "-u",
-                "xotero",
-                "psql",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-d",
-                "xotero",
-                "-c",
-                (
-                    "update web_sessions set revoked_at=clock_timestamp() "
-                    "where user_id=101 and revoked_at is null"
-                ),
-            ],
-            check=True,
+        edit_proof |= proof_headers(proof)
+        revoke_sessions(101)
+        edit["afterRevocation"] = try_patch(
+            page, key_path, edit_proof, {"title": "Revoked"}
         )
-        edit["afterRevocation"] = try_patch(page, key_path, proof, {"title": "Revoked"})
         assert edit["afterRevocation"] == 401
-        collection_proof["X-Xotero-CSRF"] = csrf
+        collection_proof |= proof_headers(proof)
         assert (
             try_patch(page, collection_path, collection_proof, {"name": "Revoked"})
             == 401

@@ -3,15 +3,32 @@ import os
 import re
 import sys
 import tempfile
-from hashlib import md5, sha256
+from hashlib import md5
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from column_order import check_column_order
+from credentials import (
+    FORGED_PROOF,
+    PROOF_REFUSED,
+    SESSION_PATH,
+    Proof,
+    api_url,
+    check_read,
+    json_body,
+    proof_headers,
+    requester,
+    session_digest,
+    sign_in,
+    sign_in_by_script,
+    signing_in_as,
+    start_fetch_in_page,
+    started_fetch_status,
+    write_proof,
+)
 from origin_links import (
     UI_ORIGIN,
-    check_session_read,
     launch_browser,
     navigation_response,
     open_stored_file,
@@ -25,7 +42,6 @@ from playwright.sync_api import (
     Locator,
     Page,
     Response,
-    Route,
     expect,
     sync_playwright,
 )
@@ -34,7 +50,7 @@ from replace_file import check_replacement
 
 
 def check_navigation(page: Page, api_origin: str) -> None:
-    api = api_origin + "/xotero/web/api"
+    api = api_url(api_origin)
     personal_url = UI_ORIGIN + "/reader/library"
     group_root = UI_ORIGIN + "/groups/909/reading_group"
     group_url = group_root + "/library"
@@ -90,7 +106,7 @@ def check_navigation(page: Page, api_origin: str) -> None:
         page.expect_response(get("/users/101/items/top")) as listing,
         page.expect_response(asset(script_url)) as script,
     ):
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
     assert stylesheet.value.status == script.value.status == 200
     assert content_type(stylesheet.value) == "text/css"
     assert content_type(script.value) in {"text/javascript", "application/javascript"}
@@ -373,24 +389,13 @@ def check_navigation(page: Page, api_origin: str) -> None:
 
 
 def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
-    api = api_origin + "/xotero/web/api"
+    api = api_url(api_origin)
     item = api + "/groups/909/items/GRPBQQK2"
     file = api + "/groups/909/items/GRPATT22/file"
-    session = api_origin + "/xotero/web/session"
+    session = api_origin + SESSION_PATH
     owner.goto(UI_ORIGIN)
-    owner.evaluate(
-        """async ([url, bearer]) => {
-            const options = { credentials: "include", redirect: "error" };
-            const challenge = await fetch(url, options);
-            if (!challenge.ok) throw new Error("Owner challenge " + challenge.status);
-            const {csrfToken} = await challenge.json();
-            const login = await fetch(url, {...options, method: "POST", headers: {
-                Authorization: "Bearer " + bearer, "X-Xotero-CSRF": csrfToken
-            }});
-            if (!login.ok) throw new Error("Owner login " + login.status);
-            sessionStorage.setItem("csrfToken", (await login.json()).csrfToken);
-        }""",
-        [session, Path("/run/web-library-tls/owner-token").read_text().strip()],
+    sign_in_by_script(
+        owner, api_origin, Path("/run/web-library-tls/owner-token").read_text().strip()
     )
     for page, user_id in ((member, 101), (owner, 202)):
         config = web_get(page, api_origin + "/xotero/web/config", "include")
@@ -419,13 +424,6 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
             file,
         )
 
-    def session_cookie(page: Page) -> str:
-        return next(
-            cookie["value"]
-            for cookie in page.context.cookies(api_origin)
-            if cookie["name"] == "__Host-xotero-session"
-        )
-
     def denied_access(page: Page, expected: int) -> None:
         for url in (item, file, file + "/view/url"):
             with page.expect_request(
@@ -442,14 +440,14 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
                     }""",
                     url,
                 )
-            check_session_read(sent.value, api_origin)
+            check_read(sent.value, api_origin)
             assert status == expected and not disclosed, (url, status)
 
     personal_access()
     shared_access(member)
     shared_access(owner)
     previous = member.context.storage_state()
-    retired = session_cookie(member)
+    retired = session_digest(member.context, api_origin)
     with member.expect_response(
         lambda r: r.url == session + "/logout" and r.request.method == "POST"
     ) as logout:
@@ -462,12 +460,12 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     replay = stale.new_page()
     replay.goto(UI_ORIGIN)
     expect(replay.get_by_role("button", name="Sign in")).to_be_visible()
-    assert session_cookie(replay) == retired
+    assert session_digest(stale, api_origin) == retired
     denied_access(replay, 401)
     stale.close()
     shared_access(owner)
     sign_in_group_page(member, api_origin, "reader", 101)
-    assert session_cookie(member) != retired
+    assert session_digest(member.context, api_origin) != retired
     member.locator('[role="treeitem"][data-key="g909"]').click()
     book = member.locator('[role="row"][data-key="GRPBQQK2"]')
     expect(book).to_contain_text("Shared reading")
@@ -478,17 +476,17 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     group = web_get(owner, api + "/groups/909", "include")
     assert group["data"]["owner"] == 202
     status = owner.evaluate(
-        """async url => {
+        """async ([url, proof]) => {
             const options = {credentials: "include", redirect: "error"};
             const metadata = await fetch(url, options);
             if (!metadata.ok) throw new Error("Management GET " + metadata.status);
             const etag = metadata.headers.get("etag");
             if (!etag) throw new Error("Management GET missing ETag");
             return (await fetch(url + "/members/101", {...options, method: "DELETE",
-                headers: {"If-Match": etag, "X-Xotero-CSRF": sessionStorage.getItem("csrfToken")}
+                headers: {"If-Match": etag, ...proof}
             })).status;
         }""",
-        api_origin + "/xotero/groups/909",
+        [api_origin + "/xotero/groups/909", proof_headers(write_proof(owner))],
     )
     assert status == 204, ("owner DELETE member", status)
 
@@ -509,7 +507,7 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
             ),
         )
     assert settings.status == 403
-    check_session_read(settings.request, api_origin)
+    check_read(settings.request, api_origin)
     assert discovery.value.status == 200
     assert {group["id"] for group in discovery.value.json()} == (
         set() if api_origin == UI_ORIGIN else {808}
@@ -538,31 +536,20 @@ def sign_in_group_user(
 
 
 def sign_in_group_page(page: Page, api_origin: str, actor: str, user_id: int) -> None:
-    def login(route: Route) -> None:
-        request = route.request
-        if request.method == "POST":
-            route.continue_(
-                headers=request.headers
-                | {"authorization": f"Bearer fixture-{actor}-auth"}
-            )
-        else:
-            route.continue_()
-
-    page.route(api_origin + "/xotero/web/session", login)
-    page.goto(UI_ORIGIN)
-    page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
-    with page.expect_response(
-        lambda r: r.url == api_origin + "/xotero/web/config" and r.ok
-    ) as config:
-        page.get_by_role("button", name="Sign in").click()
-    assert config.value.json()["userID"] == user_id
-    page.unroute(api_origin + "/xotero/web/session")
+    with signing_in_as(page, api_origin, actor):
+        page.goto(UI_ORIGIN)
+        page.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
+        with page.expect_response(
+            lambda r: r.url == api_origin + "/xotero/web/config" and r.ok
+        ) as config:
+            sign_in(page)
+        assert config.value.json()["userID"] == user_id
 
 
 def check_group_edit(
     browser: Browser, api_origin: str, download: APIRequestContext
 ) -> None:
-    api = api_origin + "/xotero/web/api"
+    api = api_url(api_origin)
     editable_item = api + "/groups/909/items/GRPBQQK2"
     readonly_item = api + "/groups/910/items/GRPBQQK2"
 
@@ -613,38 +600,26 @@ def check_group_edit(
         url: str,
         version: int,
         method: str = "PATCH",
-        csrf: str | None = None,
+        proof: Proof | None = None,
         payload: dict[str, object] | str | None = None,
         headers: dict[str, str] | None = None,
     ) -> None:
-        page.evaluate(
-            """({url, version, method, csrf, payload, headers}) => {
-                window.groupEditResponse = fetch(new Request(url, {
-                    method,
-                    credentials: "include",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "If-Unmodified-Since-Version": String(version),
-                        "X-Xotero-CSRF": csrf ?? sessionStorage.getItem("csrfToken"),
-                        ...headers
-                    },
-                    body: typeof payload === "string"
-                        ? payload
-                        : JSON.stringify(payload ?? {title: "Unexpected write"})
-                })).then(response => response.status);
-            }""",
+        start_fetch_in_page(
+            page,
+            url,
+            method,
             {
-                "url": url,
-                "version": version,
-                "method": method,
-                "csrf": csrf,
-                "payload": payload,
-                "headers": headers,
+                "Content-Type": "application/json",
+                "If-Unmodified-Since-Version": str(version),
+                **proof_headers(write_proof(page) if proof is None else proof),
+                **(headers or {}),
             },
+            payload
+            if isinstance(payload, str)
+            else json_body(
+                {"title": "Unexpected write"} if payload is None else payload
+            ),
         )
-
-    def patch_status(page: Page) -> int:
-        return page.evaluate("window.groupEditResponse")
 
     def snapshot(conn: Connection):
         rows = conn.execute(
@@ -680,22 +655,20 @@ def check_group_edit(
                 "If-Match": before["data"]["md5"],
             },
         )
-        assert patch_status(page) == 403
+        assert started_fetch_status(page) == 403
         assert db.execute(uploads).fetchall() == pending
         assert fresh_item(page, item_url) == before
 
     def set_viewer_role(owner: Page, role: str) -> None:
         group = api_origin + "/xotero/groups/910"
-        current = owner.request.get(group)
+        current = requester(owner).get(group)
         assert current.status == 200, current.status
-        csrf = owner.evaluate("sessionStorage.getItem('csrfToken')")
-        assert csrf
-        update = owner.request.put(
+        update = requester(owner).put(
             group + "/members/303",
             headers={
                 "Origin": UI_ORIGIN,
                 "If-Match": current.headers["etag"],
-                "X-Xotero-CSRF": csrf,
+                **proof_headers(write_proof(owner)),
             },
             data={"role": role},
         )
@@ -748,7 +721,7 @@ def check_group_edit(
 
         set_viewer_role(owner, "member")
         start_patch(viewer, note_url, saved["version"], payload={"note": "Denied edit"})
-        assert patch_status(viewer) == 403
+        assert started_fetch_status(viewer) == 403
         assert fresh_item(owner, note_url) == saved
         with connect("dbname=xotero host=/run/postgresql", autocommit=True) as db:
             check_denied_replacement(db, viewer, items + "/" + file_key)
@@ -824,19 +797,14 @@ def check_group_edit(
         readonly = fresh_item(viewer, readonly_item)
         assert readonly["data"]["tags"] == [{"tag": "Read-only fixture tag"}]
         start_patch(viewer, readonly_item, readonly["version"])
-        assert patch_status(viewer) == 403
+        assert started_fetch_status(viewer) == 403
         start_patch(viewer, readonly_item, readonly["version"], payload={"tags": []})
-        assert patch_status(viewer) == 403
+        assert started_fetch_status(viewer) == 403
         assert fresh_item(viewer, readonly_item) == readonly
 
-        token = next(
-            cookie["value"]
-            for cookie in editor.context.cookies([api_origin])
-            if cookie["name"] == "__Host-xotero-session"
-        )
         key_row = db.execute(
             "select api_key_id from web_sessions where token_hash=%s and user_id=101",
-            (sha256(token.encode()).digest(),),
+            (session_digest(editor.context, api_origin),),
         ).fetchone()
         assert key_row is not None
         (key,) = key_row
@@ -846,7 +814,7 @@ def check_group_edit(
         )
         assert fresh_item(editor, editable_item) == final
         start_patch(editor, editable_item, editor_version)
-        assert patch_status(editor) == 403
+        assert started_fetch_status(editor) == 403
         db.execute(
             "update api_key_all_groups_permissions set write=true where api_key_id=%s",
             (key,),
@@ -854,14 +822,14 @@ def check_group_edit(
 
         check_denied_replacement(db, editor, api + "/groups/909/items/GRPTQP22")
 
-        start_patch(owner, editable_item, editor_version, csrf="0" * 64)
-        assert patch_status(owner) == 403
+        start_patch(owner, editable_item, editor_version, proof=FORGED_PROOF)
+        assert started_fetch_status(owner) == PROOF_REFUSED
         start_patch(owner, editable_item, owner_version)
-        assert patch_status(owner) == 412
+        assert started_fetch_status(owner) == 412
         start_patch(owner, editable_item, editor_version, method="POST")
-        assert patch_status(owner) == 405
+        assert started_fetch_status(owner) == 405
         start_patch(owner, editable_item.replace("GRPBQQK2", "MISSING2"), 0)
-        assert patch_status(owner) == 404
+        assert started_fetch_status(owner) == 404
         assert snapshot(db) == stored
 
         with connect("dbname=xotero host=/run/postgresql") as blocker:
@@ -883,9 +851,9 @@ def check_group_edit(
             blocker.execute(
                 "delete from group_memberships where group_id=909 and user_id=101"
             )
-        assert patch_status(editor) == 403
+        assert started_fetch_status(editor) == 403
         start_patch(editor, editable_item, editor_version)
-        assert patch_status(editor) == 403
+        assert started_fetch_status(editor) == 403
         assert fresh_item(owner, editable_item) == final
         assert snapshot(db) == stored
 

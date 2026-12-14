@@ -3,6 +3,7 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_url, check_write, sign_in
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from origin_links import UI_ORIGIN, launch_browser, navigation_response, web_get
@@ -24,7 +25,7 @@ def delete_permanently(page: Page, url: str, keys: list[str], version: int) -> N
     response = removed.value
     assert response.status == 204, response.status
     assert parse_qs(urlsplit(response.url).query)["collectionKey"] == [",".join(keys)]
-    assert response.request.header_value("x-xotero-csrf")
+    check_write(response.request)
     assert response.request.header_value("if-unmodified-since-version") is None
     assert int(response.headers["last-modified-version"]) == version + 1
     expect(row).to_have_count(0)
@@ -46,7 +47,7 @@ def check_group_collections(browser: Browser, api_origin: str) -> None:
     viewer.context.close()
 
     page = sign_in_group_user(browser, api_origin, "owner", 202)
-    url = api_origin + "/xotero/web/api/groups/910/collections"
+    url = api_url(api_origin, "/groups/910/collections")
     tree = page.get_by_role("navigation", name="collection tree")
     group = tree.locator('[role="treeitem"][data-key="g910"]')
     group.click()
@@ -187,10 +188,10 @@ def check_personal_collection(browser: Browser, api_origin: str) -> None:
         returning version
         """)
     )
-    url = api_origin + "/xotero/web/api/users/101/collections"
+    url = api_url(api_origin, "/users/101/collections")
     page = browser.new_page(service_workers="block")
     page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    sign_in(page)
     node = page.locator(f'[role="treeitem"][data-collection-key="{KEY}"]')
     node.get_by_text(NAME, exact=True).click()
     node.hover()

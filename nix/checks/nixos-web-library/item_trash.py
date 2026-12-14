@@ -4,6 +4,17 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import (
+    FORGED_PROOF,
+    PROOF_REFUSED,
+    api_url,
+    check_write,
+    fetch_head_in_page,
+    forget_session,
+    proof_headers,
+    sign_in,
+    write_proof,
+)
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from origin_links import (
@@ -20,7 +31,7 @@ TITLE = "Book for Trash and Restore"
 
 
 def observe_other_group_version(page: Page, api_origin: str, version: int) -> None:
-    group_item = api_origin + "/xotero/web/api/groups/909/items/GRPBQQK2"
+    group_item = api_url(api_origin, "/groups/909/items/GRPBQQK2")
     group_version = str(version + 100)
     page.route(
         group_item,
@@ -57,7 +68,7 @@ def check_group_trash(browser: Browser, api_origin: str) -> None:
     """)
     )
     page = sign_in_group_user(browser, api_origin, "owner", 202)
-    items = api_origin + "/xotero/web/api/groups/910/items"
+    items = api_url(api_origin, "/groups/910/items")
     tree = page.get_by_role("navigation", name="collection tree")
     group = tree.locator('[role="treeitem"][data-key="g910"]')
     book = page.locator(f'[role="row"][data-key="{KEY}"]')
@@ -120,7 +131,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
         where user_id = 101 returning version;
     """)
     )
-    api = api_origin + "/xotero/web/api/"
+    api = api_url(api_origin, "/")
     items = api + "users/101/items"
     tree = page.get_by_role("navigation", name="collection tree")
     personal = tree.locator('[role="treeitem"][data-key="u101"]')
@@ -178,7 +189,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
 
     page.on("response", record)
     page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    sign_in(page)
     expect(book.get_by_text(TITLE, exact=True)).to_be_visible()
     expect(personal).to_have_attribute("aria-selected", "true")
 
@@ -270,22 +281,22 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
     item, library_version, tombstone = json.loads(before_delete)
     assert item["deleted"] and item["version"] == library_version == version
     assert tombstone is None
-    csrf = page.evaluate('sessionStorage.getItem("csrfToken")')
     denied_writes = {}
-    for trial, expected_version, token, expected_status in (
-        ("staleDelete", version - 1, csrf, 412),
-        ("wrongCsrfDelete", version, "incorrect-csrf", 403),
+    for trial, expected_version, proof, expected_status in (
+        ("staleDelete", version - 1, write_proof(page), 412),
+        ("wrongCsrfDelete", version, FORGED_PROOF, PROOF_REFUSED),
     ):
-        status, current = page.evaluate(
-            """async ([url, version, csrf]) => {
-                const response = await fetch(new Request(url, {
-                    method: "DELETE", credentials: "include",
-                    headers: {"If-Unmodified-Since-Version": String(version), "X-Xotero-CSRF": csrf},
-                }));
-                return [response.status, response.headers.get("Last-Modified-Version")];
-            }""",
-            [f"{items}?format=json&itemKey={KEY}", expected_version, token],
+        denial = fetch_head_in_page(
+            page,
+            f"{items}?format=json&itemKey={KEY}",
+            "DELETE",
+            {
+                "If-Unmodified-Since-Version": str(expected_version),
+                **proof_headers(proof),
+            },
         )
+        status = denial["status"]
+        current = denial["headers"].get("last-modified-version")
         assert status == expected_status, (trial, status)
         if status == 412:
             assert current == str(version), current
@@ -317,8 +328,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
     )
     assert response.status == 204
     assert old_version == str(version), old_version
-    assert request.header_value("x-xotero-csrf")
-    assert "__Host-xotero-session=" in (request.header_value("cookie") or "")
+    check_write(request)
     version += 1
     assert response.header_value("last-modified-version") == str(version)
     expect(book).to_have_count(0)
@@ -338,7 +348,7 @@ def check_item_trash(page: Page, api_origin: str, receipt: list[dict]) -> None:
     )
     assert tombstones["items"] == [KEY], tombstones
     assert writes == [response]
-    page.context.clear_cookies()
+    forget_session(page)
     denied = page.evaluate(
         """async ([url, version]) => (await fetch(url, {
         method: "DELETE", credentials: "include",
@@ -382,9 +392,9 @@ def check_consecutive_deletes(page: Page, api_origin: str) -> None:
         cross join (values ('TWQDEL22'), ('TWQDEL23')) as fixture(item_key)
         where user_id = 101
     """)
-    items = api_origin + "/xotero/web/api/users/101/items"
+    items = api_url(api_origin, "/users/101/items")
     page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    sign_in(page)
     with page.expect_response(
         lambda r: r.url.partition("?")[0] == items + "/trash"
     ) as listing:

@@ -5,8 +5,9 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import CREDENTIAL_HEADERS, api_path, check_read, sign_in
 from group_navigation import sign_in_group_page
-from origin_links import CREDENTIALS, UI_ORIGIN, check_session_read, launch_browser
+from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 
 ASSET_ORIGIN = "https://third.example.test"
@@ -72,7 +73,7 @@ def verify_bibliography(page: Page, entries: list[str], titles: list[str]):
 
 def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
     if group:
-        items = "/xotero/web/api/groups/910/items"
+        items = api_path("/groups/910/items")
         scope = "Group sources"
         keys = ("PARENT22", "PARENT33", "GRPBQQK2")
         titles = ["Coral Reefs", "Tidal Pools"]
@@ -90,7 +91,7 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
             "Alex Miller, Tidal Pools (Portland: Island Press, 2014)."
         )
     else:
-        items = "/xotero/web/api/users/101/items"
+        items = api_path("/users/101/items")
         scope = "Bibliography scope"
         keys = ("CITEAAA2", "CITEBBB2", "CITECCC2")
         titles = ["First Source", "Second Source"]
@@ -144,12 +145,12 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
             if group:
                 root.click()
             else:
-                page.get_by_role("button", name="Sign in").click()
+                sign_in(page)
         if group:
             expect(root).to_have_attribute("aria-expanded", "true")
         response = listing.value
         assert response.ok, response.status
-        check_session_read(response.request, api_origin)
+        check_read(response.request, api_origin)
         receipt["itemRead"] = {
             "path": urlsplit(response.url).path,
             "status": response.status,
@@ -202,7 +203,7 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
         ) as selected:
             page.get_by_role("menuitem", name="Create Bibliography", exact=True).click()
         assert selected.value.status == 200
-        check_session_read(selected.value.request, api_origin)
+        check_read(selected.value.request, api_origin)
         assert sorted(selected.value.text().split()) == sorted(keys[:2])
         receipt["collectionBibliography"] = verify_bibliography(page, mla, titles)
         page.keyboard.press("Escape")
@@ -249,13 +250,13 @@ def check_clipboard(api_origin: str, receipt: dict, group: bool) -> None:
                     or url.path == CITEPROC_PATH
                     or url.path.startswith(STATIC_PATH + "locales/")
                 ), url.path
-                assert CREDENTIALS.isdisjoint(request.all_headers()), url.path
+                assert CREDENTIAL_HEADERS.isdisjoint(request.all_headers()), url.path
                 assert not url.query, url.path
                 assets.add(url.path)
             elif origin == UI_ORIGIN and url.path.startswith(STATIC_PATH + "icons/"):
                 assert url.path.endswith(".svg"), url.path
             else:
-                check_session_read(request, api_origin)
+                check_read(request, api_origin)
                 assert url.path.startswith(items + "/") or url.path == items, url.path
                 assert parse_qs(url.query).get("format", ["json"]) == ["json"], url.path
 

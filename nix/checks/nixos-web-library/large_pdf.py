@@ -7,6 +7,7 @@ import tempfile
 from itertools import pairwise
 from pathlib import Path
 
+from credentials import api_url, sign_in
 from origin_links import UI_ORIGIN, launch_persistent_context
 from playwright.sync_api import Request, Response, expect, sync_playwright
 
@@ -185,7 +186,7 @@ def phases(clicked: float, issued: Response, download: Response, painted: float)
 
 
 def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
-    view_url = f"{api_origin}/xotero/web/api/users/101/items/{KEY}/file/view/url"
+    view_url = f"{api_url(api_origin)}/users/101/items/{KEY}/file/view/url"
     expect.set_options(timeout=60000)
     measured: list[dict[str, object]] = []
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
@@ -210,7 +211,7 @@ def open_reader(api_origin: str, pdf: bytes, opens: int) -> dict[str, object]:
         )
         library = context.new_page()
         library.goto(UI_ORIGIN)
-        library.get_by_role("button", name="Sign in").click()
+        sign_in(library)
         tree = library.get_by_role("navigation", name="collection tree")
         tree.locator(f'[data-collection-key="{COLLECTION_KEY}"]').get_by_text(
             COLLECTION, exact=True

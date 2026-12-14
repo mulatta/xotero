@@ -5,8 +5,9 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_url, check_read, sign_in
 from group_navigation import sign_in_group_user
-from origin_links import UI_ORIGIN, check_session_read, launch_browser
+from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -72,7 +73,7 @@ def main(api_origin: str, csl_only: bool, group: bool) -> None:
         expected[0][0]: f"{api_origin}/{library}/items/PARENT22",
         expected[1][0]: f"{api_origin}/{library}/items/PARENT33",
     }
-    endpoint = f"{api_origin}/xotero/web/api/{library}/items"
+    endpoint = f"{api_url(api_origin)}/{library}/items"
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
         browser = launch_browser(playwright, data)
         if group:
@@ -86,7 +87,7 @@ def main(api_origin: str, csl_only: bool, group: bool) -> None:
         else:
             page = browser.new_page(service_workers="block")
             page.goto(UI_ORIGIN + "/")
-            page.get_by_role("button", name="Sign in").click()
+            sign_in(page)
         first = page.locator('[role="row"][data-key="PARENT22"]')
         second = page.locator('[role="row"][data-key="PARENT33"]')
         first.get_by_text(expected[0][0], exact=True).click()
@@ -148,7 +149,7 @@ def main(api_origin: str, csl_only: bool, group: bool) -> None:
                 page.get_by_role("menuitem", name=label, exact=True).click()
             response = fetched.value
             assert response.status == 200, (fmt, response.status)
-            check_session_read(response.request, api_origin)
+            check_read(response.request, api_origin)
             params = parse_qs(urlsplit(response.url).query)
             assert params["format"] == [fmt], params
             assert params["itemKey"] == ["PARENT22,PARENT33"], params

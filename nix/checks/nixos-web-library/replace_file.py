@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import CREDENTIAL_HEADERS, api_url, check_write, sign_in
 from origin_links import UI_ORIGIN, launch_browser, open_stored_file, web_get
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
@@ -13,7 +14,6 @@ ORIGINAL = b"w9\x00\x80\xff\n"
 REPLACEMENT = b"Personal attachment replacement\n"
 FILENAME = "w9-replacement.txt"
 MIME = "text/plain"
-PRIVATE_HEADERS = {"authorization", "cookie", "x-xotero-csrf", "zotero-api-key"}
 
 
 def check_replacement(
@@ -74,8 +74,7 @@ def check_replacement(
         headers = response.request.all_headers()
         assert headers.get("if-match") == old_md5
         assert "if-none-match" not in headers
-        assert {"cookie", "x-xotero-csrf"} <= headers.keys()
-        assert {"authorization", "zotero-api-key"}.isdisjoint(headers)
+        check_write(response.request)
     form = approval.request.post_data
     fields = parse_qs(form or "")
     assert set(fields) == {"md5", "filename", "filesize", "mtime"}
@@ -85,7 +84,7 @@ def check_replacement(
     assert parse_qs(registration.request.post_data or "") == {
         "upload": [approval.json()["uploadKey"]]
     }
-    assert PRIVATE_HEADERS.isdisjoint(storage.request.all_headers())
+    assert CREDENTIAL_HEADERS.isdisjoint(storage.request.all_headers())
     assert storage.headers["access-control-allow-origin"] == UI_ORIGIN
     version = int(registration.headers["last-modified-version"])
     assert (
@@ -145,8 +144,8 @@ if __name__ == "__main__":
         context = browser.new_context(service_workers="block")
         page = context.new_page()
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in", exact=True).click()
-        item_url = f"{sys.argv[1]}/xotero/web/api/users/101/items/{sys.argv[2]}"
+        sign_in(page)
+        item_url = f"{api_url(sys.argv[1])}/users/101/items/{sys.argv[2]}"
         evidence = check_replacement(page, item_url, sys.argv[2], ORIGINAL)
         Path("/tmp/web-library-replace-file.json").write_text(json.dumps(evidence))
         browser.close()

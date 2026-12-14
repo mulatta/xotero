@@ -5,11 +5,12 @@ import tempfile
 from urllib.parse import parse_qs, urlsplit
 
 from column_order import check_column_order
+from credentials import api_url, sign_in
 from origin_links import UI_ORIGIN, launch_browser, navigation_response, web_get
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
 api_origin = sys.argv[1]
-listing = api_origin + "/xotero/web/api/users/101/collections/SRTCQ222/items/top"
+listing = api_url(api_origin, "/users/101/collections/SRTCQ222/items/top")
 by_title = ["SRTBK222", "SRTBK333", "SRTBK444"]
 by_creator = ["SRTBK444", "SRTBK222", "SRTBK333"]
 
@@ -22,9 +23,7 @@ def collection_listing(response: Response) -> bool:
 
 def check_paging(page: Page) -> None:
     collection = "PAGCQQ22"
-    endpoint = (
-        api_origin + f"/xotero/web/api/users/101/collections/{collection}/items/top"
-    )
+    endpoint = api_url(api_origin, f"/users/101/collections/{collection}/items/top")
     digits = str.maketrans("0123456789", "23456789AB")
     keys = ["PAGB" + f"{i:04d}".translate(digits) for i in range(1, 81)]
 
@@ -135,7 +134,7 @@ def check_paging(page: Page) -> None:
 
 
 def check_title_sort(page: Page) -> None:
-    endpoint = api_origin + "/xotero/web/api/users/101/collections/TTLCQ222/items/top"
+    endpoint = api_url(api_origin, "/users/101/collections/TTLCQ222/items/top")
     ascending = [
         "TTLBBK22",
         "TTLBBK23",
@@ -219,7 +218,7 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
     browser = launch_browser(playwright, data)
     page = browser.new_page(service_workers="block")
     page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    sign_in(page)
     check_title_sort(page)
     with page.expect_response(collection_listing) as opened:
         page.get_by_role("treeitem", name="Sort fixtures", exact=True).click()
@@ -272,6 +271,6 @@ with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
 
     paging_page = browser.new_page(service_workers="block")
     paging_page.goto(UI_ORIGIN)
-    paging_page.get_by_role("button", name="Sign in").click()
+    sign_in(paging_page)
     check_paging(paging_page)
     browser.close()

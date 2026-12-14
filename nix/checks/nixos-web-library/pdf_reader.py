@@ -6,6 +6,14 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import (
+    CREDENTIAL_HEADERS,
+    api_url,
+    check_write,
+    proof_headers,
+    sign_in,
+    write_proof,
+)
 from origin_links import UI_ORIGIN, launch_browser, navigation_response, web_get
 from playwright.sync_api import (
     BrowserContext,
@@ -215,13 +223,11 @@ def posted_annotation(response: Response) -> dict:
 
 
 def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
-    items = f"{api_origin}/xotero/web/api/users/101/items"
+    items = f"{api_url(api_origin)}/users/101/items"
     attachment = f"{items}/{PDF_KEY}"
     file_url = attachment + "/file"
     view_url = file_url + "/view/url"
-    page_setting = (
-        f"{api_origin}/xotero/web/api/users/101/settings/lastPageIndex_u_{PDF_KEY}"
-    )
+    page_setting = f"{api_url(api_origin)}/users/101/settings/lastPageIndex_u_{PDF_KEY}"
     credentials = "same-origin" if api_origin == UI_ORIGIN else "include"
     expect.set_options(timeout=15000)
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
@@ -241,7 +247,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         with library.expect_response(
             lambda r: matches(r, items) or matches(r, items + "/top")
         ) as listing:
-            library.get_by_role("button", name="Sign in").click()
+            sign_in(library)
         assert listing.value.ok, listing.value.status
         [listed_pdf] = [item for item in listing.value.json() if item["key"] == PDF_KEY]
         assert listed_pdf["links"]["enclosure"] == {
@@ -351,12 +357,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
             )
         assert range_read == [206, f"bytes 0-7/{len(pdf)}", "%PDF-1.4"], range_read
         for stored in (response, partial.value):
-            assert {
-                "authorization",
-                "cookie",
-                "zotero-api-key",
-                "x-xotero-csrf",
-            }.isdisjoint(stored.request.all_headers())
+            assert CREDENTIAL_HEADERS.isdisjoint(stored.request.all_headers())
 
         reader = popup.frame_locator(".reader-wrapper iframe")
         viewer = reader.frame_locator("#primary-view iframe")
@@ -502,7 +503,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         assert cache_control == "no-store", cache_control
         assert patch.request.header_value("content-type") is None
         assert patch.request.header_value("if-match") == digest
-        assert patch.request.header_value("x-xotero-csrf")
+        check_write(patch.request)
         assert parse_qs(urlsplit(patch.url).query) == {
             "algorithm": ["xdelta"],
             "upload": [authorize.value.json()["uploadKey"]],
@@ -642,7 +643,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         ).to_be_visible()
 
         revoked = popup.evaluate(
-            """async ({fileURL, credentials, digest, filename}) => {
+            """async ({fileURL, credentials, digest, filename, proof}) => {
                 const response = await fetch(fileURL, {
                     method: "POST", credentials,
                     headers: {"Content-Type": "application/x-www-form-urlencoded", "If-Match": digest},
@@ -652,7 +653,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
                 const {uploadKey} = await response.json();
                 const logout = new URL("/xotero/web/session/logout", fileURL);
                 const ended = await fetch(logout, {
-                    method: "POST", credentials, headers: {"X-Xotero-CSRF": sessionStorage.getItem("csrfToken")},
+                    method: "POST", credentials, headers: proof,
                 });
                 const patch = await fetch(fileURL + "?algorithm=xdelta&upload=" + uploadKey, {
                     method: "PATCH", credentials, headers: {"If-Match": digest},
@@ -665,6 +666,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
                 "credentials": credentials,
                 "digest": new_digest,
                 "filename": FILENAME,
+                "proof": proof_headers(write_proof(popup)),
             },
         )
         assert revoked == [204, 401], revoked
@@ -675,7 +677,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
         watch_item_deletions(fresh, items, deletion_keys)
         second = fresh.new_page()
         second.goto(UI_ORIGIN)
-        second.get_by_role("button", name="Sign in").click()
+        sign_in(second)
         with (
             fresh.expect_event(
                 "response", predicate=lambda r: matches(r, page_setting)
@@ -749,7 +751,7 @@ def check_reader(api_origin: str, pdf: bytes, digest: str) -> dict[str, object]:
 def check_group_annotations(popup: Page, api_origin: str, credentials: str) -> None:
     reader = popup.frame_locator(".reader-wrapper iframe")
     viewer = reader.frame_locator("#primary-view iframe")
-    items = f"{api_origin}/xotero/web/api/groups/{GROUP_ID}/items"
+    items = f"{api_url(api_origin)}/groups/{GROUP_ID}/items"
     deletions: list[list[str]] = []
     watch_item_deletions(popup, items, deletions)
     other = reader.locator(f'[data-sidebar-annotation-id="{ANNOTATION_KEY}"]')
@@ -830,7 +832,7 @@ def check_group_annotations(popup: Page, api_origin: str, credentials: str) -> N
     assert preserved["data"]["annotationComment"] == ANNOTATION
     feed = web_get(
         popup,
-        f"{api_origin}/xotero/web/api/groups/{GROUP_ID}/deleted?since={update['version']}",
+        f"{api_url(api_origin)}/groups/{GROUP_ID}/deleted?since={update['version']}",
         credentials,
     )
     assert feed["items"] == [key]
@@ -838,7 +840,7 @@ def check_group_annotations(popup: Page, api_origin: str, credentials: str) -> N
 
 def check_group_page(api_origin: str) -> int:
     page_setting = (
-        f"{api_origin}/xotero/web/api/users/101/settings/"
+        f"{api_url(api_origin)}/users/101/settings/"
         f"lastPageIndex_g{GROUP_ID}_{GROUP_PDF_KEY}"
     )
     credentials = "same-origin" if api_origin == UI_ORIGIN else "include"
@@ -849,7 +851,7 @@ def check_group_page(api_origin: str) -> int:
         ).new_page()
         library.goto(UI_ORIGIN)
         library.evaluate("sessionStorage.setItem('includeUserGroups', 'true')")
-        library.get_by_role("button", name="Sign in").click()
+        sign_in(library)
         library.get_by_role("navigation", name="collection tree").locator(
             f'[role="treeitem"][data-key="g{GROUP_ID}"]'
         ).click()

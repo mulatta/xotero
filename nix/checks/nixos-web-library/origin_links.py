@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import CREDENTIAL_HEADERS, api_path, api_url, check_read, sign_in
 from journey_metrics import STORAGE_ORIGIN
 from playwright.sync_api import (
     Browser,
@@ -27,7 +28,6 @@ from playwright.sync_api import (
 )
 
 UI_ORIGIN = "https://library.example.test"
-CREDENTIALS = {"authorization", "cookie", "x-xotero-csrf", "zotero-api-key"}
 BLOB_KEY = "origin-links/WEBFULL2"
 JOURNAL_DIR = Path("/tmp/web-library-requests")
 browser_launches = itertools.count()
@@ -96,14 +96,6 @@ def navigation_response(
     return response, response.text()
 
 
-def check_session_read(request: Request, api_origin: str) -> None:
-    assert request.method == "GET" and request.url.startswith(api_origin + "/")
-    headers = request.all_headers()
-    assert "__Host-xotero-session=" in headers.get("cookie", "")
-    assert (CREDENTIALS & headers.keys()) == {"cookie"}
-    assert "key" not in parse_qs(urlsplit(request.url).query, keep_blank_values=True)
-
-
 def open_stored_file(
     page: Page, file_url: str, action: Callable[[], None], expected: bytes
 ) -> tuple[Response, Response]:
@@ -129,12 +121,12 @@ def open_stored_file(
     )
     query = parse_qs(urlsplit(view.value.url).query, keep_blank_values=True)
     assert query.get("format", ["json"]) == ["json"]
-    check_session_read(view.value.request, file_url.partition("/xotero/web/api/")[0])
+    check_read(view.value.request, file_url.partition(api_path("/"))[0])
     response = stored.value
     assert response.status == 200, response.status
     assert response.url == view.value.text()
     headers = response.request.all_headers()
-    assert CREDENTIALS.isdisjoint(headers) and "referer" not in headers
+    assert CREDENTIAL_HEADERS.isdisjoint(headers) and "referer" not in headers
     preview.value.wait_for_url(
         lambda url: url == response.url, wait_until="domcontentloaded"
     )
@@ -332,10 +324,10 @@ def check_links(api_origin: str) -> None:
         with page.expect_response(
             lambda response: (
                 response.url.split("?")[0]
-                == api_origin + "/xotero/web/api/users/101/collections"
+                == api_url(api_origin, "/users/101/collections")
             )
         ) as collections:
-            page.get_by_role("button", name="Sign in").click()
+            sign_in(page)
         assert collections.value.ok
         expect(page.get_by_title("New Item", exact=True)).to_be_visible()
         page.wait_for_load_state("networkidle")
@@ -346,7 +338,7 @@ def check_links(api_origin: str) -> None:
         api = (
             f"{config['apiScheme']}://{config['apiAuthorityPart']}/{config['apiPath']}"
         )
-        assert api == api_origin + "/xotero/web/api/"
+        assert api == api_url(api_origin, "/")
         credentials = config["credentials"]
         children = api + "users/101/items/WEBBQQK2/children"
         with page.expect_response(

@@ -3,6 +3,7 @@ import sys
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_url
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from origin_links import launch_browser, web_get
@@ -59,7 +60,7 @@ def pick_book(page: Page, dialog: Locator, items: str, title: str) -> None:
 
 def check_links(page: Page, api_origin: str, library_id: int, group: bool) -> None:
     library, scope = ("g909", "groups/909") if group else ("u101", "users/101")
-    items = f"{api_origin}/xotero/web/api/{scope}/items"
+    items = f"{api_url(api_origin)}/{scope}/items"
     link = f"https://papers.example.test/{library}"
     title = f"Online source {library}"
 

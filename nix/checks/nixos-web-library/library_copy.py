@@ -6,10 +6,11 @@ import tempfile
 import zipfile
 from urllib.parse import parse_qs
 
+from credentials import CREDENTIAL_HEADERS, api_url, check_write
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from journey_metrics import STORAGE_ORIGIN
-from origin_links import CREDENTIALS, launch_browser, web_get
+from origin_links import launch_browser, web_get
 from playwright.sync_api import Page, Request, Response, expect, sync_playwright
 
 BOOK = "CPYBQQK2"
@@ -142,16 +143,16 @@ def check_file_requests(requests: list[Request], api_origin: str) -> None:
     for request in requests:
         url = request.url.partition("?")[0]
         if url.startswith(STORAGE_ORIGIN + "/"):
-            assert not CREDENTIALS.intersection(request.all_headers())
+            assert not CREDENTIAL_HEADERS.intersection(request.all_headers())
             uploads += request.method == "POST"
             downloads += request.method == "GET"
         elif (
             request.method == "POST"
-            and url.startswith(f"{api_origin}/xotero/web/api/")
+            and url.startswith(f"{api_url(api_origin)}/")
             and url.endswith("/file")
         ):
+            check_write(request)
             headers = request.all_headers()
-            assert CREDENTIALS.intersection(headers) == {"cookie", "x-xotero-csrf"}
             fields = parse_qs(request.post_data or "", strict_parsing=True)
             if "upload" in fields:
                 assert url in authorized
@@ -173,7 +174,7 @@ def check_group_denials(page: Page, api_origin: str) -> None:
             "PUT",
             "DELETE",
             "PATCH",
-        } and request.url.startswith(f"{api_origin}/xotero/web/api/"):
+        } and request.url.startswith(f"{api_url(api_origin)}/"):
             writes.append(request.method)
 
     def refused(reason: str = "You cannot upload files to this group.") -> None:
@@ -209,7 +210,7 @@ def check_group_denials(page: Page, api_origin: str) -> None:
     late.drag_to(page.locator('[role="treeitem"][data-key="g909"]'))
     refused()
     row.click()
-    children = f"{api_origin}/xotero/web/api/users/101/items/{BOOK}/children"
+    children = f"{api_url(api_origin)}/users/101/items/{BOOK}/children"
     page.route(children + "**", lambda route: route.fulfill(status=403), times=1)
     with page.expect_response(
         lambda r: (
@@ -257,7 +258,7 @@ def item_batch(response: Response, path: str) -> list[dict]:
 def check_copy(
     page: Page, api_origin: str, *, with_file: bool, archive: bytes = b""
 ) -> None:
-    api = f"{api_origin}/xotero/web/api"
+    api = api_url(api_origin)
     source = f"{api}/users/101/items"
     if with_file:
         book, note, group, library = FULL, TEXT, 908, 108
@@ -380,7 +381,7 @@ def check_copy(
 
 
 def check_personal_copy(page: Page, api_origin: str) -> None:
-    items = f"{api_origin}/xotero/web/api/users/101/items"
+    items = f"{api_url(api_origin)}/users/101/items"
     before = sql(
         "select jsonb_agg(data order by key) from object where library_id=100 and kind='item'"
     )

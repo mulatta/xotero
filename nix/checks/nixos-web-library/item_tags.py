@@ -5,6 +5,17 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from credentials import (
+    FORGED_PROOF,
+    PROOF_REFUSED,
+    api_url,
+    check_write,
+    proof_headers,
+    requester,
+    session_key_id,
+    sign_in,
+    write_proof,
+)
 from group_navigation import sign_in_group_user
 from guest_sql import sql
 from origin_links import UI_ORIGIN, is_successful_api_write, launch_browser, web_get
@@ -33,7 +44,7 @@ def check_item_tags(page: Page, api_origin: str) -> None:
         where user_id = 101 returning version;
     """)
     )
-    api = api_origin + "/xotero/web/api/"
+    api = api_url(api_origin, "/")
     item_url = api + f"users/101/items/{KEY}"
     writes: list[Response] = []
 
@@ -43,7 +54,7 @@ def check_item_tags(page: Page, api_origin: str) -> None:
 
     page.on("response", record)
     page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    sign_in(page)
     row = page.locator(f'[role="row"][data-key="{KEY}"]')
     row.get_by_text("Tag editing book", exact=True).click()
     tags_tab = page.get_by_role("tab", name="Tags", exact=True)
@@ -118,7 +129,7 @@ def open_tag_menu(target: Page, name: str) -> None:
 
 
 def check_group_tags(browser: Browser, api_origin: str) -> None:
-    library = api_origin + "/xotero/web/api/groups/910"
+    library = api_url(api_origin, "/groups/910")
     settings = library + "/settings"
     colors = settings + "/tagColors"
     name = "Read-only fixture tag"
@@ -193,7 +204,7 @@ def check_tag_colors(
     api_origin: str,
     receipt: dict[str, str | int | bool],
 ) -> None:
-    settings = api_origin + "/xotero/web/api/users/101/settings"
+    settings = api_url(api_origin, "/users/101/settings")
     url = settings + "/tagColors"
     color = "#FF6666"
     body = {"value": [{"name": "Manuscripts", "color": color}]}
@@ -210,19 +221,19 @@ def check_tag_colors(
         assert response.status == 204, (response.status, response.text())
         headers = response.request.all_headers()
         assert headers["origin"] == UI_ORIGIN
-        assert headers["x-xotero-csrf"] == csrf
+        check_write(response.request, page_proof)
         if method == "PUT":
             assert headers["if-unmodified-since-version"] == "0"
             assert response.request.post_data_json == body
         return int(response.headers["last-modified-version"])
 
-    def sign_in(target: Page) -> None:
+    def open_library(target: Page) -> None:
         target.goto(UI_ORIGIN)
-        target.get_by_role("button", name="Sign in").click()
+        sign_in(target)
         expect(target.get_by_title("Tag Selector Options", exact=True)).to_be_visible()
 
     def assert_setting(target: Page, version: int | None) -> None:
-        response = target.request.get(url, headers=origin)
+        response = requester(target).get(url, headers=origin)
         tag = target.locator(tag_selector)
         expect(tag).to_be_visible()
         if version is None:
@@ -238,14 +249,13 @@ def check_tag_colors(
             browser = launch_browser(playwright, data)
             try:
                 fresh = browser.new_context(service_workers="block").new_page()
-                sign_in(fresh)
+                open_library(fresh)
                 assert_setting(fresh, version)
             finally:
                 browser.close()
 
-    sign_in(page)
-    csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
-    assert csrf
+    open_library(page)
+    page_proof = write_proof(page)
     assert_setting(page, None)
     open_tag_menu(page, "Manuscripts")
     page.get_by_text("Assign Color", exact=True).filter(visible=True).click()
@@ -254,12 +264,12 @@ def check_tag_colors(
     )
     receipt["version"] = version
 
-    proof = {**origin, "X-Xotero-CSRF": csrf}
+    proof = origin | proof_headers(page_proof)
 
     def rejected(
         name: str, method: str, target: str, headers: dict[str, str], status: int
     ) -> APIResponse:
-        response = page.request.fetch(
+        response = requester(page).fetch(
             target,
             method=method,
             headers=headers,
@@ -274,8 +284,10 @@ def check_tag_colors(
     )
     assert stale.headers["last-modified-version"] == str(version)
     rejected("missingVersion", "PUT", url, proof, 428)
-    rejected("missingCsrf", "DELETE", url, origin, 403)
-    rejected("wrongCsrf", "DELETE", url, {**proof, "X-Xotero-CSRF": "0" * 64}, 403)
+    rejected("missingCsrf", "DELETE", url, origin, PROOF_REFUSED)
+    rejected(
+        "wrongCsrf", "DELETE", url, proof | proof_headers(FORGED_PROOF), PROOF_REFUSED
+    )
     rejected(
         "wrongOrigin",
         "DELETE",
@@ -294,18 +306,15 @@ def check_tag_colors(
     rejected("otherSetting", "PUT", settings + "/other", proof, 405)
     rejected("bulkWrite", "POST", settings, proof, 405)
 
-    session_key = """
-        select api_key_id from web_sessions
-        where user_id=101 and revoked_at is null order by api_key_id desc limit 1
-    """
+    session_key = session_key_id(101)
     sql(
-        f"update api_key_user_permissions set write=false where api_key_id=({session_key})"
+        f"update api_key_user_permissions set write=false where api_key_id={session_key}"
     )
     try:
         rejected("readOnly", "DELETE", url, proof, 403)
     finally:
         sql(
-            f"update api_key_user_permissions set write=true where api_key_id=({session_key})"
+            f"update api_key_user_permissions set write=true where api_key_id={session_key}"
         )
 
     page.reload()
@@ -329,7 +338,7 @@ def check_tag_colors(
 
 
 def check_delete_tag(page: Page, api_origin: str) -> None:
-    library = api_origin + "/xotero/web/api/users/101"
+    library = api_url(api_origin, "/users/101")
     version = int(
         sql("""
         select version from library join personal_libraries on library_id=id where user_id=101
@@ -347,7 +356,7 @@ def check_delete_tag(page: Page, api_origin: str) -> None:
         where user_id=101
     """)
     page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in").click()
+    sign_in(page)
     page.get_by_title("Tag Selector Options", exact=True).click()
     page.get_by_text("Manage Tags", exact=True).filter(visible=True).click()
     row = page.get_by_role("dialog", name="Manage Tags").locator(
@@ -356,10 +365,9 @@ def check_delete_tag(page: Page, api_origin: str) -> None:
     row.hover()
     row.get_by_title("More", exact=True).click()
     endpoint = library + "/tags?tag=Shared%20draft"
-    csrf = page.evaluate("sessionStorage.getItem('csrfToken')")
     headers = {
         "Origin": UI_ORIGIN,
-        "X-Xotero-CSRF": csrf,
+        **proof_headers(write_proof(page)),
         "If-Unmodified-Since-Version": str(version),
     }
 
@@ -380,24 +388,18 @@ def check_delete_tag(page: Page, api_origin: str) -> None:
     ], before
     for challenge, status in (
         ({"If-Unmodified-Since-Version": str(version - 1)}, 412),
-        ({"X-Xotero-CSRF": "incorrect"}, 403),
+        (proof_headers(FORGED_PROOF), PROOF_REFUSED),
     ):
-        response = page.request.delete(endpoint, headers={**headers, **challenge})
+        response = requester(page).delete(endpoint, headers={**headers, **challenge})
         assert response.status == status, (response.url, response.status)
         assert stored() == before
-    session_key = int(
-        sql("""
-            select api_key_id from web_sessions
-            where user_id=101 and revoked_at is null and expires_at > clock_timestamp()
-            order by created_at desc, api_key_id desc limit 1
-        """)
-    )
+    session_key = session_key_id(101)
     grant = (
         f"api_key_id = (select id from api_keys where id={session_key} and user_id=101)"
     )
     sql(f"update api_key_user_permissions set write=false where {grant}")
     try:
-        assert page.request.delete(endpoint, headers=headers).status == 403
+        assert requester(page).delete(endpoint, headers=headers).status == 403
         assert stored() == before
     finally:
         sql(f"update api_key_user_permissions set write=true where {grant}")
@@ -420,7 +422,7 @@ def check_delete_tag(page: Page, api_origin: str) -> None:
     assert after == [
         [key, version + 1, kept_tags] for key in ("TAGITEM2", "TAGNQTE2")
     ], after
-    changes = page.request.get(
+    changes = requester(page).get(
         library + f"/deleted?since={version}", headers={"Origin": UI_ORIGIN}
     )
     assert changes.ok and changes.json()["tags"] == ["Shared draft"]

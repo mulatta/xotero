@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_url, session_digest, sign_in
 from origin_links import UI_ORIGIN, launch_browser
 from playwright.sync_api import Page, Response, expect, sync_playwright
 
@@ -30,7 +31,7 @@ def check_book(response: Response, title: str, version: int) -> None:
 
 def check_conflict(a: Page, b: Page, api_origin: str, version: int) -> None:
     api = api_origin + "/xotero/web/"
-    library = api + "api/users/101"
+    library = api_url(api_origin, "/users/101")
     items = library + "/items"
     listing = items + "/top"
     target = items + f"/{KEY}"
@@ -59,26 +60,20 @@ def check_conflict(a: Page, b: Page, api_origin: str, version: int) -> None:
     try:
         a.on("response", lambda response: traffic["A"].append(response))
         b.on("response", lambda response: traffic["B"].append(response))
-        cookies = set()
+        sessions = set()
         for page in (a, b):
             page.add_init_script("sessionStorage.setItem('disableStreaming', 'true')")
             page.goto(UI_ORIGIN)
             with page.expect_response(lambda r: matches(r, "GET", listing)) as loaded:
-                page.get_by_role("button", name="Sign in").click()
+                sign_in(page)
             check_book(loaded.value, ORIGINAL, version)
-            cookies.add(
-                next(
-                    cookie["value"]
-                    for cookie in page.context.cookies(api_origin)
-                    if cookie["name"] == "__Host-xotero-session"
-                )
-            )
+            sessions.add(session_digest(page.context, api_origin))
             row = page.locator(f'[role="row"][data-key="{KEY}"]')
             row.get_by_text(ORIGINAL, exact=True).click()
             title = page.locator('[data-key="title"]')
             expect(title.get_by_text(ORIGINAL, exact=True)).to_be_visible()
             page.wait_for_load_state("networkidle")
-        assert len(cookies) == 2
+        assert len(sessions) == 2
 
         start_a, start_b = len(traffic["A"]), len(traffic["B"])
         for page, draft, status in ((a, WINNER, 204), (b, STALE, 412)):

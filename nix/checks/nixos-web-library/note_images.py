@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from hashlib import md5
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import api_path, api_url
 from group_navigation import sign_in_group_page, sign_in_group_user
 from guest_sql import sql
 from journey_metrics import route_class
@@ -24,9 +25,9 @@ def check_personal_reads(urls: list[str], api_origin: str) -> None:
     refreshes: dict[str, Counter[str]] = defaultdict(Counter)
     colors = 0
     for url in urls:
-        assert url.startswith(api_origin + "/xotero/web/api/"), urlsplit(url).netloc
+        assert url.startswith(api_url(api_origin, "/")), urlsplit(url).netloc
         parts = urlsplit(url)
-        path = parts.path.removeprefix("/xotero/web/api/users/101/")
+        path = parts.path.removeprefix(api_path("/users/101/"))
         params = parse_qs(parts.query, keep_blank_values=True)
         if "since" in params:
             (version,) = params["since"]
@@ -106,7 +107,7 @@ if __name__ == "__main__":
         sign_in_group_page(page, api_origin, actor, user)
         editor = open_note(page, lib, True)
 
-        items = f"{api_origin}/xotero/web/api/{scope}/items"
+        items = f"{api_url(api_origin)}/{scope}/items"
         note = items + "/PICNT222"
 
         def saved(response: Response) -> bool:

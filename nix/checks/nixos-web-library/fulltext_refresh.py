@@ -5,11 +5,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
+from credentials import api_path, sign_in
 from origin_links import UI_ORIGIN, launch_browser, matches_search, navigation_response
 from playwright.sync_api import Request as BrowserRequest
 from playwright.sync_api import Response, Route, expect, sync_playwright
 
-LIBRARY = "/xotero/web/api/users/101"
+LIBRARY = api_path("/users/101")
 ITEMS = LIBRARY + "/items"
 INDEX = LIBRARY + "/fulltext/index"
 FLAG = "zotero-full-text-reindexing"
@@ -70,7 +71,7 @@ def check_search(api_origin: str, simulate: bool) -> None:
         rows = library.locator('[role="row"][data-key]:visible')
         search = library.locator('input.search-input[type="search"]')
         page.goto(UI_ORIGIN)
-        page.get_by_role("button", name="Sign in").click()
+        sign_in(page)
         expect(library.locator('[role="row"][data-key="WEBFULL2"]')).to_be_visible()
         with page.expect_response(
             lambda r: matches_search(r, api_origin, ITEMS, term, "titleCreatorYear")

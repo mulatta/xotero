@@ -3,6 +3,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from credentials import api_url, sign_in
 from guest_sql import sql
 from origin_links import UI_ORIGIN, launch_browser, navigation_response
 from playwright.sync_api import Page, Request, expect, sync_playwright
@@ -52,13 +53,11 @@ def check_membership(
     initial = stored_item()
     assert initial["collections"] == [SOURCE], initial
     version = int(str(initial["libraryVersion"]))
-    items_url = api_origin + "/xotero/web/api/users/101/items"
-    listing_url = (
-        api_origin + f"/xotero/web/api/users/101/collections/{TARGET}/items/top"
-    )
+    items_url = api_url(api_origin, "/users/101/items")
+    listing_url = api_url(api_origin, f"/users/101/collections/{TARGET}/items/top")
 
     page.goto(UI_ORIGIN)
-    page.get_by_role("button", name="Sign in", exact=True).click()
+    sign_in(page)
     row = page.locator(f'[role="row"][data-key="{ITEM}"]')
     remaining_row = page.locator(f'[role="row"][data-key="{REMAINING_ITEM}"]')
     row.click()

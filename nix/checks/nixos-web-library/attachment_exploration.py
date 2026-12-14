@@ -4,13 +4,14 @@ import tempfile
 from pathlib import Path
 from time import monotonic
 
+from credentials import api_path, sign_in
 from origin_links import NetworkResponse, launch_browser, response_record
 from playwright.sync_api import Response, expect, sync_playwright
 
 
 def main(profile: int, api_origin: str) -> None:
     ui_origin = "https://library.example.test"
-    items_path = "/xotero/web/api/users/101/items"
+    items_path = api_path("/users/101/items")
     network: list[NetworkResponse] = []
     page_errors: list[str] = []
 
@@ -35,7 +36,7 @@ def main(profile: int, api_origin: str) -> None:
             page = context.new_page()
             page.on("pageerror", lambda error: page_errors.append(str(error)))
             page.goto(ui_origin + "/")
-            page.get_by_role("button", name="Sign in").click()
+            sign_in(page)
             parent = page.locator('[role="row"][data-key="PARENT22"]')
             parent.get_by_text("First source", exact=True).click()
             actions.append("Select First source")
