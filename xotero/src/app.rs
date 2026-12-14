@@ -444,9 +444,7 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/xotero/admin/users",
-            get(crate::handlers::admin::users)
-                .post(crate::handlers::admin::users)
-                .layer(cors(&[Method::GET, Method::POST])),
+            get(crate::handlers::admin::users).layer(cors(&[Method::GET])),
         )
         .route(
             "/xotero/admin/users/{id}",

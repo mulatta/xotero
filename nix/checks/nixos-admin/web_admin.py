@@ -331,27 +331,6 @@ try:
     for user in ("owner", "second"):
         set_password(user, database_url)
     operator = sign_in()
-    accounts = "select (select count(*) from users), (select count(*) from library)"
-    before_refusal = sql(accounts)
-    status, body, headers = request(
-        "POST",
-        "/xotero/admin/users",
-        operator,
-        body={
-            "username": "provisioned",
-            "displayName": "Provisioned",
-            "issuer": "https://id.example.test",
-            "subject": "provisioned",
-        },
-    )
-    assert status == 409 and body == b"", ("admin user create is refused", status, body)
-    assert headers["Cache-Control"] == "no-store"
-    assert sql(accounts) == before_refusal
-    assert sql(
-        """select outcome::text,actor_user_id from audit_events
-        where action='admin.create-user'"""
-    ) == [("denied", 101)]
-    receipts["admin_user_create_refused"] = True
     user_id, library_id = invite_and_accept("provisioned", "Provisioned", database_url)
     created = {"userID": user_id, "libraryID": library_id}
     assert created["userID"] > 0 and created["libraryID"] != 1
@@ -2518,19 +2497,6 @@ try:
     )
     assert admin("PATCH", "/xotero/admin/users/not-an-id", {"disabled": True})[0] == 400
     assert admin("PATCH", "/xotero/admin/users/999999", {"disabled": True})[0] == 404
-    before = sql("select count(*) from library"), sql("select count(*) from users")
-    assert (
-        admin(
-            "POST",
-            "/xotero/admin/users",
-            {"username": "duplicate", "displayName": "Duplicate", **identity},
-        )[0]
-        == 409
-    )
-    assert (
-        sql("select count(*) from library"),
-        sql("select count(*) from users"),
-    ) == before
     assert (
         admin(
             "POST",

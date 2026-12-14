@@ -137,19 +137,6 @@ impl Administrator {
         self.api.request(method, path).bearer(&self.access)
     }
 
-    async fn create(&self, username: &str) -> StatusCode {
-        self.request(Method::POST, "/xotero/admin/users")
-            .json(&json!({
-                "username": username,
-                "displayName": username,
-                "issuer": "https://id.example.test",
-                "subject": format!("{username}-subject"),
-            }))
-            .send()
-            .await
-            .status
-    }
-
     async fn set_disabled(&self, user: &str, disabled: bool) -> StatusCode {
         self.request(Method::PATCH, &format!("/xotero/admin/users/{user}"))
             .json(&json!({"disabled": disabled}))
@@ -553,26 +540,66 @@ async fn a_password_counts_as_a_credential_for_administrators() {
     );
 }
 
+fn observable(response: &Response) -> (StatusCode, Vec<(String, String)>, Vec<u8>) {
+    let mut headers: Vec<_> = response
+        .headers
+        .iter()
+        .filter(|(name, _)| *name != "date")
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                value.to_str().expect("ASCII header value").to_owned(),
+            )
+        })
+        .collect();
+    headers.sort();
+    (response.status, headers, response.body.clone())
+}
+
 #[tokio::test]
-async fn the_administration_route_creates_no_account() {
+async fn the_users_path_answers_post_like_any_method_it_does_not_support() {
     let server = started().await;
     let administrator = Administrator::of(&server).await;
     let before = accounts(&server);
+    let events = server.sql("select count(*) from audit_events");
+    let body = json!({
+        "username": "judy",
+        "displayName": "judy",
+        "issuer": "https://id.example.test",
+        "subject": "judy-subject",
+    });
 
-    assert_eq!(administrator.create("judy").await, StatusCode::CONFLICT);
+    for credential in [Some(&administrator.access), None] {
+        let send = |method: Method| {
+            let request = administrator
+                .api
+                .request(method, "/xotero/admin/users")
+                .json(&body);
+            match credential {
+                Some(access) => request.bearer(access),
+                None => request,
+            }
+            .send()
+        };
+        let posted = observable(&send(Method::POST).await);
+        for method in [Method::PUT, Method::DELETE] {
+            let unsupported = observable(&send(method.clone()).await);
+            assert_eq!(unsupported.0, StatusCode::METHOD_NOT_ALLOWED, "{method}");
+            assert_eq!(
+                posted,
+                unsupported,
+                "{method}, credential {}",
+                credential.is_some()
+            );
+        }
+    }
     assert_eq!(accounts(&server), before);
     assert_eq!(user_named(&server, "judy"), "none");
     assert_eq!(
         server.sql("select count(*) from external_identities where subject = 'judy-subject'"),
         "0"
     );
-    assert_eq!(
-        server.sql(
-            "select string_agg(outcome::text, ',') from audit_events \
-             where action = 'admin.create-user'"
-        ),
-        "denied"
-    );
+    assert_eq!(server.sql("select count(*) from audit_events"), events);
 }
 
 #[tokio::test]

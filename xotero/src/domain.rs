@@ -342,7 +342,6 @@ impl CreateKey {
 #[derive(Clone, Copy)]
 pub enum AdminAction {
     List,
-    Create,
     Update,
     Role,
     Link,
@@ -353,7 +352,6 @@ impl AdminAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::List => "admin.users",
-            Self::Create => "admin.create-user",
             Self::Update => "admin.update-user",
             Self::Role => "admin.set-role",
             Self::Link => "admin.link-identity",

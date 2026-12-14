@@ -39,7 +39,6 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, StatusCode> 
 
 fn parse(action: AdminAction, body: &[u8]) -> Result<store::AdminMutation, StatusCode> {
     match action {
-        AdminAction::Create => Err(StatusCode::CONFLICT),
         AdminAction::Update => {
             let input: UpdateUser = decode(body)?;
             if input.display_name.is_none() && input.disabled.is_none() {
@@ -64,7 +63,6 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, raw_target) = match (parts.method.clone(), path.as_slice()) {
         (Method::GET, ["", "xotero", "admin", "users"]) => (AdminAction::List, None),
-        (Method::POST, ["", "xotero", "admin", "users"]) => (AdminAction::Create, None),
         (Method::PATCH, ["", "xotero", "admin", "users", id]) => (AdminAction::Update, Some(*id)),
         (Method::PUT, ["", "xotero", "admin", "users", id, "instance-admin"]) => {
             (AdminAction::Role, Some(*id))
@@ -149,20 +147,6 @@ mod tests {
             assert!(matches!(
                 parse(AdminAction::Update, body.as_bytes()),
                 Err(StatusCode::BAD_REQUEST)
-            ));
-        }
-    }
-
-    #[test]
-    fn create_refuses_every_body() {
-        for body in [
-            r#"{"username":"new","displayName":"New","issuer":"https://id.example.test","subject":"new"}"#,
-            r#"{"username":"new","displayName":"New","password":"correct horse battery"}"#,
-            r#"{}"#,
-        ] {
-            assert!(matches!(
-                parse(AdminAction::Create, body.as_bytes()),
-                Err(StatusCode::CONFLICT)
             ));
         }
     }

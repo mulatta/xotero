@@ -96,12 +96,6 @@ fn every_route() -> Vec<Call> {
             .at(1)
             .json(json!({"ownerUserID": BOB.get()})),
         call(Method::GET, "/xotero/admin/users"),
-        call(Method::POST, "/xotero/admin/users").json(json!({
-            "username": "refused",
-            "displayName": "Refused",
-            "issuer": "https://id.example.test",
-            "subject": "refused-subject",
-        })),
         call(Method::PATCH, &user).json(json!({"displayName": "Refused"})),
         call(Method::PUT, &format!("{user}/instance-admin")).json(json!({"enabled": true})),
         call(Method::POST, &format!("{user}/identities")).json(identity()),
@@ -367,7 +361,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
              where actor_user_id = {BOB} and outcome = 'denied' \
                and action::text ~ '^(groups|admin|keys)\\.|^authority\\.unlink'"
         )),
-        "16"
+        "15"
     );
 
     let users = call(Method::GET, "/xotero/admin/users")
@@ -383,16 +377,6 @@ async fn a_session_administers_only_as_an_instance_admin() {
         .map(|user| user["userID"].as_i64().expect("user ID"))
         .collect();
     assert!(listed.contains(&BOB.get()), "{users:?}");
-    let created = call(Method::POST, "/xotero/admin/users")
-        .json(json!({
-            "username": "carol",
-            "displayName": "Carol",
-            "issuer": "https://id.example.test",
-            "subject": "carol-subject",
-        }))
-        .by(&api, &alice)
-        .await;
-    assert_eq!(created.status, StatusCode::CONFLICT, "{created:?}");
     let user = format!("/xotero/admin/users/{BOB}");
     for attempt in [
         call(Method::PATCH, &user).json(json!({"displayName": "Robert"})),
@@ -456,7 +440,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
         server.sql(&format!(
             "select count(*) from audit_events \
              where actor_user_id = {OWNER} and outcome = 'success' \
-               and action in ('admin.users', 'admin.create-user', 'admin.update-user', \
+               and action in ('admin.users', 'admin.update-user', \
                               'admin.set-role', 'admin.link-identity', \
                               'authority.unlink-identity', 'groups.list', 'groups.create', \
                               'groups.read', 'keys.list', 'keys.revoke')"

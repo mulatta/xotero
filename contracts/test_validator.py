@@ -209,14 +209,14 @@ def copy_tree(tmp_path):
 def test_admin_proof_requires_receipt(tmp_path):
     contracts = copy_tree(tmp_path)
     script = tmp_path / "nix" / "checks" / "nixos-admin" / "web_admin.py"
-    receipt = 'receipts["admin_user_create_refused"]'
+    receipt = 'receipts["admin_group_list_metadata"]'
     source = script.read_text()
     assert source.count(receipt) == 1
-    script.write_text(source.replace(receipt, 'receipts["renamed_admin_user_create"]'))
+    script.write_text(source.replace(receipt, 'receipts["renamed_admin_group_list_metadata"]'))
 
     result = invoke(contracts / "data" / "web-api.json", [], contracts / "validate.py")
     assert result.returncode == 1, result.stdout
-    assert "global.admin.users.create: nonexistent proving subtest" in result.stderr
+    assert "global.admin.groups.list: nonexistent proving subtest" in result.stderr
 
 
 @pytest.mark.parametrize("matches", [True, False])
