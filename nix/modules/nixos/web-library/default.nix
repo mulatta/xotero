@@ -70,19 +70,21 @@ let
     "blob:"
   ]
   ++ lib.optional (cfg.storageOrigin != null) cfg.storageOrigin;
-  contentSecurityPolicy = lib.concatStringsSep "; " [
-    "default-src 'none'"
-    "script-src 'self' 'wasm-unsafe-eval'"
-    "worker-src 'self' blob:"
-    "style-src 'self' 'unsafe-inline'"
-    "img-src ${lib.concatStringsSep " " imageSources}"
-    "font-src 'self'"
-    "frame-src 'self'"
-    "connect-src ${lib.concatStringsSep " " connectSources}"
-    "base-uri 'none'"
-    "form-action 'none'"
-    "frame-ancestors 'none'"
-  ];
+  contentSecurityPolicy =
+    frameAncestors:
+    lib.concatStringsSep "; " [
+      "default-src 'none'"
+      "script-src 'self' 'wasm-unsafe-eval'"
+      "worker-src 'self' blob:"
+      "style-src 'self' 'unsafe-inline'"
+      "img-src ${lib.concatStringsSep " " imageSources}"
+      "font-src 'self'"
+      "frame-src 'self'"
+      "connect-src ${lib.concatStringsSep " " connectSources}"
+      "base-uri 'none'"
+      "form-action 'none'"
+      "frame-ancestors ${frameAncestors}"
+    ];
 in
 {
   options.services.web-library = {
@@ -235,10 +237,15 @@ in
           "/" = {
             tryFiles = "/index.html =404";
             extraConfig = lib.mkIf login ''
-              add_header Content-Security-Policy "${contentSecurityPolicy}" always;
+              add_header Content-Security-Policy "${contentSecurityPolicy "'none'"}" always;
             '';
           };
-          "/static/".tryFiles = "$uri =404";
+          "/static/" = {
+            tryFiles = "$uri =404";
+            extraConfig = lib.mkIf login ''
+              add_header Content-Security-Policy "${contentSecurityPolicy "'self'"}" always;
+            '';
+          };
         }
         // lib.optionalAttrs login { "= /session.js".tryFiles = "$uri =404"; };
       };
