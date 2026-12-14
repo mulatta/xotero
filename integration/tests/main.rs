@@ -26,6 +26,7 @@ mod sessions;
 mod settings;
 mod sql_counts;
 mod storage;
+mod stream;
 mod support;
 mod uploads;
 mod version_faults;

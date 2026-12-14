@@ -92,12 +92,11 @@ def check_handshakes(
         "Sec-WebSocket-Version": "13",
         "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
     }
-    for context, origin, status in (
-        (anonymous, UI_ORIGIN, 401),
-        (signed_in, "https://third.example.test", 403),
-    ):
-        response = context.request.get(url, headers=headers | {"Origin": origin})
-        assert response.status == status, (origin, response.status)
+    for context in (anonymous, signed_in):
+        response = context.request.get(
+            url, headers=headers | {"Origin": "https://third.example.test"}
+        )
+        assert response.status == 403, response.status
 
 
 def sign_in_for_stream(page: Page, api_origin: str) -> None:
