@@ -345,12 +345,11 @@ What remains:
   account with an identity alone.
 - [ ] Self-registration behind a setting, which ADR 0008 names, does not
   exist. An invitation is the only way to add a user with a password.
-- [ ] Rewrite the [contract data](../contracts/data/web-api.json) for the
-  key, group and administration routes. Its entries still name the cookie
-  session and the `X-Xotero-CSRF` header as the precondition. The data
-  route entries carry the authorization kind `key-or-gateway`. The data has
-  no entry for the routes under `/xotero/auth`, `/xotero/me/sessions` and
-  `/xotero/me/password`.
+- [ ] The [contract data](../contracts/data/web-api.json) marks most
+  entries for the routes under `/xotero/auth`, `/xotero/me/sessions` and
+  `/xotero/me/password` as partly proven, because their tests do not assert
+  the response headers. Its entry `personal.file.patch.unsupported` still
+  expects `405`, although the personal file patch route exists.
 - [ ] The account page shows neither when the password last changed nor
   when a key was last used. xotero stores neither time.
 - [ ] The stream's WebSocket upgrade needs no credential. The README tells

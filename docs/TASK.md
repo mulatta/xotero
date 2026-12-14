@@ -11,9 +11,8 @@ the work goes in this order.
 1. Preparation, in parallel: step 3 of the upload change and the model
    crate of item validation.
 2. The [rest of the login change](#account-login-and-header-credentials):
-   the contract data. The upload change and
-   item validation rewrite browser evidence and contract data too, so
-   these go first.
+   the open items below. The upload change and item validation rewrite
+   browser evidence and contract data too, so these go first.
 3. The upload change, one step at a time, with item validation beside
    it. Only one of the two changes the contract data at a time.
 4. The rest of the browser check cost work.
@@ -38,8 +37,9 @@ the trusted proxy path and the browser checks that existed for them.
 
 The open items are independent of each other.
 
-1. Rewrite the contract data for the key, group and administration routes,
-   and add the login and account routes.
+1. Correct the contract entry for the personal file patch route, and
+   assert the response headers that keep the login and account entries
+   partly proven.
 2. Decide whether `POST /xotero/admin/users`, which now creates no
    account, is removed or kept for federated login.
 3. Show the time of the last password change and of a key's last use on
