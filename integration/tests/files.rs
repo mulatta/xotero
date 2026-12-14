@@ -3,6 +3,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Request, Response};
+use crate::support::delta::append_newline_delta;
 use crate::support::fixtures::{listing_server, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
 use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP};
@@ -567,13 +568,130 @@ async fn browser_attachment_url_authorizes_direct_rustfs_range_reads() {
     )
     .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{missing:?}");
-    let patch = api
-        .patch(&format!("{file}?algorithm=xdelta"))
-        .key(&owner())
-        .body(b"delta".to_vec())
+}
+
+fn issue_key(server: &Server, token: &ApiToken, files: bool) {
+    let id = server.sql(&format!(
+        "with issued as (
+           insert into api_keys (user_id, name, token_hash)
+           values ({OWNER}, 'patcher', decode('{}', 'hex')) returning id)
+         select id from issued",
+        seed::sha256_hex(token.as_str().as_bytes())
+    ));
+    server.sql(&format!(
+        "insert into api_key_user_permissions (api_key_id, library, write, files)
+         values ({id}, true, true, {files})"
+    ));
+}
+
+#[tokio::test]
+async fn a_file_writing_key_patches_an_authorized_pdf_replacement_with_an_xdelta() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let source = b"%PDF-1.4\n".to_vec();
+    let source_md5 = md5_hex(&source);
+    store(&server, ATTACHMENT, Precondition::New, &source).await;
+    let target = [source.as_slice(), b"\n"].concat();
+    let target_md5 = md5_hex(&target);
+    let target_size = target.len().to_string();
+    let authorized = authorize(
+        &api,
+        ATTACHMENT,
+        Precondition::Replacing(&source_md5),
+        &[
+            ("md5", target_md5.as_str()),
+            ("filename", "t.pdf"),
+            ("filesize", target_size.as_str()),
+            ("mtime", "1700000000001"),
+        ],
+    )
+    .await;
+    assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
+    let token = Upload::parse(&authorized.json()).key;
+    let delta = append_newline_delta(source.len());
+    let patch = |library: Library, query: &str, key: &ApiToken| {
+        api.patch(&library.path(&format!("/items/{ATTACHMENT}/file?{query}")))
+            .key(key)
+            .header("Content-Type", "application/octet-stream")
+            .body(delta.clone())
+    };
+    let query = format!("algorithm=xdelta&upload={token}");
+    let matching = |request: Request| request.header("If-Match", &source_md5);
+
+    let no_files = ApiToken::new("PatchNoFiles23456789AB");
+    issue_key(&server, &no_files, false);
+    let other_writer = ApiToken::new("PatchWriter23456789ABC");
+    issue_key(&server, &other_writer, true);
+    let unknown = format!("algorithm=xdelta&upload={}", "0".repeat(32));
+    let refusals = [
+        (
+            "read-only key",
+            matching(patch(PERSONAL, &query, &reader())),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "key without file access",
+            matching(patch(PERSONAL, &query, &no_files)),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "another user's library",
+            matching(patch(Library::User(BOB), &query, &owner())),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "missing If-Match",
+            patch(PERSONAL, &query, &owner()),
+            StatusCode::PRECONDITION_REQUIRED,
+        ),
+        (
+            "stale If-Match",
+            patch(PERSONAL, &query, &owner()).header("If-Match", &md5_hex(b"stale")),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (
+            "unknown algorithm",
+            matching(patch(
+                PERSONAL,
+                &format!("algorithm=bsdiff&upload={token}"),
+                &owner(),
+            )),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "unknown upload",
+            matching(patch(PERSONAL, &unknown, &owner())),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "encoded delta",
+            matching(patch(PERSONAL, &query, &owner())).header("Content-Encoding", "gzip"),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+    ];
+    for (case, request, status) in refusals {
+        let refused = request.send().await;
+        assert_eq!(refused.status, status, "{case}: {refused:?}");
+    }
+    assert_served(&server, ATTACHMENT, &source).await;
+
+    let before = current(&server);
+    let patched = matching(patch(PERSONAL, &query, &other_writer))
         .send()
         .await;
-    assert_eq!(patch.status, StatusCode::METHOD_NOT_ALLOWED, "{patch:?}");
+    assert_eq!(patched.status, StatusCode::NO_CONTENT, "{patched:?}");
+    let version = current(&server);
+    assert!(version.get() > before.get(), "{before} -> {version}");
+    assert_eq!(
+        patched.single("Last-Modified-Version"),
+        Ok(version.to_string().as_str())
+    );
+    assert_served(&server, ATTACHMENT, &target).await;
+    assert_eq!(listed_data(&api, ATTACHMENT).await["md5"], target_md5);
+
+    let replayed = matching(patch(PERSONAL, &query, &owner())).send().await;
+    assert_eq!(replayed.status, StatusCode::BAD_REQUEST, "{replayed:?}");
 }
 
 #[tokio::test]

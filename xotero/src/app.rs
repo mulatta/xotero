@@ -256,7 +256,14 @@ fn write_routes() -> Router<AppState> {
                 &format!("{library}/items/{{key}}/fulltext"),
                 put(fulltext_item_put),
             )
-            .route(&format!("{library}/items/{{key}}/file"), post(file_post));
+            .route(
+                &format!("{library}/items/{{key}}/file"),
+                if scope == "users" {
+                    post(file_post).patch(file_patch)
+                } else {
+                    post(file_post)
+                },
+            );
     }
     routes
 }
