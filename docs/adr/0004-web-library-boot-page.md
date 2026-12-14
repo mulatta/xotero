@@ -1,6 +1,7 @@
 # ADR 0004: The Web Library module owns the boot page
 
-- Status: Accepted
+- Status: Accepted. [ADR 0008](0008-account-login-and-header-credentials.md)
+  supersedes the sign-in and CSRF decisions.
 - Date: 2026-12-11
 
 ## Context

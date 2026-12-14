@@ -666,6 +666,12 @@ this. The hangs of `item_trash.py` under `--log-net-log`, described
 [below](#browser-journey-baselines), fit the same race but were not
 examined.
 
+Since this profile the journeys register their waits before the action,
+the browser check VMs run with 4 vCPUs, and the proxy deadline test runs
+beside the journeys. The same-origin test script then took about 456 s
+and the cross-origin one about 446 s, as medians of five runs with both
+checks together.
+
 #### Browser journey baselines
 
 Both browser checks compare every journey with

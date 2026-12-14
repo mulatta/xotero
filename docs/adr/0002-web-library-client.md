@@ -1,6 +1,7 @@
 # ADR 0002: Web Library as the only human-facing client
 
-- Status: Accepted
+- Status: Accepted. [ADR 0008](0008-account-login-and-header-credentials.md)
+  supersedes the session, identity proxy and login session decisions.
 - Date: 2026-11-02
 
 ## Context

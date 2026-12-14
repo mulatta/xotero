@@ -5,23 +5,45 @@ acceptance live in the [roadmap](ROADMAP.md).
 
 ## Next changes
 
-The four groups below share builders and review time. When they compete,
+The five groups below share builders and review time. When they compete,
 the work goes in this order.
 
-1. Preparation, in parallel: steps 1 to 4 of the upload change, the model
-   crate of item validation and step 1 of the browser check cost.
-2. The upload change, one step at a time, with item validation beside
+1. Preparation, in parallel: steps 1 to 3 of the upload change and the model
+   crate of item validation.
+2. The [login change](#account-login-and-header-credentials). It moves every
+   browser journey to a new sign-in and removes one browser check, so the
+   changes after it rewrite their browser evidence once.
+3. The upload change, one step at a time, with item validation beside
    it. Only one of the two changes the contract data at a time.
-3. The rest of the browser check cost work. The VM split changes the VM
-   drivers that the upload change also changes. It does not spare a code
-   change any check, because every VM check depends on the xotero
-   package.
-4. The Quint model and the seeded concurrent writes.
-5. The alpha review, on code that holds both changes.
+4. The rest of the browser check cost work.
+5. The Quint model and the seeded concurrent writes.
+6. The alpha review, on code that holds all three changes.
+
+Steps 1 to 4 of the login change touch no browser journey and can run
+beside the upload change. Step 2 of the upload change merges the authority
+locks, which read the web session. Land it before login step 7 removes that
+session.
 
 Request logging, the synthetic library and the Reader reproduction share
 no file with these steps and can run at any time. The Reader
 reproduction is easier once the logging and the library exist.
+
+### Account login and header credentials
+
+The steps and their checks are in the
+[login plan](ROADMAP.md#account-login-and-header-credentials).
+
+0. Run the pinned Web Library with the standard header. Throwaway.
+1. Accounts, invitations and the login lock.
+2. Sessions and one place that resolves a credential.
+3. API keys with expiry.
+4. CORS, the stream credential and the file patch route on the data API.
+5. The login and account pages.
+6. The boot page and the browser journeys, in one layout.
+7. Removal of the cookie session, the gateway, the trusted proxy path and
+   two browser checks.
+
+Federated login follows alpha as a beta entry condition.
 
 ### Upload and item validation changes
 
@@ -67,24 +89,18 @@ have to collect its upload evidence again after the upload change.
 
 ### Browser check cost
 
-1. Done. [Times before the split](TESTING.md#browser-check-times-before-the-split)
-   reports time per subtest, builder time and wall time for both
-   deployments. [Journey order](TESTING.md#browser-journey-order) lists
-   what each group of journeys needs from earlier steps. The
-   [profile](TESTING.md#browser-check-profile) names the single vCPU of
-   the VM as the limit.
-2. Fix the journeys that read a response across a reload. `item_trash`
-   fails on it with 2 vCPUs, so it blocks step 3.
-3. Give the browser check VMs more vCPUs and record the journey baseline
-   again.
-4. Extract the proxy deadline check. Separate the repeated PDF timing run
-   from the first open and cached reopen. These changes can proceed
-   independently once each has a baseline.
-5. Measure Chromium reuse with isolated contexts. Then decide whether to
-   split the VM checks by workflow, and compare coverage, cache reuse and
-   elapsed time with the original runs. Decide separately whether to
-   shorten cross-origin coverage on PRs. Keep both suites at their
-   present coverage until that decision. See the
+1. Done. [Times before the split](TESTING.md#browser-check-times-before-the-split),
+   [journey order](TESTING.md#browser-journey-order) and the
+   [profile](TESTING.md#browser-check-profile).
+2. Done. The journeys that read a response across a reload register the
+   wait first.
+3. Done. The browser check VMs run with 4 vCPUs on a new journey baseline.
+4. Done. The proxy deadline test runs beside the journeys.
+5. Remove the cross-origin check in step 7 of the login change.
+6. Separate the repeated PDF timing run from the first open and cached
+   reopen.
+7. Decide whether to split the browser check and the operations check by
+   fixture group. See the
    [browser check plan](ROADMAP.md#browser-check-cost).
 
 ### Additional checks before alpha
@@ -210,7 +226,8 @@ the gateway's refusal to return the key and the unfiltered
 
 - Task 32 already exercises version-checked editing and stale-edit recovery.
   The Task 23 contract proofs it waited on are complete.
-- The browser portion of 37 uses the sign-in flow verified in 32.
+- The browser portion of 37 uses the sign-in flow verified in 32, until
+  the login change replaces that flow.
 - Reader diagnosis can proceed alongside the VM split. Capture the retry
   sequence on the current pin if possible and replay it on the new pin.
   Include the deletion regression in the update review. The workflow

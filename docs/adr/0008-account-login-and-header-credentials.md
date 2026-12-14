@@ -1,0 +1,150 @@
+# ADR 0008: xotero accounts and a header credential on every request
+
+- Status: Accepted. The code still follows ADR 0002 and ADR 0004.
+- Date: 2026-12-14
+- Supersedes: the session, identity proxy and login session decisions of
+  [ADR 0002](0002-web-library-client.md), and the sign-in and CSRF decisions
+  of [ADR 0004](0004-web-library-boot-page.md)
+
+## Context
+
+[ADR 0002](0002-web-library-client.md) gave the browser a cookie session.
+A trusted reverse proxy verified OIDC claims, and xotero kept the session,
+its origin and a CSRF token. A cookie ties the UI to the site of the API.
+Browsers that block third-party cookies do not send the session from a UI
+on an unrelated site. The two browser checks, same-origin and
+cross-origin, exist because the cookie behaves differently in each layout.
+
+Three requirements do not fit that design.
+
+- A Web Library on any site must be able to use an xotero deployment. The
+  UI and the server must not be coupled.
+- A deployment must work without a separate login server.
+- A later MCP endpoint must accept the same credentials. MCP authorization
+  expects a bearer token in the `Authorization` header and no cookie.
+
+Zotero's own API works this way. Every request carries a key in a header,
+the API answers any origin, and it sets no cookie.
+
+A prototype ran the pinned Web Library from a second origin against the
+key-authenticated data API with one API key and no cookie. Rendering, item
+and collection writes, tag colours, uploads, downloads, the PDF reader,
+group libraries, full-text search and RIS export worked. The page needed one
+adapter, the redirect of the item template request. The stream failed,
+because it accepts only the cookie. No request to the API carried a cookie.
+
+## Decision
+
+### Credentials
+
+- Every request carries its credential in a header. xotero sets no cookie
+  and keeps no CSRF token.
+- `Authorization: Bearer` is the documented header. `Zotero-API-Key` stays
+  for clients that speak Zotero's API.
+- xotero accepts two kinds of credential and resolves both in one place.
+  A session token belongs to a login. An API key belongs to a script.
+- A session is a short access token and a refresh token. Both are opaque
+  and xotero checks them in PostgreSQL on every request, so disabling an
+  account or revoking a session takes effect at once. A refresh rotates the
+  refresh token.
+- A browser and an MCP client authenticate with a session. They never
+  hold an API key.
+- A user creates an API key after login and chooses its permissions and its
+  expiry: 7 days, 30 days, 3 months, 6 months, 1 year, a custom date or no
+  expiry. The default is 7 days. An expired key is refused like a revoked
+  one.
+- The data API answers any origin. Without cookies, a page on another site
+  cannot borrow a user's authority.
+
+### Accounts and login
+
+- xotero owns accounts and passwords. Federated login is a second way into
+  the same account, not a replacement for it.
+- xotero serves the login page on its own origin. A UI sends the browser
+  there and receives the session through an authorization code with PKCE.
+  A password never passes through a UI on another site.
+- The first administrator is created by a server command. An administrator
+  invites further users. Self-registration exists behind a setting that is
+  off by default.
+- Five failed logins lock further attempts on the account for a time. A
+  session that is already open is not affected.
+- "Remember this device" keeps the refresh token after the browser closes.
+- The login page and an account page are part of xotero. The account page
+  lists sessions and keys and revokes them.
+
+### Federated login
+
+- xotero is the OIDC client. The trusted reverse proxy that verified OIDC
+  claims is removed.
+- A federated login ends in an xotero session. The provider's tokens are
+  not given to the browser.
+- xotero stores an external identity as issuer and subject. It never
+  matches accounts by email. A first federated login creates a new account,
+  behind a setting. A user links a provider to an existing account from the
+  account page, while logged in to that account.
+- xotero verifies a federated session with the provider again at an
+  interval. A user removed at the provider loses the session at the next
+  verification.
+- A setting can allow federated login only.
+
+### Boot page and MCP
+
+- The boot page of `nixosModules.web-library` sends the browser to the
+  login page, keeps the session, renews the access token and puts the
+  current token on each request. Its template adapter stays. Its CSRF and
+  delete version adapters go.
+- xotero serves the MCP endpoint itself. No separate adapter service holds
+  user credentials.
+
+### Release scope
+
+| Release | Scope |
+| --- | --- |
+| Alpha | Accounts, passwords, sessions, API keys with expiry, the login and account pages, the boot page change, removal of cookie sessions |
+| Beta entry | Federated login for OIDC providers, the federated-only setting, periodic verification |
+| After beta | Two-factor login, mail for invitations and password reset, settings for the lock and the default key expiry |
+
+Providers that do not speak OIDC need their own adapter and follow the OIDC
+providers. Distribution to deployments without Nix waits until after alpha.
+
+## Open details
+
+These are proposed values. A review can change them without a new ADR.
+
+- Access token lifetime: 10 minutes. Refresh token lifetime: 1 day, or 30
+  days with "Remember this device".
+- Lock after five failed logins: 15 minutes.
+- An invitation is a link that the administrator hands to the user. The
+  user sets a password there.
+- A password reset in alpha is an administrator command.
+- The browser keeps the access token in memory and the refresh token in
+  `sessionStorage`, or in `localStorage` with "Remember this device".
+- `/keys/sessions` and `/login` issued keys to a browser-approved client.
+  The account page issues keys now. Remove the login session path unless a
+  client needs it.
+- The audience and client registration that MCP authorization needs are
+  decided with the MCP endpoint.
+
+## Consequences
+
+- xotero becomes a login server. It stores password hashes, serves two
+  HTML pages and must limit login attempts. That is more code and a larger
+  attack surface than the trusted proxy design.
+- The browser's scripts can read the session tokens. The boot page needs a
+  content security policy that admits no script from another site. A short
+  access token and a revocable refresh token bound the damage.
+- The session gateway under `/xotero/web/api`, `/xotero/web/session`, the
+  CSRF token and the session origin check are removed. The data API gains
+  CORS, the stream accepts a token in its first message and closes when the
+  token expires, and the data API gains the file patch route that only the
+  gateway had.
+- One browser check replaces the same-origin and cross-origin pair, because
+  the UI and the API always sit on different origins as far as credentials
+  go. The reference check with oauth2-proxy and Dex goes with the trusted
+  proxy. Federated login brings a provider back into the checks.
+- Login, tokens, keys and their expiry are tested in the sandbox
+  integration tests, without a browser.
+- Storage on its own origin is the deployer's configuration of the proxy
+  and the bucket. xotero's checks do not cover it.
+- The decision log entries "Authenticate OIDC at a trusted reverse proxy"
+  and "Keep `/keys/sessions` and `/login` login sessions" no longer hold.

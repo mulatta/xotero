@@ -118,12 +118,14 @@ Potential Profile C features:
 
 The `web-library` package builds pinned upstream assets from source. The
 `nixosModules.web-library` module hosts the assets and its boot page with
-Nginx. The deployer supplies the API origin and the identity proxy's sign-in
-URL. Support a reverse proxy under one HTTPS origin and independent
-HTTPS origins for the UI and API. The host supplies the API address. The proxy
-verifies OIDC claims, and xotero enforces the session, origin, CSRF and library
-permissions. Verify both deployments in Chromium.
+Nginx. Today the proxy verifies OIDC claims, and xotero enforces a cookie
+session, its origin, CSRF and library permissions on two deployment layouts.
 See [ADR 0002](adr/0002-web-library-client.md).
+
+[ADR 0008](adr/0008-account-login-and-header-credentials.md) replaces that
+with xotero accounts and a header credential on every request, so that a
+Web Library on any site can use a deployment. The
+[login plan](#account-login-and-header-credentials) holds the steps.
 
 Web Library's PDF metadata recognition needs a recognizer service that xotero
 does not provide. A local recognizer that finds DOI, arXiv, and ISBN
@@ -156,17 +158,21 @@ Use Rust via WebAssembly only for measured shared computation.
 
 ## MCP integration
 
-Evaluate an existing Zotero MCP adapter against the same public HTTP API with
-a user-owned read key. Check whether it can search, retrieve item metadata and
-attachment text, and list collections and related items. Reuse compatible tools
-and add missing operations after Web Library acceptance.
+xotero serves the MCP endpoint itself, after alpha. An MCP client logs in
+like a browser and holds a session, never an API key. See
+[ADR 0008](adr/0008-account-login-and-header-credentials.md). The endpoint
+needs the authorization server metadata and the client registration that MCP
+authorization expects. Decide both with the endpoint.
+
+Before building tools, evaluate an existing Zotero MCP adapter against the
+public HTTP API with a read key. Check whether it can search, retrieve item
+metadata and attachment text, and list collections and related items. Reuse
+its tool shapes where they fit.
 
 Later tools may draft notes and propose tags. Applying a change requires user
-approval for the target library, object, version, and change, plus a key with
-write permission. Relations and citation tools follow the corresponding public
-HTTP contracts. Provider credentials stay in the agent runtime. MCP tools use
-HTTP for library data and apply the same scopes and revocation as other API
-callers. The adapter's deployment and transport are open.
+approval for the target library, object, version, and change, plus write
+permission. Relations and citation tools follow the corresponding public
+HTTP contracts. Provider credentials stay in the agent runtime.
 
 ## Release train
 
@@ -212,13 +218,18 @@ Deliverables:
 - Progressive Profile B implementation
 - Health and readiness endpoints
 - Documented backup, restore, and key rotation
-- NixOS deployment and initial OCI/Compose paths
+- NixOS deployment. A Docker image built with Nix and a Helm chart follow
+  alpha.
+- Account login, sessions and API keys with expiry, as
+  [ADR 0008](adr/0008-account-login-and-header-credentials.md) scopes them
 
 Exit criteria for beta:
 
 - Web Library passes the server contract suite.
 - Supported alpha upgrades preserve metadata and files.
 - Remaining multi-user risks have explicit beta hardening tests.
+- Federated login works with OIDC providers, with periodic verification
+  and the federated-only setting.
 
 ### Beta: multi-user hardening
 
@@ -227,7 +238,8 @@ concurrency surface.
 
 Deliverables:
 
-- OIDC provisioning and account-linking hardening
+- Federated login hardening: account creation, linking from the account
+  page, and providers that do not speak OIDC
 - API-key creation, revocation, rotation, and audit behavior
 - Group membership and role-transition hardening
 - Concurrent write and version-conflict tests
@@ -292,60 +304,95 @@ Use [the alpha entry criteria](#pre-alpha-server-compatibility-construction)
 to judge one candidate. Measure concurrent users before beta. Test upgrades
 when a supported predecessor exists. Production readiness also requires the
 [final audits](#final-audits). Profile B work beyond the pinned client's
-needs, MCP, OCI and Compose follow alpha entry.
+needs, MCP, the Docker image and the Helm chart follow alpha entry.
+
+### Account login and header credentials
+
+[ADR 0008](adr/0008-account-login-and-header-credentials.md) holds the
+decision. Each step below ends in a check that passes while the cookie
+session still works. The last step removes the cookie session.
+
+- [ ] Run the pinned Web Library with `Authorization: Bearer` set through
+  its API settings and no key. If the client refuses to start without a
+  key, the boot page rewrites the header instead. This is a throwaway run
+  and decides how step 6 sends the token.
+- [ ] 1. Accounts. Store a password hash and the login lock on the user.
+  `xotero init` creates the first administrator without an OIDC identity.
+  Add the invitation, the password set through it, and the administrator's
+  reset command. Count failed logins and lock after five.
+- [ ] 2. Sessions. Issue an opaque access token and refresh token at login,
+  rotate on refresh, and revoke. Resolve a session token and an API key to
+  one principal in one place, from either header. Answer the "who am I"
+  request for both kinds.
+- [ ] 3. API keys with expiry. Create a key from a session with
+  permissions and an expiry. Refuse an expired key like a revoked one.
+- [ ] 4. Data API for a browser on another origin. Add CORS to the data
+  API. Let the stream take a token in its first message and close it when
+  the token expires. Add the file patch route that only the session
+  gateway has.
+- [ ] 5. Login and account pages. Serve the login page with the
+  authorization code and PKCE redirect, and the account page for sessions,
+  keys and the password.
+- [ ] 6. Boot page. Send the browser to the login page, keep and renew the
+  session, and put the token on each request. Move every browser journey
+  to this sign-in in one layout with the UI and the API on different
+  origins.
+- [ ] 7. Removal. Delete the cookie session, the CSRF token, the gateway
+  under `/xotero/web/api`, the trusted proxy path, the cross-origin browser
+  check and the reference check. Rewrite the deployment section of the
+  README, [API.md](API.md) and [DESIGN.md](DESIGN.md).
+
+Steps 1 to 4 are verified in the sandbox integration tests. Steps 5 to 7
+need the browser check. Steps 1 to 3 follow in order. Step 4 is independent
+of them until the stream takes a session token.
+
+Not verified yet: a token swapped into a running Web Library page, the
+stream reconnecting after its token expires, notes, Reader annotations and
+group file uploads on the data API, a read-only credential, and a browser
+other than Chromium.
+
+Federated login is a beta entry condition. It needs the OIDC client, account
+creation behind a setting, linking from the account page, verification at an
+interval, and the federated-only setting. A session records how the user
+logged in and when it was last verified from step 2 on, so that federated
+login adds no migration of sessions.
 
 ### Browser check cost
 
-The two [browser checks](TESTING.md#tier-2-real-browser-web-library)
-already run in parallel. Both run most of the same journeys. Shortening
-only the cross-origin check saves builder time while the same-origin
-check still determines when both finish. The
-[profile](TESTING.md#browser-check-profile) shows that the single vCPU
-of the VM limits the check. The items below are in the order of what
-they save.
+The two [browser checks](TESTING.md#tier-2-real-browser-web-library) run in
+parallel, so the slower one decides when both finish.
 
 - [x] Record the [times before the split](TESTING.md#browser-check-times-before-the-split)
   and the [order the journeys depend on](TESTING.md#browser-journey-order).
 - [x] [Profile](TESTING.md#browser-check-profile) the same-origin check.
-- [ ] Make every journey that waits for a response across a reload or a
-  navigation accept only a response of the new document, and read its
-  body before the next navigation. `item_trash` fails or stops
-  responding on this with 2 vCPUs. Run the check repeatedly with 2 and
-  4 vCPUs before and after the change. This blocks the next item.
-- [ ] Give the browser check VMs more vCPUs. One run took 988 s with 1
-  vCPU, 615 s with 2 and 521 s with 4. Choose the count from five
-  alternating runs of each, with both checks running together as in CI.
-  Record the [journey baseline](TESTING.md#browser-journey-baselines)
-  again in the same change, because its time limits come from 1 vCPU.
+  The single vCPU of the VM limited it.
+- [x] Make the journeys that wait for a response across a reload register
+  the wait before the action.
+- [x] Run the browser check VMs with 4 vCPUs and record the
+  [journey baseline](TESTING.md#browser-journey-baselines) again.
+- [x] Run the proxy deadline test beside the journeys. The same-origin
+  test script took about 524 s before and about 456 s after, as the median
+  of five local runs with both checks together. The test stays in the
+  browser check. A check of its own would boot another VM.
+- [ ] Remove the cross-origin check with
+  [step 7 of the login plan](#account-login-and-header-credentials). One
+  layout remains, so builder time for the browser checks halves. Wall time
+  does not change, because the two checks ran in parallel.
+- [ ] Keep the first PDF open and one cached reopen. Run the full
+  [eleven opens](TESTING.md#large-pdf-open) separately for performance
+  comparisons.
+- [ ] Decide whether to split the remaining browser check and the
+  operations check by fixture group once the login plan has moved the
+  journeys. A split of one without the other saves no wall time: the
+  browser check takes about 456 s and the operations check about 285 s,
+  and each further VM boots for about 26 s. More vCPUs do not shorten the
+  operations check. Its time goes to `aws` calls, `psql` calls and waits on
+  timeouts.
 - [ ] Collect the [comparison measurements](TESTING.md#browser-check-comparison)
   after each change to the suite. Report cache hits separately.
-- [ ] Move the 75-second proxy deadline test to its own NixOS check.
-  The test waits on nginx's defaults, 60 seconds for client headers and
-  bodies and 75 seconds for keepalive. No module sets them. Decide
-  whether to set them, then verify which requests reach the API. The
-  test is 75 s of the 521 s that the check took with 4 vCPUs.
-- [ ] Keep the first PDF open and one cached reopen on each deployment.
-  Run the full [eleven opens](TESTING.md#large-pdf-open) separately for
-  performance comparisons. Retain the full run in CI during the split.
-- [ ] Compare fresh contexts in one Chromium process with separate launches.
-  Keep independent profiles for cold starts, session isolation and cache tests.
-- [ ] Decide again whether to split the suite once the items above have
-  numbers. More vCPUs give most of the time that a split would save,
-  and every further VM boots and waits for its first unit for about
-  26 s. A split still lets Nix reuse the checks whose scripts did not
-  change. If it goes ahead, start with three to five independently
-  cached VM checks. Group journeys by shared setup, such as group
-  membership or Reader files. Limit each check's Nix inputs to the
-  scripts and fixtures it uses. Run each group alone to expose
-  dependencies on earlier writes.
 
-**Open decision.** After the split, consider running a smaller cross-origin
-suite on ordinary PRs. Keep sign-in, logout, preflights, credential
-destinations, edits, group access, uploads, downloads, Reader and streaming.
-Run the full matrix on deployment and client changes, on a schedule and on
-every candidate. Decide which changes require the present coverage on
-both deployments and who checks scheduled failures before reducing PR
-coverage.
+The earlier open decision, a smaller cross-origin suite on ordinary PRs, is
+closed by ADR 0008. Storage on its own origin is the deployer's check.
 
 ### Upload verification in the bucket
 
@@ -988,10 +1035,10 @@ upstream fields.
 | Implement multi-user/groups/roles during pre-alpha                  | Accepted   | They are foundational API semantics, not optional GUI features         |
 | Keep flexible Zotero objects canonical in JSONB                     | Accepted   | Supports object-level sync and upstream schema evolution               |
 | Normalize identities, keys, libraries, groups, and memberships      | Accepted   | Security invariants require relational constraints                     |
-| Authenticate OIDC at a trusted reverse proxy                        | Accepted   | Keeps provider-specific protocol outside xotero                        |
+| Authenticate OIDC at a trusted reverse proxy                        | Superseded | See ADR 0008. The code still follows this                              |
 | Map `(issuer, subject)` to local users                              | Accepted   | Email is not a stable identity key                                     |
 | Use pinned upstream Web Library as the only human-facing client      | Accepted   | See ADR 0002                                                           |
-| Keep `/keys/sessions` and `/login` login sessions                   | Accepted   | See ADR 0002                                                           |
+| Keep `/keys/sessions` and `/login` login sessions                   | Superseded | See ADR 0008. Removal is an open detail                                |
 | Use patched official Zotero throughout pre-alpha                    | Superseded | Desktop support is removed                                             |
 | Begin custom browser Web Library after stable beta                  | Superseded | The deployer hosts upstream Web Library                               |
 | Begin custom agent-first client at alpha                            | Superseded | Agents use the public HTTP API                                         |
@@ -1009,5 +1056,6 @@ upstream fields.
 | Use the upstream RustFS flake for integration tests                 | Accepted   | It shares the root nixpkgs input and needs no RustFS source patch       |
 | Upload every attachment directly to object storage                  | Accepted   | See ADR 0003 and ADR 0007                                               |
 | Verify uploads in the bucket and share objects by MD5               | Accepted   | See ADR 0007. The code still follows ADR 0003                           |
+| Own accounts and login, with a header credential on every request   | Accepted   | See ADR 0008. Decouples the UI from the API site                        |
 | Reject item fields that the bundled schema lacks                    | Accepted   | Follows the dataserver and lets the API and schema be frozen later      |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |
