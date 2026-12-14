@@ -2,11 +2,12 @@ use std::future::Future;
 
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use super::audit::{append_session, AuditOutcome, SessionAction};
+use super::audit::{append_password_change, append_session, AuditOutcome, SessionAction};
 use super::identity::principal_from_row;
 use crate::domain::{
     AccessToken, AuthorizationCode, CodeChallenge, Principal, RefreshToken, SessionId, UserId,
 };
+use crate::password::PasswordHash;
 
 const ACCESS_SECONDS: i64 = 10 * 60;
 const REFRESH_SECONDS: i64 = 24 * 60 * 60;
@@ -56,6 +57,24 @@ pub struct CodeGrant<'a> {
     pub challenge: &'a CodeChallenge,
 }
 
+async fn count_failure(tx: &mut Transaction<'_, Postgres>, user: UserId) -> sqlx::Result<()> {
+    sqlx::query(
+        "update users set \
+         failed_logins = case when failed_logins + 1 >= $2 then 0 \
+                              else failed_logins + 1 end, \
+         locked_until = case when failed_logins + 1 >= $2 \
+                             then clock_timestamp() + $3 * interval '1 second' \
+                             else locked_until end \
+         where id = $1 and (locked_until is null or locked_until <= clock_timestamp())",
+    )
+    .bind(user.get())
+    .bind(FAILURES_BEFORE_LOCK)
+    .bind(LOCK_SECONDS)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn admit<F>(
     pool: &PgPool,
     username: &str,
@@ -79,20 +98,7 @@ where
     };
     let user = user_id(raw_user)?;
     if !verified {
-        sqlx::query(
-            "update users set \
-             failed_logins = case when failed_logins + 1 >= $2 then 0 \
-                                  else failed_logins + 1 end, \
-             locked_until = case when failed_logins + 1 >= $2 \
-                                 then clock_timestamp() + $3 * interval '1 second' \
-                                 else locked_until end \
-             where id = $1 and (locked_until is null or locked_until <= clock_timestamp())",
-        )
-        .bind(user.get())
-        .bind(FAILURES_BEFORE_LOCK)
-        .bind(LOCK_SECONDS)
-        .execute(&mut *tx)
-        .await?;
+        count_failure(&mut tx, user).await?;
         append_session(
             &mut tx,
             SessionAction::Login,
@@ -444,4 +450,210 @@ pub async fn session_principal<'e>(
         .as_ref()
         .map(|row| session_from_row(row).map(|(_, principal)| principal))
         .transpose()
+}
+
+const RFC3339_UTC: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSession {
+    pub id: i64,
+    pub created_at: String,
+    pub expires_at: String,
+    pub remember: bool,
+    pub method: String,
+    pub current: bool,
+}
+
+pub async fn live_sessions(
+    pool: &PgPool,
+    token: &AccessToken,
+) -> sqlx::Result<Option<Vec<LiveSession>>> {
+    let Some((caller, principal)) = authenticate_access_token(pool, token).await? else {
+        return Ok(None);
+    };
+    let rows = sqlx::query(&format!(
+        "select id, remember, method, \
+                to_char(created_at at time zone 'UTC', {RFC3339_UTC}) as created_at, \
+                to_char(expires_at at time zone 'UTC', {RFC3339_UTC}) as expires_at \
+         from sessions where user_id = $1 \
+           and revoked_at is null and expires_at > clock_timestamp() \
+         order by id"
+    ))
+    .bind(principal.user_id.get())
+    .fetch_all(pool)
+    .await?;
+    Ok(Some(
+        rows.iter()
+            .map(|row| {
+                let id: i64 = row.get("id");
+                LiveSession {
+                    id,
+                    created_at: row.get("created_at"),
+                    expires_at: row.get("expires_at"),
+                    remember: row.get("remember"),
+                    method: row.get("method"),
+                    current: id == caller.get(),
+                }
+            })
+            .collect(),
+    ))
+}
+
+pub enum Revocation {
+    Revoked,
+    Missing,
+    Unauthenticated,
+}
+
+pub async fn revoke_own_session(
+    pool: &PgPool,
+    token: &AccessToken,
+    target: Option<SessionId>,
+) -> sqlx::Result<Revocation> {
+    let mut tx = pool.begin().await?;
+    let Some((caller, principal)) = authenticate_access_token(&mut *tx, token).await? else {
+        return Ok(Revocation::Unauthenticated);
+    };
+    let Some(target) = target else {
+        return Ok(Revocation::Missing);
+    };
+    let user = principal.user_id;
+    sqlx::query("select id from users where id = $1 for share")
+        .bind(user.get())
+        .execute(&mut *tx)
+        .await?;
+    let mut sessions = [caller.get(), target.get()];
+    sessions.sort_unstable();
+    sqlx::query(
+        "select id from sessions where id = any($1) and user_id = $2 order by id for update",
+    )
+    .bind(&sessions[..])
+    .bind(user.get())
+    .execute(&mut *tx)
+    .await?;
+    let current = authenticate_access_token(&mut *tx, token).await?;
+    if current.map(|(session, _)| session) != Some(caller) {
+        return Ok(Revocation::Unauthenticated);
+    }
+    let live: Option<bool> = sqlx::query_scalar(
+        "select revoked_at is null and expires_at > clock_timestamp() \
+         from sessions where id = $1 and user_id = $2",
+    )
+    .bind(target.get())
+    .bind(user.get())
+    .fetch_optional(&mut *tx)
+    .await?;
+    match live {
+        None => Ok(Revocation::Missing),
+        Some(false) => Ok(Revocation::Revoked),
+        Some(true) => {
+            sqlx::query("update sessions set revoked_at = clock_timestamp() where id = $1")
+                .bind(target.get())
+                .execute(&mut *tx)
+                .await?;
+            append_session(
+                &mut tx,
+                SessionAction::Logout,
+                Some(user),
+                AuditOutcome::Success,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok(Revocation::Revoked)
+        }
+    }
+}
+
+pub enum Verification {
+    Matched(PasswordHash),
+    Mismatched,
+    Failed,
+}
+
+pub enum PasswordChange {
+    Changed,
+    Refused,
+    Unauthenticated,
+}
+
+pub async fn change_password<F>(
+    pool: &PgPool,
+    token: &AccessToken,
+    verify: impl FnOnce(Option<String>) -> F,
+) -> sqlx::Result<PasswordChange>
+where
+    F: Future<Output = Verification>,
+{
+    let Some((_, principal)) = authenticate_access_token(pool, token).await? else {
+        return Ok(PasswordChange::Unauthenticated);
+    };
+    let user = principal.user_id;
+    let stored: Option<String> =
+        sqlx::query_scalar::<_, Option<String>>("select password_hash from users where id = $1")
+            .bind(user.get())
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    let replacement = match verify(stored.clone()).await {
+        Verification::Matched(hash) => Some(hash),
+        Verification::Mismatched => None,
+        Verification::Failed => {
+            return Err(sqlx::Error::Protocol("password hashing failed".into()));
+        }
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("select id from users where id = $1 for no key update")
+        .bind(user.get())
+        .execute(&mut *tx)
+        .await?;
+    let current = authenticate_access_token(&mut *tx, token).await?;
+    if !current.is_some_and(|(_, principal)| principal.user_id == user) {
+        return Ok(PasswordChange::Unauthenticated);
+    }
+    let changed = match replacement {
+        Some(hash) => {
+            sqlx::query(
+                "update users set password_hash = $3, failed_logins = 0, locked_until = null \
+                 where id = $1 and password_hash = $2 and disabled_at is null \
+                   and (locked_until is null or locked_until <= clock_timestamp())",
+            )
+            .bind(user.get())
+            .bind(stored)
+            .bind(hash.as_str())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1
+        }
+        None => {
+            count_failure(&mut tx, user).await?;
+            false
+        }
+    };
+    if changed {
+        sqlx::query(
+            "update sessions set revoked_at = clock_timestamp() \
+             where user_id = $1 and revoked_at is null",
+        )
+        .bind(user.get())
+        .execute(&mut *tx)
+        .await?;
+    }
+    append_password_change(
+        &mut tx,
+        user,
+        if changed {
+            AuditOutcome::Success
+        } else {
+            AuditOutcome::Denied
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(if changed {
+        PasswordChange::Changed
+    } else {
+        PasswordChange::Refused
+    })
 }

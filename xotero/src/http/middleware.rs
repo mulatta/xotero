@@ -20,6 +20,7 @@ use crate::domain::{
     Access, AccessToken, LibraryAccess, Permissions, RequestContext, RequestCredential, TokenKind,
 };
 use crate::error::{database_failure, server_error};
+use crate::handlers::account::{PASSWORD_PATH, SESSIONS_PATH};
 use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
 use crate::handlers::pages::{ACCEPT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH};
 use crate::handlers::web_session;
@@ -590,6 +591,11 @@ pub(crate) async fn log_and_auth(
         || path.starts_with("/xotero/groups/")
         || path == "/xotero/me/keys"
         || path.starts_with("/xotero/me/keys/")
+        || path == SESSIONS_PATH
+        || path
+            .strip_prefix(SESSIONS_PATH)
+            .is_some_and(|rest| rest.starts_with('/'))
+        || path == PASSWORD_PATH
         || (path == "/keys/current" && method == axum::http::Method::DELETE)
     {
         return next.run(Request::from_parts(parts, body)).await;

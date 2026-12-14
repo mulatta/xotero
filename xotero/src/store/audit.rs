@@ -133,6 +133,15 @@ pub(super) async fn append_session(
     append_event(tx, actor, subject, action, outcome).await
 }
 
+pub(super) async fn append_password_change(
+    tx: &mut Transaction<'_, Postgres>,
+    user: UserId,
+    outcome: AuditOutcome,
+) -> sqlx::Result<()> {
+    let user = Some(user.get());
+    append_event(tx, user, user, "authority.set-password", outcome).await
+}
+
 pub(super) async fn append_initial_administrator(
     tx: &mut Transaction<'_, Postgres>,
     subject: UserId,

@@ -15,6 +15,7 @@ use sqlx::PgPool;
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
+use crate::handlers::account::{self, PASSWORD_PATH, SESSIONS_PATH, SESSION_PATH};
 use crate::handlers::auth::{self, ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
 use crate::handlers::files::{file_get, file_patch, file_post, file_view_url};
 use crate::handlers::fulltext::{
@@ -543,6 +544,18 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/xotero/me/keys/{id}",
             route_delete(manage).layer(data_api_cors().allow_methods([Method::DELETE])),
+        )
+        .route(
+            SESSIONS_PATH,
+            get(account::sessions).layer(data_api_cors().allow_methods([Method::GET])),
+        )
+        .route(
+            SESSION_PATH,
+            route_delete(account::revoke).layer(data_api_cors().allow_methods([Method::DELETE])),
+        )
+        .route(
+            PASSWORD_PATH,
+            post(account::change_password).layer(data_api_cors().allow_methods([Method::POST])),
         )
         .route("/xotero/admin/users/{id}/keys", get(manage))
         .route(
