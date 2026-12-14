@@ -107,6 +107,32 @@ pub(super) async fn append_web(
     append_event(tx, user, user, action, outcome).await
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SessionAction {
+    Login,
+    Logout,
+    Reuse,
+}
+
+pub(super) async fn append_session(
+    tx: &mut Transaction<'_, Postgres>,
+    action: SessionAction,
+    user: Option<UserId>,
+    outcome: AuditOutcome,
+) -> sqlx::Result<()> {
+    let action = match action {
+        SessionAction::Login => "session.login",
+        SessionAction::Logout => "session.logout",
+        SessionAction::Reuse => "session.reuse",
+    };
+    let subject = user.map(UserId::get);
+    let actor = match outcome {
+        AuditOutcome::Success => subject,
+        AuditOutcome::Noop | AuditOutcome::Denied => None,
+    };
+    append_event(tx, actor, subject, action, outcome).await
+}
+
 pub(super) async fn append_initial_administrator(
     tx: &mut Transaction<'_, Postgres>,
     subject: UserId,

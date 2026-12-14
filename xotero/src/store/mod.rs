@@ -6,6 +6,7 @@ use crate::domain::LibraryId;
 
 mod admin;
 mod audit;
+mod auth;
 mod files;
 mod fulltext;
 mod group_management;
@@ -20,6 +21,7 @@ mod tags;
 mod versions;
 mod web_sessions;
 pub use admin::{admin_audit, deny_admin, AdminMutation, AdminResult};
+pub use auth::{logout_session, password_login, refresh_session, Lifetimes, Pair, Renewal};
 pub use files::{
     claim_pending_upload, claim_pending_upload_garbage, claim_retired_blob, create_pending_upload,
     delete_pending_upload_garbage, due_blob_keys, file_for_signing, file_meta, finish_retired_blob,

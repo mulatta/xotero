@@ -18,6 +18,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
 use crate::error::{database_failure, server_error};
+use crate::handlers::auth::{LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH};
 use crate::handlers::web_session;
 use crate::http::access::{request_access_scope, request_library};
 use crate::http::headers::{if_modified_since, version_headers};
@@ -546,6 +547,8 @@ pub(crate) async fn log_and_auth(
                 axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::POST
             ))
         || (path == "/keys/sessions" && method == axum::http::Method::POST)
+        || (matches!(path.as_str(), LOGIN_PATH | REFRESH_PATH | LOGOUT_PATH)
+            && method == axum::http::Method::POST)
         || (matches!(segments.as_slice(), ["", "keys", "sessions", token] if !token.is_empty())
             && matches!(
                 method,
