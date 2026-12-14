@@ -183,22 +183,17 @@ async fn require_ui_origin(
     next.run(req).await
 }
 
-pub(crate) fn group_management_cors(
+pub(crate) fn group_management_origin(
     route: MethodRouter<AppState>,
     state: &AppState,
-    cors: CorsLayer,
 ) -> MethodRouter<AppState> {
     if !state.config.separate_web_origin() {
         return route;
     }
-    let origin = HeaderValue::from_str(&state.config.web_origin).expect("validated UI origin");
-    route
-        .options(|| async { StatusCode::METHOD_NOT_ALLOWED })
-        .route_layer(cors.allow_origin([origin]).allow_credentials(true))
-        .route_layer(middleware::from_fn_with_state(
-            state.config.clone(),
-            require_group_management_origin,
-        ))
+    route.route_layer(middleware::from_fn_with_state(
+        state.config.clone(),
+        require_group_management_origin,
+    ))
 }
 
 async fn require_group_management_origin(
@@ -206,6 +201,9 @@ async fn require_group_management_origin(
     req: Request,
     next: Next,
 ) -> Response {
+    if super::caller::presented_access(req.headers()).is_some() {
+        return next.run(req).await;
+    }
     let origin = singleton(req.headers(), ORIGIN.as_str());
     let allowed = match origin {
         Some(origin) => origin == config.api_origin || origin == config.web_origin,
@@ -213,9 +211,6 @@ async fn require_group_management_origin(
     };
     if !allowed {
         return private((StatusCode::FORBIDDEN, [(VARY, "Origin")]).into_response());
-    }
-    if req.method() == Method::OPTIONS && origin != Some(config.web_origin.as_str()) {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     next.run(req).await
 }

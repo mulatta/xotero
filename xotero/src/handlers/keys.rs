@@ -1,15 +1,15 @@
 use axum::{
     extract::{Request, State},
-    http::{header::WWW_AUTHENTICATE, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{Method, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
 use serde_json::{json, Map, Value};
 
-use super::web_session::{digest, session_proof};
+use super::caller::{caller, presented_access, sealed};
+use super::web_session::digest;
 use crate::domain::{
-    Access, AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions,
-    RequestContext, TokenKind, UserId, WebSessionProof,
+    AdminAudit, ApiKeyId, Caller, CreateKey, KeyAction, Permissions, RequestContext, UserId,
 };
 use crate::error::{database_failure, server_error};
 use crate::http::headers::singleton;
@@ -104,8 +104,8 @@ async fn denied(
 }
 
 enum Proof {
-    Admin(WebSessionProof),
-    Manager(KeyProof),
+    Admin(Caller),
+    Manager(Caller),
     OwnKey([u8; 32]),
 }
 
@@ -116,41 +116,13 @@ fn denial_status(denial: store::AdminDenial) -> StatusCode {
     }
 }
 
-fn presented_access(headers: &HeaderMap) -> Option<String> {
-    let token = if headers.contains_key("zotero-api-key") {
-        singleton(headers, "zotero-api-key")?
-    } else {
-        let (scheme, token) = singleton(headers, "authorization")?.split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return None;
-        }
-        token.trim_start_matches(' ')
-    };
-    token.starts_with(Access::PREFIX).then(|| token.to_owned())
-}
-
 pub(crate) async fn manage(State(state): State<AppState>, request: Request) -> Response {
-    let access = request
-        .uri()
-        .path()
-        .starts_with("/xotero/me/keys")
-        .then(|| presented_access(request.headers()))
-        .flatten();
-    let session = access.is_some();
-    let mut response = handle(&state, request, access).await;
-    if session && response.status() == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(
-            WWW_AUTHENTICATE,
-            HeaderValue::from_static(r#"Bearer error="invalid_token""#),
-        );
-    }
-    response
-        .headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
-    response
+    let access = request.uri().path().starts_with("/xotero/")
+        && presented_access(request.headers()).is_some();
+    sealed(handle(&state, request, access).await, access)
 }
 
-async fn handle(state: &AppState, request: Request, access: Option<String>) -> Response {
+async fn handle(state: &AppState, request: Request, access: bool) -> Response {
     let (parts, body) = request.into_parts();
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, admin, raw_user, raw_key, current) = match (parts.method.clone(), path.as_slice())
@@ -188,17 +160,9 @@ async fn handle(state: &AppState, request: Request, access: Option<String>) -> R
             None => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
         };
     }
+    let mutation = parts.method != Method::GET;
     let proof = if admin {
-        session_proof(
-            &parts.headers,
-            &state.config.web_origin,
-            parts.method != Method::GET,
-        )
-        .map(Proof::Admin)
-    } else if let Some(token) = access {
-        AccessToken::parse(&token)
-            .map(|token| Proof::Manager(KeyProof::Access(token)))
-            .ok_or(StatusCode::UNAUTHORIZED)
+        caller(&parts.headers, &state.config.web_origin, mutation).map(Proof::Admin)
     } else if current {
         match singleton(&parts.headers, "zotero-api-key") {
             Some(token) => {
@@ -211,22 +175,19 @@ async fn handle(state: &AppState, request: Request, access: Option<String>) -> R
             }
             None => Err(StatusCode::UNAUTHORIZED),
         }
-    } else if parts.headers.contains_key("zotero-api-key") {
+    } else if !access && parts.headers.contains_key("zotero-api-key") {
         Err(StatusCode::FORBIDDEN)
     } else {
-        session_proof(
-            &parts.headers,
-            &state.config.web_origin,
-            parts.method != Method::GET,
-        )
-        .map(|proof| Proof::Manager(KeyProof::Session(proof)))
+        caller(&parts.headers, &state.config.web_origin, mutation).map(Proof::Manager)
     };
     let proof = match proof {
         Ok(proof) => proof,
         Err(status) => return denied(state, &audit, action, target, status).await,
     };
     let guard = match &proof {
-        Proof::Admin(proof) => store::admin_key_guard(&state.pool, proof, &mut audit, target).await,
+        Proof::Admin(caller) => {
+            store::admin_key_guard(&state.pool, caller, &mut audit, target).await
+        }
         Proof::Manager(proof) => {
             store::key_guard(&state.pool, proof, &mut audit, target, None).await
         }

@@ -2,9 +2,10 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 
 use super::audit::{append_group, AuditOutcome};
-use super::web_sessions::{AdminDenial, SessionCandidate};
+use super::caller::Candidate;
+use super::web_sessions::AdminDenial;
 use crate::domain::{
-    AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId, WebSessionProof,
+    AdminAudit, Caller, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
 };
 
 pub enum GroupDenial {
@@ -37,7 +38,7 @@ pub struct GroupGuard<'a> {
     tx: sqlx::Transaction<'a, sqlx::Postgres>,
     audit: AdminAudit,
     target: GroupTarget,
-    session: SessionCandidate,
+    session: Candidate,
     groups: Vec<Binding>,
     role_locked: bool,
 }
@@ -54,12 +55,12 @@ pub async fn deny_group(
 
 pub async fn group_guard<'a>(
     pool: &'a PgPool,
-    proof: &WebSessionProof,
+    caller: &Caller,
     audit: &mut AdminAudit,
     mut target: GroupTarget,
 ) -> sqlx::Result<Result<GroupGuard<'a>, GroupDenial>> {
     let mut tx = pool.begin().await?;
-    let Some(session) = SessionCandidate::discover(&mut tx, proof).await? else {
+    let Some(session) = Candidate::discover(&mut tx, caller).await? else {
         append_group(&mut tx, audit, target, AuditOutcome::Denied).await?;
         tx.commit().await?;
         return Ok(Err(GroupDenial::Unauthenticated));
@@ -153,11 +154,14 @@ pub async fn group_guard<'a>(
     .await?
     .is_some();
     let identity = session.lock_identity(&mut tx).await?;
-    let key = sqlx::query("select id from api_keys where id=$1 for share")
-        .bind(session.key)
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_some();
+    let key = match session.key() {
+        Some(key) => sqlx::query("select id from api_keys where id=$1 for share")
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some(),
+        None => true,
+    };
     let mut guard = GroupGuard {
         tx,
         audit: audit.clone(),
@@ -201,7 +205,7 @@ pub async fn group_guard<'a>(
     }
     let session_result = guard
         .session
-        .validate(&mut guard.tx, proof, &mut guard.audit)
+        .validate(&mut guard.tx, caller, &mut guard.audit)
         .await?;
     audit.actor = guard.audit.actor;
     let result = if !mapping || !identity || !key {
@@ -346,7 +350,7 @@ impl GroupGuard<'_> {
 
     pub async fn mutate(
         mut self,
-        proof: &WebSessionProof,
+        caller: &Caller,
         changes: GroupChanges,
     ) -> sqlx::Result<Result<Option<Value>, GroupDenial>> {
         let mut file_keys = Vec::<String>::new();
@@ -377,7 +381,7 @@ impl GroupGuard<'_> {
         // This method requests no earlier lock after the object/blob set.
         if let Err(denial) = self
             .session
-            .validate_locked(&mut self.tx, proof, &mut self.audit)
+            .validate_locked(&mut self.tx, caller, &mut self.audit)
             .await?
         {
             self.finish(AuditOutcome::Denied).await?;
@@ -417,7 +421,7 @@ impl GroupGuard<'_> {
         ) {
             if let Err(denial) = self
                 .session
-                .validate_locked(&mut self.tx, proof, &mut self.audit)
+                .validate_locked(&mut self.tx, caller, &mut self.audit)
                 .await?
             {
                 sqlx::query("rollback to savepoint group_mutation")

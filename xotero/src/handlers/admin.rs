@@ -1,11 +1,11 @@
 use axum::{
     extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode},
+    http::{Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 
-use super::web_session::session_proof;
+use super::caller::{caller, presented_access, sealed};
 use crate::domain::{
     AdminAction, AdminAudit, CreateUser, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
@@ -55,11 +55,8 @@ fn parse(action: AdminAction, body: &[u8]) -> Result<store::AdminMutation, Statu
 }
 
 pub(crate) async fn users(State(state): State<AppState>, request: Request) -> Response {
-    let mut response = handle(&state, request).await;
-    response
-        .headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
-    response
+    let access = presented_access(request.headers()).is_some();
+    sealed(handle(&state, request).await, access)
 }
 
 async fn handle(state: &AppState, request: Request) -> Response {
@@ -91,15 +88,15 @@ async fn handle(state: &AppState, request: Request) -> Response {
         },
         None => None,
     };
-    let proof = match session_proof(
+    let caller = match caller(
         &parts.headers,
         &state.config.web_origin,
         parts.method != Method::GET,
     ) {
-        Ok(proof) => proof,
+        Ok(caller) => caller,
         Err(status) => return deny(state, (action, &audit), status).await,
     };
-    let guard = match store::admin_guard(&state.pool, &proof, &mut audit).await {
+    let guard = match store::admin_guard(&state.pool, &caller, &mut audit).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return deny(state, (action, &audit), denial_status(denial)).await,
         Err(error) => return database_failure(&error, failure),
@@ -125,7 +122,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
         Ok(mutation) => mutation,
         Err(status) => return deny(state, (action, &audit), status).await,
     };
-    let guard = match store::admin_guard(&state.pool, &proof, &mut audit).await {
+    let guard = match store::admin_guard(&state.pool, &caller, &mut audit).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return deny(state, (action, &audit), denial_status(denial)).await,
         Err(error) => return database_failure(&error, failure),

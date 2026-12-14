@@ -151,12 +151,8 @@ pub(crate) async fn manage(
     State(state): State<AppState>,
     request: axum::extract::Request,
 ) -> Response {
-    let mut response = manage_request(&state, request).await;
-    response.headers_mut().insert(
-        "cache-control",
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response
+    let access = super::caller::presented_access(request.headers()).is_some();
+    super::caller::sealed(manage_request(&state, request).await, access)
 }
 
 async fn manage_request(state: &AppState, request: axum::extract::Request) -> Response {
@@ -204,21 +200,18 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
             return deny_management(state, &audit, target, StatusCode::BAD_REQUEST).await;
         }
     }
-    let proof = match super::web_session::session_proof(
-        &parts.headers,
-        &state.config.web_origin,
-        action.mutation(),
-    ) {
-        Ok(proof) => proof,
-        Err(status) => return deny_management(state, &audit, target, status).await,
-    };
+    let caller =
+        match super::caller::caller(&parts.headers, &state.config.web_origin, action.mutation()) {
+            Ok(caller) => caller,
+            Err(status) => return deny_management(state, &audit, target, status).await,
+        };
     if action.mutation() && !matches!(action, GroupAction::Create) {
         target.expected = match metadata_version(&parts.headers) {
             Ok(version) => Some(version),
             Err(status) => return deny_management(state, &audit, target, status).await,
         };
     }
-    let guard = match store::group_guard(&state.pool, &proof, &mut audit, target).await {
+    let guard = match store::group_guard(&state.pool, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial).into_response(),
         Err(error) => return database_failure(&error, management_failure),
@@ -296,12 +289,12 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
             Err(status) => return deny_management(state, &audit, target, status).await,
         },
     };
-    let guard = match store::group_guard(&state.pool, &proof, &mut audit, target).await {
+    let guard = match store::group_guard(&state.pool, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial).into_response(),
         Err(error) => return database_failure(&error, management_failure),
     };
-    match guard.mutate(&proof, changes).await {
+    match guard.mutate(&caller, changes).await {
         Ok(Ok(Some(created))) => (StatusCode::CREATED, Json(created)).into_response(),
         Ok(Ok(None)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(denial)) => group_denial(denial).into_response(),

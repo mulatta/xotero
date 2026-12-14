@@ -2,11 +2,9 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 
 use super::audit::{append_key, AuditOutcome};
-use super::web_sessions::{admin_guard_with_key, AdminDenial, SessionCandidate};
-use crate::domain::{
-    AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, KeyProof, Permissions, SessionId,
-    UserId, WebSessionProof,
-};
+use super::caller::Candidate;
+use super::web_sessions::{admin_guard_with_key, AdminDenial};
+use crate::domain::{AdminAudit, ApiKeyId, Caller, CreateKey, KeyAction, Permissions, UserId};
 
 pub async fn deny_key(
     pool: &PgPool,
@@ -30,11 +28,11 @@ pub struct KeyGuard<'a> {
 
 pub async fn admin_key_guard<'a>(
     pool: &'a PgPool,
-    proof: &WebSessionProof,
+    caller: &Caller,
     audit: &mut AdminAudit,
     key: Option<ApiKeyId>,
 ) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
-    let guard = match admin_guard_with_key(pool, proof, audit, key).await? {
+    let guard = match admin_guard_with_key(pool, caller, audit, key).await? {
         Ok(guard) => guard,
         Err(denial) => return Ok(Err(denial)),
     };
@@ -52,47 +50,24 @@ pub async fn admin_key_guard<'a>(
 }
 
 enum Issuer<'p> {
-    Cookie(SessionCandidate, &'p WebSessionProof),
-    Login(SessionId, &'p AccessToken),
+    Caller(Candidate, &'p Caller),
     Key(&'p [u8; 32]),
 }
 
 pub async fn key_guard<'a>(
     pool: &'a PgPool,
-    proof: &KeyProof,
+    caller: &Caller,
     audit: &mut AdminAudit,
     target: Option<ApiKeyId>,
     creation: Option<CreateKey>,
 ) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
     let mut tx = pool.begin().await?;
-    let (issuer, key, user, library) = match proof {
-        KeyProof::Session(proof) => {
-            let Some(candidate) = SessionCandidate::discover(&mut tx, proof).await? else {
-                return Ok(Err(AdminDenial::Unauthenticated));
-            };
-            let binding = (candidate.key, candidate.user(), candidate.library());
-            (
-                Issuer::Cookie(candidate, proof),
-                Some(binding.0),
-                binding.1,
-                binding.2,
-            )
-        }
-        KeyProof::Access(token) => {
-            let Some((session, principal)) =
-                super::authenticate_access_token(&mut *tx, token).await?
-            else {
-                return Ok(Err(AdminDenial::Unauthenticated));
-            };
-            (
-                Issuer::Login(session, token),
-                None,
-                principal.user_id.get(),
-                principal.library_id.get(),
-            )
-        }
+    let Some(candidate) = Candidate::discover(&mut tx, caller).await? else {
+        return Ok(Err(AdminDenial::Unauthenticated));
     };
-    guard(tx, issuer, (key, user, library), audit, target, creation).await
+    let binding = (candidate.key(), candidate.user(), candidate.library());
+    let issuer = Issuer::Caller(candidate, caller);
+    guard(tx, issuer, binding, audit, target, creation).await
 }
 
 pub async fn own_key_guard<'a>(
@@ -183,12 +158,7 @@ async fn guard<'a>(
         return Ok(Err(AdminDenial::Unauthenticated));
     }
     let identified = match &issuer {
-        Issuer::Cookie(candidate, _) => candidate.lock_identity(&mut tx).await?,
-        Issuer::Login(session, _) => sqlx::query("select id from sessions where id=$1 for share")
-            .bind(session.get())
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some(),
+        Issuer::Caller(candidate, _) => candidate.lock_identity(&mut tx).await?,
         Issuer::Key(_) => true,
     };
     if !identified {
@@ -232,21 +202,10 @@ async fn guard<'a>(
     // Session validation may itself wait, so the permission reads below are
     // fresh.
     match &issuer {
-        Issuer::Cookie(session, proof) => {
-            if let Err(denial) = session.validate(&mut tx, proof, audit).await? {
+        Issuer::Caller(candidate, caller) => {
+            if let Err(denial) = candidate.validate(&mut tx, caller, audit).await? {
                 return Ok(Err(denial));
             }
-        }
-        Issuer::Login(session, token) => {
-            let current = super::authenticate_access_token(&mut *tx, token).await?;
-            if !current.is_some_and(|(id, principal)| {
-                id == *session
-                    && principal.user_id.get() == user
-                    && principal.library_id.get() == library
-            }) {
-                return Ok(Err(AdminDenial::Unauthenticated));
-            }
-            audit.actor = UserId::new(user);
         }
         Issuer::Key(hash) => {
             let current = super::authenticate_api_key(&mut *tx, *hash).await?;

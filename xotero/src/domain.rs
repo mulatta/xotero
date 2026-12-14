@@ -245,9 +245,9 @@ pub struct WebSessionProof {
     pub origin: String,
 }
 
-pub enum KeyProof {
-    Session(WebSessionProof),
-    Access(AccessToken),
+pub enum Caller {
+    Cookie(WebSessionProof),
+    Login(AccessToken),
 }
 
 #[derive(Clone, Copy)]

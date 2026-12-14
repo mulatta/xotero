@@ -7,6 +7,7 @@ use crate::domain::LibraryId;
 mod admin;
 mod audit;
 mod auth;
+mod caller;
 mod files;
 mod fulltext;
 mod group_management;

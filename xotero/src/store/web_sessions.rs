@@ -525,15 +525,15 @@ impl SessionCandidate {
 
 pub async fn admin_guard<'a>(
     pool: &'a PgPool,
-    proof: &crate::domain::WebSessionProof,
+    caller: &crate::domain::Caller,
     audit: &mut crate::domain::AdminAudit,
 ) -> sqlx::Result<Result<AdminGuard<'a>, AdminDenial>> {
-    admin_guard_with_key(pool, proof, audit, None).await
+    admin_guard_with_key(pool, caller, audit, None).await
 }
 
 pub(super) async fn admin_guard_with_key<'a>(
     pool: &'a PgPool,
-    proof: &crate::domain::WebSessionProof,
+    caller: &crate::domain::Caller,
     audit: &mut crate::domain::AdminAudit,
     target_key: Option<crate::domain::ApiKeyId>,
 ) -> sqlx::Result<Result<AdminGuard<'a>, AdminDenial>> {
@@ -541,7 +541,7 @@ pub(super) async fn admin_guard_with_key<'a>(
     sqlx::query("select xotero_lock_instance_authority()")
         .execute(&mut *tx)
         .await?;
-    let candidate = SessionCandidate::discover(&mut tx, proof).await?;
+    let candidate = super::caller::Candidate::discover(&mut tx, caller).await?;
     let Some(candidate) = candidate else {
         return Ok(Err(AdminDenial::Unauthenticated));
     };
@@ -553,7 +553,7 @@ pub(super) async fn admin_guard_with_key<'a>(
     if !candidate.lock_identity(&mut tx).await? {
         return Ok(Err(AdminDenial::Unauthenticated));
     }
-    let mut keys = vec![candidate.key];
+    let mut keys: Vec<i64> = candidate.key().into_iter().collect();
     keys.extend(target_key.map(crate::domain::ApiKeyId::get));
     keys.sort_unstable();
     keys.dedup();
@@ -573,7 +573,7 @@ pub(super) async fn admin_guard_with_key<'a>(
             target_key_locked = locked;
         }
     }
-    if let Err(denial) = candidate.validate(&mut tx, proof, audit).await? {
+    if let Err(denial) = candidate.validate(&mut tx, caller, audit).await? {
         return Ok(Err(denial));
     }
     let role: bool =

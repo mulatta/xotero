@@ -514,18 +514,18 @@ async fn the_key_routes_answer_any_origin_without_credentials() {
         "{refused:?}"
     );
 
-    for path in ["/xotero/admin/users/101/keys", "/keys/current"] {
-        let method = if path == "/keys/current" {
-            "DELETE"
-        } else {
-            "GET"
-        };
-        let answer = preflight(&api, path, method).await;
-        assert!(
-            !listed(&answer, "Access-Control-Allow-Methods").contains(&method.to_ascii_lowercase()),
-            "{path}: {answer:?}"
-        );
-    }
+    let answer = preflight(&api, "/xotero/admin/users/101/keys", "GET").await;
+    assert!(answer.status.is_success(), "{answer:?}");
+    any_origin(&answer, "admin keys");
+    assert!(
+        listed(&answer, "Access-Control-Allow-Methods").contains(&"get".to_owned()),
+        "{answer:?}"
+    );
+    let answer = preflight(&api, "/keys/current", "DELETE").await;
+    assert!(
+        !listed(&answer, "Access-Control-Allow-Methods").contains(&"delete".to_owned()),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test]
