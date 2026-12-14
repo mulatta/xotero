@@ -37,6 +37,10 @@ def test_shipped_personal_and_private_group_contracts():
     assert json.loads(result.stdout)["runtime_verified"] is False
 
 
+def global_case(fixtures, contract):
+    return next(f for f in fixtures["global.json"] if f["contract"] == contract)
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -58,6 +62,12 @@ def test_shipped_personal_and_private_group_contracts():
         "unknown_field",
         "object_identity",
         "object_version",
+        "gateway_kind",
+        "csrf_precondition",
+        "cookie_header",
+        "key_on_session_route",
+        "token_on_login",
+        "session_fields",
     ],
 )
 def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
@@ -134,6 +144,28 @@ def test_incomplete_or_misleading_contracts_fail(tmp_path, mutation):
                 fixture["response"]["body"]["key"] = "WRNG2222"
             else:
                 fixture["response"]["body"]["version"] = 999
+        case "gateway_kind":
+            inventory["contracts"][0]["authorization"]["kind"] = "key-or-gateway"
+        case "csrf_precondition":
+            inventory["contracts"][0]["precondition"] = {
+                "scope": "csrf",
+                "header": "X-Xotero-CSRF",
+                "required": True,
+                "alternative": None,
+            }
+        case "cookie_header":
+            fixture = global_case(fixtures, "global.me.keys.list")
+            fixture["request"]["headers"]["Cookie"] = "__Host-xotero-session=x"
+        case "key_on_session_route":
+            headers = global_case(fixtures, "global.me.keys.list")["request"]["headers"]
+            del headers["Authorization"]
+            headers["Zotero-API-Key"] = "fixture-alice-key"
+        case "token_on_login":
+            headers = global_case(fixtures, "global.auth.login")["request"]["headers"]
+            headers["Authorization"] = "Bearer xoa" + "0" * 64
+        case "session_fields":
+            body = global_case(fixtures, "global.me.sessions.list")["response"]["body"]
+            del body[0]["method"]
     inventory_path = tmp_path / "web-api.json"
     inventory_path.write_text(json.dumps(inventory))
     fixture_paths = []

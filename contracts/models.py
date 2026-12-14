@@ -27,22 +27,30 @@ class Citation(Record):
     lines: Text
 
 
+Kind = Literal[
+    "api-key",
+    "key-or-session",
+    "session",
+    "bearer-session",
+    "instance-admin",
+    "public",
+    "upload-token",
+    "signed-url",
+    "password",
+    "refresh-token",
+    "authorization-code",
+    "invitation-token",
+]
+
+
 class Authorization(Record):
-    kind: Literal[
-        "api-key",
-        "key-or-gateway",
-        "session",
-        "instance-admin",
-        "public",
-        "upload-token",
-        "signed-url",
-    ]
+    kind: Kind
     permission: Text
     denial: Annotated[int, Field(ge=400, le=499)]
 
 
 class Precondition(Record):
-    scope: Literal["none", "library", "object", "setting", "group", "file", "csrf"]
+    scope: Literal["none", "library", "object", "setting", "group", "file"]
     header: str | None
     required: bool
     alternative: str | None
@@ -90,6 +98,7 @@ class Contract(Record):
         "groups",
         "admin-groups",
         "admin-users",
+        "sessions",
     ]
     precondition: Precondition
     authorization: Authorization

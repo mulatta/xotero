@@ -1,7 +1,7 @@
 import re
 from typing import assert_never
 
-from models import Contract, Fixture
+from models import Contract, Fixture, Kind
 from pydantic import JsonValue
 from wire import OBJECT_KEY, ContractError, require, validate_wire
 
@@ -26,6 +26,66 @@ LISTING_SEQUENCE = frozenset(
         "items.since-refresh",
     ]
 )
+
+
+REQUEST_HEADERS = frozenset(
+    name.casefold()
+    for name in (
+        "Authorization",
+        "Content-Type",
+        "If-Match",
+        "If-None-Match",
+        "If-Modified-Since-Version",
+        "If-Unmodified-Since-Version",
+        "Range",
+        "Zotero-API-Key",
+        "Zotero-API-Version",
+        "Zotero-Schema-Version",
+        "Zotero-Write-Token",
+    )
+)
+ACCESS_TOKEN = re.compile(r"xoa[0-9a-f]{64}")
+
+
+def check_credential(kind: Kind, identity: str, headers: dict[str, str]) -> None:
+    folded = {name.casefold(): value for name, value in headers.items()}
+    key = folded.get("zotero-api-key")
+    authorization = folded.get("authorization")
+    bearer = (
+        authorization.removeprefix("Bearer ")
+        if authorization and authorization.startswith("Bearer ")
+        else None
+    )
+    token = next(
+        (
+            value
+            for value in (bearer, key)
+            if value and ACCESS_TOKEN.fullmatch(value)
+        ),
+        None,
+    )
+    match kind:
+        case "key-or-session":
+            valid = bool(key) != bool(bearer) and (authorization is None or bool(bearer))
+        case "api-key":
+            valid = bool(key) and authorization is None and token is None
+        case "session" | "instance-admin":
+            valid = token is not None and (key is None) != (authorization is None)
+        case "bearer-session":
+            valid = key is None and bearer is not None and token is not None
+        case (
+            "public"
+            | "upload-token"
+            | "signed-url"
+            | "password"
+            | "refresh-token"
+            | "authorization-code"
+            | "invitation-token"
+        ):
+            valid = key is None and authorization is None
+        case unreachable:
+            assert_never(unreachable)
+    require(valid, f"{identity}: credential does not match {kind}")
 
 
 def check_sequence(contract: Contract, fixture: Fixture) -> None:
@@ -82,6 +142,10 @@ def validate_fixture(contract: Contract, fixture: Fixture) -> None:
         request.authorization == contract.authorization,
         f"{identity}: authorization mismatch",
     )
+    unknown = {name.casefold() for name in request.headers} - REQUEST_HEADERS
+    require(not unknown, f"{identity}: request header {sorted(unknown)}")
+    if response.status < 400:
+        check_credential(contract.authorization.kind, identity, request.headers)
     require(request.format == contract.format, f"{identity}: format mismatch")
     require(request.query == contract.query, f"{identity}: query mismatch")
     require(response.status == contract.status, f"{identity}: status mismatch")
@@ -257,6 +321,16 @@ def validate_fixture(contract: Contract, fixture: Fixture) -> None:
             require(
                 all(isinstance(tag, str) for tag in tags), f"{identity}: deleted tags"
             )
+        case "sessions":
+            if not isinstance(payload, list):
+                raise ContractError(f"{identity}: session listing array")
+            require(bool(payload), f"{identity}: empty session fixture")
+            fields = {"id", "createdAt", "expiresAt", "remember", "method", "current"}
+            for entry in payload:
+                require(
+                    isinstance(entry, dict) and set(entry) == fields,
+                    f"{identity}: session fields",
+                )
         case "redirect":
             require(
                 payload is None and "Location" in response.headers,

@@ -2668,7 +2668,7 @@ try:
         (presented(FORGED), 401),
     ):
         prebody("PATCH", target_path, headers, expected)
-    admin_receipts["prebody_auth_origin_csrf"] = True
+    admin_receipts["prebody_admin_role_forged_token"] = True
 
     for mutation in ("role", "session", "disabled", "expiry"):
         race = sign_in()

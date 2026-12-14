@@ -19,12 +19,15 @@ SUBTEST_HEADER = r'with subtest\(\s*"{}"\s*\):'
 RUST_TEST = r"(?m)^\s*#\[tokio::test\]\s*async fn {}\("
 RUST_TESTS = "integration/tests/"
 PROOF_UNITS = {
+    "integration/tests/account.rs": RUST_TEST,
+    "integration/tests/authorize.rs": RUST_TEST,
     "integration/tests/file_contracts.rs": RUST_TEST,
     "integration/tests/files.rs": RUST_TEST,
     "integration/tests/fulltext.rs": RUST_TEST,
     "integration/tests/groups.rs": RUST_TEST,
     "integration/tests/harness.rs": RUST_TEST,
     "integration/tests/history.rs": RUST_TEST,
+    "integration/tests/invitations.rs": RUST_TEST,
     "integration/tests/items.rs": RUST_TEST,
     "integration/tests/keys.rs": RUST_TEST,
     "integration/tests/login.rs": RUST_TEST,
@@ -33,6 +36,7 @@ PROOF_UNITS = {
     "integration/tests/queries.rs": RUST_TEST,
     "integration/tests/registration.rs": RUST_TEST,
     "integration/tests/selection.rs": RUST_TEST,
+    "integration/tests/sessions.rs": RUST_TEST,
     "integration/tests/settings.rs": RUST_TEST,
     "integration/tests/sql_counts.rs": RUST_TEST,
     "integration/tests/storage.rs": RUST_TEST,

@@ -46,7 +46,7 @@ def write_case(scope="personal"):
                 "authorization": contract.authorization.model_dump(),
                 "format": "json",
                 "query": {},
-                "headers": {},
+                "headers": {"Zotero-API-Key": "fixture-alice-key"},
                 "body": [item],
             },
             "response": {
