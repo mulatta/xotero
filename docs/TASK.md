@@ -8,8 +8,7 @@ acceptance live in the [roadmap](ROADMAP.md).
 The groups below share builders and review time. When they compete,
 the work goes in this order.
 
-1. Preparation, in parallel: step 3 of the upload change and the model
-   crate of item validation.
+1. Preparation: the rest of step 3 of the upload change.
 2. The [rest of the login change](#account-login-and-header-credentials):
    the open items below. The upload change and item validation rewrite
    browser evidence and contract data too, so these go first.
@@ -76,9 +75,10 @@ The upload change follows the
 independently of the upload change.
 
 1. Settle the open details.
-2. Move the schema, the validation and the wire types into a crate of
-   their own. Behavior does not change. This step does not wait for
-   step 1.
+2. Done. The schema and the object checks that need no stored state are
+   in the `xotero-model` crate. Objects cross the layers as JSON maps, so
+   no wire type moved. Step 3 moves the pure halves of the parent and date
+   checks when it needs them.
 3. Validate items, then collections and searches. The two land together.
 4. Run the browser check on the result.
 

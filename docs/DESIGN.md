@@ -82,7 +82,8 @@ route syntax.
 | --------------------- | -------------------------------------------------------- |
 | `xotero/src/main.rs`  | process bootstrap                                        |
 | `xotero/src/app.rs`   | router assembly                                          |
-| `xotero/src/http/`    | middleware, request access, headers, validation          |
+| `xotero/src/http/`    | middleware, request access, headers, path checks         |
+| `xotero-model/`       | bundled schema, object checks, key format; no database or HTTP |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
 | `xotero/migrations/`  | ordered SQL migrations                                   |

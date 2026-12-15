@@ -838,8 +838,10 @@ Structure status:
 - Nix expressions live under `nix/`;
 - `xotero/src/main.rs` is reduced to bootstrap logic;
 - HTTP handlers live under `xotero/src/handlers/`;
-- request access, middleware, headers, and validation live under
+- request access, middleware, headers, and path checks live under
   `xotero/src/http/`;
+- the bundled schema and the object checks that need no stored state live
+  in the `xotero-model` crate, which has no database or HTTP dependency;
 - store facade remains in `xotero/src/store/mod.rs`, with each domain in its own
   module.
 
