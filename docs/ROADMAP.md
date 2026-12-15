@@ -429,9 +429,9 @@ prototype branch and is not merged.
 - [ ] Patch the pinned gateway in Nix so that a failed policy condition
   answers `AccessDenied`. The gateway is a Cargo git dependency of the
   RustFS package, so check first that its vendored source can be patched.
-- [ ] Measure registration time for a large file before and after the
-  change. The [upload probe](TESTING.md#performance-comparisons) holds the
-  time before: 979 to 981 ms for 256 MiB.
+- [x] Measure registration time for a large file before and after the
+  change. The [upload probe](TESTING.md#performance-comparisons) gave 979
+  to 981 ms for 256 MiB before and 4.4 to 5.6 ms after.
 - [x] Measure how long Web Library waits between the authorization and
   the start of its POST. The [upload timing run](TESTING.md#performance-comparisons)
   gave 266 ms for 21 MB in one VM, and the wait grows with the file.
@@ -443,9 +443,12 @@ prototype branch and is not merged.
   [ADR 0007](adr/0007-bucket-verified-uploads.md).
 - [x] Require the authorized MD5 in the policy. The bucket refuses other
   bytes of the authorized size.
-- [ ] Change the upload path. Remove the staging key, the copy, the
-  verification read at registration and the staging cleanup. The PDF delta
-  path keeps its verified read.
+- [x] Change the upload path. The policy names the final key, and
+  registration sends one `HEAD`. The staging key, the copy, the
+  verification read at registration and the staging cleanup are gone. The
+  PDF delta path keeps its verified read. The key is still made per
+  upload. A `HEAD` cannot tell a missing object from a missing bucket, so
+  both answer `400` at registration.
 - [ ] Rewrite the [upload checks](TESTING.md#upload-and-write-checks) for
   the new states.
 
@@ -669,7 +672,7 @@ upstream fields.
   lets the collector delete what nothing references. A model written
   first can still change the design. One written after the code only
   describes it. Model the states that the upload change is meant to
-  leave, not the staging key it removes. Replay counterexamples in the
+  leave. The staging key is already gone. Replay counterexamples in the
   sandbox.
 - [ ] Exercise overlapping writes with a small set of keys as in
   [nixbot](https://github.com/mulatta/nixbot/blob/668d85f6c4a837f8e73e632b6a3b2ab0e0e6a4fa/nixbot/nixbot/tests/test_db_fuzz.py).

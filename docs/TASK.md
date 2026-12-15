@@ -57,11 +57,10 @@ The upload change follows the
 4. Done. [ADR 0007](adr/0007-bucket-verified-uploads.md) replaces
    ADR 0003 with the decisions of the upload plan and the trust boundary
    of shared objects.
-5. Done. The policy carries the `Content-MD5` condition. The staging key
-   and the copy stay.
-6. Register with one `HEAD`. Remove the staging key, the copy, the
-   verification read and the staging cleanup. Measure registration time
-   again.
+5. Done. The policy carries the `Content-MD5` condition.
+6. Done. The policy names the final key and registration sends one
+   `HEAD`. Registration takes about 5 ms whatever the file size. A
+   retired object waits out the policy that could write its key.
 7. Name objects by their MD5 and share them. Count a pending upload as a
    reference.
 8. Answer an upload of bytes that the deployment holds without a

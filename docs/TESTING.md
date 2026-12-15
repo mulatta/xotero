@@ -374,9 +374,21 @@ runs.
 | 32 MiB | 1.0 to 1.2 ms | 124 ms | 163 to 168 ms |
 | 256 MiB | 1.2 to 1.4 ms | 730 to 739 ms | 979 to 981 ms |
 
-Registration grows by about 3.7 ms for each MiB. Which part of it sets that
-rate, the copy in the bucket or the read that checks the MD5, was not
-profiled. The sandbox PostgreSQL runs with
+Registration grew by about 3.7 ms for each MiB, because it copied the
+object and read the copy. Two runs after registration changed to one `HEAD`
+gave these medians.
+
+| Size | Authorization | POST to the bucket | Registration |
+| --- | --- | --- | --- |
+| 1 MiB | 1.1 to 1.2 ms | 21 ms | 4.0 to 4.2 ms |
+| 32 MiB | 1.1 ms | 122 to 124 ms | 5.3 to 5.5 ms |
+| 256 MiB | 1.1 to 1.2 ms | 758 to 806 ms | 4.4 to 5.6 ms |
+
+Registration no longer grows with the file. What remains is one `HEAD` to
+the local bucket and the registration's database statements; their shares
+were not measured. The change does not touch the POST, so the higher
+256 MiB POST median is not explained by it. The machine carried other load
+during these runs. The sandbox PostgreSQL runs with
 `fsync=off`, so compare probe lines only with other probe lines. Nix runs a
 derivation once. Before you repeat a run of the same revision, delete its
 output:

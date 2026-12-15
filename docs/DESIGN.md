@@ -211,15 +211,16 @@ Bytes live in object storage. `file` rows hold the current pointer, and
 `pending_uploads` holds in-flight upload state in PostgreSQL so restarts do not
 lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
 
-Clients send attachment bytes directly to a staging object using a signed
-multipart POST, for an API key and for a login session. The signed policy
-requires the exact size and the exact MD5 that the client declared, so the
-bucket refuses other bytes. At registration
-the server first checks the authorizing key or session and file permissions,
-and refuses without copying if either was revoked. It then copies the staged
-object to a separate key and reads the copy to verify its size and MD5. The
-transaction rechecks the authority and the original upload precondition before
-publishing the file pointer.
+Clients send attachment bytes directly to the object's final key using a
+signed multipart POST, for an API key and for a login session. The signed
+policy requires the exact size and the exact MD5 that the client declared, so
+the bucket refuses other bytes. At registration the server first checks the
+authorizing key or session and file permissions, and refuses without asking
+the bucket if either was revoked. It then sends one `HEAD` for the object.
+The object must exist, have the authorized size, and carry the authorized MD5
+as its quoted `ETag`. The server reads no uploaded byte. The transaction
+rechecks the authority and the original upload precondition before publishing
+the file pointer.
 
 For personal PDF edits, the server verifies the registered source bytes,
 applies the Web Library's VCDIFF patch with xdelta3, and checks the result
@@ -228,12 +229,17 @@ verifies the stored bytes before registering the replacement. Registration
 rechecks the original upload authority inside the transaction.
 
 Removed blobs enter `blob_retirements`, so issued pre-signed URLs can expire
-before deletion. Each server process keeps the download URL it signed for a
+before deletion. The holder of an upload policy can write the object's key
+until the policy expires, 300 seconds after the authorization. A retired
+object therefore waits for the longer of the longest download URL lifetime
+issued and the policy lifetime, plus 60 seconds. A repeated POST then lands
+before the deletion and not after it. Each server process keeps the download URL it signed for a
 blob key and content type, and hands it out again until 120 seconds before
 it expires. The map holds at most 4,096 entries. Reuse never extends a URL's
 lifetime, so the retirement wait still covers it. Cleanup deletes the objects of an unregistered upload after
-its pending row expires, when its signed form has long expired. RustFS can
-finish a copy after xotero stops waiting for it. So when registration claims an
+its pending row expires, when its signed form has long expired. The PDF edit
+path writes an object, and RustFS can finish a write after xotero stops
+waiting for it. So when registration claims an
 upload, its pending row expires no earlier than two upload timeouts later: one
 for the registration's own deadline and one for a late write. Registration
 sends no write to the bucket once its deadline has passed. After the lease,
@@ -312,7 +318,7 @@ NixOS module option.
 | Server pool size | 10 connections | `XOTERO_DB_POOL_MAX_CONNECTIONS` (`databasePoolMaxConnections`) |
 | A statement on a server pool connection, its lock waits included, answered with 503 | 30 s | `XOTERO_DB_STATEMENT_TIMEOUT_SECONDS` (`databaseStatementTimeoutSeconds`) |
 | Each lock wait of a statement on a server pool connection, answered with 503 | 10 s | `XOTERO_DB_LOCK_TIMEOUT_SECONDS` (`databaseLockTimeoutSeconds`) |
-| Staged upload sealing at registration (slot wait, authority check, copy, verification) or PDF delta write, slot wait included, mostly answered with 408 | 300 s | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
+| Upload sealing at registration (slot wait, authority check, `HEAD`) or PDF delta write, slot wait included, mostly answered with 408 | 300 s | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
 | Upload slots, waited for under the upload deadline | 4 | `XOTERO_UPLOAD_CONCURRENCY` (`uploadConcurrency`) |
 | Pending upload row after registration claims it | At least twice the upload timeout after the claim | Follows `XOTERO_UPLOAD_TIMEOUT` |
 | Object deletes in pending upload cleanup and `maintenance gc` | The upload timeout per pending upload (both its objects) or per retired blob, then a warning and a later retry | Follows `XOTERO_UPLOAD_TIMEOUT` |

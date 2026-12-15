@@ -994,8 +994,8 @@ routes.
    bytes with a `4xx` and stores nothing. Send this request without the
    xotero credential.
 3. Register with `POST <prefix>/items/<key>/file` and form field
-   `upload=<uploadKey>`. The server copies the uploaded object, checks its
-   size and MD5, and rechecks the authorization and stored precondition.
+   `upload=<uploadKey>`. The server asks storage for the object's size
+   and MD5, and rechecks the authorization and stored precondition.
    Success returns `204` with `Last-Modified-Version`. The attachment data
    records the original `md5` and `mtime`.
 
