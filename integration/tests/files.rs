@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use crate::support::api::{Api, Request, Response};
 use crate::support::delta::append_newline_delta;
-use crate::support::fixtures::{listing_server, Scope, LISTING_KEY_ID};
+use crate::support::fixtures::{listing_server, send_fixture, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
 use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY, OWNER_USERNAME};
@@ -1793,4 +1793,29 @@ async fn a_session_renames_a_stored_attachment_without_a_new_upload() {
     assert_eq!(current(&server), version);
     assert_eq!(pending_count(&server, "true"), pending);
     assert_served(&server, ATTACHMENT, HELLO).await;
+}
+
+#[tokio::test]
+async fn a_group_writer_patching_a_group_file_is_refused_by_method() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    let fixture = Scope::PrivateGroup.fixtures().get("file.patch.unsupported");
+    let answered = send_fixture(server, &fixture, &listing.key).await;
+    fixture.assert_answered(&answered, &[]);
+
+    let patch = |path: &str| {
+        api.patch(&format!(
+            "{path}?algorithm=xdelta&upload=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ))
+        .header("Content-Type", "application/octet-stream")
+        .body(HELLO.to_vec())
+    };
+    let missing = Scope::PrivateGroup.library().path("/items/BQQKZZZ2/file");
+    let absent = patch(&missing).key(&listing.key).send().await;
+    fixture.assert_answered(&absent, &[]);
+
+    let anonymous = patch(&fixture.request.path).send().await;
+    assert_eq!(anonymous.status, StatusCode::FORBIDDEN, "{anonymous:?}");
+    assert_eq!(anonymous.body, b"invalid API key", "{anonymous:?}");
 }
