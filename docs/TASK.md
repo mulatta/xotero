@@ -95,8 +95,8 @@ independently of the upload change.
    the fields of the item type, with the length limits and the change of
    item type. An accepted write stores what the dataserver stores. The
    browser check fails if the Web Library sends a rejected write.
-7. Validate collections and searches. This follows step 6 in a change of
-   its own, because the item change alone was large enough to review.
+7. Done. Collection and search writes are validated and stored as on the
+   dataserver. A malformed parent collection key answers `400`.
 8. Mark the three departures from the dataserver in the contract data,
    with the test that compares them. The code marks them already.
 9. Run the browser check on the result.

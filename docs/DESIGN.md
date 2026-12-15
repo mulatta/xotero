@@ -192,7 +192,7 @@ against the pinned schema, in the `xotero-model` crate: the submitted JSON
 is checked with the stored item as context, an unknown property or a field
 that the item type lacks is rejected, and the accepted values are stored in
 the form the dataserver returns. Each rejection has a class that the server
-maps to a status. Collections and searches still store what they are sent. An indexed
+maps to a status. Collection and search writes are parsed the same way. An indexed
 projection must be derivable from canonical data or have a documented rebuild
 path.
 

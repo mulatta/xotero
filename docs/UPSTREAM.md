@@ -370,7 +370,8 @@ code. The record shows no intent behind that. The commit that added the
 `deleted` check to [collections and searches](https://github.com/zotero/dataserver/commit/fdfb097) says nothing
 about a status, and the dataserver has turned such answers into `400`
 when it found them, for an [empty tag](https://github.com/zotero/dataserver/commit/88b5dc3) and for an
-[item that is not an object](https://github.com/zotero/dataserver/commit/d2342ad). xotero answers `400` for an invalid `deleted` and will for the key.
+[item that is not an object](https://github.com/zotero/dataserver/commit/d2342ad).
+xotero answers `400` for an invalid `deleted` and for a malformed key.
 
 The same holds for every item write that the dataserver fails on without a
 coded error: an internal assertion (`trigger_error`), an exception without
@@ -384,9 +385,31 @@ regular item, tags or relations on a new embedded image, an item that
 names itself as parent without a `key` in the body, a relation value that
 is an object, and an object or array as the value of a field, a date, a
 key, a creator name or an attachment property. These are source findings.
-No request was sent to a dataserver. The key check that precedes the lookup of a parent collection is
-[not anchored](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/DataObjects.inc.php#L187-L188), so a value that
-contains eight key characters passes it and answers `409`.
+No request was sent to a dataserver.
+
+A collection's parent key goes through an
+[anchored key check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/DataObjectUtilities.inc.php#L57-L65)
+before the lookup, and a value that fails it throws without a code. Only
+a key followed by a newline passes the pattern and reaches the lookup,
+which answers `409`. An earlier reading of an unanchored check in another
+function was wrong for this path.
+
+Collections and searches follow the same rules as items. The dataserver
+fails without a coded error on an invalid `deleted`, on a collection moved
+[into itself](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collection.inc.php#L113),
+on a relation value that is an object or a nested array, and on a search
+name that is empty after the trim. xotero answers `400` for each. These
+differences remain, from source inspection:
+
+- The dataserver normalizes a collection name to Unicode NFC. xotero
+  does not.
+- A collection relation with several values is stored as an array. The
+  dataserver returns one value for each predicate.
+- A collection written without `relations` returns none. The dataserver
+  always returns `relations: {}`.
+- The dataserver's [comparison of search conditions](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Search.inc.php#L172-L194)
+  compares a count with an array, so a search whose conditions were only
+  removed is not saved there. xotero saves it.
 
 The dataserver's remote tests assert `409` for a
 [missing collection](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote/tests/3/item.test.js#L2947), a
@@ -632,6 +655,20 @@ opening a new tab after a slow lookup also failed. The patch opens preview
 tabs during the click. The [parent attachment check](../nix/checks/nixos-web-library/parent_attachment.py)
 holds the response until the preview opens. Files with no media type, ZIPs
 and generic binary files use a download link in the current tab.
+
+### Metadata retrieval after an upload
+
+The pinned Web Library looks for the metadata of a PDF right after it
+uploads one. It [downloads the file again](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/recognize.js)
+from storage, extracts the text in the browser, sends it to the
+recognizer and then searches by the identifier it got. In one capture
+from a Firefox-based browser through an SSH tunnel, a 19 MB PDF took 2.6
+seconds to upload and 3.7 seconds to come back, the recognizer and the
+identifier search took 2.5 seconds together, and every request to xotero
+answered within 40 ms. The first PDF of the session also showed 6.4
+seconds without any request between the registration and the download,
+which the second did not. Its cause was not traced. The time is spent in
+the browser and in the external services, so xotero changes nothing.
 
 ### Attachment redirects
 

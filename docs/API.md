@@ -729,7 +729,19 @@ library version.
 
 A collection's `parentCollection` is a collection key, `false`, or `null`.
 These rules apply to bulk writes and single-object writes in both library
-scopes. Another value returns `400`. A key that names no
+scopes. An empty value such as `false`, `0` or `""` stores `false`. `null`
+keeps the parent on a partial write and clears it on a full replacement.
+A string that is not a key returns `400`, and so does any other value.
+A collection name is stored trimmed. An empty name returns `400`, and a
+name over 255 characters returns `413` with `data.value` set to its first
+50 characters. Relations accept `owl:sameAs` and
+`mendeleyDB:remoteFolderUUID`. `deleted` is returned only when it is
+true.
+
+A search needs a name of at most 255 characters and a `conditions` array
+that is not empty. Each condition needs the strings `condition`,
+`operator` and `value`, of at most 50, 25 and 255 bytes, and no other
+key. A search takes no `relations` and no `parentCollection`. A key that names no
 collection in the library returns `409` with the message
 `Parent collection <key> not found` and `data.collection` set to the key. A bulk
 entry sees the collections that earlier entries of the same request wrote, so

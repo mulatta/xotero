@@ -565,8 +565,8 @@ private to its library.
 The dataserver [validates each property](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1994-L2536)
 of a written object and rejects an unknown one. xotero does the same for
 items. See [item write validation](UPSTREAM.md#item-write-validation) for
-what it follows and where it differs. Collections and searches still
-store what they are sent.
+what it follows and where it differs. Collections and searches are
+validated the same way.
 
 - [x] Derive the fields of each item type from the bundled schema and
   reject an unknown field with `400`. Follow the dataserver's checks for
@@ -577,7 +577,7 @@ store what they are sent.
   rejected writes in the server's log.
 - [x] Update the data model statement with the code. The demo starts from
   an empty database.
-- [ ] Validate collections and searches.
+- [x] Validate collections and searches.
 - [ ] Mark the departures in the contract data, with the test that
   compares them.
 
