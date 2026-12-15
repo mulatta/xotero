@@ -2401,14 +2401,14 @@ async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version(
         "select blob_key from pending_uploads where token_hash = decode('{}', 'hex')",
         seed::sha256_hex(replacement.as_bytes())
     ));
-    relay.hold(Stage::Copy, &staged);
+    relay.hold(Stage::Head, &staged);
     let registration = {
         let (caller, file) = (caller.clone(), file.clone());
         tokio::spawn(async move { register(&caller, &file, &replacement).await })
     };
     relay
         .wait_for(&Event::Held {
-            stage: Stage::Copy,
+            stage: Stage::Head,
             key: staged.clone(),
             bytes: 0,
         })
@@ -2436,7 +2436,7 @@ async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version(
         })
     };
     let delete_pid = blocked_by(server, holder.pid, &[&deleted, &registration]).await;
-    relay.release(Stage::Copy, &staged);
+    relay.release(Stage::Head, &staged);
     blocked_by(server, delete_pid, &[&registration]).await;
     assert_eq!(
         server.sql(&format!(

@@ -151,10 +151,9 @@ fn epoch_seconds(date: &str) -> i64 {
     days * 86_400 + field(8..10) * 3_600 + field(10..12) * 60 + field(12..14)
 }
 
-fn staged_key(value: &str, staging: &str) -> bool {
+fn object_key(value: &str, uploads: &str) -> bool {
     value
-        .strip_prefix(staging)
-        .and_then(|rest| rest.strip_suffix(".post"))
+        .strip_prefix(uploads)
         .is_some_and(|candidate| hex(candidate, 32))
 }
 
@@ -163,7 +162,7 @@ fn localize_policy(
     fixture: &Value,
     field: impl Fn(&str) -> String,
     storage: &Storage,
-    staging: &str,
+    uploads: &str,
 ) -> Value {
     let mut policy = policy_json(live);
     let date = field("x-amz-date");
@@ -195,7 +194,7 @@ fn localize_policy(
         let value_text = value.as_str().unwrap_or_default();
         let generated = match name.as_str() {
             "bucket" => value_text == storage.bucket,
-            "key" => staged_key(value_text, staging) && value_text == field("key"),
+            "key" => object_key(value_text, uploads) && value_text == field("key"),
             "x-amz-credential" => value_text == field("x-amz-credential"),
             "x-amz-date" => value_text == date,
             _ => false,
@@ -271,13 +270,13 @@ fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> V
             .map_or("", |(_, value)| *value)
     };
     let date = live_field("x-amz-date");
-    let staging = format!("libraries/{}/uploads/", scope.id());
+    let uploads = format!("libraries/{}/uploads/", scope.id());
     let mut prefix = String::new();
     for (name, expected) in &fixture_fields {
         let value = live_field(name);
         let generated = match *name {
             "bucket" => value == storage.bucket,
-            "key" => staged_key(value, &staging),
+            "key" => object_key(value, &uploads),
             "x-amz-credential" => {
                 amz_date(date)
                     && value
@@ -293,7 +292,7 @@ fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> V
                         &fixture_policy,
                         |name| live_field(name).to_owned(),
                         storage,
-                        &staging
+                        &uploads
                     ),
                     fixture_policy,
                     "Policy: {live}"

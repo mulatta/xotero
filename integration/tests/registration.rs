@@ -198,6 +198,12 @@ async fn authorize(
     upload.key
 }
 
+fn published(server: &Server, blob: &str) -> String {
+    server.sql(&format!(
+        "select count(*) from file where blob_key = '{blob}'"
+    ))
+}
+
 async fn register(api: &Api, path: &str, key: &ApiToken, upload: &str) -> Response {
     api.post(path)
         .key(key)
@@ -445,8 +451,8 @@ async fn revoked_original_authority_is_refused_before_the_upload_is_copied() {
             "select blob_key from pending_uploads where token_hash = decode('{}', 'hex')",
             seed::sha256_hex(pending.as_bytes())
         ));
-        let copy = Event::Request {
-            method: "PUT".to_owned(),
+        let check = Event::Request {
+            method: "HEAD".to_owned(),
             key: blob.clone(),
         };
         server.sql(&revoke);
@@ -458,8 +464,8 @@ async fn revoked_original_authority_is_refused_before_the_upload_is_copied() {
             "{label}: {refused:?}"
         );
         assert_eq!(refused.body, DENIED_BODY, "{label}: {refused:?}");
-        assert!(!relay.events().contains(&copy), "{label}: copied {blob}");
-        assert!(!server.bucket().contains(&blob).await, "{label}: {blob}");
+        assert!(!relay.events().contains(&check), "{label}: checked {blob}");
+        assert_eq!(published(&server, &blob), "0", "{label}: {blob}");
 
         server.sql(&restore);
         let registered = register(&api, &path, registrar, &pending).await;
@@ -468,13 +474,13 @@ async fn revoked_original_authority_is_refused_before_the_upload_is_copied() {
             StatusCode::NO_CONTENT,
             "{label}: {registered:?}"
         );
-        assert!(relay.events().contains(&copy), "{label}: {blob}");
+        assert!(relay.events().contains(&check), "{label}: {blob}");
         assert_eq!(download(&api, &path, registrar).await, b"hello", "{label}");
     }
 }
 
 #[tokio::test]
-async fn an_authority_check_past_the_upload_deadline_times_out_before_the_copy() {
+async fn an_authority_check_past_the_upload_deadline_times_out_before_the_bucket() {
     let (server, authority) = authority_server().await;
     let relay = StorageRelay::start(Services::shared().await.s3_endpoint());
     let server = server
@@ -495,8 +501,8 @@ async fn an_authority_check_past_the_upload_deadline_times_out_before_the_copy()
         seed::sha256_hex(pending.as_bytes())
     ));
     let state = format!("select state from pending_uploads where blob_key = '{blob}'");
-    let copy = Event::Request {
-        method: "PUT".to_owned(),
+    let check = Event::Request {
+        method: "HEAD".to_owned(),
         key: blob.clone(),
     };
 
@@ -520,13 +526,13 @@ async fn an_authority_check_past_the_upload_deadline_times_out_before_the_copy()
         "{timed_out:?}"
     );
     assert_eq!(server.sql(&state), "authorized");
-    assert!(!relay.events().contains(&copy), "copied {blob}");
-    assert!(!server.bucket().contains(&blob).await, "{blob}");
+    assert!(!relay.events().contains(&check), "checked {blob}");
+    assert_eq!(published(&server, &blob), "0", "{blob}");
 
     assert_eq!(blocker.query("rollback; select 'released';"), "released");
     let registered = register(&api, &path, key, &pending).await;
     assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
-    assert!(relay.events().contains(&copy), "{blob}");
+    assert!(relay.events().contains(&check), "{blob}");
     assert_eq!(download(&api, &path, key).await, b"hello");
 }
 

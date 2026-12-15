@@ -270,11 +270,7 @@ async fn startup_cleanup_attempts_each_retained_candidate_once_per_pass() {
         events
             .iter()
             .filter_map(|event| match event {
-                Event::DeleteEntered(key)
-                    if key.starts_with(&prefix) && !key.ends_with(".post") =>
-                {
-                    Some(key.clone())
-                }
+                Event::DeleteEntered(key) if key.starts_with(&prefix) => Some(key.clone()),
                 _ => None,
             })
             .collect()
@@ -353,8 +349,7 @@ async fn upload_approval_does_not_wait_for_expired_candidate_cleanup() {
     .await;
     let uploaded = expired.form.send(&server.api(), OTHER).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
-    let staged = format!("{}.post", expired.blob);
-    assert_eq!(bucket.md5(&staged).await, Some(md5_hex(OTHER)));
+    assert_eq!(bucket.md5(&expired.blob).await, Some(md5_hex(OTHER)));
     relay.hold(Stage::BeforeDelete, &expired.blob);
     let mark = transition_mark(&server);
     expire(&server, &expired.blob);
@@ -397,12 +392,12 @@ async fn upload_approval_does_not_wait_for_expired_candidate_cleanup() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(state(&server, &expired.blob), "deleting");
-    assert!(bucket.contains(&staged).await);
+    assert!(bucket.contains(&expired.blob).await);
     relay.release(Stage::BeforeDelete, &expired.blob);
     await_transition(&server, mark, "deleted", &expired.blob).await;
     assert!(backend_deleted(&relay, &expired.blob));
     assert_eq!(rows(&server, &expired.blob), "0");
-    assert!(!bucket.contains(&staged).await);
+    assert!(!bucket.contains(&expired.blob).await);
     assert_serves(&server, stream(), HELLO).await;
     assert_serves(&server, unrelated(), FIRST).await;
 }
@@ -477,7 +472,7 @@ async fn a_conflicting_registration_does_not_wait_for_expired_candidate_cleanup(
 }
 
 #[tokio::test]
-async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes() {
+async fn a_check_that_lands_after_the_deadline_is_deleted_once_the_bound_passes() {
     let services = Services::dedicated().await;
     let relay = StorageRelay::start(services.s3_endpoint());
     let bounded = || ServerConfig {
@@ -489,7 +484,6 @@ async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes()
     let late = authorize(&server, stream(), None, HELLO.len(), &md5_hex(HELLO)).await;
     let uploaded = late.form.send(&server.api(), HELLO).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
-    let staged = format!("{}.post", late.blob);
     let authorized_until = server.sql(&format!(
         "with shortened as (
            update pending_uploads
@@ -498,7 +492,7 @@ async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes()
          select expires_at::text from shortened",
         late.blob
     ));
-    relay.hold(Stage::Copy, &late.blob);
+    relay.hold(Stage::Head, &late.blob);
     assert_eq!(
         register(&server, stream(), &late.token).await,
         StatusCode::REQUEST_TIMEOUT
@@ -516,10 +510,10 @@ async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes()
         "uploading true"
     );
 
-    relay.release(Stage::Copy, &late.blob);
+    relay.release(Stage::Head, &late.blob);
     relay
         .wait_for(&Event::Late {
-            stage: Stage::Copy,
+            stage: Stage::Head,
             key: late.blob.clone(),
             status: 200,
         })
@@ -552,9 +546,11 @@ async fn a_copy_that_lands_after_the_deadline_is_deleted_once_the_bound_passes()
         .await
         .expect("server listens after the cleanup pass");
     assert_eq!(rows(&server, &late.blob), "0");
-    for key in [&late.blob, &staged] {
-        assert!(!bucket.contains(key).await, "{key} outlived the cleanup");
-    }
+    assert!(
+        !bucket.contains(&late.blob).await,
+        "{} outlived the cleanup",
+        late.blob
+    );
     assert!(backend_deleted(&relay, &late.blob));
     assert_serves(&server, unrelated(), FIRST).await;
 }
@@ -585,11 +581,11 @@ async fn one_upload_slot_holds_a_second_seal_until_the_first_finishes() {
         assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     }
     let held = Event::Held {
-        stage: Stage::Copy,
+        stage: Stage::Head,
         key: first.blob.clone(),
         bytes: 0,
     };
-    relay.hold(Stage::Copy, &first.blob);
+    relay.hold(Stage::Head, &first.blob);
     let (first_status, second_status, ()) = tokio::join!(
         register(&server, stream(), &first.token),
         async {
@@ -600,7 +596,7 @@ async fn one_upload_slot_holds_a_second_seal_until_the_first_finishes() {
             relay.wait_for(&held).await;
             tokio::time::sleep(SLOT_HOLD).await;
             assert_eq!(state(&server, &second.blob), "authorized");
-            relay.release(Stage::Copy, &first.blob);
+            relay.release(Stage::Head, &first.blob);
         },
     );
     assert_eq!(
@@ -609,17 +605,17 @@ async fn one_upload_slot_holds_a_second_seal_until_the_first_finishes() {
     );
     let events = relay.events();
     let position = |wanted: &Event| events.iter().position(|event| event == wanted);
-    let first_copied = position(&Event::Late {
-        stage: Stage::Copy,
+    let first_checked = position(&Event::Late {
+        stage: Stage::Head,
         key: first.blob.clone(),
         status: 200,
     });
-    let second_copy = position(&Event::Request {
-        method: "PUT".to_owned(),
+    let second_check = position(&Event::Request {
+        method: "HEAD".to_owned(),
         key: second.blob.clone(),
     });
     assert!(
-        matches!((first_copied, second_copy), (Some(first), Some(second)) if first < second),
+        matches!((first_checked, second_check), (Some(first), Some(second)) if first < second),
         "{events:?}"
     );
     assert_serves(&server, stream(), HELLO).await;
@@ -650,8 +646,7 @@ async fn an_upload_that_fails_after_its_claim_is_cleaned_once_its_lease_ends() {
     let failed = authorize(&server, stream(), None, HELLO.len(), &md5_hex(HELLO)).await;
     let uploaded = failed.form.send(&server.api(), HELLO).await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
-    let staged = format!("{}.post", failed.blob);
-    assert_eq!(bucket.md5(&staged).await, Some(md5_hex(HELLO)));
+    assert_eq!(bucket.md5(&failed.blob).await, Some(md5_hex(HELLO)));
     let before_claim = server.sql(&format!(
         "with shortened as (
            update pending_uploads
@@ -691,9 +686,11 @@ async fn an_upload_that_fails_after_its_claim_is_cleaned_once_its_lease_ends() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(lease, "uploading true");
-    for key in [&failed.blob, &staged] {
-        assert!(!bucket.contains(key).await, "{key} outlived the cleanup");
-    }
+    assert!(
+        !bucket.contains(&failed.blob).await,
+        "{} outlived the cleanup",
+        failed.blob
+    );
     assert!(backend_deleted(&relay, &failed.blob));
     assert_serves(&server, unrelated(), FIRST).await;
 }

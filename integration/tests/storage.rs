@@ -540,8 +540,8 @@ async fn provider_failures_never_publish_or_mark_uploads_complete() {
         let wire = provider.take_wire();
         let copied = wire
             .iter()
-            .find(|exchange| exchange.method == "PUT")
-            .unwrap_or_else(|| panic!("no copy reached the provider: {wire:?}"));
+            .find(|exchange| exchange.method == "HEAD")
+            .unwrap_or_else(|| panic!("no check reached the provider: {wire:?}"));
         assert_eq!(
             copied.target,
             format!("/{bucket}/{}", pending.blob),
@@ -626,7 +626,7 @@ async fn overlapping_registrations_publish_one_candidate(
         };
         let copied: &[Candidate] = if same_token { &[] } else { &candidates };
         for copy in copied {
-            relay.hold(Stage::Copy, &copy.blob);
+            relay.hold(Stage::Head, &copy.blob);
         }
         let claimed = same_token.then(|| Holder::begin(server, &lock));
         let requests = [
@@ -636,7 +636,7 @@ async fn overlapping_registrations_publish_one_candidate(
         for copy in copied {
             relay
                 .wait_for(&Event::Held {
-                    stage: Stage::Copy,
+                    stage: Stage::Head,
                     key: copy.blob.clone(),
                     bytes: 0,
                 })
@@ -644,7 +644,7 @@ async fn overlapping_registrations_publish_one_candidate(
         }
         let holder = claimed.unwrap_or_else(|| Holder::begin(server, &lock));
         for copy in copied {
-            relay.release(Stage::Copy, &copy.blob);
+            relay.release(Stage::Head, &copy.blob);
         }
         lock_waiters(
             server,
@@ -728,11 +728,11 @@ async fn a_lost_commit_reply_leaves_the_committed_registration<'s>(
         "the signed URL bypassed the storage relay"
     );
 
-    relay.hold(Stage::Copy, &new.blob);
+    relay.hold(Stage::Head, &new.blob);
     let request = spawn_register(&server, item, &new.token);
     relay
         .wait_for(&Event::Held {
-            stage: Stage::Copy,
+            stage: Stage::Head,
             key: new.blob.clone(),
             bytes: 0,
         })
@@ -741,7 +741,7 @@ async fn a_lost_commit_reply_leaves_the_committed_registration<'s>(
         &server,
         &format!("select 1 from library where id = {OWNER_LIBRARY} for update"),
     );
-    relay.release(Stage::Copy, &new.blob);
+    relay.release(Stage::Head, &new.blob);
     let waiting = lock_waiters(
         &server,
         holder.pid,
@@ -1236,11 +1236,11 @@ async fn registration_and_signing_hold_the_grace(
     );
 
     let delayed = candidate(server, item, b"delayed-new", Some(&new.md5)).await;
-    relay.hold(Stage::Copy, &delayed.blob);
+    relay.hold(Stage::Head, &delayed.blob);
     let publisher = spawn_register(server, item, &delayed.token);
     relay
         .wait_for(&Event::Held {
-            stage: Stage::Copy,
+            stage: Stage::Head,
             key: delayed.blob.clone(),
             bytes: 0,
         })
@@ -1248,7 +1248,7 @@ async fn registration_and_signing_hold_the_grace(
     let holder = Holder::begin(server, "select 1 from storage_policy for update");
     let signer = spawn_file_request(server, item, &writer());
     let signing = lock_waiters(server, holder.pid, "update storage_policy", 1, &[&signer]).await;
-    relay.release(Stage::Copy, &delayed.blob);
+    relay.release(Stage::Head, &delayed.blob);
     lock_waiters(
         server,
         signing[0],
@@ -1431,12 +1431,12 @@ async fn collection_rechecks_references_and_claims(
         claimed.blob
     ));
     relay.hold(Stage::BeforeDelete, &claimed.blob);
-    relay.hold(Stage::Copy, &claimed.blob);
+    relay.hold(Stage::Head, &claimed.blob);
     let version = server.library_version(OWNER_LIBRARY);
     let publisher = spawn_register(server, item, &claimed.token);
     relay
         .wait_for(&Event::Held {
-            stage: Stage::Copy,
+            stage: Stage::Head,
             key: claimed.blob.clone(),
             bytes: 0,
         })
@@ -1445,7 +1445,7 @@ async fn collection_rechecks_references_and_claims(
         server,
         &format!("select 1 from library where id = {OWNER_LIBRARY} for update"),
     );
-    relay.release(Stage::Copy, &claimed.blob);
+    relay.release(Stage::Head, &claimed.blob);
     lock_waiters(
         server,
         holder.pid,

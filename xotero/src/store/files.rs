@@ -96,10 +96,6 @@ pub struct PendingUpload {
     pub state: PendingUploadState,
 }
 
-fn staging_key(blob_key: &str) -> String {
-    format!("{blob_key}.post")
-}
-
 struct AuthorizerColumns<'a> {
     key_hash: Option<&'a [u8]>,
     bootstrap_user_id: Option<i64>,
@@ -184,10 +180,6 @@ impl UploadAuthorizer {
 impl PendingUpload {
     fn authorizer(&self, context: &RequestContext) -> Option<Credential<'_>> {
         self.authorizer.credential(&context.credential)
-    }
-
-    pub(crate) fn staging_key(&self) -> String {
-        staging_key(&self.blob_key)
     }
 }
 
@@ -295,12 +287,13 @@ pub(super) async fn retire_blob(conn: &mut sqlx::PgConnection, blob_key: &str) -
     sqlx::query(
         "insert into blob_retirements (blob_key, not_before) \
          select $1, clock_timestamp() \
-             + (max_issued_presign_ttl + 60) * interval '1 second' \
+             + (greatest(max_issued_presign_ttl, $2) + 60) * interval '1 second' \
          from storage_policy where singleton \
          on conflict (blob_key) do update \
          set not_before = greatest(blob_retirements.not_before, excluded.not_before)",
     )
     .bind(blob_key)
+    .bind(i64::from(crate::s3::UPLOAD_POLICY_SECONDS))
     .execute(conn)
     .await?;
     Ok(())
@@ -496,7 +489,6 @@ pub async fn mark_pending_upload_uploaded(
 pub struct PendingUploadGarbage {
     pub token_hash: Vec<u8>,
     pub blob_key: String,
-    pub staging_key: String,
 }
 
 pub async fn pending_upload_cleanup_cutoff(pool: &PgPool) -> sqlx::Result<String> {
@@ -537,13 +529,9 @@ pub async fn claim_pending_upload_garbage(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|row| {
-            let blob_key: String = row.get("blob_key");
-            PendingUploadGarbage {
-                token_hash: row.get("token_hash"),
-                staging_key: staging_key(&blob_key),
-                blob_key,
-            }
+        .map(|row| PendingUploadGarbage {
+            token_hash: row.get("token_hash"),
+            blob_key: row.get("blob_key"),
         })
         .collect())
 }
@@ -864,8 +852,6 @@ async fn prepare_file_registration(
     if let Some(old_blob) = old_blob {
         blobs.push(old_blob);
     }
-    let staging_key = upload.staging_key();
-    blobs.push(&staging_key);
     lock_blob_keys(&mut *tx, &blobs).await?;
     // Fresh post-lock state forbids publication after a GC claim, including a
     // failed deletion or crash between remote success and tombstone persistence.
@@ -924,14 +910,6 @@ async fn prepare_file_registration(
         upload.mtime,
         &upload.filename,
     )
-    .await?;
-    sqlx::query(
-        "insert into blob_retirements (blob_key, not_before) \
-         select $2, expires_at from pending_uploads where token_hash = $1",
-    )
-    .bind(token_hash)
-    .bind(staging_key)
-    .execute(&mut *tx)
     .await?;
     sqlx::query("delete from pending_uploads where token_hash = $1")
         .bind(token_hash)

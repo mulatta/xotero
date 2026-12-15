@@ -297,7 +297,7 @@ pub(crate) async fn file_post(
     };
     let mut body = match state
         .storage
-        .signed_upload(&upload.staging_key(), size, &upload_digest, &candidate_id)
+        .signed_upload(&upload.blob_key, size, &upload_digest, &candidate_id)
         .await
     {
         Ok(body) => body,
@@ -753,7 +753,6 @@ async fn seal_upload(
         .await
         .map_err(|_| StatusCode::REQUEST_TIMEOUT.into_response())?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
-    let staging_key = upload.staging_key();
     let size =
         u64::try_from(upload.filesize).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
     let authorized = tokio::time::timeout_at(
@@ -778,26 +777,13 @@ async fn seal_upload(
     if tokio::time::Instant::now() >= deadline {
         return Err(StatusCode::REQUEST_TIMEOUT.into_response().into());
     }
-    let copied = tokio::time::timeout_at(
+    let verified = tokio::time::timeout_at(
         deadline,
-        state.storage.copy_upload(&staging_key, &upload.blob_key),
+        state
+            .storage
+            .holds_upload(&upload.blob_key, size, &upload.upload_md5),
     )
     .await;
-    let verified = match copied {
-        Ok(Ok(true)) => {
-            tokio::time::timeout_at(
-                deadline,
-                state.storage.verify_object(
-                    &upload.blob_key,
-                    size,
-                    &upload.upload_md5,
-                    state.config.upload_timeout,
-                ),
-            )
-            .await
-        }
-        other => other,
-    };
     let failure = match verified {
         Ok(Ok(true)) => {
             match store::mark_pending_upload_uploaded(&state.pool, &token_hash, deadline).await {
@@ -837,11 +823,10 @@ pub(crate) async fn cleanup_pending_uploads(state: &AppState) {
             return;
         }
         for candidate in garbage {
-            let deleted = tokio::time::timeout(state.config.upload_timeout, async {
-                state.storage.delete(&candidate.blob_key).await?;
-                state.storage.delete(&candidate.staging_key).await?;
-                Ok::<_, crate::s3::S3Error>(())
-            })
+            let deleted = tokio::time::timeout(
+                state.config.upload_timeout,
+                state.storage.delete(&candidate.blob_key),
+            )
             .await;
             match deleted {
                 Ok(Ok(())) => {}

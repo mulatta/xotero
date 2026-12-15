@@ -1120,6 +1120,103 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
     assert!(server.bucket().contains(&displaced).await, "{displaced}");
 }
 
+fn file_blob(server: &Server) -> String {
+    server.sql(&format!(
+        "select blob_key from file where library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}'"
+    ))
+}
+
+#[tokio::test]
+async fn an_upload_is_stored_once_under_the_key_its_policy_names() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let upload = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
+    let uploaded = upload.send(&api, HELLO).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let registered = register(&api, ATTACHMENT, Precondition::New, &upload.key).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+
+    let key = upload.field("key");
+    assert_eq!(file_blob(&server), key);
+    let uploads = format!("libraries/{OWNER_LIBRARY}/uploads/");
+    assert_eq!(server.bucket().keys(&uploads).await, [key]);
+    assert_served(&server, ATTACHMENT, HELLO).await;
+}
+
+#[tokio::test]
+async fn registration_refuses_an_object_that_is_not_the_authorized_bytes() {
+    let server = start().await;
+    let api = server.api();
+    let bucket = server.bucket();
+    create_attachment(&server, ATTACHMENT).await;
+    for (case, stored) in [
+        ("missing", None),
+        ("another size", Some(b"hello!".as_slice())),
+        ("another ETag", Some(WORLD)),
+    ] {
+        let upload = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
+        if let Some(bytes) = stored {
+            bucket.put(upload.field("key"), bytes).await;
+        }
+        let refused = register(&api, ATTACHMENT, Precondition::New, &upload.key).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{case}: {refused:?}"
+        );
+        assert_eq!(
+            refused.body, b"stored upload does not match authorized bytes",
+            "{case}"
+        );
+        let retried = register(&api, ATTACHMENT, Precondition::New, &upload.key).await;
+        assert_eq!(
+            retried.status,
+            StatusCode::BAD_REQUEST,
+            "{case}: {retried:?}"
+        );
+        let file = get(&api, &file_path(ATTACHMENT), &owner()).await;
+        assert_eq!(file.status, StatusCode::NOT_FOUND, "{case}: {file:?}");
+    }
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    assert_served(&server, ATTACHMENT, HELLO).await;
+}
+
+#[tokio::test]
+async fn a_replaced_file_waits_out_the_upload_policy_that_named_it() {
+    let mut options = config();
+    options.presign_ttl = Some(120);
+    let server = Server::start(Services::shared().await, options)
+        .await
+        .expect("server starts");
+    create_attachment(&server, ATTACHMENT).await;
+    store(&server, ATTACHMENT, Precondition::New, HELLO).await;
+    signed_location(&server, ATTACHMENT, HELLO).await;
+    assert_eq!(
+        server.sql("select max_issued_presign_ttl from storage_policy"),
+        "120"
+    );
+    let displaced = file_blob(&server);
+    let since = server.sql("select clock_timestamp()::text");
+    store(
+        &server,
+        ATTACHMENT,
+        Precondition::Replacing(&md5_hex(HELLO)),
+        WORLD,
+    )
+    .await;
+    assert_eq!(
+        server.sql(&format!(
+            "select state || ' ' || (not_before
+               between '{since}'::timestamptz + interval '360 seconds'
+                   and clock_timestamp() + interval '360 seconds')::text
+             from blob_retirements where blob_key = '{displaced}'"
+        )),
+        "queued true"
+    );
+    assert!(server.bucket().contains(&displaced).await, "{displaced}");
+}
+
 #[tokio::test]
 async fn expired_upload_candidates_are_deleted_before_their_rows() {
     let server = start().await;
@@ -1140,12 +1237,9 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
     let uploaded_rows = format!(
         "library_id = {OWNER_LIBRARY} and item_key = '{ATTACHMENT}' and state = 'authorized'"
     );
-    let expired_blob = format!(
-        "{}.post",
-        server.sql(&format!(
-            "select blob_key from pending_uploads where {uploaded_rows}"
-        ))
-    );
+    let expired_blob = server.sql(&format!(
+        "select blob_key from pending_uploads where {uploaded_rows}"
+    ));
     assert!(
         server.bucket().contains(&expired_blob).await,
         "{expired_blob}"

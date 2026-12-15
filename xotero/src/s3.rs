@@ -9,6 +9,7 @@ pub use s3::error::S3Error;
 
 const SIGNED_DOWNLOAD_CAPACITY: usize = 4096;
 const MIN_REMAINING_LIFETIME: Duration = Duration::from_secs(120);
+pub const UPLOAD_POLICY_SECONDS: u32 = 300;
 
 #[derive(Clone)]
 pub struct Config {
@@ -118,7 +119,7 @@ impl Storage {
         use s3::post_policy::{PostPolicyField as Field, PostPolicyValue as Value};
         use std::fmt::Write;
 
-        let policy = s3::PostPolicy::new(300)
+        let policy = s3::PostPolicy::new(UPLOAD_POLICY_SECONDS)
             .condition(Field::Key, Value::Exact(key.into()))?
             .condition(
                 Field::Custom("Content-MD5".into()),
@@ -148,17 +149,20 @@ impl Storage {
         }))
     }
 
-    pub async fn copy_upload(&self, source: &str, destination: &str) -> Result<bool, S3Error> {
-        match self
-            .bucket
-            .copy_object_internal(source, destination)
-            .await?
-        {
-            200 => Ok(true),
-            404 => Ok(false),
-            status => Err(S3Error::HttpFailWithBody(
+    pub async fn holds_upload(&self, key: &str, size: u64, md5: &str) -> Result<bool, S3Error> {
+        match self.bucket.head_object(key).await? {
+            (head, 200) => Ok(head
+                .content_length
+                .is_some_and(|length| u64::try_from(length) == Ok(size))
+                && head.e_tag.is_some_and(|tag| {
+                    tag.strip_prefix('"')
+                        .and_then(|tag| tag.strip_suffix('"'))
+                        .is_some_and(|tag| tag.eq_ignore_ascii_case(md5))
+                })),
+            (_, 404) => Ok(false),
+            (_, status) => Err(S3Error::HttpFailWithBody(
                 status,
-                "copy upload failed".into(),
+                "upload head failed".into(),
             )),
         }
     }
@@ -808,6 +812,78 @@ mod tests {
                 .iter()
                 .all(|(method, uri)| *method == Method::GET && uri.query().is_none()));
         }
+        servers.abort_all();
+        while let Some(result) = servers.join_next().await {
+            assert!(result.unwrap_err().is_cancelled());
+        }
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_held_only_when_its_head_names_the_authorized_bytes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let methods = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = Arc::clone(&methods);
+        let provider = Router::new().fallback(any(move |method: Method, uri: Uri| {
+            observed.lock().unwrap().push(method);
+            async move {
+                let (status, length, tag) = match uri.path() {
+                    "/zotero/valid" => (200, "5", "\"5d41402abc4b2a76b9719d911017c592\""),
+                    "/zotero/upper" => (200, "5", "\"5D41402ABC4B2A76B9719D911017C592\""),
+                    "/zotero/unquoted" => (200, "5", "5d41402abc4b2a76b9719d911017c592"),
+                    "/zotero/longer" => (200, "6", "\"5d41402abc4b2a76b9719d911017c592\""),
+                    "/zotero/other" => (200, "5", "\"7d793037a0760186574b0282f2f435e7\""),
+                    "/zotero/multipart" => (200, "5", "\"5d41402abc4b2a76b9719d911017c592-1\""),
+                    "/zotero/missing" => (404, "0", ""),
+                    "/zotero/forbidden" => (403, "0", ""),
+                    "/zotero/unavailable" => (503, "0", ""),
+                    _ => panic!("unexpected request {uri}"),
+                };
+                axum::response::Response::builder()
+                    .status(status)
+                    .header("content-length", length)
+                    .header("etag", tag)
+                    .body(axum::body::Body::empty())
+                    .unwrap()
+            }
+        }));
+        let mut servers = tokio::task::JoinSet::new();
+        servers.spawn(async move { axum::serve(listener, provider).await });
+        let storage = Storage::new(&Config {
+            endpoint,
+            region: "us-east-1".into(),
+            bucket: "zotero".into(),
+            access_key: "test".into(),
+            secret_key: "test".into(),
+            path_style: true,
+            presign_ttl: 120,
+        })
+        .unwrap();
+        let mut violations = Vec::new();
+        for (key, expected) in [
+            ("valid", Some(true)),
+            ("upper", Some(true)),
+            ("unquoted", Some(false)),
+            ("longer", Some(false)),
+            ("other", Some(false)),
+            ("multipart", Some(false)),
+            ("missing", Some(false)),
+            ("forbidden", None),
+            ("unavailable", None),
+        ] {
+            let result = storage
+                .holds_upload(key, 5, "5d41402abc4b2a76b9719d911017c592")
+                .await;
+            let matches = match expected {
+                Some(held) => matches!(result, Ok(actual) if actual == held),
+                None => result.is_err(),
+            };
+            if !matches {
+                violations.push(format!("{key}: {result:?}"));
+            }
+        }
+        assert_eq!(*methods.lock().unwrap(), vec![Method::HEAD; 9]);
         servers.abort_all();
         while let Some(result) = servers.join_next().await {
             assert!(result.unwrap_err().is_cancelled());
