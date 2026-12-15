@@ -90,6 +90,50 @@ in
         --seed=1 --max-samples=100 > "$out/$variant-test.log" 2>&1 || true
       grep -qF 'versions_test::staleObjectTest failed' "$out/$variant-test.log"
     done
+    for design in ByAuthorization ByRegistration; do
+      quint test uploads_test.qnt --main "uploadsTest$design" --seed=1 --max-samples=100
+    done
+    quint test uploads_test.qnt --main uploadsTestNoReset \
+      --seed=1 --max-samples=100 > "$out/NoReset-test.log" 2>&1 || true
+    grep -qF 'uploads_test::reuploadAfterDeletionTest failed' "$out/NoReset-test.log"
+    witnesses="existsAnswered sharedObject latePostLanded objectDeleted registrationRefused"
+    quint run uploads.qnt --main uploadsByAuthorization --witnesses $witnesses \
+      --seed=1 --max-steps=40 --max-samples=10000 > "$out/uploads-run.log" 2>&1 \
+      || { cat "$out/uploads-run.log"; exit 1; }
+    set -- $witnesses
+    test "$(grep -c 'was witnessed in [1-9]' "$out/uploads-run.log")" -eq $# \
+      || { grep -F 'was witnessed' "$out/uploads-run.log"; exit 1; }
+    # Apalache refuses a spec over 20 MB of JSON, so TLC gets one instance at a time.
+    uploads=$PWD/uploads.qnt
+    instance() {
+      mkdir -p "$TMPDIR/$1"
+      { sed '/^}$/q' "$uploads"; echo; sed -n "/^module $1 {/,/^}$/p" "$uploads"; } > "$TMPDIR/$1/uploads.qnt"
+      cd "$TMPDIR/$1"
+    }
+    for design in ByAuthorization ByRegistration; do
+      instance "uploads$design"
+      quint verify uploads.qnt --main "uploads$design" \
+        --invariants filesNameStoredObjects noRegistrationWhileClaimed orphansAreQueued \
+          orphansAreCollected refusalsEnd uploadsRegister \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$design-tlc.log" 2>&1 \
+        || { cat "$out/$design-tlc.log"; exit 1; }
+    done
+    while read -r variant invariant; do
+      instance "uploads$variant"
+      quint verify uploads.qnt --main "uploads$variant" --invariant="$invariant" \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$variant-tlc.log" 2>&1 || true
+      grep -qF 'found a counterexample' "$out/$variant-tlc.log"
+    done <<EOF
+    NoReset uploadsRegister
+    NoQuarantine noRegistrationWhileClaimed
+    ShortWait orphansAreCollected
+    DirectCleanup noRegistrationWhileClaimed
+    PendingIgnored uploadsRegister
+    AuthorizeWhileClaimed refusalsEnd
+    ExistsByHead filesNameStoredObjects
+    RegistrationHeadFirst filesNameStoredObjects
+    RegistrationNoRequeue orphansAreQueued
+    EOF
   '';
 
   clippy = xotero.overrideAttrs (old: {
