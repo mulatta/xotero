@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use md5::{Digest, Md5};
 use reqwest::StatusCode;
 use serde_json::{json, Map, Value};
 
@@ -8,6 +9,7 @@ use super::fixtures::{seed_historical_listing, seed_listing, Scope};
 use super::ids::{ApiToken, LibraryVersion, ObjectKey};
 use super::server::{Keys, Server, ServerConfig};
 use super::services::Services;
+use super::upload::Upload;
 
 pub const WARMUPS: usize = 5;
 pub const PAGE_SIZES: [usize; 2] = [1, 25];
@@ -303,5 +305,121 @@ impl BulkSettings {
             "{:?}",
             self.scope
         );
+    }
+}
+
+pub const UPLOAD_SHAPES: [(usize, usize); 3] = [(1 << 20, 31), (32 << 20, 11), (256 << 20, 5)];
+
+const UPLOAD_KEY_CHARS: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+pub struct UploadTimes {
+    pub authorize: Duration,
+    pub post: Duration,
+    pub register: Duration,
+}
+
+pub struct UploadSample {
+    item: ObjectKey,
+    bytes: Vec<u8>,
+    md5: String,
+}
+
+impl UploadSample {
+    pub fn item(shape: usize, sample: usize) -> ObjectKey {
+        let char = |index: usize| char::from(UPLOAD_KEY_CHARS[index]);
+        ObjectKey::new(&format!(
+            "UPLD{}{}{}2",
+            char(shape),
+            char(sample / UPLOAD_KEY_CHARS.len()),
+            char(sample % UPLOAD_KEY_CHARS.len()),
+        ))
+    }
+
+    pub fn new(shape: usize, sample: usize, size: usize) -> Self {
+        let item = Self::item(shape, sample);
+        let seed = (shape * UPLOAD_KEY_CHARS.len().pow(2) + sample + 1) as u64;
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut bytes = Vec::with_capacity(size);
+        while bytes.len() < size {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            bytes.extend_from_slice(&state.to_le_bytes());
+        }
+        bytes.truncate(size);
+        let md5 = format!("{:x}", Md5::digest(&bytes));
+        Self { item, bytes, md5 }
+    }
+
+    pub async fn create(server: &Server<'_>, api: &Api, key: &ApiToken, items: &[ObjectKey]) {
+        let items: Vec<Value> = items
+            .iter()
+            .map(|item| {
+                json!({
+                    "key": item.to_string(),
+                    "itemType": "attachment",
+                    "linkMode": "imported_file",
+                })
+            })
+            .collect();
+        let path = Scope::Personal.library().path("/items");
+        let created = api
+            .post(&path)
+            .key(key)
+            .unmodified_since(server.library_version(Scope::Personal.id()))
+            .json(&Value::Array(items))
+            .send()
+            .await;
+        assert_eq!(created.status, StatusCode::OK, "{path}: {created:?}");
+        assert_eq!(created.json()["failed"], json!({}), "{path}: {created:?}");
+    }
+
+    pub async fn upload(&self, server: &Server<'_>, api: &Api, key: &ApiToken) -> UploadTimes {
+        let path = Scope::Personal
+            .library()
+            .path(&format!("/items/{}/file", self.item));
+        let size = self.bytes.len().to_string();
+        let request = api
+            .post(&path)
+            .key(key)
+            .header("If-None-Match", "*")
+            .form(&[
+                ("md5", self.md5.as_str()),
+                ("filename", "probe.bin"),
+                ("filesize", size.as_str()),
+                ("mtime", "1"),
+            ]);
+        let (authorized, authorize) = timed(request).await;
+        assert_eq!(authorized.status, StatusCode::OK, "{path}: {authorized:?}");
+        let upload = Upload::parse(&authorized.json());
+        let request = upload
+            .request(api, upload.body(&self.bytes))
+            .timeout(UPLOAD_REQUEST_TIMEOUT);
+        let (posted, post) = timed(request).await;
+        assert_eq!(posted.status, StatusCode::CREATED, "{path}: {posted:?}");
+        let request = api
+            .post(&path)
+            .key(key)
+            .form(&[("upload", upload.key.as_str())])
+            .timeout(UPLOAD_REQUEST_TIMEOUT);
+        let (registered, register) = timed(request).await;
+        assert_eq!(
+            registered.status,
+            StatusCode::NO_CONTENT,
+            "{path}: {registered:?}"
+        );
+        let stored = server.sql(&format!(
+            "select md5 || ' ' || filesize from file
+             where library_id = {library} and item_key = '{item}'",
+            library = Scope::Personal.id(),
+            item = self.item,
+        ));
+        assert_eq!(stored, format!("{} {size}", self.md5), "{path}");
+        UploadTimes {
+            authorize,
+            post,
+            register,
+        }
     }
 }

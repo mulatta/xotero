@@ -1,7 +1,7 @@
 use reqwest::Method;
 use serde_json::Value;
 
-use super::api::{Api, Response};
+use super::api::{Api, Request, Response};
 
 pub struct Upload {
     pub key: String,
@@ -28,12 +28,17 @@ impl Upload {
         }
     }
 
-    pub async fn send(&self, api: &Api, bytes: &[u8]) -> Response {
-        let body = [self.prefix.as_bytes(), bytes, self.suffix.as_bytes()].concat();
+    pub fn body(&self, bytes: &[u8]) -> Vec<u8> {
+        [self.prefix.as_bytes(), bytes, self.suffix.as_bytes()].concat()
+    }
+
+    pub fn request(&self, api: &Api, body: Vec<u8>) -> Request {
         api.url(Method::POST, &self.url)
             .header("Content-Type", &self.content_type)
             .body(body)
-            .send()
-            .await
+    }
+
+    pub async fn send(&self, api: &Api, bytes: &[u8]) -> Response {
+        self.request(api, self.body(bytes)).send().await
     }
 }
