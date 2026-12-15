@@ -24,6 +24,7 @@ from credentials import (
     requester,
     session_id,
     sign_in,
+    sign_out,
     start_fetch_in_page,
     started_fetch_status,
     stored_refresh,
@@ -451,7 +452,7 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     with member.expect_response(
         lambda r: r.url == api_origin + LOGOUT_PATH and r.request.method == "POST"
     ) as logout:
-        member.get_by_role("button", name="Sign out").click()
+        sign_out(member)
     assert logout.value.status == 204
     expect(member.get_by_role("button", name="Sign in")).to_be_visible()
     browser = member.context.browser

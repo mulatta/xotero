@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import account_menu
 from origin_links import INCLUDE_GROUPS, chromium_launch_options
 from pdf_reader import FIRST_PAGE, SERVER_ERROR, pdf_fixture, psql
 from playwright.sync_api import (
@@ -32,6 +33,8 @@ STREAM = "wss://api.example.test/xotero/web/stream"
 AUTHORIZE = API + "/xotero/auth/authorize"
 AUTHORIZE_URL = re.compile("^" + re.escape(AUTHORIZE) + r"(\?|$)")
 USERNAME = "ines"
+DISPLAY_NAME = "Ines"
+ACCOUNT = API + "/xotero/account"
 PASSWORD = "a long password for the session check"
 SEEDED_TITLE = "Seeded session book"
 PDF_TITLE = "Session reader PDF"
@@ -533,15 +536,39 @@ def run(
             back.get_by_role("row").get_by_text(SEEDED_TITLE, exact=True)
         ).to_be_visible()
         assert not any(AUTHORIZE_URL.match(url) for url in back_visits), back_visits
+        account_menu(back).click()
+        back.get_by_role("menuitem", name="Account", exact=True).click()
+        expect(back).to_have_url(ACCOUNT)
+        back.goto(UI + "/")
+        expect(
+            back.get_by_role("row").get_by_text(SEEDED_TITLE, exact=True)
+        ).to_be_visible()
 
     with subtest_step("7 sign out"):
         token = page.evaluate("() => sessionStorage.getItem('xotero.refreshToken')")
         assert token
+        expect(page.get_by_role("button", name="Sign out")).to_have_count(0)
+        menu = account_menu(page)
+        expect(menu).to_have_text(DISPLAY_NAME)
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.get_by_role("button", name="Toggle navigation").click()
+        mobile = page.locator(".nav-sidebar")
+        expect(
+            mobile.get_by_role("link", name=DISPLAY_NAME, exact=True)
+        ).to_have_attribute("href", ACCOUNT)
+        mobile.get_by_role("link", name="Sign out", exact=True).click(trial=True)
+        shot(page, "account-menu-mobile")
+        page.set_viewport_size({"width": 1280, "height": 720})
+        menu.click()
+        expect(
+            page.get_by_role("menuitem", name="Account", exact=True)
+        ).to_have_attribute("href", ACCOUNT)
+        shot(page, "account-menu")
         before = len(visits)
         with page.expect_response(
             lambda r: r.url == API + "/xotero/auth/logout"
         ) as logout:
-            page.get_by_role("button", name="Sign out").click()
+            page.get_by_role("menuitem", name="Sign out", exact=True).click()
         assert logout.value.status == 204, logout.value.status
         expect(page.get_by_role("status")).to_have_text(SIGNED_OUT)
         expect(page.get_by_role("button", name="Sign in")).to_be_visible()

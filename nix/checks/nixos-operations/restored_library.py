@@ -44,7 +44,7 @@ def sign_in(page: Page, origin, username, password):
     ) as exchanged:
         page.get_by_role("button", name="Log in").click()
     assert exchanged.value.status == 200, exchanged.value.status
-    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    expect(page.get_by_role("navigation", name="Site navigation").get_by_role("button")).to_be_visible()
     assert tokens, "the page sent no access token"
     return tokens
 
@@ -155,7 +155,7 @@ def check_restored_library(origin, api_origin, files, passwords):
         for attempt in range(2):
             if attempt:
                 page.reload()
-            expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+            expect(page.get_by_role("navigation", name="Site navigation").get_by_role("button")).to_be_visible()
             expect(grid.get_by_text("Preserved book", exact=True)).to_be_visible()
             for key, _ in files:
                 expect(grid.locator(f'[role="row"][data-key="{key}"]')).to_be_visible()

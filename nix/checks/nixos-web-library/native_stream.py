@@ -13,6 +13,7 @@ from credentials import (
     LOGOUT_PATH,
     TLS,
     TOKEN_PATH,
+    account_menu,
     api_url,
     check_read,
     expire_session,
@@ -126,7 +127,7 @@ def sign_in_for_stream(page: Page, api_origin: str, username: str = "reader") ->
     ) as establishment:
         sign_in(page, username)
     assert establishment.value.ok, establishment.value.status
-    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    expect(account_menu(page)).to_be_visible()
 
 
 def open_tab(page: Page) -> Page:
@@ -148,7 +149,7 @@ def log_out(api_origin: str, refresh: str) -> None:
 
 def check_duplicate(page: Page, endpoint: str, topic: str, version: int) -> None:
     page.goto(UI_ORIGIN)
-    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    expect(account_menu(page)).to_be_visible()
     open_native_stream(page, endpoint)
     frames = page.evaluate("window.sessionStream.frames")
     assert frames[0] == CONNECTED, frames
@@ -338,7 +339,7 @@ def check_disabled(api_origin: str, title: str) -> None:
         page.on("websocket", lambda socket: sockets.append(socket.url))
         page.goto(UI_ORIGIN)
         sign_in(page)
-        expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+        expect(account_menu(page)).to_be_visible()
         config = page.locator("#zotero-web-library-config").text_content()
         assert config is not None
         assert json.loads(config)["streamingApiUrl"] == "", config

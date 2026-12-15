@@ -16,6 +16,7 @@ const channel = new BroadcastChannel("xotero.session");
 const status = document.getElementById("session-status");
 const signInButton = document.getElementById("sign-in");
 const signOutButton = document.getElementById("sign-out");
+const signOutLink = "#sign-out";
 
 let session = null;
 let renewalTimer = 0;
@@ -182,15 +183,25 @@ async function finishSignIn(params) {
 
 signInButton.addEventListener("click", startSignIn);
 
-signOutButton.addEventListener("click", () =>
-  navigator.locks.request("xotero.renewal", async () => {
+function signOut() {
+  return navigator.locks.request("xotero.renewal", async () => {
     const refresh = session?.refresh;
     if (refresh) {
       channel.postMessage({ spent: refresh, next: null });
       await postJson("/xotero/auth/logout", { refreshToken: refresh });
     }
     end("signed-out");
-  }));
+  });
+}
+
+signOutButton.addEventListener("click", signOut);
+
+document.addEventListener("click", (event) => {
+  if (event.target instanceof Element && event.target.closest(`a[href="${signOutLink}"]`)) {
+    event.preventDefault();
+    signOut();
+  }
+});
 
 function libraryFetch(url, method, init, versions) {
   const library = url.pathname.match(/^\/(users|groups)\/[1-9][0-9]*(?=\/)/)?.[0];
@@ -259,12 +270,12 @@ function clientPath(resource) {
   return resource.replace(/\/annotations\/([A-Z0-9]{8})$/, "/reader/annotationID/$1");
 }
 
-function loadLibrary(userID) {
-  signOutButton.hidden = false;
+function loadLibrary({ userID, username, displayName }) {
   const link = libraryLink.exec(location.pathname);
   if (link) {
     const [, kind, id, resource = ""] = link;
     if (kind === "users" && id !== String(userID)) {
+      signOutButton.hidden = false;
       document.getElementById("zotero-web-library").textContent =
         "Sign in with the account that owns this library.";
       return;
@@ -296,6 +307,13 @@ function loadLibrary(userID) {
       }],
     },
   });
+  const name = displayName || username;
+  const account = { label: "Account", href: api.origin + "/xotero/account" };
+  const leave = { label: "Sign out", href: signOutLink };
+  document.getElementById("zotero-web-library-menu-config").textContent = JSON.stringify({
+    desktop: [{ label: name, truncate: true, dropdown: true, entries: [account, leave] }],
+    mobile: [{ label: name, href: account.href }, leave],
+  });
   const bundle = document.createElement("script");
   bundle.src = "/static/web-library/zotero-web-library.js";
   document.body.append(bundle);
@@ -318,7 +336,7 @@ async function boot() {
   if (!current.ok) {
     throw new Error(`${current.status} for /keys/current`);
   }
-  loadLibrary((await current.json()).userID);
+  loadLibrary(await current.json());
 }
 
 await boot();

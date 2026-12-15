@@ -34,6 +34,7 @@ from credentials import (
     requester,
     revoke_sessions,
     sign_in,
+    sign_out,
     stored_refresh,
     write_proof,
 )
@@ -1368,7 +1369,7 @@ try:
         with page.expect_response(
             lambda response: response.url == api_origin + LOGOUT_PATH
         ) as logout:
-            page.get_by_role("button", name="Sign out").click()
+            sign_out(page)
         assert logout.value.status == 204
         assert logout.value.request.post_data_json == {"refreshToken": copied_refresh}
         expect(page.get_by_role("status")).to_have_text(SIGNED_OUT)

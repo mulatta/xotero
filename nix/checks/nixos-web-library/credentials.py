@@ -7,7 +7,7 @@ import urllib.request
 from typing import Any, TypedDict
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import APIResponse, Page, Request, expect
+from playwright.sync_api import APIResponse, Locator, Page, Request, expect
 
 Proof = str
 
@@ -92,6 +92,15 @@ def sign_in(page: Page, username: str = "reader") -> None:
     ) as exchanged:
         page.get_by_role("button", name="Log in").click()
     assert exchanged.value.status == 200, exchanged.value.status
+
+
+def account_menu(page: Page) -> Locator:
+    return page.get_by_role("navigation", name="Site navigation").get_by_role("button")
+
+
+def sign_out(page: Page) -> None:
+    account_menu(page).click()
+    page.get_by_role("menuitem", name="Sign out", exact=True).click()
 
 
 def log_in(api_origin: str, username: str) -> dict[str, Any]:
