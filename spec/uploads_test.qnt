@@ -1,26 +1,20 @@
 // -*- mode: Bluespec; -*-
 module uploads_test {
-  const WITH_AUTHORIZE_WHILE_CLAIMED: bool
   const WITH_RESET: str
-  const WITH_HEAD_IN_TRANSACTION: bool
-  const WITH_REQUEUE_DELETED: bool
 
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = WITH_AUTHORIZE_WHILE_CLAIMED,
+    AUTHORIZE_WHILE_CLAIMED = false,
     RESET = WITH_RESET,
-    HEAD_IN_TRANSACTION = WITH_HEAD_IN_TRANSACTION,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = WITH_REQUEUE_DELETED,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 1,
   ).* from "./uploads"
 
   action land(u: Upload): bool = landPost({ upload: u, deadline: state.now + BODY })
 
-  action registerAfterHead(u: Upload): bool =
-    if (WITH_HEAD_IN_TRANSACTION) register(u) else checkHead(u).then(register(u))
+  action registerAfterHead(u: Upload): bool = checkHead(u).then(register(u))
 
   action registered(u: Upload, a: Att, k: Md5): bool =
     authorize(u, a, k)
@@ -94,7 +88,7 @@ module uploads_test {
       .then(tick)
       .then(claim("m1"))
       .then(authorize("u2", "a2", "m1"))
-      .expect(if (WITH_AUTHORIZE_WHILE_CLAIMED) event.kind == Authorization else registrationRefused)
+      .expect(registrationRefused)
 
   run latePostTest =
     init
@@ -129,27 +123,12 @@ module uploads_test {
 
 module uploadsTestByAuthorization {
   import uploads_test(
-    WITH_AUTHORIZE_WHILE_CLAIMED = false,
     WITH_RESET = "authorization",
-    WITH_HEAD_IN_TRANSACTION = false,
-    WITH_REQUEUE_DELETED = false,
-  ).*
-}
-
-module uploadsTestByRegistration {
-  import uploads_test(
-    WITH_AUTHORIZE_WHILE_CLAIMED = true,
-    WITH_RESET = "registration",
-    WITH_HEAD_IN_TRANSACTION = true,
-    WITH_REQUEUE_DELETED = true,
   ).*
 }
 
 module uploadsTestNoReset {
   import uploads_test(
-    WITH_AUTHORIZE_WHILE_CLAIMED = false,
     WITH_RESET = "none",
-    WITH_HEAD_IN_TRANSACTION = false,
-    WITH_REQUEUE_DELETED = false,
   ).*
 }

@@ -28,9 +28,8 @@
 //   authorized.
 //
 // The constants are the design choices the documents leave open.
-// uploadsByAuthorization and uploadsByRegistration hold every invariant. Each
-// other module changes one choice of uploadsByAuthorization, or one of
-// uploadsByRegistration, and breaks an invariant.
+// uploadsByAuthorization holds every invariant. Each other module changes one
+// choice of uploadsByAuthorization and breaks an invariant.
 //
 // Not covered: libraries, permissions, preconditions on the file version,
 // MD5 collisions, the PDF delta path, and a collector that pauses after its
@@ -43,9 +42,7 @@ module uploads {
   const PENDING_BLOCKS_CLAIM: bool
   const AUTHORIZE_WHILE_CLAIMED: bool
   const RESET: str
-  const HEAD_IN_TRANSACTION: bool
   const CLEANUP_THROUGH_QUEUE: bool
-  const REQUEUE_DELETED: bool
   const RETIREMENT_WAIT: int
   const QUARANTINE: int
 
@@ -156,12 +153,6 @@ module uploads {
     }),
   }
 
-  pure def resettable(s: State, k: Md5, at: str): bool = and {
-    RESET == at,
-    inState(s, k, Deleted),
-    s.now >= s.retirements.get(k).deletedAt + QUARANTINE,
-  }
-
   pure def stuck(s: State, k: Md5): bool = and {
     inState(s, k, Deleted),
     s.now > s.retirements.get(k).deletedAt + DELETE_BOUND,
@@ -177,10 +168,7 @@ module uploads {
     else {
       val r = s.retirements.get(k)
       val later = if (r.notBefore > due) r.notBefore else due
-      if (r.state == Deleted and REQUEUE_DELETED)
-        { ...s, retirements: s.retirements.set(k, { state: Queued, notBefore: due, deletedAt: -1 }) }
-      else
-        { ...s, retirements: s.retirements.set(k, { ...r, notBefore: later }) }
+      { ...s, retirements: s.retirements.set(k, { ...r, notBefore: later }) }
     }
   }
 
@@ -189,10 +177,7 @@ module uploads {
     if (s.files.keys().contains(a) and s.files.get(a) != k) retire(after, s.files.get(a)) else after
   }
 
-  pure def publicationBlocked(s: State, k: Md5): bool =
-    inState(s, k, Claimed) or (inState(s, k, Deleted) and not(resettable(s, k, "registration")))
-
-  pure def publish(s: State, a: Att, k: Md5): State = setFile(reset(s, k), a, k)
+  pure def publicationBlocked(s: State, k: Md5): bool = inState(s, k, Claimed) or inState(s, k, Deleted)
 
   pure def authorizationBlocked(s: State, k: Md5): bool = or {
     inState(s, k, Claimed) and not(AUTHORIZE_WHILE_CLAIMED),
@@ -306,13 +291,11 @@ module uploads {
     if (publicationBlocked(s, k))
       transferOrRefuse(s, u, a, k)
     else
-      apply({ ...publish(s, a, k), used: s.used.union(Set(u)) }, note(ExistsAnswer, k))
+      apply({ ...setFile(s, a, k), used: s.used.union(Set(u)) }, note(ExistsAnswer, k))
 
   action authorize(u: Upload, a: Att, k: Md5): bool = all {
     not(state.used.contains(u)),
     if (not(EXISTS_BY_HEAD) and fileNames(state, k))
-      answerExists(state, u, a, k)
-    else if (EXISTS_BY_HEAD and state.bucket.contains(k) and HEAD_IN_TRANSACTION)
       answerExists(state, u, a, k)
     else if (EXISTS_BY_HEAD and state.bucket.contains(k))
       apply(
@@ -351,7 +334,6 @@ module uploads {
     apply({ ...state, posts: state.posts.exclude(Set(p)) }, note(PostDropped, state.policies.get(p.upload).md5))
 
   action checkHead(u: Upload): bool = all {
-    not(HEAD_IN_TRANSACTION),
     state.pending.keys().contains(u),
     val p = state.pending.get(u)
     all {
@@ -367,12 +349,12 @@ module uploads {
     val p = state.pending.get(u)
     all {
       valid(state, p),
-      if (HEAD_IN_TRANSACTION) p.state == Authorized and state.bucket.contains(p.md5) else p.state == Uploaded,
+      p.state == Uploaded,
       if (publicationBlocked(state, p.md5))
         apply(state, { ...note(RegistrationRefused, p.md5), raced: p.raced })
       else
         apply(
-          { ...publish(state, p.att, p.md5), pending: withoutUpload(state.pending, u) },
+          { ...setFile(state, p.att, p.md5), pending: withoutUpload(state.pending, u) },
           note(Registration, p.md5),
         ),
     },
@@ -541,23 +523,7 @@ module uploadsByAuthorization {
     PENDING_BLOCKS_CLAIM = true,
     AUTHORIZE_WHILE_CLAIMED = false,
     RESET = "authorization",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
-    RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
-  ).*
-}
-
-module uploadsByRegistration {
-  import uploads(
-    EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = true,
-    RESET = "registration",
-    HEAD_IN_TRANSACTION = true,
-    CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = true,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 1,
   ).*
@@ -569,9 +535,7 @@ module uploadsNoReset {
     PENDING_BLOCKS_CLAIM = true,
     AUTHORIZE_WHILE_CLAIMED = false,
     RESET = "none",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 1,
   ).*
@@ -583,9 +547,7 @@ module uploadsNoQuarantine {
     PENDING_BLOCKS_CLAIM = true,
     AUTHORIZE_WHILE_CLAIMED = false,
     RESET = "authorization",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 0,
   ).*
@@ -597,9 +559,7 @@ module uploadsShortWait {
     PENDING_BLOCKS_CLAIM = true,
     AUTHORIZE_WHILE_CLAIMED = false,
     RESET = "authorization",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
     RETIREMENT_WAIT = 1,
     QUARANTINE = 1,
   ).*
@@ -611,9 +571,7 @@ module uploadsDirectCleanup {
     PENDING_BLOCKS_CLAIM = true,
     AUTHORIZE_WHILE_CLAIMED = false,
     RESET = "authorization",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = false,
-    REQUEUE_DELETED = false,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 1,
   ).*
@@ -625,9 +583,7 @@ module uploadsPendingIgnored {
     PENDING_BLOCKS_CLAIM = false,
     AUTHORIZE_WHILE_CLAIMED = false,
     RESET = "authorization",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 1,
   ).*
@@ -639,9 +595,7 @@ module uploadsAuthorizeWhileClaimed {
     PENDING_BLOCKS_CLAIM = true,
     AUTHORIZE_WHILE_CLAIMED = true,
     RESET = "authorization",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 1,
   ).*
@@ -653,37 +607,7 @@ module uploadsExistsByHead {
     PENDING_BLOCKS_CLAIM = true,
     AUTHORIZE_WHILE_CLAIMED = false,
     RESET = "authorization",
-    HEAD_IN_TRANSACTION = false,
     CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
-    RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
-  ).*
-}
-
-module uploadsRegistrationHeadFirst {
-  import uploads(
-    EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = true,
-    RESET = "registration",
-    HEAD_IN_TRANSACTION = false,
-    CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = true,
-    RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
-  ).*
-}
-
-module uploadsRegistrationNoRequeue {
-  import uploads(
-    EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = true,
-    RESET = "registration",
-    HEAD_IN_TRANSACTION = true,
-    CLEANUP_THROUGH_QUEUE = true,
-    REQUEUE_DELETED = false,
     RETIREMENT_WAIT = 2,
     QUARANTINE = 1,
   ).*

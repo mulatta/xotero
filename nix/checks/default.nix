@@ -90,9 +90,7 @@ in
         --seed=1 --max-samples=100 > "$out/$variant-test.log" 2>&1 || true
       grep -qF 'versions_test::staleObjectTest failed' "$out/$variant-test.log"
     done
-    for design in ByAuthorization ByRegistration; do
-      quint test uploads_test.qnt --main "uploadsTest$design" --seed=1 --max-samples=100
-    done
+    quint test uploads_test.qnt --main uploadsTestByAuthorization --seed=1 --max-samples=100
     quint test uploads_test.qnt --main uploadsTestNoReset \
       --seed=1 --max-samples=100 > "$out/NoReset-test.log" 2>&1 || true
     grep -qF 'uploads_test::reuploadAfterDeletionTest failed' "$out/NoReset-test.log"
@@ -110,14 +108,12 @@ in
       { sed '/^}$/q' "$uploads"; echo; sed -n "/^module $1 {/,/^}$/p" "$uploads"; } > "$TMPDIR/$1/uploads.qnt"
       cd "$TMPDIR/$1"
     }
-    for design in ByAuthorization ByRegistration; do
-      instance "uploads$design"
-      quint verify uploads.qnt --main "uploads$design" \
-        --invariants filesNameStoredObjects noRegistrationWhileClaimed orphansAreQueued \
-          orphansAreCollected refusalsEnd uploadsRegister \
-        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$design-tlc.log" 2>&1 \
-        || { cat "$out/$design-tlc.log"; exit 1; }
-    done
+    instance uploadsByAuthorization
+    quint verify uploads.qnt --main uploadsByAuthorization \
+      --invariants filesNameStoredObjects noRegistrationWhileClaimed orphansAreQueued \
+        orphansAreCollected refusalsEnd uploadsRegister \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/ByAuthorization-tlc.log" 2>&1 \
+      || { cat "$out/ByAuthorization-tlc.log"; exit 1; }
     while read -r variant invariant; do
       instance "uploads$variant"
       quint verify uploads.qnt --main "uploads$variant" --invariant="$invariant" \
@@ -131,8 +127,6 @@ in
     PendingIgnored uploadsRegister
     AuthorizeWhileClaimed refusalsEnd
     ExistsByHead filesNameStoredObjects
-    RegistrationHeadFirst filesNameStoredObjects
-    RegistrationNoRequeue orphansAreQueued
     EOF
   '';
 
