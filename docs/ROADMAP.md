@@ -578,8 +578,9 @@ validated the same way.
 - [x] Update the data model statement with the code. The demo starts from
   an empty database.
 - [x] Validate collections and searches.
-- [ ] Mark the departures in the contract data, with the test that
-  compares them.
+- [x] Mark the departures in the contract data, with the test that
+  compares them. See the
+  [record](../contracts/data/write-validation.json).
 
 **Decided.**
 

@@ -401,12 +401,8 @@ on a relation value that is an object or a nested array, and on a search
 name that is empty after the trim. xotero answers `400` for each. These
 differences remain, from source inspection:
 
-- The dataserver normalizes a collection name to Unicode NFC. xotero
-  does not.
 - A collection relation with several values is stored as an array. The
   dataserver returns one value for each predicate.
-- A collection written without `relations` returns none. The dataserver
-  always returns `relations: {}`.
 - The dataserver's [comparison of search conditions](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Search.inc.php#L172-L194)
   compares a count with an array, so a search whose conditions were only
   removed is not saved there. xotero saves it.

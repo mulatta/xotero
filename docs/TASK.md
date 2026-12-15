@@ -97,9 +97,14 @@ independently of the upload change.
    browser check fails if the Web Library sends a rejected write.
 7. Done. Collection and search writes are validated and stored as on the
    dataserver. A malformed parent collection key answers `400`.
-8. Mark the three departures from the dataserver in the contract data,
-   with the test that compares them. The code marks them already.
-9. Run the browser check on the result.
+8. Done. The [contract data](../contracts/data/write-validation.json)
+   records the three departures with their reasons and examples, and a
+   test and the contract check hold the record and the code equal.
+9. Done. The browser check ran on each step and found no write from the
+   Web Library that was rejected.
+
+What follows is a split of the item module in `xotero-model` by
+responsibility, with no change of behavior.
 
 Both changes land before the alpha review. Validation added later would
 reject fields that the server had already stored, and the review would

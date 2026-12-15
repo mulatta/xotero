@@ -732,7 +732,9 @@ These rules apply to bulk writes and single-object writes in both library
 scopes. An empty value such as `false`, `0` or `""` stores `false`. `null`
 keeps the parent on a partial write and clears it on a full replacement.
 A string that is not a key returns `400`, and so does any other value.
-A collection name is stored trimmed. An empty name returns `400`, and a
+A collection or search name is stored trimmed and in Unicode NFC, and the
+limit counts the name as sent. A collection is always returned with
+`relations`, `{}` when it has none. An empty name returns `400`, and a
 name over 255 characters returns `413` with `data.value` set to its first
 50 characters. Relations accept `owl:sameAs` and
 `mendeleyDB:remoteFolderUUID`. `deleted` is returned only when it is

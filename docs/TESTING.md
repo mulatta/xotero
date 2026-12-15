@@ -35,7 +35,11 @@ when it needs only the `xotero` binary, PostgreSQL, and RustFS. Put it in a
 NixOS VM only when it needs something that a deployment provides.
 
 `checks.x86_64-linux.api-contracts` validates the executable inventory of
-supported Web API contracts, the fixtures, and the wire format.
+supported Web API contracts, the fixtures, and the wire format. It also
+reads the [record of write validation](../contracts/data/write-validation.json)
+and compares its departures, schema version and structural properties with
+the `xotero-model` sources. The server's unit tests run each recorded
+example.
 
 #### Sandbox integration tests
 
