@@ -302,7 +302,8 @@ wait. Each request leaves one `request` line with `method`, `path`,
 `route`, `status`, `duration_ms`, `bytes` and `pool_wait_ms`. The duration
 runs until the response head is ready. The pool wait is the time the
 request's task spent acquiring database connections. A client that leaves
-first gives a `request canceled` line. The demo console follows these
+first gives a `request canceled` line. A response with a `5xx` status
+writes its line at warn, and every other line is at info. The demo console follows these
 lines. Distinguish the open file
 from other tabs using temporary labels.
 Keep summaries local. Omit document contents, object keys, signed URLs
