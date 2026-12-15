@@ -103,8 +103,8 @@ independently of the upload change.
 9. Done. The browser check ran on each step and found no write from the
    Web Library that was rejected.
 
-What follows is a split of the item module in `xotero-model` by
-responsibility, with no change of behavior.
+The item module in `xotero-model` is split by responsibility, with one
+file for each property family.
 
 Both changes land before the alpha review. Validation added later would
 reject fields that the server had already stored, and the review would
