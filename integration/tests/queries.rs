@@ -35,6 +35,16 @@ fn current(server: &Server) -> LibraryVersion {
     server.library_version(OWNER_LIBRARY)
 }
 
+fn stored(server: &Server<'_>, key: &str, data: &str) {
+    server.sql(&format!(
+        "insert into object (library_id, kind, key, version, data)
+         select id, 'item', '{key}', version + 1,
+                '{data}'::jsonb || jsonb_build_object('key', '{key}', 'version', version + 1)
+         from library where id = {OWNER_LIBRARY};
+         update library set version = version + 1 where id = {OWNER_LIBRARY}"
+    ));
+}
+
 async fn write(server: &Server<'_>, path: &str, submitted: Value) {
     let before = current(server);
     let response = server
@@ -419,13 +429,11 @@ async fn convenience_listings_scope_top_trash_collections_and_tags() {
 #[tokio::test]
 async fn malformed_item_data_does_not_break_queries() {
     let server = start().await;
-    write(
+    stored(
         &server,
-        "/items",
-        json!([{"key": "MALFQRM3", "itemType": "book", "title": "weird",
-                "creators": "notarray", "tags": "x", "collections": "y"}]),
-    )
-    .await;
+        "MALFQRM3",
+        r#"{"itemType":"book","title":"weird","creators":"notarray","tags":"x","collections":"y"}"#,
+    );
     let api = server.api();
     assert_eq!(get(&api, "/tags", &owner()).await.json(), json!([]));
     for path in [
@@ -445,13 +453,11 @@ async fn malformed_item_data_does_not_break_queries() {
         strings(&["MALFQRM3"])
     );
 
-    write(
+    stored(
         &server,
-        "/items",
-        json!([{"key": "BADTAGS3", "itemType": "book", "title": "bt",
-                "tags": [{"tag": "good"}, 123, "junk"]}]),
-    )
-    .await;
+        "BADTAGS3",
+        r#"{"itemType":"book","title":"bt","tags":[{"tag":"good"},123,"junk"]}"#,
+    );
     let tags = get(&api, "/tags", &owner()).await.json();
     let names: Vec<(&Value, &Value)> = tags
         .as_array()

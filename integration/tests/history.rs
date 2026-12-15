@@ -1273,7 +1273,7 @@ async fn item_updates_keep_or_advance_dates_as_fields_change() {
         &path,
         Some(&json!([
             {"key": "BQQK2222", "inPublications": true, "collections": [],
-             "relations": {"dc:relation": "https://example.test/related"}},
+             "relations": {"dc:relation": "http://zotero.org/users/1/items/RELATED2"}},
             {"key": "BQQK2222", "title": "Revised", "dateModified": old},
             {"key": "BQQK2222", "title": "Revised"}
         ])),
@@ -1295,7 +1295,8 @@ async fn item_updates_keep_or_advance_dates_as_fields_change() {
         &listing,
         Method::PUT,
         &item,
-        Some(&json!({"itemType": "book", "title": "Revised"})),
+        Some(&json!({"itemType": "book", "title": "Revised",
+                     "tags": [], "relations": {}, "collections": []})),
         Some(report.single("Last-Modified-Version").unwrap()),
     )
     .await;

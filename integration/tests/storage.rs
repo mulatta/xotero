@@ -808,8 +808,7 @@ async fn conversion_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
     let conversion_url = signed(&api, item, &writer()).await;
     let (partial_version, result) = mutate(
         server,
-        json!([{"key": item.to_string(), "lastRead": 7,
-                "futureField": {"nested": [3, "preserved"]}}]),
+        json!([{"key": item.to_string(), "lastRead": 7, "title": "Converted"}]),
     )
     .await;
     assert_eq!(result["0"]["data"]["itemType"], "attachment", "{result}");
@@ -827,16 +826,12 @@ async fn conversion_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
         (StatusCode::OK, b"conversion-bytes".to_vec())
     );
     let conversion_start = clock(server);
-    let (conversion_version, result) = mutate(
+    let (conversion_version, _) = mutate(
         server,
         json!([{"key": item.to_string(), "itemType": "book"}]),
     )
     .await;
     assert_eq!(conversion_version, partial_version + 1);
-    assert_eq!(
-        result["0"]["data"]["futureField"],
-        json!({"nested": [3, "preserved"]})
-    );
     assert_eq!(
         server.sql(&format!(
             "select version from object where library_id = {OWNER_LIBRARY} and key = '{item}'"
@@ -863,7 +858,7 @@ async fn conversion_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
     let (duplicate_version, result) = mutate(
         server,
         json!([
-            {"key": item.to_string(), "itemType": "book", "futureField": {"kept": true}},
+            {"key": item.to_string(), "itemType": "book", "title": "Kept"},
             {"key": item.to_string(), "itemType": "attachment"}
         ]),
     )
@@ -871,7 +866,6 @@ async fn conversion_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
     assert_eq!(result["0"]["data"]["itemType"], "book", "{result}");
     assert_eq!(result["1"]["data"]["itemType"], "attachment", "{result}");
     assert_eq!(result["1"]["data"]["linkMode"], "imported_file", "{result}");
-    assert_eq!(result["1"]["data"]["futureField"], json!({"kept": true}));
     assert_eq!(result["0"]["version"], json!(duplicate_version - 1));
     assert_eq!(result["1"]["version"], json!(duplicate_version));
     assert_eq!(file_count(server, item), "0");
@@ -1109,7 +1103,7 @@ async fn stale_file_rows_extend_the_grace(server: &Server<'_>, batch: &Batch) {
     server.sql(&format!(
         r#"insert into object (library_id, kind, key, version, data)
            values ({OWNER_LIBRARY}, 'item', '{stale}', {version},
-                   '{{"itemType":"book","futureField":true}}')"#
+                   '{{"itemType":"book"}}')"#
     ));
     let prior = server.sql(&format!(
         "select not_before::text from blob_retirements where blob_key = '{blob}'"

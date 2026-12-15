@@ -374,10 +374,10 @@ fn selection_rows(scope: Scope) -> Value {
     json!([
         {"key": "SELAAA22", "itemType": "book", "title": title, "date": "1843",
          "tags": [{"tag": "selected"}, {"tag": "-literal"}],
-         "creators": [{"creatorType": "author", "lastName": "Able"}]},
+         "creators": [{"creatorType": "author", "firstName": "", "lastName": "Able"}]},
         {"key": "SELBBB22", "itemType": "book", "title": "Beta", "date": "1842",
          "tags": [{"tag": "selected"}],
-         "creators": [{"creatorType": "author", "lastName": "Baker"}]},
+         "creators": [{"creatorType": "author", "firstName": "", "lastName": "Baker"}]},
         {"key": "SELCCC22", "itemType": "book", "title": "Beta", "date": "1842",
          "tags": [{"tag": "selected"}, {"tag": "excluded"}]},
         {"key": "SELDDD22", "itemType": "book", "title": "Deleted", "deleted": true,
@@ -984,15 +984,15 @@ async fn untitled_letters_sort_by_generated_display_title() {
     let key = &listing.key;
     let rows = json!([
         {"key": "LTRZUL22", "itemType": "letter",
-         "creators": [{"creatorType": "author", "lastName": "Zulu"}],
+         "creators": [{"creatorType": "author", "firstName": "", "lastName": "Zulu"}],
          "tags": [{"tag": "letter-title-sort"}]},
         {"key": "LTRMID22", "itemType": "book", "title": "Middle",
          "tags": [{"tag": "letter-title-sort"}]},
         {"key": "LTRALP22", "itemType": "letter",
-         "creators": [{"creatorType": "author", "lastName": "Alpha"}],
+         "creators": [{"creatorType": "author", "firstName": "", "lastName": "Alpha"}],
          "tags": [{"tag": "letter-title-sort"}]},
         {"key": "LTRDAS22", "itemType": "letter", "title": "-",
-         "creators": [{"creatorType": "author", "lastName": "Zulu"}],
+         "creators": [{"creatorType": "author", "firstName": "", "lastName": "Zulu"}],
          "tags": [{"tag": "letter-title-sort"}]}
     ]);
     for scope in Scope::BOTH {
@@ -1024,14 +1024,14 @@ async fn untitled_interviews_sort_by_interviewee_before_interviewer() {
     let key = &listing.key;
     let rows = json!([
         {"key": "INTZUL22", "itemType": "interview",
-         "creators": [{"creatorType": "interviewer", "lastName": "Alpha"},
-                      {"creatorType": "interviewee", "lastName": "Zulu"}],
+         "creators": [{"creatorType": "interviewer", "firstName": "", "lastName": "Alpha"},
+                      {"creatorType": "interviewee", "firstName": "", "lastName": "Zulu"}],
          "tags": [{"tag": "interview-title-sort"}]},
         {"key": "INTMID22", "itemType": "book", "title": "Middle",
          "tags": [{"tag": "interview-title-sort"}]},
         {"key": "INTALP22", "itemType": "interview",
-         "creators": [{"creatorType": "interviewer", "lastName": "Zulu"},
-                      {"creatorType": "interviewee", "lastName": "Alpha"}],
+         "creators": [{"creatorType": "interviewer", "firstName": "", "lastName": "Zulu"},
+                      {"creatorType": "interviewee", "firstName": "", "lastName": "Alpha"}],
          "tags": [{"tag": "interview-title-sort"}]}
     ]);
     for scope in Scope::BOTH {

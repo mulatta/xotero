@@ -848,7 +848,7 @@ async fn group_item_editors_follow_content_changes_in_batch_order() {
         &bob,
         create.version().unwrap(),
         json!([
-            {"key":"AUTHBK23","relations":{"dc:relation":"https://example.test/related"}},
+            {"key":"AUTHBK23","relations":{"dc:relation":"http://zotero.org/users/1/items/RELATED2"}},
             {"key":"AUTHBK23","title":"Second"},
             {"key":"AUTHBK23","relations":{}},
             {"key":"AUTHBK23","title":"Second"}
