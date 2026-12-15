@@ -6,6 +6,7 @@ use crate::support::api::{Api, Request, Response};
 use crate::support::delta::append_newline_delta;
 use crate::support::fixtures::{listing_server, send_fixture, Scope, LISTING_KEY_ID};
 use crate::support::ids::{ApiToken, Library, LibraryVersion};
+use crate::support::s3::Bucket;
 use crate::support::seed::{self, BOB, BOB_LIBRARY, GROUP};
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY, OWNER_USERNAME};
 use crate::support::services::Services;
@@ -186,6 +187,16 @@ async fn store(server: &Server<'_>, item: &str, precondition: Precondition<'_>, 
         StatusCode::NO_CONTENT,
         "{item}: {registered:?}"
     );
+}
+
+async fn bucket(server: &Server<'_>) -> Bucket {
+    Bucket::new(Services::shared().await.s3_endpoint(), server.bucket_name())
+}
+
+async fn assert_refused_by_bucket(server: &Server<'_>, upload: &Upload, payload: &[u8]) {
+    let refused = upload.send(&server.api(), payload).await;
+    assert!(refused.status.is_client_error(), "{refused:?}");
+    assert!(!bucket(server).await.contains(upload.field("key")).await);
 }
 
 async fn storage_prefix(server: &Server<'_>) -> String {
@@ -410,6 +421,30 @@ async fn attachment_files_upload_register_and_expose_enclosures() {
     assert_eq!(again.version(), Ok(version));
     assert_eq!(current(&server), version);
     assert_eq!(pending_count(&server, "true"), pending);
+}
+
+#[tokio::test]
+async fn the_bucket_refuses_other_bytes_of_the_authorized_size() {
+    let server = start().await;
+    let api = server.api();
+    create_attachment(&server, ATTACHMENT).await;
+    let upload = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
+
+    assert_refused_by_bucket(&server, &upload, WORLD).await;
+    let registered = register(&api, ATTACHMENT, Precondition::New, &upload.key).await;
+    assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
+    assert_eq!(
+        get(&api, &file_path(ATTACHMENT), &owner()).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let upload = authorize_upload(&api, ATTACHMENT, Precondition::New, HELLO, MTIME).await;
+    assert_refused_by_bucket(&server, &upload, WORLD).await;
+    let uploaded = upload.send(&api, HELLO).await;
+    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    let registered = register(&api, ATTACHMENT, Precondition::New, &upload.key).await;
+    assert_eq!(registered.status, StatusCode::NO_CONTENT, "{registered:?}");
+    assert_served(&server, ATTACHMENT, HELLO).await;
 }
 
 #[tokio::test]
@@ -957,8 +992,11 @@ async fn zotero_zip_attachment_preserves_original_metadata_and_compressed_bytes(
     let api = server.api();
     let mut corrupt = zip.clone();
     corrupt[0] = b'X';
-    let uploaded = corrupted.send(&api, &corrupt).await;
-    assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
+    assert_refused_by_bucket(&server, &corrupted, &corrupt).await;
+    bucket(&server)
+        .await
+        .put(corrupted.field("key"), &corrupt)
+        .await;
     let refused = register(&api, ZIPPED, Precondition::New, &corrupted.key).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
     let fields = form(Some(&zip_md5), Some("ZIPATT22.zip"));
@@ -1265,8 +1303,8 @@ async fn file_endpoint_rejects_missing_preconditions_bad_hashes_and_keys() {
     .await;
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
     let upload = Upload::parse(&authorized.json());
-    let mismatched = upload.send(&api, HELLO).await;
-    assert_eq!(mismatched.status, StatusCode::CREATED, "{mismatched:?}");
+    assert_refused_by_bucket(&server, &upload, HELLO).await;
+    bucket(&server).await.put(upload.field("key"), HELLO).await;
     let registered = register(&api, "BADHASH2", Precondition::New, &upload.key).await;
     assert_eq!(registered.status, StatusCode::BAD_REQUEST, "{registered:?}");
 

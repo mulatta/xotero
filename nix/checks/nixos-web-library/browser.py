@@ -239,7 +239,7 @@ def upload_native_file(page: Page, proof: Proof) -> None:
     ], writes
     blob_path = assert_uploaded_bytes(page, file_path, payload)
     replay = signed_post(page, policy, b"x" * len(payload))
-    assert replay.status == 201, replay.status
+    assert 400 <= replay.status < 500, replay.status
     assert assert_uploaded_bytes(page, file_path, payload) == blob_path
     upload_receipt.update(
         key=key,
@@ -352,6 +352,10 @@ def prepare_revoked_upload(page: Page, proof: Proof) -> tuple[str, str]:
     assert ["content-length-range", len(payload), len(payload)] in document[
         "conditions"
     ]
+    content_md5 = base64.b64encode(
+        hashlib.md5(payload, usedforsecurity=False).digest()
+    ).decode()
+    assert {"Content-MD5": content_md5} in document["conditions"]
     switched_key = policy["prefix"].replace(
         f'name="key"\r\n\r\n{key_condition}\r\n',
         f'name="key"\r\n\r\n{key_condition}.other\r\n',
@@ -359,7 +363,7 @@ def prepare_revoked_upload(page: Page, proof: Proof) -> tuple[str, str]:
     assert switched_key != policy["prefix"]
     assert 400 <= signed_post(page, policy, payload, switched_key).status < 500
     assert 400 <= signed_post(page, policy, payload + b"!").status < 500
-    assert signed_post(page, policy, b"wrong").status == 201
+    assert 400 <= signed_post(page, policy, b"wrong").status < 500
     assert (
         post_file(page, path, {"upload": policy["uploadKey"]}, proof)["status"] == 400
     )

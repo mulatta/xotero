@@ -28,6 +28,15 @@ impl Upload {
         }
     }
 
+    pub fn field(&self, name: &str) -> &str {
+        let marker = format!("name=\"{name}\"\r\n\r\n");
+        self.prefix
+            .split_once(&marker)
+            .and_then(|(_, rest)| rest.split_once("\r\n"))
+            .map(|(value, _)| value)
+            .unwrap_or_else(|| panic!("form field {name}: {:?}", self.prefix))
+    }
+
     pub fn body(&self, bytes: &[u8]) -> Vec<u8> {
         [self.prefix.as_bytes(), bytes, self.suffix.as_bytes()].concat()
     }

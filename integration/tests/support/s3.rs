@@ -43,6 +43,14 @@ impl Bucket {
         }
     }
 
+    pub async fn put(&self, key: &str, body: &[u8]) {
+        let response = self.send(Method::PUT, Some(key), &[], body.to_vec()).await;
+        assert!(
+            response.status().is_success(),
+            "PutObject {key:?}: {response:?}"
+        );
+    }
+
     pub async fn md5(&self, key: &str) -> Option<String> {
         let mut response = self.send(Method::GET, Some(key), &[], Vec::new()).await;
         match response.status() {

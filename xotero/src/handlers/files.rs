@@ -23,6 +23,7 @@ use crate::http::headers::{
     conflict, current_headers, header_value, versioned_json, versioned_no_content,
 };
 use crate::http::validation::valid_key;
+use crate::s3::Md5Digest;
 use crate::{store, upload_token, AppState};
 
 const MAX_PDF_DELTA_BYTES: usize = 8 * 1024 * 1024;
@@ -187,6 +188,9 @@ pub(crate) async fn file_post(
     if !md5_hex(&md5) || (compressed && !zip_md5.is_some_and(|v| md5_hex(v))) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let Some(upload_digest) = Md5Digest::from_hex(&upload_md5) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     if rename {
         let Some(filename) = form
             .get("filename")
@@ -293,7 +297,7 @@ pub(crate) async fn file_post(
     };
     let mut body = match state
         .storage
-        .signed_upload(&upload.staging_key(), size, &candidate_id)
+        .signed_upload(&upload.staging_key(), size, &upload_digest, &candidate_id)
         .await
     {
         Ok(body) => body,

@@ -42,6 +42,40 @@ impl SignedDownload {
     }
 }
 
+pub struct Md5Digest([u8; 16]);
+
+impl Md5Digest {
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        let mut digest = [0; 16];
+        if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        for (byte, pair) in digest.iter_mut().zip(hex.as_bytes().chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(Self(digest))
+    }
+
+    fn base64(&self) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut encoded = String::with_capacity(24);
+        for chunk in self.0.chunks(3) {
+            let bits = chunk.iter().enumerate().fold(0u32, |bits, (index, &byte)| {
+                bits | u32::from(byte) << (16 - 8 * index)
+            });
+            for index in 0..4 {
+                encoded.push(if index <= chunk.len() {
+                    char::from(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+        }
+        encoded
+    }
+}
+
 impl Storage {
     pub fn new(cfg: &Config) -> Result<Self, S3Error> {
         let region = Region::Custom {
@@ -78,6 +112,7 @@ impl Storage {
         &self,
         key: &str,
         size: u32,
+        md5: &Md5Digest,
         boundary: &str,
     ) -> Result<serde_json::Value, S3Error> {
         use s3::post_policy::{PostPolicyField as Field, PostPolicyValue as Value};
@@ -85,6 +120,10 @@ impl Storage {
 
         let policy = s3::PostPolicy::new(300)
             .condition(Field::Key, Value::Exact(key.into()))?
+            .condition(
+                Field::Custom("Content-MD5".into()),
+                Value::Exact(md5.base64().into()),
+            )?
             .condition(Field::ContentLengthRange, Value::Range(size, size))?
             .condition(Field::SuccessActionStatus, Value::Exact("201".into()))?;
         let post = self.bucket.presign_post(policy).await?;
@@ -558,6 +597,33 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn content_md5_is_the_base64_of_the_digest_bytes() {
+        for (hex, base64) in [
+            (
+                "5d41402abc4b2a76b9719d911017c592",
+                "XUFAKrxLKna5cZ2REBfFkg==",
+            ),
+            (
+                "5B2486FBD34FDA6F16ED003DF00D1867",
+                "WySG+9NP2m8W7QA98A0YZw==",
+            ),
+            (
+                "ffffffffffffffffffffffffffffffff",
+                "/////////////////////w==",
+            ),
+        ] {
+            assert_eq!(Md5Digest::from_hex(hex).unwrap().base64(), base64, "{hex}");
+        }
+        for hex in [
+            "",
+            "5d41402abc4b2a76b9719d911017c59",
+            "+d41402abc4b2a76b9719d911017c592",
+        ] {
+            assert!(Md5Digest::from_hex(hex).is_none(), "{hex:?}");
+        }
+    }
 
     #[tokio::test]
     async fn head_urls_use_the_client_authority_and_respect_the_expiry_limit() {
