@@ -82,10 +82,11 @@ independently of the upload change.
 3. Done. The dataserver's tests assert the `409` and `413` answers, and
    the translation server's output holds no key outside the allowed
    properties. A change to or from a note or an attachment is rejected.
-4. Add the types. Generate the item type and its fields from the pinned
-   schema at build time, with the test that holds the snapshot. Write the
-   key type and the structural property types by hand. Add the rejection
-   classes and the status mapping. Behavior does not change.
+4. Done. The build generates the item types and their fields from the
+   pinned schema, and a test holds the snapshot. The key type, the link
+   modes, the structural properties, the rejection classes and the status
+   mapping exist. The callers check a key and still pass a string on.
+   Step 6 carries the typed values.
 5. Change the tests that send what the dataserver rejects. They still
    pass, because nothing is rejected yet.
 6. Validate items against the allowed properties and the fields of the

@@ -83,7 +83,7 @@ route syntax.
 | `xotero/src/main.rs`  | process bootstrap                                        |
 | `xotero/src/app.rs`   | router assembly                                          |
 | `xotero/src/http/`    | middleware, request access, headers, path checks         |
-| `xotero-model/`       | bundled schema, object checks, key format; no database or HTTP |
+| `xotero-model/`       | bundled schema, generated item types, object checks, key type; no database or HTTP |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
 | `xotero/migrations/`  | ordered SQL migrations                                   |
@@ -251,6 +251,16 @@ locale fallback, and errors. They need no credential because they carry no libra
 data, but a presented credential must be valid. A schema that lacks en-US strings,
 repeats an item type, or gives a type other than one primary creator type fails
 startup. Every response carries `Zotero-Schema-Version`.
+
+The build of `xotero-model` also generates Rust from the same file: one
+variant for each item type, and for each type its fields, its creator
+types and its base field mappings. The crate keeps no second list. A
+[snapshot](../xotero-model/schema.snapshot) of those tables is committed,
+and a test compares it with what the build generated. A new schema pin
+fails that test and prints the lines that were added and removed. Accept
+them with `XOTERO_UPDATE_SCHEMA_SNAPSHOT=1 cargo test -p xotero-model
+generated_tables_match_the_snapshot` in the development shell. A schema
+name that is not ASCII letters and digits fails the build.
 
 ## Migrations
 
