@@ -57,8 +57,8 @@ The upload change follows the
 4. Done. [ADR 0007](adr/0007-bucket-verified-uploads.md) replaces
    ADR 0003 with the decisions of the upload plan and the trust boundary
    of shared objects.
-5. Add the `Content-MD5` condition to the policy. The staging key and
-   the copy stay.
+5. Done. The policy carries the `Content-MD5` condition. The staging key
+   and the copy stay.
 6. Register with one `HEAD`. Remove the staging key, the copy, the
    verification read and the staging cleanup. Measure registration time
    again.

@@ -212,7 +212,9 @@ Bytes live in object storage. `file` rows hold the current pointer, and
 lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
 
 Clients send attachment bytes directly to a staging object using a signed
-multipart POST, for an API key and for a login session. At registration
+multipart POST, for an API key and for a login session. The signed policy
+requires the exact size and the exact MD5 that the client declared, so the
+bucket refuses other bytes. At registration
 the server first checks the authorizing key or session and file permissions,
 and refuses without copying if either was revoked. It then copies the staged
 object to a separate key and reads the copy to verify its size and MD5. The

@@ -441,6 +441,8 @@ prototype branch and is not merged.
   from these two numbers.
 - [x] Write the ADR that replaces ADR 0003. See
   [ADR 0007](adr/0007-bucket-verified-uploads.md).
+- [x] Require the authorized MD5 in the policy. The bucket refuses other
+  bytes of the authorized size.
 - [ ] Change the upload path. Remove the staging key, the copy, the
   verification read at registration and the staging cleanup. The PDF delta
   path keeps its verified read.

@@ -988,8 +988,11 @@ routes.
    For a compressed upload, `filesize` is the ZIP size.
 2. POST `prefix`, the file bytes, and `suffix` to `url` with the returned
    content type. The signed form expires after five minutes and permits one
-   object key and the declared size. Storage returns `201`. Send this
-   request without the xotero credential.
+   object key, the declared size and the declared MD5, which is `zipMD5`
+   for a compressed upload. The `prefix` carries the MD5 as a `Content-MD5`
+   field, so send it unchanged. Storage returns `201`, and refuses other
+   bytes with a `4xx` and stores nothing. Send this request without the
+   xotero credential.
 3. Register with `POST <prefix>/items/<key>/file` and form field
    `upload=<uploadKey>`. The server copies the uploaded object, checks its
    size and MD5, and rechecks the authorization and stored precondition.
