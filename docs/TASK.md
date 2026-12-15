@@ -61,8 +61,9 @@ The upload change follows the
 6. Done. The policy names the final key and registration sends one
    `HEAD`. Registration takes about 5 ms whatever the file size. A
    retired object waits out the policy that could write its key.
-7. Name objects by their MD5 and share them. Count a pending upload as a
-   reference.
+7. Name objects by their MD5 and share them, with the
+   [rules the model found](ROADMAP.md#what-the-upload-model-found). A
+   deleted key becomes usable again at authorization.
 8. Answer an upload of bytes that the deployment holds without a
    transfer.
 9. Shorten the policy lifetime and set the cleanup margin from the

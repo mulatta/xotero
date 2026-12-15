@@ -329,7 +329,7 @@ run.
 Require a counterexample to the intended property in a faulty model.
 A tool error does not count, so match the reported violation and not
 only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
-nine such faulty variants, one for each rule of the design, and the check
+seven such faulty variants, one for each rule of the design, and the check
 requires the named violation from each.
 
 Replay failing sequences with PostgreSQL and RustFS alongside the

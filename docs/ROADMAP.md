@@ -484,15 +484,21 @@ prototype branch and is not merged.
 - Cleanup deletes an upload that was never registered once the policy
   lifetime, the longest time a request body may take and a margin have
   passed. A slow POST can land after its policy expires, because RustFS
-  tests the expiry only when the request starts. Cleanup deletes the
-  object only when no file row and no other pending upload names it.
+  tests the expiry only when the request starts. Cleanup does not
+  delete the object. It puts the key on the retirement queue, and the
+  collector claims a key only when no file row and no pending upload
+  names it.
+- A key that the collector deleted becomes usable again at authorization.
+  While the collector holds the key, and for a short time after, an
+  authorization for it is refused. The status of that refusal and the
+  length of the wait are set when step 7 is designed.
 
 #### What the upload model found
 
 The [model](../spec/uploads.qnt) has two attachments, one MD5, three
-uploads and six time steps. Two variants of the design hold every
-property there. Step 7 picks one. Each rule below is needed by both
-unless it says otherwise, and the model without it yields a
+uploads and six time steps. Two variants of the design held every
+property there, and [ADR 0007](adr/0007-bucket-verified-uploads.md) takes
+the first. The model without one of the rules below yields a
 counterexample that the check keeps.
 
 - The cleanup of an unregistered upload does not delete the object
@@ -516,14 +522,16 @@ counterexample that the check keeps.
   rows inside the transaction that adds the new row. A `HEAD` cannot
   decide it.
 
-The two variants differ in where a deleted key becomes usable again.
+The two variants differed in where a deleted key becomes usable again.
 
-- At authorization. An authorization for a key that the collector holds
-  is refused. Registration keeps its `HEAD` outside the transaction.
+- At authorization, which is the choice. An authorization for a key that
+  the collector holds is refused. Registration keeps its `HEAD` outside
+  the transaction.
 - At registration. An authorization is accepted while the collector
   holds the key. Registration then has to send its `HEAD` inside the
   transaction that holds the key's lock, and retiring a key has to put a
-  deleted key back on the queue.
+  deleted key back on the queue. The model no longer carries this
+  variant.
 
 The model leaves out libraries, permissions, MD5 collisions, the PDF
 delta path and a second collector. It checks collection over a bounded
