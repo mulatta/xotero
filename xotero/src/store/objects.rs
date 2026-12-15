@@ -5,7 +5,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use xotero_model::validation::{
     is_embedded_image, item_date, normalize_link_mode, parent_type_refusal,
-    validate_item_collections, validate_item_type, Rejection,
+    validate_item_collections, validate_item_type, Rejection, RejectionClass,
 };
 
 use crate::domain::{LibraryAccess, LibraryId};
@@ -801,10 +801,18 @@ impl From<Rejection> for WriteRefusal {
     }
 }
 
+fn status(class: RejectionClass) -> u16 {
+    match class {
+        RejectionClass::InvalidInput => 400,
+        RejectionClass::TooLong => 413,
+        RejectionClass::MissingReference | RejectionClass::WrongReference => 409,
+    }
+}
+
 impl WriteRefusal {
     fn failure(self, key: Option<String>) -> BatchFailure {
         let (code, message, data) = match self {
-            Self::Rejected(rejection) => (400, rejection.message(), None),
+            Self::Rejected(rejection) => (status(rejection.class()), rejection.message(), None),
             Self::Missing(parent) => (
                 409,
                 format!("Parent collection {parent} not found"),
@@ -1775,8 +1783,21 @@ async fn delete_object(
 
 #[cfg(test)]
 mod tests {
-    use super::read_data;
+    use super::{read_data, status};
     use serde_json::json;
+    use xotero_model::validation::RejectionClass;
+
+    #[test]
+    fn rejection_classes_answer_the_dataserver_statuses() {
+        for (class, code) in [
+            (RejectionClass::InvalidInput, 400),
+            (RejectionClass::TooLong, 413),
+            (RejectionClass::MissingReference, 409),
+            (RejectionClass::WrongReference, 409),
+        ] {
+            assert_eq!(status(class), code, "{class:?}");
+        }
+    }
 
     #[test]
     fn collection_data_identifies_root_and_nested_collections() {

@@ -585,7 +585,7 @@ impl ItemQuery {
 
         let item_keys = params.get("itemKey").map(|keys| {
             keys.split(',')
-                .filter(|key| xotero_model::validation::valid_object_key(key))
+                .filter(|key| xotero_model::key::ObjectKey::parse(key).is_some())
                 .map(String::from)
                 .collect::<Vec<_>>()
         });

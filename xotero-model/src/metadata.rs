@@ -4,6 +4,8 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::property::LinkMode;
+
 pub const SCHEMA_JSON: &[u8] = include_bytes!(env!("XOTERO_SCHEMA"));
 
 pub static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
@@ -11,13 +13,6 @@ pub static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 });
 
 const DEFAULT_LOCALE: &str = "en-US";
-pub(crate) const LINK_MODES: [&str; 5] = [
-    "imported_file",
-    "imported_url",
-    "linked_file",
-    "linked_url",
-    "embedded_image",
-];
 const ANNOTATION_TYPES: [&str; 6] = ["highlight", "note", "image", "ink", "underline", "text"];
 
 #[derive(Deserialize)]
@@ -145,10 +140,6 @@ impl Schema {
         self.item_types.iter().find(|t| t.item_type == name)
     }
 
-    pub(crate) fn has_item_type(&self, name: &str) -> bool {
-        self.item_type(name).is_some()
-    }
-
     pub fn primary_creator_type(&self, item_type: &str) -> Option<&str> {
         self.item_type(item_type)?
             .creator_types
@@ -252,7 +243,7 @@ impl Schema {
             let mode = link_mode
                 .filter(|mode| !mode.is_empty())
                 .ok_or_else(|| Invalid("linkMode required for itemType=attachment".into()))?;
-            if !LINK_MODES.contains(&mode) {
+            if LinkMode::from_name(mode).is_none() {
                 return Err(Invalid(format!("Invalid linkMode '{mode}'")));
             }
             Some(mode)

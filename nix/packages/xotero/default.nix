@@ -20,6 +20,8 @@ rustPlatform.buildRustPackage {
       ../../../xotero/migrations
       ../../../xotero/src
       ../../../xotero-model/Cargo.toml
+      ../../../xotero-model/build.rs
+      ../../../xotero-model/schema.snapshot
       ../../../xotero-model/src
     ];
   };

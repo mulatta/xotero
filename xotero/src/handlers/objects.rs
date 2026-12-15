@@ -9,7 +9,7 @@ use axum::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
-use xotero_model::validation::valid_object_key;
+use xotero_model::key::ObjectKey;
 
 use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_library, request_permissions};
@@ -58,7 +58,7 @@ pub(crate) async fn write_one(
     body: &[u8],
 ) -> Response {
     let parse = || -> Result<SingleObjectWrite, (StatusCode, &'static str)> {
-        if !valid_object_key(key) {
+        if ObjectKey::parse(key).is_none() {
             return Err((StatusCode::NOT_FOUND, "Not found"));
         }
         let bad_request = |message| (StatusCode::BAD_REQUEST, message);
@@ -81,7 +81,7 @@ pub(crate) async fn write_one(
         if let Some(provided_key) = fields.shift_remove("key") {
             let provided_key = provided_key
                 .as_str()
-                .filter(|value| valid_object_key(value))
+                .filter(|value| ObjectKey::parse(value).is_some())
                 .ok_or_else(|| bad_request("Invalid JSON key"))?;
             if provided_key != key {
                 return Err((
@@ -161,7 +161,7 @@ pub(crate) async fn read_one(
         return listing_error(StatusCode::BAD_REQUEST, HeaderMap::new());
     }
     let not_found = || (StatusCode::NOT_FOUND, "Not found").into_response();
-    if !valid_object_key(key) {
+    if ObjectKey::parse(key).is_none() {
         return not_found();
     }
     let head = method == Method::HEAD;
@@ -555,7 +555,7 @@ pub(crate) async fn item_children(
     Path((_id, key)): Path<(String, String)>,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    if !valid_object_key(&key) {
+    if ObjectKey::parse(&key).is_none() {
         return ListingFailure::Missing.into_response();
     }
     let params = query::Params::parse(raw.as_deref());
@@ -654,7 +654,7 @@ pub(crate) async fn collection_children(
     Query(params): Query<HashMap<String, String>>,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    if !valid_object_key(&key) {
+    if ObjectKey::parse(&key).is_none() {
         return ListingFailure::Missing.into_response();
     }
     read(
@@ -741,7 +741,7 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
     let key = fields
         .shift_remove("key")
         .map(|value| match value {
-            Value::String(key) if valid_object_key(&key) => Ok(key),
+            Value::String(key) if ObjectKey::parse(&key).is_some() => Ok(key),
             Value::String(key) => Err(failure(Some(key), "Invalid JSON key")),
             _ => Err(failure(None, "Invalid JSON key")),
         })

@@ -1,24 +1,30 @@
 use serde_json::{Map, Value};
 use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
-use crate::metadata::{LINK_MODES, SCHEMA};
-
-/// A Zotero object key: exactly 8 chars from a base32 alphabet (digits 2-9 and
-/// A-Z without the ambiguous `0`/`1`/`O`). The client rejects anything else
-/// ("key is not valid") and queues it, so reject a malformed key at the API
-/// boundary rather than let it sync and break the client. Object keys only —
-/// settings keys are arbitrary names handled on a separate path.
-pub fn valid_object_key(key: &str) -> bool {
-    key.len() == 8
-        && key
-            .bytes()
-            .all(|b| b"23456789ABCDEFGHIJKLMNPQRSTUVWXYZ".contains(&b))
-}
+use crate::item_type::ItemType;
+use crate::property::LinkMode;
 
 pub fn is_embedded_image(data: &Value) -> bool {
     data["itemType"] == "attachment" && data["linkMode"] == "embedded_image"
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectionClass {
+    InvalidInput,
+    TooLong,
+    MissingReference,
+    WrongReference,
+}
+
+named! {
+    pub enum Departure {
+        InvalidDeleted = "invalid-deleted",
+        MalformedParentCollectionKey = "malformed-parent-collection-key",
+        NoteOrAttachmentTypeChange = "note-or-attachment-type-change",
+    }
+}
+
+#[derive(Debug)]
 pub enum Rejection {
     Item(&'static str),
     InvalidItemField(&'static str, Value),
@@ -36,6 +42,24 @@ fn field_value(value: Value) -> String {
 }
 
 impl Rejection {
+    pub const fn class(&self) -> RejectionClass {
+        match self {
+            Self::Item(_)
+            | Self::InvalidItemField(..)
+            | Self::InvalidDate(..)
+            | Self::Invalid(_) => RejectionClass::InvalidInput,
+        }
+    }
+
+    pub const fn departure(&self) -> Option<Departure> {
+        match self {
+            Self::Item(_)
+            | Self::InvalidItemField(..)
+            | Self::InvalidDate(..)
+            | Self::Invalid(_) => None,
+        }
+    }
+
     pub fn message(self) -> String {
         match self {
             Self::Item(message) => message.into(),
@@ -72,7 +96,7 @@ pub fn validate_item_type(data: &mut Value, complete: bool) -> Result<(), Reject
         None | Some(Value::Null) if complete => {
             return Err(Rejection::Item("'itemType' property not provided"));
         }
-        Some(Value::String(name)) if !SCHEMA.has_item_type(name) => {
+        Some(Value::String(name)) if ItemType::from_name(name).is_none() => {
             return Err(Rejection::InvalidItemField(
                 "itemType",
                 data["itemType"].take(),
@@ -96,15 +120,15 @@ pub fn normalize_link_mode(
         return Err(Rejection::Item("'linkMode' property not provided"));
     }
     if let Some(mode) = data.get_mut("linkMode") {
-        let Some(name) = mode.as_str().and_then(|name| {
-            LINK_MODES
-                .iter()
-                .find(|valid| valid.eq_ignore_ascii_case(name))
-        }) else {
+        let Some(name) = mode
+            .as_str()
+            .and_then(LinkMode::from_name_ignoring_case)
+            .map(LinkMode::name)
+        else {
             return Err(Rejection::InvalidItemField("linkMode", mode.take()));
         };
-        if *mode != *name {
-            *mode = Value::from(*name);
+        if *mode != name {
+            *mode = Value::from(name);
         }
         if let Some(item) = previous {
             if item["itemType"] == "attachment" && *mode != item["linkMode"] {
@@ -158,4 +182,43 @@ pub fn item_date(value: &str) -> Option<String> {
         _ => return None,
     };
     date.format(utc).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn present_rejections_are_invalid_input_and_follow_the_dataserver() {
+        for rejection in [
+            Rejection::Item("'itemType' property not provided"),
+            Rejection::InvalidItemField("linkMode", json!("website")),
+            Rejection::InvalidDate("dateAdded", json!("")),
+            Rejection::Invalid("array"),
+        ] {
+            assert_eq!(
+                rejection.class(),
+                RejectionClass::InvalidInput,
+                "{rejection:?}"
+            );
+            assert_eq!(rejection.departure(), None, "{rejection:?}");
+        }
+    }
+
+    #[test]
+    fn departures_are_the_three_decided_ones() {
+        assert_eq!(
+            Departure::ALL.iter().map(|d| d.name()).collect::<Vec<_>>(),
+            [
+                "invalid-deleted",
+                "malformed-parent-collection-key",
+                "note-or-attachment-type-change",
+            ]
+        );
+        for departure in Departure::ALL {
+            assert_eq!(Departure::from_name(departure.name()), Some(*departure));
+        }
+    }
 }
