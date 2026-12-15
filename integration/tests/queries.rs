@@ -534,7 +534,7 @@ async fn versions_reads_with_nothing_newer_return_an_empty_map() {
     write(
         &server,
         "/searches",
-        json!([{"key": "VERSSRC2", "name": "Versions", "conditions": []}]),
+        json!([{"key": "VERSSRC2", "name": "Versions", "conditions": [{"condition": "tag", "operator": "is", "value": "x"}]}]),
     )
     .await;
     write_full_text(&server, "VERSATT2", "versioned").await;

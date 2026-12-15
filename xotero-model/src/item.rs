@@ -2,8 +2,10 @@ use serde_json::{Map, Value};
 
 use crate::item_type::{CreatorType, Field, ItemType};
 use crate::key::ObjectKey;
+use crate::php::{isset, pcre_subject, php_string, truthy, PHP_TRIM};
 use crate::property::{LinkMode, Property, Structural};
-use crate::validation::{item_date, Failure, Place, Rejection, Shape};
+use crate::relations;
+use crate::validation::{deleted, item_date, unexpected, Failure, Place, Rejection, Shape};
 
 const MAX_FIELD_BYTES: usize = 65_535;
 const MAX_NOTE_CHARS: usize = 500_000;
@@ -15,7 +17,6 @@ const MAX_ANNOTATION_TEXT_CHARS: usize = 7_500;
 const MAX_PAGE_LABEL_BYTES: usize = 50;
 const MAX_POSITION_BYTES: usize = 65_535;
 const EXCERPT_CHARS: usize = 50;
-const PHP_TRIM: &[char] = &[' ', '\t', '\n', '\r', '\0', '\x0b'];
 const PCRE_SPACE: &[char] = &[' ', '\t', '\n', '\x0b', '\x0c', '\r'];
 const ANNOTATION_TYPES: &[&str] = &["highlight", "note", "image", "ink", "underline", "text"];
 const ANNOTATION_PROPERTIES: &[&str] = &[
@@ -29,19 +30,6 @@ const ANNOTATION_PROPERTIES: &[&str] = &[
     "annotationPosition",
 ];
 const DEFAULT_ANNOTATION_COLOR: &str = "#ffd400";
-const ITEM_PREDICATES: &[&str] = &[
-    "owl:sameAs",
-    "dc:replaces",
-    "dc:relation",
-    "mendeleyDB:documentUUID",
-    "mendeleyDB:remoteDocumentUUID",
-    "mendeleyDB:fileHash",
-    "mendeleyDB:annotationUUID",
-    "mendeleyDB:relatedDocumentUUID",
-    "mendeleyDB:relatedRemoteDocumentUUID",
-    "mendeleyDB:relatedFileHash",
-    "mendeleyDB:notebookUUID",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryType {
@@ -305,16 +293,6 @@ fn link_mode(
     Ok(Some(mode))
 }
 
-fn unexpected(value: &Value, place: impl FnOnce() -> Place) -> Result<(), Rejection> {
-    match Shape::of(value) {
-        Some(shape) => Err(Rejection::Failure(Failure::Unexpected {
-            shape,
-            place: place(),
-        })),
-        None => Ok(()),
-    }
-}
-
 fn stored_tags(value: &Value) -> Vec<Value> {
     value
         .as_array()
@@ -367,10 +345,10 @@ impl Facts<'_> {
             Structural::Collections => {
                 return self.collections(value).map(Checked::Collections);
             }
-            Structural::Relations => Relations::parse(value)?,
+            Structural::Relations => relations::ITEM.check(value)?,
             Structural::Creators => Creators::parse(value, self.item_type, self.new)?,
             Structural::Note => self.note(value)?,
-            Structural::Deleted => Deleted::parse(value)?,
+            Structural::Deleted => deleted(value)?,
             Structural::InPublications => self.in_publications(value)?,
             Structural::ContentType
             | Structural::Charset
@@ -873,7 +851,7 @@ impl Facts<'_> {
                 }
                 Property::Structural(Structural::Relations) => {
                     if let Value::Object(relations) = value {
-                        *relations = stored_relations(relations);
+                        *relations = relations::stored(relations);
                     }
                     continue;
                 }
@@ -978,54 +956,7 @@ impl Facts<'_> {
         if image && relations.is_some_and(|relations| !relations.is_empty()) {
             return Some(TagRefusal::Failure(Failure::EmbeddedImageRelations));
         }
-        let object = relations
-            .into_iter()
-            .flatten()
-            .any(|(_, object)| match object {
-                Value::Object(_) => true,
-                Value::Array(objects) => objects.iter().any(Value::is_object),
-                _ => false,
-            });
-        if object {
-            return Some(TagRefusal::Failure(Failure::Unexpected {
-                shape: Shape::Object,
-                place: Place::Element("relations"),
-            }));
-        }
-        None
-    }
-}
-
-fn stored_relations(relations: &Map<String, Value>) -> Map<String, Value> {
-    let mut stored = Map::new();
-    for (predicate, object) in relations {
-        let objects: Vec<Value> = match object {
-            Value::Array(objects) => objects.iter().map(relation_object).collect(),
-            object => vec![relation_object(object)],
-        };
-        let mut unique: Vec<Value> = Vec::new();
-        for object in objects {
-            if !unique.contains(&object) {
-                unique.push(object);
-            }
-        }
-        match unique.len() {
-            0 => {}
-            1 => {
-                stored.insert(predicate.clone(), unique.remove(0));
-            }
-            _ => {
-                stored.insert(predicate.clone(), Value::Array(unique));
-            }
-        }
-    }
-    stored
-}
-
-fn relation_object(object: &Value) -> Value {
-    match object {
-        Value::Array(_) | Value::Object(_) => object.clone(),
-        other => php_string(other).into(),
+        relations::object_failure(relations).map(TagRefusal::Failure)
     }
 }
 
@@ -1120,43 +1051,6 @@ impl Tags {
             }
             if tag.is_empty() {
                 return Err(Rejection::Item("Tag object is empty"));
-            }
-        }
-        Ok(())
-    }
-}
-
-struct Relations;
-
-impl Relations {
-    fn parse(value: &Value) -> Result<(), Rejection> {
-        let relations = match value {
-            Value::Object(relations) => relations,
-            Value::Array(values) if values.is_empty() => return Ok(()),
-            _ => return Err(Rejection::Item("'relations' property must be an object")),
-        };
-        for (predicate, object) in relations {
-            if !ITEM_PREDICATES.contains(&predicate.as_str()) {
-                return Err(Rejection::Input(format!(
-                    "Unsupported predicate '{predicate}'"
-                )));
-            }
-            if predicate.starts_with("mendeleyDB:") {
-                continue;
-            }
-            let uris: Vec<&Value> = match object {
-                Value::String(_) => vec![object],
-                Value::Array(uris) => uris.iter().collect(),
-                Value::Object(uris) => uris.values().collect(),
-                Value::Null | Value::Bool(_) | Value::Number(_) => Vec::new(),
-            };
-            for uri in uris {
-                unexpected(uri, || Place::Element("relations"))?;
-                if !uri.as_str().is_some_and(is_item_uri) {
-                    return Err(Rejection::Item(
-                        "'relations' values currently must be Zotero item URIs",
-                    ));
-                }
             }
         }
         Ok(())
@@ -1291,18 +1185,6 @@ impl Creators {
     }
 }
 
-struct Deleted;
-
-impl Deleted {
-    fn parse(value: &Value) -> Result<(), Rejection> {
-        match value {
-            Value::Bool(_) => Ok(()),
-            Value::Number(number) if matches!(number.as_u64(), Some(0 | 1)) => Ok(()),
-            _ => Err(Rejection::Failure(Failure::Deleted)),
-        }
-    }
-}
-
 struct AccessDate;
 
 impl AccessDate {
@@ -1398,21 +1280,6 @@ fn field_for_base(item_type: ItemType, base: Field) -> Option<Field> {
         .or_else(|| (is_base_field(base) && item_type.fields().contains(&base)).then_some(base))
 }
 
-fn isset(value: Option<&Value>) -> bool {
-    value.is_some_and(|value| !value.is_null())
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64() != Some(0.0),
-        Value::String(text) => !text.is_empty() && text != "0",
-        Value::Array(values) => !values.is_empty(),
-        Value::Object(_) => true,
-    }
-}
-
 fn scalar(value: &Value) -> bool {
     matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_))
 }
@@ -1443,48 +1310,6 @@ fn numeric_text(text: &str) -> bool {
     mantissa
         && exponent
             .is_none_or(|exponent| digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)))
-}
-
-fn php_string(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) if number.is_i64() => number.to_string(),
-        Value::Number(number) => php_float(number.as_f64().unwrap_or_default()),
-        Value::Bool(true) => "1".into(),
-        Value::Bool(false) | Value::Null => String::new(),
-        Value::Array(_) => "Array".into(),
-        Value::Object(_) => "Object".into(),
-    }
-}
-
-/// PHP casts a float to a string with `precision` 14 in `%G` form (`zend_gcvt`).
-fn php_float(value: f64) -> String {
-    const PRECISION: i32 = 14;
-    if value == 0.0 {
-        return if value.is_sign_negative() { "-0" } else { "0" }.into();
-    }
-    let scientific = format!("{:.*e}", PRECISION as usize - 1, value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits = mantissa.replace('.', "");
-    let digits = digits.trim_end_matches('0');
-    let point = exponent.parse::<i32>().unwrap_or_default() + 1;
-    let sign = if value < 0.0 { "-" } else { "" };
-    let body = if !(-3..=PRECISION).contains(&point) {
-        let (first, rest) = digits.split_at(1);
-        let rest = if rest.is_empty() { "0" } else { rest };
-        let exponent = point - 1;
-        let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        format!("{first}.{rest}E{exponent_sign}{}", exponent.abs())
-    } else if point <= 0 {
-        format!("0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
-    } else {
-        let point = point as usize;
-        match digits.get(point..) {
-            Some(fraction) if !fraction.is_empty() => format!("{}.{fraction}", &digits[..point]),
-            _ => format!("{digits:0<point$}"),
-        }
-    };
-    format!("{sign}{body}")
 }
 
 /// `Zotero_Utilities::unicodeTrim` strips `[\pZ\pC]`; unassigned code points (`Cn`) are not known here.
@@ -1522,11 +1347,6 @@ fn unicode_trim(text: &str) -> &str {
                     | '\u{100000}'..='\u{10fffd}'
             )
     })
-}
-
-/// A PCRE `$` without the `D` modifier also matches before one final newline.
-fn pcre_subject(text: &str) -> &str {
-    text.strip_suffix('\n').unwrap_or(text)
 }
 
 fn date_time(text: &str) -> Option<String> {
@@ -1577,39 +1397,6 @@ fn is_hex_color(text: &str) -> bool {
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     })
-}
-
-fn is_item_uri(uri: &str) -> bool {
-    let Some(rest) = uri.strip_prefix("http://zotero") else {
-        return false;
-    };
-    let mut chars = rest.chars();
-    if chars.next().is_none() {
-        return false;
-    }
-    let Some(rest) = chars.as_str().strip_prefix("org/") else {
-        return false;
-    };
-    let Some(rest) = rest
-        .strip_prefix("users/")
-        .or_else(|| rest.strip_prefix("groups/"))
-    else {
-        return false;
-    };
-    let Some((id, rest)) = rest.split_once('/') else {
-        return false;
-    };
-    let rest = rest.strip_prefix("publications/").unwrap_or(rest);
-    let Some(key) = rest.strip_prefix("items/") else {
-        return false;
-    };
-    let key = key.strip_suffix('\n').unwrap_or(key);
-    !id.is_empty()
-        && id.bytes().all(|byte| byte.is_ascii_digit())
-        && key.len() == 8
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
 fn two_digits(bytes: &[u8], valid: impl Fn(u8, u8) -> bool) -> bool {

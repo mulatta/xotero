@@ -1,4 +1,6 @@
 use serde_json::{Map, Value};
+
+use crate::php::isset;
 use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
 use crate::item_type::{Field, ItemType};
@@ -31,6 +33,7 @@ pub enum Reference {
     Field { field: &'static str, value: String },
     Tag(String),
     Creator(String),
+    Value(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +81,8 @@ pub enum Failure {
     ChildOfItself(String),
     EmbeddedImageTags,
     EmbeddedImageRelations,
+    CollectionOfItself(String),
+    UnnamedSearch,
 }
 
 impl Failure {
@@ -118,7 +123,49 @@ impl Failure {
             Self::EmbeddedImageRelations => {
                 "Embedded image attachments cannot have relations".into()
             }
+            Self::CollectionOfItself(key) => {
+                format!("Collection {key} cannot be a child of itself")
+            }
+            Self::UnnamedSearch => "Name not provided for saved search".into(),
         }
+    }
+}
+
+pub(crate) fn unexpected(value: &Value, place: impl FnOnce() -> Place) -> Result<(), Rejection> {
+    match Shape::of(value) {
+        Some(shape) => Err(Rejection::Failure(Failure::Unexpected {
+            shape,
+            place: place(),
+        })),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn deleted(value: &Value) -> Result<(), Rejection> {
+    match value {
+        Value::Bool(_) => Ok(()),
+        Value::Number(number) if matches!(number.as_u64(), Some(0 | 1)) => Ok(()),
+        _ => Err(Rejection::Failure(Failure::Deleted)),
+    }
+}
+
+pub(crate) fn renamed(fields: &Map<String, Value>, kind: &str) -> Result<(), Rejection> {
+    for (old, new) in [("Key", "key"), ("Version", "version")] {
+        let old = format!("{kind}{old}");
+        if isset(fields.get(&old)) {
+            return Err(Rejection::Input(format!("'{old}' property is now '{new}'")));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn required(
+    fields: &Map<String, Value>,
+    names: &[&'static str],
+) -> Result<(), Rejection> {
+    match names.iter().find(|name| !isset(fields.get(**name))) {
+        Some(name) => Err(Rejection::NotProvided(name)),
+        None => Ok(()),
     }
 }
 
@@ -143,7 +190,7 @@ pub enum Rejection {
         to: ItemType,
     },
     ChildOfItself(String),
-    CollectionOfItself(String),
+    MalformedParentCollectionKey(String),
     FieldTooLong {
         field: Field,
         excerpt: String,
@@ -152,6 +199,8 @@ pub enum Rejection {
     NoteTooLong(String),
     TagTooLong(String),
     CreatorTooLong(String),
+    CollectionNameTooLong(String),
+    SearchNameTooLong,
     MissingParentItem(String),
     MissingCollection(String),
     MissingParentCollection(String),
@@ -179,11 +228,13 @@ impl Rejection {
             | Self::Failure(_)
             | Self::TypeChange { .. }
             | Self::ChildOfItself(_)
-            | Self::CollectionOfItself(_) => RejectionClass::InvalidInput,
+            | Self::MalformedParentCollectionKey(_) => RejectionClass::InvalidInput,
             Self::FieldTooLong { .. }
             | Self::NoteTooLong(_)
             | Self::TagTooLong(_)
-            | Self::CreatorTooLong(_) => RejectionClass::TooLong,
+            | Self::CreatorTooLong(_)
+            | Self::CollectionNameTooLong(_)
+            | Self::SearchNameTooLong => RejectionClass::TooLong,
             Self::MissingParentItem(_)
             | Self::MissingCollection(_)
             | Self::MissingParentCollection(_) => RejectionClass::MissingReference,
@@ -195,6 +246,7 @@ impl Rejection {
         match self {
             Self::Failure(_) => Some(Departure::DataserverFailure),
             Self::TypeChange { .. } => Some(Departure::NoteOrAttachmentTypeChange),
+            Self::MalformedParentCollectionKey(_) => Some(Departure::MalformedParentCollectionKey),
             Self::Item(_)
             | Self::Input(_)
             | Self::NotProvided(_)
@@ -202,11 +254,12 @@ impl Rejection {
             | Self::InvalidDate(..)
             | Self::Invalid(_)
             | Self::ChildOfItself(_)
-            | Self::CollectionOfItself(_)
             | Self::FieldTooLong { .. }
             | Self::NoteTooLong(_)
             | Self::TagTooLong(_)
             | Self::CreatorTooLong(_)
+            | Self::CollectionNameTooLong(_)
+            | Self::SearchNameTooLong
             | Self::MissingParentItem(_)
             | Self::MissingCollection(_)
             | Self::MissingParentCollection(_)
@@ -232,6 +285,9 @@ impl Rejection {
             }),
             Self::TagTooLong(name) => Some(Reference::Tag(name.clone())),
             Self::CreatorTooLong(name) => Some(Reference::Creator(format!("{name}…"))),
+            Self::CollectionNameTooLong(excerpt) if !excerpt.contains('\n') => {
+                Some(Reference::Value(format!("{excerpt}…")))
+            }
             Self::Item(_)
             | Self::Input(_)
             | Self::NotProvided(_)
@@ -241,8 +297,10 @@ impl Rejection {
             | Self::Failure(_)
             | Self::TypeChange { .. }
             | Self::ChildOfItself(_)
-            | Self::CollectionOfItself(_)
-            | Self::NoteTooLong(_) => None,
+            | Self::MalformedParentCollectionKey(_)
+            | Self::NoteTooLong(_)
+            | Self::CollectionNameTooLong(_)
+            | Self::SearchNameTooLong => None,
         }
     }
 
@@ -270,8 +328,8 @@ impl Rejection {
                 to.name()
             ),
             Self::ChildOfItself(key) => child_of_itself(&key),
-            Self::CollectionOfItself(key) => {
-                format!("Collection {key} cannot be a child of itself")
+            Self::MalformedParentCollectionKey(key) => {
+                format!("'{key}' is not a valid collection key")
             }
             Self::FieldTooLong {
                 field,
@@ -292,6 +350,10 @@ impl Rejection {
                  again.\n\nIf you receive this message repeatedly for items saved from a \
                  particular site, you can report this issue in the Zotero Forums."
             ),
+            Self::CollectionNameTooLong(excerpt) => {
+                format!("Collection name '{excerpt}…' too long")
+            }
+            Self::SearchNameTooLong => "Search name cannot be longer than 255 characters".into(),
             Self::MissingParentItem(key) => format!("Parent item {key} not found"),
             Self::MissingCollection(key) => format!("Collection {key} not found"),
             Self::MissingParentCollection(key) => format!("Parent collection {key} not found"),
@@ -306,18 +368,6 @@ const fn ellipsis(new: bool) -> &'static str {
     } else {
         "..."
     }
-}
-
-pub fn parent_type_refusal(fields: &Map<String, Value>) -> Option<Rejection> {
-    let kind = match fields.get("parentCollection")? {
-        Value::Null | Value::Bool(false) | Value::String(_) => return None,
-        Value::Bool(true) => "boolean",
-        Value::Number(number) if number.is_f64() => "double",
-        Value::Number(_) => "integer",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    };
-    Some(Rejection::Invalid(kind))
 }
 
 pub fn item_date(value: &str) -> Option<String> {

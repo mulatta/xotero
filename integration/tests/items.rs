@@ -308,7 +308,7 @@ async fn collections_and_searches_round_trip_through_write_read_and_delete() {
         (
             "searches",
             "searchKey",
-            json!({"key": "SRCH2223", "name": "Recent", "conditions": []}),
+            json!({"key": "SRCH2223", "name": "Recent", "conditions": [{"condition": "tag", "operator": "is", "value": "x"}]}),
         ),
     ] {
         let key = object["key"].as_str().expect("object key");

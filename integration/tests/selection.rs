@@ -262,7 +262,8 @@ async fn selected_collection_and_search_queries_preserve_the_key_order() {
                     let mut row =
                         json!({"key": object, "name": format!("Ordered {index}"), "version": 0});
                     if param == "searchKey" {
-                        row["conditions"] = json!([]);
+                        row["conditions"] =
+                            json!([{"condition": "tag", "operator": "is", "value": "x"}]);
                     }
                     row
                 })

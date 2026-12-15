@@ -660,7 +660,7 @@ async fn single_object_writes_honor_version_conditions_and_roll_back_failures() 
                 json!({
                     "name": "Seed",
                     "conditions": [{"condition": "tag", "operator": "is", "value": "research"}],
-                    "deleted": false,
+                    "deleted": true,
                 }),
                 "name",
                 "deleted",
@@ -987,7 +987,7 @@ async fn single_object_writes_honor_version_conditions_and_roll_back_failures() 
                     &path,
                     Method::PATCH,
                     Some(restored),
-                    Some(&json!({"parentCollection": null})),
+                    Some(&json!({"parentCollection": false})),
                     Some(restored + 1),
                 )
                 .await;
@@ -2115,19 +2115,20 @@ async fn item_writes_the_dataserver_rejects_answer_its_status_and_store_nothing(
             ],
         )
         .await;
-        refused_writes_store_nothing(&caller, library, &cases).await;
+        refused_writes_store_nothing(&caller, library, "items", &cases).await;
     }
 }
 
 async fn refused_writes_store_nothing(
     caller: &Caller,
     library: Library,
+    plural: &str,
     cases: &[(Method, &str, Value, u16, String)],
 ) {
-    let items = library.path("/items");
+    let objects = library.path(&format!("/{plural}"));
     for (method, key, body, status, message) in cases {
         let version = caller.current(library).await;
-        let path = format!("{items}/{key}");
+        let path = format!("{objects}/{key}");
         let snapshot = async || {
             let reply = caller.send(Method::GET, &path, None, None).await;
             (reply.status, reply.response.body)
@@ -2136,7 +2137,7 @@ async fn refused_writes_store_nothing(
         if *method == Method::POST {
             let batch = json!([with(body, json!({"key": key}))]);
             let (after, report) = caller
-                .report(Method::POST, &items, &batch, Some(version))
+                .report(Method::POST, &objects, &batch, Some(version))
                 .await;
             let failure = &report["failed"]["0"];
             assert_eq!(failure["code"], *status, "{body}: {report}");
@@ -2418,8 +2419,464 @@ async fn item_writes_the_dataserver_fails_on_answer_400_and_store_nothing() {
             ],
         )
         .await;
-        refused_writes_store_nothing(&caller, library, &cases).await;
+        refused_writes_store_nothing(&caller, library, "items", &cases).await;
     }
+}
+
+#[tokio::test]
+async fn collection_and_search_writes_the_dataserver_rejects_answer_its_status_and_store_nothing() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let collection_uri = "http://zotero.org/users/1/collections/ABCD2345";
+    let item_uri = "http://zotero.org/users/1/items/ABCD2345";
+    let long = "c".repeat(256);
+    let excerpt = "c".repeat(50);
+    let condition = json!({"condition": "tag", "operator": "is", "value": "x"});
+    let conditions = |entry: Value| json!({"conditions": [entry]});
+    let collections = [
+        (
+            Method::POST,
+            "CRNW2222",
+            json!({}),
+            400,
+            "'name' property not provided".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CRNW2222",
+            json!({"name": 5}),
+            400,
+            "'name' must be a string".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "CRPA2222",
+            json!({"name": null}),
+            400,
+            "'name' must be a string".to_owned(),
+        ),
+        (
+            Method::PUT,
+            "CRPA2222",
+            json!({"parentCollection": false}),
+            400,
+            "'name' property not provided".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CRNW2222",
+            json!({"name": ""}),
+            400,
+            "Collection name cannot be empty".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CRNW2222",
+            json!({"name": long}),
+            413,
+            format!("Collection name '{excerpt}…' too long"),
+        ),
+        (
+            Method::PATCH,
+            "CRPA2222",
+            json!({"name": long}),
+            413,
+            format!("Collection name '{excerpt}…' too long"),
+        ),
+        (
+            Method::PATCH,
+            "CRPA2222",
+            json!({"parent": "CRCH2222"}),
+            400,
+            "'parent' property is now 'parentCollection'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "CRPA2222",
+            json!({"parentCollection": true}),
+            400,
+            "'parentCollection' must be a collection key or FALSE (boolean)".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "CRPA2222",
+            json!({"relations": {"dc:relation": collection_uri}}),
+            400,
+            "Unsupported predicate 'dc:relation'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "CRPA2222",
+            json!({"relations": {"owl:sameAs": item_uri}}),
+            400,
+            "'relations' values currently must be Zotero collection URIs".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CRNW2222",
+            json!({"name": "x", "invented": 1}),
+            400,
+            "Invalid property 'invented'".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CRNW2222",
+            json!({"name": "x", "parentCollection": "CRMS2222"}),
+            409,
+            "Parent collection CRMS2222 not found".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "CRCH2222",
+            json!({"parentCollection": "CRMS2222"}),
+            409,
+            "Parent collection CRMS2222 not found".to_owned(),
+        ),
+    ];
+    let searches = [
+        (
+            Method::POST,
+            "SRNW2222",
+            json!({"name": "x"}),
+            400,
+            "'conditions' property not provided".to_owned(),
+        ),
+        (
+            Method::POST,
+            "SRNW2222",
+            conditions(condition.clone()),
+            400,
+            "'name' property not provided".to_owned(),
+        ),
+        (
+            Method::PUT,
+            "SRPA2222",
+            json!({"name": "x"}),
+            400,
+            "'conditions' property not provided".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            json!({"conditions": []}),
+            400,
+            "'conditions' cannot be empty".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            json!({"conditions": "tag"}),
+            400,
+            "'conditions' must be an array (string)".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            conditions(json!({"condition": "tag", "operator": "is"})),
+            400,
+            "'value' property not provided for search condition".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            conditions(json!({"condition": "tag", "operator": "is", "value": 5})),
+            400,
+            "'value' must be a string".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            conditions(json!({"condition": "tag", "operator": "is", "value": "x", "extra": "x"})),
+            400,
+            "Invalid property 'extra' for search condition".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            conditions(json!({"condition": "", "operator": "is", "value": "x"})),
+            400,
+            "Search condition cannot be empty".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            conditions(json!({"condition": "tag", "operator": "is", "value": long})),
+            400,
+            "Search value cannot be longer than 255 characters".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            json!({"name": ""}),
+            400,
+            "Search name cannot be empty".to_owned(),
+        ),
+        (
+            Method::POST,
+            "SRNW2222",
+            json!({"name": long, "conditions": [condition]}),
+            413,
+            "Search name cannot be longer than 255 characters".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            json!({"relations": {}}),
+            400,
+            "Invalid property 'relations'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SRPA2222",
+            json!({"parentCollection": false}),
+            400,
+            "Invalid property 'parentCollection'".to_owned(),
+        ),
+    ];
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        write_all(
+            &caller,
+            library,
+            "collections",
+            &[
+                ("CRPA2222", json!({"name": "Parent"})),
+                (
+                    "CRCH2222",
+                    json!({"name": "Child", "parentCollection": "CRPA2222"}),
+                ),
+            ],
+        )
+        .await;
+        write_all(
+            &caller,
+            library,
+            "searches",
+            &[(
+                "SRPA2222",
+                with(&conditions(condition.clone()), json!({"name": "Saved"})),
+            )],
+        )
+        .await;
+        refused_writes_store_nothing(&caller, library, "collections", &collections).await;
+        refused_writes_store_nothing(&caller, library, "searches", &searches).await;
+    }
+}
+
+#[tokio::test]
+async fn collection_and_search_writes_the_dataserver_fails_on_answer_400_and_store_nothing() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let collection_uri = "http://zotero.org/users/1/collections/ABCD2345";
+    let collections = [
+        (
+            Method::PATCH,
+            "CFPA2222",
+            json!({"parentCollection": "CFPA2222"}),
+            400,
+            "Collection CFPA2222 cannot be a child of itself".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "CFPA2222",
+            json!({"deleted": "yes"}),
+            400,
+            "'deleted' must be a boolean".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CFNW2222",
+            json!({"name": "x", "deleted": 2}),
+            400,
+            "'deleted' must be a boolean".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CFNW2222",
+            json!({"name": "x", "relations": {"owl:sameAs": {"a": collection_uri}}}),
+            400,
+            "Unexpected object in property 'relations'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "CFPA2222",
+            json!({"parentCollection": "cfch2222"}),
+            400,
+            "'cfch2222' is not a valid collection key".to_owned(),
+        ),
+        (
+            Method::POST,
+            "CFNW2222",
+            json!({"name": "x", "parentCollection": "CFPA2222 "}),
+            400,
+            "'CFPA2222 ' is not a valid collection key".to_owned(),
+        ),
+    ];
+    let searches = [
+        (
+            Method::PATCH,
+            "SFPA2222",
+            json!({"deleted": "yes"}),
+            400,
+            "'deleted' must be a boolean".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "SFPA2222",
+            json!({"name": " \t"}),
+            400,
+            "Name not provided for saved search".to_owned(),
+        ),
+        (
+            Method::POST,
+            "SFNW2222",
+            json!({"name": "\n", "conditions": [{"condition": "tag", "operator": "is", "value": "x"}]}),
+            400,
+            "Name not provided for saved search".to_owned(),
+        ),
+    ];
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        write_all(
+            &caller,
+            library,
+            "collections",
+            &[("CFPA2222", json!({"name": "Parent"}))],
+        )
+        .await;
+        write_all(
+            &caller,
+            library,
+            "searches",
+            &[(
+                "SFPA2222",
+                json!({"name": "Saved", "conditions": [{"condition": "tag", "operator": "is", "value": "x"}]}),
+            )],
+        )
+        .await;
+        refused_writes_store_nothing(&caller, library, "collections", &collections).await;
+        refused_writes_store_nothing(&caller, library, "searches", &searches).await;
+    }
+}
+
+#[tokio::test]
+async fn a_long_collection_name_names_its_excerpt_in_the_failure() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let collections = library.path("/collections");
+    let excerpt = "c".repeat(50);
+    let body = json!([
+        {"key": "CLNG2222", "name": "c".repeat(256)},
+        {"key": "CLNG2223", "name": format!("a\n{}", "c".repeat(255))}
+    ]);
+    let version = caller.current(library).await;
+    let (after, report) = caller
+        .report(Method::POST, &collections, &body, Some(version))
+        .await;
+    assert_eq!(after, version, "{report}");
+    assert_eq!(
+        report["failed"]["0"],
+        json!({
+            "key": "CLNG2222", "code": 413,
+            "message": format!("Collection name '{excerpt}…' too long"),
+            "data": {"value": format!("{excerpt}…")}
+        })
+    );
+    assert_eq!(report["failed"]["1"]["code"], 413, "{report}");
+    assert!(report["failed"]["1"].get("data").is_none(), "{report}");
+}
+
+#[tokio::test]
+async fn collections_and_searches_are_stored_as_the_dataserver_stores_them() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let collections = library.path("/collections");
+    let body = json!([
+        {"key": "CSPA2222", "name": " Parent\t"},
+        {"key": "CSCH2222", "name": "Child", "parentCollection": 0, "relations": [], "deleted": 1},
+        {"key": "CSKP2222", "name": "Kept", "deleted": 0}
+    ]);
+    let version = caller.current(library).await;
+    let (_, report) = caller
+        .report(Method::POST, &collections, &body, Some(version))
+        .await;
+    assert_eq!(report["failed"], json!({}), "{report}");
+    let expected = [
+        (
+            "CSPA2222",
+            json!({"key": "CSPA2222", "name": "Parent", "parentCollection": false}),
+        ),
+        (
+            "CSCH2222",
+            json!({"key": "CSCH2222", "name": "Child", "parentCollection": false, "relations": {}, "deleted": true}),
+        ),
+        (
+            "CSKP2222",
+            json!({"key": "CSKP2222", "name": "Kept", "parentCollection": false}),
+        ),
+    ];
+    for (index, (key, fields)) in expected.iter().enumerate() {
+        let written = without(&report["successful"][index.to_string()]["data"], "version");
+        let (_, read) = caller.read(&format!("{collections}/{key}")).await;
+        assert_eq!(written, *fields, "{key}: {report}");
+        assert_eq!(without(&read, "version"), *fields, "{key}: {read}");
+    }
+
+    let child = format!("{collections}/CSCH2222");
+    let (current, _) = caller.read(&child).await;
+    let attached = changed(
+        &caller,
+        &child,
+        Method::PATCH,
+        Some(current),
+        Some(&json!({"parentCollection": "CSPA2222"})),
+        None,
+    )
+    .await;
+    caller
+        .expect(
+            Method::PATCH,
+            &child,
+            Some(&json!({"parentCollection": null})),
+            Some(attached),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let (version, read) = caller.read(&child).await;
+    assert_eq!(version, attached);
+    assert_eq!(read["parentCollection"], "CSPA2222");
+
+    let searches = library.path("/searches");
+    let body = json!([{
+        "key": "SSTR2222", "name": " Trimmed\n", "deleted": 0,
+        "conditions": [
+            {"value": "0", "operator": "0", "condition": "title/0"},
+            {"condition": "title/regexp", "operator": "contains", "value": "x"}
+        ]
+    }]);
+    let version = caller.current(library).await;
+    let (_, report) = caller
+        .report(Method::POST, &searches, &body, Some(version))
+        .await;
+    assert_eq!(report["failed"], json!({}), "{report}");
+    let expected = json!({
+        "key": "SSTR2222",
+        "name": "Trimmed",
+        "conditions": [
+            {"condition": "title", "operator": "", "value": ""},
+            {"condition": "title/regexp", "operator": "contains", "value": "x"}
+        ]
+    });
+    let written = without(&report["successful"]["0"]["data"], "version");
+    let (_, read) = caller.read(&format!("{searches}/SSTR2222")).await;
+    assert_eq!(
+        serde_json::to_string(&written["conditions"]).expect("written conditions"),
+        serde_json::to_string(&expected["conditions"]).expect("expected conditions"),
+    );
+    assert_eq!(written, expected, "{report}");
+    assert_eq!(without(&read, "version"), expected, "{read}");
 }
 
 #[tokio::test]

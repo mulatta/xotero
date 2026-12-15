@@ -47,8 +47,8 @@ async fn seed(server: &Server<'_>, key: &ApiToken, scope: Scope) -> LibraryVersi
         scope,
         "/searches",
         json!([
-            {"key": FIRST, "version": 0, "name": "First", "conditions": []},
-            {"key": SECOND, "version": 0, "name": "Second", "conditions": []},
+            {"key": FIRST, "version": 0, "name": "First", "conditions": [{"condition": "tag", "operator": "is", "value": "x"}]},
+            {"key": SECOND, "version": 0, "name": "Second", "conditions": [{"condition": "tag", "operator": "is", "value": "x"}]},
         ]),
     )
     .await;

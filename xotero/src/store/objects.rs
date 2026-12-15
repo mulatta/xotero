@@ -3,11 +3,12 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
+use xotero_model::collection::CollectionChange;
 use xotero_model::item::{retype, Context, ItemChange, LibraryType, Saving};
 use xotero_model::key::ObjectKey;
+use xotero_model::search::SearchChange;
 use xotero_model::validation::{
-    is_embedded_image, parent_type_refusal, Departure, Failure, Place, Reference, Rejection,
-    RejectionClass, Shape,
+    is_embedded_image, Departure, Failure, Place, Reference, Rejection, RejectionClass, Shape,
 };
 
 use crate::domain::{LibraryAccess, LibraryId};
@@ -35,6 +36,14 @@ fn normalize_data(kind: &str, data: &mut Value) {
         data["parentCollection"] = Value::Bool(false);
     }
     if kind != "item" {
+        let trashed = is_trashed(data);
+        if let Some(fields) = data.as_object_mut() {
+            if trashed {
+                fields.insert("deleted".into(), Value::Bool(true));
+            } else {
+                fields.shift_remove("deleted");
+            }
+        }
         return;
     }
     let embedded = is_embedded_image(data);
@@ -800,6 +809,9 @@ pub enum FailureData {
     Tag {
         tag: String,
     },
+    Value {
+        value: String,
+    },
 }
 
 impl From<Reference> for FailureData {
@@ -813,6 +825,7 @@ impl From<Reference> for FailureData {
                 field: "creator",
                 value,
             },
+            Reference::Value(value) => Self::Value { value },
         }
     }
 }
@@ -868,7 +881,9 @@ async fn collection_parent(
         _ => return Ok(Ok(None)),
     };
     if previous.is_some() && parent == key {
-        return Ok(Err(Rejection::CollectionOfItself(key.into())));
+        return Ok(Err(Rejection::Failure(Failure::CollectionOfItself(
+            key.into(),
+        ))));
     }
     let ancestors: Vec<Option<String>> = sqlx::query_scalar(
         "with recursive up(key, parent) as ( \
@@ -922,7 +937,16 @@ async fn validate_parent(
 ) -> sqlx::Result<Result<Option<String>, Rejection>> {
     let data = &object.data;
     match kind {
-        "collection" => collection_parent(conn, library_id, key, previous, data).await,
+        "collection" => Ok(
+            match collection_parent(conn, library_id, key, previous, data).await? {
+                Ok(lifted) => object
+                    .refusal
+                    .clone()
+                    .map(Rejection::Failure)
+                    .map_or(Ok(lifted), Err),
+                Err(rejection) => Err(rejection),
+            },
+        ),
         "item" => Ok(
             item_references(conn, library_id, key, previous, data, &object.saving)
                 .await?
@@ -1306,6 +1330,7 @@ struct ObjectUpdate {
     data: Value,
     content_changed: bool,
     saving: Saving,
+    refusal: Option<Failure>,
 }
 
 #[derive(Clone, Copy)]
@@ -1323,15 +1348,17 @@ fn updated_data(
     timestamp: Option<&str>,
     target: ItemTarget,
 ) -> Result<ObjectUpdate, Rejection> {
-    if kind == "collection" {
-        if let Some(rejection) = parent_type_refusal(&fields) {
-            return Err(rejection);
-        }
-    }
     let mut assigns_collections = false;
     let mut retyped = None;
     let mut saving = Saving::default();
-    let fields = if kind == "item" {
+    let mut refusal = None;
+    let fields = if kind == "collection" {
+        let (fields, deferred) = CollectionChange::parse(fields, previous, replace)?.into_parts();
+        refusal = deferred;
+        fields
+    } else if kind == "search" {
+        SearchChange::parse(fields, previous, replace)?.into_fields()
+    } else if kind == "item" {
         let change = ItemChange::parse(
             fields,
             Context {
@@ -1395,6 +1422,7 @@ fn updated_data(
         data,
         content_changed,
         saving,
+        refusal,
     })
 }
 
@@ -2046,5 +2074,24 @@ mod tests {
         assert_eq!(read_data("collection", nested.clone(), 1), nested);
         let item = json!({"itemType": "book"});
         assert!(read_data("item", item, 1).get("parentCollection").is_none());
+    }
+
+    #[test]
+    fn collections_and_searches_return_deleted_only_when_trashed() {
+        for kind in ["collection", "search"] {
+            for (deleted, expected) in [
+                (json!(1), Some(json!(true))),
+                (json!(true), Some(json!(true))),
+                (json!("1"), Some(json!(true))),
+                (json!(0), None),
+                (json!(false), None),
+                (json!(null), None),
+            ] {
+                let data = read_data(kind, json!({"name": "Kept", "deleted": deleted}), 1);
+                assert_eq!(data.get("deleted"), expected.as_ref(), "{kind} {deleted}");
+            }
+        }
+        let item = read_data("item", json!({"itemType": "book", "deleted": 0}), 1);
+        assert_eq!(item["deleted"], 0);
     }
 }
