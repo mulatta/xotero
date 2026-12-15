@@ -385,6 +385,36 @@ output:
 nix store delete "$(nix eval --raw .#checks.x86_64-linux.integration.perf.outPath)"
 ```
 
+The browser side of an upload has its own opt-in run. It signs in to the
+pinned Web Library, uploads fresh bytes of three sizes through the page and
+times the requests in the page's own clock:
+
+```sh
+nix build --no-link -L .#checks.x86_64-linux.nixos-web-library.uploadTiming
+```
+
+One run in the check's VM gave these medians, after one warm-up for each
+size. The gap runs from the end of the authorization response to the start
+of the POST to the bucket.
+
+| Size | Samples | Gap | POST |
+| --- | --- | --- | --- |
+| 23 B | 20 | 1.6 ms | 17 ms |
+| 5 MB | 5 | 61 ms | 87 ms |
+| 21 MB | 10 | 266 ms | 166 ms |
+
+The gap grows with the file, by about 12 ms for each MB. The client copies
+the file into the request body after the authorization arrives, and almost
+all of the gap passes inside the browser's `fetch` before the request
+starts. The hash of the file is computed before the authorization and is
+not in the gap. Every sample made exactly one authorization, one POST and
+one registration. The browser and the bucket share one VM, so the POST
+time says nothing about a real network, and the gap leaves out the time
+the POST's first bytes need to reach the bucket. Sizes above 21 MB and
+browsers other than Chromium were not measured. The run takes its setup
+from the part of the browser check's script before the first subtest, so a
+subtest added at the top of that script breaks it.
+
 `integration/tests/sql_counts.rs` asserts the SQL statement count of the same
 request shapes in every `integration` run. The counter excludes the exact
 statement that sets both timeouts on a new pool connection. It counts

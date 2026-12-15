@@ -8,16 +8,15 @@ acceptance live in the [roadmap](ROADMAP.md).
 The groups below share builders and review time. When they compete,
 the work goes in this order.
 
-1. Preparation: the rest of step 3 of the upload change.
-2. The [rest of the login change](#account-login-and-header-credentials):
+1. The [rest of the login change](#account-login-and-header-credentials):
    the open items below. The upload change and item validation rewrite
    browser evidence and contract data too, so these go first.
-3. The upload change, one step at a time, with item validation beside
+2. The upload change, one step at a time, with item validation beside
    it. Only one of the two changes the contract data at a time.
-4. The rest of the browser check cost work.
-5. The seeded concurrent writes and the model of library versions under
+3. The rest of the browser check cost work.
+4. The seeded concurrent writes and the model of library versions under
    them.
-6. The alpha review, on code that holds all three changes.
+5. The alpha review, on code that holds all three changes.
 
 The upload model in Quint shares no file with these steps. It is written
 before upload step 7 is designed.
@@ -53,8 +52,8 @@ The upload change follows the
    the cases that the upload path relies on.
 2. Done. File storage takes the authority locks through the one
    implementation.
-3. Measure the time Web Library takes from the authorization to the
-   start of its POST. The registration time for a large file is measured.
+3. Done. The registration time by file size and the time Web Library
+   takes from the authorization to the start of its POST are measured.
 4. Done. [ADR 0007](adr/0007-bucket-verified-uploads.md) replaces
    ADR 0003 with the decisions of the upload plan and the trust boundary
    of shared objects.

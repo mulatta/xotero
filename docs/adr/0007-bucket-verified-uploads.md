@@ -51,7 +51,9 @@ with `exists` and no transfer.
   uploads of one new file.
 - A policy lasts less than the 300 seconds of ADR 0003. It has to cover only
   the time until the POST starts. The value comes from a measurement of the
-  pinned Web Library.
+  pinned Web Library. That time is not a constant. The client builds the
+  request body after the authorization arrives, so the wait grows with the
+  file, and the lifetime has to cover the largest file a deployment allows.
 - Cleanup deletes an upload that was never registered once the policy
   lifetime, the longest time a request body may take and a margin have
   passed. It deletes the object only when no file row and no other pending

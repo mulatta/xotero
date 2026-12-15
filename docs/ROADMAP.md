@@ -432,9 +432,12 @@ prototype branch and is not merged.
 - [ ] Measure registration time for a large file before and after the
   change. The [upload probe](TESTING.md#performance-comparisons) holds the
   time before: 979 to 981 ms for 256 MiB.
-- [ ] Measure how long Web Library waits between the authorization and
-  the start of its POST. Set the longest time a request body may take on
-  the way to the bucket. The policy lifetime and the cleanup margin come
+- [x] Measure how long Web Library waits between the authorization and
+  the start of its POST. The [upload timing run](TESTING.md#performance-comparisons)
+  gave 266 ms for 21 MB in one VM, and the wait grows with the file.
+- [ ] Set the policy lifetime from that wait, with room for the largest
+  file a deployment allows and for the network. Set the longest time a
+  request body may take on the way to the bucket. The cleanup margin comes
   from these two numbers.
 - [x] Write the ADR that replaces ADR 0003. See
   [ADR 0007](adr/0007-bucket-verified-uploads.md).
