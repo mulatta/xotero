@@ -98,6 +98,7 @@ impl DatabasePool {
         );
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(self.max_connections)
+            .acquire_time_level(tracing::log::LevelFilter::Info)
             .acquire_timeout(std::time::Duration::from_secs(u64::from(
                 self.acquire_timeout_seconds,
             )))

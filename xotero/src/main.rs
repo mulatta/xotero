@@ -13,9 +13,13 @@ mod stream;
 
 use crate::app::{router, AppState};
 use crate::config::Config;
+use crate::http::log::{PoolWait, POOL_ACQUIRE_TARGET};
 use sqlx::Connection;
 use std::path::{Path, PathBuf};
 use std::{ffi::OsString, future::IntoFuture, sync::Arc, time::Duration};
+use tracing_subscriber::{
+    filter::Targets, layer::SubscriberExt, util::SubscriberInitExt, Layer as _,
+};
 
 use crate::handlers::files::{
     cleanup_pending_uploads, cleanup_retired_blobs, pending_upload_cleanup_loop,
@@ -244,9 +248,18 @@ fn main() {
 
 #[tokio::main]
 async fn run(command: Command) {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+    let printed = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info".into())
+        .add_directive(
+            format!("{POOL_ACQUIRE_TARGET}=warn")
+                .parse()
+                .expect("pool acquire directive"),
+        );
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(printed))
+        .with(
+            PoolWait
+                .with_filter(Targets::new().with_target(POOL_ACQUIRE_TARGET, tracing::Level::INFO)),
         )
         .init();
 

@@ -465,39 +465,20 @@ pub(crate) async fn not_modified(
     }
 }
 
-/// Decode gzip write bodies, log safe routing metadata, and reject anything
-/// without the configured key except bootstrap endpoints. Query strings, form
-/// values, and content never enter logs because they can hold capability tokens
-/// and private library data.
-/// Unmatched paths skip the auth layer, so log them here.
-pub(crate) async fn not_found(method: axum::http::Method, uri: axum::http::Uri) -> Response {
-    tracing::info!(%method, path = %uri.path(), "request");
+pub(crate) async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
+/// Decode gzip write bodies and reject anything without the configured key
+/// except bootstrap endpoints.
 pub(crate) async fn log_and_auth(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
     let (mut parts, body) = req.into_parts();
-    let header = |name: &str| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("-")
-            .to_string()
-    };
     let method = parts.method.clone();
     let path = parts.uri.path().to_owned();
-    tracing::info!(
-        %method,
-        %path,
-        api_version = %header("zotero-api-version"),
-        if_unmod = %header("if-unmodified-since-version"),
-        "request"
-    );
     // Admin handlers own the distinct live-session boundary and must see the
     // unpolled body. A data key cannot authorize these routes.
     if path.starts_with("/xotero/admin/")
@@ -601,15 +582,6 @@ pub(crate) async fn log_and_auth(
         Some(access) => request_access_scope(access, next.run(request)).await,
         None => next.run(request).await,
     };
-    let status = response.status();
-    if status.is_client_error() || status.is_server_error() {
-        tracing::warn!(
-            %method,
-            %path,
-            status = status.as_u16(),
-            "response error"
-        );
-    }
     private(response)
 }
 

@@ -40,6 +40,7 @@ use crate::handlers::settings::{
     settings_write,
 };
 use crate::handlers::tags::{tags_delete, tags_route};
+use crate::http::log::request_log;
 use crate::http::middleware::{log_and_auth, not_found, not_modified, MAX_BODY};
 use crate::query::{ListKind, Parent, TagScope};
 use crate::s3;
@@ -482,6 +483,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(stamp_schema_version))
+        .layer(middleware::from_fn(request_log))
         .with_state(state)
 }
 
