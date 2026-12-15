@@ -650,7 +650,7 @@ async fn single_object_writes_honor_version_conditions_and_roll_back_failures() 
             (
                 "collections",
                 "collection",
-                json!({"name": "Seed", "parentCollection": parent}),
+                json!({"name": "Seed", "parentCollection": parent, "relations": {}}),
                 "name",
                 "parentCollection",
             ),
@@ -2806,7 +2806,7 @@ async fn collections_and_searches_are_stored_as_the_dataserver_stores_them() {
     let expected = [
         (
             "CSPA2222",
-            json!({"key": "CSPA2222", "name": "Parent", "parentCollection": false}),
+            json!({"key": "CSPA2222", "name": "Parent", "parentCollection": false, "relations": {}}),
         ),
         (
             "CSCH2222",
@@ -2814,7 +2814,7 @@ async fn collections_and_searches_are_stored_as_the_dataserver_stores_them() {
         ),
         (
             "CSKP2222",
-            json!({"key": "CSKP2222", "name": "Kept", "parentCollection": false}),
+            json!({"key": "CSKP2222", "name": "Kept", "parentCollection": false, "relations": {}}),
         ),
     ];
     for (index, (key, fields)) in expected.iter().enumerate() {
@@ -2877,6 +2877,91 @@ async fn collections_and_searches_are_stored_as_the_dataserver_stores_them() {
     );
     assert_eq!(written, expected, "{report}");
     assert_eq!(without(&read, "version"), expected, "{read}");
+}
+
+#[tokio::test]
+async fn a_collection_stored_without_relations_returns_empty_relations() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let collections = library.path("/collections");
+    let version = caller.current(library).await;
+    let stored = json!({"key": "CRLT2222", "name": "Old", "parentCollection": false});
+    listing.server.sql(&format!(
+        "insert into object (library_id, kind, key, version, data) \
+         values ({}, 'collection', 'CRLT2222', {version}, '{stored}')",
+        Scope::Personal.id()
+    ));
+    let expected =
+        json!({"key": "CRLT2222", "name": "Old", "parentCollection": false, "relations": {}});
+
+    let (_, read) = caller.read(&format!("{collections}/CRLT2222")).await;
+    assert_eq!(without(&read, "version"), expected, "{read}");
+    let listed = caller
+        .expect(Method::GET, &collections, None, None, StatusCode::OK)
+        .await
+        .response
+        .json();
+    let entry = listed
+        .as_array()
+        .expect("a collection listing")
+        .iter()
+        .find(|entry| entry["key"] == "CRLT2222")
+        .unwrap_or_else(|| panic!("CRLT2222 listed: {listed}"));
+    assert_eq!(without(&entry["data"], "version"), expected, "{entry}");
+    let row = listing.server.sql(&format!(
+        "select data from object where library_id = {} and kind = 'collection' and key = 'CRLT2222'",
+        Scope::Personal.id()
+    ));
+    assert_eq!(
+        serde_json::from_str::<Value>(&row).expect("stored data is JSON"),
+        stored
+    );
+
+    let (_, report) = caller
+        .report(
+            Method::POST,
+            &collections,
+            &json!([{"key": "CRLT2222", "name": "Renamed"}]),
+            Some(version),
+        )
+        .await;
+    assert_eq!(
+        without(&report["successful"]["0"]["data"], "version"),
+        with(&expected, json!({"name": "Renamed"})),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn collection_and_search_names_are_stored_composed() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let decomposed = " \u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} Cafe\u{301}\n";
+    let composed = "\u{d55c}\u{ae00} Caf\u{e9}";
+    let condition = json!({"conditions": [{"condition": "tag", "operator": "is", "value": "x"}]});
+    for (path, keys, fields) in [
+        ("/collections", ["CNFD2222", "CNFC2222"], json!({})),
+        ("/searches", ["SNFD2222", "SNFC2222"], condition),
+    ] {
+        let objects = library.path(path);
+        let body = json!([
+            with(&fields, json!({"key": keys[0], "name": decomposed})),
+            with(&fields, json!({"key": keys[1], "name": composed})),
+        ]);
+        let version = caller.current(library).await;
+        let (_, report) = caller
+            .report(Method::POST, &objects, &body, Some(version))
+            .await;
+        assert_eq!(report["failed"], json!({}), "{report}");
+        for (index, key) in keys.iter().enumerate() {
+            let written = &report["successful"][index.to_string()]["data"];
+            let (_, read) = caller.read(&format!("{objects}/{key}")).await;
+            assert_eq!(written["name"], composed, "{key}: {report}");
+            assert_eq!(read["name"], composed, "{key}: {read}");
+        }
+    }
 }
 
 #[tokio::test]

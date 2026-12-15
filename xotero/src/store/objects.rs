@@ -38,6 +38,11 @@ fn normalize_data(kind: &str, data: &mut Value) {
     if kind != "item" {
         let trashed = is_trashed(data);
         if let Some(fields) = data.as_object_mut() {
+            if kind == "collection" {
+                fields
+                    .entry("relations")
+                    .or_insert_with(|| Value::Object(Map::new()));
+            }
             if trashed {
                 fields.insert("deleted".into(), Value::Bool(true));
             } else {
@@ -2071,9 +2076,25 @@ mod tests {
             assert_eq!(read_data("collection", data, 1)["parentCollection"], false);
         }
         let nested = json!({"name": "Child", "parentCollection": "PARENT22"});
-        assert_eq!(read_data("collection", nested.clone(), 1), nested);
+        assert_eq!(
+            read_data("collection", nested, 1)["parentCollection"],
+            "PARENT22"
+        );
         let item = json!({"itemType": "book"});
         assert!(read_data("item", item, 1).get("parentCollection").is_none());
+    }
+
+    #[test]
+    fn collections_return_relations_even_without_any() {
+        let stored = json!({"name": "Stored", "parentCollection": false});
+        assert_eq!(read_data("collection", stored, 1)["relations"], json!({}));
+        let related = json!({"name": "Stored", "relations": {"owl:sameAs": "x"}});
+        assert_eq!(
+            read_data("collection", related, 1)["relations"],
+            json!({"owl:sameAs": "x"})
+        );
+        let search = json!({"name": "Stored", "conditions": []});
+        assert!(read_data("search", search, 1).get("relations").is_none());
     }
 
     #[test]
