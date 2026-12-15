@@ -13,6 +13,7 @@ const KEY: &str = "request-log-key";
 const QUERY_SECRET: &str = "query-value-6f1c2e";
 
 struct Line {
+    level: String,
     message: String,
     fields: HashMap<String, String>,
 }
@@ -44,7 +45,11 @@ fn parse(line: &str) -> Option<Line> {
         .filter_map(|token| token.split_once('='))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    Some(Line { message, fields })
+    Some(Line {
+        level: tokens[target.checked_sub(1)?].to_owned(),
+        message,
+        fields,
+    })
 }
 
 fn request_lines(server: &Server<'_>, path: &str) -> Vec<Line> {
@@ -63,6 +68,12 @@ fn only_line(server: &Server<'_>, path: &str) -> Line {
 }
 
 fn assert_answered(line: &Line, method: &str, route: Option<&str>, response: &Response) {
+    let level = if response.status.is_server_error() {
+        "WARN"
+    } else {
+        "INFO"
+    };
+    assert_eq!(line.level, level, "{response:?}");
     assert_eq!(line.message, "request");
     assert_eq!(line.field("method"), Some(method));
     assert_eq!(line.field("route"), route);
@@ -144,6 +155,40 @@ async fn each_request_logs_one_line_with_its_outcome_and_no_query_or_key() {
 }
 
 #[tokio::test]
+async fn a_server_error_logs_its_line_at_warn() {
+    let key = ApiToken::new(KEY);
+    let mut config = config(&key);
+    config.database_pool_limits = Some(DatabasePoolLimits {
+        max_connections: 1,
+        acquire_timeout_seconds: 1,
+    });
+    let server = server(config).await;
+    let api = server.api();
+    let warm = api.get("/keys/current").key(&key).send().await;
+    assert_eq!(warm.status, StatusCode::OK, "{warm:?}");
+
+    let holder = Holder::begin(&server, "lock table users in access exclusive mode");
+    let occupying = api.get("/keys/current").key(&key);
+    let occupying = tokio::spawn(async move { occupying.send().await });
+    blocked_by(&server, holder.pid, &[&occupying]).await;
+    let items = Library::User(OWNER).path("/items");
+    let refused = api.get(&items).key(&key).send().await;
+    holder.rollback();
+    let occupying = occupying.await.expect("occupying request finishes");
+    assert_eq!(occupying.status, StatusCode::OK, "{occupying:?}");
+    assert_eq!(
+        refused.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{refused:?}"
+    );
+
+    let line = only_line(&server, &items);
+    assert_eq!(line.level, "WARN", "{}", server.log());
+    assert_answered(&line, "GET", Some("/users/{id}/items"), &refused);
+    assert_eq!(line.field("api_version"), Some("3"));
+}
+
+#[tokio::test]
 async fn pool_wait_counts_the_time_a_request_waited_for_a_connection() {
     let key = ApiToken::new(KEY);
     let mut config = config(&key);
@@ -222,6 +267,7 @@ async fn a_request_the_client_abandons_still_leaves_a_line() {
         panic!("{settings}:\n{}", server.log());
     };
     assert_eq!(line.message, "request canceled");
+    assert_eq!(line.level, "INFO");
     assert_eq!(line.field("method"), Some("GET"));
     assert_eq!(line.field("status"), None);
     line.milliseconds("duration_ms");

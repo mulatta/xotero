@@ -76,18 +76,30 @@ impl Drop for RequestLine {
         let api_version = shown(self.api_version.as_ref());
         let if_unmod = shown(self.if_unmod.as_ref());
         match &self.answered {
-            Some((status, bytes)) => tracing::info!(
-                %method,
-                %path,
-                route,
-                status = status.as_u16(),
-                duration_ms,
-                bytes,
-                pool_wait_ms,
-                api_version,
-                if_unmod,
-                "request"
-            ),
+            Some((status, bytes)) => {
+                macro_rules! answered {
+                    ($level:expr) => {
+                        tracing::event!(
+                            $level,
+                            %method,
+                            %path,
+                            route,
+                            status = status.as_u16(),
+                            duration_ms,
+                            bytes,
+                            pool_wait_ms,
+                            api_version,
+                            if_unmod,
+                            "request"
+                        )
+                    };
+                }
+                if status.is_server_error() {
+                    answered!(tracing::Level::WARN)
+                } else {
+                    answered!(tracing::Level::INFO)
+                }
+            }
             None => tracing::info!(
                 %method,
                 %path,
