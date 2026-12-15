@@ -340,8 +340,8 @@ What remains:
   linked identity, refuse again to unlink an account's last way to sign
   in, allow `xotero init` to create an account with an identity alone,
   and add an administration route that creates such an account.
-- [ ] Self-registration behind a setting, which ADR 0008 names, does not
-  exist. An invitation is the only way to add a user with a password.
+- [ ] Self-registration behind a setting follows beta, as ADR 0008
+  schedules it. Until then an invitation is the only way to add a user.
 - [ ] The account page shows neither when the password last changed nor
   when a key was last used. xotero stores neither time.
 - [ ] The stream's WebSocket upgrade needs no credential. The README tells

@@ -1,9 +1,8 @@
 # ADR 0008: xotero accounts and a header credential on every request
 
 - Status: Accepted. The alpha scope is in the code. The code differs from
-  this record in four places. Self-registration does not exist. The stream
-  closes when the session ends, not when the access token expires. The boot
-  page keeps its delete version adapter. The stream also accepts the origin
+  this record in two places. The boot page keeps its delete version
+  adapter. The stream also accepts the origin
   that `XOTERO_WEB_LIBRARY_ORIGIN` names, or the API origin without it. The
   [roadmap](../ROADMAP.md#account-login-and-header-credentials) lists what
   remains.
@@ -84,8 +83,8 @@ because it accepts only the cookie. No request to the API carried a cookie.
   and receive the session. The stream accepts connections from the same
   list. A new UI therefore needs a change of the server's settings.
 - The first administrator is created by a server command. An administrator
-  invites further users. Self-registration exists behind a setting that is
-  off by default.
+  invites further users. Self-registration is not part of alpha. It
+  follows later behind a setting that is off by default.
 - Five failed logins lock further attempts on the account for 15 minutes.
   The lock belongs to the account, not to the caller's address. A session
   that is already open is not affected.
@@ -129,7 +128,7 @@ because it accepts only the cookie. No request to the API carried a cookie.
 | --- | --- |
 | Alpha | Accounts, passwords, sessions, API keys with expiry, the login and account pages, the boot page change, removal of cookie sessions |
 | Beta entry | Federated login for OIDC providers, the federated-only setting, periodic verification |
-| After beta | Two-factor login, mail for invitations and password reset, settings for the lock and the default key expiry |
+| After beta | Two-factor login, mail for invitations and password reset, self-registration behind a setting, settings for the lock and the default key expiry |
 
 Providers that do not speak OIDC need their own adapter and follow the OIDC
 providers. Distribution to deployments without Nix waits until after alpha.
@@ -162,8 +161,11 @@ These are proposed values. A review can change them without a new ADR.
 - The session gateway under `/xotero/web/api`, `/xotero/web/session`, the
   CSRF token and the session origin check are removed. The data API gains
   CORS, the stream accepts a token in its first message and closes when the
-  token expires, and the data API gains the file patch route that only the
-  gateway had.
+  session ends, and the data API gains the file patch route that only the
+  gateway had. The stream outlives the access token because the pinned Web
+  Library cannot send a new token on an open socket, so closing at the
+  token's expiry would drop every stream each ten minutes. The stream
+  checks the session again at each delivery.
 - One browser check replaces the same-origin and cross-origin pair, because
   the UI and the API always sit on different origins as far as credentials
   go. The reference check with oauth2-proxy and Dex goes with the trusted
