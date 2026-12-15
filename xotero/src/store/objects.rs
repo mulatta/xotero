@@ -2051,9 +2051,57 @@ async fn delete_object(
 
 #[cfg(test)]
 mod tests {
-    use super::{read_data, status};
-    use serde_json::json;
-    use xotero_model::validation::RejectionClass;
+    use std::collections::BTreeSet;
+
+    use super::{read_data, status, updated_data, ItemTarget};
+    use serde_json::{json, Value};
+    use xotero_model::item::LibraryType;
+    use xotero_model::key::ObjectKey;
+    use xotero_model::validation::{Departure, RejectionClass};
+
+    #[test]
+    fn recorded_departures_are_the_marked_ones_and_their_examples_depart() {
+        let record: Value = serde_json::from_str(include_str!(
+            "../../../contracts/data/write-validation.json"
+        ))
+        .expect("the write validation record");
+        let departures = record["departures"].as_array().expect("departures");
+        assert_eq!(
+            departures
+                .iter()
+                .map(|departure| departure["id"].as_str().expect("an id"))
+                .collect::<BTreeSet<_>>(),
+            Departure::ALL.iter().map(|d| d.name()).collect(),
+        );
+        let target = ItemTarget {
+            library: LibraryType::User,
+            key: ObjectKey::parse("ABCD2345").expect("a key"),
+            keyed: false,
+        };
+        for departure in departures {
+            for example in departure["examples"].as_array().expect("examples") {
+                let fields = example["body"].as_object().expect("a body").clone();
+                let stored = Some(&example["stored"]).filter(|stored| !stored.is_null());
+                let rejection = match updated_data(
+                    example["kind"].as_str().expect("a kind"),
+                    stored,
+                    fields,
+                    example["method"] == "PUT",
+                    Some("2024-01-01T00:00:00Z"),
+                    target,
+                ) {
+                    Err(rejection) => rejection,
+                    Ok(_) => panic!("{example} was accepted"),
+                };
+                assert_eq!(
+                    rejection.departure().map(Departure::name),
+                    departure["id"].as_str(),
+                    "{example}"
+                );
+                assert_eq!(status(rejection.class()), departure["xotero"], "{example}");
+            }
+        }
+    }
 
     #[test]
     fn rejection_classes_answer_the_dataserver_statuses() {

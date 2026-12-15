@@ -10,7 +10,7 @@ from typing import Annotated
 
 import typer
 from fixtures import ContractError, require, validate_fixture
-from models import Fixture, Inventory
+from models import Fixture, Inventory, WriteValidation
 from pydantic import TypeAdapter, ValidationError
 
 ROOT = Path(__file__).parent
@@ -18,6 +18,9 @@ DATA = ROOT / "data"
 SUBTEST_HEADER = r'with subtest\(\s*"{}"\s*\):'
 RUST_TEST = r"(?m)^\s*#\[tokio::test\]\s*async fn {}\("
 RUST_TESTS = "integration/tests/"
+DEPARTURES = ("xotero-model/src/validation.rs", "Departure")
+STRUCTURAL = ("xotero-model/src/property.rs", "Structural")
+SCHEMA_SNAPSHOT = "xotero-model/schema.snapshot"
 PROOF_UNITS = {
     "integration/tests/account.rs": RUST_TEST,
     "integration/tests/authorize.rs": RUST_TEST,
@@ -50,8 +53,52 @@ PROOF_UNITS = {
 app = typer.Typer()
 
 
+def named(path: str, enum: str) -> list[str]:
+    source = (ROOT.parent / path).read_text()
+    block = re.search(rf"\benum {enum} \{{(.*?)\}}", source, re.S)
+    if block is None:
+        raise ContractError(f"{path}: enum {enum} not found")
+    return re.findall(r'=\s*"([^"]+)"', block.group(1))
+
+
+def validate_write_validation(record: WriteValidation, sources: set[str]) -> None:
+    snapshot = (ROOT.parent / SCHEMA_SNAPSHOT).read_text().splitlines()
+    require(
+        f"version {record.schema_version}" in snapshot,
+        "write validation: schema version differs from the code",
+    )
+    require(
+        record.structural == named(*STRUCTURAL),
+        "write validation: structural properties differ from the code",
+    )
+    recorded = [departure.id for departure in record.departures]
+    require(
+        len(set(recorded)) == len(recorded), "write validation: duplicate departure"
+    )
+    marked = named(*DEPARTURES)
+    for identity in recorded:
+        require(identity in marked, f"departure {identity}: not marked in the code")
+    for name in marked:
+        require(
+            name in recorded, f"departure {name}: marked in the code without a record"
+        )
+    for departure in record.departures:
+        require(departure.reason.strip() != "", f"departure {departure.id}: no reason")
+        for citation in departure.sources:
+            require(
+                citation.source in sources, f"departure {departure.id}: unknown source"
+            )
+            require(
+                ".." not in Path(citation.path).parts,
+                f"departure {departure.id}: unsafe source path",
+            )
+
+
 def validate(
-    inventory: Inventory, fixtures: list[Fixture], passed: set[str] | None = None
+    inventory: Inventory,
+    fixtures: list[Fixture],
+    write_validation: WriteValidation,
+    passed: set[str] | None = None,
 ) -> None:
     floor = json.loads((DATA / "coverage.json").read_text())
     require(inventory.base == floor["base"], "base revision drift")
@@ -138,6 +185,7 @@ def validate(
             f"{identity}: pending task missing",
         )
         validate_fixture(contract, cases[identity])
+    validate_write_validation(write_validation, set(inventory.sources))
 
 
 @app.command()
@@ -145,6 +193,7 @@ def main(
     inventory: Annotated[Path, typer.Option()] = DATA / "web-api.json",
     fixture: Annotated[list[Path] | None, typer.Option()] = None,
     passed: Annotated[Path | None, typer.Option()] = None,
+    write_validation: Annotated[Path, typer.Option()] = DATA / "write-validation.json",
 ) -> None:
     """Accept a complete inventory and all fixtures, or exit nonzero."""
     paths = (
@@ -161,7 +210,12 @@ def main(
         cases = [
             case for path in paths for case in adapter.validate_json(path.read_text())
         ]
-        validate(target, cases, set(passed.read_text().split()) if passed else None)
+        validate(
+            target,
+            cases,
+            WriteValidation.model_validate_json(write_validation.read_text()),
+            set(passed.read_text().split()) if passed else None,
+        )
     except (OSError, ValidationError, ContractError, json.JSONDecodeError) as error:
         typer.echo(f"invalid contracts: {error}", err=True)
         raise typer.Exit(1) from error

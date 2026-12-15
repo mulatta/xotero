@@ -135,6 +135,28 @@ class Inventory(Record):
     contracts: Annotated[list[Contract], Field(min_length=1)]
 
 
+class DepartureExample(Record):
+    kind: Literal["item", "collection", "search"]
+    method: Literal["POST", "PUT", "PATCH"]
+    stored: dict[str, JsonValue] | None
+    body: dict[str, JsonValue]
+
+
+class Departure(Record):
+    id: Text
+    reason: Text
+    dataserver: Text
+    xotero: Annotated[int, Field(ge=400, le=499)]
+    sources: Annotated[list[Citation], Field(min_length=1)]
+    examples: Annotated[list[DepartureExample], Field(min_length=1)]
+
+
+class WriteValidation(Record):
+    schema_version: Annotated[int, Field(ge=1)]
+    structural: Annotated[list[Text], Field(min_length=1)]
+    departures: Annotated[list[Departure], Field(min_length=1)]
+
+
 class Request(Record):
     method: Method
     path: Text

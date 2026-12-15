@@ -1,0 +1,183 @@
+{
+  "schema_version": 45,
+  "structural": [
+    "key",
+    "version",
+    "parentItem",
+    "itemType",
+    "tags",
+    "collections",
+    "relations",
+    "creators",
+    "note",
+    "deleted",
+    "inPublications",
+    "linkMode",
+    "contentType",
+    "charset",
+    "filename",
+    "md5",
+    "mtime",
+    "path",
+    "lastRead",
+    "annotationType",
+    "annotationAuthorName",
+    "annotationText",
+    "annotationComment",
+    "annotationColor",
+    "annotationPageLabel",
+    "annotationSortIndex",
+    "annotationPosition",
+    "accessDate",
+    "dateAdded",
+    "dateModified"
+  ],
+  "departures": [
+    {
+      "id": "dataserver-failure",
+      "reason": "The dataserver fails on these writes without an error code, so it answers 500 and stores nothing, and its history turns each such 500 that it finds into a 400. xotero answers 400 and names the property, so that the client sees a refusal of its input and not a fault of the server.",
+      "dataserver": "500, nothing stored",
+      "xotero": 400,
+      "sources": [
+        {
+          "source": "DATA",
+          "path": "model/Errors.inc.php",
+          "lines": "179-181"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Items.inc.php",
+          "lines": "2342-2346"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Collections.inc.php",
+          "lines": "437-441"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Search.inc.php",
+          "lines": "70-72"
+        }
+      ],
+      "examples": [
+        {
+          "kind": "item",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "itemType": "book",
+            "title": "Example",
+            "deleted": "yes"
+          }
+        },
+        {
+          "kind": "collection",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "name": "Reading",
+            "deleted": "yes"
+          }
+        },
+        {
+          "kind": "search",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "name": " ",
+            "conditions": [
+              {
+                "condition": "tag",
+                "operator": "is",
+                "value": "example"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "malformed-parent-collection-key",
+      "reason": "The dataserver checks a parentCollection key with an exception that has no error code, so a value that is not a key answers 500 and stores nothing. xotero answers 400 for the same reason as the other failures and marks it apart, because it comes with the collection's parent.",
+      "dataserver": "500, nothing stored",
+      "xotero": 400,
+      "sources": [
+        {
+          "source": "DATA",
+          "path": "model/DataObjectUtilities.inc.php",
+          "lines": "57-65"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Errors.inc.php",
+          "lines": "179-181"
+        }
+      ],
+      "examples": [
+        {
+          "kind": "collection",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "name": "Reading",
+            "parentCollection": "abcd2345"
+          }
+        }
+      ]
+    },
+    {
+      "id": "note-or-attachment-type-change",
+      "reason": "The dataserver accepts a change of item type to or from a note or an attachment, which can leave an attachment without a link mode, and its source notes that the change should be blocked. xotero refuses the change, and the pinned Web Library offers no way to ask for it.",
+      "dataserver": "accepted and stored",
+      "xotero": 400,
+      "sources": [
+        {
+          "source": "DATA",
+          "path": "model/Item.inc.php",
+          "lines": "543-548"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Items.inc.php",
+          "lines": "2038-2061"
+        },
+        {
+          "source": "WEB",
+          "path": "src/js/constants/item-types.js",
+          "lines": "12-13"
+        }
+      ],
+      "examples": [
+        {
+          "kind": "item",
+          "method": "PATCH",
+          "stored": {
+            "itemType": "book",
+            "title": "Stored",
+            "tags": [],
+            "collections": [],
+            "relations": {}
+          },
+          "body": {
+            "itemType": "note"
+          }
+        },
+        {
+          "kind": "item",
+          "method": "PATCH",
+          "stored": {
+            "itemType": "note",
+            "note": "Stored",
+            "tags": [],
+            "collections": [],
+            "relations": {}
+          },
+          "body": {
+            "itemType": "book"
+          }
+        }
+      ]
+    }
+  ]
+}

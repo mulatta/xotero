@@ -9,6 +9,9 @@ let
   contractProofs = [
     ../../contracts
     ../../integration/tests
+    ../../xotero-model/schema.snapshot
+    ../../xotero-model/src/property.rs
+    ../../xotero-model/src/validation.rs
     ./nixos-admin/web_admin.py
     ./nixos-exports/driver.py
     ./nixos-web-library/test.py

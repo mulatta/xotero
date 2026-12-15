@@ -201,9 +201,84 @@ def test_list_meta_is_optional_only_for_searches(tmp_path, listing, accepted):
 def copy_tree(tmp_path):
     contracts = tmp_path / "contracts"
     shutil.copytree(ROOT, contracts)
-    for part in (("nix", "checks"), ("integration", "tests")):
+    for part in (("nix", "checks"), ("integration", "tests"), ("xotero-model",)):
         shutil.copytree(ROOT.parent.joinpath(*part), tmp_path.joinpath(*part))
     return contracts
+
+
+def drop_reason(record):
+    del record["departures"][0]["reason"]
+
+
+def blank_reason(record):
+    record["departures"][0]["reason"] = " "
+
+
+def rename_departure(record):
+    record["departures"][1]["id"] = "malformed-parent-key"
+
+
+def drop_departure(record):
+    del record["departures"][2]
+
+
+def unknown_source(record):
+    record["departures"][0]["sources"][0]["source"] = "UNKNOWN"
+
+
+def drop_example(record):
+    record["departures"][1]["examples"] = []
+
+
+def drop_structural(record):
+    record["structural"].remove("annotationPosition")
+
+
+def other_schema(record):
+    record["schema_version"] += 1
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        (drop_reason, "reason"),
+        (blank_reason, "departure dataserver-failure: no reason"),
+        (rename_departure, "departure malformed-parent-key: not marked in the code"),
+        (
+            drop_departure,
+            "departure note-or-attachment-type-change: marked in the code"
+            " without a record",
+        ),
+        (unknown_source, "departure dataserver-failure: unknown source"),
+        (drop_example, "examples"),
+        (drop_structural, "structural properties differ from the code"),
+        (other_schema, "schema version differs from the code"),
+    ],
+)
+def test_write_validation_record_must_match_the_code(tmp_path, change, refusal):
+    contracts = copy_tree(tmp_path)
+    path = contracts / "data" / "write-validation.json"
+    record = json.loads(path.read_text())
+    change(record)
+    path.write_text(json.dumps(record))
+
+    result = invoke(contracts / "data" / "web-api.json", [], contracts / "validate.py")
+    assert result.returncode == 1, result.stdout
+    assert refusal in result.stderr
+
+
+def test_a_departure_marked_in_the_code_needs_a_record(tmp_path):
+    contracts = copy_tree(tmp_path)
+    source = tmp_path / "xotero-model" / "src" / "validation.rs"
+    marked = '        DataserverFailure = "dataserver-failure",\n'
+    text = source.read_text()
+    assert marked in text
+    source.write_text(text.replace(marked, marked + '        Other = "other",\n'))
+
+    result = invoke(contracts / "data" / "web-api.json", [], contracts / "validate.py")
+    assert result.returncode == 1, result.stdout
+    refusal = "departure other: marked in the code without a record"
+    assert refusal in result.stderr
 
 
 def test_admin_proof_requires_receipt(tmp_path):

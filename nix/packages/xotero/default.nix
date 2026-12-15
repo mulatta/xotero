@@ -15,6 +15,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../../../Cargo.lock
       ../../../Cargo.toml
+      ../../../contracts/data/write-validation.json
       ../../../integration/Cargo.toml
       ../../../xotero/Cargo.toml
       ../../../xotero/migrations
