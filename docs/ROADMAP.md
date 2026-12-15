@@ -342,11 +342,6 @@ What remains:
   and add an administration route that creates such an account.
 - [ ] Self-registration behind a setting, which ADR 0008 names, does not
   exist. An invitation is the only way to add a user with a password.
-- [ ] The [contract data](../contracts/data/web-api.json) entry
-  `private-group.file.patch.unsupported` expects `405` with a JSON error
-  body and a library version header. No test sends the request, and the
-  route table suggests the answer carries neither. Send it in a test and
-  correct the entry.
 - [ ] The account page shows neither when the password last changed nor
   when a key was last used. xotero stores neither time.
 - [ ] The stream's WebSocket upgrade needs no credential. The README tells

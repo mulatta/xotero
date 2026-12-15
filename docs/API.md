@@ -1032,7 +1032,8 @@ can have no Content-Type or use `application/octet-stream`. The patch limit is
 configured upload size limit also applies to all three. A successful PATCH
 registers the reconstructed PDF and returns 204 with `Last-Modified-Version`.
 A missing file precondition returns 428, and a stale MD5 returns 412. Group
-libraries have no such route, and the request returns `405`.
+libraries have no such route. An authenticated request returns `405` with
+an empty body.
 
 `GET <prefix>/items/<key>/file` and `HEAD` on the same path return `302`
 with `Location`, `Zotero-File-MD5`, `Zotero-File-Modification-Time` and

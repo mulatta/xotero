@@ -37,10 +37,9 @@ the trusted proxy path and the browser checks that existed for them.
 
 The open items are independent of each other.
 
-1. Send a group file patch in a test and correct its contract entry.
-2. Show the time of the last password change and of a key's last use on
+1. Show the time of the last password change and of a key's last use on
    the account page.
-3. Check a connection limit for the stream at the proxy.
+2. Check a connection limit for the stream at the proxy.
 
 Federated login follows alpha as a beta entry condition. It lets an account
 with an external identity and no password sign in.

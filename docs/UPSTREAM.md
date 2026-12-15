@@ -569,10 +569,10 @@ applies the patch for any library the key may write files to.
 
 xotero serves the patch for personal libraries only. It registers the
 route under `/users/{id}`, so the same request for a group library
-returns `405`. A rotation in a group library is
-therefore lost when the page reloads. The Web Library and dataserver
-findings come from source inspection. The xotero behavior comes from its
-router. The loss was not reproduced in a browser.
-[`files.rs`](../integration/tests/files.rs) covers the personal route
-only. Group support needs the stored PDF delta registration checked for
+returns `405` with an empty body to a caller who passed authentication. A
+rotation in a group library is therefore lost when the page reloads. The
+Web Library and dataserver findings come from source inspection. The xotero
+behavior is measured in [`files.rs`](../integration/tests/files.rs), for
+the personal route and for the group refusal. The loss was not reproduced
+in a browser. Group support needs the stored PDF delta registration checked for
 group libraries first.
