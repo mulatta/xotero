@@ -562,22 +562,24 @@ private to its library.
 
 ### Item write validation
 
-On an item write xotero checks `itemType`, `linkMode`, dates,
-`collections` and `parentItem`. It stores every other field as sent. The
-dataserver [validates each property](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1994-L2536)
-and rejects an unknown one. See [item write validation](UPSTREAM.md#item-write-validation).
-The plan follows the dataserver. This reverses the statement in
-[DESIGN.md](DESIGN.md#data-model) that JSONB storage preserves unknown
-upstream fields.
+The dataserver [validates each property](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1994-L2536)
+of a written object and rejects an unknown one. xotero does the same for
+items. See [item write validation](UPSTREAM.md#item-write-validation) for
+what it follows and where it differs. Collections and searches still
+store what they are sent.
 
-- [ ] Derive the fields of each item type from the bundled schema and
+- [x] Derive the fields of each item type from the bundled schema and
   reject an unknown field with `400`. Follow the dataserver's checks for
   tags, creators, relations, attachment and annotation fields, the MD5
   format and `deleted`.
-- [ ] Use the browser check as the gate. The pinned Web Library must not
-  send a request that the validation rejects.
-- [ ] Update the data model statement with the code. Start the demo from
+- [x] Use the browser check as the gate. The pinned Web Library must not
+  send a request that the validation rejects. The check counts the
+  rejected writes in the server's log.
+- [x] Update the data model statement with the code. The demo starts from
   an empty database.
+- [ ] Validate collections and searches.
+- [ ] Mark the departures in the contract data, with the test that
+  compares them.
 
 **Decided.**
 
@@ -651,17 +653,33 @@ upstream fields.
   the contract check refuses a departure without a reason.
 - The statuses follow the dataserver: `400` for invalid input, `413` for a
   value that is too long, `409` for a missing collection or parent and for
-  a parent that is a note or an attachment. An invalid `deleted` and a
-  malformed `parentCollection` key answer `400`, where the dataserver
-  answers `500`. A `parentCollection` that has the form of a key and names
+  a parent that is a note or an attachment. A write that the dataserver
+  fails on with a `500` and does not store answers `400`. That covers an
+  invalid `deleted`, a field value that is a JSON object, a link mode on
+  an item that is no attachment, and every other input that reaches an
+  internal assertion, an exception without a code, a type error or a
+  database error there. The dataserver's history turns each such `500`
+  that it finds into a `400`. A malformed `parentCollection` key answers
+  `400` for the same reason and is counted apart, because it comes with
+  the collections. A `parentCollection` that has the form of a key and names
   no collection answers `409`.
 - A write that changes an item to a note or an attachment, or changes a
   note or an attachment to another type, answers `400`. The dataserver
   accepts it and carries a note in its source to block it. An item that
-  became an attachment that way has no link mode. This is the third
-  departure, and the three are the only ones.
+  became an attachment that way has no link mode. The
+  departures are these three: the dataserver's failures, the malformed
+  parent collection key, and the change of type to or from a note or an
+  attachment. The pinned Web Library offers no way to make that change.
+- An accepted write stores what the dataserver stores. String fields
+  are trimmed, and an empty value clears the field. A number or a boolean
+  becomes a string. An access date of `CURRENT_TIMESTAMP` becomes the
+  time of the write, and a date and time is returned as UTC. A creator
+  without a name ends the list of creators, and names are trimmed. Tags
+  are trimmed, and repeated relation values collapse. Items written
+  before this keep their old form until they are written again.
 - The length limits join this change, with the dataserver's numbers and
-  units. An `annotationText` over its limit is cut, not rejected, as the
+  units. A value is measured after the trim, and the checks run in the
+  dataserver's order, so a request with two faults gets its answer. An `annotationText` over its limit is cut, not rejected, as the
   dataserver does since it found that a rejection blocked a whole sync.
 - Only the text of the date rejection is fixed, because the pinned Web
   Library parses it. The contract check compares that text. Other texts
@@ -677,7 +695,8 @@ upstream fields.
   validation are not checked again.
 - The validation gets no property-based tests and no Quint model. A valid
   object does not survive a round trip unchanged, because the server
-  normalizes dates, link mode case and tags, so a generator would have to
+  normalizes dates, link mode case, tags, creators and relation values,
+  so a generator would have to
   repeat the code under test. The validation is a pure function of one
   request. Refresh token rotation and the last administrator rule get no
   Quint model either: one lock serializes each, and concurrent runs

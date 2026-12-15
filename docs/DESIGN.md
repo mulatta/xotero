@@ -187,7 +187,12 @@ ownership transitions live under `/xotero/...`.
 ## Data model
 
 Items, collections, searches, and settings stay canonical JSONB objects. This
-preserves unknown upstream fields and supports object-level sync. An indexed
+supports object-level sync. An item write is parsed once at the boundary
+against the pinned schema, in the `xotero-model` crate: the submitted JSON
+is checked with the stored item as context, an unknown property or a field
+that the item type lacks is rejected, and the accepted values are stored in
+the form the dataserver returns. Each rejection has a class that the server
+maps to a status. Collections and searches still store what they are sent. An indexed
 projection must be derivable from canonical data or have a documented rebuild
 path.
 

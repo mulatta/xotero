@@ -351,7 +351,7 @@ The dataserver walks every property of a submitted item through
 switch must be the name of a field, or the request answers `400` with
 `Invalid property`. A field with a value that the item type lacks answers
 `400` in the [field setter](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L779-L783). An empty
-value is dropped. xotero stores both today. These findings come from the
+value is dropped. xotero does the same. These findings come from the
 source at the pinned revision. No request was sent to a dataserver.
 
 The dataserver validates the submitted JSON and not the stored object. A
@@ -359,8 +359,8 @@ The dataserver validates the submitted JSON and not the stored object. A
 that the new type lacks, carries a value across a base field mapping and
 resets a creator type that the new type lacks. The pinned Web Library
 [omits the keys of the old type](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-write.js#L1578-L1658)
-from the request and leaves the clearing to the server. xotero keeps the
-old fields.
+from the request and leaves the clearing to the server. xotero clears
+them as the type setter does.
 
 The [error mapping](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Errors.inc.php#L32-L197) gives `400` for
 invalid input, `413` for a value that is too long and `409` for a missing
@@ -370,8 +370,21 @@ code. The record shows no intent behind that. The commit that added the
 `deleted` check to [collections and searches](https://github.com/zotero/dataserver/commit/fdfb097) says nothing
 about a status, and the dataserver has turned such answers into `400`
 when it found them, for an [empty tag](https://github.com/zotero/dataserver/commit/88b5dc3) and for an
-[item that is not an object](https://github.com/zotero/dataserver/commit/d2342ad). xotero will answer `400` for
-both. The key check that precedes the lookup of a parent collection is
+[item that is not an object](https://github.com/zotero/dataserver/commit/d2342ad). xotero answers `400` for an invalid `deleted` and will for the key.
+
+The same holds for every item write that the dataserver fails on without a
+coded error: an internal assertion (`trigger_error`), an exception without
+a code, a PHP type error from an object or array where a string belongs,
+or a database error. Such a request answers `500` there and stores
+nothing. xotero answers `400` and names the property. The cases found in
+the source are a `linkMode` on an item that is no attachment, an
+`annotationColor` that passes the setter's `[0-9a-z]` and fails the save
+step's `[0-9a-f]`, an annotation without `annotationType`, a parent on a
+regular item, tags or relations on a new embedded image, an item that
+names itself as parent without a `key` in the body, a relation value that
+is an object, and an object or array as the value of a field, a date, a
+key, a creator name or an attachment property. These are source findings.
+No request was sent to a dataserver. The key check that precedes the lookup of a parent collection is
 [not anchored](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/DataObjects.inc.php#L187-L188), so a value that
 contains eight key characters passes it and answers `409`.
 
@@ -386,8 +399,39 @@ invalid `deleted` or a malformed `parentCollection`.
 A partial write may change an item to an attachment without a `linkMode`,
 because a [partial write requires no property](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2038-L2061).
 The source [notes that this should be blocked](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L548).
-xotero will reject a change to or from a note or an attachment with `400`.
-With the two above, these are its three planned departures.
+xotero rejects a change to or from a note or an attachment with `400`.
+The pinned Web Library leaves notes, attachments and annotations out of
+its [type selector](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/constants/item-types.js#L13),
+so its users cannot ask for that change. With the failures above and the
+malformed parent collection key, these are the three departures.
+
+xotero stores an accepted write in the form the dataserver returns. It
+[trims a string field](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L685-L687),
+stores a number or a boolean as a string, turns an access date of
+`CURRENT_TIMESTAMP` into the time of the write, returns a date and time
+as UTC, trims creator names and
+[ends the creators at the first one without a name](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1743-L1746),
+trims tags, and collapses repeated relation values.
+
+Known differences that remain, all from source inspection:
+
+- Some rejection texts differ while the status agrees. xotero leaves out
+  the item's library and key at the end of a length message.
+- `relations: []` is stored and returned as `[]`. The dataserver returns
+  `{}`.
+- The dataserver looks an item type or a creator type up by numeric ID as
+  well as by name. xotero accepts names only.
+- A date field is stored as sent. The dataserver stores a multipart value.
+- The dataserver's patterns for an MD5, a color and a key match before a
+  final newline. xotero requires the exact form.
+- xotero rejects a date and time with an impossible calendar date or a
+  time zone name. The dataserver's parser accepts some of them.
+- For a new item xotero checks field and creator lengths before a missing
+  parent. The dataserver answers the `409` first.
+- A relation value over 255 characters and an `annotationAuthorName` over
+  80 have no check in either.
+- Items written before the validation keep an access date in SQL form,
+  untrimmed creators and relations as sent until they are written again.
 
 The packaged translation server was run with RIS and BibTeX input. Its
 output holds the key, the version, the item type, creators, tags and
@@ -399,9 +443,9 @@ An `annotationText` over 7500 characters was rejected from
 [one commit](https://github.com/zotero/dataserver/commit/360363a) and is cut since [a later one](https://github.com/zotero/dataserver/commit/c18e6f4).
 The [issue](https://github.com/zotero/dataserver/issues/127) behind the
 change says that a hard error has no real advantage where the PDF itself
-is the problem. xotero will cut it too.
+is the problem. xotero cuts it too.
 
-The structural properties that xotero will type by hand follow the
+The structural properties that xotero types by hand follow the
 dataserver's switch at the pinned revision. The dataserver added
 `inPublications` in 2017, the annotation properties in 2020,
 `annotationAuthorName` in 2022 and `lastRead` in March 2026. Between the
@@ -420,7 +464,7 @@ It [checks the supplied type](https://github.com/zotero/dataserver/blob/9a9d1f1b
 as a string. Its [lookup](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/ItemTypes.inc.php#L37-L61)
 also searches numeric IDs. xotero accepts schema names only. The dataserver
 requires more fields on some replacements, including `tags` and
-`relations` on regular items. xotero still allows those fields to be absent.
+`relations` on regular items. xotero requires them too.
 
 The dataserver [normalizes each mode and rejects changes](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2382-L2395).
 Its [five mode names](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Attachments.inc.php#L30-L53)
@@ -430,9 +474,8 @@ xotero accepted `website` from the unpatched Manual Entry action. It also
 allowed a change from `imported_file` to `linked_url` without a collection
 assignment. The write returned `204` and the next download returned `404`
 in both library types. Uppercase file modes skipped the group file check.
-The [group tests](../integration/tests/groups.rs) also exercise an explicit
-type change from attachment to book and back. The owner can change the
-type. The old file registration is gone after conversion.
+A change of type from attachment to book is now rejected, and the file
+stays registered.
 The [write tests](../integration/tests/writes.rs) cover rejection, partial
 updates, permissions and downloading the original bytes after a refusal.
 
@@ -456,8 +499,7 @@ after reload in both library types.
 
 With image uploads enabled, changing a note to a URL attachment and
 deleting it left the image downloadable in both library types. xotero
-rejects type changes that would leave children outside their parent's
-allowed set. The [dataserver type setter](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L543-L551)
+rejects a change of type to or from a note or an attachment. The [dataserver type setter](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L543-L551)
 notes a missing restriction on type changes. The xotero rule comes from
 the local reproduction.
 

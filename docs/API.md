@@ -815,7 +815,9 @@ existing item can omit the type. An unknown name, a number or an explicit
 
 Creating or replacing an attachment also requires `linkMode`. xotero
 accepts `imported_file`, `imported_url`, `linked_file`, `linked_url` and
-`embedded_image` in any letter case. It uses the lowercase mode for group
+`embedded_image` in any letter case. A linked file is accepted in a
+personal library only, and the `filename` of a stored file holds no
+directory path. It uses the lowercase mode for group
 file permissions and storage. A partial update can omit the mode if
 the item already has one. Changing the mode of an existing attachment
 returns `400` and leaves the item and its file intact.
@@ -828,6 +830,37 @@ these changes to stored files require permission to edit files.
 
 A batch reports these errors in `failed` for each invalid entry. Other
 entries can succeed.
+
+### Item validation
+
+An item write is checked as on the dataserver. A property that is neither
+one of the item properties nor a field of the pinned schema returns `400`,
+and so does a field that the item's type lacks, unless its value is empty.
+A value that is too long returns `413`: 65535 bytes for a field, 500000
+characters for a note, 255 characters for a tag or a creator name. A
+missing collection or parent returns `409`. A full replacement of an
+existing item requires `itemType`, `tags`, `relations`, and `collections`
+for a top-level item. A change of item type clears the fields that the new
+type lacks and carries a value across where the schema maps a base field.
+
+An accepted write returns what was stored, and that can differ from what
+was sent. String fields are trimmed, and `null`, `false` or an empty value
+stores the field as `""`. A number or a boolean becomes a string. An
+`accessDate` of `CURRENT_TIMESTAMP` becomes the time of the write, a date
+and time becomes UTC `YYYY-MM-DDTHH:MM:SSZ`, and a bare date stays. Creator
+names are trimmed, and the first creator without a name ends the list, so
+the template's empty creator yields `creators: []`. Tag names are trimmed
+and an empty one is dropped. A relation with one value returns a string.
+An `annotationText` over 7500 characters is cut. A new annotation without
+a color gets `#ffd400`.
+
+Three answers differ from the dataserver. A write that the dataserver
+fails on with a `500` returns `400` with a message that names the faulty
+property: an invalid `deleted`, an object or array where a string belongs,
+a `linkMode` on an item that is no attachment, an annotation without
+`annotationType`, a relation value that is an object. A change of item
+type to or from a note or an attachment returns `400`. The third concerns
+collections.
 
 ### Item dates and collections
 
@@ -873,7 +906,9 @@ An image pasted into a note is a separate attachment with
 `linkMode: "embedded_image"`. Supply an `image/` content type and a
 `parentItem` in the same library. The parent can be a regular item or a
 note, including a child note. A missing parent key, a self-reference or
-a change of parent returns `400`. A parent that does not exist in this
+a change of parent returns `400`. A new image that names its own key as
+the parent, without a `key` in the body, returns `409`, because that
+parent does not exist yet. An image takes no tags and no relations. A parent that does not exist in this
 library, an attachment or an annotation causes a `409` conflict. A
 failed batch entry identifies that key in `data.parentItem`.
 

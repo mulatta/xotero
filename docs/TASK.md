@@ -91,11 +91,14 @@ independently of the upload change.
    accepts. Two tests change an item to or from an attachment, and step 6
    turns them into rejections. Step 6 also adds the test that an unknown
    field is rejected.
-6. Validate items against the allowed properties and the fields of the
-   item type, with the length limits and the change of item type.
-7. Validate collections and searches. Steps 6 and 7 land together.
-8. Mark the three departures from the dataserver in the code and the
-   contract data, with the test that compares them.
+6. Done. Item writes are validated against the allowed properties and
+   the fields of the item type, with the length limits and the change of
+   item type. An accepted write stores what the dataserver stores. The
+   browser check fails if the Web Library sends a rejected write.
+7. Validate collections and searches. This follows step 6 in a change of
+   its own, because the item change alone was large enough to review.
+8. Mark the three departures from the dataserver in the contract data,
+   with the test that compares them. The code marks them already.
 9. Run the browser check on the result.
 
 Both changes land before the alpha review. Validation added later would
