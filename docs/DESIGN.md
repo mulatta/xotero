@@ -60,10 +60,14 @@ these things.
   xotero.
 - It adds the library version it last saw to a permanent item deletion that
   carries none.
-- It reads the user ID from `GET /keys/current` and builds the client
-  configuration.
+- It reads the user ID and the name from `GET /keys/current` and builds
+  the client configuration and the menu of the Web Library's navigation
+  bar. The bar ends with the user's name, which opens a link to the
+  account page and "Sign out".
 
 Sign out revokes the session at xotero and clears the tokens in every tab.
+The page shows a sign-out button of its own only on the notice for another
+user's library, where the Web Library does not start.
 The page's Content-Security-Policy loads scripts from the UI host only and
 lets the page connect to the API origin, the storage origin and the origins
 of the configured services. See

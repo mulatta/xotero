@@ -186,8 +186,11 @@ runs [`session_journeys.py`](../nix/checks/nixos-web-library/session_journeys.py
    and deliver the next update.
 6. A reload keeps the session. A browser that lost its `sessionStorage`
    lands on the login page again, and the remembered browser does not.
-7. Sign out revokes the session, shows the signed-out notice in both tabs
-   and removes the refresh token. The old refresh token returns `401`.
+7. The navigation bar shows the user's name with the account link and
+   "Sign out", on a desktop and a mobile width, and the page shows no
+   sign-out button of its own. Sign out from the bar revokes the session,
+   shows the signed-out notice in both tabs and removes the refresh token.
+   The old refresh token returns `401`.
 8. After the sessions are revoked in the database, the next action shows
    the notice that the session ended and offers Sign in.
 
