@@ -594,7 +594,13 @@ upstream fields.
   value that is too long, `409` for a missing collection or parent and for
   a parent that is a note or an attachment. An invalid `deleted` and a
   malformed `parentCollection` key answer `400`, where the dataserver
-  answers `500`. Those are the two departures.
+  answers `500`. A `parentCollection` that has the form of a key and names
+  no collection answers `409`.
+- A write that changes an item to a note or an attachment, or changes a
+  note or an attachment to another type, answers `400`. The dataserver
+  accepts it and carries a note in its source to block it. An item that
+  became an attachment that way has no link mode. This is the third
+  departure, and the three are the only ones.
 - The length limits join this change, with the dataserver's numbers and
   units. An `annotationText` over its limit is cut, not rejected, as the
   dataserver does since it found that a rejection blocked a whole sync.
@@ -620,15 +626,13 @@ upstream fields.
 
 **Open details.**
 
-- Whether the status table holds on a running dataserver. It was read in
-  the source. Send a rejection of each class to a dataserver before the
-  classes are fixed.
-- What a partial write that changes an item to `attachment` without a
-  `linkMode` gets. The source does not settle it.
-- Whether the translation server's output carries a key outside the
-  allowed properties. The pinned Web Library forwards that JSON on an
-  identifier import. Run the import journey of the browser check against
-  the validation.
+- The statuses were not observed on a running dataserver. Its own tests
+  assert `409` and `413`, and the source gives the rest. A local
+  dataserver needs MySQL, memcached, Redis, Elasticsearch, S3 and a
+  framework that its repository does not carry, so no run is planned.
+- The translation server checks a creator type against all types and not
+  against the item's type. An import whose creator type the item type
+  lacks is rejected, as it is on the dataserver.
 - Whether a relation value over 255 characters and an
   `annotationAuthorName` over 80 are rejected. The dataserver has no check
   in its code, only the column widths.

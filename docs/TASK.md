@@ -80,9 +80,9 @@ independently of the upload change.
 2. Done. The schema and the object checks that need no stored state are
    in the `xotero-model` crate. Objects cross the layers as JSON maps, so
    no wire type moved.
-3. Settle what the source left open, by running it: the status of each
-   rejection class on a dataserver, a partial write that changes an item
-   to an attachment, and the keys in the translation server's output.
+3. Done. The dataserver's tests assert the `409` and `413` answers, and
+   the translation server's output holds no key outside the allowed
+   properties. A change to or from a note or an attachment is rejected.
 4. Add the types. Generate the item type and its fields from the pinned
    schema at build time, with the test that holds the snapshot. Write the
    key type and the structural property types by hand. Add the rejection
@@ -92,7 +92,7 @@ independently of the upload change.
 6. Validate items against the allowed properties and the fields of the
    item type, with the length limits and the change of item type.
 7. Validate collections and searches. Steps 6 and 7 land together.
-8. Mark the two departures from the dataserver in the code and the
+8. Mark the three departures from the dataserver in the code and the
    contract data, with the test that compares them.
 9. Run the browser check on the result.
 

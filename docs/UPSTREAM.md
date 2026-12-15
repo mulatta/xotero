@@ -371,7 +371,29 @@ code. The record shows no intent behind that. The commit that added the
 about a status, and the dataserver has turned such answers into `400`
 when it found them, for an [empty tag](https://github.com/zotero/dataserver/commit/88b5dc3) and for an
 [item that is not an object](https://github.com/zotero/dataserver/commit/d2342ad). xotero will answer `400` for
-both. These are its two planned departures.
+both. The key check that precedes the lookup of a parent collection is
+[not anchored](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/DataObjects.inc.php#L187-L188), so a value that
+contains eight key characters passes it and answers `409`.
+
+The dataserver's remote tests assert `409` for a
+[missing collection](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote/tests/3/item.test.js#L2947), a
+[missing parent](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote/tests/3/item.test.js#L2877) and a
+[parent that is a note](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote/tests/3/item.test.js#L2967),
+and `413` for a [field that is too long](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/tests/remote/tests/3/object.test.js#L467).
+No test covers an unknown property, a field that the type lacks, an
+invalid `deleted` or a malformed `parentCollection`.
+
+A partial write may change an item to an attachment without a `linkMode`,
+because a [partial write requires no property](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2038-L2061).
+The source [notes that this should be blocked](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L548).
+xotero will reject a change to or from a note or an attachment with `400`.
+With the two above, these are its three planned departures.
+
+The packaged translation server was run with RIS and BibTeX input. Its
+output holds the key, the version, the item type, creators, tags and
+fields of the item's type, and it drops a field that it does not know. Its
+schema is version 44, whose fields are a subset of the bundled version 45.
+It checks a creator type against all item types, not the item's own.
 
 An `annotationText` over 7500 characters was rejected from
 [one commit](https://github.com/zotero/dataserver/commit/360363a) and is cut since [a later one](https://github.com/zotero/dataserver/commit/c18e6f4).
