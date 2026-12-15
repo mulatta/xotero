@@ -467,7 +467,7 @@ It runs PostgreSQL, RustFS, xotero, and Web Library behind nginx, with the
 boot page from `nixosModules.web-library`. Use it to try Web Library by hand.
 
 > **Warning.** The demo has one account whose password is written below, and
-> its console logs in as root without a password. Its TLS
+> its console shuts the machine down on Ctrl+C. Its TLS
 > key, S3 credentials, and account password sit in the Nix store. Never expose it
 > beyond your machine or use it for production. PDF metadata recognition
 > sends the file name, the document properties, and the text of the first
@@ -486,8 +486,11 @@ image `xotero-demo.qcow2` lands in the directory you run the command from and
 keeps the library across restarts. Delete it to start over, and also whenever
 you move to a commit with a different schema, older or newer: until the first
 release xotero edits its schema in place and refuses a database made by
-another version of it. The VM console runs in your terminal, and `poweroff`
-stops the VM.
+another version of it. The VM console runs in your terminal. It prints the
+address, the account and the ports, then follows xotero's log: one line for
+each request with its status, duration, response size and wait for a database
+connection. It offers no shell. Press Ctrl+C there to shut the VM down
+cleanly. Ctrl+A X stops QEMU at once and can leave the disk inconsistent.
 
 xotero has no recognizer of its own, so the demo's nginx relays recognition
 to Zotero's service without the browser's credentials. That

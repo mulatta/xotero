@@ -295,8 +295,12 @@ leaves no reuse window. Compare network bytes as well as time to paint.
 
 For a retry loop, correlate browser exceptions and initiating actions
 with request counts by route, status, duration, response size and pool
-wait. xotero logs the method and path of a request and the status of
-some failures, so add the other fields first. Distinguish the open file
+wait. Each request leaves one `request` line with `method`, `path`,
+`route`, `status`, `duration_ms`, `bytes` and `pool_wait_ms`. The duration
+runs until the response head is ready. The pool wait is the time the
+request's task spent acquiring database connections. A client that leaves
+first gives a `request canceled` line. The demo console follows these
+lines. Distinguish the open file
 from other tabs using temporary labels.
 Keep summaries local. Omit document contents, object keys, signed URLs
 and tokens. Replay failures with synthetic data before adding

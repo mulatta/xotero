@@ -936,11 +936,10 @@ upstream fields.
     without further user input and that another attachment still opens.
     Web Library 1.8.4 keeps the Reader code, so the update does not stop
     the retries. Decide whether a package patch limits them.
-  - Log the status, duration, response size and pool wait of each request.
-    xotero logs the method and path of each request and the status of
-    some failures. The [demo diagnostics](TESTING.md#demo-diagnostics)
-    need the other fields.
-    Decide whether every deployment logs them or only the demo.
+  - Done. Each request logs its route, status, duration, response size
+    and pool wait on one line. Every deployment logs it, and the demo
+    shows it on its console. See the
+    [demo diagnostics](TESTING.md#demo-diagnostics).
   - Profile a slow open in the demo with the
     [Reader measurements](TESTING.md#demo-diagnostics). The
     [21 MB VM sample](TESTING.md#large-pdf-open) spent about three seconds

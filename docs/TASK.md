@@ -121,8 +121,8 @@ have to collect its upload evidence again after the upload change.
 
 ### Additional checks before alpha
 
-1. Log the status, duration, response size and pool wait of each request.
-   Then collect [demo diagnostics](TESTING.md#demo-diagnostics) and
+1. The request log is done: each request logs its status, duration,
+   response size and pool wait. Collect [demo diagnostics](TESTING.md#demo-diagnostics) and
    establish a small synthetic library. Reuse it for the Reader
    investigation below.
 2. Scale the same generator to the large library and PDF cases after
