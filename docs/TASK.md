@@ -87,8 +87,10 @@ independently of the upload change.
    modes, the structural properties, the rejection classes and the status
    mapping exist. The callers check a key and still pass a string on.
    Step 6 carries the typed values.
-5. Change the tests that send what the dataserver rejects. They still
-   pass, because nothing is rejected yet.
+5. Done. The integration tests send only item writes that the dataserver
+   accepts. Two tests change an item to or from an attachment, and step 6
+   turns them into rejections. Step 6 also adds the test that an unknown
+   field is rejected.
 6. Validate items against the allowed properties and the fields of the
    item type, with the length limits and the change of item type.
 7. Validate collections and searches. Steps 6 and 7 land together.

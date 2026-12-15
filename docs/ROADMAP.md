@@ -578,10 +578,11 @@ upstream fields.
   changes only locales. The dataserver after the pinned revision and the
   Web Library after 1.8.3 add no written property.
 - No stored field outside the schema is worth keeping. The only ones known
-  come from tests. The tests that send such a field, a creator with only a
-  `lastName`, or a relation to an arbitrary URL change to what the
-  dataserver accepts, and the test that expects an unknown field to
-  survive expects a rejection. No stored data is migrated before alpha.
+  came from tests. The integration tests that sent such a field, a
+  creator with only a `lastName`, or a relation to an arbitrary URL now
+  send what the dataserver accepts. A test that an unknown field is
+  rejected comes with the validation. No stored data is migrated before
+  alpha.
 - A change of item type clears the fields that the new type lacks, carries
   a value across where the schema maps a base field, and resets a creator
   type that the new type lacks, as the dataserver does. The pinned Web
