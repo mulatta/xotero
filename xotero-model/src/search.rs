@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::php::{gettype, isset, truthy, PHP_TRIM};
 use crate::validation::{deleted, renamed, required, Failure, Rejection};
@@ -31,7 +32,7 @@ impl SearchChange {
             match name.as_str() {
                 "name" => {
                     if let Value::String(text) = value {
-                        *text = text.trim_matches(PHP_TRIM).to_owned();
+                        *text = text.trim_matches(PHP_TRIM).nfc().collect();
                         if text.is_empty() {
                             return Err(Rejection::Failure(Failure::UnnamedSearch));
                         }
@@ -498,5 +499,35 @@ mod tests {
                 "{mode:?} {body}"
             );
         }
+    }
+
+    #[test]
+    fn names_are_stored_composed_after_the_trim() {
+        let composed = "\u{d55c}\u{ae00} Caf\u{e9}";
+        for (mode, name) in [
+            (
+                Mode::New,
+                " \u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} Cafe\u{301}\t",
+            ),
+            (Mode::New, composed),
+            (
+                Mode::Patch,
+                "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} Cafe\u{301}",
+            ),
+            (Mode::Put, "\u{d55c}\u{1100}\u{1173}\u{11af} Caf\u{e9}"),
+        ] {
+            let change =
+                attempt(mode, &with_name(tag("value", json!("x")), name)).expect("a valid name");
+            assert_eq!(change.into_fields()["name"], composed, "{mode:?} {name:?}");
+        }
+    }
+
+    #[test]
+    fn the_name_limit_counts_the_name_as_sent() {
+        let name = "e\u{301}".repeat(128);
+        assert_eq!(
+            rejection(Mode::New, &with_name(tag("value", json!("x")), &name)).class(),
+            RejectionClass::TooLong
+        );
     }
 }

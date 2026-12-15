@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::key::ObjectKey;
 use crate::php::{gettype, pcre_subject, truthy, PHP_TRIM};
@@ -38,7 +39,7 @@ impl CollectionChange {
             match name.as_str() {
                 "name" => {
                     if let Value::String(text) = value {
-                        *text = text.trim_matches(PHP_TRIM).to_owned();
+                        *text = text.trim_matches(PHP_TRIM).nfc().collect();
                     }
                 }
                 "parentCollection" => *value = parent_key(value)?,
@@ -540,5 +541,34 @@ mod tests {
                 "{mode:?} {body}"
             );
         }
+    }
+
+    #[test]
+    fn names_are_stored_composed_after_the_trim() {
+        let composed = "\u{d55c}\u{ae00} Caf\u{e9}";
+        for (mode, name) in [
+            (
+                Mode::New,
+                " \u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} Cafe\u{301}\t",
+            ),
+            (Mode::New, composed),
+            (
+                Mode::Patch,
+                "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} Cafe\u{301}",
+            ),
+            (Mode::Put, "\u{d55c}\u{1100}\u{1173}\u{11af} Caf\u{e9}"),
+        ] {
+            let change = attempt(mode, &json!({"name": name})).expect("a valid name");
+            assert_eq!(change.into_parts().0["name"], composed, "{mode:?} {name:?}");
+        }
+    }
+
+    #[test]
+    fn the_name_limit_counts_the_name_as_sent() {
+        let name = "e\u{301}".repeat(128);
+        assert_eq!(
+            rejection(Mode::New, &json!({"name": name})).class(),
+            RejectionClass::TooLong
+        );
     }
 }
