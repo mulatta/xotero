@@ -19,6 +19,8 @@ rustPlatform.buildRustPackage {
       ../../../xotero/Cargo.toml
       ../../../xotero/migrations
       ../../../xotero/src
+      ../../../xotero-model/Cargo.toml
+      ../../../xotero-model/src
     ];
   };
   cargoLock.lockFile = ../../../Cargo.lock;
@@ -28,6 +30,12 @@ rustPlatform.buildRustPackage {
   '';
 
   buildAndTestSubdir = "xotero";
+  cargoTestFlags = [
+    "--package"
+    "xotero"
+    "--package"
+    "xotero-model"
+  ];
 
   XOTERO_SCHEMA = "${zotero-schema}/schema.json";
   XOTERO_XDELTA3 = "${xdelta}/bin/xdelta3";

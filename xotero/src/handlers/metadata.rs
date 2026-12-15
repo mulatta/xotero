@@ -7,8 +7,7 @@ use axum::{
     Json,
 };
 use serde_json::Value;
-
-use crate::metadata::{creator_fields, Invalid, SCHEMA, SCHEMA_JSON};
+use xotero_model::metadata::{creator_fields, Invalid, SCHEMA, SCHEMA_JSON};
 
 type Params = Query<HashMap<String, String>>;
 

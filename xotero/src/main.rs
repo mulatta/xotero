@@ -5,7 +5,6 @@ mod envelope;
 mod error;
 mod handlers;
 mod http;
-mod metadata;
 mod password;
 mod query;
 mod s3;
@@ -394,7 +393,7 @@ async fn run(command: Command) {
         std::process::exit(78);
     }
     let config = Arc::new(Config::from_env());
-    std::sync::LazyLock::force(&metadata::SCHEMA);
+    std::sync::LazyLock::force(&xotero_model::metadata::SCHEMA);
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
     let pool = config
         .database_pool

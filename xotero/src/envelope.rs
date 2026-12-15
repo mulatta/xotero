@@ -2,8 +2,7 @@
 //! wrapper dataserver puts around each object in a JSON listing.
 
 use serde_json::{json, Map, Value};
-
-use crate::metadata::SCHEMA;
+use xotero_model::metadata::SCHEMA;
 
 #[derive(Clone, Copy)]
 pub struct LinkBases<'a> {

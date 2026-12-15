@@ -555,9 +555,9 @@ mod body_tests {
         use axum::Router;
         use serde_json::{json, Value};
         use tower::ServiceExt;
+        use xotero_model::metadata::SCHEMA_JSON;
 
         use super::test_router;
-        use crate::metadata::SCHEMA_JSON;
 
         async fn get(router: &Router, path: &str) -> Response {
             router

@@ -7,18 +7,6 @@ pub(crate) fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 32 && key.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// A Zotero object key: exactly 8 chars from a base32 alphabet (digits 2-9 and
-/// A-Z without the ambiguous `0`/`1`/`O`). The client rejects anything else
-/// ("key is not valid") and queues it, so reject a malformed key at the API
-/// boundary rather than let it sync and break the client. Object keys only —
-/// settings keys are arbitrary names handled on a separate path.
-pub(crate) fn valid_object_key(key: &str) -> bool {
-    key.len() == 8
-        && key
-            .bytes()
-            .all(|b| b"23456789ABCDEFGHIJKLMNPQRSTUVWXYZ".contains(&b))
-}
-
 pub(crate) fn is_attachment_permission_path(path: &str) -> bool {
     let mut segments = path.split('/');
     if segments.next() != Some("") {

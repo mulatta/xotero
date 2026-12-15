@@ -3055,6 +3055,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "xotero-model",
 ]
 
 [[package]]
@@ -3069,6 +3070,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "xotero-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

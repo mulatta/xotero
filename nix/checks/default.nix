@@ -121,6 +121,8 @@ in
           ../../integration
           ../../xotero/Cargo.toml
           ../../xotero/src
+          ../../xotero-model/Cargo.toml
+          ../../xotero-model/src
         ]
       );
     };

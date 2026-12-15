@@ -3,13 +3,15 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
-use time::{macros::format_description, OffsetDateTime, UtcDateTime};
+use xotero_model::validation::{
+    is_embedded_image, item_date, normalize_link_mode, parent_type_refusal,
+    validate_item_collections, validate_item_type, Rejection,
+};
 
 use crate::domain::{LibraryAccess, LibraryId};
 use crate::envelope::{
     is_trashed, AttachmentFile, BestAttachment, Children, ItemAuthors, Library, LibraryKind,
 };
-use crate::metadata::{LINK_MODES, SCHEMA};
 use crate::query::{
     Direction, Format, ItemQuery, ListKind, Listing, Parent, QMode, Sort, TrashFilter,
 };
@@ -24,10 +26,6 @@ fn object_json(row: PgRow, kind: &str) -> Value {
         "version": version,
         "data": read_data(kind, row.get("data"), version),
     })
-}
-
-fn is_embedded_image(data: &Value) -> bool {
-    data["itemType"] == "attachment" && data["linkMode"] == "embedded_image"
 }
 
 fn normalize_data(kind: &str, data: &mut Value) {
@@ -789,10 +787,7 @@ pub enum FailureData {
 }
 
 enum WriteRefusal {
-    Item(&'static str),
-    InvalidItemField(&'static str, Value),
-    InvalidDate(&'static str, Value),
-    Invalid(&'static str),
+    Rejected(Rejection),
     Missing(String),
     Itself(String),
     ImageParentSelf(String),
@@ -800,37 +795,16 @@ enum WriteRefusal {
     InvalidImageParent(String),
 }
 
-fn field_value(value: Value) -> String {
-    match value {
-        Value::String(text) => text,
-        Value::Number(number) => number.to_string(),
-        Value::Bool(true) => "1".into(),
-        _ => String::new(),
+impl From<Rejection> for WriteRefusal {
+    fn from(rejection: Rejection) -> Self {
+        Self::Rejected(rejection)
     }
 }
 
 impl WriteRefusal {
     fn failure(self, key: Option<String>) -> BatchFailure {
         let (code, message, data) = match self {
-            Self::Item(message) => (400, message.into(), None),
-            Self::InvalidItemField(field, value) => (
-                400,
-                format!("'{}' is not a valid {field}", field_value(value)),
-                None,
-            ),
-            Self::InvalidDate(field, value) => {
-                let value = field_value(value);
-                (
-                    400,
-                    format!("'{field}' must be in ISO 8601 or UTC 'YYYY-MM-DD hh:mm:ss' format ({value})"),
-                    None,
-                )
-            }
-            Self::Invalid(kind) => (
-                400,
-                format!("'parentCollection' must be a collection key or FALSE ({kind})"),
-                None,
-            ),
+            Self::Rejected(rejection) => (400, rejection.message(), None),
             Self::Missing(parent) => (
                 409,
                 format!("Parent collection {parent} not found"),
@@ -862,18 +836,6 @@ impl WriteRefusal {
             data,
         }
     }
-}
-
-fn parent_type_refusal(fields: &Map<String, Value>) -> Option<WriteRefusal> {
-    let kind = match fields.get("parentCollection")? {
-        Value::Null | Value::Bool(false) | Value::String(_) => return None,
-        Value::Bool(true) => "boolean",
-        Value::Number(number) if number.is_f64() => "double",
-        Value::Number(_) => "integer",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    };
-    Some(WriteRefusal::Invalid(kind))
 }
 
 /// Upstream `Zotero_Collection::save` refuses a missing parent and lifts a descendant chosen as parent.
@@ -955,31 +917,31 @@ async fn validate_parent(
     if previous.is_some_and(|item| item["itemType"] != data["itemType"])
         && would_orphan_children(conn, library_id, key, data).await?
     {
-        return Ok(Err(WriteRefusal::Item(
+        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
             "Cannot change item type while it has incompatible children",
-        )));
+        ))));
     }
     if !is_embedded_image(data) {
         return Ok(Ok(None));
     }
     let existing = previous.filter(|item| is_embedded_image(item));
     if existing.is_some_and(|image| image["parentItem"] != data["parentItem"]) {
-        return Ok(Err(WriteRefusal::Item(
+        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
             "Cannot change parent item of embedded-image attachment",
-        )));
+        ))));
     }
     let Some(parent) = data["parentItem"].as_str().filter(|key| !key.is_empty()) else {
-        return Ok(Err(WriteRefusal::Item(
+        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
             "Embedded-image attachment must have a parent item",
-        )));
+        ))));
     };
     if !data["contentType"]
         .as_str()
         .is_some_and(|value| value.starts_with("image/"))
     {
-        return Ok(Err(WriteRefusal::Item(
+        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
             "Embedded-image attachment must have an image content type",
-        )));
+        ))));
     }
     if existing.is_some() {
         return Ok(Ok(None));
@@ -1121,99 +1083,6 @@ async fn write_snapshot(
     .await
 }
 
-fn validate_item_type(data: &mut Value, complete: bool) -> Result<(), WriteRefusal> {
-    match data.get("itemType") {
-        None | Some(Value::Null) if complete => {
-            return Err(WriteRefusal::Item("'itemType' property not provided"));
-        }
-        Some(Value::String(name)) if !SCHEMA.has_item_type(name) => {
-            return Err(WriteRefusal::InvalidItemField(
-                "itemType",
-                data["itemType"].take(),
-            ));
-        }
-        None | Some(Value::String(_)) => {}
-        Some(_) => return Err(WriteRefusal::Item("'itemType' must be a string")),
-    }
-    Ok(())
-}
-
-fn normalize_link_mode(
-    data: &mut Value,
-    previous: Option<&Value>,
-    replace: bool,
-) -> Result<(), WriteRefusal> {
-    if data["itemType"] == "attachment"
-        && data["linkMode"].is_null()
-        && (replace || previous.is_none_or(|item| item["linkMode"].is_null()))
-    {
-        return Err(WriteRefusal::Item("'linkMode' property not provided"));
-    }
-    if let Some(mode) = data.get_mut("linkMode") {
-        let Some(name) = mode.as_str().and_then(|name| {
-            LINK_MODES
-                .iter()
-                .find(|valid| valid.eq_ignore_ascii_case(name))
-        }) else {
-            return Err(WriteRefusal::InvalidItemField("linkMode", mode.take()));
-        };
-        if *mode != *name {
-            *mode = Value::from(*name);
-        }
-        if let Some(item) = previous {
-            if item["itemType"] == "attachment" && *mode != item["linkMode"] {
-                return Err(WriteRefusal::Item("Cannot change attachment linkMode"));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_item_collections(
-    fields: &Value,
-    previous: Option<&Value>,
-    replace: bool,
-) -> Result<(), WriteRefusal> {
-    match fields.get("parentItem") {
-        None | Some(Value::Bool(false)) => {}
-        Some(Value::Null)
-            if !replace && previous.is_some_and(|item| item["parentItem"].is_string()) => {}
-        _ => {
-            return Err(WriteRefusal::Item(
-                "Child items cannot be assigned to collections",
-            ))
-        }
-    }
-    for item in previous.into_iter().chain([fields]) {
-        if item["itemType"] == "annotation" {
-            return Err(WriteRefusal::Item("Annotation must have a parent item"));
-        }
-        if is_embedded_image(item) {
-            return Err(WriteRefusal::Item(
-                "Cannot change parent item of embedded-image attachment",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn item_date(value: &str) -> Option<String> {
-    let sql = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
-    let utc = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
-    let offset = format_description!(
-        "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory][optional [:]][offset_minute]"
-    );
-    let date = match value.as_bytes().get(10)? {
-        b' ' => UtcDateTime::parse(value, sql).ok()?,
-        b'T' if value.ends_with('Z') => UtcDateTime::parse(value, utc).ok()?,
-        b'T' => OffsetDateTime::parse(value, offset)
-            .ok()?
-            .checked_to_utc()?,
-        _ => return None,
-    };
-    date.format(utc).ok()
-}
-
 struct ObjectUpdate {
     data: Value,
     content_changed: bool,
@@ -1228,7 +1097,7 @@ fn updated_data(
 ) -> Result<ObjectUpdate, WriteRefusal> {
     if kind == "collection" {
         if let Some(refusal) = parent_type_refusal(&fields) {
-            return Err(refusal);
+            return Err(refusal.into());
         }
     }
     let mut data = Value::Object(fields);
@@ -1248,7 +1117,7 @@ fn updated_data(
         for field in ["dateAdded", "dateModified"] {
             if let Some(value) = fields.get_mut(field) {
                 let Some(date) = value.as_str().and_then(item_date) else {
-                    return Err(WriteRefusal::InvalidDate(field, value.take()));
+                    return Err(Rejection::InvalidDate(field, value.take()).into());
                 };
                 *value = date.into();
             }

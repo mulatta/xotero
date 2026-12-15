@@ -4,9 +4,9 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-pub(crate) const SCHEMA_JSON: &[u8] = include_bytes!(env!("XOTERO_SCHEMA"));
+pub const SCHEMA_JSON: &[u8] = include_bytes!(env!("XOTERO_SCHEMA"));
 
-pub(crate) static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
+pub static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     Schema::parse(SCHEMA_JSON).unwrap_or_else(|error| panic!("embedded Zotero schema: {error}"))
 });
 
@@ -22,8 +22,8 @@ const ANNOTATION_TYPES: [&str; 6] = ["highlight", "note", "image", "ink", "under
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Schema {
-    pub(crate) version: u64,
+pub struct Schema {
+    pub version: u64,
     item_types: Vec<ItemType>,
     locales: HashMap<String, Strings>,
 }
@@ -58,7 +58,7 @@ struct Strings {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Invalid(pub(crate) String);
+pub struct Invalid(pub String);
 
 fn localized<'a>(strings: &'a HashMap<String, String>, name: &'a str) -> &'a str {
     strings.get(name).map_or(name, String::as_str)
@@ -149,7 +149,7 @@ impl Schema {
         self.item_type(name).is_some()
     }
 
-    pub(crate) fn primary_creator_type(&self, item_type: &str) -> Option<&str> {
+    pub fn primary_creator_type(&self, item_type: &str) -> Option<&str> {
         self.item_type(item_type)?
             .creator_types
             .iter()
@@ -169,7 +169,7 @@ impl Schema {
 
     /// Every type except attachments and annotations, which clients create
     /// through their own flows.
-    pub(crate) fn item_types_list(&self, locale: Option<&str>) -> Value {
+    pub fn item_types_list(&self, locale: Option<&str>) -> Value {
         let strings = &self.strings(locale).item_types;
         sorted_rows(
             "itemType",
@@ -181,7 +181,7 @@ impl Schema {
     }
 
     /// Each field some type lists, once. Base-only fields never appear.
-    pub(crate) fn item_fields(&self, locale: Option<&str>) -> Value {
+    pub fn item_fields(&self, locale: Option<&str>) -> Value {
         let strings = &self.strings(locale).fields;
         let mut seen = std::collections::HashSet::new();
         sorted_rows(
@@ -195,7 +195,7 @@ impl Schema {
     }
 
     /// The type's fields in schema order.
-    pub(crate) fn item_type_fields(
+    pub fn item_type_fields(
         &self,
         name: Option<&str>,
         locale: Option<&str>,
@@ -210,7 +210,7 @@ impl Schema {
     }
 
     /// The primary creator type first, the rest by localized name.
-    pub(crate) fn item_type_creator_types(
+    pub fn item_type_creator_types(
         &self,
         name: Option<&str>,
         locale: Option<&str>,
@@ -239,7 +239,7 @@ impl Schema {
     }
 
     /// The new-item template for `GET /items/new`, with dataserver's key order.
-    pub(crate) fn template(
+    pub fn template(
         &self,
         item_type: Option<&str>,
         link_mode: Option<&str>,
@@ -363,7 +363,7 @@ impl Schema {
 }
 
 /// Creator name parts. dataserver hard-codes these and ignores the locale.
-pub(crate) fn creator_fields() -> Value {
+pub fn creator_fields() -> Value {
     json!([
         { "field": "firstName", "localized": "First" },
         { "field": "lastName", "localized": "Last" },
