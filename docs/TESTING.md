@@ -356,8 +356,27 @@ probes run only when you build them:
 nix build --no-link -L .#checks.x86_64-linux.integration.perf
 ```
 
-Each probe prints one line per request shape with 30 samples and the p95,
-minimum, and maximum in milliseconds. The sandbox PostgreSQL runs with
+Each of these probes prints one line per request shape with 30 samples and
+the p95, minimum, and maximum in milliseconds.
+
+The file upload probe departs from the procedure, because a sample moves up
+to 256 MiB. It times the authorization, the POST to the bucket and the
+registration separately for 1 MiB, 32 MiB and 256 MiB, with one warm-up and
+31, 11 and 5 samples, and prints the minimum, median and maximum of each.
+Every sample uploads bytes that no earlier sample uploaded. Two runs of one
+revision before the [upload change](ROADMAP.md#upload-verification-in-the-bucket)
+gave these medians, with registration differing by at most 3% between the
+runs.
+
+| Size | Authorization | POST to the bucket | Registration |
+| --- | --- | --- | --- |
+| 1 MiB | 1.2 ms | 21 ms | 33 ms |
+| 32 MiB | 1.0 to 1.2 ms | 124 ms | 163 to 168 ms |
+| 256 MiB | 1.2 to 1.4 ms | 730 to 739 ms | 979 to 981 ms |
+
+Registration grows by about 3.7 ms for each MiB. Which part of it sets that
+rate, the copy in the bucket or the read that checks the MD5, was not
+profiled. The sandbox PostgreSQL runs with
 `fsync=off`, so compare probe lines only with other probe lines. Nix runs a
 derivation once. Before you repeat a run of the same revision, delete its
 output:

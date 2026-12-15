@@ -430,7 +430,8 @@ prototype branch and is not merged.
   answers `AccessDenied`. The gateway is a Cargo git dependency of the
   RustFS package, so check first that its vendored source can be patched.
 - [ ] Measure registration time for a large file before and after the
-  change.
+  change. The [upload probe](TESTING.md#performance-comparisons) holds the
+  time before: 979 to 981 ms for 256 MiB.
 - [ ] Measure how long Web Library waits between the authorization and
   the start of its POST. Set the longest time a request body may take on
   the way to the bucket. The policy lifetime and the cleanup margin come

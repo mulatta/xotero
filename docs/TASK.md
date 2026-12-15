@@ -54,8 +54,8 @@ The upload change follows the
    the cases that the upload path relies on.
 2. Done. File storage takes the authority locks through the one
    implementation.
-3. Measure registration time for a large file, and the time Web Library
-   takes from the authorization to the start of its POST.
+3. Measure the time Web Library takes from the authorization to the
+   start of its POST. The registration time for a large file is measured.
 4. Done. [ADR 0007](adr/0007-bucket-verified-uploads.md) replaces
    ADR 0003 with the decisions of the upload plan and the trust boundary
    of shared objects.
