@@ -16,7 +16,27 @@ let
   s3Port = 19000;
   origin = "https://localhost:${toString uiPort}";
   apiOrigin = "https://localhost:${toString apiPort}";
-  password = pkgs.writeText "xotero-demo-password" "xotero demo reader";
+  passwordText = "xotero demo reader";
+  password = pkgs.writeText "xotero-demo-password" passwordText;
+
+  notice = pkgs.writeText "xotero-demo-notice" ''
+
+    xotero demo
+    Open ${origin}/ and sign in as reader with the password "${passwordText}".
+    The browser asks you to accept the self-signed certificate on ${toString uiPort} and on ${toString apiPort}.
+    When the demo runs on another machine, forward its ${toString uiPort} (pages), ${toString apiPort} (API) and ${toString s3Port} (object storage) first:
+      ssh -L ${toString uiPort}:127.0.0.1:${toString uiPort} -L ${toString apiPort}:127.0.0.1:${toString apiPort} -L ${toString s3Port}:127.0.0.1:${toString s3Port} <host> -N
+    Ctrl+C shuts the demo down. Ctrl+A X stops QEMU at once.
+    xotero's log follows.
+
+  '';
+
+  console = pkgs.writeShellScript "xotero-demo-console" ''
+    trap : INT
+    cat ${notice}
+    journalctl --follow --all --no-pager --output=cat --unit=xotero.service
+    systemctl poweroff
+  '';
 
   certificate = pkgs.runCommand "xotero-demo-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir "$out"
@@ -76,6 +96,11 @@ in
     s3Port
   ];
   services.getty.autologinUser = "root";
+  programs.bash.loginShellInit = ''
+    if [ "$(tty)" = /dev/ttyS0 ]; then
+      exec ${console}
+    fi
+  '';
   environment.systemPackages = [
     pkgs.awscli2
     pkgs.postgresql
