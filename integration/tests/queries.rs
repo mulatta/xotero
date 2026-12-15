@@ -346,7 +346,7 @@ async fn convenience_listings_scope_top_trash_collections_and_tags() {
              "tags": [{"tag": "childtag"}]},
             {"key": "TRASHED3", "itemType": "book", "title": "Gone", "deleted": 1,
              "collections": ["CQLLXXXX"]},
-            {"key": "TQPFALS3", "itemType": "book", "title": "pf", "parentItem": false},
+            {"key": "TQPFALS3", "itemType": "book", "title": "pf"},
             {"key": "ELSEITM3", "itemType": "book", "title": "Other Book",
              "collections": ["CQLLYYYY"], "tags": [{"tag": "other"}]},
         ]),

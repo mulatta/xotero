@@ -51,8 +51,8 @@ pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard};
 pub use mutation_authority::MutationProof;
 pub use objects::{
-    child_metadata, collection_counts, delete, library_envelope, listing_snapshot, objects,
-    query_items, query_named, write, write_one, BatchFailure, BatchMetadata, BatchObject,
+    child_metadata, collection_counts, delete, key_strings, library_envelope, listing_snapshot,
+    objects, query_items, query_named, write, write_one, BatchFailure, BatchMetadata, BatchObject,
     BatchOutcome, ListedObject, ObjectMutation, SingleObjectMutation, SingleObjectWrite,
 };
 pub use settings::{delete_settings, settings, write_settings};

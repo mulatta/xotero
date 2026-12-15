@@ -3,9 +3,11 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
+use xotero_model::item::{retype, Context, ItemChange, LibraryType, Saving};
+use xotero_model::key::ObjectKey;
 use xotero_model::validation::{
-    is_embedded_image, item_date, normalize_link_mode, parent_type_refusal,
-    validate_item_collections, validate_item_type, Rejection, RejectionClass,
+    is_embedded_image, parent_type_refusal, Departure, Failure, Place, Reference, Rejection,
+    RejectionClass, Shape,
 };
 
 use crate::domain::{LibraryAccess, LibraryId};
@@ -111,14 +113,11 @@ fn order_fields(data: Value) -> Value {
     Value::Object(ordered)
 }
 
-fn generate_key() -> String {
+fn generate_key() -> ObjectKey {
     use std::io::Read;
-    const ALPHABET: &[u8] = b"23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
     let mut buf = [0u8; 8];
     let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf));
-    buf.iter()
-        .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
-        .collect()
+    ObjectKey::from_random(buf)
 }
 
 pub enum ObjectMutation<T> {
@@ -133,6 +132,7 @@ pub enum SingleObjectWrite {
         version: Option<i64>,
         fields: Map<String, Value>,
         replace: bool,
+        keyed: bool,
     },
     Delete {
         version: i64,
@@ -263,7 +263,7 @@ pub(super) fn push_item_filters(
 
     if let Some(keys) = &q.item_keys {
         sql.push(" and key = any(")
-            .push_bind(keys.clone())
+            .push_bind(key_strings(keys))
             .push(")");
     }
 
@@ -400,7 +400,7 @@ impl ListedObject {
         conn: &mut PgConnection,
         library_id: LibraryId,
         kind: ListKind,
-        key: &str,
+        key: ObjectKey,
         include_notes: bool,
         with_data: bool,
     ) -> sqlx::Result<Option<Self>> {
@@ -413,7 +413,7 @@ impl ListedObject {
         let row = sqlx::query(&sql)
             .bind(library_id.get())
             .bind(kind)
-            .bind(key)
+            .bind(key.as_str())
             .bind(include_notes)
             .fetch_optional(conn)
             .await?;
@@ -497,6 +497,10 @@ async fn fetch_page(
     Ok((objects, total))
 }
 
+pub fn key_strings(keys: &[ObjectKey]) -> Vec<String> {
+    keys.iter().map(ToString::to_string).collect()
+}
+
 fn order_by_key_list(sql: &mut QueryBuilder<'_, Postgres>, keys: &[String], direction: Direction) {
     sql.push("array_position(")
         .push_bind(keys.to_vec())
@@ -522,7 +526,7 @@ pub async fn query_items(
     library_id: LibraryId,
     q: &ItemQuery,
     include_notes: bool,
-    children: Option<(&str, &'static [&'static str])>,
+    children: Option<(ObjectKey, &'static [&'static str])>,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
@@ -530,7 +534,7 @@ pub async fn query_items(
         &q.listing,
         |sql| {
             if let (Sort::ItemKeyList, Some(keys)) = (q.listing.sort, &q.item_keys) {
-                order_by_key_list(sql, keys, q.listing.direction);
+                order_by_key_list(sql, &key_strings(keys), q.listing.direction);
             } else if q.listing.sort == Sort::AddedBy {
                 order_by_adder(sql, library_id, &q.listing);
             } else {
@@ -549,7 +553,7 @@ pub async fn query_items(
             push_item_filters(sql, library_id, q, include_notes);
             if let Some((parent, types)) = children {
                 sql.push(" and data->>'parentItem' = ")
-                    .push_bind(parent.to_owned())
+                    .push_bind(parent.to_string())
                     .push(" and item_type = any(")
                     .push_bind(types)
                     .push(")");
@@ -568,7 +572,7 @@ pub async fn query_named(
     listing: &Listing,
     name_q: Option<&str>,
     keys: Option<&[String]>,
-    parent: Parent<'_>,
+    parent: Parent,
 ) -> sqlx::Result<(Vec<ListedObject>, i64)> {
     fetch_page(
         conn,
@@ -595,7 +599,7 @@ pub async fn query_named(
                 }
                 Parent::Key(parent) => {
                     sql.push(" and data->>'parentCollection' = ")
-                        .push_bind(parent.to_owned());
+                        .push_bind(parent.to_string());
                 }
             }
             if let Some(keys) = keys {
@@ -764,7 +768,7 @@ pub async fn child_metadata(
 }
 
 pub struct BatchObject {
-    pub key: Option<String>,
+    pub key: Option<ObjectKey>,
     pub version: Option<i64>,
     pub fields: Map<String, Value>,
 }
@@ -780,24 +784,36 @@ pub struct BatchFailure {
 }
 
 #[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(untagged)]
 pub enum FailureData {
-    Collection(String),
-    ParentItem(String),
+    Collection {
+        collection: String,
+    },
+    ParentItem {
+        #[serde(rename = "parentItem")]
+        parent_item: String,
+    },
+    Field {
+        field: &'static str,
+        value: String,
+    },
+    Tag {
+        tag: String,
+    },
 }
 
-enum WriteRefusal {
-    Rejected(Rejection),
-    Missing(String),
-    Itself(String),
-    ImageParentSelf(String),
-    MissingImageParent(String),
-    InvalidImageParent(String),
-}
-
-impl From<Rejection> for WriteRefusal {
-    fn from(rejection: Rejection) -> Self {
-        Self::Rejected(rejection)
+impl From<Reference> for FailureData {
+    fn from(reference: Reference) -> Self {
+        match reference {
+            Reference::Collection(collection) => Self::Collection { collection },
+            Reference::ParentItem(parent_item) => Self::ParentItem { parent_item },
+            Reference::Field { field, value } => Self::Field { field, value },
+            Reference::Tag(tag) => Self::Tag { tag },
+            Reference::Creator(value) => Self::Field {
+                field: "creator",
+                value,
+            },
+        }
     }
 }
 
@@ -809,40 +825,28 @@ fn status(class: RejectionClass) -> u16 {
     }
 }
 
-impl WriteRefusal {
-    fn failure(self, key: Option<String>) -> BatchFailure {
-        let (code, message, data) = match self {
-            Self::Rejected(rejection) => (status(rejection.class()), rejection.message(), None),
-            Self::Missing(parent) => (
-                409,
-                format!("Parent collection {parent} not found"),
-                Some(FailureData::Collection(parent)),
-            ),
-            Self::ImageParentSelf(key) => {
-                (400, format!("Item {key} cannot be a child of itself"), None)
-            }
-            Self::MissingImageParent(parent) => (
-                409,
-                format!("Parent item {parent} not found"),
-                Some(FailureData::ParentItem(parent)),
-            ),
-            Self::InvalidImageParent(parent) => (
-                409,
-                "Parent item cannot be a note or attachment".into(),
-                Some(FailureData::ParentItem(parent)),
-            ),
-            Self::Itself(collection) => (
-                400,
-                format!("Collection {collection} cannot be a child of itself"),
-                None,
-            ),
-        };
-        BatchFailure {
-            key,
-            code,
-            message,
-            data,
-        }
+fn library_type(access: &LibraryAccess) -> LibraryType {
+    if access.group_id.is_none() {
+        LibraryType::User
+    } else {
+        LibraryType::Group
+    }
+}
+
+fn rejected(rejection: Rejection, key: Option<ObjectKey>) -> BatchFailure {
+    let code = status(rejection.class());
+    tracing::info!(
+        code,
+        class = ?rejection.class(),
+        departure = rejection.departure().map(Departure::name),
+        key = key.as_ref().map(ObjectKey::as_str),
+        "write rejected"
+    );
+    BatchFailure {
+        key: key.map(|key| key.to_string()),
+        code,
+        data: rejection.reference().map(FailureData::from),
+        message: rejection.message(),
     }
 }
 
@@ -853,7 +857,7 @@ async fn collection_parent(
     key: &str,
     previous: Option<&Value>,
     object: &Value,
-) -> sqlx::Result<Result<Option<String>, WriteRefusal>> {
+) -> sqlx::Result<Result<Option<String>, Rejection>> {
     let parent = match &object["parentCollection"] {
         Value::String(parent)
             if previous.map(|data| &data["parentCollection"])
@@ -864,7 +868,7 @@ async fn collection_parent(
         _ => return Ok(Ok(None)),
     };
     if previous.is_some() && parent == key {
-        return Ok(Err(WriteRefusal::Itself(key.into())));
+        return Ok(Err(Rejection::CollectionOfItself(key.into())));
     }
     let ancestors: Vec<Option<String>> = sqlx::query_scalar(
         "with recursive up(key, parent) as ( \
@@ -881,7 +885,7 @@ async fn collection_parent(
     .fetch_all(conn)
     .await?;
     if ancestors.is_empty() {
-        return Ok(Err(WriteRefusal::Missing(parent.clone())));
+        return Ok(Err(Rejection::MissingParentCollection(parent.clone())));
     }
     let below = ancestors
         .iter()
@@ -914,62 +918,269 @@ async fn validate_parent(
     kind: &str,
     key: &str,
     previous: Option<&Value>,
-    data: &Value,
-) -> sqlx::Result<Result<Option<String>, WriteRefusal>> {
-    if kind == "collection" {
-        return collection_parent(conn, library_id, key, previous, data).await;
+    object: &ObjectUpdate,
+) -> sqlx::Result<Result<Option<String>, Rejection>> {
+    let data = &object.data;
+    match kind {
+        "collection" => collection_parent(conn, library_id, key, previous, data).await,
+        "item" => Ok(
+            item_references(conn, library_id, key, previous, data, &object.saving)
+                .await?
+                .map(|()| None),
+        ),
+        _ => Ok(Ok(None)),
     }
-    if kind != "item" {
-        return Ok(Ok(None));
+}
+
+fn parent_key(value: &Value) -> Option<String> {
+    match value {
+        Value::String(key) if !key.is_empty() => Some(key.clone()),
+        Value::Number(key) if key.is_u64() => Some(key.to_string()),
+        _ => None,
     }
-    if previous.is_some_and(|item| item["itemType"] != data["itemType"])
-        && would_orphan_children(conn, library_id, key, data).await?
-    {
-        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
-            "Cannot change item type while it has incompatible children",
-        ))));
+}
+
+#[derive(sqlx::FromRow)]
+struct ParentRow {
+    item_type: Option<String>,
+    parent: Option<Value>,
+    link_mode: Option<String>,
+    content_type: Option<String>,
+}
+
+impl ParentRow {
+    fn regular(&self) -> bool {
+        !matches!(
+            self.item_type.as_deref(),
+            Some("note" | "attachment" | "annotation")
+        )
     }
-    if !is_embedded_image(data) {
-        return Ok(Ok(None));
+
+    fn file_attachment(&self) -> bool {
+        self.item_type.as_deref() == Some("attachment")
+            && self.link_mode.as_deref() != Some("linked_url")
     }
-    let existing = previous.filter(|item| is_embedded_image(item));
-    if existing.is_some_and(|image| image["parentItem"] != data["parentItem"]) {
-        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
-            "Cannot change parent item of embedded-image attachment",
-        ))));
+
+    fn file_of(&self, content_types: &[&str]) -> bool {
+        self.file_attachment()
+            && self
+                .content_type
+                .as_deref()
+                .is_some_and(|content_type| content_types.contains(&content_type))
     }
-    let Some(parent) = data["parentItem"].as_str().filter(|key| !key.is_empty()) else {
-        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
-            "Embedded-image attachment must have a parent item",
-        ))));
-    };
-    if !data["contentType"]
-        .as_str()
-        .is_some_and(|value| value.starts_with("image/"))
-    {
-        return Ok(Err(WriteRefusal::Rejected(Rejection::Item(
-            "Embedded-image attachment must have an image content type",
-        ))));
-    }
-    if existing.is_some() {
-        return Ok(Ok(None));
-    }
-    if key == parent {
-        return Ok(Err(WriteRefusal::ImageParentSelf(key.into())));
-    }
-    let valid: Option<bool> = sqlx::query_scalar(
-        "select item_type is not null and item_type not in ('attachment', 'annotation')
+}
+
+async fn parent_row(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    key: &str,
+) -> sqlx::Result<Option<ParentRow>> {
+    sqlx::query_as(
+        "select item_type, data->'parentItem' as parent, data->>'linkMode' as link_mode,
+         data->>'contentType' as content_type
          from object where library_id = $1 and kind = 'item' and key = $2",
     )
     .bind(library_id.get())
-    .bind(parent)
+    .bind(key)
     .fetch_optional(conn)
-    .await?;
-    Ok(match valid {
-        Some(true) => Ok(None),
-        Some(false) => Err(WriteRefusal::InvalidImageParent(parent.into())),
-        None => Err(WriteRefusal::MissingImageParent(parent.into())),
-    })
+    .await
+}
+
+const PDF: &str = "application/pdf";
+const EPUB: &str = "application/epub+zip";
+const HTML: &str = "text/html";
+
+async fn item_references(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    key: &str,
+    previous: Option<&Value>,
+    data: &Value,
+    saving: &Saving,
+) -> sqlx::Result<Result<(), Rejection>> {
+    if previous.is_some_and(|item| item["itemType"] != data["itemType"])
+        && would_orphan_children(conn, library_id, key, data).await?
+    {
+        return Ok(Err(Rejection::Item(
+            "Cannot change item type while it has incompatible children",
+        )));
+    }
+    let new = previous.is_none();
+    let kind = data["itemType"].as_str().unwrap_or_default();
+    let image = is_embedded_image(data);
+    let parent = parent_key(&data["parentItem"]);
+    let parent_changed = previous.is_none_or(|item| item["parentItem"] != data["parentItem"]);
+    if image {
+        if parent_changed && previous.is_some_and(is_embedded_image) {
+            return Ok(Err(Rejection::Item(
+                "Cannot change parent item of embedded-image attachment",
+            )));
+        }
+        if parent.is_none() {
+            return Ok(Err(Rejection::Item(
+                "Embedded-image attachment must have a parent item",
+            )));
+        }
+        if !data["contentType"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("image/"))
+        {
+            return Ok(Err(Rejection::Item(
+                "Embedded-image attachment must have an image content type",
+            )));
+        }
+    }
+    if kind == "annotation" && parent.is_none() {
+        return Ok(Err(Rejection::Item(if new {
+            "Annotation item must have a parent item"
+        } else {
+            "Annotation must have a parent item"
+        })));
+    }
+    if let Some(parent) = parent.as_deref().filter(|_| parent_changed) {
+        let Some(row) = parent_row(conn, library_id, parent).await? else {
+            return Ok(Err(Rejection::MissingParentItem(parent.into())));
+        };
+        if let Some(rejection) = parent_refusal(&row, parent, kind, image, new, data) {
+            return Ok(Err(rejection));
+        }
+    }
+    if kind == "annotation" {
+        if let Some(rejection) = sort_index_refusal(conn, library_id, previous, data).await? {
+            return Ok(Err(rejection));
+        }
+        if let Some(rejection) = saving.annotation_refusal() {
+            return Ok(Err(rejection));
+        }
+    }
+    let before: Vec<&Value> = previous
+        .and_then(|item| item["collections"].as_array())
+        .map(|keys| keys.iter().collect())
+        .unwrap_or_default();
+    for collection in data["collections"].as_array().into_iter().flatten() {
+        if before.contains(&collection) {
+            continue;
+        }
+        let Some(collection) = parent_key(collection) else {
+            continue;
+        };
+        let exists: bool = sqlx::query_scalar(
+            "select exists (select from object
+             where library_id = $1 and kind = 'collection' and key = $2)",
+        )
+        .bind(library_id.get())
+        .bind(&collection)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !exists {
+            return Ok(Err(Rejection::MissingCollection(collection)));
+        }
+    }
+    Ok(saving.tag_refusal().map_or(Ok(()), Err))
+}
+
+fn parent_refusal(
+    row: &ParentRow,
+    parent: &str,
+    kind: &str,
+    image: bool,
+    new: bool,
+    data: &Value,
+) -> Option<Rejection> {
+    match kind {
+        "note" if !row.regular() => Some(Rejection::WrongParentItem(parent.into())),
+        "attachment" if !image && row.parent.as_ref().and_then(parent_key).is_some() => {
+            let what = if new { "item" } else { "attachment" };
+            Some(Rejection::Input(format!(
+                "Parent item {parent} cannot be a child {what}"
+            )))
+        }
+        "attachment" if !(row.regular() || image && row.item_type.as_deref() == Some("note")) => {
+            Some(Rejection::WrongParentItem(parent.into()))
+        }
+        "annotation" => {
+            let annotation = data["annotationType"].as_str().unwrap_or_default();
+            let text = matches!(annotation, "note" | "highlight" | "underline");
+            let allowed: &[&str] = if text { &[PDF, EPUB, HTML] } else { &[PDF] };
+            if !new {
+                return (!row.file_of(allowed)).then(|| {
+                    Rejection::Input(format!(
+                        "Parent item of {annotation} annotation must be a PDF attachment"
+                    ))
+                });
+            }
+            if !row.file_attachment() {
+                return Some(Rejection::Input(format!(
+                    "Parent item {parent} of annotation must be a file attachment"
+                )));
+            }
+            if row.file_of(allowed) {
+                return None;
+            }
+            Some(Rejection::Input(if text {
+                format!("Parent item {parent} of {annotation} annotation must be a PDF attachment")
+            } else {
+                format!("Parent attachment {parent} of {annotation} annotation must be a PDF")
+            }))
+        }
+        _ => None,
+    }
+}
+
+async fn sort_index_refusal(
+    conn: &mut PgConnection,
+    library_id: LibraryId,
+    previous: Option<&Value>,
+    data: &Value,
+) -> sqlx::Result<Option<Rejection>> {
+    let Some(index) = data.get("annotationSortIndex") else {
+        return Ok(None);
+    };
+    if previous.is_some_and(|item| item.get("annotationSortIndex") == Some(index)) {
+        return Ok(None);
+    }
+    let Some(parent) = parent_key(&data["parentItem"]) else {
+        return Ok(None);
+    };
+    let Some(row) = parent_row(conn, library_id, &parent).await? else {
+        return Ok(None);
+    };
+    if let Some(shape) = Shape::of(index) {
+        let checked = row.file_of(&[PDF, EPUB, HTML]);
+        return Ok(checked.then(|| {
+            Rejection::Failure(Failure::Unexpected {
+                shape,
+                place: Place::Property("annotationSortIndex".into()),
+            })
+        }));
+    }
+    let index = match index {
+        Value::String(index) => index.clone(),
+        Value::Number(index) => index.to_string(),
+        Value::Bool(true) => "1".into(),
+        _ => String::new(),
+    };
+    let digits = |part: &str, lengths: &[usize]| {
+        lengths.contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let groups = |lengths: &[usize]| {
+        let parts: Vec<&str> = index.split('|').collect();
+        parts.len() == lengths.len()
+            && parts
+                .iter()
+                .zip(lengths)
+                .all(|(part, length)| digits(part, &[*length]))
+    };
+    let suffix = if row.file_of(&[PDF]) {
+        (!groups(&[5, 6, 5])).then_some("")
+    } else if row.file_of(&[EPUB]) {
+        (!groups(&[5, 8])).then_some(" for EPUB annotation")
+    } else if row.file_of(&[HTML]) {
+        (!digits(&index, &[7, 8])).then_some(" for HTML annotation")
+    } else {
+        None
+    };
+    Ok(suffix.map(|suffix| Rejection::Input(format!("Invalid sortIndex '{index}'{suffix}"))))
 }
 
 async fn lift_to_top(
@@ -1094,6 +1305,14 @@ async fn write_snapshot(
 struct ObjectUpdate {
     data: Value,
     content_changed: bool,
+    saving: Saving,
+}
+
+#[derive(Clone, Copy)]
+struct ItemTarget {
+    library: LibraryType,
+    key: ObjectKey,
+    keyed: bool,
 }
 
 fn updated_data(
@@ -1102,39 +1321,46 @@ fn updated_data(
     fields: Map<String, Value>,
     replace: bool,
     timestamp: Option<&str>,
-) -> Result<ObjectUpdate, WriteRefusal> {
+    target: ItemTarget,
+) -> Result<ObjectUpdate, Rejection> {
     if kind == "collection" {
-        if let Some(refusal) = parent_type_refusal(&fields) {
-            return Err(refusal.into());
+        if let Some(rejection) = parent_type_refusal(&fields) {
+            return Err(rejection);
         }
     }
+    let mut assigns_collections = false;
+    let mut retyped = None;
+    let mut saving = Saving::default();
+    let fields = if kind == "item" {
+        let change = ItemChange::parse(
+            fields,
+            Context {
+                library: target.library,
+                key: Some(target.key),
+                keyed: target.keyed,
+                stored: previous,
+                replace,
+                now: timestamp.unwrap_or_default(),
+            },
+        )?;
+        assigns_collections = change.collections().is_some_and(|keys| !keys.is_empty());
+        if let (Some(from), Some(Value::Object(stored))) = (change.retyped_from(), previous) {
+            let mut stored = stored.clone();
+            retype(&mut stored, from, change.item_type());
+            retyped = Some(stored);
+        }
+        let (fields, deferred) = change.into_parts();
+        saving = deferred;
+        fields
+    } else {
+        fields
+    };
     let mut data = Value::Object(fields);
-    if kind == "item" {
-        validate_item_type(&mut data, previous.is_none() || replace)?;
-        normalize_link_mode(&mut data, previous, replace)?;
-    }
-    let assigns_collections = kind == "item"
-        && data["collections"]
-            .as_array()
-            .is_some_and(|keys| !keys.is_empty());
-    if assigns_collections {
-        validate_item_collections(&data, previous, replace)?;
-    }
     let fields = data.as_object_mut().unwrap();
-    if kind == "item" {
-        for field in ["dateAdded", "dateModified"] {
-            if let Some(value) = fields.get_mut(field) {
-                let Some(date) = value.as_str().and_then(item_date) else {
-                    return Err(Rejection::InvalidDate(field, value.take()).into());
-                };
-                *value = date.into();
-            }
-        }
-    }
     let supplied_modified = fields.contains_key("dateModified");
     let previous = previous.and_then(Value::as_object);
-    if let Some(previous) = previous {
-        for (key, value) in previous {
+    if let Some(base) = retyped.as_ref().or(previous) {
+        for (key, value) in base {
             if !replace
                 || matches!(key.as_str(), "key" | "version")
                 || (kind == "item" && matches!(key.as_str(), "dateAdded" | "dateModified"))
@@ -1168,6 +1394,7 @@ fn updated_data(
     Ok(ObjectUpdate {
         data,
         content_changed,
+        saving,
     })
 }
 
@@ -1193,11 +1420,12 @@ pub async fn write(
     }
 
     let allow_stored_file_write = access.group_id.is_none() || access.file_write;
+    let library = library_type(&access);
     let batch: Vec<_> = batch
         .into_iter()
         .map(|entry| {
             entry.map(|object| {
-                let key = object.key.clone().unwrap_or_else(generate_key);
+                let key = object.key.unwrap_or_else(generate_key);
                 (key, object)
             })
         })
@@ -1232,17 +1460,19 @@ pub async fn write(
     let mut child_changes = Vec::new();
     let mut written_collection_counts = HashMap::new();
     for entry in batch {
-        let (key, provided) = match entry {
+        let (target_key, provided) = match entry {
             Ok(entry) => entry,
             Err(failure) => {
                 results.push(BatchOutcome::Failed(failure));
                 continue;
             }
         };
+        let key = target_key.to_string();
         let current = existing.get(&key);
+        let provided_key = provided.key.map(|key| key.to_string());
         let failure = |code: u16, message: &str| {
             BatchOutcome::Failed(BatchFailure {
-                key: provided.key.clone(),
+                key: provided_key.clone(),
                 code,
                 message: message.into(),
                 data: None,
@@ -1279,10 +1509,15 @@ pub async fn write(
             provided.fields,
             false,
             snapshot.item_timestamp.as_deref(),
+            ItemTarget {
+                library,
+                key: target_key,
+                keyed: provided.key.is_some(),
+            },
         ) {
             Ok(object) => object,
-            Err(refusal) => {
-                results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
+            Err(rejection) => {
+                results.push(BatchOutcome::Failed(rejected(rejection, provided.key)));
                 continue;
             }
         };
@@ -1299,10 +1534,10 @@ pub async fn write(
         }
         let previous = current.map(|(_, data)| data);
         let lifted =
-            match validate_parent(&mut tx, library_id, kind, &key, previous, &update.data).await? {
+            match validate_parent(&mut tx, library_id, kind, &key, previous, &update).await? {
                 Ok(lifted) => lifted,
-                Err(refusal) => {
-                    results.push(BatchOutcome::Failed(refusal.failure(provided.key)));
+                Err(rejection) => {
+                    results.push(BatchOutcome::Failed(rejected(rejection, provided.key)));
                     continue;
                 }
             };
@@ -1460,7 +1695,7 @@ pub async fn write_one(
     pool: &PgPool,
     proof: super::MutationProof<'_>,
     kind: ListKind,
-    key: &str,
+    key: ObjectKey,
     mutation: SingleObjectWrite,
 ) -> sqlx::Result<SingleObjectMutation> {
     use SingleObjectMutation::{
@@ -1475,6 +1710,13 @@ pub async fn write_one(
         return Ok(Denied);
     };
     let library_id = access.library_id;
+    let library = library_type(&access);
+    let target = ItemTarget {
+        library,
+        key,
+        keyed: matches!(mutation, SingleObjectWrite::Update { keyed: true, .. }),
+    };
+    let key = key.as_str();
     let is_item = kind == ListKind::Items;
     let kind = object_kind(kind);
     let snapshot = write_snapshot(&mut tx, library_id, kind, Some(key)).await?;
@@ -1524,9 +1766,10 @@ pub async fn write_one(
                 fields,
                 replace,
                 snapshot.item_timestamp.as_deref(),
+                target,
             ) {
                 Ok(object) => object,
-                Err(refusal) => return Ok(Rejected(refusal.failure(Some(key.into())))),
+                Err(rejection) => return Ok(Rejected(rejected(rejection, Some(target.key)))),
             };
             let unchanged = existing.as_ref() == Some(&object.data);
             Some((object, unchanged))
@@ -1542,18 +1785,10 @@ pub async fn write_one(
     }
     let lifted = match &updated {
         Some((object, false)) => {
-            match validate_parent(
-                &mut tx,
-                library_id,
-                kind,
-                key,
-                existing.as_ref(),
-                &object.data,
-            )
-            .await?
+            match validate_parent(&mut tx, library_id, kind, key, existing.as_ref(), object).await?
             {
                 Ok(lifted) => lifted,
-                Err(refusal) => return Ok(Rejected(refusal.failure(Some(key.into())))),
+                Err(rejection) => return Ok(Rejected(rejected(rejection, Some(target.key)))),
             }
         }
         _ => None,

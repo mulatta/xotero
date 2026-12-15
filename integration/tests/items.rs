@@ -424,13 +424,18 @@ async fn deleted_tag_feed_returns_tag_names_as_strings() {
              "tags": [{"tag": "gone-tag"}, {"tag": "keep-tag"}]},
             {"key": "NTEDEL23", "itemType": "note", "note": "visible",
              "tags": [{"tag": "gone-tag"}, {"tag": "note-only"}]},
+            {"key": "ATTDEL23", "itemType": "attachment", "linkMode": "imported_file",
+             "contentType": "application/pdf"},
             {"key": "ANNDEL23", "itemType": "annotation", "annotationType": "highlight",
-             "annotationText": "visible", "tags": [{"tag": "gone-tag"}]},
+             "parentItem": "ATTDEL23", "annotationText": "visible", "tags": [{"tag": "gone-tag"}]},
             {"key": "DELITM23", "itemType": "book", "title": "deleted"},
         ]),
     )
     .await;
-    changed(&created, &["TAGDEL23", "NTEDEL23", "ANNDEL23", "DELITM23"]);
+    changed(
+        &created,
+        &["TAGDEL23", "NTEDEL23", "ATTDEL23", "ANNDEL23", "DELITM23"],
+    );
     let writer = notes_writer(&server);
     let hidden_notes = "/items?itemKey=NTEDEL23,ANNDEL23&format=json";
 

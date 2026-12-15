@@ -796,19 +796,19 @@ async fn a_lost_commit_reply_leaves_the_committed_registration<'s>(
         .expect("server restarts on direct routes")
 }
 
-async fn conversion_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
+async fn removal_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
     let api = server.api();
     let item = ObjectKey::new("RTCNVR22");
     create_attachment(server, item).await;
-    let converted = candidate(server, item, b"conversion-bytes", None).await;
+    let removed = candidate(server, item, b"removal-bytes", None).await;
     assert_eq!(
-        register(&api, item, &converted.token).await,
+        register(&api, item, &removed.token).await,
         StatusCode::NO_CONTENT
     );
-    let conversion_url = signed(&api, item, &writer()).await;
+    let removal_url = signed(&api, item, &writer()).await;
     let (partial_version, result) = mutate(
         server,
-        json!([{"key": item.to_string(), "lastRead": 7, "title": "Converted"}]),
+        json!([{"key": item.to_string(), "lastRead": 7, "title": "Removed"}]),
     )
     .await;
     assert_eq!(result["0"]["data"]["itemType"], "attachment", "{result}");
@@ -817,59 +817,70 @@ async fn conversion_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
         server.sql(&format!(
             "select blob_key from file where library_id = {OWNER_LIBRARY} and item_key = '{item}'"
         )),
-        converted.blob
+        removed.blob
     );
-    assert_eq!(retirements(server, &[&converted.blob]), "0");
+    assert_eq!(retirements(server, &[&removed.blob]), "0");
     let url = signed(&api, item, &writer()).await;
     assert_eq!(
         download(&api, &url).await,
-        (StatusCode::OK, b"conversion-bytes".to_vec())
+        (StatusCode::OK, b"removal-bytes".to_vec())
     );
-    let conversion_start = clock(server);
-    let (conversion_version, _) = mutate(
-        server,
-        json!([{"key": item.to_string(), "itemType": "book"}]),
-    )
-    .await;
-    assert_eq!(conversion_version, partial_version + 1);
+    let removal_start = clock(server);
     assert_eq!(
-        server.sql(&format!(
-            "select version from object where library_id = {OWNER_LIBRARY} and key = '{item}'"
-        )),
-        conversion_version.to_string()
+        remove(server, &[item], StatusCode::NO_CONTENT).await,
+        partial_version
     );
     assert_eq!(file_count(server, item), "0");
     let gone = api.get(&file_path(item)).key(&writer()).send().await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND, "{gone:?}");
-    assert_eq!(retirements(server, &[&converted.blob]), "1");
-    assert_retired_after(server, &converted.blob, &conversion_start, ttl + 60);
+    assert_eq!(retirements(server, &[&removed.blob]), "1");
+    assert_retired_after(server, &removed.blob, &removal_start, ttl + 60);
     assert_eq!(
-        download(&api, &conversion_url).await,
-        (StatusCode::OK, b"conversion-bytes".to_vec())
+        download(&api, &removal_url).await,
+        (StatusCode::OK, b"removal-bytes".to_vec())
     );
+}
 
+#[tokio::test]
+async fn converting_a_stored_file_away_from_attachment_is_refused_and_keeps_the_file() {
+    let services = Services::shared().await;
+    let relay = StorageRelay::start(services.s3_endpoint());
+    let server = Server::start(services, relayed_config(&relay))
+        .await
+        .expect("server starts");
+    let api = server.api();
     let item = ObjectKey::new("RTDUPL22");
-    create_attachment(server, item).await;
-    let duplicate = candidate(server, item, b"duplicate-bytes", None).await;
+    create_attachment(&server, item).await;
+    let kept = candidate(&server, item, b"kept-bytes", None).await;
     assert_eq!(
-        register(&api, item, &duplicate.token).await,
+        register(&api, item, &kept.token).await,
         StatusCode::NO_CONTENT
     );
-    let (duplicate_version, result) = mutate(
-        server,
-        json!([
-            {"key": item.to_string(), "itemType": "book", "title": "Kept"},
-            {"key": item.to_string(), "itemType": "attachment"}
-        ]),
+    let before = registration_state(&server, item);
+    let version = server.library_version(OWNER_LIBRARY);
+    let response = spawn_items(
+        &server,
+        version,
+        &json!([{"key": item.to_string(), "itemType": "book", "title": "Kept"}]),
     )
-    .await;
-    assert_eq!(result["0"]["data"]["itemType"], "book", "{result}");
-    assert_eq!(result["1"]["data"]["itemType"], "attachment", "{result}");
-    assert_eq!(result["1"]["data"]["linkMode"], "imported_file", "{result}");
-    assert_eq!(result["0"]["version"], json!(duplicate_version - 1));
-    assert_eq!(result["1"]["version"], json!(duplicate_version));
-    assert_eq!(file_count(server, item), "0");
-    assert_eq!(retirement(server, &duplicate.blob), "queued");
+    .await
+    .expect("item write");
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    let result = response.json();
+    assert_eq!(result["failed"]["0"]["code"], 400, "{result}");
+    assert_eq!(
+        result["failed"]["0"]["message"], "Cannot change item type from 'attachment' to 'book'",
+        "{result}"
+    );
+    assert_eq!(server.library_version(OWNER_LIBRARY), version);
+    assert_eq!(registration_state(&server, item), before);
+    assert_eq!(file_count(&server, item), "1");
+    assert_eq!(retirements(&server, &[&kept.blob]), "0");
+    let url = signed(&api, item, &writer()).await;
+    assert_eq!(
+        download(&api, &url).await,
+        (StatusCode::OK, b"kept-bytes".to_vec())
+    );
 }
 
 async fn shared_bytes_wait_for_the_last_reference(
@@ -1019,8 +1030,8 @@ async fn failed_batches_restore_pointers(server: &Server<'_>) -> Batch {
     let version = mutate_refused(
         server,
         json!([
-            {"key": keys[0].to_string(), "itemType": "book"},
-            {"key": keys[1].to_string(), "itemType": "book"}
+            {"key": keys[0].to_string(), "title": "Refused"},
+            {"key": keys[1].to_string(), "title": "Refused"}
         ]),
     )
     .await;
@@ -1050,11 +1061,17 @@ async fn batch_removal_locks_every_blob_before_retiring(
         ),
     );
     let version = server.library_version(OWNER_LIBRARY);
-    let books = json!([
-        {"key": ordered[1].0, "itemType": "book"},
-        {"key": ordered[0].0, "itemType": "book"}
-    ]);
-    let mutation = spawn_items(server, version, &books);
+    let (api, path) = (
+        server.api(),
+        LIBRARY.path(&format!("/items?itemKey={},{}", ordered[1].0, ordered[0].0)),
+    );
+    let mutation = tokio::spawn(async move {
+        api.delete(&path)
+            .key(&writer())
+            .unmodified_since(version)
+            .send()
+            .await
+    });
     let waiting = lock_waiters(server, holder.pid, "pg_advisory_xact_lock", 1, &[&mutation]).await;
     let unsigned = |id: i64| id.rem_euclid(1 << 32);
     assert_eq!(
@@ -1080,8 +1097,12 @@ async fn batch_removal_locks_every_blob_before_retiring(
     );
     let release = clock(server);
     holder.commit();
-    let response = mutation.await.expect("item write");
-    mutated(server, version, &books, &response);
+    let response = mutation.await.expect("item delete");
+    assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
+    assert_eq!(
+        server.library_version(OWNER_LIBRARY),
+        LibraryVersion::new(version.get() + 1)
+    );
     for (_, blob, _) in &ordered {
         assert_retired_after(server, blob, &release, ttl + 60);
     }
@@ -1590,7 +1611,7 @@ async fn registered_blob_retirement_observes_grace_locks_claims_and_durable_retr
         .sql("select max_issued_presign_ttl from storage_policy")
         .parse()
         .expect("presign TTL is an integer");
-    conversion_retires_the_removed_file(&server, ttl).await;
+    removal_retires_the_removed_file(&server, ttl).await;
     shared_bytes_wait_for_the_last_reference(&server, &relay, ttl).await;
     let batch = failed_batches_restore_pointers(&server).await;
     batch_removal_locks_every_blob_before_retiring(&server, &batch, ttl).await;

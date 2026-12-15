@@ -17,7 +17,7 @@ SOURCE_LIST = "PARSET22"
 DEST_LIST = "PARSET33"
 
 URL = "https://papers.example.test/article"
-ACCESSED = "2025-01-02 03:04:05"
+ACCESSED = "2025-01-02T03:04:05Z"
 
 
 def seed(library_id: int) -> None:

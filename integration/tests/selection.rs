@@ -383,7 +383,10 @@ fn selection_rows(scope: Scope) -> Value {
         {"key": "SELDDD22", "itemType": "book", "title": "Deleted", "deleted": true,
          "tags": [{"tag": "selected"}]},
         {"key": "SELNTE22", "itemType": "note", "parentItem": "SELAAA22", "note": "Selected note"},
-        {"key": "SELHIL22", "itemType": "annotation", "annotationType": "highlight"},
+        {"key": "SELPDF22", "itemType": "attachment", "linkMode": "imported_file",
+         "contentType": "application/pdf"},
+        {"key": "SELHIL22", "itemType": "annotation", "annotationType": "highlight",
+         "parentItem": "SELPDF22"},
     ])
 }
 
@@ -625,7 +628,7 @@ async fn selected_item_queries_intersect_filters_and_preserve_page_ordering() {
         let rows = selection_rows(scope);
         let before = server.library_version(scope.id());
         let version = guarded_write(server, key, scope, "/items", &rows).await;
-        assert_eq!(version.get(), before.get() + 6);
+        assert_eq!(version.get(), before.get() + 7);
         let library = scope.library();
         let selection = Selection {
             server,

@@ -136,6 +136,10 @@ impl Schema {
             .expect("schema provides en-US strings")
     }
 
+    pub fn field_label<'a>(&'a self, name: &'a str) -> &'a str {
+        localized(&self.strings(None).fields, name)
+    }
+
     fn item_type(&self, name: &str) -> Option<&ItemType> {
         self.item_types.iter().find(|t| t.item_type == name)
     }

@@ -1246,7 +1246,7 @@ async fn item_types_are_required_on_creation_and_replacement() {
             (
                 Method::PATCH,
                 json!({"itemType": "attachment"}),
-                "'linkMode' property not provided",
+                "Cannot change item type from 'webpage' to 'attachment'",
             ),
         ] {
             let refused = caller
@@ -1547,7 +1547,7 @@ async fn embedded_images_reference_parents_in_the_same_library() {
 }
 
 #[tokio::test]
-async fn converted_images_require_a_parent_in_their_library() {
+async fn new_images_require_a_parent_in_their_library() {
     let listing = listing_server().await;
     let caller = Caller::new(&listing.server, &listing.key);
     let library = Scope::Personal.library();
@@ -1556,34 +1556,33 @@ async fn converted_images_require_a_parent_in_their_library() {
         &caller,
         library,
         "items",
-        &[
-            ("PNGREF22", json!({"itemType": "book"})),
-            ("PNGREF23", json!({"itemType": "book"})),
-            ("PNGNT222", json!({"itemType": "note", "note": "Figure"})),
-        ],
+        &[("PNGNT222", json!({"itemType": "note", "note": "Figure"}))],
     )
     .await;
     let start = caller.current(library).await;
     let image =
         json!({"itemType": "attachment", "linkMode": "embedded_image", "contentType": "image/png"});
     let path = format!("{items}/PNGREF22");
-    let before = caller.read(&path).await;
-    caller
+    let refused = caller
         .expect(
-            Method::PATCH,
+            Method::PUT,
             &path,
             Some(&image),
-            Some(before.0),
+            Some(0),
             StatusCode::BAD_REQUEST,
         )
         .await;
+    assert_eq!(
+        refused.response.json()["error"],
+        "Embedded-image attachment must have a parent item"
+    );
     let missing = with(&image, json!({"parentItem": "MSSNT222"}));
     caller
         .expect(
             Method::PUT,
             &path,
             Some(&missing),
-            Some(before.0),
+            Some(0),
             StatusCode::CONFLICT,
         )
         .await;
@@ -1593,18 +1592,70 @@ async fn converted_images_require_a_parent_in_their_library() {
         .await;
     assert_eq!(codes(&report["failed"]), json!({"0": 409}));
     assert_eq!(version, start);
-    assert_eq!(caller.read(&path).await, before);
+    for key in ["PNGREF22", "PNGREF23"] {
+        caller
+            .expect(
+                Method::GET,
+                &format!("{items}/{key}"),
+                None,
+                None,
+                StatusCode::NOT_FOUND,
+            )
+            .await;
+    }
     let valid = with(&image, json!({"parentItem": "PNGNT222"}));
     caller
         .expect(
-            Method::PATCH,
+            Method::PUT,
             &path,
             Some(&valid),
-            Some(before.0),
+            Some(0),
             StatusCode::NO_CONTENT,
         )
         .await;
     assert_eq!(caller.read(&path).await.1["parentItem"], "PNGNT222");
+}
+
+#[tokio::test]
+async fn converting_an_item_to_an_embedded_image_is_refused() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    write_all(
+        &caller,
+        library,
+        "items",
+        &[
+            ("PNGCV222", json!({"itemType": "book"})),
+            ("PNGCN222", json!({"itemType": "note", "note": "Figure"})),
+        ],
+    )
+    .await;
+    let image = json!({
+        "itemType": "attachment", "linkMode": "embedded_image",
+        "contentType": "image/png", "parentItem": "PNGCN222"
+    });
+    for key in ["PNGCV222", "PNGCN222"] {
+        let path = format!("{items}/{key}");
+        let before = caller.read(&path).await;
+        let version = caller.current(library).await;
+        let refused = caller
+            .expect(
+                Method::PATCH,
+                &path,
+                Some(&image),
+                Some(before.0),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        assert_eq!(
+            refused.response.json()["error"],
+            "'linkMode' is valid only for attachment items"
+        );
+        assert_eq!(caller.current(library).await, version);
+        assert_eq!(caller.read(&path).await, before);
+    }
 }
 
 #[tokio::test]
@@ -1771,54 +1822,782 @@ async fn embedded_images_follow_note_lifetime_and_group_file_grants() {
     }
 }
 
-#[tokio::test]
-async fn parent_type_changes_keep_existing_children_reachable() {
-    let listing = listing_server().await;
-    let caller = Caller::new(&listing.server, &listing.key);
-    let library = Scope::Personal.library();
-    let items = library.path("/items");
-    let book = format!("{items}/CNVBKK22");
-    let attachment = format!("{items}/CNVAT222");
-    write_all(&caller, library, "items", &[
+async fn seed_typed_parents(caller: &Caller, library: Library) {
+    write_all(caller, library, "items", &[
         ("CNVBKK22", json!({"itemType": "book"})),
         ("CNVNT222", json!({"itemType": "note", "parentItem": "CNVBKK22"})),
         ("CNVIMG22", image_attachment("CNVIMG22", "CNVNT222")),
         ("CNVAT222", json!({
             "itemType": "attachment", "contentType": "application/pdf", "linkMode": "imported_file"
         })),
-        ("CNVANN22", json!({"itemType": "annotation", "parentItem": "CNVAT222"})),
-        ("CNVRAW22", json!({"itemType": "attachment", "linkMode": "imported_file"})),
-        ("CNVRAWAN", json!({"itemType": "annotation", "parentItem": "CNVRAW22"})),
+        ("CNVANN22", json!({
+            "itemType": "annotation", "annotationType": "highlight", "parentItem": "CNVAT222"
+        })),
         ("CNVFREE2", json!({"itemType": "attachment", "linkMode": "imported_file"})),
     ]).await;
-    let batch = json!([
-        {"key": "CNVBKK22", "itemType": "note"},
-        {"key": "CNVAT222", "itemType": "book"},
-        {"key": "CNVRAW22", "itemType": "book"},
-        {"key": "CNVFREE2", "itemType": "book"},
-        {"key": "CNVBKK22", "itemType": "report"}
-    ]);
-    let before = caller.current(library).await;
-    let (after, report) = caller
-        .report(Method::POST, &items, &batch, Some(before))
-        .await;
-    assert_eq!(
-        codes(&report["failed"]),
-        json!({"0": 400, "1": 400, "2": 400})
-    );
-    assert_eq!(after, before + 2);
-    for (key, kind) in [("CNVRAW22", "attachment"), ("CNVFREE2", "book")] {
-        let path = format!("{items}/{key}");
-        assert_eq!(caller.read(&path).await.1["itemType"], kind);
-    }
-    assert_eq!(caller.read(&book).await.1["itemType"], "report");
-    assert_eq!(caller.read(&attachment).await.1["itemType"], "attachment");
+}
+
+async fn assert_children_reachable(caller: &Caller, items: &str) {
     for key in ["CNVBKK22", "CNVNT222", "CNVAT222"] {
         let path = format!("{items}/{key}/children");
         let children = caller
             .expect(Method::GET, &path, None, None, StatusCode::OK)
             .await;
         assert_eq!(children.response.json().as_array().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn parent_type_changes_keep_existing_children_reachable() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    seed_typed_parents(&caller, library).await;
+    let batch = json!([{"key": "CNVBKK22", "itemType": "report"}]);
+    let before = caller.current(library).await;
+    let (after, report) = caller
+        .report(Method::POST, &items, &batch, Some(before))
+        .await;
+    assert_eq!(report["failed"], json!({}), "{report}");
+    assert_eq!(after, before + 1);
+    assert_eq!(
+        caller.read(&format!("{items}/CNVBKK22")).await.1["itemType"],
+        "report"
+    );
+    assert_children_reachable(&caller, &items).await;
+}
+
+#[tokio::test]
+async fn type_changes_to_or_from_notes_and_attachments_are_refused() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    seed_typed_parents(&caller, library).await;
+    let batch = json!([
+        {"key": "CNVBKK22", "itemType": "note"},
+        {"key": "CNVAT222", "itemType": "book"},
+        {"key": "CNVFREE2", "itemType": "book"},
+        {"key": "CNVNT222", "itemType": "report"}
+    ]);
+    let keys = ["CNVBKK22", "CNVAT222", "CNVFREE2", "CNVNT222"];
+    let mut stored = Vec::new();
+    for key in keys {
+        stored.push(caller.read(&format!("{items}/{key}")).await);
+    }
+    let before = caller.current(library).await;
+    let (after, report) = caller
+        .report(Method::POST, &items, &batch, Some(before))
+        .await;
+    assert_eq!(
+        codes(&report["failed"]),
+        json!({"0": 400, "1": 400, "2": 400, "3": 400})
+    );
+    for (index, message) in [
+        "Cannot change item type from 'book' to 'note'",
+        "Cannot change item type from 'attachment' to 'book'",
+        "Cannot change item type from 'attachment' to 'book'",
+        "Cannot change item type from 'note' to 'report'",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let failure = &report["failed"][index.to_string()];
+        assert_eq!(failure["message"], message, "{report}");
+        assert_eq!(failure["key"], keys[index], "{report}");
+    }
+    assert_eq!(after, before);
+    for (key, expected) in keys.into_iter().zip(&stored) {
+        assert_eq!(&caller.read(&format!("{items}/{key}")).await, expected);
+    }
+    assert_children_reachable(&caller, &items).await;
+}
+
+#[tokio::test]
+async fn item_writes_the_dataserver_rejects_answer_its_status_and_store_nothing() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let long_title = "a".repeat(65_536);
+    let long_tag = "t".repeat(256);
+    let long_name = "c".repeat(256);
+    let long_note = "x".repeat(500_001);
+    let title_excerpt = "a".repeat(50);
+    let tag_excerpt = "t".repeat(50);
+    let name_excerpt = "c".repeat(50);
+    let note_excerpt = "x".repeat(79);
+    let creator_message = format!(
+        "The creator name ‘{name_excerpt}……’ is too long to sync. Shorten the name and sync \
+         again.\n\nIf you receive this message repeatedly for items saved from a particular \
+         site, you can report this issue in the Zotero Forums."
+    );
+    let cases = [
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "invented": 1}),
+            400,
+            "Invalid property 'invented'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "VLBK2222",
+            json!({"invented": 1}),
+            400,
+            "Invalid property 'invented'".to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "caseName": "Roe"}),
+            400,
+            "'caseName' is not a valid field for type 'book'".to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "accessDate": "yesterday"}),
+            400,
+            "'accessDate' must be in ISO 8601 or UTC 'YYYY-MM-DD[ hh:mm:ss]' format or \
+             'CURRENT_TIMESTAMP' (yesterday)"
+                .to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "creators": [{"creatorType": "author", "lastName": "Gone"}]}),
+            400,
+            "'firstName' creator field must be set if 'lastName' is set".to_owned(),
+        ),
+        (
+            Method::PUT,
+            "VLBK2222",
+            json!({"itemType": "book"}),
+            400,
+            "'tags' property not provided".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "VLNT2222",
+            json!({"parentItem": "VLNT2222"}),
+            400,
+            "Item VLNT2222 cannot be a child of itself\n\nCheck your database integrity from \
+             the Advanced → Files and Folders pane of the Zotero preferences."
+                .to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "VLBK2222",
+            json!({"deleted": "yes"}),
+            400,
+            "'deleted' must be a boolean".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "VLNT2222",
+            json!({"itemType": "book"}),
+            400,
+            "Cannot change item type from 'note' to 'book'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "VLBK2222",
+            json!({"itemType": "note"}),
+            400,
+            "Cannot change item type from 'book' to 'note'".to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "title": long_title}),
+            413,
+            format!("Title field value '{title_excerpt}…' too long"),
+        ),
+        (
+            Method::PATCH,
+            "VLBK2222",
+            json!({"title": long_title}),
+            413,
+            format!("Title field value '{title_excerpt}...' too long"),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "tags": [{"tag": long_tag}]}),
+            413,
+            format!("Tag '{tag_excerpt}…' too long"),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "creators": [
+                {"creatorType": "author", "firstName": "A", "lastName": long_name}
+            ]}),
+            413,
+            creator_message,
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "note", "note": long_note}),
+            413,
+            format!("Note '{note_excerpt}...' too long"),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "tags": [{"tag": long_tag}], "caseName": "x"}),
+            400,
+            "'caseName' is not a valid field for type 'book'".to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "note", "note": long_note, "title": "x"}),
+            413,
+            format!("Note '{note_excerpt}...' too long"),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "attachment", "linkMode": "imported_file", "filename": "D:/a.pdf"}),
+            400,
+            "Stored-file filename 'D:/a.pdf' cannot contain a directory path".to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "note", "parentItem": "VLMS2222"}),
+            409,
+            "Parent item VLMS2222 not found".to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "book", "collections": ["VLMS2222"]}),
+            409,
+            "Collection VLMS2222 not found".to_owned(),
+        ),
+        (
+            Method::POST,
+            "VLNW2222",
+            json!({"itemType": "note", "parentItem": "VLNT2222"}),
+            409,
+            "Parent item cannot be a note or attachment".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "VLNT2222",
+            json!({"parentItem": "VLAT2222"}),
+            409,
+            "Parent item cannot be a note or attachment".to_owned(),
+        ),
+    ];
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        write_all(
+            &caller,
+            library,
+            "items",
+            &[
+                ("VLBK2222", json!({"itemType": "book", "title": "Kept"})),
+                (
+                    "VLNT2222",
+                    json!({"itemType": "note", "note": "Kept", "parentItem": "VLBK2222"}),
+                ),
+                (
+                    "VLAT2222",
+                    json!({
+                        "itemType": "attachment", "linkMode": "linked_url",
+                        "url": "https://example.test/", "parentItem": "VLBK2222"
+                    }),
+                ),
+            ],
+        )
+        .await;
+        refused_writes_store_nothing(&caller, library, &cases).await;
+    }
+}
+
+async fn refused_writes_store_nothing(
+    caller: &Caller,
+    library: Library,
+    cases: &[(Method, &str, Value, u16, String)],
+) {
+    let items = library.path("/items");
+    for (method, key, body, status, message) in cases {
+        let version = caller.current(library).await;
+        let path = format!("{items}/{key}");
+        let snapshot = async || {
+            let reply = caller.send(Method::GET, &path, None, None).await;
+            (reply.status, reply.response.body)
+        };
+        let stored = snapshot().await;
+        if *method == Method::POST {
+            let batch = json!([with(body, json!({"key": key}))]);
+            let (after, report) = caller
+                .report(Method::POST, &items, &batch, Some(version))
+                .await;
+            let failure = &report["failed"]["0"];
+            assert_eq!(failure["code"], *status, "{body}: {report}");
+            assert_eq!(failure["message"], message.as_str(), "{body}");
+            assert_eq!(failure["key"], *key, "{body}");
+            assert_eq!(after, version, "{body}");
+        } else {
+            let expected = if stored.0 == StatusCode::NOT_FOUND {
+                0
+            } else {
+                version
+            };
+            let refused = caller
+                .expect(
+                    method.clone(),
+                    &path,
+                    Some(body),
+                    Some(expected),
+                    StatusCode::from_u16(*status).expect("status"),
+                )
+                .await;
+            assert_eq!(
+                refused.response.json()["error"],
+                message.as_str(),
+                "{method} {body}"
+            );
+        }
+        assert_eq!(caller.current(library).await, version, "{method} {body}");
+        assert!(snapshot().await == stored, "{method} {body}");
+    }
+}
+
+#[tokio::test]
+async fn item_writes_the_dataserver_fails_on_answer_400_and_store_nothing() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let long_tag = "t".repeat(256);
+    let color = "annotationColor must be a hex color (e.g., '#FF0000')".to_owned();
+    let link_mode = "'linkMode' is valid only for attachment items".to_owned();
+    let detached =
+        "'parentItem' is valid only for note, attachment, and annotation items".to_owned();
+    let image = json!({
+        "itemType": "attachment", "linkMode": "embedded_image",
+        "parentItem": "DFSN2222", "contentType": "image/png"
+    });
+    let cases = [
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({"itemType": "book", "title": {"text": "Nested"}}),
+            400,
+            "Unexpected object for property 'title'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFBK2222",
+            json!({"date": {}}),
+            400,
+            "Unexpected object for property 'date'".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({"itemType": "book", "creators": [{"creatorType": "author", "name": {}}]}),
+            400,
+            "Unexpected object for creator property 'name'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFNT2222",
+            json!({"parentItem": ["DFBK2222"]}),
+            400,
+            "Unexpected array for property 'parentItem'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFAN2222",
+            json!({"annotationSortIndex": {}}),
+            400,
+            "Unexpected object for property 'annotationSortIndex'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFBK2222",
+            json!({"deleted": 2}),
+            400,
+            "'deleted' must be a boolean".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({"itemType": "book", "linkMode": "linked_url"}),
+            400,
+            link_mode.clone(),
+        ),
+        (
+            Method::PATCH,
+            "DFBK2222",
+            json!({"linkMode": "linked_url"}),
+            400,
+            link_mode,
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({
+                "itemType": "annotation", "parentItem": "DFPF2222",
+                "annotationType": "highlight", "annotationColor": "#gg0000"
+            }),
+            400,
+            color.clone(),
+        ),
+        (
+            Method::PATCH,
+            "DFAN2222",
+            json!({"annotationColor": "#zzzzzz"}),
+            400,
+            color,
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({"itemType": "annotation", "parentItem": "DFPF2222", "annotationComment": "Aside"}),
+            400,
+            "'annotationType' property not provided".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFLB2222",
+            json!({"itemType": "annotation", "parentItem": "DFPF2222", "annotationComment": "Aside"}),
+            400,
+            "'annotationType' property not provided".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFLB2222",
+            json!({
+                "itemType": "annotation", "parentItem": "DFPF2222",
+                "annotationType": "highlight", "annotationText": "Quoted"
+            }),
+            400,
+            "'annotationText' cannot be set while changing an item into an annotation".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFBK2222",
+            json!({"parentItem": "DFSN2222"}),
+            400,
+            "Child item must be note, attachment, or annotation".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFBK2222",
+            json!({"parentItem": false}),
+            400,
+            detached.clone(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({"itemType": "book", "parentItem": false}),
+            400,
+            detached,
+        ),
+        (
+            Method::PATCH,
+            "DFPF2222",
+            json!({"parentItem": "DFPF2222"}),
+            400,
+            "Item DFPF2222 cannot be a child of itself\n\nCheck your database integrity from \
+             the Advanced → Files and Folders pane of the Zotero preferences."
+                .to_owned(),
+        ),
+        (
+            Method::PUT,
+            "DFNW2222",
+            json!({"itemType": "note", "parentItem": "DFNW2222"}),
+            409,
+            "Parent item DFNW2222 not found".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFAN2222",
+            json!({"parentItem": "DFAN2222"}),
+            400,
+            "Parent item of highlight annotation must be a PDF attachment".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            with(&image, json!({"tags": [{"tag": "kept"}]})),
+            400,
+            "Embedded image attachments cannot have tags".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            with(
+                &image,
+                json!({"relations": {"dc:relation": "http://zotero.org/users/1/items/ABCD2345"}}),
+            ),
+            400,
+            "Embedded image attachments cannot have relations".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            with(&image, json!({"relations": {"dc:relation": {}}})),
+            400,
+            "Embedded image attachments cannot have relations".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            with(&image, json!({"relations": {"dc:relation": null}})),
+            400,
+            "Embedded image attachments cannot have relations".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({
+                "itemType": "book",
+                "relations": {"dc:relation": {"a": "http://zotero.org/users/1/items/ABCD2345"}}
+            }),
+            400,
+            "Unexpected object in property 'relations'".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "DFBK2222",
+            json!({"relations": {"dc:relation": {}}}),
+            400,
+            "Unexpected object in property 'relations'".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({"itemType": "book", "collections": ["DFMS2222"], "tags": [{"tag": long_tag}]}),
+            409,
+            "Collection DFMS2222 not found".to_owned(),
+        ),
+        (
+            Method::POST,
+            "DFNW2222",
+            json!({"itemType": "note", "parentItem": "DFMS2222", "tags": [{"tag": long_tag}]}),
+            409,
+            "Parent item DFMS2222 not found".to_owned(),
+        ),
+    ];
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        write_all(
+            &caller,
+            library,
+            "items",
+            &[
+                ("DFBK2222", json!({"itemType": "book", "title": "Kept"})),
+                ("DFLB2222", json!({"itemType": "book", "title": "Alone"})),
+                ("DFSN2222", json!({"itemType": "note", "note": "Poster"})),
+                (
+                    "DFNT2222",
+                    json!({"itemType": "note", "note": "Kept", "parentItem": "DFBK2222"}),
+                ),
+                (
+                    "DFPF2222",
+                    json!({
+                        "itemType": "attachment", "linkMode": "imported_file",
+                        "contentType": "application/pdf", "parentItem": "DFBK2222"
+                    }),
+                ),
+                (
+                    "DFAN2222",
+                    json!({
+                        "itemType": "annotation", "annotationType": "highlight",
+                        "parentItem": "DFPF2222", "annotationSortIndex": "00000|000000|00000"
+                    }),
+                ),
+            ],
+        )
+        .await;
+        refused_writes_store_nothing(&caller, library, &cases).await;
+    }
+}
+
+#[tokio::test]
+async fn item_values_are_trimmed_and_cleared_as_the_dataserver_stores_them() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    let body = json!([
+        {
+            "key": "DFTR2222", "itemType": "book", "title": " \tTrimmed\n", "series": null,
+            "place": false, "extra": "\u{b}", "caseName": "",
+            "tags": [{"tag": 7, "type": "1"}, {"tag": " padded\t"}, {"tag": "  "}]
+        },
+        {
+            "key": "DFPF2223", "itemType": "attachment", "linkMode": "imported_file",
+            "contentType": "application/pdf"
+        },
+        {"key": "DFIK2222", "itemType": "annotation", "annotationType": "ink", "parentItem": "DFPF2223"}
+    ]);
+    let version = caller.current(library).await;
+    let (_, report) = caller
+        .report(Method::POST, &items, &body, Some(version))
+        .await;
+    assert_eq!(report["failed"], json!({}), "{report}");
+    let expected = [
+        (
+            "DFTR2222",
+            json!({
+                "title": "Trimmed", "series": "", "place": "", "extra": "",
+                "tags": [{"tag": "7", "type": 1}, {"tag": "padded"}]
+            }),
+        ),
+        ("DFIK2222", json!({"annotationColor": "#ffd400"})),
+    ];
+    for (index, (key, fields)) in expected.iter().enumerate() {
+        let written = &report["successful"][[0, 2][index].to_string()]["data"];
+        let (_, read) = caller.read(&format!("{items}/{key}")).await;
+        for (field, value) in fields.as_object().expect("expected fields") {
+            assert_eq!(&written[field], value, "{key} {field}: {report}");
+            assert_eq!(&read[field], value, "{key} {field}: {read}");
+        }
+    }
+    let (_, read) = caller.read(&format!("{items}/DFTR2222")).await;
+    assert!(read.get("caseName").is_none(), "{read}");
+    let item = format!("{items}/DFTR2222");
+    let (current, _) = caller.read(&item).await;
+    caller
+        .expect(
+            Method::PATCH,
+            &item,
+            Some(&json!({"title": null, "publisher": "  Press  ", "court": ""})),
+            Some(current),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let (_, read) = caller.read(&item).await;
+    assert_eq!(read["title"], "", "{read}");
+    assert_eq!(read["publisher"], "Press", "{read}");
+    assert!(read.get("court").is_none(), "{read}");
+}
+
+#[tokio::test]
+async fn data_field_numbers_and_booleans_are_stored_as_the_dataserver_stores_them() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    let body = json!([{
+        "key": "NUMBK222", "itemType": "book", "volume": 5, "numPages": 0, "edition": true,
+        "series": false, "accessDate": "2020-01-02\n"
+    }]);
+    let version = caller.current(library).await;
+    let (_, report) = caller
+        .report(Method::POST, &items, &body, Some(version))
+        .await;
+    let expected = json!({
+        "volume": "5", "numPages": "0", "edition": "1", "series": "", "accessDate": "2020-01-02"
+    });
+    let written = &report["successful"]["0"]["data"];
+    let (_, read) = caller.read(&format!("{items}/NUMBK222")).await;
+    for (field, value) in expected.as_object().expect("expected fields") {
+        assert_eq!(&written[field], value, "{field}: {report}");
+        assert_eq!(&read[field], value, "{field}: {read}");
+    }
+}
+
+#[tokio::test]
+async fn access_dates_creators_and_relations_are_stored_as_the_dataserver_stores_them() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let library = Scope::Personal.library();
+    let items = library.path("/items");
+    let related = "http://zotero.org/users/1/items/ABCD2345";
+    let body = json!([
+        {"key": "ACNW2222", "itemType": "webpage", "accessDate": "CURRENT_TIMESTAMP"},
+        {"key": "ACTR2222", "itemType": "webpage", "accessDate": true},
+        {"key": "ACZF2222", "itemType": "book", "accessDate": "2014-02-01T03:23:45+02:00"},
+        {"key": "ACSQ2222", "itemType": "book", "accessDate": "2020-01-02 03:04:05"},
+        {
+            "key": "ACTP2222", "itemType": "book",
+            "creators": [{"creatorType": "author", "firstName": "", "lastName": ""}]
+        },
+        {
+            "key": "ACCR2222", "itemType": "book",
+            "creators": [
+                {"lastName": " Lovelace\u{a0}", "firstName": "\tAda ", "creatorType": "author"},
+                {"creatorType": "editor", "name": "\u{a0}"},
+                {"creatorType": "editor", "name": "Dropped"}
+            ]
+        },
+        {
+            "key": "ACRL2222", "itemType": "book",
+            "relations": {"dc:relation": [related, related], "owl:sameAs": [], "dc:replaces": 5}
+        }
+    ]);
+    let version = caller.current(library).await;
+    let (_, report) = caller
+        .report(Method::POST, &items, &body, Some(version))
+        .await;
+    assert_eq!(report["failed"], json!({}), "{report}");
+    let now = report["successful"]["0"]["data"]["dateAdded"].clone();
+    assert!(now.is_string(), "{report}");
+    let expected = [
+        ("ACNW2222", "accessDate", now.clone()),
+        ("ACTR2222", "accessDate", now),
+        ("ACZF2222", "accessDate", json!("2014-02-01T01:23:45Z")),
+        ("ACSQ2222", "accessDate", json!("2020-01-02T03:04:05Z")),
+        ("ACTP2222", "creators", json!([])),
+        (
+            "ACCR2222",
+            "creators",
+            json!([{"creatorType": "author", "firstName": "Ada", "lastName": "Lovelace"}]),
+        ),
+        (
+            "ACRL2222",
+            "relations",
+            json!({"dc:relation": related, "dc:replaces": "5"}),
+        ),
+    ];
+    for (index, (key, field, value)) in expected.iter().enumerate() {
+        let written = &report["successful"][index.to_string()]["data"];
+        let (_, read) = caller.read(&format!("{items}/{key}")).await;
+        assert_eq!(&written[field], value, "{key} {field}: {report}");
+        assert_eq!(&read[field], value, "{key} {field}: {read}");
+    }
+}
+
+#[tokio::test]
+async fn linked_files_are_refused_in_group_libraries() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let body = json!([{
+        "key": "LNKFL222", "itemType": "attachment", "linkMode": "linked_file",
+        "contentType": "text/plain", "path": "attachments:a.txt"
+    }]);
+    for (scope, failed) in [
+        (Scope::Personal, json!({})),
+        (
+            Scope::PrivateGroup,
+            json!({"0": {
+                "key": "LNKFL222", "code": 400,
+                "message": "Linked files can only be added to user libraries"
+            }}),
+        ),
+    ] {
+        let library = scope.library();
+        let items = library.path("/items");
+        let version = caller.current(library).await;
+        let (after, report) = caller
+            .report(Method::POST, &items, &body, Some(version))
+            .await;
+        assert_eq!(report["failed"], failed, "{report}");
+        assert_eq!(
+            after == version,
+            matches!(scope, Scope::PrivateGroup),
+            "{report}"
+        );
     }
 }
 
@@ -2017,11 +2796,26 @@ async fn child_collection_batches_respect_required_parents() {
     for scope in Scope::BOTH {
         let library = scope.library();
         seed_child_note(&caller, library).await;
-        write_all(&caller, library, "items", &[
-            ("FILE2222", json!({"itemType": "attachment", "linkMode": "imported_file", "parentItem": "BKRT2222"})),
-            ("ANNT2222", json!({"itemType": "annotation", "parentItem": "FILE2222"})),
-            ("IMAG2222", image_attachment("IMAG2222", "NTCH2222")),
-        ]).await;
+        write_all(
+            &caller,
+            library,
+            "items",
+            &[
+                (
+                    "FILE2222",
+                    json!({
+                        "itemType": "attachment", "linkMode": "imported_file",
+                        "contentType": "application/pdf", "parentItem": "BKRT2222"
+                    }),
+                ),
+                (
+                    "ANNT2222",
+                    json!({"itemType": "annotation", "annotationType": "highlight", "parentItem": "FILE2222"}),
+                ),
+                ("IMAG2222", image_attachment("IMAG2222", "NTCH2222")),
+            ],
+        )
+        .await;
         let items = library.path("/items");
         let version = caller.current(library).await;
         let image = format!("{items}/IMAG2222");
@@ -2214,11 +3008,14 @@ async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version(
         ),
         (
             "HATT2222",
-            json!({"itemType": "attachment", "linkMode": "imported_file", "parentItem": "HZNT2222"}),
+            json!({
+                "itemType": "attachment", "linkMode": "imported_file",
+                "contentType": "application/pdf", "parentItem": "HRT22222"
+            }),
         ),
         (
             "HANN2222",
-            json!({"itemType": "annotation", "parentItem": "HATT2222"}),
+            json!({"itemType": "annotation", "annotationType": "highlight", "parentItem": "HATT2222"}),
         ),
         (
             "HDIR2222",

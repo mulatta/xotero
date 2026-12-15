@@ -57,10 +57,11 @@ pub(crate) async fn write_one(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Response {
+    let error = |status, message| (status, Json(json!({ "error": message }))).into_response();
+    let Some(key) = ObjectKey::parse(key) else {
+        return error(StatusCode::NOT_FOUND, "Not found");
+    };
     let parse = || -> Result<SingleObjectWrite, (StatusCode, &'static str)> {
-        if ObjectKey::parse(key).is_none() {
-            return Err((StatusCode::NOT_FOUND, "Not found"));
-        }
         let bad_request = |message| (StatusCode::BAD_REQUEST, message);
         if method == Method::DELETE {
             let condition = object_precondition(headers, None).map_err(bad_request)?;
@@ -78,10 +79,12 @@ pub(crate) async fn write_one(
             };
             fields = data;
         }
-        if let Some(provided_key) = fields.shift_remove("key") {
+        let provided_key = fields.shift_remove("key");
+        let keyed = provided_key.is_some();
+        if let Some(provided_key) = provided_key {
             let provided_key = provided_key
                 .as_str()
-                .filter(|value| ObjectKey::parse(value).is_some())
+                .and_then(ObjectKey::parse)
                 .ok_or_else(|| bad_request("Invalid JSON key"))?;
             if provided_key != key {
                 return Err((
@@ -96,9 +99,9 @@ pub(crate) async fn write_one(
             version,
             fields,
             replace: method == Method::PUT,
+            keyed,
         })
     };
-    let error = |status, message| (status, Json(json!({ "error": message }))).into_response();
     let mutation = match parse() {
         Ok(mutation) => mutation,
         Err((status, message)) => return error(status, message),
@@ -161,9 +164,9 @@ pub(crate) async fn read_one(
         return listing_error(StatusCode::BAD_REQUEST, HeaderMap::new());
     }
     let not_found = || (StatusCode::NOT_FOUND, "Not found").into_response();
-    if ObjectKey::parse(key).is_none() {
+    let Some(key) = ObjectKey::parse(key) else {
         return not_found();
-    }
+    };
     let head = method == Method::HEAD;
     let result = async {
         let mut tx = store::listing_snapshot(&state.pool).await?;
@@ -215,7 +218,7 @@ pub(crate) async fn read(
     params: HashMap<String, String>,
     raw: Option<&str>,
     path: &str,
-    parent: query::Parent<'_>,
+    parent: query::Parent,
 ) -> Response {
     let list_kind = match kind {
         "collection" => query::ListKind::Collections,
@@ -509,7 +512,7 @@ async fn item_listing(
     path: &str,
     params: &query::Params,
     q: &query::ItemQuery,
-    parent: Option<&str>,
+    parent: Option<ObjectKey>,
 ) -> Response {
     listing_response(
         state,
@@ -555,15 +558,15 @@ pub(crate) async fn item_children(
     Path((_id, key)): Path<(String, String)>,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    if ObjectKey::parse(&key).is_none() {
+    let Some(key) = ObjectKey::parse(&key) else {
         return ListingFailure::Missing.into_response();
-    }
+    };
     let params = query::Params::parse(raw.as_deref());
     let q = match query::ItemQuery::from_params(&params) {
         Ok(q) => q,
         Err(query::Unsupported) => return reject(&state).await,
     };
-    item_listing(&state, uri.path(), &params, &q, Some(&key)).await
+    item_listing(&state, uri.path(), &params, &q, Some(key)).await
 }
 
 pub(crate) async fn items_get(
@@ -595,7 +598,8 @@ pub(crate) async fn items_top(
             && key_only(&params, &["qmode", "itemType", "tag", "includeTrashed"])
     });
     if let Some(keys) = batch_keys {
-        return batch_read(&state, "item", keys, request_permissions().notes).await;
+        let keys = store::key_strings(keys);
+        return batch_read(&state, "item", &keys, request_permissions().notes).await;
     }
     q.top = true;
     item_listing(&state, uri.path(), &params, &q, None).await
@@ -654,16 +658,16 @@ pub(crate) async fn collection_children(
     Query(params): Query<HashMap<String, String>>,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    if ObjectKey::parse(&key).is_none() {
+    let Some(key) = ObjectKey::parse(&key) else {
         return ListingFailure::Missing.into_response();
-    }
+    };
     read(
         &state,
         "collection",
         params,
         raw.as_deref(),
         uri.path(),
-        query::Parent::Key(&key),
+        query::Parent::Key(key),
     )
     .await
 }
@@ -741,8 +745,9 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
     let key = fields
         .shift_remove("key")
         .map(|value| match value {
-            Value::String(key) if ObjectKey::parse(&key).is_some() => Ok(key),
-            Value::String(key) => Err(failure(Some(key), "Invalid JSON key")),
+            Value::String(key) => {
+                ObjectKey::parse(&key).ok_or_else(|| failure(Some(key), "Invalid JSON key"))
+            }
             _ => Err(failure(None, "Invalid JSON key")),
         })
         .transpose()?;
@@ -751,7 +756,7 @@ fn batch_object(object: Value) -> Result<store::BatchObject, store::BatchFailure
         .as_ref()
         .map(json_version)
         .transpose()
-        .map_err(|message| failure(key.clone(), message))?;
+        .map_err(|message| failure(key.map(|key| key.to_string()), message))?;
     if version.is_some() && key.is_none() {
         return Err(failure(None, "JSON version requires a key"));
     }
@@ -936,7 +941,10 @@ mod tests {
         }))
         .ok()
         .unwrap();
-        assert_eq!(edited.key.as_deref(), Some("SAME2222"));
+        assert_eq!(
+            edited.key.map(|key| key.to_string()).as_deref(),
+            Some("SAME2222")
+        );
         assert_eq!(edited.version, Some(12));
         assert_eq!(
             edited.fields,

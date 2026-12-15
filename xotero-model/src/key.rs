@@ -15,6 +15,10 @@ impl ObjectKey {
             .then_some(Self(bytes))
     }
 
+    pub fn from_random(bytes: [u8; 8]) -> Self {
+        Self(bytes.map(|byte| ALPHABET[usize::from(byte) % ALPHABET.len()]))
+    }
+
     pub fn as_str(&self) -> &str {
         std::str::from_utf8(&self.0).expect("an object key is ASCII")
     }
@@ -37,6 +41,14 @@ mod tests {
                 ObjectKey::parse(key).map(|k| k.to_string()),
                 Some(key.into())
             );
+        }
+    }
+
+    #[test]
+    fn random_bytes_make_a_key_that_parses() {
+        for bytes in [[0; 8], [255; 8], [32, 33, 34, 35, 36, 37, 38, 39]] {
+            let key = ObjectKey::from_random(bytes);
+            assert_eq!(ObjectKey::parse(key.as_str()), Some(key));
         }
     }
 

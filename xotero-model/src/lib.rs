@@ -25,6 +25,7 @@ macro_rules! named {
     };
 }
 
+pub mod item;
 pub mod item_type;
 pub mod key;
 pub mod metadata;

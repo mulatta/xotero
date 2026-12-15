@@ -1011,13 +1011,13 @@ async fn group_mutations_enforce_key_grants_role_policy_and_file_policy() {
         "linkMode": "imported_file",
         "filename": "private.pdf",
     });
-    let convert_attachment = json!({"key": "XLDATT22", "itemType": "book"});
+    let edit_attachment = json!({"key": "XLDATT22", "title": "Renamed"});
 
     let refused = group_batch(
         &api,
         &writer,
         version,
-        json!([create_attachment, convert_attachment]),
+        json!([create_attachment, edit_attachment]),
     )
     .await;
     assert_eq!(refused.status, StatusCode::OK, "{refused:?}");
@@ -1046,7 +1046,7 @@ async fn group_mutations_enforce_key_grants_role_policy_and_file_policy() {
     assert_eq!(stale.version(), Ok(version));
     assert_eq!(group_item_snapshot(&server), before);
 
-    let mut stale_object = convert_attachment.clone();
+    let mut stale_object = edit_attachment.clone();
     stale_object["version"] = json!(version.get() - 1);
     let stale_object = group_batch(&api, &writer, version, json!([stale_object])).await;
     assert_eq!(stale_object.status, StatusCode::OK, "{stale_object:?}");
@@ -1065,7 +1065,7 @@ async fn group_mutations_enforce_key_grants_role_policy_and_file_policy() {
         &api,
         &writer,
         version,
-        json!([convert_attachment, {"key": "GRPMIX22", "itemType": "book"}]),
+        json!([edit_attachment, {"key": "GRPMIX22", "itemType": "book"}]),
     )
     .await;
     assert_eq!(mixed.status, StatusCode::OK, "{mixed:?}");
@@ -1384,16 +1384,16 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
     );
 
     let items = group.path("/items");
-    let converted = write(
+    let removed = write(
         &api,
-        Method::POST,
-        &items,
+        Method::DELETE,
+        &group.path("/items?itemKey=XLDATT22"),
         owner,
         server.library_version(GROUP_LIBRARY),
-        Some(json!([{"key": "XLDATT22", "itemType": "book"}])),
+        None,
     )
     .await;
-    assert_eq!(converted.status, StatusCode::OK, "{converted:?}");
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{removed:?}");
     assert_eq!(count(&server, "file", "XLDATT22"), "0");
     assert_eq!(status(&api, &file, reader).await, StatusCode::NOT_FOUND);
 
@@ -1403,10 +1403,14 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
         &items,
         owner,
         server.library_version(GROUP_LIBRARY),
-        Some(json!([{"key": "XLDATT22", "itemType": "attachment"}])),
+        Some(json!([{
+            "key": "XLDATT22", "itemType": "attachment",
+            "linkMode": "imported_file", "filename": "existing.pdf"
+        }])),
     )
     .await;
     assert_eq!(restored.status, StatusCode::OK, "{restored:?}");
+    assert_eq!(restored.json()["failed"], json!({}), "{restored:?}");
     assert_eq!(status(&api, &file, reader).await, StatusCode::NOT_FOUND);
     let replacement = upload_key(&api, "XLDATT22", owner).await;
     assert_eq!(upload(&api, &replacement).await, StatusCode::CREATED);

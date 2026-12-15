@@ -125,10 +125,10 @@ pub enum ListKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Parent<'a> {
+pub enum Parent {
     Any,
     Top,
-    Key(&'a str),
+    Key(xotero_model::key::ObjectKey),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -566,7 +566,7 @@ pub struct ItemQuery {
     pub q: Option<String>,
     pub qmode: QMode,
     pub item_type: TypeFilter,
-    pub item_keys: Option<Vec<String>>,
+    pub item_keys: Option<Vec<xotero_model::key::ObjectKey>>,
     pub tags: Vec<TagFilter>,
     pub listing: Listing,
     pub trash: TrashFilter,
@@ -585,8 +585,7 @@ impl ItemQuery {
 
         let item_keys = params.get("itemKey").map(|keys| {
             keys.split(',')
-                .filter(|key| xotero_model::key::ObjectKey::parse(key).is_some())
-                .map(String::from)
+                .filter_map(xotero_model::key::ObjectKey::parse)
                 .collect::<Vec<_>>()
         });
 
