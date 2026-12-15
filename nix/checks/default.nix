@@ -168,7 +168,17 @@ in
   nixos-backend-boot = import ./nixos-backend-boot.nix { inherit inputs pkgs; };
   nixos-exports = import ./nixos-exports { inherit inputs pkgs; };
   nixos-operations = import ./nixos-operations { inherit inputs pkgs; };
-  nixos-web-library = import ./nixos-web-library { inherit inputs pkgs; };
+  nixos-web-library =
+    let
+      test = import ./nixos-web-library { inherit inputs pkgs; };
+    in
+    test
+    // {
+      uploadTiming = import ./nixos-web-library/upload-timing.nix {
+        inherit (pkgs) lib;
+        inherit test;
+      };
+    };
 }
 // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
   demo = inputs.self.nixosConfigurations.demo.config.system.build.toplevel;
