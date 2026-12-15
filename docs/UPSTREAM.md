@@ -346,6 +346,51 @@ checks the submitted fields first. The [write tests](../integration/tests/writes
 verify the error, stored parent, collections and version in personal and
 private group libraries. The dataserver findings come from source inspection.
 
+The dataserver walks every property of a submitted item through
+[one switch](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1994-L2533). A property outside the
+switch must be the name of a field, or the request answers `400` with
+`Invalid property`. A field with a value that the item type lacks answers
+`400` in the [field setter](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L779-L783). An empty
+value is dropped. xotero stores both today. These findings come from the
+source at the pinned revision. No request was sent to a dataserver.
+
+The dataserver validates the submitted JSON and not the stored object. A
+[change of item type](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L543-L640) clears the fields
+that the new type lacks, carries a value across a base field mapping and
+resets a creator type that the new type lacks. The pinned Web Library
+[omits the keys of the old type](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/actions/items-write.js#L1578-L1658)
+from the request and leaves the clearing to the server. xotero keeps the
+old fields.
+
+The [error mapping](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Errors.inc.php#L32-L197) gives `400` for
+invalid input, `413` for a value that is too long and `409` for a missing
+collection or parent. An exception without an error code becomes `500`.
+The checks of `deleted` and of a `parentCollection` key throw without a
+code. The record shows no intent behind that. The commit that added the
+`deleted` check to [collections and searches](https://github.com/zotero/dataserver/commit/fdfb097) says nothing
+about a status, and the dataserver has turned such answers into `400`
+when it found them, for an [empty tag](https://github.com/zotero/dataserver/commit/88b5dc3) and for an
+[item that is not an object](https://github.com/zotero/dataserver/commit/d2342ad). xotero will answer `400` for
+both. These are its two planned departures.
+
+An `annotationText` over 7500 characters was rejected from
+[one commit](https://github.com/zotero/dataserver/commit/360363a) and is cut since [a later one](https://github.com/zotero/dataserver/commit/c18e6f4).
+The [issue](https://github.com/zotero/dataserver/issues/127) behind the
+change says that a hard error has no real advantage where the PDF itself
+is the problem. xotero will cut it too.
+
+The structural properties that xotero will type by hand follow the
+dataserver's switch at the pinned revision. The dataserver added
+`inPublications` in 2017, the annotation properties in 2020,
+`annotationAuthorName` in 2022 and `lastRead` in March 2026. Between the
+pinned revision and the dataserver of 1 December 2026 the only change to
+the item checks lets an annotation change between highlight and underline.
+Compare the switch again when the dataserver revision that xotero follows
+changes.
+
+The pinned Web Library [parses one rejection text](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/reducers/errors.js#L12-L66),
+the one for a date. It shows every other text as it arrives.
+
 ### Item types and attachment modes
 
 The pinned dataserver [requires the type on creation and replacement](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L2038-L2069).

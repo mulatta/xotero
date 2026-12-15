@@ -74,13 +74,27 @@ The upload change follows the
 [Item write validation](ROADMAP.md#item-write-validation) proceeds
 independently of the upload change.
 
-1. Settle the open details.
+1. Done. The [decisions](ROADMAP.md#item-write-validation) are recorded.
+   Validation reads the submitted JSON, and each rejection has a class
+   that the server maps to a status.
 2. Done. The schema and the object checks that need no stored state are
    in the `xotero-model` crate. Objects cross the layers as JSON maps, so
-   no wire type moved. Step 3 moves the pure halves of the parent and date
-   checks when it needs them.
-3. Validate items, then collections and searches. The two land together.
-4. Run the browser check on the result.
+   no wire type moved.
+3. Settle what the source left open, by running it: the status of each
+   rejection class on a dataserver, a partial write that changes an item
+   to an attachment, and the keys in the translation server's output.
+4. Add the types. Generate the item type and its fields from the pinned
+   schema at build time, with the test that holds the snapshot. Write the
+   key type and the structural property types by hand. Add the rejection
+   classes and the status mapping. Behavior does not change.
+5. Change the tests that send what the dataserver rejects. They still
+   pass, because nothing is rejected yet.
+6. Validate items against the allowed properties and the fields of the
+   item type, with the length limits and the change of item type.
+7. Validate collections and searches. Steps 6 and 7 land together.
+8. Mark the two departures from the dataserver in the code and the
+   contract data, with the test that compares them.
+9. Run the browser check on the result.
 
 Both changes land before the alpha review. Validation added later would
 reject fields that the server had already stored, and the review would

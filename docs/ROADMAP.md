@@ -531,31 +531,112 @@ upstream fields.
 - Collections and searches get the same validation in the same change.
   Settings already check the name, the value type and the dataserver's
   length limit.
-- The schema, the validation and the wire types move to a crate without
-  database or HTTP dependencies. The
+- The schema and the object checks that need no stored state live in the
+  `xotero-model` crate, which has no database or HTTP dependency. The
   [technical debt list](#p2-dependencies-and-abstractions) keeps pure
   domain logic portable for a later client.
+- Validation reads the submitted JSON, as the dataserver does. The stored
+  object is context only: its item type, link mode and parent. Checking
+  the merged object instead changes answers. Two requests that the server
+  answers differently today merge into the same JSON, and a stored row
+  would be rejected on its next edit. Two reviewers reproduced both on the
+  running server.
+- The unit of validation is a change, the stored object together with the
+  submitted fields. A value that passed keeps the submitted map as it
+  arrived and exposes typed views of it. It is not rebuilt from a struct,
+  because the write response returns the fields in the order they were
+  sent. Refusals that need stored state stay in the server, so the type
+  shows that the pure checks passed and nothing more.
+- Object keys become a type of their own.
+- The properties of an item fall into two layers, and each is fixed in the
+  way that suits how it changes. The structural properties are the ones the
+  dataserver handles one by one: the key, the version, the item type, the
+  parent, collections, tags, creators, relations, `deleted`, the note, and
+  the attachment and annotation properties. There are about thirty, and
+  the dataserver added four since 2017. They are written by hand as types,
+  each with its own parser, so the compiler points at every place that a
+  new one must be handled. Link modes belong here, because the schema does
+  not list them.
+- The data fields of each item type are the other layer: 121 fields over
+  40 item types in schema version 45. They changed several times in two
+  months around the start of 2026. The build generates the item type and
+  the table of fields for each type from the pinned schema, so the code
+  holds no second list to keep in step.
+- The pinned schema is a snapshot that a test holds. Raising the pin
+  changes the generated table, and the test fails until someone reads the
+  difference and accepts it. The contract data names the schema version
+  and the structural properties, and the contract check compares them
+  with the code. The dataserver revision that the structural properties
+  follow is recorded in the [upstream findings](UPSTREAM.md#item-write-validation),
+  because no build reads it.
+- Nothing upstream has a field that this snapshot lacks. Schema version 46
+  changes only locales. The dataserver after the pinned revision and the
+  Web Library after 1.8.3 add no written property.
+- No stored field outside the schema is worth keeping. The only ones known
+  come from tests. The tests that send such a field, a creator with only a
+  `lastName`, or a relation to an arbitrary URL change to what the
+  dataserver accepts, and the test that expects an unknown field to
+  survive expects a rejection. No stored data is migrated before alpha.
+- A change of item type clears the fields that the new type lacks, carries
+  a value across where the schema maps a base field, and resets a creator
+  type that the new type lacks, as the dataserver does. The pinned Web
+  Library relies on the server for this.
+- Each rejection has a class in `xotero-model`: invalid input, too long,
+  missing reference, and the like. The class is a closed set and carries
+  no HTTP status. One function in the server maps every class to a status,
+  and the compiler rejects a class without one.
+- xotero answers as the dataserver does unless a recorded reason says
+  otherwise. A rejection that departs is marked in the code, and the
+  contract data names the reason for it. A test compares the marked set
+  with the [recorded differences](UPSTREAM.md#item-write-validation), and
+  the contract check refuses a departure without a reason.
+- The statuses follow the dataserver: `400` for invalid input, `413` for a
+  value that is too long, `409` for a missing collection or parent and for
+  a parent that is a note or an attachment. An invalid `deleted` and a
+  malformed `parentCollection` key answer `400`, where the dataserver
+  answers `500`. Those are the two departures.
+- The length limits join this change, with the dataserver's numbers and
+  units. An `annotationText` over its limit is cut, not rejected, as the
+  dataserver does since it found that a rejection blocked a whole sync.
+- Only the text of the date rejection is fixed, because the pinned Web
+  Library parses it. The contract check compares that text. Other texts
+  follow the dataserver and are not compared.
+- Collections follow the dataserver's properties, name rule and relation
+  predicates. Searches follow its property and condition rules. Condition
+  names and operators are not checked against a list, as on the
+  dataserver.
+- A full replacement of an existing item requires `itemType`, `tags`,
+  `relations`, and `collections` for a top-level item, as on the
+  dataserver.
+- The generated columns keep their type guards. Rows written before the
+  validation are not checked again.
+- The validation gets no property-based tests and no Quint model. A valid
+  object does not survive a round trip unchanged, because the server
+  normalizes dates, link mode case and tags, so a generator would have to
+  repeat the code under test. The validation is a pure function of one
+  request. Refresh token rotation and the last administrator rule get no
+  Quint model either: one lock serializes each, and concurrent runs
+  against PostgreSQL found no interleaving that breaks the contract.
 
 **Open details.**
 
-- The collection checks to follow: the allowed properties, a required
-  `name` that is not empty and stays within a length limit, `relations`
-  that hold collection URIs, and a boolean `deleted`. See the
-  [dataserver checks](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collections.inc.php#L348-L449).
-- The search checks to follow: the name rules, a `conditions` array that
-  is not empty, and string `condition`, `operator` and `value` within
-  length limits. The dataserver's JSON validation checks only their type
-  and length. Decide whether xotero checks the names against a list.
-- Which status each rejection returns. The dataserver separates an invalid
-  value from one that is too long. Read its mapping before choosing.
-- The length limits of item fields, notes and tags, and whether they join
-  this change.
-- Which properties a partial write requires, compared with a full write.
-- Whether the rejection text matches the dataserver's, and whether the
-  contract checks compare it.
+- Whether the status table holds on a running dataserver. It was read in
+  the source. Send a rejection of each class to a dataserver before the
+  classes are fixed.
+- What a partial write that changes an item to `attachment` without a
+  `linkMode` gets. The source does not settle it.
+- Whether the translation server's output carries a key outside the
+  allowed properties. The pinned Web Library forwards that JSON on an
+  identifier import. Run the import journey of the browser check against
+  the validation.
+- Whether a relation value over 255 characters and an
+  `annotationAuthorName` over 80 are rejected. The dataserver has no check
+  in its code, only the column widths.
 - How the bundled schema version is named in a release.
-- Whether the generated columns keep their type guards once writes are
-  validated.
+- What happens to stored items when a newer schema removes a field. A
+  client that sends such an item back whole is then rejected, as on the
+  dataserver. Before the pin is raised on a deployment with data, the
+  procedure needs a step that finds the removed fields in what is stored.
 
 ### Large libraries and concurrent writes
 
