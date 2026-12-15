@@ -1145,6 +1145,22 @@ with subtest("The boot page and the reader and editor pages send their policy"):
         framed = content_security_policy(path)
         assert framed == boot | {"frame-ancestors": "'self'"}, (path, framed)
 
+with subtest("xotero rejected no write that the Web Library sent"):
+    journal = machine.succeed("journalctl -u xotero.service --no-pager -o cat")
+    rejected = [line for line in journal.splitlines() if "write rejected" in line]
+    (machine.out_dir / "rejected-writes.log").write_text(
+        "".join(f"{line}\n" for line in rejected)
+    )
+    scripted = [line for line in rejected if '"MISSING2"' in line]
+    sent_by_web_library = [line for line in rejected if line not in scripted]
+    print(
+        f"rejected writes: {len(rejected)}, scripted probes: {len(scripted)}, "
+        f"Web Library: {len(sent_by_web_library)}",
+        flush=True,
+    )
+    assert len(scripted) == 1, rejected
+    assert not sent_by_web_library, sent_by_web_library
+
 with subtest("Journey request counts and timings stay within the recorded baseline"):
     status, output = machine.execute(
         "cd /etc/xotero-test && python -m journey_metrics check login"
