@@ -18,8 +18,8 @@ the work goes in this order.
    them.
 5. The alpha review, on code that holds all three changes.
 
-The upload model in Quint shares no file with these steps. It is written
-before upload step 7 is designed.
+The [upload model](../spec/uploads.qnt) in Quint is written. Upload step
+7 starts from [what it found](ROADMAP.md#what-the-upload-model-found).
 
 Request logging, the synthetic library and the Reader reproduction share
 no file with these steps and can run at any time. The Reader
@@ -126,8 +126,9 @@ have to collect its upload evidence again after the upload change.
    investigation below.
 2. Scale the same generator to the large library and PDF cases after
    recording the small case. Keep these runs outside routine PR checks.
-3. Model upload registration and retirement in Quint before step 7 of the
-   upload change is designed, and replay counterexamples in the sandbox.
+3. Done, apart from the replay. Upload registration and retirement over
+   shared keys are modelled in Quint. Replay the counterexamples in the
+   sandbox once step 7 exists.
    The first model, of library versions, runs in
    `checks.x86_64-linux.quint`. Add seeded concurrent writes against the
    same rows and retain small reproductions for CI.

@@ -487,6 +487,48 @@ prototype branch and is not merged.
   tests the expiry only when the request starts. Cleanup deletes the
   object only when no file row and no other pending upload names it.
 
+#### What the upload model found
+
+The [model](../spec/uploads.qnt) has two attachments, one MD5, three
+uploads and six time steps. Two variants of the design hold every
+property there. Step 7 picks one. Each rule below is needed by both
+unless it says otherwise, and the model without it yields a
+counterexample that the check keeps.
+
+- The cleanup of an unregistered upload does not delete the object
+  itself. It removes the pending row and puts the key on the retirement
+  queue. A cleanup that checks for references and then deletes can
+  delete an object that was registered in between.
+- The collector counts a pending upload as a reference when it claims a
+  key, not only a file row.
+- A retired object waits for the policy lifetime and the longest time a
+  request body may take. The wait of today covers the policy lifetime
+  only, so a second POST that lands late can leave an object that
+  nothing names.
+- A key that the collector deleted accepts an upload again. Today such a
+  key is refused for ever, and that includes a key whose upload never
+  arrived.
+- After the collector finishes a key, new authorizations for it are
+  refused for a short time. A `DELETE` that xotero gave up on can still
+  arrive and would remove a newly registered object. How long RustFS can
+  delay such a request was not measured.
+- Whether the deployment already holds a file is decided from the file
+  rows inside the transaction that adds the new row. A `HEAD` cannot
+  decide it.
+
+The two variants differ in where a deleted key becomes usable again.
+
+- At authorization. An authorization for a key that the collector holds
+  is refused. Registration keeps its `HEAD` outside the transaction.
+- At registration. An authorization is accepted while the collector
+  holds the key. Registration then has to send its `HEAD` inside the
+  transaction that holds the key's lock, and retiring a key has to put a
+  deleted key back on the queue.
+
+The model leaves out libraries, permissions, MD5 collisions, the PDF
+delta path and a second collector. It checks collection over a bounded
+time and not as a liveness property.
+
 **Trust boundary.** One deployment is one tenant. Sharing objects by MD5
 means that every account that may upload to some library is trusted with
 the file bytes of the whole deployment.
@@ -665,15 +707,13 @@ upstream fields.
   does. The [first model](../spec/versions.qnt) covers library versions
   under conditional writes. `checks.x86_64-linux.quint` also runs
   `quint verify` with the TLC backend.
-- [ ] Model [upload claims and retirement](TESTING.md#upload-and-write-checks)
+- [x] Model [upload claims and retirement](TESTING.md#upload-and-write-checks)
   with Quint before step 7 of the
-  [upload change](#upload-verification-in-the-bucket) is designed. That
-  step shares objects by MD5, counts a pending upload as a reference and
-  lets the collector delete what nothing references. A model written
-  first can still change the design. One written after the code only
-  describes it. Model the states that the upload change is meant to
-  leave. The staging key is already gone. Replay counterexamples in the
-  sandbox.
+  [upload change](#upload-verification-in-the-bucket) is designed. The
+  [model](../spec/uploads.qnt) shares objects by MD5. Its findings are
+  listed [below](#what-the-upload-model-found).
+- [ ] Replay the model's counterexamples in the sandbox once step 7
+  exists.
 - [ ] Exercise overlapping writes with a small set of keys as in
   [nixbot](https://github.com/mulatta/nixbot/blob/668d85f6c4a837f8e73e632b6a3b2ab0e0e6a4fa/nixbot/nixbot/tests/test_db_fuzz.py).
   Add short, reproducible cases to integration tests. Keep long randomized
