@@ -313,9 +313,11 @@ leaves no reuse window. Compare network bytes as well as time to paint.
 For a retry loop, correlate browser exceptions and initiating actions
 with request counts by route, status, duration, response size and pool
 wait. Each request leaves one `request` line with `method`, `path`,
-`route`, `status`, `duration_ms`, `bytes` and `pool_wait_ms`. The duration
-runs until the response head is ready. The pool wait is the time the
-request's task spent acquiring database connections. A client that leaves
+`route`, `status`, `duration_ms`, `bytes`, `pool_wait_ms` and `account`.
+The duration runs until the response head is ready. The pool wait is the
+time the request's task spent acquiring database connections. `account` is
+the numeric id of the account the request authenticated as, or `none` when
+it presented no valid credential. A client that leaves
 first gives a `request canceled` line. A response with a `5xx` status
 writes its line at warn, and every other line is at info. The demo console follows these
 lines. Distinguish the open file
