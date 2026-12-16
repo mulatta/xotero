@@ -239,6 +239,11 @@ fn main() {
         std::process::exit(2);
     };
 
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // Otherwise glibc raises this threshold up to 32 MiB after large frees and keeps blocks under it.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
     run(command);
 }
 

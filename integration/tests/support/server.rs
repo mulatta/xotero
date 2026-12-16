@@ -299,6 +299,10 @@ impl<'s> Server<'s> {
         Api::new(self.public_url())
     }
 
+    pub fn pid(&self) -> u32 {
+        self.process.id()
+    }
+
     pub fn public_url(&self) -> String {
         format!("http://{}", self.address())
     }

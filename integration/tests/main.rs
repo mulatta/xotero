@@ -10,6 +10,7 @@ mod cors;
 mod devices;
 mod file_contracts;
 mod files;
+mod freed_memory;
 mod fulltext;
 mod groups;
 mod harness;

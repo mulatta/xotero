@@ -10,6 +10,7 @@ flate2 = "1"
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["io", "rt"] }
 hmac = "0.12"
+libc = "0.2"
 md-5 = "0.10"
 quick-xml = "=0.41.0"
 reqwest = { version = "0.12", default-features = false }

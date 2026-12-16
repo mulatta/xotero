@@ -65,6 +65,10 @@ impl Process {
         bytes
     }
 
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn exited(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().expect("poll child")
     }
