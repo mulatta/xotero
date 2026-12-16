@@ -496,11 +496,12 @@ changes. Each socket holds one subscription.
 The upgrade request needs no credential. Its `Origin` header must equal the
 [Web Library origin](#web-library-links) or an entry of `XOTERO_UI_ORIGINS`.
 Another origin returns `403`, and a query string returns `400`. xotero holds
-at most 16 sockets that have not subscribed yet, and a further upgrade
-returns `503`. It holds at most 128 subscribed sockets.
+at most 256 sockets that have not subscribed yet, and a further upgrade
+returns `503`. It holds at most 128 subscribed sockets, and at most 16 of
+them for one account.
 
 1. xotero sends `{"event":"connected","retry":10000}`.
-2. The client sends its first message within 10 seconds. The message names
+2. The client sends its first message within 5 seconds. The message names
    one subscription, and `apiKey` holds the access token.
 
    ```json
@@ -532,6 +533,7 @@ token of the same user.
 | --- | --- |
 | `4400` | The first message did not arrive in time, is not one subscription with one `apiKey`, or names topics. A later message is malformed or belongs to another user. |
 | `4403` | The token opens no live session, or the session ended. An API key and a refresh token get this code too. |
+| `4429` | The account already holds 16 subscribed sockets. |
 | `1013` | xotero could not check the session in time, or 128 sockets are already subscribed. |
 | `1001` | The server is stopping, or the client missed a heartbeat. |
 
@@ -636,7 +638,7 @@ to get a new `uploadKey`.
 [Item exports](#item-exports) return their own `503` with a JSON body when
 the translator is busy or unavailable. The `/xotero/web/stream` WebSocket
 upgrade returns `503` without `Retry-After` while the server stops or while
-16 sockets wait for their first message. A group list request with `start`
+256 sockets wait for their first message. A group list request with `start`
 above 1000 returns an empty `503` without `Retry-After`.
 
 ## Data requests and versions

@@ -362,11 +362,13 @@ Library tabs after personal item changes. Forward the WebSocket upgrade at
 accepts the socket from the Web Library origin and from the origins in
 `uiOrigins`, and the page sends its access token in the first message.
 
-The upgrade itself needs no credential. xotero holds at most 16 sockets that
-have not sent a token yet and drops each after 10 seconds, so one client
-can keep those slots from others. Limit the connections that one client
-address can open to this path at the proxy, for example with nginx
-`limit_conn`. The NixOS modules set no such limit.
+The upgrade itself needs no credential. xotero holds at most 256 sockets that
+have not sent a token yet and drops each after 5 seconds, so one client that
+keeps more open can still keep new streams out. One account holds at most 16
+subscribed sockets. Nginx's default of 512 worker connections carries about
+256 proxied WebSockets, and past that it refuses other requests too. Limit
+the connections that one client address can open to this path at the proxy,
+for example with nginx `limit_conn`. The NixOS modules set no such limit.
 
 ## Security
 

@@ -344,8 +344,9 @@ What remains:
   schedules it. Until then an invitation is the only way to add a user.
 - [ ] The account page shows neither when the password last changed nor
   when a key was last used. xotero stores neither time.
-- [ ] The stream's WebSocket upgrade needs no credential. The README tells
-  the deployer to limit connections to that path at the proxy. No module
+- [ ] The stream's WebSocket upgrade needs no credential. An account holds
+  at most 16 subscribed sockets, but unauthenticated upgrades still need a
+  limit at the proxy. The README tells the deployer to set one. No module
   option and no check sets such a limit.
 - [ ] Run the browser journeys in a browser other than Chromium.
 
