@@ -398,7 +398,10 @@ Collections and searches follow the same rules as items. The dataserver
 fails without a coded error on an invalid `deleted`, on a collection moved
 [into itself](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collection.inc.php#L113),
 on a relation value that is an object or a nested array, and on a search
-name that is empty after the trim. xotero answers `400` for each. These
+name that is empty after the trim. A search name that passes 255
+characters once trimmed and composed fails as well, where the
+[column holds 255 characters](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/misc/shard.sql#L278)
+and the server runs in strict mode. xotero answers `400` for each. These
 differences remain, from source inspection:
 
 - A collection relation with several values is stored as an array. The
@@ -422,7 +425,20 @@ xotero rejects a change to or from a note or an attachment with `400`.
 The pinned Web Library leaves notes, attachments and annotations out of
 its [type selector](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/constants/item-types.js#L13),
 so its users cannot ask for that change. With the failures above and the
-malformed parent collection key, these are the three departures.
+malformed parent collection key, these are three of the six departures.
+
+The other three are writes the dataserver accepts and whose stored value
+it does not take back unchanged, all from source inspection. An access
+date in SQL form is
+[returned without a calendar check](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Date.inc.php#L318-L338),
+so `2020-02-31` is stored. A collection name is
+[checked for emptiness before the trim](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Collections.inc.php#L375-L382),
+so a name of white space is stored empty. Under a
+`mendeleyDB:remoteFolderUUID` predicate an inner array is
+[joined into the key as text](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Relations.inc.php#L156-L158),
+which by inference stores the word `Array`. xotero answers `400` for
+each on the first write. A row stored before this rule keeps its value,
+and a full replacement that sends it back is refused.
 
 xotero stores an accepted write in the form the dataserver returns. It
 [trims a string field](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Item.inc.php#L685-L687),

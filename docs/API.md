@@ -732,11 +732,13 @@ These rules apply to bulk writes and single-object writes in both library
 scopes. An empty value such as `false`, `0` or `""` stores `false`. `null`
 keeps the parent on a partial write and clears it on a full replacement.
 A string that is not a key returns `400`, and so does any other value.
-A collection or search name is stored trimmed and in Unicode NFC, and the
-limit counts the name as sent. A collection is always returned with
-`relations`, `{}` when it has none. An empty name returns `400`, and a
-name over 255 characters returns `413` with `data.value` set to its first
-50 characters. Relations accept `owl:sameAs` and
+A collection or search name is stored trimmed and in Unicode NFC. The
+limit counts the name as sent and again as stored. A collection is always
+returned with `relations`, `{}` when it has none. A name that is empty as
+sent or after the trim returns `400`, and a name over 255 characters as
+sent returns `413` with `data.value` set to its first 50 characters. A
+collection name that passes 255 characters only once stored returns `413`
+without `data.value`, and such a search name returns `400`. Relations accept `owl:sameAs` and
 `mendeleyDB:remoteFolderUUID`. `deleted` is returned only when it is
 true.
 
@@ -861,20 +863,26 @@ An accepted write returns what was stored, and that can differ from what
 was sent. String fields are trimmed, and `null`, `false` or an empty value
 stores the field as `""`. A number or a boolean becomes a string. An
 `accessDate` of `CURRENT_TIMESTAMP` becomes the time of the write, a date
-and time becomes UTC `YYYY-MM-DDTHH:MM:SSZ`, and a bare date stays. Creator
+and time becomes UTC `YYYY-MM-DDTHH:MM:SSZ`, and a bare date stays. An
+`accessDate` that names no day of the calendar, such as `2020-02-31`,
+returns `400`. Creator
 names are trimmed, and the first creator without a name ends the list, so
 the template's empty creator yields `creators: []`. Tag names are trimmed
 and an empty one is dropped. A relation with one value returns a string.
 An `annotationText` over 7500 characters is cut. A new annotation without
 a color gets `#ffd400`.
 
-Three answers differ from the dataserver. A write that the dataserver
+Six answers differ from the dataserver. A write that the dataserver
 fails on with a `500` returns `400` with a message that names the faulty
 property: an invalid `deleted`, an object or array where a string belongs,
 a `linkMode` on an item that is no attachment, an annotation without
-`annotationType`, a relation value that is an object. A change of item
-type to or from a note or an attachment returns `400`. The third concerns
-collections.
+`annotationType`, a relation value that is an object, a search name over
+255 characters once stored. A change of item type to or from a note or an
+attachment returns `400`. Three more are writes the dataserver accepts
+and whose stored value it would not take back: an `accessDate` that names
+no day of the calendar, a collection name that is empty after the trim,
+and an array inside the value list of a `mendeleyDB:remoteFolderUUID`
+relation. Each returns `400`. The sixth concerns collections.
 
 ### Item dates and collections
 

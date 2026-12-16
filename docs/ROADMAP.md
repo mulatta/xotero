@@ -694,11 +694,14 @@ validated the same way.
   dataserver.
 - The generated columns keep their type guards. Rows written before the
   validation are not checked again.
-- The validation gets no property-based tests and no Quint model. A valid
-  object does not survive a round trip unchanged, because the server
-  normalizes dates, link mode case, tags, creators and relation values,
-  so a generator would have to
-  repeat the code under test. The validation is a pure function of one
+- The validation gets no Quint model and no test that compares the
+  stored form with a second implementation. A valid object does not
+  survive a round trip unchanged, because the server normalizes dates,
+  link mode case, tags, creators and relation values, so such a test
+  would have to repeat the code under test. A seeded generator in the
+  model crate checks two properties that need no second implementation:
+  no input panics a parser, and the stored form of an accepted write is
+  accepted again unchanged. The validation is a pure function of one
   request. Refresh token rotation and the last administrator rule get no
   Quint model either: one lock serializes each, and concurrent runs
   against PostgreSQL found no interleaving that breaks the contract.
