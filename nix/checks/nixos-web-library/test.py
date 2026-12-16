@@ -1149,6 +1149,16 @@ with subtest("The boot page and the reader and editor pages send their policy"):
         framed = content_security_policy(path)
         assert framed == boot | {"frame-ancestors": "'self'"}, (path, framed)
 
+with subtest(
+    "An upload of bytes whose stored object is being deleted waits for the deletion"
+):
+    status, output = machine.execute(
+        f"cd /etc/xotero-test && python -m upload_retry {shlex.quote(api_origin)}"
+    )
+    print(output, flush=True)
+    machine.copy_from_machine("/tmp/web-library-upload-retry")
+    assert status == 0, output
+
 with subtest("xotero rejected no write that the Web Library sent"):
     journal = machine.succeed("journalctl -u xotero.service --no-pager -o cat")
     rejected = [line for line in journal.splitlines() if "write rejected" in line]

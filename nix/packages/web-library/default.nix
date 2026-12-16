@@ -107,6 +107,7 @@ buildNpmPackage {
     ../../patches/web-library-parent-items.patch
     ../../patches/web-library-copy-items.patch
     ../../patches/web-library-attachment-url.patch
+    ../../patches/web-library-upload-retry.patch
   ];
   inherit (WEB) version;
   nodejs = nodejs_24;

@@ -282,6 +282,7 @@ testPkgs.testers.runNixOSTest {
       environment.etc."xotero-test/reader_annotations.py".source = ./reader_annotations.py;
       environment.etc."xotero-test/proxy_deadlines.py".source = ./proxy_deadlines.py;
       environment.etc."xotero-test/replace_file.py".source = ./replace_file.py;
+      environment.etc."xotero-test/upload_retry.py".source = ./upload_retry.py;
       environment.etc."xotero-test/column_order.py".source = ./column_order.py;
       environment.etc."xotero-test/sorting.py".source = ./sorting.py;
       environment.etc."xotero-test/streaming.py".source = ./streaming.py;
