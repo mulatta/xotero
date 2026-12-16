@@ -80,6 +80,12 @@
       packages = eachSystem (
         { system, pkgs }:
         lib.fix (final: self.overlays.default final pkgs)
+        // {
+          synthetic-library = pkgs.callPackage ./tools/synthetic-library {
+            inherit (self.packages.${system}) xotero;
+            inherit (inputs.rustfs.packages.${system}) rustfs;
+          };
+        }
         // lib.optionalAttrs (system == "x86_64-linux") {
           demo = self.nixosConfigurations.demo.config.system.build.vm;
         }
