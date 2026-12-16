@@ -1,15 +1,19 @@
 // -*- mode: Bluespec; -*-
 module uploads_test {
-  const WITH_RESET: str
-
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = WITH_RESET,
+    PENDING_IS_REFERENCE = true,
     CLEANUP_THROUGH_QUEUE = true,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2", "u3"),
   ).* from "./uploads"
 
   action land(u: Upload): bool = landPost({ upload: u, deadline: state.now + BODY })
@@ -22,12 +26,18 @@ module uploads_test {
       .then(land(u))
       .then(registerAfterHead(u))
 
-  action deleted(k: Md5): bool =
-    tick
+  action retired(a: Att): bool =
+    removeFile(a)
       .then(tick)
-      .then(claim(k))
-      .then(deleteObject(k))
-      .then(finish(k))
+      .then(tick)
+
+  action deleted(t: int): bool = nondet r = state.sending.filter(x => x.mark == t).oneOf() answerDeleted(r)
+
+  action refused(t: int): bool = nondet r = state.sending.filter(x => x.mark == t).oneOf() answerRefused(r)
+
+  action lost(t: int): bool = nondet r = state.sending.filter(x => x.mark == t).oneOf() loseAnswer(r)
+
+  action stray(k: Md5): bool = landDeletion({ md5: k, deadline: state.now + DELETE_LIFE })
 
   run overlapTest =
     init
@@ -56,39 +66,136 @@ module uploads_test {
         not(state.policies.keys().contains("u2")),
       })
 
+  run queuedReuploadTest =
+    init
+      .then(registered("u1", "a1", "m1"))
+      .then(removeFile("a1"))
+      .then(authorize("u2", "a2", "m1"))
+      .expect(and {
+        reuploadIssued,
+        state.files == Map(),
+        state.retirements == Map(),
+        state.policies.keys().contains("u2"),
+      })
+      .then(startPost("u2"))
+      .then(land("u2"))
+      .then(registerAfterHead("u2"))
+      .expect(state.files == Map("a2" -> "m1") and filesNameStoredObjects)
+
+  run queuedAbsentTest =
+    init
+      .then(authorize("u1", "a1", "m1"))
+      .then(tick)
+      .then(tick)
+      .then(tick)
+      .then(cleanupPending("u1"))
+      .expect(state.retirements.keys().contains("m1") and not(state.bucket.contains("m1")))
+      .then(authorize("u2", "a2", "m1"))
+      .expect(reuploadIssued and state.retirements == Map())
+      .then(startPost("u2"))
+      .then(land("u2"))
+      .then(registerAfterHead("u2"))
+      .expect(state.files == Map("a2" -> "m1") and filesNameStoredObjects)
+
   run reuploadAfterDeletionTest =
     init
       .then(registered("u1", "a1", "m1"))
-      .then(removeFile("a1"))
-      .then(deleted("m1"))
-      .expect(not(state.bucket.contains("m1")) and objectDeleted)
-      .then(tick)
-      .then(tick)
+      .then(retired("a1"))
+      .then(collect("m1"))
+      .then(deleted(1))
+      .expect(and {
+        markCleared,
+        not(state.bucket.contains("m1")),
+        state.retirements == Map(),
+      })
       .then(registered("u2", "a1", "m1"))
       .expect(and {
         state.files == Map("a1" -> "m1"),
-        state.bucket.contains("m1"),
         filesNameStoredObjects,
-        refusalsEnd,
       })
 
-  run quarantineTest =
+  run sendingTest =
     init
       .then(registered("u1", "a1", "m1"))
-      .then(removeFile("a1"))
-      .then(deleted("m1"))
-      .then(authorize("u2", "a1", "m1"))
-      .expect(if (WITH_RESET == "none") event.kind == Authorization else registrationRefused)
-
-  run claimedTest =
-    init
-      .then(registered("u1", "a1", "m1"))
-      .then(removeFile("a1"))
-      .then(tick)
-      .then(tick)
-      .then(claim("m1"))
+      .then(retired("a1"))
+      .then(collect("m1"))
+      .expect(state.sending.exists(r => r.md5 == "m1") and not(due(state)))
       .then(authorize("u2", "a2", "m1"))
-      .expect(registrationRefused)
+      .expect(retryLaterWhileSending)
+      .then(refused(1))
+      .expect(state.retirements.get("m1").state == Queued)
+      .then(authorize("u3", "a2", "m1"))
+      .expect(reuploadIssued and state.retirements == Map() and state.bucket.contains("m1"))
+
+  run lostAnswerTest =
+    init
+      .then(registered("u1", "a1", "m1"))
+      .then(retired("a1"))
+      .then(collect("m1"))
+      .then(lost(1))
+      .then(authorize("u2", "a2", "m1"))
+      .expect(retryLaterAnswered and state.bucket.contains("m1"))
+      .then(stray("m1"))
+      .then(tick)
+      .then(tick)
+      .then(collect("m1"))
+      .then(deleted(1))
+      .expect(markCleared)
+      .then(registered("u3", "a2", "m1"))
+      .expect(state.files == Map("a2" -> "m1") and filesNameStoredObjects)
+
+  run earlyAnswerTest =
+    init
+      .then(registered("u1", "a1", "m1"))
+      .then(retired("a1"))
+      .then(collect("m1"))
+      .then(lost(1))
+      .then(collect("m1"))
+      .then(refused(1))
+      .expect(state.retirements.get("m1").state == Deleting)
+      .then(authorize("u2", "a2", "m1"))
+      .expect(retryLaterAnswered)
+
+  run staleAnswerTest =
+    init
+      .then(registered("u1", "a1", "m1"))
+      .then(retired("a1"))
+      .then(collect("m1"))
+      .then(collect("m1"))
+      .then(refused(1))
+      .expect(and {
+        state.retirements.get("m1").state == Deleting,
+        state.retirements.get("m1").mark == 2,
+        state.sending.map(r => r.mark) == Set(2),
+      })
+      .then(authorize("u2", "a2", "m1"))
+      .expect(retryLaterAnswered)
+      .then(deleted(2))
+      .expect(state.retirements.get("m1").state == Deleting and not(state.bucket.contains("m1")))
+      .then(tick)
+      .then(tick)
+      .then(collect("m1"))
+      .then(deleted(1))
+      .expect(markCleared)
+      .then(registered("u3", "a2", "m1"))
+      .expect(state.files == Map("a2" -> "m1") and filesNameStoredObjects)
+
+  run recheckTest =
+    init
+      .then(authorize("u1", "a1", "m1"))
+      .then(authorize("u2", "a2", "m1"))
+      .then(startPost("u1"))
+      .then(land("u1"))
+      .then(registerAfterHead("u1"))
+      .then(retired("a1"))
+      .expect(state.pending.keys() == Set("u2") and state.retirements.keys().contains("m1"))
+      .then(collect("m1"))
+      .expect(and {
+        event.kind == Release,
+        state.retirements == Map(),
+        state.sending == Set(),
+        state.bucket.contains("m1"),
+      })
 
   run latePostTest =
     init
@@ -99,36 +206,4 @@ module uploads_test {
       .expect(latePostLanded and state.bucket.contains("m1"))
       .then(registerAfterHead("u1"))
       .expect(state.files == Map("a1" -> "m1"))
-
-  run pendingBlocksCollectorTest =
-    init
-      .then(registered("u1", "a1", "m1"))
-      .then(removeFile("a1"))
-      .then(authorize("u2", "a2", "m1"))
-      .then(tick)
-      .then(tick)
-      .expect(and {
-        not(claimable(state, "m1")),
-        state.now >= state.policies.get("u2").expires,
-        state.now < cutoff(state.pending.get("u2")),
-      })
-      .then(tick)
-      .then(cleanupPending("u2"))
-      .expect(and {
-        not(claimable(state, "m1")),
-        orphan(state, "m1"),
-        state.retirements.get("m1").notBefore == state.now + RETIREMENT_WAIT,
-      })
-}
-
-module uploadsTestByAuthorization {
-  import uploads_test(
-    WITH_RESET = "authorization",
-  ).*
-}
-
-module uploadsTestNoReset {
-  import uploads_test(
-    WITH_RESET = "none",
-  ).*
 }

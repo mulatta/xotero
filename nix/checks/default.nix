@@ -66,7 +66,7 @@ in
     cd spec
     export HOME=$TMPDIR
     mkdir -p "$out"
-    echo '{"workers":2,"maxHeap":"-Xmx1G"}' > "$TMPDIR/tlc.json"
+    echo '{"workers":4,"maxHeap":"-Xmx1G"}' > "$TMPDIR/tlc.json"
     for model in *.qnt; do
       quint typecheck "$model"
     done
@@ -93,12 +93,9 @@ in
         --seed=1 --max-samples=100 > "$out/$variant-test.log" 2>&1 || true
       grep -qF 'versions_test::staleObjectTest failed' "$out/$variant-test.log"
     done
-    quint test uploads_test.qnt --main uploadsTestByAuthorization --seed=1 --max-samples=100
-    quint test uploads_test.qnt --main uploadsTestNoReset \
-      --seed=1 --max-samples=100 > "$out/NoReset-test.log" 2>&1 || true
-    grep -qF 'uploads_test::reuploadAfterDeletionTest failed' "$out/NoReset-test.log"
-    witnesses="existsAnswered sharedObject latePostLanded objectDeleted registrationRefused"
-    quint run uploads.qnt --main uploadsByAuthorization --witnesses $witnesses \
+    quint test uploads_test.qnt --main uploads_test --seed=1 --max-samples=100
+    witnesses="existsAnswered sharedObject latePostLanded objectDeleted retryLaterAnswered retryLaterWhileSending reuploadIssued staleDeletionLanded markCleared"
+    quint run uploads.qnt --main uploadsDeleteMark --witnesses $witnesses \
       --seed=1 --max-steps=40 --max-samples=10000 > "$out/uploads-run.log" 2>&1 \
       || { cat "$out/uploads-run.log"; exit 1; }
     set -- $witnesses
@@ -111,25 +108,32 @@ in
       { sed '/^}$/q' "$uploads"; echo; sed -n "/^module $1 {/,/^}$/p" "$uploads"; } > "$TMPDIR/$1/uploads.qnt"
       cd "$TMPDIR/$1"
     }
-    instance uploadsByAuthorization
-    quint verify uploads.qnt --main uploadsByAuthorization \
-      --invariants filesNameStoredObjects noRegistrationWhileClaimed orphansAreQueued \
-        orphansAreCollected refusalsEnd uploadsRegister \
-      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/ByAuthorization-tlc.log" 2>&1 \
-      || { cat "$out/ByAuthorization-tlc.log"; exit 1; }
+    invariants="filesNameStoredObjects registrationsKept uploadsKept orphansAreQueued retryLaterOnlyWhileDeleting"
+    instance uploadsDeleteMark
+    quint verify uploads.qnt --main uploadsDeleteMark --invariants $invariants \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/DeleteMark-tlc.log" 2>&1 \
+      || { cat "$out/DeleteMark-tlc.log"; exit 1; }
+    instance uploadsDeleteMarkTwoKeys
+    quint verify uploads.qnt --main uploadsDeleteMarkTwoKeys --invariants $invariants \
+      --temporal=markClears \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/DeleteMarkTwoKeys-tlc.log" 2>&1 \
+      || { cat "$out/DeleteMarkTwoKeys-tlc.log"; exit 1; }
     while read -r variant invariant; do
       instance "uploads$variant"
       quint verify uploads.qnt --main "uploads$variant" --invariant="$invariant" \
         --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$variant-tlc.log" 2>&1 || true
       grep -qF 'found a counterexample' "$out/$variant-tlc.log"
     done <<EOF
-    NoReset uploadsRegister
-    NoQuarantine noRegistrationWhileClaimed
-    ShortWait orphansAreCollected
-    DirectCleanup noRegistrationWhileClaimed
-    PendingIgnored uploadsRegister
-    AuthorizeWhileClaimed refusalsEnd
+    NoMark registrationsKept
+    EarlyClear registrationsKept
+    NoRecheck uploadsKept
+    IgnoreMark registrationsKept
+    PendingIgnored uploadsKept
+    ShortWait orphansAreQueued
+    DirectCleanup filesNameStoredObjects
     ExistsByHead filesNameStoredObjects
+    QueuedExists filesNameStoredObjects
+    NoToken uploadsKept
     EOF
   '';
 

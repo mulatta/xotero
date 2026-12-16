@@ -6,57 +6,90 @@
 // MD5 of the bytes, and every attachment with those bytes shares one object.
 // Clients authorize, POST under a policy (late, repeated or never) and
 // register. Registration sends one HEAD. Attachments lose their file rows.
-// The pending cleanup removes uploads that were never registered. The
-// retirement collector claims a key, deletes the object and records the
-// deletion as separate steps, and it can crash between them. A deletion that
-// timed out can still reach the bucket within DELETE_BOUND. Time is a small
-// counter, and it cannot pass while a collector has due work.
+// The pending cleanup removes uploads that were never registered and queues
+// their keys.
+//
+// The collector takes a retirement row whose wait has passed. In one step it
+// rechecks that no file row and no pending upload names the key and commits
+// the mark Deleting with its quiet time and a fresh token. Then it sends the
+// delete, holding no lock. Up to RUNS collector runs await answers at once,
+// and more than one of them may mark the same key. A sent delete can take
+// effect until DELETE_LIFE after it is sent. A definite answer changes the row
+// only while the row carries the token of its send, and then clears the mark
+// once no earlier sent delete can still take effect: a deleted key loses its
+// row, a refused one is queued for a later run. An answer whose token is gone
+// changes nothing. A lost answer, or a collector that dies after sending,
+// leaves the mark, and its delete can still reach the bucket. A later run
+// retries the key. An authorization answers exists only for a key that a file
+// row names. It answers retry later while the mark stands, whether or not a
+// collector still awaits an answer. For a queued key it removes the row and
+// issues an upload, without asking the bucket. Time is a small counter. It
+// passes while answers are outstanding, but not while the collector has due
+// work. A token is the smallest number that no outstanding send carries. Only
+// those tokens are ever compared, so this behaves as a fresh token does.
 //
 // Invariants:
 // - filesNameStoredObjects: every file row names an object in the bucket.
-// - noRegistrationWhileClaimed: no file row is published for a key while a
-//   deletion of its object is claimed, unfinished or still in flight.
-// - orphansAreCollected: an object that no file row and no pending upload
-//   names leaves the bucket within RETIREMENT_WAIT. This is the bounded form
-//   of eventual cleanup.
-// - orphansAreQueued: such an object always has a queued or claimed
-//   retirement row, so a collector will reach it.
-// - refusalsEnd: no authorization or registration is refused because its key
-//   was deleted once nothing can delete the key any more.
-// - uploadsRegister: an upload that was authorized and posted is not refused
-//   at registration unless a deletion of its key was pending when it was
-//   authorized.
+// - registrationsKept: no delete, early or late, removes an object that a
+//   file row names.
+// - uploadsKept: no delete removes an object that a pending upload names.
+// - orphansAreQueued: an object that no file row and no pending upload names
+//   has a retirement row.
+// - retryLaterOnlyWhileDeleting: retry later is answered only for a key whose
+//   mark stands.
 //
-// The constants are the design choices the documents leave open.
-// uploadsByAuthorization holds every invariant. Each other module changes one
-// choice of uploadsByAuthorization and breaks an invariant.
+// Temporal property markClears: a mark is cleared, or time reaches MAX_TIME.
+// It assumes that time passes and the collector takes each key when either
+// is possible infinitely often, that a sent delete ends in a definite answer
+// unless the collector loses it, that due work is done, and that answers are
+// lost only finitely often.
+//
+// The constants are the design choices. The check runs the invariants on
+// uploadsDeleteMark, two collector runs at once on one key, and the
+// invariants with markClears on uploadsDeleteMarkTwoKeys, one run at a time
+// on two keys. Two runs on one key are the smallest instance in which a stale
+// answer meets a newer mark. Larger instances take longer and are run by hand
+// with quint verify --backend=tlc on one instance alone: markClears on
+// uploadsDeleteMark, and the invariants on uploadsDeleteMarkTwoKeysTwoRuns.
+// Each took about three minutes when measured. markClears on
+// uploadsDeleteMarkTwoKeysTwoRuns did not finish in eleven minutes.
+// Each other module changes one choice of uploadsDeleteMark and breaks an
+// invariant. It has two uploads, except uploadsNoRecheck, whose
+// counterexample needs three.
 //
 // Not covered: libraries, permissions, preconditions on the file version,
-// MD5 collisions, the PDF delta path, and a collector that pauses after its
-// claim and sends its deletion after another collector finished the key.
+// MD5 collisions, the PDF delta path, and time that passes between the commit
+// of the mark and the send of the delete.
 //
 // Update this model, and run checks.<system>.quint, before changing how
 // xotero names, registers, cleans up or retires stored objects.
 module uploads {
   const EXISTS_BY_HEAD: bool
-  const PENDING_BLOCKS_CLAIM: bool
-  const AUTHORIZE_WHILE_CLAIMED: bool
-  const RESET: str
+  const PENDING_IS_REFERENCE: bool
   const CLEANUP_THROUGH_QUEUE: bool
   const RETIREMENT_WAIT: int
-  const QUARANTINE: int
+  const MARK: bool
+  const RECHECK: bool
+  const WAIT_FOR_SENT: bool
+  const REFUSE_DELETING: bool
+  const QUEUED_EXISTS: bool
+  const TOKEN: bool
+  const RUNS: int
+  const MD5S: Set[str]
+  const UPLOADS: Set[str]
 
   type Att = str
   type Md5 = str
   type Upload = str
-  type RetirementState = Queued | Claimed | Deleted
-  type Retirement = { state: RetirementState, notBefore: int, deletedAt: int }
-  type PendingState = Authorized | Uploaded | Deleting
-  type Pending = { att: Att, md5: Md5, state: PendingState, expires: int, purge: bool, raced: bool }
+  type RetirementState = Queued | Deleting
+  type Retirement = { state: RetirementState, notBefore: int, quiet: int, mark: int }
+  type PendingState = Authorized | Uploaded | Purging
+  type Pending = { att: Att, md5: Md5, state: PendingState, expires: int, purge: bool }
   type Policy = { md5: Md5, expires: int }
   type Post = { upload: Upload, deadline: int }
   type Deletion = { md5: Md5, deadline: int }
   type Request = { att: Att, md5: Md5 }
+  type Sending = { md5: Md5, earlier: int, deadline: int, mark: int }
   type State = {
     now: int,
     bucket: Set[Md5],
@@ -67,48 +100,42 @@ module uploads {
     retirements: Md5 -> Retirement,
     posts: Set[Post],
     deletions: Set[Deletion],
-    held: Set[Md5],
-    acked: Set[Md5],
+    sending: Set[Sending],
+    scanned: Set[Md5],
     lookups: Upload -> Request,
   }
   type Action =
     | Start
     | Tick
     | Authorization
+    | Reupload
     | ExistsAnswer
-    | AuthorizationRefused
+    | RetryLater
     | Lookup
     | PostStarted
     | PostLanded
     | PostDropped
     | Head
     | Registration
-    | RegistrationRefused
     | FileRemoval
     | PendingCleanup
     | PendingPurge
-    | Claim
-    | ObjectDeletion
-    | DeletionTimeout
+    | Scan
+    | Release
+    | DeletionSent
+    | DeletionAnswered
+    | DeletionRefused
+    | AnswerLost
     | StaleDeletion
     | DeletionDropped
-    | Finish
-    | Crash
-  type Event = { kind: Action, md5: Md5, reset: bool, late: bool, raced: bool }
-  type History = {
-    orphanSince: Md5 -> int,
-    claimedRegistration: bool,
-    stuckRefusal: bool,
-    lostUpload: bool,
-  }
+  type Event = { kind: Action, md5: Md5, late: bool }
+  type History = { lostRegistration: bool, lostUpload: bool }
 
   pure val ATTS: Set[Att] = Set("a1", "a2")
-  pure val MD5S: Set[Md5] = Set("m1")
-  pure val UPLOADS: Set[Upload] = Set("u1", "u2", "u3")
   pure val POLICY: int = 1
   pure val BODY: int = 1
   pure val MARGIN: int = 1
-  pure val DELETE_BOUND: int = 0
+  pure val DELETE_LIFE: int = 1
   pure val MAX_TIME: int = 5
 
   var state: State
@@ -127,11 +154,15 @@ module uploads {
   pure def withoutRetirement(m: Md5 -> Retirement, k: Md5): Md5 -> Retirement =
     m.keys().exclude(Set(k)).mapBy(x => m.get(x))
 
+  pure def later(x: int, y: int): int = if (x > y) x else y
+
   pure def fileNames(s: State, k: Md5): bool =
     s.files.keys().exists(a => s.files.get(a) == k)
 
   pure def pendingNames(s: State, k: Md5, except: Set[Upload]): bool =
     s.pending.keys().exists(u => not(except.contains(u)) and s.pending.get(u).md5 == k)
+
+  pure def referenced(s: State, k: Md5): bool = fileNames(s, k) or (PENDING_IS_REFERENCE and pendingNames(s, k, Set()))
 
   pure def orphan(s: State, k: Md5): bool = and {
     s.bucket.contains(k),
@@ -142,34 +173,15 @@ module uploads {
   pure def inState(s: State, k: Md5, st: RetirementState): bool =
     s.retirements.keys().contains(k) and s.retirements.get(k).state == st
 
-  pure def deletionPending(s: State, k: Md5): bool = or {
-    inState(s, k, Claimed),
-    s.held.contains(k),
-    s.acked.contains(k),
-    s.deletions.exists(d => d.md5 == k),
-    s.pending.keys().exists(u => {
-      val p = s.pending.get(u)
-      p.md5 == k and p.state == Deleting and p.purge
-    }),
-  }
-
-  pure def stuck(s: State, k: Md5): bool = and {
-    inState(s, k, Deleted),
-    s.now > s.retirements.get(k).deletedAt + DELETE_BOUND,
-  }
-
-  pure def reset(s: State, k: Md5): State =
-    if (inState(s, k, Deleted)) { ...s, retirements: withoutRetirement(s.retirements, k) } else s
+  pure def queued(notBefore: int): Retirement = { state: Queued, notBefore: notBefore, quiet: -1, mark: 0 }
 
   pure def retire(s: State, k: Md5): State = {
     val due = s.now + RETIREMENT_WAIT
     if (not(s.retirements.keys().contains(k)))
-      { ...s, retirements: s.retirements.put(k, { state: Queued, notBefore: due, deletedAt: -1 }) }
-    else {
-      val r = s.retirements.get(k)
-      val later = if (r.notBefore > due) r.notBefore else due
-      { ...s, retirements: s.retirements.set(k, { ...r, notBefore: later }) }
-    }
+      { ...s, retirements: s.retirements.put(k, queued(due)) }
+    else if (inState(s, k, Queued))
+      { ...s, retirements: s.retirements.set(k, queued(later(s.retirements.get(k).notBefore, due))) }
+    else s
   }
 
   pure def setFile(s: State, a: Att, k: Md5): State = {
@@ -177,74 +189,51 @@ module uploads {
     if (s.files.keys().contains(a) and s.files.get(a) != k) retire(after, s.files.get(a)) else after
   }
 
-  pure def publicationBlocked(s: State, k: Md5): bool = inState(s, k, Claimed) or inState(s, k, Deleted)
-
-  pure def authorizationBlocked(s: State, k: Md5): bool = or {
-    inState(s, k, Claimed) and not(AUTHORIZE_WHILE_CLAIMED),
-    RESET != "none" and inState(s, k, Deleted) and s.now < s.retirements.get(k).deletedAt + QUARANTINE,
-  }
-
   pure def transfer(s: State, u: Upload, a: Att, k: Md5): State = {
-    val cleared = if (RESET == "authorization") reset(s, k) else s
-    {
-      ...cleared,
-      used: s.used.union(Set(u)),
-      pending: s.pending.put(u, {
-        att: a,
-        md5: k,
-        state: Authorized,
-        expires: s.now + POLICY,
-        purge: false,
-        raced: deletionPending(s, k),
-      }),
-      policies: s.policies.put(u, { md5: k, expires: s.now + POLICY }),
-    }
+    ...s,
+    used: s.used.union(Set(u)),
+    pending: s.pending.put(u, { att: a, md5: k, state: Authorized, expires: s.now + POLICY, purge: false }),
+    policies: s.policies.put(u, { md5: k, expires: s.now + POLICY }),
   }
 
   pure def valid(s: State, p: Pending): bool = s.now < p.expires + BODY
 
   pure def cutoff(p: Pending): int = p.expires + BODY + MARGIN
 
-  pure def claimable(s: State, k: Md5): bool = and {
+  pure def fresh(s: State): int =
+    1.to(RUNS).fold(RUNS + 1, (best, t) => if (t < best and not(s.sending.exists(r => r.mark == t))) t else best)
+
+  pure def takeable(s: State, k: Md5): bool = and {
+    s.sending.size() < RUNS,
     s.retirements.keys().contains(k),
     inState(s, k, Queued) implies s.retirements.get(k).notBefore <= s.now,
-    inState(s, k, Claimed) implies not(s.held.contains(k) or s.acked.contains(k)),
-    not(inState(s, k, Deleted)),
-    not(fileNames(s, k)),
-    not(PENDING_BLOCKS_CLAIM) or not(pendingNames(s, k, Set())),
+  }
+
+  pure def collectable(s: State, k: Md5): bool = and {
+    takeable(s, k),
+    inState(s, k, Deleting) implies s.now > s.retirements.get(k).quiet,
+    RECHECK or not(referenced(s, k)),
   }
 
   pure def due(s: State): bool = or {
     s.posts.exists(p => p.deadline <= s.now),
     s.deletions.exists(d => d.deadline <= s.now),
-    s.held != Set(),
-    s.acked != Set(),
-    MD5S.exists(k => claimable(s, k)),
+    MD5S.exists(k => collectable(s, k)),
     s.pending.keys().exists(u => s.now >= cutoff(s.pending.get(u))),
   }
 
-  pure def record(h: History, s: State, after: State, e: Event): History = {
-    orphanSince: MD5S.mapBy(k =>
-      if (not(orphan(after, k))) -1
-      else if (orphan(s, k)) h.orphanSince.get(k)
-      else after.now
-    ),
-    claimedRegistration: or {
-      h.claimedRegistration,
-      (e.kind == Registration or e.kind == ExistsAnswer) and deletionPending(s, e.md5),
-    },
-    stuckRefusal: or {
-      h.stuckRefusal,
-      (e.kind == RegistrationRefused or e.kind == AuthorizationRefused) and stuck(s, e.md5),
-    },
-    lostUpload: h.lostUpload or (e.kind == RegistrationRefused and not(e.raced)),
+  pure def removes(s: State, after: State, k: Md5): bool = s.bucket.contains(k) and not(after.bucket.contains(k))
+
+  pure def record(h: History, s: State, after: State): History = {
+    lostRegistration: h.lostRegistration or MD5S.exists(k => removes(s, after, k) and fileNames(s, k)),
+    lostUpload: h.lostUpload or MD5S.exists(k => removes(s, after, k) and pendingNames(s, k, Set())),
   }
 
-  pure def note(kind: Action, k: Md5): Event = { kind: kind, md5: k, reset: false, late: false, raced: false }
+  pure def note(kind: Action, k: Md5): Event = { kind: kind, md5: k, late: false }
 
   action apply(after: State, e: Event): bool = all {
     state' = after,
-    history' = record(history, state, after, e),
+    history' = record(history, state, after),
     event' = e,
   }
 
@@ -259,16 +248,11 @@ module uploads {
       retirements: Map(),
       posts: Set(),
       deletions: Set(),
-      held: Set(),
-      acked: Set(),
+      sending: Set(),
+      scanned: Set(),
       lookups: Map(),
     },
-    history' = {
-      orphanSince: MD5S.mapBy(_ => -1),
-      claimedRegistration: false,
-      stuckRefusal: false,
-      lostUpload: false,
-    },
+    history' = { lostRegistration: false, lostUpload: false },
     event' = note(Start, ""),
   }
 
@@ -278,32 +262,31 @@ module uploads {
     apply({ ...state, now: state.now + 1 }, note(Tick, "")),
   }
 
-  action transferOrRefuse(s: State, u: Upload, a: Att, k: Md5): bool =
-    if (authorizationBlocked(s, k))
-      apply({ ...s, used: s.used.union(Set(u)) }, note(AuthorizationRefused, k))
-    else
-      apply(
-        transfer(s, u, a, k),
-        { ...note(Authorization, k), reset: RESET == "authorization" and inState(s, k, Deleted) },
-      )
+  action refuse(s: State, u: Upload, k: Md5): bool = apply({ ...s, used: s.used.union(Set(u)) }, note(RetryLater, k))
 
   action answerExists(s: State, u: Upload, a: Att, k: Md5): bool =
-    if (publicationBlocked(s, k))
-      transferOrRefuse(s, u, a, k)
-    else
-      apply({ ...setFile(s, a, k), used: s.used.union(Set(u)) }, note(ExistsAnswer, k))
+    if (REFUSE_DELETING and inState(s, k, Deleting))
+      refuse(s, u, k)
+    else {
+      val kept = if (fileNames(s, k)) s.retirements else withoutRetirement(s.retirements, k)
+      apply({ ...setFile({ ...s, retirements: kept }, a, k), used: s.used.union(Set(u)) }, note(ExistsAnswer, k))
+    }
 
   action authorize(u: Upload, a: Att, k: Md5): bool = all {
     not(state.used.contains(u)),
-    if (not(EXISTS_BY_HEAD) and fileNames(state, k))
-      answerExists(state, u, a, k)
-    else if (EXISTS_BY_HEAD and state.bucket.contains(k))
+    if (EXISTS_BY_HEAD and state.bucket.contains(k))
       apply(
         { ...state, used: state.used.union(Set(u)), lookups: state.lookups.put(u, { att: a, md5: k }) },
         note(Lookup, k),
       )
+    else if (fileNames(state, k) or (QUEUED_EXISTS and inState(state, k, Queued)))
+      answerExists(state, u, a, k)
+    else if (REFUSE_DELETING and inState(state, k, Deleting))
+      refuse(state, u, k)
+    else if (state.retirements.keys().contains(k))
+      apply(transfer({ ...state, retirements: withoutRetirement(state.retirements, k) }, u, a, k), note(Reupload, k))
     else
-      transferOrRefuse(state, u, a, k),
+      apply(transfer(state, u, a, k), note(Authorization, k)),
   }
 
   action commitLookup(u: Upload): bool = all {
@@ -350,13 +333,10 @@ module uploads {
     all {
       valid(state, p),
       p.state == Uploaded,
-      if (publicationBlocked(state, p.md5))
-        apply(state, { ...note(RegistrationRefused, p.md5), raced: p.raced })
-      else
-        apply(
-          { ...setFile(state, p.att, p.md5), pending: withoutUpload(state.pending, u) },
-          note(Registration, p.md5),
-        ),
+      apply(
+        { ...setFile(state, p.att, p.md5), pending: withoutUpload(state.pending, u) },
+        note(Registration, p.md5),
+      ),
     },
   }
 
@@ -370,13 +350,13 @@ module uploads {
     val p = state.pending.get(u)
     all {
       state.now >= cutoff(p),
-      p.state != Deleting,
+      p.state != Purging,
       if (CLEANUP_THROUGH_QUEUE)
         apply(retire({ ...state, pending: withoutUpload(state.pending, u) }, p.md5), note(PendingCleanup, p.md5))
       else {
         val purge = not(fileNames(state, p.md5)) and not(pendingNames(state, p.md5, Set(u)))
         apply(
-          { ...state, pending: state.pending.set(u, { ...p, state: Deleting, purge: purge }) },
+          { ...state, pending: state.pending.set(u, { ...p, state: Purging, purge: purge }) },
           note(PendingCleanup, p.md5),
         )
       },
@@ -387,7 +367,7 @@ module uploads {
     state.pending.keys().contains(u),
     val p = state.pending.get(u)
     all {
-      p.state == Deleting,
+      p.state == Purging,
       apply(
         {
           ...state,
@@ -399,58 +379,60 @@ module uploads {
     },
   }
 
-  action claim(k: Md5): bool = all {
-    claimable(state, k),
-    apply(
-      {
-        ...state,
-        retirements: state.retirements.set(k, { ...state.retirements.get(k), state: Claimed }),
-        held: state.held.union(Set(k)),
-      },
-      note(Claim, k),
-    ),
+  action scan(k: Md5): bool = all {
+    not(RECHECK),
+    not(state.scanned.contains(k)),
+    takeable(state, k),
+    not(referenced(state, k)),
+    apply({ ...state, scanned: state.scanned.union(Set(k)) }, note(Scan, k)),
   }
 
-  action deleteObject(k: Md5): bool = all {
-    state.held.contains(k),
-    apply(
-      {
-        ...state,
-        bucket: state.bucket.exclude(Set(k)),
-        held: state.held.exclude(Set(k)),
-        acked: state.acked.union(Set(k)),
-      },
-      note(ObjectDeletion, k),
-    ),
+  action collect(k: Md5): bool = all {
+    takeable(state, k),
+    RECHECK or state.scanned.contains(k),
+    val after = { ...state, scanned: state.scanned.exclude(Set(k)) }
+    if (RECHECK and referenced(state, k))
+      apply({ ...after, retirements: withoutRetirement(state.retirements, k) }, note(Release, k))
+    else {
+      val earlier = if (inState(state, k, Deleting)) state.retirements.get(k).quiet else -1
+      val sent = { md5: k, earlier: earlier, deadline: state.now + DELETE_LIFE, mark: fresh(state) }
+      val mark = { state: Deleting, notBefore: 0, quiet: later(earlier, sent.deadline), mark: sent.mark }
+      apply(
+        {
+          ...after,
+          retirements: if (MARK) state.retirements.set(k, mark) else state.retirements,
+          sending: state.sending.union(Set(sent)),
+        },
+        note(DeletionSent, k),
+      )
+    },
   }
 
-  action timeOut(k: Md5): bool = all {
-    state.held.contains(k),
-    apply(
-      {
-        ...state,
-        held: state.held.exclude(Set(k)),
-        deletions: state.deletions.union(Set({ md5: k, deadline: state.now + DELETE_BOUND })),
-      },
-      note(DeletionTimeout, k),
-    ),
+  pure def settle(s: State, r: Sending, deleted: bool): State = {
+    val k = r.md5
+    val own = not(TOKEN) or (inState(s, k, Deleting) and s.retirements.get(k).mark == r.mark)
+    val clear = not(WAIT_FOR_SENT) or s.now > r.earlier
+    val retirements =
+      if (not(s.retirements.keys().contains(k)) or not(own)) s.retirements
+      else if (clear and deleted) withoutRetirement(s.retirements, k)
+      else if (clear) s.retirements.set(k, queued(s.now + 1))
+      else s.retirements.set(k, { state: Deleting, notBefore: 0, quiet: r.earlier, mark: r.mark })
+    { ...s, retirements: retirements, sending: s.sending.exclude(Set(r)) }
   }
 
-  action finish(k: Md5): bool = all {
-    state.acked.contains(k),
-    apply(
-      {
-        ...state,
-        acked: state.acked.exclude(Set(k)),
-        retirements: state.retirements.set(k, { ...state.retirements.get(k), state: Deleted, deletedAt: state.now }),
-      },
-      note(Finish, k),
-    ),
+  action answerDeleted(r: Sending): bool = all {
+    state.now <= r.deadline,
+    apply(settle({ ...state, bucket: state.bucket.exclude(Set(r.md5)) }, r, true), note(DeletionAnswered, r.md5)),
   }
 
-  action crash = all {
-    state.held != Set() or state.acked != Set(),
-    apply({ ...state, held: Set(), acked: Set() }, note(Crash, "")),
+  action answerRefused(r: Sending): bool = apply(settle(state, r, false), note(DeletionRefused, r.md5))
+
+  action loseAnswer(r: Sending): bool = {
+    val alive = if (state.now <= r.deadline) Set({ md5: r.md5, deadline: r.deadline }) else Set()
+    apply(
+      { ...state, deletions: state.deletions.union(alive), sending: state.sending.exclude(Set(r)) },
+      note(AnswerLost, r.md5),
+    )
   }
 
   action landDeletion(d: Deletion): bool =
@@ -464,7 +446,11 @@ module uploads {
 
   action step = any {
     tick,
-    crash,
+    all {
+      state.sending != Set(),
+      nondet r = state.sending.oneOf()
+      any { answerDeleted(r), answerRefused(r), loseAnswer(r) },
+    },
     nondet u = UPLOADS.oneOf()
     nondet a = ATTS.oneOf()
     nondet k = MD5S.oneOf()
@@ -477,10 +463,8 @@ module uploads {
       cleanupPending(u),
       purgePending(u),
       removeFile(a),
-      claim(k),
-      deleteObject(k),
-      timeOut(k),
-      finish(k),
+      scan(k),
+      collect(k),
     },
     all {
       state.posts != Set(),
@@ -495,13 +479,39 @@ module uploads {
   }
 
   val filesNameStoredObjects = state.files.keys().forall(a => state.bucket.contains(state.files.get(a)))
-  val noRegistrationWhileClaimed = not(history.claimedRegistration)
-  val orphansAreCollected =
-    MD5S.forall(k => history.orphanSince.get(k) < 0 or state.now - history.orphanSince.get(k) <= RETIREMENT_WAIT)
-  val orphansAreQueued =
-    MD5S.forall(k => orphan(state, k) implies (inState(state, k, Queued) or inState(state, k, Claimed)))
-  val refusalsEnd = not(history.stuckRefusal)
-  val uploadsRegister = not(history.lostUpload)
+  val registrationsKept = not(history.lostRegistration)
+  val uploadsKept = not(history.lostUpload)
+  val orphansAreQueued = MD5S.forall(k => orphan(state, k) implies state.retirements.keys().contains(k))
+  val retryLaterOnlyWhileDeleting =
+    event.kind == RetryLater implies inState(state, event.md5, Deleting)
+
+  action answerDefinitely = all {
+    state.sending != Set(),
+    nondet r = state.sending.oneOf()
+    any { answerDeleted(r), answerRefused(r) },
+  }
+  action cleanupAny = nondet u = UPLOADS.oneOf() cleanupPending(u)
+  action resolvePost = all {
+    state.posts != Set(),
+    nondet p = state.posts.oneOf()
+    any { landPost(p), dropPost(p) },
+  }
+  action resolveDeletion = all {
+    state.deletions != Set(),
+    nondet d = state.deletions.oneOf()
+    any { landDeletion(d), dropDeletion(d) },
+  }
+  temporal markClears = and {
+    strongFair(tick, (state, history, event)),
+    MD5S.forall(k => strongFair(collect(k), (state, history, event))),
+    weakFair(answerDefinitely, (state, history, event)),
+    weakFair(resolveDeletion, (state, history, event)),
+    weakFair(resolvePost, (state, history, event)),
+    weakFair(cleanupAny, (state, history, event)),
+    eventually(always(event.kind != AnswerLost)),
+  }.implies(MD5S.forall(k =>
+    always(inState(state, k, Deleting) implies eventually(not(inState(state, k, Deleting)) or state.now == MAX_TIME))
+  ))
 
   val existsAnswered = event.kind == ExistsAnswer
   val sharedObject = ATTS.exists(a => ATTS.exists(b => and {
@@ -511,104 +521,244 @@ module uploads {
     state.files.get(a) == state.files.get(b),
   }))
   val latePostLanded = event.kind == PostLanded and event.late
-  val objectDeleted = event.kind == Finish
+  val objectDeleted = event.kind == DeletionAnswered
   val staleDeletionLanded = event.kind == StaleDeletion
-  val deletedKeyAuthorized = event.kind == Authorization and event.reset
-  val registrationRefused = event.kind == RegistrationRefused or event.kind == AuthorizationRefused
+  val retryLaterAnswered = event.kind == RetryLater
+  val retryLaterWhileSending = event.kind == RetryLater and state.sending.exists(r => r.md5 == event.md5)
+  val reuploadIssued = event.kind == Reupload
+  val markCleared = event.kind == DeletionAnswered and not(state.retirements.keys().contains(event.md5))
 }
 
-module uploadsByAuthorization {
+module uploadsDeleteMark {
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = "authorization",
+    PENDING_IS_REFERENCE = true,
     CLEANUP_THROUGH_QUEUE = true,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2", "u3"),
   ).*
 }
 
-module uploadsNoReset {
+module uploadsDeleteMarkTwoKeys {
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = "none",
+    PENDING_IS_REFERENCE = true,
     CLEANUP_THROUGH_QUEUE = true,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1", "m2"),
+    UPLOADS = Set("u1", "u2"),
   ).*
 }
 
-module uploadsNoQuarantine {
+module uploadsDeleteMarkTwoKeysTwoRuns {
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = "authorization",
+    PENDING_IS_REFERENCE = true,
     CLEANUP_THROUGH_QUEUE = true,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 0,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1", "m2"),
+    UPLOADS = Set("u1", "u2"),
   ).*
 }
 
-module uploadsShortWait {
+module uploadsNoMark {
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = "authorization",
+    PENDING_IS_REFERENCE = true,
     CLEANUP_THROUGH_QUEUE = true,
-    RETIREMENT_WAIT = 1,
-    QUARANTINE = 1,
+    RETIREMENT_WAIT = 2,
+    MARK = false,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
   ).*
 }
 
-module uploadsDirectCleanup {
+module uploadsEarlyClear {
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = "authorization",
-    CLEANUP_THROUGH_QUEUE = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = false,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+  ).*
+}
+
+module uploadsNoRecheck {
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = false,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2", "u3"),
+  ).*
+}
+
+module uploadsIgnoreMark {
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = false,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
   ).*
 }
 
 module uploadsPendingIgnored {
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = false,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = "authorization",
+    PENDING_IS_REFERENCE = false,
     CLEANUP_THROUGH_QUEUE = true,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
   ).*
 }
 
-module uploadsAuthorizeWhileClaimed {
+module uploadsShortWait {
   import uploads(
     EXISTS_BY_HEAD = false,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = true,
-    RESET = "authorization",
+    PENDING_IS_REFERENCE = true,
     CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+  ).*
+}
+
+module uploadsDirectCleanup {
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = false,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
   ).*
 }
 
 module uploadsExistsByHead {
   import uploads(
     EXISTS_BY_HEAD = true,
-    PENDING_BLOCKS_CLAIM = true,
-    AUTHORIZE_WHILE_CLAIMED = false,
-    RESET = "authorization",
+    PENDING_IS_REFERENCE = true,
     CLEANUP_THROUGH_QUEUE = true,
     RETIREMENT_WAIT = 2,
-    QUARANTINE = 1,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+  ).*
+}
+
+module uploadsQueuedExists {
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = true,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+  ).*
+}
+
+module uploadsNoToken {
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = false,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
   ).*
 }
