@@ -46,9 +46,9 @@ with `exists` and no transfer.
 - An upload of bytes that the deployment already holds is answered `exists`
   without a transfer. The attachment gets a file row that names the existing
   object. The deployment holds a file when a file row names its key. xotero
-  decides that inside the transaction that adds the new row, under the lock
-  of the key. It does not ask the bucket, because the collector can delete
-  the object between the answer and the new row.
+  decides that inside the transaction that adds the new row. It does not
+  ask the bucket, because the collector can delete the object between the
+  answer and the new row.
 - xotero sets no single-write condition. A policy cannot require one on the
   pinned RustFS, and with a shared key it would fail the second of two
   uploads of one new file.
@@ -57,22 +57,38 @@ with `exists` and no transfer.
   pinned Web Library. That time is not a constant. The client builds the
   request body after the authorization arrives, so the wait grows with the
   file, and the lifetime has to cover the largest file a deployment allows.
-- One collector deletes objects, from the retirement queue. It claims a key
-  only when no file row and no pending upload names it.
+- Objects are deleted from the retirement queue only. A collector run takes a
+  key whose wait has passed. In one transaction it checks again that no file
+  row and no pending upload names the key, and writes a mark on the queue row
+  with a fresh token and the time until which the delete it is about to send
+  can still take effect. Only then does it send the delete. It holds no lock
+  while the bucket answers, and several runs may work at once.
+- The delete is sent as a signed URL with a short expiry. The bucket refuses a
+  signed request once its expiry has passed, so the time on the mark is the
+  time of signing plus the expiry and a margin for the bucket's own work and
+  for a difference between the clocks. A timeout on xotero's side does not
+  bound a delete, because the bucket carries out a request that xotero gave up
+  on.
+- An answer changes the queue row only if the row still carries the token of
+  the send that the answer belongs to, and only once the time on every earlier
+  mark of the key has passed. Then `deleted` or `no such object` removes the
+  row, and a refusal puts the key back on the queue. No answer, an answer that
+  says neither, or a collector that stops after sending leaves the mark, and a
+  later run sends the delete again.
 - Cleanup removes the pending row of an upload that was never registered
   once the policy lifetime, the longest time a request body may take and a
   margin have passed, and puts the key on the retirement queue. It does not
   delete the object itself. A cleanup that checks for references and then
   deletes can delete an object that was registered in between.
 - A retired key waits for the same three times before the collector may
-  claim it, so that a POST still on its way lands before the deletion.
-- A key that the collector has deleted becomes usable again at
-  authorization. While the collector holds a key, and for a short time
-  after it has finished, an authorization for that key is refused. After
-  that time the authorization clears the record of the deletion and
-  proceeds. The wait covers a `DELETE` that xotero gave up on and that can
-  still arrive. Registration keeps refusing a key that the collector holds
-  or has deleted, and keeps its `HEAD` outside the transaction.
+  take it, so that a POST still on its way lands before the deletion.
+- An authorization answers by what the database holds, in one transaction.
+  When a file row names the key it answers `exists`. When the key carries a
+  mark it answers `503` with `Retry-After`. When the key is only queued it
+  removes the queue row and issues an upload, as for a file the deployment
+  never held. A queued key is never answered `exists`, because cleanup also
+  queues the key of an upload that never arrived, and that key has no object.
+  Registration keeps its `HEAD` outside the transaction.
 - One deployment is one tenant. Every account that may upload to some library
   is trusted with the attachment bytes of the whole deployment.
 
@@ -100,16 +116,26 @@ with `exists` and no transfer.
   stored bytes only for a collision.
 - A slow POST can land after its policy expires and after its pending row is
   gone. The cleanup delay has to cover the longest body time for that reason.
-- A key outlives one object. An upload of a file whose object is being
-  deleted, or was deleted a moment ago, is refused at authorization and
-  succeeds when the client tries again. This holds for a key whose upload
-  never arrived too, because cleanup retires that key all the same.
-- The other place to make a deleted key usable again is registration. That
-  needs the `HEAD` inside the transaction that holds the key's lock, so a
-  slow bucket would hold up every other write to that key. A
-  [model of the design](../../spec/uploads.qnt) held its properties with
-  either choice. It now carries the chosen one and yields a counterexample
-  when a rule above is dropped.
+- A key outlives one object. An upload of a file whose object is being deleted
+  is refused with `503` until the mark clears. When the bucket answers the
+  delete, that lasts as long as the request. Without an answer it lasts until
+  the signed request has expired and a later run got a definite answer.
+- A file that was deleted and whose object still waits on the queue is
+  uploaded again and not reused.
+- The pinned Web Library does not retry an upload authorization and does not
+  read `Retry-After`. It has created the attachment item by then, so a `503`
+  leaves an item without a file and shows an error. A patch that turns on the
+  retry of its API client for uploads is planned. A client that reads
+  `Retry-After` needs none.
+- The bound on a sent delete rests on the bucket's check of the signing time.
+  The clocks of xotero and the bucket have to agree to within the margin, and
+  xotero cannot enforce that.
+- A [model of the design](../../spec/uploads.qnt) holds its properties with
+  several collector runs at once and yields a counterexample when a rule above
+  is dropped. An earlier form of this decision had the collector claim a key
+  with a lease and refuse authorizations for a wait after the deletion. The
+  model showed that no finite wait made that refusal truthful once a delete
+  failed, and the form was given up.
 - xotero does not observe a failed post to the bucket. That failure shows in
   the object-storage logs and as an authorized upload that is never
   registered.

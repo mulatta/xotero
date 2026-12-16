@@ -486,26 +486,29 @@ prototype branch and is not merged.
   passed. A slow POST can land after its policy expires, because RustFS
   tests the expiry only when the request starts. Cleanup does not
   delete the object. It puts the key on the retirement queue, and the
-  collector claims a key only when no file row and no pending upload
+  collector takes a key only when no file row and no pending upload
   names it.
-- A key that the collector deleted becomes usable again at authorization.
-  While the collector holds the key, and for a short time after, an
-  authorization for it is refused. The status of that refusal and the
-  length of the wait are set when step 7 is designed.
+- Before it sends a delete the collector writes a mark with a token on the
+  key's queue row. An authorization for a marked key is refused with `503` and
+  `Retry-After`, and a key that is only queued gets a new upload. [ADR
+  0007](adr/0007-bucket-verified-uploads.md) holds the rules. The pinned Web
+  Library does not retry that answer, so a patch that turns on the retry of
+  its API client for uploads follows step 7.
 
 #### What the upload model found
 
-The [model](../spec/uploads.qnt) has two attachments, one MD5, three
-uploads and six time steps. Two variants of the design held every
-property there, and [ADR 0007](adr/0007-bucket-verified-uploads.md) takes
-the first. The model without one of the rules below yields a
-counterexample that the check keeps.
+The [model](../spec/uploads.qnt) checks two instances: one MD5 with three
+uploads and two collector runs at once, and two MD5 with two uploads each and
+one run at a time. The design of
+[ADR 0007](adr/0007-bucket-verified-uploads.md) holds every property in
+both. The model without one of the rules below yields a counterexample
+that the check keeps.
 
 - The cleanup of an unregistered upload does not delete the object
   itself. It removes the pending row and puts the key on the retirement
   queue. A cleanup that checks for references and then deletes can
   delete an object that was registered in between.
-- The collector counts a pending upload as a reference when it claims a
+- The collector counts a pending upload as a reference when it takes a
   key, not only a file row.
 - A retired object waits for the policy lifetime and the longest time a
   request body may take. The wait of today covers the policy lifetime
@@ -514,28 +517,33 @@ counterexample that the check keeps.
 - A key that the collector deleted accepts an upload again. Today such a
   key is refused for ever, and that includes a key whose upload never
   arrived.
-- After the collector finishes a key, new authorizations for it are
-  refused for a short time. A `DELETE` that xotero gave up on can still
-  arrive and would remove a newly registered object. How long RustFS can
-  delay such a request was not measured.
+- A `DELETE` that xotero gave up on can still arrive and would remove a newly
+  registered object. The collector therefore commits a mark before it sends,
+  and the mark clears only on a definite answer after every earlier send has
+  run out. On the pinned RustFS, one node over loopback, a request closed
+  right after it was written still deleted the object in most runs, a signed
+  request was accepted up to 900 seconds after its signing time whatever the
+  delay on the way, and a signed URL was refused once its expiry had passed.
+- An answer clears a mark only if the row still carries the token of its send.
+  Without the token the answer of one collector run clears the mark of
+  another, and that run's delete removes an upload issued in between.
+- A key that is only queued is not answered `exists`. Cleanup queues the key
+  of an upload that never arrived, so the object may be absent.
 - Whether the deployment already holds a file is decided from the file
   rows inside the transaction that adds the new row. A `HEAD` cannot
   decide it.
 
-The two variants differed in where a deleted key becomes usable again.
-
-- At authorization, which is the choice. An authorization for a key that
-  the collector holds is refused. Registration keeps its `HEAD` outside
-  the transaction.
-- At registration. An authorization is accepted while the collector
-  holds the key. Registration then has to send its `HEAD` inside the
-  transaction that holds the key's lock, and retiring a key has to put a
-  deleted key back on the queue. The model no longer carries this
-  variant.
-
-The model leaves out libraries, permissions, MD5 collisions, the PDF
-delta path and a second collector. It checks collection over a bounded
-time and not as a liveness property.
+An earlier form of the design had the collector claim a key with a lease and
+refuse authorizations while it held the key and for a wait after the deletion.
+Extended with what a client is told, the model showed that the `Retry-After`
+of that refusal was truthful only while deletes succeeded, and its check took
+about 1,300 seconds in one measured run. The model no longer carries that
+form.
+The model leaves out libraries, permissions, MD5 collisions and the PDF delta
+path. It takes the commit of the mark and the sending of the delete as one
+step. That a mark clears is checked as a liveness property, under the fairness
+assumptions that the model's header names, for one collector run at a time on
+two keys. The larger instances are run by hand.
 
 **Trust boundary.** One deployment is one tenant. Sharing objects by MD5
 means that every account that may upload to some library is trusted with
