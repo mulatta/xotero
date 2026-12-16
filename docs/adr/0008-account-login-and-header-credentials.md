@@ -42,8 +42,8 @@ because it accepts only the cookie. No request to the API carried a cookie.
 
 ### Credentials
 
-- Every request carries its credential in a header. xotero sets no cookie
-  and keeps no CSRF token.
+- Every request carries its credential in a header. No cookie is a
+  credential, and xotero keeps no CSRF token.
 - `Authorization: Bearer` is the documented header. `Zotero-API-Key` stays
   for clients that speak Zotero's API.
 - xotero accepts two kinds of credential and resolves both in one place.
@@ -88,6 +88,15 @@ because it accepts only the cookie. No request to the API carried a cookie.
 - Five failed logins lock further attempts on the account for 15 minutes.
   The lock belongs to the account, not to the caller's address. A session
   that is already open is not affected.
+- A browser that has signed in to the account is exempt from the lock. The
+  lock alone let a client that knows only a username keep the owner out. A
+  successful password login sets a device cookie, and an attempt that
+  carries it counts its failures on that device. Other attempts keep the
+  lock, so guessing stays at 480 attempts a day for an account. A growing
+  delay in place of the lock allowed 1728 a day and still let a held
+  request refuse the owner. A limit by client address, which Zotero uses,
+  needs xotero to trust a forwarded address. The cookie is sent only to
+  the API origin under `SameSite=Strict` and opens no route.
 - Setting a password, by the user or by the administrator's command,
   revokes every session of that account.
 - The rule that keeps one reachable administrator counts only an enabled

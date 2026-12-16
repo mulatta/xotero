@@ -90,6 +90,8 @@ The test files under `integration/tests/` cover these API areas:
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
   logout and the login lock, a session as the credential on the data API,
   and the key, group, administration and account routes under a session
+- `devices.rs`: the device cookie that exempts a browser from the login
+  lock, its failure count, and its removal on a password change
 - `verifiers.rs`: the bound on the wait for a password verifier on every
   route that checks or stores a password
 - `invitations.rs`, `authorize.rs`, and `account_page.rs`: invitations, the
@@ -174,14 +176,15 @@ Beside the workflows below, the check verifies these rules.
 - The UI host and a third host receive no cookie, no `Authorization` header
   and no API key.
 - The requests that the journeys inspect carry the access token as
-  `Authorization: Bearer` and no cookie or API key. A fetch that asks the
+  `Authorization: Bearer` and no API key. The only cookie is `xotero_device`,
+  and only on the API origin's `/xotero/` paths. A fetch that asks the
   browser to attach its own credentials fails.
 - Pagination, schema, group and attachment links use the configured API
   origin, and a signed download URL points to the storage origin.
 - The boot page and the Reader and note editor pages send the module's
   Content-Security-Policy. The login page cannot be framed.
-- The session and account journeys end with no cookie in any browser
-  context.
+- The session and account journeys end with one cookie in the browser
+  context, `xotero_device`, with the documented attributes.
 
 The subtest "An invited user signs in, works, and signs out across tabs"
 runs [`session_journeys.py`](../nix/checks/nixos-web-library/session_journeys.py).

@@ -23,8 +23,9 @@ separately in the [verified Web Library workflows](TESTING.md#verified-web-libra
 
 ## Authentication
 
-Every request carries its credential in a header. xotero sets no cookie and
-reads none. It checks each credential in PostgreSQL on every request, so a
+Every request carries its credential in a header. No cookie is a
+credential: the one cookie xotero sets, `xotero_device`, only marks a
+browser that has signed in for the [login lock](#login-lock). It checks each credential in PostgreSQL on every request, so a
 revoked key, an ended session or a disabled account is refused on the next
 request.
 
@@ -185,7 +186,8 @@ response under `/xotero/auth` and from `/xotero/account` carries
 `POST /xotero/auth/login` compares the username without regard to case. A
 password has 12 to 128 characters. Every refused login gets the same `401`:
 an unknown username, an account without a password, a wrong password, a
-disabled account and a locked account.
+disabled account and a locked account. A successful login also sets the
+`xotero_device` cookie of the [login lock](#login-lock).
 
 ```sh
 curl --fail-with-body -H 'Content-Type: application/json' \
@@ -214,10 +216,28 @@ ended session or of a disabled account returns `401`.
 Five failed logins in a row lock the account for 15 minutes. The count
 covers `POST /xotero/auth/login`, the login page and a wrong
 `currentPassword` on `POST /xotero/me/password`. A successful login resets
-the count. While the lock holds, every login and every password change is
-refused, and a further failure does not count. The lock belongs to the
-account and not to the caller's address. A session that is already open
-keeps working and can refresh. `xotero user set-password` clears the lock.
+the count. While the lock holds, a login or a password change is refused,
+and a further failure does not count. The lock belongs to the account and
+not to the caller's address. A session that is already open keeps working
+and can refresh.
+
+A browser that has signed in is exempt, so a client that knows only the
+username cannot keep the owner out. A successful login through
+`POST /xotero/auth/login` or the login page sets
+
+```text
+Set-Cookie: xotero_device=<token>; Path=/xotero; Max-Age=15552000; HttpOnly; Secure; SameSite=Strict
+```
+
+xotero stores the SHA-256 digest of the token, at most 32 devices for an
+account, and drops the least recently used. An attempt that carries the
+cookie of a device of the account it names ignores the lock. Its failures
+count on the device and not on the account, and the fifth in a row deletes
+the device. A success renews the cookie for another 180 days and does not
+reset the account's count. A cookie of another account, an expired one and
+an unknown one are treated as no cookie, with the same answers. A changed
+password deletes the account's other devices. `xotero user set-password`
+clears the lock and deletes every device of the account.
 
 ### Authorization code flow with PKCE
 

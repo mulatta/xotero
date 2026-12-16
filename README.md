@@ -22,8 +22,8 @@ PostgreSQL and attachment bytes live in S3-compatible storage.
   administrator, and further users join through invitations. Email is never
   an identity key.
 - **Credentials.** Every request carries a credential in a header: the
-  access token of a login session or an API key. xotero sets no cookie, so
-  a browser UI can run on any HTTPS origin that the deployer lists.
+  access token of a login session or an API key. No cookie is a credential,
+  so a browser UI can run on any HTTPS origin that the deployer lists.
 - **Authorization.** Every request resolves to one user or group library and its
   permissions before a handler reads data. Group roles are owner, admin, and
   member.
@@ -197,10 +197,12 @@ user. The user opens it, sets a password of 12 to 128 characters, and then
 signs in with the username. The link works once and for 7 days. While it is
 open, no other account or invitation can take its username.
 
-Five failed logins in a row lock an account for 15 minutes. To replace a
-forgotten password or lift the lock, write a new password to a file and run
+Five failed logins in a row lock an account for 15 minutes. A browser that
+has signed in to the account keeps a device cookie and can still sign in
+while the lock holds. To replace a forgotten password or lift the lock,
+write a new password to a file and run
 `xotero user set-password --username bob --password-file <path>`. The
-command also ends the account's sessions.
+command also ends the account's sessions and forgets its devices.
 
 If you use recovery keys, set `services.xotero.recoveryUserId` to the existing
 database user the keys should authorize. Set each key's secret file under
@@ -374,12 +376,13 @@ for example with nginx `limit_conn`. The NixOS modules set no such limit.
 
 - **Authorize first.** The server authorizes a request before it reads the body.
   Lookup failures stop the request.
-- **No ambient credentials.** xotero sets no cookie. A browser sends a token
-  only when a page puts it in a header, so a page on another site cannot
-  borrow a user's session.
+- **No ambient credentials.** No cookie is a credential. A browser sends a
+  token only when a page puts it in a header, so a page on another site
+  cannot borrow a user's session. The `xotero_device` cookie opens nothing:
+  it only exempts a browser that has signed in from the login lock.
 - **Stored secrets.** Passwords are stored as Argon2id hashes. Session
-  tokens, authorization codes, invitation tokens and API keys are stored as
-  SHA-256 digests.
+  tokens, authorization codes, invitation tokens, device tokens and API keys
+  are stored as SHA-256 digests.
 - **Short tokens.** An access token lasts 10 minutes. A refresh token works
   once, and a refresh token that is replayed later ends its session.
 - **User-owned keys.** Each key belongs to one user and has explicit scopes

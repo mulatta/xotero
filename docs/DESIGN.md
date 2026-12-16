@@ -35,9 +35,10 @@ A browser deployment has three origins.
 | Storage origin | The object store, for signed uploads and downloads | None. The signature in the URL or form is the capability |
 
 xotero owns accounts and login. The reverse proxy ends TLS and passes every
-path of the API origin through. It adds no identity. xotero sets no cookie,
-so the UI can sit on any HTTPS site that the deployer lists in
-`XOTERO_UI_ORIGINS`.
+path of the API origin through. It adds no identity. No cookie is a
+credential, so the UI can sit on any HTTPS site that the deployer lists in
+`XOTERO_UI_ORIGINS`. The `xotero_device` cookie only exempts a browser that
+has signed in from the login lock.
 
 `nixosModules.web-library` serves the pinned assets and a boot page built
 from the module's options on an Nginx host of its own. The boot page does
@@ -122,8 +123,8 @@ No administration route creates an account. An account that an earlier
 version created with an external identity and no password
 stays in the database, and `xotero user set-password` gives it a password.
 
-`xotero user set-password` replaces a password. It clears the login lock
-and ends the account's sessions.
+`xotero user set-password` replaces a password. It clears the login lock,
+deletes the account's trusted devices and ends the account's sessions.
 
 A request carries one of three credentials in a header.
 
@@ -153,7 +154,9 @@ PostgreSQL on each request. These rules follow from that.
 - A refresh token that is presented again more than 30 seconds after its
   use revokes the session.
 - Unlinking an external identity revokes nothing.
-- Five failed logins in a row lock the account for 15 minutes.
+- Five failed logins in a row lock the account for 15 minutes. A browser
+  that signed in to the account before carries a device cookie and is
+  exempt. Its failures count on the device, which is deleted at the fifth.
 - xotero keeps one enabled instance administrator who has a password. An
   administrator whose only credential is an external identity does not
   count. Enabling an account and granting the administrator role need a
