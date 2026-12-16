@@ -229,7 +229,10 @@ def check_first_update(api_origin: str) -> None:
         ordered.evaluate(
             "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
         )
-        with ordered.expect_request_finished(lambda request: request == route.request):
+        with (
+            ordered.expect_request(lambda request: delta_since(request) is not None),
+            ordered.expect_request_finished(lambda request: request == route.request),
+        ):
             route.fulfill(response=pending)
         ordered.unroute(is_top_url, hold_ordered)
         expect(ordered.get_by_text(latest_title, exact=True)).to_be_visible()
