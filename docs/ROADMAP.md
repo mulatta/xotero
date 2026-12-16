@@ -923,9 +923,9 @@ validated the same way.
   - [Runtime limits](DESIGN.md#deadlines) cover pool acquisition, statement
     and lock waits, upload and storage work, and buffered body bytes.
     The reverse proxy owns client read and idle deadlines.
-    [ADR 0006](adr/0006-no-request-in-flight-limit.md) closes the alpha
-    decision on concurrent requests. Measure pool use with several active
-    users before beta.
+    [ADR 0009](adr/0009-writes-wait-before-they-hold.md) replaces ADR 0006:
+    writes wait before they hold a body or a connection, and no limit on
+    requests per account is added.
 - [x] 36. Add precise liveness and readiness
   - The operations VM checks that `/health/live` stays up and
     `/health/ready` returns 503 when either PostgreSQL or RustFS is
@@ -1130,7 +1130,8 @@ validated the same way.
 - [x] Revisit a limit on requests in flight with the Task 39 request and
   timing baselines. One browser overlapped at most 7 requests to xotero in
   every journey but native stream, and 11 there, so alpha adds no limit. See
-  [ADR 0006](adr/0006-no-request-in-flight-limit.md).
+  [ADR 0006](adr/0006-no-request-in-flight-limit.md), which
+  [ADR 0009](adr/0009-writes-wait-before-they-hold.md) later replaced.
 - [x] Bound retention of pending uploads with an unknown remote outcome. A
   claimed upload's row expires two upload timeouts after the claim, which
   outlasts the late RustFS copies measured under load.
@@ -1173,9 +1174,16 @@ validated the same way.
 - [ ] Consider Quint Connect once the modeled states map reliably to Rust
   operations. Evaluate library versions and stream recovery next.
 
-- [ ] Before beta, measure database pool use with several active users.
-  Use the results to size the pool or set a per-session limit. See
-  [ADR 0006](adr/0006-no-request-in-flight-limit.md).
+- [x] Measure database pool use with several active users. One account's
+  writes starved every other account, so writes now wait before they hold
+  a body or a connection. See
+  [ADR 0009](adr/0009-writes-wait-before-they-hold.md).
+- [ ] Hand out pool connections by account for reads. Under a read flood
+  another account's read waits about 190 ms for a connection. It needs a
+  store handle around the pool.
+- [ ] Count buffered request bytes per account. A write flood spread over
+  12 libraries reached 3.9 GiB. Measure against parsed size.
+- [ ] Give each account a share of the export and upload slots.
 - [ ] When a supported predecessor exists, verify Task 37 recovery across
   schema versions. Keep the current-format recovery check on every candidate.
 
@@ -1226,5 +1234,7 @@ validated the same way.
 | Upload every attachment directly to object storage                  | Accepted   | See ADR 0003 and ADR 0007                                               |
 | Verify uploads in the bucket and share objects by MD5               | Accepted   | See ADR 0007. The code still follows ADR 0003                           |
 | Own accounts and login, with a header credential on every request   | Accepted   | See ADR 0008. Decouples the UI from the API site                        |
+| Add no limit on requests in flight for alpha                        | Superseded | See ADR 0009. One account's writes starved every other account          |
+| Make writes wait before they hold a body or a connection            | Accepted   | See ADR 0009. Per-library turns by account, and no per-account cap      |
 | Reject item fields that the bundled schema lacks                    | Accepted   | Follows the dataserver and lets the API and schema be frozen later      |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |

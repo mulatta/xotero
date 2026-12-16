@@ -94,6 +94,14 @@ The test files under `integration/tests/` cover these API areas:
   lock, its failure count, and its removal on a password change
 - `verifiers.rs`: the bound on the wait for a password verifier on every
   route that checks or stores a password
+- `write_admission.rs`: writes that wait before they read a body or take a
+  connection. A flood from one account keeps one backend waiting in
+  PostgreSQL, another account's read and write answer within a second, a
+  group member writes after at most one transaction of a flooding member,
+  a third write of a pair gets no `100 Continue`, and the deadline and the
+  waiter bound answer `503`. Tests of write ordering elsewhere check that
+  the second writer has not answered and that no backend waits behind the
+  first
 - `invitations.rs`, `authorize.rs`, and `account_page.rs`: invitations, the
   login page with the authorization code and PKCE, the UI origin list, and
   the account page

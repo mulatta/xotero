@@ -220,7 +220,7 @@ in merged tasks from the remaining numbered tasks below.
 | Task | Available now | Next work |
 | --- | --- | --- |
 | 32 | The HTTPS browser check with the UI and the API on separate origins, and its session and account journeys | Match browser and session checks to the Task 39 workflow table. |
-| 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Alpha adds no limit on requests in flight. See [ADR 0006](adr/0006-no-request-in-flight-limit.md). Measure pool use with several users before beta. |
+| 35 | SIGTERM drain, database pool saturation and recovery, readiness during a RustFS stall, statement and lock deadlines, and a request body byte budget | Writes wait before they hold a body or a connection, and there is no limit on requests per account. See [ADR 0009](adr/0009-writes-wait-before-they-hold.md). Scheduling pool connections by account for reads is open. |
 | 39 | [Verified workflows](TESTING.md#verified-web-library-workflows), including collection-scoped creator search, group file uploads and replacement, personal PDF annotations, configured-service recovery, and native personal streaming. [Request and timing baselines](TESTING.md#browser-journey-baselines) for each journey, and a [large PDF open](TESTING.md#large-pdf-open) measurement | Match the workflow table to the browser check and check each request class separately. |
 | 40 | Published support criteria and individual test evidence | Match Profile A and required Web Library calls to checks on one alpha candidate. Keep the production audits F1 to F4 separate. |
 

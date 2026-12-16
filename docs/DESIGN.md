@@ -358,6 +358,9 @@ NixOS module option.
 | Startup connects and tries the advisory lock | 30 s, then exit 1 | Fixed |
 | Ping of the locked startup connection, once a second | 5 s, then exit 1 | Fixed |
 | Connection acquire from the server pool | 30 s | `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` (`databasePoolAcquireTimeoutSeconds`) |
+| A data API write waits to be admitted: for one account and one library one write runs and one more may read its body | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
+| Writes waiting to be admitted, answered with 503 and `Retry-After: 1` past either | 256 of one account, 4096 in all | Fixed |
+| A write or a group change waits for its library's turn before it opens a transaction | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | Server pool size | 10 connections | `XOTERO_DB_POOL_MAX_CONNECTIONS` (`databasePoolMaxConnections`) |
 | A statement on a server pool connection, its lock waits included, answered with 503 | 30 s | `XOTERO_DB_STATEMENT_TIMEOUT_SECONDS` (`databaseStatementTimeoutSeconds`) |
 | Each lock wait of a statement on a server pool connection, answered with 503 | 10 s | `XOTERO_DB_LOCK_TIMEOUT_SECONDS` (`databaseLockTimeoutSeconds`) |
@@ -382,7 +385,13 @@ NixOS module option.
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
 
 Request header reads and request body reads have no deadline, except the PDF
-delta body, which counts against the upload deadline. PostgreSQL enforces the
+delta body, which counts against the upload deadline. A data API write is
+admitted after authorization and before its body is read, so a write that
+waits for admission holds neither body bytes nor a connection. Library turns
+rotate by account, in arrival order within an account, and a turn is held
+until the transaction commits or rolls back. Both queues live in the serving
+process. [ADR 0009](adr/0009-writes-wait-before-they-hold.md) gives the
+reasons. PostgreSQL enforces the
 statement and lock timeouts on server pool connections. It cancels the
 statement, and xotero rolls back the transaction. xotero sets both timeouts
 with `SET` when the pool opens a connection, after the URL's `options` and the

@@ -1,6 +1,6 @@
 # ADR 0006: Add no limit on requests in flight for alpha
 
-- Status: Accepted
+- Status: Superseded by [ADR 0009](0009-writes-wait-before-they-hold.md)
 - Date: 2026-12-12
 
 ## Context
