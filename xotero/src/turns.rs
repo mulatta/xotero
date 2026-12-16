@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-pub(super) trait Key: Copy + Eq + Hash + Send + 'static {}
+pub(crate) trait Key: Copy + Eq + Hash + Send + 'static {}
 
 impl<T: Copy + Eq + Hash + Send + 'static> Key for T {}
 
@@ -87,7 +87,7 @@ fn lock<P: Key, K: Key>(places: &Shared<P, K>) -> MutexGuard<'_, Places<P, K>> {
     places.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) struct Turns<P: Key, K: Key> {
+pub(crate) struct Turns<P: Key, K: Key> {
     places: Shared<P, K>,
 }
 
@@ -100,7 +100,7 @@ impl<P: Key, K: Key> Clone for Turns<P, K> {
 }
 
 impl<P: Key, K: Key> Turns<P, K> {
-    pub(super) fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             places: Arc::new(Mutex::new(Places {
                 capacity: capacity.max(1),
@@ -110,7 +110,7 @@ impl<P: Key, K: Key> Turns<P, K> {
         }
     }
 
-    pub(super) async fn wait(&self, place: P, key: K, deadline: Instant) -> Option<Pass<P, K>> {
+    pub(crate) async fn wait(&self, place: P, key: K, deadline: Instant) -> Option<Pass<P, K>> {
         let (receiver, _queued) = {
             let mut guard = lock(&self.places);
             let Places {
@@ -146,14 +146,14 @@ impl<P: Key, K: Key> Turns<P, K> {
     }
 }
 
-pub(super) struct Pass<P: Key, K: Key> {
+pub(crate) struct Pass<P: Key, K: Key> {
     places: Option<Shared<P, K>>,
     place: P,
     key: K,
 }
 
 impl<P: Key, K: Key> Pass<P, K> {
-    pub(super) fn key(&self) -> K {
+    pub(crate) fn key(&self) -> K {
         self.key
     }
 }

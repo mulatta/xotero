@@ -39,6 +39,7 @@ mod sql_counts;
 mod storage;
 mod stream;
 mod support;
+mod upload_slots;
 mod uploads;
 mod verifiers;
 mod version_faults;

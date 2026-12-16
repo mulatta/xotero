@@ -52,7 +52,7 @@ pub(crate) struct AppState {
     pub(crate) admission: Arc<crate::http::admission::Admission>,
     pub(crate) stream: Option<Arc<crate::stream::Stream>>,
     pub(crate) storage: Arc<s3::Storage>,
-    pub(crate) uploads: Arc<tokio::sync::Semaphore>,
+    pub(crate) uploads: crate::turns::Turns<(), crate::domain::UserId>,
     pub(crate) request_bodies: Arc<tokio::sync::Semaphore>,
     pub(crate) exporter: Option<Arc<crate::handlers::exports::Exporter>>,
 }
@@ -550,7 +550,7 @@ mod body_tests {
             )),
             store: crate::store::Store::new(pool),
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
-            uploads: Arc::new(tokio::sync::Semaphore::new(4)),
+            uploads: crate::turns::Turns::new(4),
             request_bodies: Arc::new(tokio::sync::Semaphore::new(1024 * 1024 * 1024)),
             exporter: None,
         }

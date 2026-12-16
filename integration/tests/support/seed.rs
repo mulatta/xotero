@@ -60,7 +60,7 @@ pub async fn key_auth_server() -> (Server<'static>, KeyAuth) {
     (server, keys)
 }
 
-fn key_auth(server: &Server) -> KeyAuth {
+pub fn key_auth(server: &Server) -> KeyAuth {
     let keys = KeyAuth {
         owner: key(1001, "AliceKey23456789AbCdEfGh"),
         bob_reader: key(1002, "BobKeyAB23456789CdEfGhJk"),

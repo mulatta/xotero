@@ -9,8 +9,8 @@ use sqlx::{PgConnection, PgPool, Postgres, TransactionManager};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::turns::{Pass, Turns};
 use crate::domain::{LibraryId, RequestContext, UserId};
+use crate::turns::{Pass, Turns};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Holder {

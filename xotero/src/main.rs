@@ -10,6 +10,7 @@ mod query;
 mod s3;
 mod store;
 mod stream;
+mod turns;
 
 use crate::app::{router, AppState};
 use crate::config::Config;
@@ -420,7 +421,7 @@ async fn run(command: Command) {
     });
     let state = AppState {
         stream: stream.clone(),
-        uploads: Arc::new(tokio::sync::Semaphore::new(config.upload_concurrency)),
+        uploads: turns::Turns::new(config.upload_concurrency),
         request_bodies: Arc::new(tokio::sync::Semaphore::new(config.request_body_budget)),
         exporter: config
             .translation_addr

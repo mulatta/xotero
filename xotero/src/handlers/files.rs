@@ -453,10 +453,12 @@ pub(crate) async fn file_patch(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
     let deadline = Instant::now() + state.config.upload_timeout;
-    let permit = match timeout_at(deadline, state.uploads.clone().acquire_owned()).await {
-        Ok(Ok(permit)) => permit,
-        Ok(Err(_)) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    let Some(permit) = state
+        .uploads
+        .wait((), context.principal.user_id, deadline)
+        .await
+    else {
+        return StatusCode::REQUEST_TIMEOUT.into_response();
     };
     let patch = match timeout_at(
         deadline,
@@ -794,10 +796,11 @@ async fn seal_upload(
     context: RequestContext,
 ) -> Result<(), Box<Response>> {
     let deadline = tokio::time::Instant::now() + state.config.upload_timeout;
-    let _permit = tokio::time::timeout_at(deadline, state.uploads.acquire())
+    let _permit = state
+        .uploads
+        .wait((), context.principal.user_id, deadline)
         .await
-        .map_err(|_| StatusCode::REQUEST_TIMEOUT.into_response())?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+        .ok_or_else(|| StatusCode::REQUEST_TIMEOUT.into_response())?;
     let size =
         u64::try_from(upload.filesize).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
     let authorized = tokio::time::timeout_at(
