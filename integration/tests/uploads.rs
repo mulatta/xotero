@@ -136,14 +136,8 @@ async fn same_attachment_key_stays_isolated_across_personal_libraries() {
     let (bob_md5, bob_blob) = file_row(&server, BOB_LIBRARY, item);
     assert_eq!(owner_md5, md5_hex(HELLO));
     assert_eq!(bob_md5, md5_hex(WORLD));
-    assert!(
-        owner_blob.starts_with(&format!("libraries/{OWNER_LIBRARY}/uploads/")),
-        "{owner_blob}"
-    );
-    assert!(
-        bob_blob.starts_with(&format!("libraries/{BOB_LIBRARY}/uploads/")),
-        "{bob_blob}"
-    );
+    assert_eq!(owner_blob, md5_hex(HELLO));
+    assert_eq!(bob_blob, md5_hex(WORLD));
     let (_, seeded_blob) = file_row(&server, OWNER_LIBRARY, ObjectKey::new("CHKATT22"));
     assert_ne!(bob_blob, seeded_blob);
     assert_ne!(bob_blob, owner_blob);

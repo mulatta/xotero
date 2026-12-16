@@ -26,6 +26,7 @@ mod perf;
 mod queries;
 mod registration;
 mod request_log;
+mod retirement;
 mod selection;
 mod session_credential;
 mod session_keys;

@@ -21,9 +21,7 @@ use tracing_subscriber::{
     filter::Targets, layer::SubscriberExt, util::SubscriberInitExt, Layer as _,
 };
 
-use crate::handlers::files::{
-    cleanup_pending_uploads, cleanup_retired_blobs, pending_upload_cleanup_loop,
-};
+use crate::handlers::files::{abandoned_upload_loop, queue_abandoned_uploads};
 
 pub(crate) fn upload_token() -> Option<String> {
     use std::io::Read;
@@ -377,7 +375,7 @@ async fn run(command: Command) {
         }
         let config = Config::from_env();
         let storage = s3::Storage::new(&config.s3).expect("init object storage");
-        match cleanup_retired_blobs(&pool, &storage, config.upload_timeout).await {
+        match store::collect_retired_blobs(&pool, &storage, config.upload_timeout).await {
             Ok(true) => {}
             Ok(false) => std::process::exit(1),
             Err(error) => {
@@ -442,8 +440,8 @@ async fn run(command: Command) {
         pool,
         storage,
     };
-    cleanup_pending_uploads(&state).await;
-    tokio::spawn(pending_upload_cleanup_loop(state.clone()));
+    queue_abandoned_uploads(&state.pool).await;
+    tokio::spawn(abandoned_upload_loop(state.pool.clone()));
 
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

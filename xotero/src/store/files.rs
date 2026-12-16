@@ -10,6 +10,7 @@ use crate::domain::{
 use super::is_stored_file_attachment;
 use super::mutation_authority::{Credential, FileMode, Permission};
 use super::MutationProof;
+use crate::s3::{UPLOAD_BODY_SECONDS, UPLOAD_POLICY_SECONDS};
 
 #[derive(PartialEq, Eq)]
 pub struct FileMeta {
@@ -76,7 +77,6 @@ pub enum PendingUploadState {
     Uploading,
     Uploaded,
     Discarded,
-    Deleting,
 }
 
 #[derive(Clone)]
@@ -279,26 +279,6 @@ pub(super) async fn lock_blob_keys(
     Ok(())
 }
 
-/// Caller holds exclusive libraries and the complete sorted blob-lock set.
-/// Later batch removal callers must acquire that set before retiring any key.
-pub(super) async fn retire_blob(conn: &mut sqlx::PgConnection, blob_key: &str) -> sqlx::Result<()> {
-    // This fresh statement follows blob waits too. Transaction-start time and
-    // a policy snapshot taken before a delayed signer are not safe clocks.
-    sqlx::query(
-        "insert into blob_retirements (blob_key, not_before) \
-         select $1, clock_timestamp() \
-             + (greatest(max_issued_presign_ttl, $2) + 60) * interval '1 second' \
-         from storage_policy where singleton \
-         on conflict (blob_key) do update \
-         set not_before = greatest(blob_retirements.not_before, excluded.not_before)",
-    )
-    .bind(blob_key)
-    .bind(i64::from(crate::s3::UPLOAD_POLICY_SECONDS))
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
 /// Caller holds the exclusive library lock. Lock every touched object's current
 /// references before batch mutations, including intermediate duplicate-key
 /// conversions and stale file rows hidden by the attachment metadata join.
@@ -342,7 +322,7 @@ pub(super) async fn remove_file_reference(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(blob) = blob {
-        retire_blob(conn, &blob).await?;
+        super::retirements::retire(conn, &blob).await?;
     }
     Ok(())
 }
@@ -374,46 +354,9 @@ fn pending_upload_from_row(row: PgRow) -> PendingUpload {
             "uploading" => PendingUploadState::Uploading,
             "uploaded" => PendingUploadState::Uploaded,
             "discarded" => PendingUploadState::Discarded,
-            "deleting" => PendingUploadState::Deleting,
             _ => unreachable!("pending upload state constraint"),
         },
     }
-}
-
-pub async fn create_pending_upload(
-    pool: &PgPool,
-    token_hash: &[u8],
-    upload: &PendingUpload,
-) -> sqlx::Result<()> {
-    let authorizer = upload.authorizer.columns();
-    sqlx::query(
-        "insert into pending_uploads ( \
-             token_hash, library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
-             item_key, expected_md5, blob_key, md5, upload_md5, filename, \
-             filesize, mtime, compressed, session_id, state \
-         ) values ( \
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-             'authorized' \
-         )",
-    )
-    .bind(token_hash)
-    .bind(upload.library_id.get())
-    .bind(upload.group_id.map(GroupId::get))
-    .bind(authorizer.key_hash)
-    .bind(authorizer.bootstrap_user_id)
-    .bind(&upload.item_key)
-    .bind(&upload.expected_md5)
-    .bind(&upload.blob_key)
-    .bind(&upload.md5)
-    .bind(&upload.upload_md5)
-    .bind(&upload.filename)
-    .bind(upload.filesize)
-    .bind(upload.mtime)
-    .bind(upload.compressed)
-    .bind(authorizer.session_id)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 pub async fn pending_upload(
@@ -484,64 +427,6 @@ pub async fn mark_pending_upload_uploaded(
     }
     tx.commit().await?;
     Ok(changed)
-}
-
-pub struct PendingUploadGarbage {
-    pub token_hash: Vec<u8>,
-    pub blob_key: String,
-}
-
-pub async fn pending_upload_cleanup_cutoff(pool: &PgPool) -> sqlx::Result<String> {
-    sqlx::query_scalar("select clock_timestamp()::text")
-        .fetch_one(pool)
-        .await
-}
-
-pub async fn claim_pending_upload_garbage(
-    pool: &PgPool,
-    limit: i64,
-    cutoff: &str,
-) -> sqlx::Result<Vec<PendingUploadGarbage>> {
-    // A pass must not revisit its own attempts. The global fence also covers
-    // expired registration changing Deleting to Discarded; monotonic attempts
-    // preserve it across overlapping passes.
-    let rows = sqlx::query(
-        "with candidates as ( \
-             select token_hash from pending_uploads \
-             where created_at <= $2::text::timestamptz \
-               and (gc_attempted_at is null or gc_attempted_at < $2::text::timestamptz) \
-               and expires_at <= $2::text::timestamptz \
-               and (state in ('authorized', 'uploading', 'uploaded', 'discarded') \
-                or (state = 'deleting' \
-                    and coalesce(gc_attempted_at, '-infinity') \
-                        < $2::text::timestamptz - interval '1 minute')) \
-             order by coalesce(gc_attempted_at, created_at), token_hash \
-             limit $1 for update skip locked \
-         ) \
-         update pending_uploads p set state = 'deleting', \
-             gc_attempted_at = greatest(p.gc_attempted_at, clock_timestamp(), $2::text::timestamptz) \
-         from candidates c where p.token_hash = c.token_hash \
-         returning p.token_hash, p.blob_key",
-    )
-    .bind(limit)
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| PendingUploadGarbage {
-            token_hash: row.get("token_hash"),
-            blob_key: row.get("blob_key"),
-        })
-        .collect())
-}
-
-pub async fn delete_pending_upload_garbage(pool: &PgPool, token_hash: &[u8]) -> sqlx::Result<()> {
-    sqlx::query("delete from pending_uploads where token_hash = $1 and state = 'deleting'")
-        .bind(token_hash)
-        .execute(pool)
-        .await?;
-    Ok(())
 }
 
 pub enum FileRegistrationOutcome {
@@ -639,75 +524,6 @@ impl FileRegistrationOutcome {
         tx.commit().await?;
         Ok(Self::Done(version))
     }
-}
-
-pub async fn due_blob_keys(pool: &PgPool, cutoff: &str, after: &str) -> sqlx::Result<Vec<String>> {
-    // Discovery takes no queue-row locks. Keyset pagination makes a pass finite
-    // even when live references prevent claiming the earliest due rows.
-    sqlx::query_scalar(
-        "select blob_key from blob_retirements \
-         where blob_key > $1 and state <> 'deleted' \
-           and not_before <= $2::text::timestamptz \
-           and retry_after <= $2::text::timestamptz \
-         order by blob_key limit 32",
-    )
-    .bind(after)
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await
-}
-
-pub struct ClaimedBlob {
-    pub blob_key: String,
-}
-
-pub async fn claim_retired_blob(
-    pool: &PgPool,
-    blob_key: &str,
-) -> sqlx::Result<Option<ClaimedBlob>> {
-    let mut tx = pool.begin().await?;
-    lock_blob_keys(&mut tx, &[blob_key]).await?;
-    // Never fold the advisory lock into this statement: READ COMMITTED needs a
-    // new snapshot after waiting for a publisher. Count every file row globally.
-    let due: Option<bool> = sqlx::query_scalar(
-        "select state <> 'deleted' and not_before <= clock_timestamp() \
-             and retry_after <= clock_timestamp() \
-             and not exists (select 1 from file where blob_key = $1) \
-         from blob_retirements where blob_key = $1 for update",
-    )
-    .bind(blob_key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if due != Some(true) {
-        return Ok(None);
-    }
-    sqlx::query(
-        "update blob_retirements set state = 'claimed', attempts = attempts + 1, \
-             retry_after = clock_timestamp() + interval '1 minute' \
-         where blob_key = $1",
-    )
-    .bind(blob_key)
-    .execute(&mut *tx)
-    .await?;
-    // An error here is unknown outcome: only a later freshly checked pass may
-    // delete. The caller receives no claim until COMMIT is acknowledged.
-    tx.commit().await?;
-    Ok(Some(ClaimedBlob {
-        blob_key: blob_key.to_owned(),
-    }))
-}
-
-pub async fn finish_retired_blob(pool: &PgPool, claim: ClaimedBlob) -> sqlx::Result<()> {
-    // Claimed remains a permanent publication barrier even if delete succeeded
-    // but this statement/acknowledgement fails. Retrying S3 delete is idempotent.
-    sqlx::query(
-        "update blob_retirements set state = 'deleted', deleted_at = clock_timestamp() \
-         where blob_key = $1 and state = 'claimed'",
-    )
-    .bind(claim.blob_key)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 /// Atomically make one immutable candidate the registered attachment and consume
@@ -828,43 +644,15 @@ async fn prepare_file_registration(
             return Ok(FileRegistrationOutcome::Conflict(current_version));
         }
     }
-    let current =
-        sqlx::query("select md5, blob_key from file where library_id = $1 and item_key = $2")
-            .bind(library_id.get())
-            .bind(item_key)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let current_md5 = current.as_ref().map(|row| row.get::<&str, _>("md5"));
-    let old_blob = current.as_ref().map(|row| row.get::<&str, _>("blob_key"));
-    let precondition_matches = match (upload.expected_md5.as_deref(), current_md5) {
-        (None, None) => true,
-        (Some(expected), Some(current)) => expected.eq_ignore_ascii_case(current),
-        _ => false,
-    };
-    if !precondition_matches {
+    let current = current_file(&mut *tx, library_id, item_key).await?;
+    if !precondition_holds(upload.expected_md5.as_deref(), current.as_ref()) {
         sqlx::query("update pending_uploads set state = 'discarded' where token_hash = $1")
             .bind(token_hash)
             .execute(&mut *tx)
             .await?;
         return Ok(FileRegistrationOutcome::Conflict(current_version));
     }
-    let mut blobs = vec![upload.blob_key.as_str()];
-    if let Some(old_blob) = old_blob {
-        blobs.push(old_blob);
-    }
-    lock_blob_keys(&mut *tx, &blobs).await?;
-    // Fresh post-lock state forbids publication after a GC claim, including a
-    // failed deletion or crash between remote success and tombstone persistence.
-    let blocked: bool = sqlx::query_scalar(
-        "select exists (select 1 from blob_retirements \
-         where blob_key = $1 and state in ('claimed', 'deleted'))",
-    )
-    .bind(&upload.blob_key)
-    .fetch_one(&mut *tx)
-    .await?;
-    if blocked {
-        return Ok(FileRegistrationOutcome::InvalidUpload);
-    }
+    lock_file_blobs(&mut *tx, &upload.blob_key, current.as_ref()).await?;
     if matches!(registration, FileRegistration::PdfDelta { .. }) {
         let still_valid: bool = sqlx::query_scalar(
             "select expires_at > clock_timestamp() from pending_uploads where token_hash = $1",
@@ -876,10 +664,73 @@ async fn prepare_file_registration(
             return Ok(FileRegistrationOutcome::InvalidUpload);
         }
     }
-    if let Some(old_blob) = old_blob.filter(|key| *key != upload.blob_key) {
-        retire_blob(&mut *tx, old_blob).await?;
-    }
     let version = current_version + 1;
+    publish_file(
+        &mut *tx,
+        library_id,
+        item_key,
+        version,
+        &upload,
+        current.as_ref(),
+    )
+    .await?;
+    sqlx::query("delete from pending_uploads where token_hash = $1")
+        .bind(token_hash)
+        .execute(&mut *tx)
+        .await?;
+    Ok(FileRegistrationOutcome::Done(version))
+}
+
+struct CurrentFile {
+    md5: String,
+    blob_key: String,
+}
+
+async fn current_file(
+    conn: &mut sqlx::PgConnection,
+    library_id: LibraryId,
+    item_key: &str,
+) -> sqlx::Result<Option<CurrentFile>> {
+    let row = sqlx::query("select md5, blob_key from file where library_id = $1 and item_key = $2")
+        .bind(library_id.get())
+        .bind(item_key)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.map(|row| CurrentFile {
+        md5: row.get("md5"),
+        blob_key: row.get("blob_key"),
+    }))
+}
+
+fn precondition_holds(expected: Option<&str>, current: Option<&CurrentFile>) -> bool {
+    match (expected, current) {
+        (None, None) => true,
+        (Some(expected), Some(current)) => expected.eq_ignore_ascii_case(&current.md5),
+        _ => false,
+    }
+}
+
+async fn lock_file_blobs(
+    conn: &mut sqlx::PgConnection,
+    blob_key: &str,
+    current: Option<&CurrentFile>,
+) -> sqlx::Result<()> {
+    let mut blobs = vec![blob_key];
+    blobs.extend(current.map(|current| current.blob_key.as_str()));
+    lock_blob_keys(conn, &blobs).await
+}
+
+async fn publish_file(
+    conn: &mut sqlx::PgConnection,
+    library_id: LibraryId,
+    item_key: &str,
+    version: i64,
+    upload: &PendingUpload,
+    current: Option<&CurrentFile>,
+) -> sqlx::Result<()> {
+    if let Some(current) = current.filter(|current| current.blob_key != upload.blob_key) {
+        super::retirements::retire(&mut *conn, &current.blob_key).await?;
+    }
     sqlx::query(
         "insert into file \
          (library_id, item_key, blob_key, md5, blob_md5, filename, filesize, mtime, \
@@ -899,10 +750,10 @@ async fn prepare_file_registration(
     .bind(upload.mtime)
     .bind(upload.compressed)
     .bind(version)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     stamp_attachment_file(
-        tx,
+        conn,
         library_id,
         item_key,
         version,
@@ -910,12 +761,108 @@ async fn prepare_file_registration(
         upload.mtime,
         &upload.filename,
     )
+    .await
+}
+
+pub enum UploadAuthorization {
+    Exists(i64),
+    RetryAfter(u64),
+    Issued,
+    Conflict(i64),
+    InvalidItem,
+    Denied,
+}
+
+pub async fn authorize_upload(
+    pool: &PgPool,
+    proof: &MutationProof<'_>,
+    token_hash: &[u8],
+    upload: &PendingUpload,
+) -> sqlx::Result<UploadAuthorization> {
+    let library_id = upload.library_id;
+    let mut tx = pool.begin().await?;
+    let Some((_, current_version)) = proof
+        .lock_authority(&mut tx, Permission::File(FileMode::Write(None)))
+        .await?
+    else {
+        return Ok(UploadAuthorization::Denied);
+    };
+    let item: Option<Value> = sqlx::query_scalar(
+        "select data from object \
+         where library_id = $1 and kind = 'item' and key = $2 for update",
+    )
+    .bind(library_id.get())
+    .bind(&upload.item_key)
+    .fetch_optional(&mut *tx)
     .await?;
-    sqlx::query("delete from pending_uploads where token_hash = $1")
-        .bind(token_hash)
-        .execute(&mut *tx)
+    if item
+        .as_ref()
+        .is_none_or(|data| !is_stored_file_attachment(data))
+    {
+        return Ok(UploadAuthorization::InvalidItem);
+    }
+    let current = current_file(&mut tx, library_id, &upload.item_key).await?;
+    if !precondition_holds(upload.expected_md5.as_deref(), current.as_ref()) {
+        return Ok(UploadAuthorization::Conflict(current_version));
+    }
+    lock_file_blobs(&mut tx, &upload.blob_key, current.as_ref()).await?;
+    let held: bool = sqlx::query_scalar(
+        "select exists (select 1 from file where blob_key = $1 and filesize = $2)",
+    )
+    .bind(&upload.blob_key)
+    .bind(upload.filesize)
+    .fetch_one(&mut *tx)
+    .await?;
+    if held {
+        let version = current_version + 1;
+        publish_file(
+            &mut tx,
+            library_id,
+            &upload.item_key,
+            version,
+            upload,
+            current.as_ref(),
+        )
         .await?;
-    Ok(FileRegistrationOutcome::Done(version))
+        tx.commit().await?;
+        return Ok(UploadAuthorization::Exists(version));
+    }
+    if let super::retirements::Reclaim::RetryAfter(seconds) =
+        super::retirements::reclaim(&mut tx, &upload.blob_key).await?
+    {
+        return Ok(UploadAuthorization::RetryAfter(seconds));
+    }
+    let authorizer = upload.authorizer.columns();
+    sqlx::query(
+        "insert into pending_uploads ( \
+             token_hash, library_id, group_id, authorizer_key_hash, bootstrap_user_id, \
+             item_key, expected_md5, blob_key, md5, upload_md5, filename, \
+             filesize, mtime, compressed, session_id, state, expires_at \
+         ) values ( \
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+             'authorized', clock_timestamp() + $16 * interval '1 second' \
+         )",
+    )
+    .bind(token_hash)
+    .bind(library_id.get())
+    .bind(upload.group_id.map(GroupId::get))
+    .bind(authorizer.key_hash)
+    .bind(authorizer.bootstrap_user_id)
+    .bind(&upload.item_key)
+    .bind(&upload.expected_md5)
+    .bind(&upload.blob_key)
+    .bind(&upload.md5)
+    .bind(&upload.upload_md5)
+    .bind(&upload.filename)
+    .bind(upload.filesize)
+    .bind(upload.mtime)
+    .bind(upload.compressed)
+    .bind(authorizer.session_id)
+    .bind(f64::from(UPLOAD_POLICY_SECONDS + UPLOAD_BODY_SECONDS))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(UploadAuthorization::Issued)
 }
 
 async fn stamp_attachment_file(

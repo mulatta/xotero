@@ -23,11 +23,15 @@ MIME = "text/plain"
 
 
 def check_replacement(
-    page: Page, item_url: str, key: str, original_bytes: bytes
+    page: Page,
+    item_url: str,
+    key: str,
+    original_bytes: bytes,
+    replacement: bytes = REPLACEMENT,
 ) -> dict:
     file_url = item_url + "/file"
     old_md5 = hashlib.md5(original_bytes, usedforsecurity=False).hexdigest()
-    new_md5 = hashlib.md5(REPLACEMENT, usedforsecurity=False).hexdigest()
+    new_md5 = hashlib.md5(replacement, usedforsecurity=False).hexdigest()
     row = page.locator(f'[role="row"][data-key="{key}"]')
     expect(row).to_be_visible()
     original = web_get(page, item_url, "include")
@@ -60,7 +64,7 @@ def check_replacement(
         )
     ):
         upload.set_input_files(
-            {"name": FILENAME, "mimeType": MIME, "buffer": REPLACEMENT}
+            {"name": FILENAME, "mimeType": MIME, "buffer": replacement}
         )
     page.remove_listener("response", record)
     observed = [(r.request.method, r.url.partition("?")[0], r.status) for r in writes]
@@ -91,7 +95,7 @@ def check_replacement(
     assert set(fields) == {"md5", "filename", "filesize", "mtime"}
     assert fields["md5"] == [new_md5]
     assert fields["filename"] == [FILENAME]
-    assert fields["filesize"] == [str(len(REPLACEMENT))]
+    assert fields["filesize"] == [str(len(replacement))]
     assert parse_qs(registration.request.post_data or "") == {
         "upload": [approval.json()["uploadKey"]]
     }
@@ -128,14 +132,14 @@ def check_replacement(
         "href": file_url,
         "type": MIME,
         "title": FILENAME,
-        "length": len(REPLACEMENT),
+        "length": len(replacement),
     }
 
     page.reload()
     expect(row).to_have_attribute("aria-selected", "true")
     expect(row.get_by_text(FILENAME, exact=True)).to_be_visible()
     download = page.get_by_role("button", name="Download Attachment", exact=True)
-    _, downloaded = open_stored_file(page, file_url, download.click, REPLACEMENT)
+    _, downloaded = open_stored_file(page, file_url, download.click, replacement)
     assert downloaded.url.startswith(STORAGE + "/")
     return {
         "key": key,
@@ -145,7 +149,7 @@ def check_replacement(
         ],
         "stale": stale_status,
         "download": downloaded.status,
-        "downloadBytes": len(REPLACEMENT),
+        "downloadBytes": len(replacement),
     }
 
 

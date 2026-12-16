@@ -693,7 +693,12 @@ def check_group_edit(
         field = open_book(viewer, 910, "Read-only book")
         expect(field.locator(".editable:not(.disabled)")).to_be_visible()
         file_key = check_parent_upload(
-            viewer, download, items, "GRPBQQK2", "Read-only book"
+            viewer,
+            download,
+            items,
+            "GRPBQQK2",
+            "Read-only book",
+            payload=b"A file attached by a promoted group admin.\n",
         )
         notes_tab.click()
         with viewer.expect_response(
@@ -931,6 +936,7 @@ def check_group_edit(
         "GRPBQQK2",
         editor_title,
         ("GRPATT22", "Shared notes"),
+        payload=b"A file attached by the group owner.\n",
     )
     uploader.context.close()
 
@@ -940,7 +946,11 @@ def check_group_edit(
     sibling_url = api + "/groups/909/items/GRPATT22"
     sibling_before = fresh_item(attachment, sibling_url)
     replacement = check_replacement(
-        attachment, api + "/groups/909/items/GRPTQP22", "GRPTQP22", b"group notes"
+        attachment,
+        api + "/groups/909/items/GRPTQP22",
+        "GRPTQP22",
+        b"group notes",
+        b"Group attachment replacement\n",
     )
     assert fresh_item(attachment, sibling_url) == sibling_before
 

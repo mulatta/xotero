@@ -10,6 +10,33 @@ pub use s3::error::S3Error;
 const SIGNED_DOWNLOAD_CAPACITY: usize = 4096;
 const MIN_REMAINING_LIFETIME: Duration = Duration::from_secs(120);
 pub const UPLOAD_POLICY_SECONDS: u32 = 300;
+pub const UPLOAD_BODY_SECONDS: u32 = 3300;
+pub const UPLOAD_SETTLE_MARGIN_SECONDS: u32 = 60;
+pub const DELETE_URL_SECONDS: u32 = 10;
+const BUCKET_LOCK_WAIT_SECONDS: u32 = 5;
+const BUCKET_DRIVE_OPERATION_SECONDS: u32 = 30;
+const CLOCK_DIFFERENCE_SECONDS: u32 = 5;
+pub const DELETE_MARGIN_SECONDS: u32 =
+    BUCKET_LOCK_WAIT_SECONDS + BUCKET_DRIVE_OPERATION_SECONDS + CLOCK_DIFFERENCE_SECONDS;
+const ERROR_DOCUMENT_BYTES: usize = 8192;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteAnswer {
+    Deleted,
+    Refused,
+    Unknown,
+}
+
+pub fn delete_answer(reply: Option<(u16, &[u8])>) -> DeleteAnswer {
+    let Some((status, body)) = reply else {
+        return DeleteAnswer::Unknown;
+    };
+    match (status, error_code(body).as_deref()) {
+        (200..=299, _) | (404, Some("NoSuchKey")) => DeleteAnswer::Deleted,
+        (400 | 403, Some(_)) => DeleteAnswer::Refused,
+        _ => DeleteAnswer::Unknown,
+    }
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -26,6 +53,7 @@ pub struct Storage {
     bucket: Box<Bucket>,
     presign_ttl: u32,
     signed_downloads: Mutex<HashMap<(String, String), SignedDownload>>,
+    deletes: reqwest::Client,
 }
 
 struct SignedDownload {
@@ -55,6 +83,10 @@ impl Md5Digest {
             *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
         }
         Some(Self(digest))
+    }
+
+    pub fn key(&self) -> String {
+        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     fn base64(&self) -> String {
@@ -99,6 +131,11 @@ impl Storage {
             bucket,
             presign_ttl: cfg.presign_ttl,
             signed_downloads: Mutex::new(HashMap::new()),
+            deletes: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .build()?,
         })
     }
 
@@ -191,9 +228,36 @@ impl Storage {
         Ok(())
     }
 
-    /// Delete an abandoned immutable candidate. S3 deletion is idempotent, so
-    /// retrying cleanup after a crash is safe.
-    pub async fn delete(&self, key: &str) -> Result<(), S3Error> {
+    pub async fn sign_delete(&self, key: &str) -> Result<String, S3Error> {
+        self.bucket.presign_delete(key, DELETE_URL_SECONDS).await
+    }
+
+    pub async fn send_delete(&self, key: &str, url: &str, timeout: Duration) -> DeleteAnswer {
+        let send = async {
+            if let Err(error) = self.abort_uploads(key).await {
+                tracing::warn!(%error, "abort multipart uploads before delete");
+                return None;
+            }
+            let mut response = self.deletes.delete(url).send().await.ok()?;
+            let status = response.status().as_u16();
+            let mut body = Vec::new();
+            while body.len() <= ERROR_DOCUMENT_BYTES {
+                match response.chunk().await.ok()? {
+                    Some(chunk) => body.extend_from_slice(&chunk),
+                    None => return Some((status, body)),
+                }
+            }
+            Some((status, Vec::new()))
+        };
+        let reply = tokio::time::timeout(timeout, send).await.ok().flatten();
+        delete_answer(
+            reply
+                .as_ref()
+                .map(|(status, body)| (*status, body.as_slice())),
+        )
+    }
+
+    async fn abort_uploads(&self, key: &str) -> Result<(), S3Error> {
         // Page API retains HTTP status; the SDK aggregate listing discards it.
         // Prefix is discovery only: full returned key equality grants abort.
         let mut key_marker = None;
@@ -229,14 +293,6 @@ impl Storage {
                 ),
             )?);
             upload_marker = page.next_upload_id_marker;
-        }
-        let response = self.bucket.delete_object(key).await?;
-        let code = response.status_code();
-        if !(200..300).contains(&code) {
-            return Err(S3Error::HttpFailWithBody(
-                code,
-                String::from_utf8_lossy(response.bytes()).into_owned(),
-            ));
         }
         Ok(())
     }
@@ -369,7 +425,7 @@ impl Storage {
                 // Error documents have a separate fixed cap. Never turn a
                 // missing bucket, proxy 404, malformed or truncated XML into
                 // permission to publish a different object pointer.
-                let mut document = [0u8; 8193];
+                let mut document = [0u8; ERROR_DOCUMENT_BYTES + 1];
                 let mut length = 0;
                 while length < document.len() {
                     let read = response.read(&mut document[length..]).await?;
@@ -378,7 +434,9 @@ impl Storage {
                     }
                     length += read;
                 }
-                if length <= 8192 && no_such_key(&document[..length]) {
+                if length <= ERROR_DOCUMENT_BYTES
+                    && error_code(&document[..length]).as_deref() == Some("NoSuchKey")
+                {
                     return Ok(false);
                 }
                 return Err(S3Error::HttpFailWithBody(
@@ -444,19 +502,19 @@ fn xml_name(name: &[u8]) -> bool {
         })
 }
 
-fn no_such_key(document: &[u8]) -> bool {
+fn error_code(document: &[u8]) -> Option<String> {
     use quick_xml::events::{BytesStart, Event};
     use quick_xml::Reader;
 
     let Ok(text) = std::str::from_utf8(document) else {
-        return false;
+        return None;
     };
     let xml_character = |character| {
         matches!(character, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}'
             | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
     };
     if !text.chars().all(xml_character) {
-        return false;
+        return None;
     }
     // A declaration cannot follow even otherwise legal prolog whitespace.
     let mut reader = Reader::from_str(text);
@@ -470,13 +528,13 @@ fn no_such_key(document: &[u8]) -> bool {
     loop {
         let event_start = reader.buffer_position();
         let Ok(event) = reader.read_event() else {
-            return false;
+            return None;
         };
         match event {
             Event::Start(ref start) | Event::Empty(ref start) => {
                 let empty = matches!(&event, Event::Empty(_));
                 if !xml_name(start.name().as_ref()) {
-                    return false;
+                    return None;
                 }
                 if start.attributes().any(|attribute| match attribute {
                     Ok(attribute) => {
@@ -491,21 +549,21 @@ fn no_such_key(document: &[u8]) -> bool {
                     }
                     Err(_) => true,
                 }) {
-                    return false;
+                    return None;
                 }
                 if depth == 0 {
                     if root_seen || empty || start.name().as_ref() != b"Error" {
-                        return false;
+                        return None;
                     }
                     root_seen = true;
                 } else if start.name().as_ref() == b"Code" {
                     if depth != 1 || code_seen || empty {
-                        return false;
+                        return None;
                     }
                     code_seen = true;
                     in_code = true;
                 } else if in_code {
-                    return false;
+                    return None;
                 }
                 if !empty {
                     depth += 1;
@@ -515,14 +573,11 @@ fn no_such_key(document: &[u8]) -> bool {
                 if in_code {
                     in_code = false;
                 }
-                let Some(parent) = depth.checked_sub(1) else {
-                    return false;
-                };
-                depth = parent;
+                depth = depth.checked_sub(1)?;
             }
             Event::Text(value) => {
                 let Ok(value) = value.decode() else {
-                    return false;
+                    return None;
                 };
                 if value.contains("]]>")
                     || (depth == 0
@@ -530,7 +585,7 @@ fn no_such_key(document: &[u8]) -> bool {
                             .bytes()
                             .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')))
                 {
-                    return false;
+                    return None;
                 }
                 if in_code {
                     code.push_str(&value);
@@ -538,20 +593,18 @@ fn no_such_key(document: &[u8]) -> bool {
             }
             Event::GeneralRef(reference) => {
                 if depth == 0 || in_code {
-                    return false;
+                    return None;
                 }
                 match reference.resolve_char_ref() {
                     Ok(Some(character)) if xml_character(character) => {}
-                    Ok(Some(_)) => return false,
+                    Ok(Some(_)) => return None,
                     Ok(None) => {
                         let Ok(name) = reference.decode() else {
-                            return false;
+                            return None;
                         };
-                        if quick_xml::escape::resolve_predefined_entity(&name).is_none() {
-                            return false;
-                        }
+                        quick_xml::escape::resolve_predefined_entity(&name)?;
                     }
-                    Err(_) => return false,
+                    Err(_) => return None,
                 }
             }
             Event::Decl(declaration) => {
@@ -560,32 +613,32 @@ fn no_such_key(document: &[u8]) -> bool {
                     || declaration_seen
                     || declaration.version().is_err()
                 {
-                    return false;
+                    return None;
                 }
                 declaration_seen = true;
                 let Ok(content) = std::str::from_utf8(&declaration) else {
-                    return false;
+                    return None;
                 };
                 let start = BytesStart::from_content(content, 3);
                 let mut previous = 0;
                 for attribute in start.attributes() {
                     let Ok(attribute) = attribute else {
-                        return false;
+                        return None;
                     };
                     let order = match (attribute.key.as_ref(), attribute.value.as_ref()) {
                         (b"version", b"1.0") => 1,
                         (b"encoding", value) if value.eq_ignore_ascii_case(b"utf-8") => 2,
                         (b"standalone", b"yes" | b"no") => 3,
-                        _ => return false,
+                        _ => return None,
                     };
                     if order <= previous {
-                        return false;
+                        return None;
                     }
                     previous = order;
                 }
             }
-            Event::Eof => return root_seen && depth == 0 && code_seen && code == "NoSuchKey",
-            Event::CData(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_) => return false,
+            Event::Eof => return (root_seen && depth == 0 && code_seen).then_some(code),
+            Event::CData(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_) => return None,
         }
     }
 }
@@ -627,6 +680,51 @@ mod tests {
         ] {
             assert!(Md5Digest::from_hex(hex).is_none(), "{hex:?}");
         }
+    }
+
+    #[test]
+    fn delete_answers_are_definite_only_for_known_bucket_replies() {
+        let error = |code: &str| format!("<Error><Code>{code}</Code><Message>m</Message></Error>");
+        let no_such_key = error("NoSuchKey");
+        let access_denied = error("AccessDenied");
+        let no_such_bucket = error("NoSuchBucket");
+        let invalid_request = error("InvalidRequest");
+        let slow_down = error("SlowDown");
+        for (reply, expected) in [
+            (Some((204, "")), DeleteAnswer::Deleted),
+            (Some((200, "")), DeleteAnswer::Deleted),
+            (Some((404, no_such_key.as_str())), DeleteAnswer::Deleted),
+            (Some((403, access_denied.as_str())), DeleteAnswer::Refused),
+            (Some((400, invalid_request.as_str())), DeleteAnswer::Refused),
+            (None, DeleteAnswer::Unknown),
+            (Some((404, no_such_bucket.as_str())), DeleteAnswer::Unknown),
+            (Some((404, "")), DeleteAnswer::Unknown),
+            (Some((403, "")), DeleteAnswer::Unknown),
+            (
+                Some((403, "<Error><Code>AccessDenied")),
+                DeleteAnswer::Unknown,
+            ),
+            (Some((503, slow_down.as_str())), DeleteAnswer::Unknown),
+            (Some((500, "")), DeleteAnswer::Unknown),
+            (Some((307, "")), DeleteAnswer::Unknown),
+            (Some((409, access_denied.as_str())), DeleteAnswer::Unknown),
+        ] {
+            assert_eq!(
+                delete_answer(reply.map(|(status, body)| (status, body.as_bytes()))),
+                expected,
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn object_keys_are_the_lowercase_hex_digest() {
+        assert_eq!(
+            Md5Digest::from_hex("5B2486FBD34FDA6F16ED003DF00D1867")
+                .unwrap()
+                .key(),
+            "5b2486fbd34fda6f16ed003df00d1867"
+        );
     }
 
     #[tokio::test]
@@ -1001,7 +1099,8 @@ mod tests {
                          <Initiated>2026-10-27T00:00:00Z</Initiated><StorageClass>STANDARD</StorageClass></Upload>\
                          </ListMultipartUploadsResult>");
                 }
-                events.send(if uri.query().is_some() { "abort" } else { "delete" }).unwrap();
+                let abort = uri.query().is_some_and(|query| query.starts_with("uploadId="));
+                events.send(if abort { "abort" } else { "delete" }).unwrap();
                 (StatusCode::NO_CONTENT, [("etag", "\"part\"")], "")
             }
         })).layer(DefaultBodyLimit::disable());
@@ -1049,10 +1148,13 @@ mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         assert!(observed.try_recv().is_err());
-        tokio::time::timeout(Duration::from_secs(10), storage.delete("candidate"))
-            .await
-            .unwrap()
-            .unwrap();
+        let url = storage.sign_delete("candidate").await.unwrap();
+        assert_eq!(
+            storage
+                .send_delete("candidate", &url, Duration::from_secs(10))
+                .await,
+            DeleteAnswer::Deleted
+        );
         assert_eq!(observed.try_recv().unwrap(), "abort");
         assert_eq!(observed.try_recv().unwrap(), "delete");
         println!("SDK_DROP no_implicit_abort=true explicit_exact_abort=true");
@@ -1064,7 +1166,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn candidate_cleanup_aborts_only_exact_recorded_key() {
+    async fn a_delete_aborts_only_exact_key_uploads_before_its_signed_request() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1099,17 +1201,22 @@ mod tests {
         })
         .unwrap();
 
-        tokio::time::timeout(Duration::from_secs(10), storage.delete("candidate"))
-            .await
-            .unwrap()
-            .unwrap();
+        let url = storage.sign_delete("candidate").await.unwrap();
+        assert!(url.contains("X-Amz-Expires=10&"), "{url}");
+        let answer = storage
+            .send_delete("candidate", &url, Duration::from_secs(10))
+            .await;
 
+        assert_eq!(answer, DeleteAnswer::Deleted);
         let events = events.lock().unwrap().clone();
         assert_eq!(events.len(), 3, "{events:?}");
         assert!(events[0].starts_with("GET /zotero/"), "{events:?}");
         assert!(events[0].contains("prefix=candidate"), "{events:?}");
         assert_eq!(events[1], "DELETE /zotero/candidate?uploadId=owned");
-        assert_eq!(events[2], "DELETE /zotero/candidate");
+        assert!(
+            events[2].starts_with("DELETE /zotero/candidate?X-Amz-Algorithm="),
+            "{events:?}"
+        );
         servers.abort_all();
         while let Some(result) = servers.join_next().await {
             assert!(result.unwrap_err().is_cancelled());
@@ -1117,7 +1224,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn candidate_cleanup_checks_page_status_and_cursor_progress() {
+    async fn a_delete_is_not_sent_when_the_upload_listing_fails() {
         let terminal = "<ListMultipartUploadsResult><Bucket>zotero</Bucket>\
                         <IsTruncated>false</IsTruncated></ListMultipartUploadsResult>";
         let continued = "<ListMultipartUploadsResult><Bucket>zotero</Bucket>\
@@ -1163,18 +1270,17 @@ mod tests {
             })
             .unwrap();
 
-            let result = tokio::time::timeout(Duration::from_secs(10), storage.delete("candidate"))
-                .await
-                .unwrap();
+            let url = storage.sign_delete("candidate").await.unwrap();
+            let answer = storage
+                .send_delete("candidate", &url, Duration::from_secs(10))
+                .await;
 
-            match expected_status {
-                None => assert!(result.is_ok(), "{result:?}"),
-                Some(503) => assert!(matches!(result, Err(S3Error::HttpFailWithBody(503, _)))),
-                Some(_) => assert!(matches!(
-                    result,
-                    Err(S3Error::InvalidMultipartUploadsPagination(_))
-                )),
-            }
+            let expected = if expected_status.is_none() {
+                DeleteAnswer::Deleted
+            } else {
+                DeleteAnswer::Unknown
+            };
+            assert_eq!(answer, expected, "{expected_status:?}");
             let requests = requests.lock().unwrap().clone();
             let gets: Vec<_> = requests
                 .iter()

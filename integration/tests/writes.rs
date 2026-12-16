@@ -1310,7 +1310,8 @@ async fn attachment_modes_cannot_detach_registered_files() {
         let items = library.path("/items");
         let path = format!("{items}/FMDH2222");
         let file = format!("{path}/file");
-        let body = b"Keep the registered file";
+        let body = format!("Keep the registered file of library {}", scope.id());
+        let body = body.as_bytes();
         let attachment = json!({
             "itemType": "attachment",
             "linkMode": "imported_file",
@@ -3778,7 +3779,8 @@ async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version(
     assert!(!blob.is_empty());
     let retirement = |blob: &str| {
         server.sql(&format!(
-            "select coalesce(string_agg(state, ','), '') from blob_retirements where blob_key = '{blob}'"
+            "select coalesce(string_agg(case when mark is null then 'queued' else 'marked' end, ','), '') \
+             from blob_retirements where blob_key = '{blob}'"
         ))
     };
     assert_eq!(retirement(&blob), "");

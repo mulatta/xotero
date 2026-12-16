@@ -12,7 +12,7 @@ use crate::support::ids::{ApiToken, Library, LibraryVersion, ObjectKey};
 use crate::support::locks::{lock_waiters, Holder};
 use crate::support::pg_relay::{CommitRelay, Outcome};
 use crate::support::process::Process;
-use crate::support::s3_stub::{Event, FakeProvider, Mode, Stage, StorageRelay};
+use crate::support::s3_stub::{DeleteFault, Event, FakeProvider, Mode, Stage, StorageRelay};
 use crate::support::seed::sha256_hex;
 use crate::support::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
 use crate::support::services::Services;
@@ -22,6 +22,13 @@ const LIBRARY: Library = Library::User(OWNER);
 const GC_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_TIMEOUT: u32 = 60;
 const BLOB_LOCK_NAMESPACE: i64 = 1_481_593_922;
+const UPLOAD_LIFETIME: i64 = 3600;
+const RETIREMENT_MARGIN: i64 = 60;
+const ISSUED_TTL: i64 = 4000;
+
+fn wait(ttl: i64) -> i64 {
+    ttl.max(UPLOAD_LIFETIME) + RETIREMENT_MARGIN
+}
 
 fn writer() -> ApiToken {
     ApiToken::new("StorageWriter23456789AB")
@@ -258,7 +265,8 @@ fn upload_state(server: &Server, blob: &str) -> String {
 
 fn retirement(server: &Server, blob: &str) -> String {
     server.sql(&format!(
-        "select state from blob_retirements where blob_key = '{blob}'"
+        "select case when mark is null then 'queued' else 'marked' end \
+         from blob_retirements where blob_key = '{blob}'"
     ))
 }
 
@@ -272,8 +280,15 @@ fn retirements(server: &Server, blobs: &[&str]) -> String {
 fn due(server: &Server, blob: &str) {
     server.sql(&format!(
         "update blob_retirements \
-         set not_before = clock_timestamp() - interval '1 second', retry_after = '-infinity' \
-         where blob_key = '{blob}'"
+         set not_before = clock_timestamp() - interval '1 second' \
+         where blob_key = '{blob}' and mark is null"
+    ));
+}
+
+fn quiet(server: &Server, blob: &str) {
+    server.sql(&format!(
+        "update blob_retirements set quiet_until = clock_timestamp() - interval '1 second' \
+         where blob_key = '{blob}' and mark is not null"
     ));
 }
 
@@ -570,13 +585,19 @@ async fn the_current_schema_enforces_blob_retirement_and_storage_policy_constrai
             "blob_retirements_blob_key_check",
         ),
         (
-            "insert into blob_retirements (blob_key, not_before, state) values ('x', now(), 'deleted')",
-            "blob_retirements_check",
+            "insert into blob_retirements (blob_key, not_before, mark) values ('x', now(), 1)",
+            "blob_retirements_state_check",
+        ),
+        (
+            "insert into blob_retirements (blob_key, mark) values ('x', 1)",
+            "blob_retirements_state_check",
+        ),
+        (
+            "insert into blob_retirements (blob_key) values ('x')",
+            "blob_retirements_state_check",
         ),
     ] {
-        let error = server
-            .try_sql(statement)
-            .expect_err(statement);
+        let error = server.try_sql(statement).expect_err(statement);
         assert!(
             error.contains(&format!("violates check constraint \"{constraint}\"")),
             "{statement}: {error}"
@@ -590,17 +611,21 @@ async fn overlapping_registrations_publish_one_candidate(
 ) {
     let api = server.api();
     let bucket = server.bucket();
-    for (same_token, item) in [
-        (false, ObjectKey::new("RACEDT22")),
-        (true, ObjectKey::new("RACEST22")),
+    let distinct: [[&[u8]; 3]; 2] = [
+        [b"race-baseline", b"race-first", b"race-second"],
+        [b"same-baseline", b"same-first", b"same-second"],
+    ];
+    for (same_token, item, [baseline, first, second]) in [
+        (false, ObjectKey::new("RACEDT22"), distinct[0]),
+        (true, ObjectKey::new("RACEST22"), distinct[1]),
     ] {
         create_attachment(server, item).await;
-        let baseline = candidate(server, item, b"race-baseline", None).await;
+        let baseline = candidate(server, item, baseline, None).await;
         assert_eq!(
             register(&api, item, &baseline.token).await,
             StatusCode::NO_CONTENT
         );
-        let contents: [&[u8]; 2] = [b"race-first", b"race-second"];
+        let contents = [first, second];
         let first = candidate(server, item, contents[0], Some(&baseline.md5)).await;
         let second = if same_token {
             first.clone()
@@ -774,7 +799,9 @@ async fn a_lost_commit_reply_leaves_the_committed_registration<'s>(
             .as_array()
             .expect("retirements")
             .iter()
-            .any(|row| row["blob_key"] == json!(old.blob) && row["state"] == "queued"),
+            .any(|row| row["blob_key"] == json!(old.blob)
+                && row["mark"].is_null()
+                && row["not_before"].is_string()),
         "{after}"
     );
     assert!(bucket.contains(&old.blob).await, "{}", old.blob);
@@ -834,7 +861,7 @@ async fn removal_retires_the_removed_file(server: &Server<'_>, ttl: i64) {
     let gone = api.get(&file_path(item)).key(&writer()).send().await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND, "{gone:?}");
     assert_eq!(retirements(server, &[&removed.blob]), "1");
-    assert_retired_after(server, &removed.blob, &removal_start, ttl + 60);
+    assert_retired_after(server, &removed.blob, &removal_start, wait(ttl));
     assert_eq!(
         download(&api, &removal_url).await,
         (StatusCode::OK, b"removal-bytes".to_vec())
@@ -919,11 +946,9 @@ async fn shared_bytes_wait_for_the_last_reference(
     due(server, blob);
     gc(server, relay).await;
     assert!(bucket.contains(blob).await, "{blob}");
+    assert_eq!(retirement(server, blob), "");
     let url = signed(&api, last, &writer()).await;
     assert_eq!(download(&api, &url).await, expected);
-    server.sql(&format!(
-        "update blob_retirements set not_before = '{first_deadline}' where blob_key = '{blob}'"
-    ));
     let last_removal_start = clock(server);
     remove(server, &[last], StatusCode::NO_CONTENT).await;
     let last_deadline = not_before();
@@ -933,7 +958,7 @@ async fn shared_bytes_wait_for_the_last_reference(
         )),
         "t"
     );
-    assert_retired_after(server, blob, &last_removal_start, ttl + 60);
+    assert_retired_after(server, blob, &last_removal_start, wait(ttl));
     assert_eq!(download(&api, &shared_url).await, expected);
     gc(server, relay).await;
     assert!(bucket.contains(blob).await, "{blob}");
@@ -941,7 +966,7 @@ async fn shared_bytes_wait_for_the_last_reference(
     gc(server, relay).await;
     gc(server, relay).await;
     assert!(!bucket.contains(blob).await, "{blob}");
-    assert_eq!(retirement(server, blob), "deleted");
+    assert_eq!(retirement(server, blob), "");
     let deletes = relay
         .events()
         .into_iter()
@@ -1104,7 +1129,7 @@ async fn batch_removal_locks_every_blob_before_retiring(
         LibraryVersion::new(version.get() + 1)
     );
     for (_, blob, _) in &ordered {
-        assert_retired_after(server, blob, &release, ttl + 60);
+        assert_retired_after(server, blob, &release, wait(ttl));
     }
 }
 
@@ -1161,13 +1186,16 @@ async fn presign_ttl_changes_keep_the_issued_grace<'s>(
     );
     let server = server
         .restart(ServerConfig {
-            presign_ttl: Some(900),
+            presign_ttl: Some(ISSUED_TTL.try_into().expect("TTL fits")),
             ..config()
         })
         .await
-        .expect("server restarts with a 900 s presign TTL");
+        .expect("server restarts with a long presign TTL");
     let old_url = signed(&server.api(), item, &reader()).await;
-    assert!(old_url.contains("X-Amz-Expires=900"), "{old_url}");
+    assert!(
+        old_url.contains(&format!("X-Amz-Expires={ISSUED_TTL}")),
+        "{old_url}"
+    );
     let server = server
         .restart(ServerConfig {
             presign_ttl: Some(120),
@@ -1182,10 +1210,10 @@ async fn presign_ttl_changes_keep_the_issued_grace<'s>(
         register(&api, item, &new.token).await,
         StatusCode::NO_CONTENT
     );
-    assert_retired_after(&server, &old.blob, &retired_after, 960);
+    assert_retired_after(&server, &old.blob, &retired_after, wait(ISSUED_TTL));
     assert_eq!(
         server.sql("select max_issued_presign_ttl from storage_policy"),
-        "900"
+        ISSUED_TTL.to_string()
     );
     assert_eq!(
         register(&api, item, &new.token).await,
@@ -1201,7 +1229,7 @@ async fn presign_ttl_changes_keep_the_issued_grace<'s>(
     gc(&server, relay).await;
     assert!(!bucket.contains(&old.blob).await, "{}", old.blob);
     assert!(bucket.contains(&new.blob).await, "{}", new.blob);
-    assert_eq!(retirement(&server, &old.blob), "deleted");
+    assert_eq!(retirement(&server, &old.blob), "");
     server
 }
 
@@ -1286,7 +1314,7 @@ async fn registration_and_signing_hold_the_grace(
     let delayed_url = redirect.header("Location").expect("signed URL").to_owned();
     let published = publisher.await.expect("registration task");
     assert_eq!(published.status, StatusCode::NO_CONTENT, "{published:?}");
-    assert_retired_after(server, &new.blob, &release, 960);
+    assert_retired_after(server, &new.blob, &release, wait(ISSUED_TTL));
     assert_eq!(
         download(&api, &delayed_url).await,
         (StatusCode::OK, b"atomic-new".to_vec())
@@ -1313,7 +1341,7 @@ async fn registration_and_signing_hold_the_grace(
     holder.commit();
     let published = publisher.await.expect("registration task");
     assert_eq!(published.status, StatusCode::NO_CONTENT, "{published:?}");
-    assert_retired_after(server, &delayed.blob, &release, 960);
+    assert_retired_after(server, &delayed.blob, &release, wait(ISSUED_TTL));
     Chain {
         item,
         old,
@@ -1441,24 +1469,23 @@ async fn collection_rechecks_references_and_claims(
     holder.commit();
     finish(collector, 0).await;
     assert!(bucket.contains(&chain.old.blob).await, "{}", chain.old.blob);
-    assert_eq!(retirement(server, &chain.old.blob), "queued");
+    assert_eq!(retirement(server, &chain.old.blob), "");
 
     let item = ObjectKey::new("GCCLAI22");
     create_attachment(server, item).await;
-    let claimed = candidate(server, item, b"claim-race", None).await;
+    let pending = candidate(server, item, b"claim-race", None).await;
     server.sql(&format!(
         "insert into blob_retirements (blob_key, not_before)
          values ('{}', clock_timestamp() - interval '1 second')",
-        claimed.blob
+        pending.blob
     ));
-    relay.hold(Stage::BeforeDelete, &claimed.blob);
-    relay.hold(Stage::Head, &claimed.blob);
+    relay.hold(Stage::Head, &pending.blob);
     let version = server.library_version(OWNER_LIBRARY);
-    let publisher = spawn_register(server, item, &claimed.token);
+    let publisher = spawn_register(server, item, &pending.token);
     relay
         .wait_for(&Event::Held {
             stage: Stage::Head,
-            key: claimed.blob.clone(),
+            key: pending.blob.clone(),
             bytes: 0,
         })
         .await;
@@ -1466,7 +1493,7 @@ async fn collection_rechecks_references_and_claims(
         server,
         &format!("select 1 from library where id = {OWNER_LIBRARY} for update"),
     );
-    relay.release(Stage::Head, &claimed.blob);
+    relay.release(Stage::Head, &pending.blob);
     lock_waiters(
         server,
         holder.pid,
@@ -1475,57 +1502,55 @@ async fn collection_rechecks_references_and_claims(
         &[&publisher],
     )
     .await;
-    assert_eq!(upload_state(server, &claimed.blob), "uploaded");
-    let collector = server.collect_garbage(&relayed);
-    relay
-        .wait_for(&Event::DeleteEntered(claimed.blob.clone()))
-        .await;
-    assert_eq!(retirement(server, &claimed.blob), "claimed");
-    assert_eq!(
-        server.sql(&format!(
-            "select count(*) from pg_stat_activity
-             where datname = current_database() and state = 'idle in transaction'
-               and pid <> {}",
-            holder.pid
-        )),
-        "0"
+    assert_eq!(upload_state(server, &pending.blob), "uploaded");
+    finish(server.collect_garbage(&relayed), 0).await;
+    assert_eq!(retirement(server, &pending.blob), "");
+    assert!(
+        !relay
+            .events()
+            .contains(&Event::DeleteEntered(pending.blob.clone())),
+        "the collector deleted an object that a pending upload names"
     );
     holder.commit();
     let published = publisher.await.expect("registration task");
-    assert_eq!(published.status, StatusCode::BAD_REQUEST, "{published:?}");
-    assert_eq!(server.library_version(OWNER_LIBRARY), version);
-    assert!(bucket.contains(&claimed.blob).await, "{}", claimed.blob);
-    relay.release(Stage::BeforeDelete, &claimed.blob);
-    finish(collector, 0).await;
-    assert!(!bucket.contains(&claimed.blob).await, "{}", claimed.blob);
+    assert_eq!(published.status, StatusCode::NO_CONTENT, "{published:?}");
     assert_eq!(
-        register(&api, item, &claimed.token).await,
+        server.library_version(OWNER_LIBRARY),
+        LibraryVersion::new(version.get() + 1)
+    );
+    assert!(bucket.contains(&pending.blob).await, "{}", pending.blob);
+    assert_eq!(
+        register(&api, item, &pending.token).await,
         StatusCode::BAD_REQUEST
     );
 
     let failing = chain.new.blob.as_str();
     due(server, failing);
-    relay.refuse_deletes(failing, true);
+    relay.fault_deletes(failing, Some(DeleteFault::Unavailable));
     finish(server.collect_garbage(&relayed), 1).await;
     assert!(
-        relay
-            .events()
-            .contains(&Event::DeleteRefused(failing.to_owned())),
+        relay.events().contains(&Event::DeleteFaulted {
+            key: failing.to_owned(),
+            status: 503,
+        }),
         "the refused delete never reached the relay"
     );
     assert!(bucket.contains(failing).await, "{failing}");
-    assert_eq!(retirement(server, failing), "claimed");
-    relay.refuse_deletes(failing, false);
+    assert_eq!(retirement(server, failing), "marked");
+    relay.fault_deletes(failing, None);
     server.sql(&format!(
         "insert into file
          (library_id, item_key, blob_key, md5, blob_md5, filename, filesize, mtime, version)
          values ({OWNER_LIBRARY}, 'RETRYREF', '{failing}', 'old', 'old', 'fixture', 10, 9, 0)"
     ));
-    due(server, failing);
+    quiet(server, failing);
     gc(server, relay).await;
     assert!(bucket.contains(failing).await, "{failing}");
+    assert_eq!(retirement(server, failing), "");
     server.sql(&format!(
-        "delete from file where library_id = {OWNER_LIBRARY} and item_key = 'RETRYREF'"
+        "delete from file where library_id = {OWNER_LIBRARY} and item_key = 'RETRYREF';
+         insert into blob_retirements (blob_key, not_before)
+         values ('{failing}', clock_timestamp() - interval '1 second')"
     ));
     gc(server, relay).await;
     assert!(!bucket.contains(failing).await, "{failing}");
@@ -1546,16 +1571,16 @@ async fn collection_rechecks_references_and_claims(
         })
         .await;
     assert!(!bucket.contains(crashed).await, "{crashed}");
-    assert_eq!(retirement(server, crashed), "claimed");
+    assert_eq!(retirement(server, crashed), "marked");
     let status = collector.kill_and_wait().await;
     assert_eq!(
         std::os::unix::process::ExitStatusExt::signal(&status),
         Some(9)
     );
     relay.release(Stage::AfterDelete, crashed);
-    due(server, crashed);
+    quiet(server, crashed);
     gc(server, relay).await;
-    assert_eq!(retirement(server, crashed), "deleted");
+    assert_eq!(retirement(server, crashed), "");
     assert!(
         bucket.contains(&chain.latest.blob).await,
         "{}",

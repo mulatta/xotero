@@ -2405,6 +2405,33 @@ try:
     ):
         assert time.monotonic() < deadline, "expired pending uploads were not removed"
         time.sleep(0.25)
+    abandoned = (pending_blob, uncertain_blob)
+    assert sorted(
+        sql(
+            "select blob_key,mark is null from blob_retirements where blob_key in (%s,%s)",
+            abandoned,
+        )
+    ) == sorted((blob, True) for blob in abandoned)
+    sql(
+        "update blob_retirements set not_before=clock_timestamp()-interval '1 second' where blob_key in (%s,%s)",
+        abandoned,
+    )
+    cleanup = subprocess.run(
+        ["xotero", "maintenance", "gc", "--once"],
+        check=False,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=30,
+    )
+    assert cleanup.returncode == 0, cleanup.stdout
+    assert (
+        sql(
+            "select blob_key from blob_retirements where blob_key in (%s,%s)", abandoned
+        )
+        == []
+    )
     staged = (pending_blob + ".post", uncertain_blob + ".post")
     for blob in (pending_blob, uncertain_blob, *staged):
         while True:

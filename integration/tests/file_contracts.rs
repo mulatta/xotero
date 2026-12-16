@@ -10,6 +10,7 @@ use crate::support::upload::Upload;
 
 const ITEM: &str = "BQQK2222";
 const HELLO: &[u8] = b"hello";
+const REPLACEMENT: &[u8] = b"world";
 const FIXTURE_UPLOAD_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MULTIPART: &str = "multipart/form-data; boundary=";
 const PAPER_ZIP: &str = "504b0304140000000000aab16e5786a6103605000000050000000900000070617065722e70646668656c6c6f504b01021403140000000000aab16e5786a61036050000000500000009000000000000000000000080010000000070617065722e706466504b05060000000001000100370000002c0000000000";
@@ -151,18 +152,11 @@ fn epoch_seconds(date: &str) -> i64 {
     days * 86_400 + field(8..10) * 3_600 + field(10..12) * 60 + field(12..14)
 }
 
-fn object_key(value: &str, uploads: &str) -> bool {
-    value
-        .strip_prefix(uploads)
-        .is_some_and(|candidate| hex(candidate, 32))
-}
-
 fn localize_policy(
     live: &str,
     fixture: &Value,
     field: impl Fn(&str) -> String,
     storage: &Storage,
-    uploads: &str,
 ) -> Value {
     let mut policy = policy_json(live);
     let date = field("x-amz-date");
@@ -194,7 +188,7 @@ fn localize_policy(
         let value_text = value.as_str().unwrap_or_default();
         let generated = match name.as_str() {
             "bucket" => value_text == storage.bucket,
-            "key" => object_key(value_text, uploads) && value_text == field("key"),
+            "key" => hex(value_text, 32) && value_text == field("key"),
             "x-amz-credential" => value_text == field("x-amz-credential"),
             "x-amz-date" => value_text == date,
             _ => false,
@@ -252,7 +246,7 @@ impl Storage {
     }
 }
 
-fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> Value {
+fn localize(live: &Value, fixture: &Value, storage: &Storage) -> Value {
     let (live_boundary, fixture_boundary) = (boundary(live), boundary(fixture));
     assert!(hex(live_boundary, 32), "boundary: {live}");
     let (live_fields, live_file) = form_parts(text(live, "prefix"), live_boundary);
@@ -270,13 +264,12 @@ fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> V
             .map_or("", |(_, value)| *value)
     };
     let date = live_field("x-amz-date");
-    let uploads = format!("libraries/{}/uploads/", scope.id());
     let mut prefix = String::new();
     for (name, expected) in &fixture_fields {
         let value = live_field(name);
         let generated = match *name {
             "bucket" => value == storage.bucket,
-            "key" => object_key(value, &uploads),
+            "key" => hex(value, 32),
             "x-amz-credential" => {
                 amz_date(date)
                     && value
@@ -292,7 +285,6 @@ fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> V
                         &fixture_policy,
                         |name| live_field(name).to_owned(),
                         storage,
-                        &uploads
                     ),
                     fixture_policy,
                     "Policy: {live}"
@@ -328,17 +320,12 @@ fn localize(live: &Value, fixture: &Value, storage: &Storage, scope: Scope) -> V
     Value::Object(localized)
 }
 
-async fn assert_policy(
-    listing: &Listing,
-    scope: Scope,
-    fixture: &Fixture,
-    response: &Response,
-) -> Upload {
+async fn assert_policy(listing: &Listing, fixture: &Fixture, response: &Response) -> Upload {
     assert_wire(response, fixture);
     let live = response.json();
     let storage = Storage::of(listing).await;
     assert_eq!(
-        localize(&live, &fixture.response.body, &storage, scope),
+        localize(&live, &fixture.response.body, &storage),
         fixture.response.body,
         "{}: {live}",
         fixture.contract
@@ -373,19 +360,19 @@ async fn registered_attachment(scope: Scope) -> Listing {
     seed_attachment(&listing, scope);
     let authorize = scope.fixtures().get("file.authorize");
     let response = send(&listing, &authorize, form(&authorize)).await;
-    let upload = assert_policy(&listing, scope, &authorize, &response).await;
+    let upload = assert_policy(&listing, &authorize, &response).await;
     post_through(&listing, &upload, HELLO, &authorize.contract).await;
     register(&listing, scope, &upload).await;
     listing
 }
 
-fn normalized_download_url(raw: &str, storage: &Storage, scope: Scope) -> String {
+fn normalized_download_url(raw: &str, storage: &Storage) -> String {
     let url = Url::parse(raw).expect("signed download URL");
-    let prefix = format!("{}/libraries/{}/uploads/", storage.url, scope.id());
+    let prefix = format!("{}/", storage.url);
     let (blob, _) = raw
         .strip_prefix(&prefix)
         .and_then(|path| path.split_once('?'))
-        .expect("download in the library upload directory");
+        .expect("download at the bucket root");
     assert!(hex(blob, 32));
     let parameter = |name: &str| {
         let mut values = url.query_pairs().filter(|(key, _)| key == name);
@@ -395,8 +382,7 @@ fn normalized_download_url(raw: &str, storage: &Storage, scope: Scope) -> String
     };
     assert!(hex(&parameter("X-Amz-Signature"), 64));
     format!(
-        "https://storage.example.test/zotero/libraries/{}/uploads/cccccccccccccccccccccccccccccccc?X-Amz-Expires={}",
-        scope.id(),
+        "https://storage.example.test/zotero/cccccccccccccccccccccccccccccccc?X-Amz-Expires={}",
         parameter("X-Amz-Expires")
     )
 }
@@ -414,14 +400,14 @@ async fn attachment_redirects_and_view_urls_match_the_fixtures() {
                 assert_eq!(response.single("Location"), Err(HeaderError::Missing));
                 let signed = std::str::from_utf8(&response.body).unwrap();
                 assert_eq!(
-                    normalized_download_url(signed, &storage, scope),
+                    normalized_download_url(signed, &storage),
                     fixture.response.body
                 );
                 signed.to_owned()
             } else {
                 assert!(response.body.is_empty());
                 let signed = response.single("Location").unwrap().to_owned();
-                let normalized = normalized_download_url(&signed, &storage, scope);
+                let normalized = normalized_download_url(&signed, &storage);
                 response
                     .headers
                     .insert("location", normalized.parse().unwrap());
@@ -461,8 +447,8 @@ async fn upload_fixtures_authorize_register_and_replace_through_the_post_policy(
 
         let replace = fixtures.get("file.replace");
         let response = send(&listing, &replace, form(&replace)).await;
-        let upload = assert_policy(&listing, scope, &replace, &response).await;
-        post_through(&listing, &upload, HELLO, &replace.contract).await;
+        let upload = assert_policy(&listing, &replace, &response).await;
+        post_through(&listing, &upload, REPLACEMENT, &replace.contract).await;
     }
 }
 
@@ -477,7 +463,7 @@ async fn zip_fixture_authorizes_and_registers_the_zip_bytes() {
         seed_attachment(&listing, scope);
         let fixture = scope.fixtures().get("file.zip");
         let response = send(&listing, &fixture, form(&fixture)).await;
-        let upload = assert_policy(&listing, scope, &fixture, &response).await;
+        let upload = assert_policy(&listing, &fixture, &response).await;
         post_through(&listing, &upload, &zip, &fixture.contract).await;
         register(&listing, scope, &upload).await;
     }

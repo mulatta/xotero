@@ -19,6 +19,7 @@ def check_parent_upload(
     parent_key: str,
     parent_title: str,
     existing: tuple[str, str] | None = None,
+    payload: bytes = PAYLOAD,
 ) -> str:
     parent = page.locator(f'[role="row"][data-key="{parent_key}"]')
     parent.get_by_text(parent_title, exact=True).click()
@@ -43,7 +44,7 @@ def check_parent_upload(
             )
         ) as created:
             page.locator('input.add-attachment[type="file"]').set_input_files(
-                {"name": FILENAME, "mimeType": "text/plain", "buffer": PAYLOAD}
+                {"name": FILENAME, "mimeType": "text/plain", "buffer": payload}
             )
         assert created.value.status == 200, created.value.status
         batch = created.value.json()
@@ -68,7 +69,7 @@ def check_parent_upload(
     assert saved["data"]["parentItem"] == parent_key
     assert saved["data"]["filename"] == FILENAME
     assert (
-        saved["data"]["md5"] == hashlib.md5(PAYLOAD, usedforsecurity=False).hexdigest()
+        saved["data"]["md5"] == hashlib.md5(payload, usedforsecurity=False).hexdigest()
     )
     assert saved["links"]["enclosure"]["href"] == file_url
 
@@ -79,7 +80,7 @@ def check_parent_upload(
     assert parse_qs(storage.query).get("X-Amz-Signature")
     response = download.get(signed, max_redirects=0)
     assert response.status == 200, response.status
-    assert response.body() == PAYLOAD
+    assert response.body() == payload
     return key
 
 

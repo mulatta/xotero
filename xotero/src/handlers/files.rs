@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{timeout_at, Instant};
 
-use crate::domain::{LibraryAccess, LibraryId, RequestContext, RequestCredential};
+use crate::domain::{LibraryAccess, RequestContext, RequestCredential};
 use crate::error::{s3_error, server_error};
 use crate::http::access::{request_access, request_library};
 use crate::http::headers::{
@@ -28,10 +28,6 @@ use crate::{store, upload_token, AppState};
 
 const MAX_PDF_DELTA_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PDF_BYTES: u64 = 32 * 1024 * 1024;
-
-fn upload_storage_key(library_id: LibraryId, upload_token: &str) -> String {
-    format!("libraries/{}/uploads/{upload_token}", library_id.get())
-}
 
 fn if_match_md5(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::IF_MATCH)?.to_str().ok()?;
@@ -273,7 +269,7 @@ pub(crate) async fn file_post(
     let Some(token) = upload_token() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let Some(candidate_id) = upload_token() else {
+    let Some(boundary) = upload_token() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let upload = store::PendingUpload {
@@ -286,7 +282,7 @@ pub(crate) async fn file_post(
         } else {
             stored_md5.clone()
         },
-        blob_key: upload_storage_key(request_library(), &candidate_id),
+        blob_key: upload_digest.key(),
         md5,
         upload_md5,
         filename: form.get("filename").cloned().unwrap_or_default(),
@@ -297,18 +293,35 @@ pub(crate) async fn file_post(
     };
     let mut body = match state
         .storage
-        .signed_upload(&upload.blob_key, size, &upload_digest, &candidate_id)
+        .signed_upload(&upload.blob_key, size, &upload_digest, &boundary)
         .await
     {
         Ok(body) => body,
         Err(error) => return s3_error("sign upload", error),
     };
-    if let Err(error) = store::create_pending_upload(&state.pool, &key_hash(&token), &upload).await
-    {
-        return server_error("create pending upload", error);
+    let proof = store::MutationProof {
+        access,
+        context: &context,
+        config: &state.config,
+    };
+    match store::authorize_upload(&state.pool, &proof, &key_hash(&token), &upload).await {
+        Ok(store::UploadAuthorization::Issued) => {
+            body["uploadKey"] = json!(token);
+            Json(body).into_response()
+        }
+        Ok(store::UploadAuthorization::Exists(version)) => {
+            versioned_json(version, json!({ "exists": 1 }))
+        }
+        Ok(store::UploadAuthorization::RetryAfter(seconds)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, seconds.to_string())],
+        )
+            .into_response(),
+        Ok(store::UploadAuthorization::Conflict(version)) => conflict(version),
+        Ok(store::UploadAuthorization::InvalidItem) => StatusCode::NOT_FOUND.into_response(),
+        Ok(store::UploadAuthorization::Denied) => StatusCode::FORBIDDEN.into_response(),
+        Err(error) => server_error("authorize upload", error),
     }
-    body["uploadKey"] = json!(token);
-    Json(body).into_response()
 }
 
 #[derive(Deserialize)]
@@ -803,92 +816,16 @@ async fn seal_upload(
     Err(failure.into())
 }
 
-pub(crate) async fn cleanup_pending_uploads(state: &AppState) {
-    let cutoff = match store::pending_upload_cleanup_cutoff(&state.pool).await {
-        Ok(cutoff) => cutoff,
-        Err(error) => {
-            tracing::warn!(%error, "start pending upload cleanup");
-            return;
-        }
-    };
-    loop {
-        let garbage = match store::claim_pending_upload_garbage(&state.pool, 32, &cutoff).await {
-            Ok(garbage) => garbage,
-            Err(error) => {
-                tracing::warn!(%error, "claim pending upload garbage");
-                return;
-            }
-        };
-        if garbage.is_empty() {
-            return;
-        }
-        for candidate in garbage {
-            let deleted = tokio::time::timeout(
-                state.config.upload_timeout,
-                state.storage.delete(&candidate.blob_key),
-            )
-            .await;
-            match deleted {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "delete pending upload candidate");
-                    continue;
-                }
-                Err(_) => {
-                    tracing::warn!("pending upload cleanup deadline");
-                    continue;
-                }
-            }
-            if let Err(error) =
-                store::delete_pending_upload_garbage(&state.pool, &candidate.token_hash).await
-            {
-                tracing::warn!(%error, "finish pending upload cleanup");
-            }
-        }
+pub(crate) async fn queue_abandoned_uploads(pool: &sqlx::PgPool) {
+    if let Err(error) = store::queue_abandoned_uploads(pool).await {
+        tracing::warn!(%error, "queue abandoned uploads");
     }
 }
 
-pub(crate) async fn pending_upload_cleanup_loop(state: AppState) {
+pub(crate) async fn abandoned_upload_loop(pool: sqlx::PgPool) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        cleanup_pending_uploads(&state).await;
-    }
-}
-
-/// One finite due-work pass. The durable claim outlives this process and every
-/// remote failure; only an acknowledged claim COMMIT authorizes deletion.
-pub(crate) async fn cleanup_retired_blobs(
-    pool: &sqlx::PgPool,
-    storage: &crate::s3::Storage,
-    timeout: std::time::Duration,
-) -> sqlx::Result<bool> {
-    let cutoff = store::pending_upload_cleanup_cutoff(pool).await?;
-    let mut after = String::new();
-    let mut complete = true;
-    loop {
-        let keys = store::due_blob_keys(pool, &cutoff, &after).await?;
-        if keys.is_empty() {
-            return Ok(complete);
-        }
-        for key in keys {
-            after.clone_from(&key);
-            let Some(claim) = store::claim_retired_blob(pool, &key).await? else {
-                continue;
-            };
-            // No transaction or blob lock spans the S3 operation. A concurrent
-            // publisher sees Claimed, including throughout deletion retries.
-            match tokio::time::timeout(timeout, storage.delete(&claim.blob_key)).await {
-                Ok(Ok(())) => store::finish_retired_blob(pool, claim).await?,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "retired blob deletion will retry");
-                    complete = false;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "retired blob deletion deadline");
-                    complete = false;
-                }
-            }
-        }
+        queue_abandoned_uploads(&pool).await;
     }
 }
 

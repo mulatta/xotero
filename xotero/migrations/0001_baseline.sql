@@ -436,16 +436,19 @@ CREATE TABLE public.authorization_codes (
 
 CREATE TABLE public.blob_retirements (
     blob_key text NOT NULL,
-    not_before timestamp with time zone NOT NULL,
-    state text DEFAULT 'queued'::text NOT NULL,
-    retry_after timestamp with time zone DEFAULT '-infinity'::timestamp with time zone NOT NULL,
-    attempts bigint DEFAULT 0 NOT NULL,
-    deleted_at timestamp with time zone,
-    CONSTRAINT blob_retirements_attempts_check CHECK ((attempts >= 0)),
+    not_before timestamp with time zone,
+    mark bigint,
+    quiet_until timestamp with time zone,
     CONSTRAINT blob_retirements_blob_key_check CHECK ((btrim(blob_key) <> ''::text)),
-    CONSTRAINT blob_retirements_check CHECK (((state = 'deleted'::text) = (deleted_at IS NOT NULL))),
-    CONSTRAINT blob_retirements_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'claimed'::text, 'deleted'::text])))
+    CONSTRAINT blob_retirements_state_check CHECK ((((not_before IS NOT NULL) AND (mark IS NULL) AND (quiet_until IS NULL)) OR ((not_before IS NULL) AND (mark IS NOT NULL) AND (quiet_until IS NOT NULL))))
 );
+
+CREATE SEQUENCE public.blob_retirement_marks
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
 
 CREATE TABLE public.bootstrap_state (
     name text NOT NULL,
@@ -617,7 +620,6 @@ CREATE TABLE public.pending_uploads (
     filesize bigint NOT NULL,
     mtime bigint NOT NULL,
     state text DEFAULT 'authorized'::text NOT NULL,
-    gc_attempted_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '01:00:00'::interval) NOT NULL,
     upload_md5 text NOT NULL,
@@ -629,7 +631,7 @@ CREATE TABLE public.pending_uploads (
     CONSTRAINT pending_uploads_filesize_nonnegative CHECK ((filesize >= 0)),
     CONSTRAINT pending_uploads_item_key_nonempty CHECK ((btrim(item_key) <> ''::text)),
     CONSTRAINT pending_uploads_one_authorizer CHECK ((((authorizer_key_hash IS NULL) <> (session_id IS NULL)) AND ((session_id IS NULL) OR (bootstrap_user_id IS NULL)))),
-    CONSTRAINT pending_uploads_state_valid CHECK ((state = ANY (ARRAY['authorized'::text, 'uploading'::text, 'uploaded'::text, 'discarded'::text, 'deleting'::text]))),
+    CONSTRAINT pending_uploads_state_valid CHECK ((state = ANY (ARRAY['authorized'::text, 'uploading'::text, 'uploaded'::text, 'discarded'::text]))),
     CONSTRAINT pending_uploads_token_hash_length CHECK ((octet_length(token_hash) = 32))
 );
 
@@ -789,9 +791,6 @@ ALTER TABLE ONLY public.object
     ADD CONSTRAINT object_pkey PRIMARY KEY (library_id, kind, key);
 
 ALTER TABLE ONLY public.pending_uploads
-    ADD CONSTRAINT pending_uploads_blob_key_key UNIQUE (blob_key);
-
-ALTER TABLE ONLY public.pending_uploads
     ADD CONSTRAINT pending_uploads_pkey PRIMARY KEY (token_hash);
 
 ALTER TABLE ONLY public.personal_libraries
@@ -822,7 +821,7 @@ CREATE INDEX api_keys_user_id_idx ON public.api_keys USING btree (user_id);
 
 CREATE INDEX audit_events_request_id_idx ON public.audit_events USING btree (request_id);
 
-CREATE INDEX blob_retirements_due_idx ON public.blob_retirements USING btree (not_before, retry_after) WHERE (state <> 'deleted'::text);
+CREATE INDEX blob_retirements_due_idx ON public.blob_retirements USING btree (COALESCE(not_before, quiet_until), blob_key);
 
 CREATE INDEX deletion_version_idx ON public.deletion USING btree (library_id, version);
 
@@ -851,6 +850,8 @@ CREATE INDEX object_sort_creator_idx ON public.object USING btree (library_id, s
 CREATE INDEX object_tag_names_idx ON public.object USING gin (tag_names) WHERE (kind = 'item'::text);
 
 CREATE INDEX object_version_idx ON public.object USING btree (library_id, kind, version);
+
+CREATE INDEX pending_uploads_blob_key_idx ON public.pending_uploads USING btree (blob_key);
 
 CREATE INDEX pending_uploads_expires_at_idx ON public.pending_uploads USING btree (expires_at);
 

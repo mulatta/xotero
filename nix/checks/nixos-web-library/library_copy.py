@@ -135,7 +135,9 @@ def choose(
     expect(dialog).to_be_hidden()
 
 
-def check_file_requests(requests: list[Request], api_origin: str) -> None:
+def check_file_requests(
+    requests: list[Request], api_origin: str, stored: set[str]
+) -> None:
     uploads = 0
     downloads = 0
     authorized = set()
@@ -160,8 +162,9 @@ def check_file_requests(requests: list[Request], api_origin: str) -> None:
             else:
                 assert headers.get("if-none-match") == "*" and "if-match" not in headers
                 authorized.add(url)
-    assert authorized == registered
-    assert uploads == len(registered) == 4
+    assert registered.isdisjoint(stored)
+    assert authorized == registered | stored
+    assert uploads == len(registered) == 3
     assert downloads >= uploads
 
 
@@ -379,7 +382,7 @@ def check_copy(
     assert len(children) == (3 if with_file else 1)
 
 
-def check_personal_copy(page: Page, api_origin: str) -> None:
+def check_personal_copy(page: Page, api_origin: str) -> str:
     items = f"{api_url(api_origin)}/users/101/items"
     before = sql(
         "select jsonb_agg(data order by key) from object where library_id=100 and kind='item'"
@@ -389,7 +392,6 @@ def check_personal_copy(page: Page, api_origin: str) -> None:
             r.request.method == "POST"
             and r.url.startswith(items + "/")
             and r.url.partition("?")[0].endswith("/file")
-            and (r.status == 204 or not r.ok)
         )
     ) as upload:
         page.locator('[role="treeitem"][data-key="g910"]').click()
@@ -401,7 +403,8 @@ def check_personal_copy(page: Page, api_origin: str) -> None:
             )
         ).to_have_count(0)
         source_row.drag_to(page.locator('[role="treeitem"][data-key="u101"]'))
-    assert upload.value.status == 204, upload.value.status
+    assert upload.value.status == 200, upload.value.status
+    assert upload.value.json() == {"exists": 1}, upload.value.text()
     page.reload()
     page.locator('[role="treeitem"][data-key="u101"]').click()
     row = page.get_by_role("row").filter(has_text="A group book")
@@ -431,6 +434,9 @@ def check_personal_copy(page: Page, api_origin: str) -> None:
         )
         == before
     )
+    stored = upload.value.url.partition("?")[0]
+    assert stored == f"{items}/{attachment['key']}/file", stored
+    return stored
 
 
 if __name__ == "__main__":
@@ -462,6 +468,6 @@ if __name__ == "__main__":
         check_group_denials(page, api_origin)
         check_copy(page, api_origin, with_file=False)
         check_copy(page, api_origin, with_file=True, archive=archive)
-        check_personal_copy(page, api_origin)
-        check_file_requests(requests, api_origin)
+        stored = check_personal_copy(page, api_origin)
+        check_file_requests(requests, api_origin, {stored})
         browser.close()

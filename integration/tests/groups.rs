@@ -1375,12 +1375,12 @@ async fn group_files_revalidate_policy_and_grants_across_upload_steps() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(status(&api, &file, reader).await, StatusCode::FOUND);
-    let blob_key = server.sql(&format!(
-        "select blob_key from file where library_id = {GROUP_LIBRARY} and item_key = 'XLDATT22'"
-    ));
-    assert!(
-        blob_key.starts_with(&format!("libraries/{GROUP_LIBRARY}/uploads/")),
-        "{blob_key}"
+    assert_eq!(
+        server.sql(&format!(
+            "select blob_key = md5 from file \
+             where library_id = {GROUP_LIBRARY} and item_key = 'XLDATT22'"
+        )),
+        "t"
     );
 
     let items = group.path("/items");

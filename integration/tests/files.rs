@@ -1,6 +1,7 @@
 use md5::{Digest, Md5};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
+use std::time::Duration;
 
 use crate::support::api::{Api, Request, Response};
 use crate::support::delta::append_newline_delta;
@@ -1112,7 +1113,7 @@ async fn unregistered_replacement_cannot_change_the_live_attachment() {
     assert_served(&server, ATTACHMENT, WORLD).await;
     assert_eq!(
         server.sql(&format!(
-            "select string_agg((state = 'queued' and not_before > clock_timestamp())::text, ',')
+            "select string_agg((mark is null and not_before > clock_timestamp())::text, ',')
              from blob_retirements where blob_key = '{displaced}'"
         )),
         "true"
@@ -1139,8 +1140,8 @@ async fn an_upload_is_stored_once_under_the_key_its_policy_names() {
 
     let key = upload.field("key");
     assert_eq!(file_blob(&server), key);
-    let uploads = format!("libraries/{OWNER_LIBRARY}/uploads/");
-    assert_eq!(server.bucket().keys(&uploads).await, [key]);
+    assert_eq!(key, md5_hex(HELLO));
+    assert_eq!(server.bucket().keys("").await, [key]);
     assert_served(&server, ATTACHMENT, HELLO).await;
 }
 
@@ -1207,18 +1208,18 @@ async fn a_replaced_file_waits_out_the_upload_policy_that_named_it() {
     .await;
     assert_eq!(
         server.sql(&format!(
-            "select state || ' ' || (not_before
-               between '{since}'::timestamptz + interval '360 seconds'
-                   and clock_timestamp() + interval '360 seconds')::text
+            "select (mark is null and not_before
+               between '{since}'::timestamptz + interval '3660 seconds'
+                   and clock_timestamp() + interval '3660 seconds')::text
              from blob_retirements where blob_key = '{displaced}'"
         )),
-        "queued true"
+        "true"
     );
     assert!(server.bucket().contains(&displaced).await, "{displaced}");
 }
 
 #[tokio::test]
-async fn expired_upload_candidates_are_deleted_before_their_rows() {
+async fn expired_upload_candidates_are_queued_and_collected_after_the_wait() {
     let server = start().await;
     create_attachment(&server, ATTACHMENT).await;
     store(&server, ATTACHMENT, Precondition::New, HELLO).await;
@@ -1253,9 +1254,22 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
     let server = restart(server).await;
     assert_eq!(pending_count(&server, "true"), "0");
     assert!(
+        server.bucket().contains(&expired_blob).await,
+        "{expired_blob}"
+    );
+    assert_eq!(queued_count(&server), "1");
+    server.sql("update blob_retirements set not_before = clock_timestamp() - interval '1 second'");
+    let mut collector = server.collect_garbage(&config());
+    let status = collector
+        .wait(Duration::from_secs(30))
+        .await
+        .unwrap_or_else(|| panic!("gc still running:\n{}", collector.log()));
+    assert_eq!(status.code(), Some(0), "gc {status}:\n{}", collector.log());
+    assert!(
         !server.bucket().contains(&expired_blob).await,
         "{expired_blob}"
     );
+    assert_eq!(queued_count(&server), "0");
     assert_served(&server, ATTACHMENT, HELLO).await;
 
     server.sql(&format!(
@@ -1266,7 +1280,7 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
          select decode(lpad(to_hex(i), 64, '0'), 'hex'), {OWNER_LIBRARY},
                 decode(repeat('00', 32), 'hex'), {OWNER},
                 'GC' || lpad(i::text, 6, '0'),
-                'libraries/{OWNER_LIBRARY}/uploads/gc-' || i,
+                lpad(to_hex(i), 32, '0'),
                 '00000000000000000000000000000000',
                 '00000000000000000000000000000000', 'gc', 0, 0,
                 now() - interval '2 hours', now() - interval '1 hour'
@@ -1275,6 +1289,11 @@ async fn expired_upload_candidates_are_deleted_before_their_rows() {
     assert_eq!(pending_count(&server, "true"), "33");
     let server = restart(server).await;
     assert_eq!(pending_count(&server, "true"), "0");
+    assert_eq!(queued_count(&server), "33");
+}
+
+fn queued_count(server: &Server) -> String {
+    server.sql("select count(*) from blob_retirements where mark is null")
 }
 
 #[tokio::test]
@@ -1876,16 +1895,16 @@ async fn a_session_renames_a_stored_attachment_without_a_new_upload() {
         ])
     };
 
-    let stored = current(&server);
-    let keyed = rename(&md5, "renamed.pdf", &size, "1700000000001")
+    let before = current(&server);
+    let keyed = rename(&md5, "keyed.pdf", &size, "1700000000001")
         .key(&owner())
         .send()
         .await;
     assert_eq!(keyed.status, StatusCode::OK, "{keyed:?}");
-    assert!(keyed.json().get("exists").is_none(), "{keyed:?}");
-    assert!(keyed.json()["uploadKey"].is_string(), "{keyed:?}");
-    assert_eq!(current(&server), stored);
-    assert_eq!(listed_data(&api, ATTACHMENT).await["filename"], "t.pdf");
+    assert_eq!(keyed.json(), json!({"exists": 1}));
+    assert_eq!(keyed.version(), Ok(LibraryVersion::new(before.get() + 1)));
+    assert_eq!(listed_data(&api, ATTACHMENT).await["filename"], "keyed.pdf");
+    let stored = current(&server);
 
     let pending = pending_count(&server, "true");
     let renamed = rename(&md5, "renamed.pdf", &size, "1700000000001")

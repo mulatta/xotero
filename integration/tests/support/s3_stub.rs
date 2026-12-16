@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Condvar, Mutex};
@@ -71,10 +71,6 @@ impl Request {
         percent_decode(key)
     }
 
-    fn has_query(&self) -> bool {
-        self.target.contains('?')
-    }
-
     fn has_param(&self, name: &str) -> bool {
         self.target.split_once('?').is_some_and(|(_, query)| {
             query
@@ -85,8 +81,8 @@ impl Request {
 
     fn operation(&self) -> Operation {
         let forward = match self.method.as_str() {
-            "DELETE" if !self.has_query() => return Operation::Delete,
             "DELETE" if self.has_param("uploadId") => Forward::Abort,
+            "DELETE" => return Operation::Delete,
             "POST" if self.has_param("uploads") => Forward::Gated(Stage::Initiation),
             "POST" if self.has_param("uploadId") => Forward::Gated(Stage::Completion),
             "HEAD" => Forward::Gated(Stage::Head),
@@ -250,11 +246,15 @@ pub enum Event {
         key: String,
     },
     DeleteEntered(String),
-    DeleteRefused(String),
+    DeleteFaulted {
+        key: String,
+        status: u16,
+    },
     Deleted {
         key: String,
         status: u16,
     },
+    AnswerLost(String),
     Aborted {
         key: String,
         status: u16,
@@ -281,17 +281,18 @@ pub enum Stage {
     PartReply,
 }
 
-struct NthDelete {
-    prefix: String,
-    n: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteFault {
+    Unavailable,
+    Refused,
+    LoseAnswer,
 }
 
 #[derive(Default)]
 struct Relay {
     events: Vec<Event>,
-    refused: HashSet<String>,
+    faults: HashMap<String, DeleteFault>,
     held: HashSet<(Stage, String)>,
-    nth_delete: Option<NthDelete>,
 }
 
 impl Relay {
@@ -311,25 +312,18 @@ impl RelayShared {
         self.changed.notify_all();
     }
 
-    fn enter_delete(&self, key: &str) {
+    fn enter_delete(&self, key: &str) -> Option<DeleteFault> {
         let mut state = self.state.lock().expect("relay lock");
         state.events.push(Event::DeleteEntered(key.to_owned()));
-        let nth = state.nth_delete.as_ref().is_some_and(|nth| {
-            key.starts_with(&nth.prefix)
-                && state
-                    .events
-                    .iter()
-                    .filter(|event| {
-                        matches!(event, Event::DeleteEntered(entered) if entered.starts_with(&nth.prefix))
-                    })
-                    .count()
-                    == nth.n
-        });
-        if nth {
-            state.held.insert((Stage::BeforeDelete, key.to_owned()));
-        }
         drop(state);
         self.changed.notify_all();
+        self.pass(Stage::BeforeDelete, key);
+        self.state
+            .lock()
+            .expect("relay lock")
+            .faults
+            .get(key)
+            .copied()
     }
 
     fn enter(&self, stage: Stage, key: &str, bytes: usize) -> bool {
@@ -419,17 +413,22 @@ impl StorageRelay {
                 let _ = (&stream).write_all(&response);
                 return;
             }
-            relay.enter_delete(&key);
-            relay.pass(Stage::BeforeDelete, &key);
-            if relay
-                .state
-                .lock()
-                .expect("relay lock")
-                .refused
-                .contains(&key)
-            {
-                respond(&stream, 503, b"");
-                relay.record(Event::DeleteRefused(key));
+            let fault = relay.enter_delete(&key);
+            let refusal = match fault {
+                Some(DeleteFault::Unavailable) => Some((503, String::new())),
+                Some(DeleteFault::Refused) => Some((
+                    403,
+                    "<Error><Code>AccessDenied</Code><Message>Refused</Message></Error>".to_owned(),
+                )),
+                Some(DeleteFault::LoseAnswer) | None => None,
+            };
+            if let Some((status, body)) = refusal {
+                relay.record(Event::DeleteFaulted {
+                    key: key.clone(),
+                    status,
+                });
+                relay.pass(Stage::AfterDelete, &key);
+                respond(&stream, status, body.as_bytes());
                 return;
             }
             let (status, response) = forward_to(&backend, &request);
@@ -438,6 +437,10 @@ impl StorageRelay {
                 status,
             });
             relay.pass(Stage::AfterDelete, &key);
+            if fault == Some(DeleteFault::LoseAnswer) {
+                relay.record(Event::AnswerLost(key));
+                return;
+            }
             let _ = (&stream).write_all(&response);
         });
         Self {
@@ -456,14 +459,6 @@ impl StorageRelay {
         state.held.insert((stage, key.to_owned()));
     }
 
-    pub fn hold_nth_delete(&self, prefix: &str, n: usize) {
-        let mut state = self.shared.state.lock().expect("relay lock");
-        state.nth_delete = Some(NthDelete {
-            prefix: prefix.to_owned(),
-            n,
-        });
-    }
-
     pub fn release(&self, stage: Stage, key: &str) {
         let mut state = self.shared.state.lock().expect("relay lock");
         state.held.remove(&(stage, key.to_owned()));
@@ -471,13 +466,12 @@ impl StorageRelay {
         self.shared.changed.notify_all();
     }
 
-    pub fn refuse_deletes(&self, key: &str, refused: bool) {
+    pub fn fault_deletes(&self, key: &str, fault: Option<DeleteFault>) {
         let mut state = self.shared.state.lock().expect("relay lock");
-        if refused {
-            state.refused.insert(key.to_owned());
-        } else {
-            state.refused.remove(key);
-        }
+        match fault {
+            Some(fault) => state.faults.insert(key.to_owned(), fault),
+            None => state.faults.remove(key),
+        };
     }
 
     pub fn events(&self) -> Vec<Event> {
@@ -517,7 +511,6 @@ impl Drop for StorageRelay {
         *self.open.lock().expect("stub lock") = false;
         let mut state = self.shared.state.lock().expect("relay lock");
         state.held.clear();
-        state.nth_delete = None;
         drop(state);
         self.shared.changed.notify_all();
         wake(&self.address);

@@ -17,6 +17,7 @@ mod invitations;
 mod keys;
 mod mutation_authority;
 mod objects;
+mod retirements;
 mod settings;
 mod tags;
 mod versions;
@@ -28,12 +29,11 @@ pub use auth::{
 };
 pub use caller::AdminDenial;
 pub use files::{
-    claim_pending_upload, claim_pending_upload_garbage, claim_retired_blob, create_pending_upload,
-    delete_pending_upload_garbage, due_blob_keys, file_for_signing, file_meta, finish_retired_blob,
-    mark_pending_upload_uploaded, pending_upload, pending_upload_cleanup_cutoff,
-    record_presign_ttl, register_file, stored_file_attachment_exists, upload_authorized, FileMeta,
-    FileRegistration, FileRegistrationOutcome, FileSigningOutcome, PendingUpload,
-    PendingUploadState, UploadAuthorizer,
+    authorize_upload, claim_pending_upload, file_for_signing, file_meta,
+    mark_pending_upload_uploaded, pending_upload, record_presign_ttl, register_file,
+    stored_file_attachment_exists, upload_authorized, FileMeta, FileRegistration,
+    FileRegistrationOutcome, FileSigningOutcome, PendingUpload, PendingUploadState,
+    UploadAuthorization, UploadAuthorizer,
 };
 pub use fulltext::{
     fulltext_item, fulltext_versions, write_fulltext, write_fulltext_item, FulltextItemWrite,
@@ -55,6 +55,7 @@ pub use objects::{
     objects, query_items, query_named, write, write_one, BatchFailure, BatchMetadata, BatchObject,
     BatchOutcome, ListedObject, ObjectMutation, SingleObjectMutation, SingleObjectWrite,
 };
+pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
 pub use settings::{delete_settings, settings, write_settings};
 pub(crate) use settings::{edit_setting, setting, SettingEdit, SettingEditResult};
 pub use tags::{collection_exists, delete_tags, tags};

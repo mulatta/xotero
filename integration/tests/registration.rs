@@ -351,15 +351,23 @@ async fn registration_revalidates_original_authority_with_a_different_live_calle
             "authority.txt",
         );
         let path = attachment.path();
+        let (baseline_bytes, replacement) = (format!("hello {index}"), format!("world {index}"));
         let (original, registrar) = (scope.original(&authority), scope.registrar(&authority));
-        let baseline = authorize(&api, &path, registrar, "hello", None).await;
+        let baseline = authorize(&api, &path, registrar, &baseline_bytes, None).await;
         let registered = register(&api, &path, registrar, &baseline).await;
         assert_eq!(
             registered.status,
             StatusCode::NO_CONTENT,
             "{label}: {registered:?}"
         );
-        let pending = authorize(&api, &path, original, "world", Some(&md5_hex("hello"))).await;
+        let pending = authorize(
+            &api,
+            &path,
+            original,
+            &replacement,
+            Some(&md5_hex(&baseline_bytes)),
+        )
+        .await;
 
         match revoke {
             Revoke::DeleteCurrentKey => {
@@ -401,7 +409,11 @@ async fn registration_revalidates_original_authority_with_a_different_live_calle
             Ok(LibraryVersion::new(library_version(&before).get() + 1)),
             "{label}"
         );
-        assert_eq!(download(&api, &path, registrar).await, b"world", "{label}");
+        assert_eq!(
+            download(&api, &path, registrar).await,
+            replacement.as_bytes(),
+            "{label}"
+        );
     }
 }
 
@@ -445,8 +457,9 @@ async fn revoked_original_authority_is_refused_before_the_upload_is_copied() {
             "authority.txt",
         );
         let path = attachment.path();
+        let payload = format!("hello {index}");
         let registrar = scope.registrar(&authority);
-        let pending = authorize(&api, &path, scope.original(&authority), "hello", None).await;
+        let pending = authorize(&api, &path, scope.original(&authority), &payload, None).await;
         let blob = server.sql(&format!(
             "select blob_key from pending_uploads where token_hash = decode('{}', 'hex')",
             seed::sha256_hex(pending.as_bytes())
@@ -475,7 +488,11 @@ async fn revoked_original_authority_is_refused_before_the_upload_is_copied() {
             "{label}: {registered:?}"
         );
         assert!(relay.events().contains(&check), "{label}: {blob}");
-        assert_eq!(download(&api, &path, registrar).await, b"hello", "{label}");
+        assert_eq!(
+            download(&api, &path, registrar).await,
+            payload.as_bytes(),
+            "{label}"
+        );
     }
 }
 
@@ -640,8 +657,9 @@ async fn committed_revocation_wins_after_observed_registration_authority_lock_wa
             "race.txt",
         );
         let path = attachment.path();
+        let payload = format!("hello {index}");
         let registrar = scope.registrar(&authority);
-        let pending = authorize(&api, &path, scope.original(&authority), "hello", None).await;
+        let pending = authorize(&api, &path, scope.original(&authority), &payload, None).await;
         let before = attachment.snapshot(&server);
 
         let refused = revocation_race(&server, &path, registrar, &pending, &revoke).await;

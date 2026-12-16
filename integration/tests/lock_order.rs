@@ -28,9 +28,9 @@ fn locks(statements: &[String]) -> Vec<(&str, &str)> {
         let words: Vec<_> = statement.split_whitespace().collect();
         if let [.., "for", mode @ ("share" | "update")] = words.as_slice() {
             let table = words
-                .iter()
-                .skip_while(|word| **word != "from")
-                .nth(1)
+                .windows(2)
+                .position(|pair| pair[1] == "from" && !pair[0].ends_with("(epoch"))
+                .and_then(|index| words.get(index + 2))
                 .unwrap_or_else(|| panic!("missing table in {statement}"));
             locks.push((*table, *mode));
         }
@@ -130,7 +130,20 @@ async fn upload_registration_and_signing() {
          values (7201, {BOB}, {GROUP}, true, true)"
     ));
     let api = server.api();
-    for (scope, authorizer) in [(Scope::Personal, &owner), (Scope::PrivateGroup, &member)] {
+    for (scope, authorizer, content, md5) in [
+        (
+            Scope::Personal,
+            &owner,
+            b"hello",
+            "5d41402abc4b2a76b9719d911017c592",
+        ),
+        (
+            Scope::PrivateGroup,
+            &member,
+            b"group",
+            "db0f6f37ebeb6ea09489124345af2a45",
+        ),
+    ] {
         server.sql(&format!(
             r#"insert into object (library_id, kind, key, version, data)
                values ({}, 'item', 'FILE2222', 0,
@@ -143,16 +156,45 @@ async fn upload_registration_and_signing() {
             .key(authorizer)
             .header("If-None-Match", "*")
             .form(&[
-                ("md5", "5d41402abc4b2a76b9719d911017c592"),
+                ("md5", md5),
                 ("filename", "file.txt"),
                 ("filesize", "5"),
                 ("mtime", "1"),
             ]);
         let (response, statements) = server.statements_during(authorize.send()).await;
         assert_eq!(response.status, StatusCode::OK, "{response:?}");
-        assert_eq!(locks(&statements), []);
+        let authority: &[(&str, &str)] = match scope {
+            Scope::Personal => &[
+                ("library", "update"),
+                ("users", "share"),
+                ("personal_libraries", "share"),
+                ("api_keys", "share"),
+                ("api_key_user_permissions", "share"),
+            ],
+            Scope::PrivateGroup => &[
+                ("library", "share"),
+                ("library", "update"),
+                ("groups", "share"),
+                ("users", "share"),
+                ("personal_libraries", "share"),
+                ("api_keys", "share"),
+                ("api_key_user_permissions", "share"),
+                ("group_memberships", "share"),
+                ("api_key_all_groups_permissions", "share"),
+                ("api_key_group_permissions", "share"),
+            ],
+        };
+        assert_eq!(
+            locks(&statements),
+            [
+                authority,
+                &[("object", "update"), ("blob_retirements", "update")],
+            ]
+            .concat(),
+            "{scope:?}"
+        );
         let upload = Upload::parse(&response.json());
-        let uploaded = upload.send(&api, b"hello").await;
+        let uploaded = upload.send(&api, content).await;
         assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
 
         let register = api
@@ -221,7 +263,7 @@ async fn upload_registration_and_signing() {
         .bearer(&session.access)
         .header("If-None-Match", "*")
         .form(&[
-            ("md5", "5d41402abc4b2a76b9719d911017c592"),
+            ("md5", "6384e2b2184bcbf58eccf10ca7a6563c"),
             ("filename", "file.txt"),
             ("filesize", "5"),
             ("mtime", "1"),
@@ -230,7 +272,7 @@ async fn upload_registration_and_signing() {
         .await;
     assert_eq!(authorized.status, StatusCode::OK, "{authorized:?}");
     let upload = Upload::parse(&authorized.json());
-    let uploaded = upload.send(&api, b"hello").await;
+    let uploaded = upload.send(&api, b"alice").await;
     assert_eq!(uploaded.status, StatusCode::CREATED, "{uploaded:?}");
     let register = api
         .post(&path)

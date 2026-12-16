@@ -20,10 +20,10 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "6cdb707f5faf64a6c05c2d3d6c96e6d0ceb925531a7ddcc5e3518c56ee611544f2"
-    "85ceb3385c1d68ef01b588db983b9b"
+    "c69ae96fbf552072509e3f6799451ec100b7d013d04c76073babe37c7c3d86941b"
+    "4934bafe95e2836a4b8663f2473c67"
 )
-catalog_checksum = "02c216e701b838fc390e47982b0849fc985039c3b757ac60452636d7e43d46c5"
+catalog_checksum = "3dd21dc5a8e61b3228d30e41109eb728945250c96f1e698cc99d0e698a81c613"
 init_password_file = "/tmp/xotero-init-password"
 init_args = (
     "init",
@@ -258,7 +258,7 @@ def signed_attachment(
     endpoint = "127.0.0.1:9000" if bucket == "zotero" else "restore:9000"
     assert target.netloc == endpoint, target.netloc
     blob_key = target.path.removeprefix(f"/{bucket}/")
-    assert target.path.startswith(f"/{bucket}/libraries/1/uploads/"), target.path
+    assert re.fullmatch(r"[0-9a-f]{32}", blob_key), target.path
     if database is None:
         database = "restored_library" if bucket == "restored-library" else "xotero"
     assert blob_key == psql(
@@ -527,7 +527,7 @@ with subtest("incompatible databases are rejected before writes or listening"):
     )
     assert_baseline_rejected(database, all_commands, "invalid migration checksum")
 
-    witness_key = "libraries/1/uploads/22222222222222222222222222222222"
+    witness_key = "22222222222222222222222222222222"
     machine.succeed(
         f"printf 'retirement witness' | aws s3 cp - s3://zotero/{witness_key}"
     )
@@ -589,7 +589,7 @@ with subtest("incompatible databases are rejected before writes or listening"):
         "XOTERO_DATABASE_URL", *gc_args, database=database, env=runtime_env
     )
     assert status == 0, output
-    assert psql("select state from blob_retirements", database) == "deleted"
+    assert psql("select count(*) from blob_retirements", database) == "0"
     machine.fail(f"aws s3api head-object --bucket zotero --key {witness_key}")
 
 
@@ -766,7 +766,7 @@ with subtest("the scheduled collector deletes a due retired blob beside the serv
     )
     assert "ActiveState=active" in timer, timer
     assert "OnCalendar=*-*-* *:00:00" in timer, timer
-    retired_key = "libraries/1/uploads/33333333333333333333333333333333"
+    retired_key = "33333333333333333333333333333333"
     machine.succeed(
         f"printf 'scheduled witness' | aws s3 cp - s3://zotero/{retired_key}"
     )
@@ -775,8 +775,8 @@ with subtest("the scheduled collector deletes a due retired blob beside the serv
     )
     machine.succeed("systemctl start xotero-gc.service")
     assert (
-        psql(f"select state from blob_retirements where blob_key='{retired_key}'")
-        == "deleted"
+        psql(f"select count(*) from blob_retirements where blob_key='{retired_key}'")
+        == "0"
     )
     machine.fail(f"aws s3api head-object --bucket zotero --key {retired_key}")
     machine.succeed("systemctl is-active xotero.service")
@@ -1395,7 +1395,7 @@ def post_upload(authorization, content):
 
 
 def register_attachment(
-    item, filename, content, blob, *, compressed=False, replaces=None
+    item, filename, content, blob, *, compressed=False, replaces=None, stored=False
 ):
     path = f"{base}/users/101/items/{item}/file"
     precondition = (
@@ -1419,6 +1419,9 @@ def register_attachment(
             f"curl -fsS {headers} -d {shlex.quote(urlencode(parameters))} {path}"
         )
     )
+    if stored:
+        assert authorization == {"exists": 1}, authorization
+        return
     assert post_upload(authorization, blob) == "201", authorization
     token = authorization["uploadKey"]
     machine.succeed(f"curl -fsS {headers} -d {shlex.quote(f'upload={token}')} {path}")
@@ -1536,7 +1539,7 @@ with subtest("restored database and bucket serve registered attachment bytes"):
            "itemType":"attachment","linkMode":"imported_file","title":"Restore viewer PDF",
            "contentType":"application/pdf","filename":"viewer.pdf"}');"""
     )
-    register_attachment("RSTRPDF2", "viewer.pdf", attachment, attachment)
+    register_attachment("RSTRPDF2", "viewer.pdf", attachment, attachment, stored=True)
     register_attachment(
         "RSTZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
     )
