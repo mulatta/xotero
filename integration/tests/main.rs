@@ -38,5 +38,6 @@ mod storage;
 mod stream;
 mod support;
 mod uploads;
+mod verifiers;
 mod version_faults;
 mod writes;

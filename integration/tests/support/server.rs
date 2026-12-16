@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
@@ -36,6 +37,7 @@ pub struct ServerConfig {
     pub streaming: bool,
     pub ui_origins: Option<String>,
     pub public_url: Option<String>,
+    pub one_cpu: bool,
 }
 
 pub struct DatabasePoolLimits {
@@ -88,6 +90,7 @@ impl ServerConfig {
             streaming: false,
             ui_origins: None,
             public_url: None,
+            one_cpu: false,
         }
     }
 
@@ -567,5 +570,34 @@ fn xotero(services: &Services, tenant: &Tenant, config: &ServerConfig, port: u16
         .env_clear()
         .env("NO_COLOR", "1")
         .envs(config.env(services, tenant, port));
+    if config.one_cpu {
+        pin_to_one_cpu(&mut command);
+    }
     command
+}
+
+fn pin_to_one_cpu(command: &mut Command) {
+    let cpu = unsafe {
+        let mut allowed: libc::cpu_set_t = std::mem::zeroed();
+        let size = std::mem::size_of_val(&allowed);
+        assert_eq!(
+            libc::sched_getaffinity(0, size, &mut allowed),
+            0,
+            "read CPU affinity"
+        );
+        (0..libc::CPU_SETSIZE as usize)
+            .find(|cpu| libc::CPU_ISSET(*cpu, &allowed))
+            .expect("an allowed CPU")
+    };
+    unsafe {
+        command.pre_exec(move || {
+            let mut only: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(cpu, &mut only);
+            if libc::sched_setaffinity(0, std::mem::size_of_val(&only), &only) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
 }

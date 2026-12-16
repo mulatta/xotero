@@ -122,12 +122,17 @@ fn unusable() -> Response {
     )
 }
 
+enum Attempt {
+    Fresh,
+    Refused,
+    Unchecked,
+}
+
 fn login_page(
-    status: StatusCode,
+    attempt: Attempt,
     authorization: &Authorization,
     username: &str,
     remember: bool,
-    refused: bool,
 ) -> Response {
     let hidden = [
         ("response_type", "code"),
@@ -144,11 +149,18 @@ fn login_page(
         )
     })
     .collect::<String>();
-    let alert = if refused {
-        "<p class=\"error\" role=\"alert\">The login did not succeed. \
-         Check the username and password and try again.</p>\n"
-    } else {
-        ""
+    let (status, alert) = match attempt {
+        Attempt::Fresh => (StatusCode::OK, ""),
+        Attempt::Refused => (
+            StatusCode::UNAUTHORIZED,
+            "<p class=\"error\" role=\"alert\">The login did not succeed. \
+             Check the username and password and try again.</p>\n",
+        ),
+        Attempt::Unchecked => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "<p class=\"error\" role=\"alert\">The login was not checked. \
+             Try again in a moment.</p>\n",
+        ),
     };
     let checked = if remember { " checked" } else { "" };
     let main = format!(
@@ -170,11 +182,16 @@ fn login_page(
         origin = escape(authorization.redirect.origin()),
         username = escape(username),
     );
-    html(
+    let mut page = html(
         status,
         &format!("'self' {}", authorization.redirect.origin()),
         document("Log in to xotero", &main),
-    )
+    );
+    if let Attempt::Unchecked = attempt {
+        page.headers_mut()
+            .insert(header::RETRY_AFTER, auth::VERIFIER_WAIT.as_secs().into());
+    }
+    page
 }
 
 pub(crate) async fn authorize(
@@ -186,7 +203,7 @@ pub(crate) async fn authorize(
     else {
         return unusable();
     };
-    login_page(StatusCode::OK, &authorization, "", false, false)
+    login_page(Attempt::Fresh, &authorization, "", false)
 }
 
 fn returned(authorization: &Authorization, code: &AuthorizationCode) -> Response {
@@ -218,6 +235,9 @@ pub(crate) async fn login(State(state): State<AppState>, body: Bytes) -> Respons
     };
     let username = fields.remove("username").unwrap_or_default();
     let candidate = fields.remove("password").unwrap_or_default();
+    let Some(verifier) = auth::Verifier::acquire().await else {
+        return login_page(Attempt::Unchecked, &authorization, &username, remember);
+    };
     let Ok(code) = AuthorizationCode::issue() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -226,19 +246,17 @@ pub(crate) async fn login(State(state): State<AppState>, body: Bytes) -> Respons
         redirect_uri: authorization.redirect.as_str(),
         challenge: &authorization.challenge,
     };
-    match store::authorize_login(&state.pool, &username, remember, grant, |stored| {
-        auth::verify(candidate, stored)
-    })
+    match store::authorize_login(
+        &state.pool,
+        &username,
+        remember,
+        grant,
+        |stored| async move { verifier.matches(candidate, stored).await },
+    )
     .await
     {
         Ok(true) => returned(&authorization, &code),
-        Ok(false) => login_page(
-            StatusCode::UNAUTHORIZED,
-            &authorization,
-            &username,
-            remember,
-            true,
-        ),
+        Ok(false) => login_page(Attempt::Refused, &authorization, &username, remember),
         Err(error) => auth::failure("authorize login", &error),
     }
 }

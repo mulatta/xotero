@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::auth::{failure, hash, verify};
+use super::auth::{busy, failure, Verifier};
 use crate::domain::{Access, AccessToken, SessionId, TokenKind};
 use crate::http::headers::singleton;
 use crate::http::middleware::buffered_body;
@@ -139,12 +139,15 @@ async fn change(state: &AppState, request: Request) -> Response {
         Ok(password) => password,
         Err(reason) => return message(StatusCode::BAD_REQUEST, &reason.to_string()),
     };
+    let Some(verifier) = Verifier::acquire().await else {
+        return busy();
+    };
     let current = input.current_password;
     let outcome = store::change_password(&state.pool, &token, |stored| async move {
-        if !verify(current, stored).await {
+        if !verifier.matches(current, stored).await {
             return Verification::Mismatched;
         }
-        match hash(replacement).await {
+        match verifier.hash(replacement).await {
             Some(hash) => Verification::Matched(hash),
             None => Verification::Failed,
         }

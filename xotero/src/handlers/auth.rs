@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use axum::{
     body::Bytes,
@@ -10,7 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::domain::{AccessToken, AuthorizationCode, CodeVerifier, InvitationToken, RefreshToken};
 use crate::error::database_failure;
@@ -26,6 +27,7 @@ pub(crate) const TOKEN_PATH: &str = "/xotero/auth/token";
 static VERIFIERS: LazyLock<Semaphore> = LazyLock::new(|| {
     Semaphore::new(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
 });
+pub(crate) const VERIFIER_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,21 +114,35 @@ fn issued(pair: &Pair, lifetimes: &store::Lifetimes) -> Response {
     .into_response()
 }
 
-pub(crate) async fn verify(candidate: String, stored: Option<String>) -> bool {
-    let Ok(_permit) = VERIFIERS.acquire().await else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || password::matches(&candidate, stored.as_deref()))
-        .await
-        .unwrap_or(false)
+pub(crate) struct Verifier {
+    _permit: SemaphorePermit<'static>,
 }
 
-pub(crate) async fn hash(password: password::Password) -> Option<password::PasswordHash> {
-    let _permit = VERIFIERS.acquire().await.ok()?;
-    tokio::task::spawn_blocking(move || password::hash(&password).ok())
-        .await
-        .ok()
-        .flatten()
+impl Verifier {
+    pub(crate) async fn acquire() -> Option<Self> {
+        let permit = tokio::time::timeout(VERIFIER_WAIT, VERIFIERS.acquire()).await;
+        Some(Self {
+            _permit: permit.ok()?.ok()?,
+        })
+    }
+
+    pub(crate) async fn matches(&self, candidate: String, stored: Option<String>) -> bool {
+        tokio::task::spawn_blocking(move || password::matches(&candidate, stored.as_deref()))
+            .await
+            .unwrap_or(false)
+    }
+
+    pub(crate) async fn hash(self, password: password::Password) -> Option<password::PasswordHash> {
+        tokio::task::spawn_blocking(move || password::hash(&password).ok())
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
+pub(crate) fn busy() -> Response {
+    let retry_after = [(header::RETRY_AFTER, VERIFIER_WAIT.as_secs().to_string())];
+    (StatusCode::SERVICE_UNAVAILABLE, retry_after).into_response()
 }
 
 pub(crate) async fn login(
@@ -139,13 +155,16 @@ pub(crate) async fn login(
     let Ok(pair) = new_pair() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let Some(verifier) = Verifier::acquire().await else {
+        return busy();
+    };
     let candidate = request.password;
     match store::password_login(
         &state.pool,
         &request.username,
         request.remember,
         &pair,
-        |stored| verify(candidate, stored),
+        |stored| async move { verifier.matches(candidate, stored).await },
     )
     .await
     {
@@ -211,7 +230,10 @@ pub(crate) async fn accept(
         Ok(false) => return invitation_refused(),
         Err(error) => return failure("check invitation", &error),
     }
-    let Some(hash) = hash(password).await else {
+    let Some(verifier) = Verifier::acquire().await else {
+        return busy();
+    };
+    let Some(hash) = verifier.hash(password).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     match store::accept_invitation(&state.pool, &token, hash).await {
