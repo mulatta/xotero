@@ -98,6 +98,8 @@ The test files under `integration/tests/` cover these API areas:
   slow reads that holds every connection, another account's read waits for
   about one checkout, the acquire deadline still answers `503`, and a
   waiter whose client left gives up its place
+- `freed_memory.rs`: resident memory of the server falls back under 48 MiB
+  within five seconds after sixteen 10 MiB writes
 - `upload_slots.rs`: with every upload slot held and more registrations of
   one account waiting, another account's registration takes the next slot
   that frees

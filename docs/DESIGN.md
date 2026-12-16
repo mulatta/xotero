@@ -384,6 +384,11 @@ NixOS module option.
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
 
+On Linux with glibc the server fixes malloc's mmap threshold at 128 KiB when
+it starts. glibc otherwise raises the threshold up to 32 MiB after large
+blocks are freed and keeps later buffers in its arenas, so resident memory
+stayed high after a burst of large writes.
+
 Request header reads and request body reads have no deadline, except the PDF
 delta body, which counts against the upload deadline. A data API write is
 admitted after authorization and before its body is read, so a write that

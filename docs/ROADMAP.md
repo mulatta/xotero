@@ -1181,8 +1181,20 @@ validated the same way.
 - [x] Hand out pool connections by account. Under a read flood another
   account's read waited about 190 ms for a connection and now waits about
   5 ms. See [ADR 0010](adr/0010-pool-connections-by-account.md).
-- [ ] Count buffered request bytes per account. A write flood spread over
-  12 libraries reached 3.9 GiB. Measure against parsed size.
+- [x] Find where the memory of a write flood goes. Over half of the 3.9 GiB
+  was freed memory that glibc kept. The server now fixes the mmap threshold
+  and resident memory after the flood fell from about 1.5 GiB to 60 MiB.
+- [ ] Decide how to bound what a write holds. A write uses up to 3.4 times
+  its body while it runs, and its response stays in memory until a slow
+  client has read it, about 1.3 GiB in the measured flood. The body budget
+  counts only the body. A prototype reserved four times the body length
+  until the response was sent and took the budget in turns by account. It
+  bounded memory, but it refuses requests that pass today and lets a client
+  that never reads hold the budget, so it also needs a deadline on a
+  stalled response.
+- [ ] Decide whether a write takes at most 50 objects, as the dataserver
+  does. Without it a body of many small objects uses far more than four
+  times its length.
 - [x] Take upload slots in turns by account.
 - [ ] Decide whether translation exports should wait for a slot. They answer
   `503` at once when both slots are taken, so one account that holds both

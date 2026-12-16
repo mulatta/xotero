@@ -74,9 +74,12 @@ of 10, so it has to be chosen again whenever either changes.
   checkouts by account is the next unit, decided from that number. It
   needs a store handle around the pool, since sqlx offers no hook before a
   checkout.
-- Memory is bounded per pair, not per account. A flood spread over 12
-  libraries reached 3.9 GiB. Per-account byte accounting follows as its own
-  unit, measured against parsed size and not body length.
+- Memory is not bounded by this decision. A flood spread over 12 libraries
+  reached 3.9 GiB. A later measurement found three parts in it: freed
+  memory that glibc kept, which the server now gives back, responses not
+  yet sent to slow clients, and a working copy of up to 3.4 times each
+  body. The body budget counts none of the last two. Counting bytes per
+  account would not bound them.
 - The queues live in the serving process and rely on one serving process
   for a database, which the startup advisory lock ensures. A second
   process would keep writes correct, since the row lock still orders them.
