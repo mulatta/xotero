@@ -1183,7 +1183,11 @@ validated the same way.
   5 ms. See [ADR 0010](adr/0010-pool-connections-by-account.md).
 - [ ] Count buffered request bytes per account. A write flood spread over
   12 libraries reached 3.9 GiB. Measure against parsed size.
-- [ ] Give each account a share of the export and upload slots.
+- [x] Take upload slots in turns by account.
+- [ ] Decide whether translation exports should wait for a slot. They answer
+  `503` at once when both slots are taken, so one account that holds both
+  refuses every other account. Taking turns needs a wait, which changes the
+  documented response.
 - [ ] When a supported predecessor exists, verify Task 37 recovery across
   schema versions. Keep the current-format recovery check on every candidate.
 

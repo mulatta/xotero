@@ -365,7 +365,7 @@ NixOS module option.
 | A statement on a server pool connection, its lock waits included, answered with 503 | 30 s | `XOTERO_DB_STATEMENT_TIMEOUT_SECONDS` (`databaseStatementTimeoutSeconds`) |
 | Each lock wait of a statement on a server pool connection, answered with 503 | 10 s | `XOTERO_DB_LOCK_TIMEOUT_SECONDS` (`databaseLockTimeoutSeconds`) |
 | Upload sealing at registration (slot wait, authority check, `HEAD`) or PDF delta write, slot wait included, mostly answered with 408 | 300 s | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
-| Upload slots, waited for under the upload deadline | 4 | `XOTERO_UPLOAD_CONCURRENCY` (`uploadConcurrency`) |
+| Upload slots, waited for under the upload deadline and taken in turns by account | 4 | `XOTERO_UPLOAD_CONCURRENCY` (`uploadConcurrency`) |
 | Pending upload row after registration claims it | At least twice the upload timeout after the claim | Follows `XOTERO_UPLOAD_TIMEOUT` |
 | Object deletes in `maintenance gc` and the server's collector | The upload timeout per retired key, then a warning. The mark stays and a later run retries | Follows `XOTERO_UPLOAD_TIMEOUT` |
 | Signed `DELETE` URL of the collector | 10 s, and the key stays marked until 50 s after the signing | Fixed |
@@ -394,7 +394,8 @@ pool and hands connections out in turns by holder: an account, a presented
 credential before it is authenticated, or a class for anonymous pages,
 readiness, the stream and the collector. At most as many checkouts as the
 pool has connections are out, and a place is given back once its connection
-is back in the pool. All three queues live in the serving process.
+is back in the pool. Upload slots use the same rotation, keyed by account.
+All four queues live in the serving process.
 [ADR 0009](adr/0009-writes-wait-before-they-hold.md) and
 [ADR 0010](adr/0010-pool-connections-by-account.md) give the reasons. PostgreSQL enforces the
 statement and lock timeouts on server pool connections. It cancels the

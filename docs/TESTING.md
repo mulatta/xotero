@@ -98,6 +98,9 @@ The test files under `integration/tests/` cover these API areas:
   slow reads that holds every connection, another account's read waits for
   about one checkout, the acquire deadline still answers `503`, and a
   waiter whose client left gives up its place
+- `upload_slots.rs`: with every upload slot held and more registrations of
+  one account waiting, another account's registration takes the next slot
+  that frees
 - `write_admission.rs`: writes that wait before they read a body or take a
   connection. A flood from one account keeps one backend waiting in
   PostgreSQL, another account's read and write answer within a second, a

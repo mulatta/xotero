@@ -27,7 +27,7 @@ pool needed a patched sqlx.
   the pool's own queue never decides the order.
 - One deadline, the pool acquire timeout, covers the wait for a place and
   for the connection. Past it the request gets the same `503` as before.
-- Library turns and checkouts use one rotation structure.
+- Library turns, checkouts and upload slots use one rotation structure.
 - xotero still adds no limit on requests per account and refuses nothing
   that it did not refuse before.
 
