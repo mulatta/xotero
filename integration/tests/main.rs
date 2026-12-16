@@ -4,6 +4,7 @@ mod authorize;
 mod body_budget;
 mod bucket_contract;
 mod collection_hierarchy;
+mod concurrent_writes;
 mod cors;
 mod file_contracts;
 mod files;
