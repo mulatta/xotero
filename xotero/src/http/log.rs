@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
@@ -13,10 +13,17 @@ use tracing::field::{display, DisplayValue, Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
+use crate::domain::UserId;
+
 pub(crate) const POOL_ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
 
 tokio::task_local! {
     static POOL_WAIT: Arc<AtomicU64>;
+    static ACCOUNT: Arc<OnceLock<UserId>>;
+}
+
+pub(crate) fn authenticated(user: UserId) {
+    let _ = ACCOUNT.try_with(|account| account.set(user));
 }
 
 pub(crate) struct PoolWait;
@@ -53,6 +60,7 @@ struct RequestLine {
     if_unmod: Option<HeaderValue>,
     started: Instant,
     pool_wait: Arc<AtomicU64>,
+    account: Arc<OnceLock<UserId>>,
     answered: Option<(StatusCode, Option<u64>)>,
 }
 
@@ -73,6 +81,10 @@ impl Drop for RequestLine {
         let pool_wait_ms = milliseconds(Duration::from_micros(
             self.pool_wait.load(Ordering::Relaxed),
         ));
+        let account = self
+            .account
+            .get()
+            .map_or_else(|| "none".to_owned(), |user| user.get().to_string());
         let api_version = shown(self.api_version.as_ref());
         let if_unmod = shown(self.if_unmod.as_ref());
         match &self.answered {
@@ -88,6 +100,7 @@ impl Drop for RequestLine {
                             duration_ms,
                             bytes,
                             pool_wait_ms,
+                            %account,
                             api_version,
                             if_unmod,
                             "request"
@@ -106,6 +119,7 @@ impl Drop for RequestLine {
                 route,
                 duration_ms,
                 pool_wait_ms,
+                %account,
                 api_version,
                 if_unmod,
                 "request canceled"
@@ -118,6 +132,7 @@ impl Drop for RequestLine {
 /// they can hold capability tokens and private library data.
 pub(crate) async fn request_log(request: Request, next: Next) -> Response {
     let pool_wait = Arc::new(AtomicU64::new(0));
+    let account = Arc::new(OnceLock::new());
     let headers = request.headers();
     let mut line = RequestLine {
         method: request.method().clone(),
@@ -127,9 +142,12 @@ pub(crate) async fn request_log(request: Request, next: Next) -> Response {
         if_unmod: headers.get("if-unmodified-since-version").cloned(),
         started: Instant::now(),
         pool_wait: Arc::clone(&pool_wait),
+        account: Arc::clone(&account),
         answered: None,
     };
-    let response = POOL_WAIT.scope(pool_wait, next.run(request)).await;
+    let response = POOL_WAIT
+        .scope(pool_wait, ACCOUNT.scope(account, next.run(request)))
+        .await;
     line.answered = Some((response.status(), response.body().size_hint().exact()));
     response
 }
