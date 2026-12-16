@@ -14,8 +14,8 @@ the work goes in this order.
 2. The upload change, one step at a time, with item validation beside
    it. Only one of the two changes the contract data at a time.
 3. The rest of the browser check cost work.
-4. The seeded concurrent writes and the model of library versions under
-   them.
+4. Done. The seeded concurrent writes against library versions run in
+   the integration check.
 5. The alpha review, on code that holds all three changes.
 
 The [upload model](../spec/uploads.qnt) in Quint is written. Upload step
@@ -142,8 +142,9 @@ have to collect its upload evidence again after the upload change.
    shared keys are modelled in Quint. Replay the counterexamples in the
    sandbox once step 7 exists.
    The first model, of library versions, runs in
-   `checks.x86_64-linux.quint`. Add seeded concurrent writes against the
-   same rows and retain small reproductions for CI.
+   `checks.x86_64-linux.quint`. Seeded concurrent writes against the
+   same rows run in the integration check, and a failure prints the
+   seed and a shrunk schedule.
 
 These [proposed checks](ROADMAP.md#large-libraries-and-concurrent-writes)
 do not change the alpha entry criteria.

@@ -53,6 +53,16 @@ Most tests share one PostgreSQL and one RustFS process. After the tests pass,
 sorted names of passing tests in `passed.txt`. Use `-L` or `nix log` to see the
 order of completion and elapsed time. Neither affects the installed result.
 
+`concurrent_writes::seeded_overlapping_writes_keep_library_versions` runs
+three fixed seeds of four tasks against shared keys. It checks that the
+library version never goes back, that the accepted writes have contiguous
+versions of their own, that a stale write is refused, that no object version
+exceeds the library version, and that the listings by `since` and the
+deletion log agree with a replay of the accepted writes. A failure prints
+the seed and a shrunk schedule. The ignored randomized variant takes
+`XOTERO_VERSION_FUZZ_SEED` and `XOTERO_VERSION_FUZZ_ROUNDS`. No Nix check
+runs it, so run it with `cargo test` against local services.
+
 The crate is a workspace member outside `default-members`, so `cargo test` in
 Tier 0 does not run it. Run it from the repository root:
 

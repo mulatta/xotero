@@ -753,10 +753,14 @@ validated the same way.
   listed [below](#what-the-upload-model-found).
 - [ ] Replay the model's counterexamples in the sandbox once step 7
   exists.
-- [ ] Exercise overlapping writes with a small set of keys as in
+- [x] Exercise overlapping writes with a small set of keys as in
   [nixbot](https://github.com/mulatta/nixbot/blob/668d85f6c4a837f8e73e632b6a3b2ab0e0e6a4fa/nixbot/nixbot/tests/test_db_fuzz.py).
-  Add short, reproducible cases to integration tests. Keep long randomized
-  runs separate from PR checks.
+  The [concurrent write tests](../integration/tests/concurrent_writes.rs)
+  drive seeded overlapping item, collection and search writes in a
+  personal and a group library and check them against a replay of the
+  accepted writes. Three seeds run in the integration check. The long
+  randomized run is an ignored test outside the PR checks. Writes that
+  change nothing, tags, settings and parent relations are not covered.
 
 ### Wave D: browser API semantics
 
