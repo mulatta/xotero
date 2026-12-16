@@ -39,7 +39,7 @@ impl CollectionChange {
             match name.as_str() {
                 "name" => {
                     if let Value::String(text) = value {
-                        *text = text.trim_matches(PHP_TRIM).nfc().collect();
+                        *text = stored_name(text)?;
                     }
                 }
                 "parentCollection" => *value = parent_key(value)?,
@@ -90,6 +90,17 @@ fn check(name: &str, value: &Value) -> Result<(), Rejection> {
         "deleted" => deleted(value),
         _ => Err(Rejection::Input(format!("Invalid property '{name}'"))),
     }
+}
+
+fn stored_name(sent: &str) -> Result<String, Rejection> {
+    let name: String = sent.trim_matches(PHP_TRIM).nfc().collect();
+    if name.is_empty() {
+        return Err(Rejection::BlankCollectionName);
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(Rejection::StoredCollectionNameTooLong(name));
+    }
+    Ok(name)
 }
 
 fn parent_key(value: &Value) -> Result<Value, Rejection> {
@@ -440,7 +451,6 @@ mod tests {
                 json!({"name": "\u{a0}Kept\u{a0}"}),
                 json!({"name": "\u{a0}Kept\u{a0}"}),
             ),
-            (New, json!({"name": "  "}), json!({"name": ""})),
             (
                 Patch,
                 json!({"name": "Renamed"}),
@@ -560,6 +570,55 @@ mod tests {
         ] {
             let change = attempt(mode, &json!({"name": name})).expect("a valid name");
             assert_eq!(change.into_parts().0["name"], composed, "{mode:?} {name:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_longer_than_the_limit_once_composed_is_refused_as_the_dataserver_does() {
+        let sent = format!("{}a", "\u{fb2c}".repeat(85));
+        let stored: String = sent.nfc().collect();
+        assert_eq!(stored.chars().count(), 256);
+        for mode in [Mode::New, Mode::Patch, Mode::Put] {
+            let rejection = rejection(mode, &json!({"name": sent}));
+            assert_eq!(rejection.class(), RejectionClass::TooLong, "{mode:?}");
+            assert_eq!(rejection.departure(), None, "{mode:?}");
+            assert_eq!(rejection.reference(), None, "{mode:?}");
+            assert_eq!(
+                rejection.message(),
+                format!("Collection '{stored}' too long")
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_blank_after_the_trim_is_refused_under_its_departure() {
+        for (mode, name) in [(Mode::New, "  "), (Mode::Patch, "\t\n"), (Mode::Put, " ")] {
+            let rejection = rejection(mode, &json!({"name": name}));
+            assert_eq!(rejection.class(), RejectionClass::InvalidInput, "{mode:?}");
+            assert_eq!(
+                rejection.departure(),
+                Some(Departure::BlankCollectionName),
+                "{mode:?}"
+            );
+            assert_eq!(rejection.message(), "Collection name cannot be empty");
+        }
+    }
+
+    #[test]
+    fn a_nested_array_under_an_external_predicate_is_refused_under_its_departure() {
+        for objects in [json!([[URI], [URI]]), json!(["x", []])] {
+            let body = json!({"relations": {"mendeleyDB:remoteFolderUUID": objects}});
+            let rejection = rejection(Mode::Patch, &body);
+            assert_eq!(rejection.class(), RejectionClass::InvalidInput, "{body}");
+            assert_eq!(
+                rejection.departure(),
+                Some(Departure::NestedRelationValue),
+                "{body}"
+            );
+            assert_eq!(
+                rejection.message(),
+                "Unexpected array in property 'relations'"
+            );
         }
     }
 

@@ -20,8 +20,11 @@ pub enum RejectionClass {
 
 named! {
     pub enum Departure {
+        BlankCollectionName = "blank-collection-name",
         DataserverFailure = "dataserver-failure",
+        ImpossibleAccessDate = "impossible-access-date",
         MalformedParentCollectionKey = "malformed-parent-collection-key",
+        NestedRelationValue = "nested-relation-value",
         NoteOrAttachmentTypeChange = "note-or-attachment-type-change",
     }
 }
@@ -83,6 +86,7 @@ pub enum Failure {
     EmbeddedImageRelations,
     CollectionOfItself(String),
     UnnamedSearch,
+    SearchNameTooLong,
 }
 
 impl Failure {
@@ -127,6 +131,7 @@ impl Failure {
                 format!("Collection {key} cannot be a child of itself")
             }
             Self::UnnamedSearch => "Name not provided for saved search".into(),
+            Self::SearchNameTooLong => SEARCH_NAME_TOO_LONG.into(),
         }
     }
 }
@@ -169,6 +174,8 @@ pub(crate) fn required(
     }
 }
 
+const SEARCH_NAME_TOO_LONG: &str = "Search name cannot be longer than 255 characters";
+
 fn child_of_itself(key: &str) -> String {
     format!(
         "Item {key} cannot be a child of itself\n\nCheck your database integrity from \
@@ -183,6 +190,8 @@ pub enum Rejection {
     NotProvided(&'static str),
     InvalidItemField(&'static str, Value),
     InvalidDate(&'static str, Value),
+    InvalidAccessDate(String),
+    ImpossibleAccessDate(String),
     Invalid(&'static str),
     Failure(Failure),
     TypeChange {
@@ -191,6 +200,8 @@ pub enum Rejection {
     },
     ChildOfItself(String),
     MalformedParentCollectionKey(String),
+    BlankCollectionName,
+    NestedRelationValue,
     FieldTooLong {
         field: Field,
         excerpt: String,
@@ -200,6 +211,7 @@ pub enum Rejection {
     TagTooLong(String),
     CreatorTooLong(String),
     CollectionNameTooLong(String),
+    StoredCollectionNameTooLong(String),
     SearchNameTooLong,
     MissingParentItem(String),
     MissingCollection(String),
@@ -224,16 +236,21 @@ impl Rejection {
             | Self::NotProvided(_)
             | Self::InvalidItemField(..)
             | Self::InvalidDate(..)
+            | Self::InvalidAccessDate(_)
+            | Self::ImpossibleAccessDate(_)
             | Self::Invalid(_)
             | Self::Failure(_)
             | Self::TypeChange { .. }
             | Self::ChildOfItself(_)
-            | Self::MalformedParentCollectionKey(_) => RejectionClass::InvalidInput,
+            | Self::MalformedParentCollectionKey(_)
+            | Self::BlankCollectionName
+            | Self::NestedRelationValue => RejectionClass::InvalidInput,
             Self::FieldTooLong { .. }
             | Self::NoteTooLong(_)
             | Self::TagTooLong(_)
             | Self::CreatorTooLong(_)
             | Self::CollectionNameTooLong(_)
+            | Self::StoredCollectionNameTooLong(_)
             | Self::SearchNameTooLong => RejectionClass::TooLong,
             Self::MissingParentItem(_)
             | Self::MissingCollection(_)
@@ -247,11 +264,15 @@ impl Rejection {
             Self::Failure(_) => Some(Departure::DataserverFailure),
             Self::TypeChange { .. } => Some(Departure::NoteOrAttachmentTypeChange),
             Self::MalformedParentCollectionKey(_) => Some(Departure::MalformedParentCollectionKey),
+            Self::ImpossibleAccessDate(_) => Some(Departure::ImpossibleAccessDate),
+            Self::BlankCollectionName => Some(Departure::BlankCollectionName),
+            Self::NestedRelationValue => Some(Departure::NestedRelationValue),
             Self::Item(_)
             | Self::Input(_)
             | Self::NotProvided(_)
             | Self::InvalidItemField(..)
             | Self::InvalidDate(..)
+            | Self::InvalidAccessDate(_)
             | Self::Invalid(_)
             | Self::ChildOfItself(_)
             | Self::FieldTooLong { .. }
@@ -259,6 +280,7 @@ impl Rejection {
             | Self::TagTooLong(_)
             | Self::CreatorTooLong(_)
             | Self::CollectionNameTooLong(_)
+            | Self::StoredCollectionNameTooLong(_)
             | Self::SearchNameTooLong
             | Self::MissingParentItem(_)
             | Self::MissingCollection(_)
@@ -293,13 +315,18 @@ impl Rejection {
             | Self::NotProvided(_)
             | Self::InvalidItemField(..)
             | Self::InvalidDate(..)
+            | Self::InvalidAccessDate(_)
+            | Self::ImpossibleAccessDate(_)
             | Self::Invalid(_)
             | Self::Failure(_)
             | Self::TypeChange { .. }
             | Self::ChildOfItself(_)
             | Self::MalformedParentCollectionKey(_)
+            | Self::BlankCollectionName
+            | Self::NestedRelationValue
             | Self::NoteTooLong(_)
             | Self::CollectionNameTooLong(_)
+            | Self::StoredCollectionNameTooLong(_)
             | Self::SearchNameTooLong => None,
         }
     }
@@ -318,6 +345,10 @@ impl Rejection {
                     "'{field}' must be in ISO 8601 or UTC 'YYYY-MM-DD hh:mm:ss' format ({value})"
                 )
             }
+            Self::InvalidAccessDate(value) | Self::ImpossibleAccessDate(value) => format!(
+                "'accessDate' must be in ISO 8601 or UTC 'YYYY-MM-DD[ hh:mm:ss]' format or \
+                 'CURRENT_TIMESTAMP' ({value})"
+            ),
             Self::Invalid(kind) => {
                 format!("'parentCollection' must be a collection key or FALSE ({kind})")
             }
@@ -331,6 +362,12 @@ impl Rejection {
             Self::MalformedParentCollectionKey(key) => {
                 format!("'{key}' is not a valid collection key")
             }
+            Self::BlankCollectionName => "Collection name cannot be empty".into(),
+            Self::NestedRelationValue => Failure::Unexpected {
+                shape: Shape::Array,
+                place: Place::Element("relations"),
+            }
+            .message(),
             Self::FieldTooLong {
                 field,
                 excerpt,
@@ -353,7 +390,8 @@ impl Rejection {
             Self::CollectionNameTooLong(excerpt) => {
                 format!("Collection name '{excerpt}…' too long")
             }
-            Self::SearchNameTooLong => "Search name cannot be longer than 255 characters".into(),
+            Self::StoredCollectionNameTooLong(name) => format!("Collection '{name}' too long"),
+            Self::SearchNameTooLong => SEARCH_NAME_TOO_LONG.into(),
             Self::MissingParentItem(key) => format!("Parent item {key} not found"),
             Self::MissingCollection(key) => format!("Collection {key} not found"),
             Self::MissingParentCollection(key) => format!("Parent collection {key} not found"),
@@ -411,12 +449,15 @@ mod tests {
     }
 
     #[test]
-    fn departures_are_the_three_decided_ones() {
+    fn departures_are_the_decided_ones() {
         assert_eq!(
             Departure::ALL.iter().map(|d| d.name()).collect::<Vec<_>>(),
             [
+                "blank-collection-name",
                 "dataserver-failure",
+                "impossible-access-date",
                 "malformed-parent-collection-key",
+                "nested-relation-value",
                 "note-or-attachment-type-change",
             ]
         );

@@ -58,6 +58,21 @@
           "source": "DATA",
           "path": "model/Search.inc.php",
           "lines": "70-72"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Searches.inc.php",
+          "lines": "239-241"
+        },
+        {
+          "source": "DATA",
+          "path": "misc/shard.sql",
+          "lines": "278"
+        },
+        {
+          "source": "DATA",
+          "path": "misc/mysql_parameters",
+          "lines": "12"
         }
       ],
       "examples": [
@@ -86,6 +101,21 @@
           "stored": null,
           "body": {
             "name": " ",
+            "conditions": [
+              {
+                "condition": "tag",
+                "operator": "is",
+                "value": "example"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "search",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "name": "שּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁשּׁa",
             "conditions": [
               {
                 "condition": "tag",
@@ -175,6 +205,135 @@
           },
           "body": {
             "itemType": "book"
+          }
+        }
+      ]
+    },
+    {
+      "id": "blank-collection-name",
+      "reason": "The dataserver refuses an empty collection name before it trims the name, so a name of only white space is stored as an empty name. A client that writes that collection back unchanged is then refused because the name is empty. xotero refuses the name on the first write, so that a stored collection can always be written back as it is returned.",
+      "dataserver": "accepted and stored with an empty name",
+      "xotero": 400,
+      "sources": [
+        {
+          "source": "DATA",
+          "path": "model/Collections.inc.php",
+          "lines": "375-382"
+        },
+        {
+          "source": "DATA",
+          "path": "model/DataObject.inc.php",
+          "lines": "129-134"
+        }
+      ],
+      "examples": [
+        {
+          "kind": "collection",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "name": " "
+          }
+        }
+      ]
+    },
+    {
+      "id": "impossible-access-date",
+      "reason": "The dataserver checks an accessDate in SQL form against a pattern that admits days that do not exist, such as 2020-02-31, stores the text as sent and returns it in ISO form without a check. A client that writes the returned date back has it moved to another day. xotero refuses a date that names no day of the calendar on the first write.",
+      "dataserver": "accepted and stored as sent",
+      "xotero": 400,
+      "sources": [
+        {
+          "source": "DATA",
+          "path": "model/Items.inc.php",
+          "lines": "2504-2513"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Date.inc.php",
+          "lines": "228-229"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Date.inc.php",
+          "lines": "318-338"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Date.inc.php",
+          "lines": "341-348"
+        }
+      ],
+      "examples": [
+        {
+          "kind": "item",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "itemType": "book",
+            "title": "Example",
+            "accessDate": "2020-02-31 10:00:00"
+          }
+        }
+      ]
+    },
+    {
+      "id": "nested-relation-value",
+      "reason": "The dataserver skips the URI check for a predicate whose values are not Zotero URIs and flattens only one level of the value list, so an array inside that list reaches the database where PHP turns it into the text 'Array' with a warning. xotero refuses an array inside a relation's value list on the first write, as it already does for a predicate whose values are Zotero URIs.",
+      "dataserver": "accepted, the inner array stored as the text 'Array'",
+      "xotero": 400,
+      "sources": [
+        {
+          "source": "DATA",
+          "path": "model/Items.inc.php",
+          "lines": "2199-2202"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Collections.inc.php",
+          "lines": "423-426"
+        },
+        {
+          "source": "DATA",
+          "path": "model/DataObject.inc.php",
+          "lines": "391-401"
+        },
+        {
+          "source": "DATA",
+          "path": "model/Relations.inc.php",
+          "lines": "156-158"
+        }
+      ],
+      "examples": [
+        {
+          "kind": "item",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "itemType": "book",
+            "title": "Example",
+            "relations": {
+              "mendeleyDB:documentUUID": [
+                [
+                  "example"
+                ]
+              ]
+            }
+          }
+        },
+        {
+          "kind": "collection",
+          "method": "POST",
+          "stored": null,
+          "body": {
+            "name": "Reading",
+            "relations": {
+              "mendeleyDB:remoteFolderUUID": [
+                [
+                  "example"
+                ]
+              ]
+            }
           }
         }
       ]

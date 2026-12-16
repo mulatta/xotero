@@ -1274,8 +1274,8 @@ fn accepted_writes_store_what_the_dataserver_stores() {
         ),
         (
             None,
-            json!({"itemType": "book", "accessDate": "2020-02-31 03:04:05"}),
-            json!({"itemType": "book", "accessDate": "2020-02-31T03:04:05Z"}),
+            json!({"itemType": "book", "accessDate": "2020-02-29 03:04:05"}),
+            json!({"itemType": "book", "accessDate": "2020-02-29T03:04:05Z"}),
         ),
         (
             None,
@@ -1533,6 +1533,52 @@ fn departures_are_the_dataserver_failure_and_the_note_or_attachment_type_change(
             .expect_err("a departure refuses the write");
         assert_eq!(rejection.class(), RejectionClass::InvalidInput, "{body}");
         assert_eq!(rejection.departure(), Some(departure), "{body}");
+    }
+}
+
+#[test]
+fn an_access_date_that_names_no_calendar_date_is_refused_under_its_departure() {
+    for date in [
+        "2020-02-31 10:00:00",
+        "2021-02-29 00:00:00\n",
+        "2020-04-31",
+        "2020-02-30\n",
+    ] {
+        let body = json!({"itemType": "book", "accessDate": date});
+        let rejection = attempt(LibraryType::User, Mode::New, None, &body)
+            .expect_err("an impossible date is refused");
+        assert_eq!(rejection.class(), RejectionClass::InvalidInput, "{body}");
+        assert_eq!(
+            rejection.departure(),
+            Some(Departure::ImpossibleAccessDate),
+            "{body}"
+        );
+        assert_eq!(
+            rejection.message(),
+            format!(
+                "'accessDate' must be in ISO 8601 or UTC 'YYYY-MM-DD[ hh:mm:ss]' format or \
+                 'CURRENT_TIMESTAMP' ({date})"
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_nested_array_under_any_relation_predicate_is_refused() {
+    for (predicate, departure) in [
+        ("mendeleyDB:documentUUID", Departure::NestedRelationValue),
+        ("dc:relation", Departure::DataserverFailure),
+    ] {
+        let uri = "http://zotero.org/users/1/items/ABCD2345";
+        let body = json!({"itemType": "book", "relations": {predicate: [uri, [uri]]}});
+        let rejection = attempt(LibraryType::User, Mode::New, None, &body)
+            .expect_err("a nested array is refused");
+        assert_eq!(rejection.class(), RejectionClass::InvalidInput, "{body}");
+        assert_eq!(rejection.departure(), Some(departure), "{body}");
+        assert_eq!(
+            rejection.message(),
+            "Unexpected array in property 'relations'"
+        );
     }
 }
 

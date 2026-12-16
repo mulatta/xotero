@@ -32,10 +32,7 @@ impl SearchChange {
             match name.as_str() {
                 "name" => {
                     if let Value::String(text) = value {
-                        *text = text.trim_matches(PHP_TRIM).nfc().collect();
-                        if text.is_empty() {
-                            return Err(Rejection::Failure(Failure::UnnamedSearch));
-                        }
+                        *text = stored_name(text)?;
                     }
                 }
                 "conditions" => {
@@ -55,6 +52,17 @@ impl SearchChange {
     pub fn into_fields(self) -> Map<String, Value> {
         self.fields
     }
+}
+
+fn stored_name(sent: &str) -> Result<String, Rejection> {
+    let name: String = sent.trim_matches(PHP_TRIM).nfc().collect();
+    if name.is_empty() {
+        return Err(Rejection::Failure(Failure::UnnamedSearch));
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(Rejection::Failure(Failure::SearchNameTooLong));
+    }
+    Ok(name)
 }
 
 fn check(name: &str, value: &Value) -> Result<(), Rejection> {
@@ -519,6 +527,27 @@ mod tests {
             let change =
                 attempt(mode, &with_name(tag("value", json!("x")), name)).expect("a valid name");
             assert_eq!(change.into_fields()["name"], composed, "{mode:?} {name:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_longer_than_the_limit_once_composed_fails_as_the_dataserver_does() {
+        let sent = format!(" {}a", "\u{fb2c}".repeat(85));
+        for (mode, body) in [
+            (Mode::New, with_name(tag("value", json!("x")), &sent)),
+            (Mode::Patch, json!({"name": sent})),
+        ] {
+            let rejection = rejection(mode, &body);
+            assert_eq!(rejection.class(), RejectionClass::InvalidInput, "{mode:?}");
+            assert_eq!(
+                rejection.departure(),
+                Some(Departure::DataserverFailure),
+                "{mode:?}"
+            );
+            assert_eq!(
+                rejection.message(),
+                "Search name cannot be longer than 255 characters"
+            );
         }
     }
 

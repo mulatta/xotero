@@ -51,6 +51,12 @@ impl Relations {
                 )));
             }
             if predicate.starts_with("mendeleyDB:") {
+                if object
+                    .as_array()
+                    .is_some_and(|objects| objects.iter().any(Value::is_array))
+                {
+                    return Err(Rejection::NestedRelationValue);
+                }
                 continue;
             }
             let uris: Vec<&Value> = match object {

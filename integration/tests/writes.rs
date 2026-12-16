@@ -2760,6 +2760,93 @@ async fn collection_and_search_writes_the_dataserver_fails_on_answer_400_and_sto
 }
 
 #[tokio::test]
+async fn writes_whose_stored_form_could_not_be_written_back_are_refused() {
+    let listing = listing_server().await;
+    let caller = Caller::new(&listing.server, &listing.key);
+    let wide = format!("{}a", "\u{fb2c}".repeat(85));
+    let composed: String = "\u{5e9}\u{5bc}\u{5c1}".repeat(85) + "a";
+    let nested = "Unexpected array in property 'relations'".to_owned();
+    let items = [
+        (
+            Method::POST,
+            "WBNW2222",
+            json!({"itemType": "book", "accessDate": "2020-02-31 10:00:00"}),
+            400,
+            "'accessDate' must be in ISO 8601 or UTC 'YYYY-MM-DD[ hh:mm:ss]' format or \
+             'CURRENT_TIMESTAMP' (2020-02-31 10:00:00)"
+                .to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "WBBK2222",
+            json!({"relations": {"mendeleyDB:documentUUID": ["x", ["y"]]}}),
+            400,
+            nested.clone(),
+        ),
+    ];
+    let collections = [
+        (
+            Method::POST,
+            "WBNW2222",
+            json!({"name": wide}),
+            413,
+            format!("Collection '{composed}' too long"),
+        ),
+        (
+            Method::PATCH,
+            "WBCL2222",
+            json!({"name": " \t"}),
+            400,
+            "Collection name cannot be empty".to_owned(),
+        ),
+        (
+            Method::PATCH,
+            "WBCL2222",
+            json!({"relations": {"mendeleyDB:remoteFolderUUID": [["x"]]}}),
+            400,
+            nested,
+        ),
+    ];
+    let searches = [(
+        Method::PATCH,
+        "WBSR2222",
+        json!({"name": format!(" {wide}")}),
+        400,
+        "Search name cannot be longer than 255 characters".to_owned(),
+    )];
+    for scope in Scope::BOTH {
+        let library = scope.library();
+        write_all(
+            &caller,
+            library,
+            "items",
+            &[("WBBK2222", json!({"itemType": "book", "title": "Kept"}))],
+        )
+        .await;
+        write_all(
+            &caller,
+            library,
+            "collections",
+            &[("WBCL2222", json!({"name": "Kept"}))],
+        )
+        .await;
+        write_all(
+            &caller,
+            library,
+            "searches",
+            &[(
+                "WBSR2222",
+                json!({"name": "Kept", "conditions": [{"condition": "tag", "operator": "is", "value": "x"}]}),
+            )],
+        )
+        .await;
+        refused_writes_store_nothing(&caller, library, "items", &items).await;
+        refused_writes_store_nothing(&caller, library, "collections", &collections).await;
+        refused_writes_store_nothing(&caller, library, "searches", &searches).await;
+    }
+}
+
+#[tokio::test]
 async fn a_long_collection_name_names_its_excerpt_in_the_failure() {
     let listing = listing_server().await;
     let caller = Caller::new(&listing.server, &listing.key);
