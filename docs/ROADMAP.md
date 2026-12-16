@@ -498,9 +498,11 @@ prototype branch and is not merged.
 - Before it sends a delete the collector writes a mark with a token on the
   key's queue row. An authorization for a marked key is refused with `503` and
   `Retry-After`, and a key that is only queued gets a new upload. [ADR
-  0007](adr/0007-bucket-verified-uploads.md) holds the rules. The pinned Web
-  Library does not retry that answer, so a patch that turns on the retry of
-  its API client for uploads follows step 7.
+  0007](adr/0007-bucket-verified-uploads.md) holds the rules. The `web-library`
+  package retries an upload authorization for 63 seconds, so an upload
+  during a deletion succeeds once the mark clears. A mark left by an
+  unanswered delete lasts until the next collector run, and the upload
+  still fails.
 
 #### What the upload model found
 

@@ -64,7 +64,8 @@ The upload change follows the
 7. Done. Objects are named by their MD5 and shared, and deleted by a
    mark and a token as
    [ADR 0007](adr/0007-bucket-verified-uploads.md) decides. A retired
-   key waits about an hour, until step 9 sets the body time.
+   key waits about an hour, until step 9 sets the body time. Web Library
+   retries a refused upload authorization for 63 seconds.
 8. Done with step 7. An upload of bytes that the deployment holds is
    answered without a transfer.
 9. Shorten the policy lifetime and set the cleanup margin from the

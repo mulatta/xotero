@@ -122,11 +122,14 @@ with `exists` and no transfer.
   the signed request has expired and a later run got a definite answer.
 - A file that was deleted and whose object still waits on the queue is
   uploaded again and not reused.
-- The pinned Web Library does not retry an upload authorization and does not
+- The pinned Web Library retries an upload authorization twice and does not
   read `Retry-After`. It has created the attachment item by then, so a `503`
-  leaves an item without a file and shows an error. A patch that turns on the
-  retry of its API client for uploads is planned. A client that reads
-  `Retry-After` needs none.
+  it gives up on leaves an item without a file and shows an error. The
+  `web-library` package patches it to retry six times, after 1, 2, 4, 8, 16
+  and 32 seconds, which covers the 50 seconds after signing. A mark that
+  outlasts them, because the delete got no answer, still fails the upload.
+  A client that reads `Retry-After` with a limit of at least 50 seconds needs
+  no patch.
 - The bound on a sent delete rests on the bucket's check of the signing time.
   The clocks of xotero and the bucket have to agree to within the margin, and
   xotero cannot enforce that.

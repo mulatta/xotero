@@ -682,6 +682,29 @@ seconds without any request between the registration and the download,
 which the second did not. Its cause was not traced. The time is spent in
 the browser and in the external services, so xotero changes nothing.
 
+### Upload authorization during a deletion
+
+xotero refuses an upload authorization with `503` and `Retry-After` while
+the stored object of the same bytes carries a deletion mark, at most 50
+seconds after the delete is signed. The pinned Web Library uses
+zotero-api-client 0.51.0, whose
+[defaults](https://github.com/zotero/web-library/blob/4cfa48994ab31c67c9fe10311c4abe57c0882188/src/js/constants/defaults.js)
+set `retry: 2`. It retries after 1 and 2 seconds and does not read
+`Retry-After`. It has created the attachment item by then, so an upload of
+the same bytes during a deletion left an item without a file and the error
+"Received error from Zotero server." The browser check reproduced this
+without the patch. zotero-api-client 0.54.0 reads `Retry-After` for `429`
+and `503` but does not retry when it exceeds `maxRetryAfter`, 30 seconds by
+default.
+
+The [package patch](../nix/patches/web-library-upload-retry.patch) sets
+`retry: 6` on the upload and PDF delta authorizations, 63 seconds of waiting
+in all. The [upload retry check](../nix/checks/nixos-web-library/upload_retry.py)
+seeds a mark and asserts that the upload registers once the collector
+clears it. Remove the patch when a Web Library release retries a `503`
+upload authorization for at least 50 seconds and the check passes without
+it.
+
 ### Attachment redirects
 
 The personal download fixtures used a group library path. The download
