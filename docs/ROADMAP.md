@@ -1178,9 +1178,9 @@ validated the same way.
   writes starved every other account, so writes now wait before they hold
   a body or a connection. See
   [ADR 0009](adr/0009-writes-wait-before-they-hold.md).
-- [ ] Hand out pool connections by account for reads. Under a read flood
-  another account's read waits about 190 ms for a connection. It needs a
-  store handle around the pool.
+- [x] Hand out pool connections by account. Under a read flood another
+  account's read waited about 190 ms for a connection and now waits about
+  5 ms. See [ADR 0010](adr/0010-pool-connections-by-account.md).
 - [ ] Count buffered request bytes per account. A write flood spread over
   12 libraries reached 3.9 GiB. Measure against parsed size.
 - [ ] Give each account a share of the export and upload slots.
@@ -1236,5 +1236,6 @@ validated the same way.
 | Own accounts and login, with a header credential on every request   | Accepted   | See ADR 0008. Decouples the UI from the API site                        |
 | Add no limit on requests in flight for alpha                        | Superseded | See ADR 0009. One account's writes starved every other account          |
 | Make writes wait before they hold a body or a connection            | Accepted   | See ADR 0009. Per-library turns by account, and no per-account cap      |
+| Hand out pool connections by account                                | Accepted   | See ADR 0010. One store handle owns the pool, stock sqlx                |
 | Reject item fields that the bundled schema lacks                    | Accepted   | Follows the dataserver and lets the API and schema be frozen later      |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |

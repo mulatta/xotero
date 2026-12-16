@@ -94,6 +94,10 @@ The test files under `integration/tests/` cover these API areas:
   lock, its failure count, and its removal on a password change
 - `verifiers.rs`: the bound on the wait for a password verifier on every
   route that checks or stores a password
+- `checkouts.rs`: pool connections handed out by account. Behind a flood of
+  slow reads that holds every connection, another account's read waits for
+  about one checkout, the acquire deadline still answers `503`, and a
+  waiter whose client left gives up its place
 - `write_admission.rs`: writes that wait before they read a body or take a
   connection. A flood from one account keeps one backend waiting in
   PostgreSQL, another account's read and write answer within a second, a
@@ -328,7 +332,8 @@ with request counts by route, status, duration, response size and pool
 wait. Each request leaves one `request` line with `method`, `path`,
 `route`, `status`, `duration_ms`, `bytes`, `pool_wait_ms` and `account`.
 The duration runs until the response head is ready. The pool wait is the
-time the request's task spent acquiring database connections. `account` is
+time the request waited for database connections, its place in the rotation
+by account included. `account` is
 the numeric id of the account the request authenticated as, or `none` when
 it presented no valid credential. A client that leaves
 first gives a `request canceled` line. A response with a `5xx` status
