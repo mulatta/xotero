@@ -439,6 +439,11 @@ pub async fn authenticate_access_token<'e>(
     .as_ref()
     .map(session_from_row)
     .transpose()
+    .inspect(|found| {
+        if let Some((_, principal)) = found {
+            crate::http::log::authenticated(principal.user_id);
+        }
+    })
 }
 
 pub async fn session_principal<'e>(

@@ -6,8 +6,11 @@ use reqwest::StatusCode;
 use crate::support::api::Response;
 use crate::support::ids::{ApiToken, Library};
 use crate::support::locks::{blocked_by, Holder};
-use crate::support::server::{DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER};
+use crate::support::server::{
+    DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER, OWNER_USERNAME,
+};
 use crate::support::services::Services;
+use crate::support::sessions::password_session;
 
 const KEY: &str = "request-log-key";
 const QUERY_SECRET: &str = "query-value-6f1c2e";
@@ -278,4 +281,89 @@ async fn a_request_the_client_abandons_still_leaves_a_line() {
         "{}",
         server.log()
     );
+}
+
+#[tokio::test]
+async fn each_line_names_the_authenticated_account_and_nothing_else_about_it() {
+    let key = ApiToken::new(KEY);
+    let server = server(config(&key)).await;
+    let api = server.api();
+    let library = Library::User(OWNER);
+    let owner = OWNER.to_string();
+
+    let items = library.path("/items");
+    let keyed = api.get(&items).key(&key).send().await;
+    assert_eq!(keyed.status, StatusCode::OK, "{keyed:?}");
+    assert_eq!(
+        only_line(&server, &items).field("account"),
+        Some(owner.as_str())
+    );
+
+    let session = password_session(&server, OWNER_USERNAME).await;
+    let collections = library.path("/collections");
+    let bearer = api.get(&collections).bearer(&session.access).send().await;
+    assert_eq!(bearer.status, StatusCode::OK, "{bearer:?}");
+    assert_eq!(
+        only_line(&server, &collections).field("account"),
+        Some(owner.as_str())
+    );
+
+    let keys = "/xotero/me/keys";
+    let listed = api.get(keys).bearer(&session.access).send().await;
+    assert_eq!(listed.status, StatusCode::OK, "{listed:?}");
+    assert_eq!(
+        only_line(&server, keys).field("account"),
+        Some(owner.as_str())
+    );
+
+    let searches = library.path("/searches");
+    let anonymous = api.get(&searches).send().await;
+    assert_eq!(anonymous.status, StatusCode::FORBIDDEN, "{anonymous:?}");
+    assert_eq!(only_line(&server, &searches).field("account"), Some("none"));
+
+    let tags = library.path("/tags");
+    let refused = api
+        .get(&tags)
+        .key(&ApiToken::new("not-a-known-key"))
+        .send()
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
+    assert_eq!(only_line(&server, &tags).field("account"), Some("none"));
+
+    let log = server.log();
+    assert!(!log.contains(session.access.as_str()), "{log}");
+}
+
+#[tokio::test]
+async fn an_abandoned_request_still_names_its_account() {
+    let key = ApiToken::new(KEY);
+    let server = server(config(&key)).await;
+    let api = server.api();
+    let settings = Library::User(OWNER).path("/settings");
+
+    let holder = Holder::begin(&server, "lock table setting in access exclusive mode");
+    let abandoned = api
+        .get(&settings)
+        .key(&key)
+        .timeout(Duration::from_millis(500));
+    let abandoned = tokio::spawn(async move { abandoned.try_send().await });
+    blocked_by(&server, holder.pid, &[]).await;
+    assert!(abandoned
+        .await
+        .expect("abandoned request ends")
+        .is_err_and(|error| error.is_timeout()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let lines = loop {
+        let lines = request_lines(&server, &settings);
+        if !lines.is_empty() || Instant::now() > deadline {
+            break lines;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    holder.rollback();
+    let [line] = &lines[..] else {
+        panic!("{settings}:\n{}", server.log());
+    };
+    assert_eq!(line.message, "request canceled");
+    assert_eq!(line.field("account"), Some(OWNER.to_string().as_str()));
 }

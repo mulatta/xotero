@@ -27,6 +27,7 @@ use crate::handlers::pages::{
 };
 use crate::http::access::{request_access_scope, request_library};
 use crate::http::headers::{if_modified_since, version_headers};
+use crate::http::log::authenticated;
 use crate::http::validation::{
     is_attachment_permission_path, is_group_discovery_path, is_public_metadata_path,
     path_group_data_id, path_user_id,
@@ -516,7 +517,10 @@ pub(crate) async fn log_and_auth(
     let context = if !is_bootstrap || is_public_metadata {
         match request_credential(&parts.headers) {
             Ok(Some(presented)) => match authenticate_request(&state, presented).await {
-                Ok(context) => Some(context),
+                Ok(context) => {
+                    authenticated(context.principal.user_id);
+                    Some(context)
+                }
                 Err(refusal) => return refusal.into_response(),
             },
             Ok(None) if is_public_metadata => None,
