@@ -373,7 +373,7 @@ NixOS module option.
 | Stream sockets that have not subscribed yet, answered with 503 when none is free | 256 | Fixed |
 | Subscribed stream sockets, closed with code 1013 when none is free | 128 | Fixed |
 | Subscribed stream sockets of one account, closed with code 4429 when it holds them all | 16 | Fixed |
-| Password hashing and verification at once | One for each available CPU, waited for without a deadline | Fixed |
+| Password hashing and verification at once | One for each available CPU, waited for 2 s, then 503 with `Retry-After: 2` | Fixed |
 | Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |

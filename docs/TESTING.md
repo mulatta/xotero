@@ -90,6 +90,8 @@ The test files under `integration/tests/` cover these API areas:
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
   logout and the login lock, a session as the credential on the data API,
   and the key, group, administration and account routes under a session
+- `verifiers.rs`: the bound on the wait for a password verifier on every
+  route that checks or stores a password
 - `invitations.rs`, `authorize.rs`, and `account_page.rs`: invitations, the
   login page with the authorization code and PKCE, the UI origin list, and
   the account page
