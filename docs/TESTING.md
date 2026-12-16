@@ -330,6 +330,15 @@ after setup. Compare an ordinary library with these proposed cases.
 Vary one dimension at a time. Keep these samples separate from the
 [existing browser baselines](#browser-journey-baselines).
 
+`nix run .#synthetic-library -- sandbox --seed 1 --shape small --out DIR`
+builds the library through the public API on a server of its own and
+records the seed, the shape, a digest of what the API returns and a
+summary of the request log by route. The same seed and shape give the
+same digest. `shapes` lists the named cases, and each varies one
+dimension of the small shape. `generate` fills a server that already
+runs. The record does not hold the client revision, so a browser run
+records that itself. Only the small shape has been run.
+
 ### Upload and write checks
 
 Typecheck each Quint model. Sample traces with `quint run` and explore

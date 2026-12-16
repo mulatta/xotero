@@ -130,11 +130,14 @@ have to collect its upload evidence again after the upload change.
 ### Additional checks before alpha
 
 1. The request log is done: each request logs its status, duration,
-   response size and pool wait. Collect [demo diagnostics](TESTING.md#demo-diagnostics) and
-   establish a small synthetic library. Reuse it for the Reader
-   investigation below.
-2. Scale the same generator to the large library and PDF cases after
-   recording the small case. Keep these runs outside routine PR checks.
+   response size and pool wait. The small
+   [synthetic library](TESTING.md#synthetic-library-checks) is done: a
+   generator builds it from a seed through the public API. Collect
+   [demo diagnostics](TESTING.md#demo-diagnostics) with it and reuse it
+   for the Reader investigation below.
+2. Run the generator's larger shapes for the large library and PDF
+   cases. The shapes are defined and none has run. Keep these runs
+   outside routine PR checks.
 3. Done, apart from the replay. Upload registration and retirement over
    shared keys are modelled in Quint. Replay the counterexamples in the
    sandbox once step 7 exists.
