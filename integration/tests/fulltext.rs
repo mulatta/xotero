@@ -6,7 +6,7 @@ use crate::support::fixtures::{
     bob, listing_server, send_fixture, with_recovery_key, BobKey, Scope,
 };
 use crate::support::ids::{ApiToken, LibraryVersion};
-use crate::support::locks::{blocked_by, Holder};
+use crate::support::locks::{blocked_by, queued_behind, Holder};
 use crate::support::seed::BOB;
 use crate::support::server::Server;
 use crate::support::write_report::{Outcome, WriteReport};
@@ -789,7 +789,7 @@ async fn full_text_put_waiting_behind_item_deletion_cannot_restore_deleted_text(
                 .await
         })
     };
-    blocked_by(server, delete_pid, &[&updated]).await;
+    queued_behind(server, delete_pid, &[&updated]).await;
     holder.commit();
     let deleted = deleted.await.expect("delete task");
     assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");

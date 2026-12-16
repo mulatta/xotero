@@ -3,6 +3,7 @@ use sqlx::{PgPool, Row};
 
 use super::audit::{append_group, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
+use super::writer::{LibraryTx, Turn, Writers};
 use crate::domain::{
     AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
 };
@@ -33,8 +34,8 @@ struct Binding {
 
 /// A live transaction, not an actor-ID capability. Its complete lock plan is
 /// fixed before taking positive authority rows, including list membership.
-pub struct GroupGuard<'a> {
-    tx: sqlx::Transaction<'a, sqlx::Postgres>,
+pub struct GroupGuard {
+    tx: LibraryTx,
     audit: AdminAudit,
     target: GroupTarget,
     session: Candidate,
@@ -52,13 +53,40 @@ pub async fn deny_group(
     tx.commit().await
 }
 
-pub async fn group_guard<'a>(
-    pool: &'a PgPool,
+async fn group_turn(
+    writers: &Writers,
+    caller: &AccessToken,
+    group: GroupId,
+) -> sqlx::Result<Option<Turn>> {
+    let mut conn = writers.pool().acquire().await?;
+    let Some(session) = Candidate::discover(&mut conn, caller).await? else {
+        return Ok(None);
+    };
+    let library: Option<i64> = sqlx::query_scalar("select library_id from groups where id=$1")
+        .bind(group.get())
+        .fetch_optional(&mut *conn)
+        .await?;
+    drop(conn);
+    let (Some(library), Some(account)) = (
+        library.and_then(LibraryId::new),
+        UserId::new(session.user()),
+    ) else {
+        return Ok(None);
+    };
+    writers.turn(library, account).await.map(Some)
+}
+
+pub async fn group_guard(
+    writers: &Writers,
     caller: &AccessToken,
     audit: &mut AdminAudit,
     mut target: GroupTarget,
-) -> sqlx::Result<Result<GroupGuard<'a>, GroupDenial>> {
-    let mut tx = pool.begin().await?;
+) -> sqlx::Result<Result<GroupGuard, GroupDenial>> {
+    let turn = match target.id.filter(|_| target.action.mutation()) {
+        Some(group) => group_turn(writers, caller, group).await?,
+        None => None,
+    };
+    let mut tx = writers.begin_library(turn).await?;
     let Some(session) = Candidate::discover(&mut tx, caller).await? else {
         append_group(&mut tx, audit, target, AuditOutcome::Denied).await?;
         tx.commit().await?;
@@ -221,7 +249,7 @@ pub async fn group_guard<'a>(
     Ok(Ok(guard))
 }
 
-impl GroupGuard<'_> {
+impl GroupGuard {
     async fn authorized(&mut self) -> sqlx::Result<Result<(), GroupDenial>> {
         if self.target.admin && !self.role_locked {
             return Ok(Err(GroupDenial::Unauthorized));

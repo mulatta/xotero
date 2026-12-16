@@ -9,6 +9,7 @@ use crate::domain::{
 
 use super::is_stored_file_attachment;
 use super::mutation_authority::{Credential, FileMode, Permission};
+use super::writer::WriterTx;
 use super::MutationProof;
 use crate::s3::{UPLOAD_BODY_SECONDS, UPLOAD_POLICY_SECONDS};
 
@@ -184,7 +185,7 @@ impl PendingUpload {
 }
 
 pub async fn upload_authorized(
-    pool: &PgPool,
+    writers: &super::Writers,
     access: LibraryAccess,
     context: &RequestContext,
     upload: &PendingUpload,
@@ -198,9 +199,9 @@ pub async fn upload_authorized(
         context,
         config,
     };
-    let mut tx = pool.begin().await?;
-    let allowed = proof
-        .lock_authority(&mut tx, Permission::File(FileMode::Write(Some(authorizer))))
+    let mut tx = proof.begin(writers).await?;
+    let allowed = tx
+        .lock_authority(Permission::File(FileMode::Write(Some(authorizer))))
         .await?
         .is_some();
     tx.rollback().await?;
@@ -227,11 +228,7 @@ pub async fn file_for_signing(
         context,
         config,
     };
-    if proof
-        .lock_authority(conn, Permission::File(FileMode::Read))
-        .await?
-        .is_none()
-    {
+    if proof.lock_read_authority(conn).await?.is_none() {
         return Ok(FileSigningOutcome::Denied);
     }
     // Separate statement after every authority/library wait sees the pointer
@@ -448,7 +445,7 @@ pub enum FileRegistration<'a> {
 
 impl FileRegistrationOutcome {
     pub async fn rename_existing(
-        pool: &PgPool,
+        writers: &super::Writers,
         proof: &MutationProof<'_>,
         item_key: &str,
         md5: &str,
@@ -460,9 +457,9 @@ impl FileRegistrationOutcome {
         if !matches!(proof.context.credential, RequestCredential::Session(_)) {
             return Ok(Self::Denied);
         }
-        let mut tx = pool.begin().await?;
-        let Some((_, current_version)) = proof
-            .lock_authority(&mut tx, Permission::File(FileMode::Write(None)))
+        let mut tx = proof.begin(writers).await?;
+        let Some((_, current_version)) = tx
+            .lock_authority(Permission::File(FileMode::Write(None)))
             .await?
         else {
             return Ok(Self::Denied);
@@ -530,7 +527,7 @@ impl FileRegistrationOutcome {
 /// its capability. Library serialization makes the file compare-and-swap safe
 /// for both existing rows and concurrent first uploads.
 pub async fn register_file(
-    pool: &PgPool,
+    writers: &super::Writers,
     token_hash: &[u8],
     item_key: &str,
     access: LibraryAccess,
@@ -538,18 +535,15 @@ pub async fn register_file(
     config: &Config,
     registration: FileRegistration<'_>,
 ) -> sqlx::Result<FileRegistrationOutcome> {
+    let proof = MutationProof {
+        access,
+        context,
+        config,
+    };
     let prepare = async {
-        let mut tx = pool.begin().await?;
-        let outcome = prepare_file_registration(
-            &mut tx,
-            token_hash,
-            item_key,
-            access,
-            context,
-            config,
-            &registration,
-        )
-        .await?;
+        let mut tx = proof.begin(writers).await?;
+        let outcome =
+            prepare_file_registration(&mut tx, token_hash, item_key, &registration).await?;
         Ok::<_, sqlx::Error>((tx, outcome))
     };
     let (tx, outcome) = match registration {
@@ -566,14 +560,14 @@ pub async fn register_file(
 }
 
 async fn prepare_file_registration(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut WriterTx<'_>,
     token_hash: &[u8],
     item_key: &str,
-    access: LibraryAccess,
-    context: &RequestContext,
-    config: &Config,
     registration: &FileRegistration<'_>,
 ) -> sqlx::Result<FileRegistrationOutcome> {
+    let MutationProof {
+        access, context, ..
+    } = *tx.proof();
     let library_id = access.library_id;
     let query = format!(
         "select {PENDING_UPLOAD_COLUMNS}, expires_at > now() as valid \
@@ -581,7 +575,7 @@ async fn prepare_file_registration(
     );
     let pending = sqlx::query(&query)
         .bind(token_hash)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
     let Some(pending) = pending else {
         return Ok(FileRegistrationOutcome::InvalidUpload);
@@ -591,7 +585,7 @@ async fn prepare_file_registration(
     if !valid {
         sqlx::query("update pending_uploads set state = 'discarded' where token_hash = $1")
             .bind(token_hash)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         return Ok(FileRegistrationOutcome::InvalidUpload);
     }
@@ -610,13 +604,8 @@ async fn prepare_file_registration(
     let Some(authorizer) = upload.authorizer(context) else {
         return Ok(FileRegistrationOutcome::Denied);
     };
-    let proof = MutationProof {
-        access,
-        context,
-        config,
-    };
-    let Some((_, current_version)) = proof
-        .lock_authority(tx, Permission::File(FileMode::Write(Some(authorizer))))
+    let Some((_, current_version)) = tx
+        .lock_authority(Permission::File(FileMode::Write(Some(authorizer))))
         .await?
     else {
         return Ok(FileRegistrationOutcome::Denied);
@@ -627,7 +616,7 @@ async fn prepare_file_registration(
     )
     .bind(library_id.get())
     .bind(item_key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     if item
         .as_ref()
@@ -635,48 +624,40 @@ async fn prepare_file_registration(
     {
         sqlx::query("update pending_uploads set state = 'discarded' where token_hash = $1")
             .bind(token_hash)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         return Ok(FileRegistrationOutcome::InvalidItem);
     }
     if let FileRegistration::PdfDelta { source, .. } = registration {
-        if file_meta(&mut *tx, library_id, item_key).await?.as_ref() != Some(*source) {
+        if file_meta(&mut **tx, library_id, item_key).await?.as_ref() != Some(*source) {
             return Ok(FileRegistrationOutcome::Conflict(current_version));
         }
     }
-    let current = current_file(&mut *tx, library_id, item_key).await?;
+    let current = current_file(tx, library_id, item_key).await?;
     if !precondition_holds(upload.expected_md5.as_deref(), current.as_ref()) {
         sqlx::query("update pending_uploads set state = 'discarded' where token_hash = $1")
             .bind(token_hash)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         return Ok(FileRegistrationOutcome::Conflict(current_version));
     }
-    lock_file_blobs(&mut *tx, &upload.blob_key, current.as_ref()).await?;
+    lock_file_blobs(tx, &upload.blob_key, current.as_ref()).await?;
     if matches!(registration, FileRegistration::PdfDelta { .. }) {
         let still_valid: bool = sqlx::query_scalar(
             "select expires_at > clock_timestamp() from pending_uploads where token_hash = $1",
         )
         .bind(token_hash)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         if !still_valid {
             return Ok(FileRegistrationOutcome::InvalidUpload);
         }
     }
     let version = current_version + 1;
-    publish_file(
-        &mut *tx,
-        library_id,
-        item_key,
-        version,
-        &upload,
-        current.as_ref(),
-    )
-    .await?;
+    publish_file(tx, library_id, item_key, version, &upload, current.as_ref()).await?;
     sqlx::query("delete from pending_uploads where token_hash = $1")
         .bind(token_hash)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     Ok(FileRegistrationOutcome::Done(version))
 }
@@ -774,15 +755,15 @@ pub enum UploadAuthorization {
 }
 
 pub async fn authorize_upload(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: &MutationProof<'_>,
     token_hash: &[u8],
     upload: &PendingUpload,
 ) -> sqlx::Result<UploadAuthorization> {
     let library_id = upload.library_id;
-    let mut tx = pool.begin().await?;
-    let Some((_, current_version)) = proof
-        .lock_authority(&mut tx, Permission::File(FileMode::Write(None)))
+    let mut tx = proof.begin(writers).await?;
+    let Some((_, current_version)) = tx
+        .lock_authority(Permission::File(FileMode::Write(None)))
         .await?
     else {
         return Ok(UploadAuthorization::Denied);

@@ -210,7 +210,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
             Err(status) => return deny_management(state, &audit, target, status).await,
         };
     }
-    let guard = match store::group_guard(&state.pool, &caller, &mut audit, target).await {
+    let guard = match store::group_guard(&state.writers, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial).into_response(),
         Err(error) => return database_failure(&error, management_failure),
@@ -288,7 +288,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
             Err(status) => return deny_management(state, &audit, target, status).await,
         },
     };
-    let guard = match store::group_guard(&state.pool, &caller, &mut audit, target).await {
+    let guard = match store::group_guard(&state.writers, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial).into_response(),
         Err(error) => return database_failure(&error, management_failure),

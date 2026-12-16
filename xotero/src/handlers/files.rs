@@ -104,7 +104,7 @@ pub(crate) async fn file_post(
             _ => return (StatusCode::BAD_REQUEST, "no uploaded bytes").into_response(),
         }
         let outcome = store::register_file(
-            &state.pool,
+            &state.writers,
             &token_hash,
             &key,
             access,
@@ -207,7 +207,7 @@ pub(crate) async fn file_post(
             config: &state.config,
         };
         return match store::FileRegistrationOutcome::rename_existing(
-            &state.pool,
+            &state.writers,
             &proof,
             &key,
             &md5,
@@ -304,7 +304,7 @@ pub(crate) async fn file_post(
         context: &context,
         config: &state.config,
     };
-    match store::authorize_upload(&state.pool, &proof, &key_hash(&token), &upload).await {
+    match store::authorize_upload(&state.writers, &proof, &key_hash(&token), &upload).await {
         Ok(store::UploadAuthorization::Issued) => {
             body["uploadKey"] = json!(token);
             Json(body).into_response()
@@ -500,7 +500,7 @@ pub(crate) async fn file_patch(
         .await;
         match result {
             Ok(Ok(true)) => match store::register_file(
-                &state.pool,
+                &state.writers,
                 &token_hash,
                 &key,
                 access,
@@ -770,7 +770,7 @@ async fn seal_upload(
         u64::try_from(upload.filesize).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
     let authorized = tokio::time::timeout_at(
         deadline,
-        store::upload_authorized(&state.pool, access, &context, &upload, &state.config),
+        store::upload_authorized(&state.writers, access, &context, &upload, &state.config),
     )
     .await
     .map_err(|_| StatusCode::REQUEST_TIMEOUT.into_response())?

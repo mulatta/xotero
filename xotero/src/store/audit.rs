@@ -10,7 +10,7 @@ pub(super) enum AuditOutcome {
 }
 
 pub(super) async fn append_group(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     audit: &AdminAudit,
     target: crate::domain::GroupTarget,
     outcome: AuditOutcome,
@@ -31,7 +31,7 @@ pub(super) async fn append_group(
     .bind(target.action.as_str())
     .bind(outcome)
     .bind(&audit.request_id)
-    .execute(&mut **tx)
+    .execute(tx)
     .await?;
     Ok(())
 }

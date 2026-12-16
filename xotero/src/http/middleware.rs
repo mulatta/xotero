@@ -498,6 +498,7 @@ pub(crate) async fn log_and_auth(
     }
 
     let mut selected_access = None;
+    let mut admitted = None;
     let is_public_metadata = is_public_metadata_path(&path)
         && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
     let is_bootstrap = is_public_metadata
@@ -561,6 +562,25 @@ pub(crate) async fn log_and_auth(
         if mutating && access.is_some_and(|access| !access.permissions.write) {
             return private((StatusCode::FORBIDDEN, "Write access denied").into_response());
         }
+        if let Some(access) = access.filter(|_| mutating) {
+            match state
+                .admission
+                .admit(context.principal.user_id, access.library_id)
+                .await
+            {
+                Ok(slot) => admitted = Some(slot),
+                Err(refusal) => {
+                    tracing::warn!(
+                        library = access.library_id.get(),
+                        reason = refusal.reason(),
+                        "write admission refused"
+                    );
+                    return private(
+                        (StatusCode::SERVICE_UNAVAILABLE, [(RETRY_AFTER, "1")]).into_response(),
+                    );
+                }
+            }
+        }
         selected_access = access;
         parts.extensions.insert(context);
     }
@@ -586,6 +606,7 @@ pub(crate) async fn log_and_auth(
         Some(access) => request_access_scope(access, next.run(request)).await,
         None => next.run(request).await,
     };
+    drop(admitted);
     private(response)
 }
 

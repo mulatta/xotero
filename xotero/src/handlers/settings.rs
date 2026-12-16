@@ -116,7 +116,7 @@ async fn apply_setting_edit(
     edit: SettingEdit,
 ) -> Response {
     match store::edit_setting(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context,
@@ -188,7 +188,7 @@ pub(crate) async fn settings_write(
     };
     let value: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     match store::write_settings(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context: &context,
@@ -223,7 +223,7 @@ pub(crate) async fn settings_delete(
     };
     let keys = csv_of(&params, "settingKey");
     match store::delete_settings(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context: &context,

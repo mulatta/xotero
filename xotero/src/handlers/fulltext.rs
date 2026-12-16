@@ -60,7 +60,7 @@ pub(crate) async fn fulltext_item_put(
 ) -> Response {
     let item = fulltext_put_payload(&headers, &body);
     match store::write_fulltext_item(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context: &context,
@@ -144,7 +144,7 @@ pub(crate) async fn fulltext_write(
             .into_response();
     }
     match store::write_fulltext(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context: &context,

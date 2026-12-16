@@ -437,6 +437,10 @@ async fn run(command: Command) {
             .map(crate::handlers::exports::Exporter::new)
             .map(Arc::new),
         config,
+        writers: store::Writers::new(pool.clone()),
+        admission: Arc::new(http::admission::Admission::new(
+            pool.options().get_acquire_timeout(),
+        )),
         pool,
         storage,
     };

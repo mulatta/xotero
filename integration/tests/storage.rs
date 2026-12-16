@@ -675,7 +675,7 @@ async fn overlapping_registrations_publish_one_candidate(
             server,
             holder.pid,
             fragment,
-            2,
+            if same_token { 2 } else { 1 },
             &[&requests[0], &requests[1]],
         )
         .await;

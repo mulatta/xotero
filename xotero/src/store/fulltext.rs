@@ -66,18 +66,14 @@ pub enum FulltextItemWrite {
 }
 
 pub async fn write_fulltext_item(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     key: &str,
     item: Option<&Value>,
 ) -> sqlx::Result<Outcome<FulltextItemWrite>> {
     let library_id = proof.access.library_id;
-    let mut tx = pool.begin().await?;
-    if proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-        .is_none()
-    {
+    let mut tx = proof.begin(writers).await?;
+    if tx.lock_authority(Permission::LibraryWrite).await?.is_none() {
         return Ok(Outcome::Denied);
     }
     let indexable: bool = sqlx::query_scalar(
@@ -115,18 +111,14 @@ pub struct FulltextBatchReport {
 }
 
 pub async fn write_fulltext(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     batch: Vec<Value>,
     expected: i64,
 ) -> sqlx::Result<Outcome<(i64, FulltextBatchReport)>> {
     let library_id = proof.access.library_id;
-    let mut tx = pool.begin().await?;
-    if proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-        .is_none()
-    {
+    let mut tx = proof.begin(writers).await?;
+    if tx.lock_authority(Permission::LibraryWrite).await?.is_none() {
         return Ok(Outcome::Denied);
     }
     let current = match no_change(&mut tx, library_id, Some(expected)).await? {

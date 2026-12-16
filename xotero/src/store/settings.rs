@@ -87,17 +87,14 @@ pub(crate) enum SettingEditResult {
 }
 
 pub(crate) async fn edit_setting(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     key: &str,
     edit: SettingEdit,
 ) -> sqlx::Result<SettingEditResult> {
     let library_id = proof.access.library_id;
-    let mut tx = pool.begin().await?;
-    let Some((access, _)) = proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-    else {
+    let mut tx = proof.begin(writers).await?;
+    let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(SettingEditResult::Denied);
     };
     let current = setting(&mut *tx, library_id, key).await?;
@@ -215,17 +212,14 @@ async fn remove_setting(
 }
 
 pub async fn write_settings(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     body: Value,
     expected: Option<i64>,
 ) -> sqlx::Result<Result<Outcome<i64>, String>> {
     let library_id = proof.access.library_id;
-    let mut tx = pool.begin().await?;
-    let Some((access, _)) = proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-    else {
+    let mut tx = proof.begin(writers).await?;
+    let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(Ok(Outcome::Denied));
     };
     if body.as_object().is_some_and(|entries| {
@@ -282,17 +276,14 @@ fn library_kind(access: LibraryAccess) -> LibraryKind {
 }
 
 pub async fn delete_settings(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     keys: &[String],
     expected: Option<i64>,
 ) -> sqlx::Result<Outcome<i64>> {
     let library_id = proof.access.library_id;
-    let mut tx = pool.begin().await?;
-    let Some((access, _)) = proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-    else {
+    let mut tx = proof.begin(writers).await?;
+    let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(Outcome::Denied);
     };
     if keys

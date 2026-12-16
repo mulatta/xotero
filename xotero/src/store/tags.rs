@@ -1,4 +1,4 @@
-use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{PgConnection, Postgres, QueryBuilder, Row};
 
 use crate::{domain::LibraryId, query::TagQuery};
 
@@ -121,18 +121,14 @@ pub async fn tags(
 }
 
 pub async fn delete_tags(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     tags: &[String],
     expected: Option<i64>,
 ) -> sqlx::Result<Outcome<i64>> {
     let library_id = proof.access.library_id;
-    let mut tx = pool.begin().await?;
-    if proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-        .is_none()
-    {
+    let mut tx = proof.begin(writers).await?;
+    if tx.lock_authority(Permission::LibraryWrite).await?.is_none() {
         return Ok(Outcome::Denied);
     }
     if tags.is_empty() {

@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
+use super::writer::WriterTx;
 use crate::config::Config;
 use crate::domain::{
     ApiKeyId, LibraryAccess, LibraryId, Permissions, Principal, RequestContext, RequestCredential,
@@ -92,10 +93,26 @@ impl Credential<'_> {
     }
 }
 
+impl WriterTx<'_> {
+    pub(super) async fn lock_authority(
+        &mut self,
+        permission: Permission<'_>,
+    ) -> sqlx::Result<Option<(LibraryAccess, i64)>> {
+        self.proof().lock(self, permission).await
+    }
+}
+
 impl MutationProof<'_> {
+    pub(super) async fn lock_read_authority(
+        &self,
+        conn: &mut PgConnection,
+    ) -> sqlx::Result<Option<(LibraryAccess, i64)>> {
+        self.lock(conn, Permission::File(FileMode::Read)).await
+    }
+
     /// Discovery supplies lock candidates only. Rebinding discovered identities
     /// fails closed rather than acquiring an earlier library lock out of order.
-    pub(super) async fn lock_authority(
+    async fn lock(
         &self,
         conn: &mut PgConnection,
         permission: Permission<'_>,

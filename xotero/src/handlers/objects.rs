@@ -107,7 +107,7 @@ pub(crate) async fn write_one(
         Err((status, message)) => return error(status, message),
     };
     match store::write_one(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context,
@@ -845,7 +845,7 @@ pub(crate) async fn write(
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
     match store::write(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context,
@@ -888,7 +888,7 @@ pub(crate) async fn delete(
     let keys = csv_of(&params, &format!("{kind}Key"));
     let access = request_access();
     match store::delete(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access,
             context,

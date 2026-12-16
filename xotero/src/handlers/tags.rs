@@ -131,7 +131,7 @@ pub(crate) async fn tags_delete(
         })
         .unwrap_or_default();
     match store::delete_tags(
-        &state.pool,
+        &state.writers,
         store::MutationProof {
             access: request_access(),
             context: &context,

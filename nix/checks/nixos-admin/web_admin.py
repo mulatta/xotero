@@ -1023,8 +1023,6 @@ try:
                 extra=[("If-Match", '"' + str(version) + '"')],
             ),
         ]
-        # PostgreSQL's tuple queue may place the second waiter behind the
-        # first. Both must be observed in the exact blocker's lock graph.
         graph = f"""with recursive waiters(pid) as (
                 select pid from pg_stat_activity where {blocker.info.backend_pid}=any(pg_blocking_pids(pid))
                 union select a.pid from pg_stat_activity a join waiters w
@@ -1040,8 +1038,8 @@ try:
                         exit when (select count(*) from ("""
                     + graph
                     + """) edges
-                            where query='select id from library where id=$1 for update' and wait_event_type='Lock')=2;
-                        if clock_timestamp()>deadline then raise exception 'missing two transition library waiters'; end if;
+                            where query='select id from library where id=$1 for update' and wait_event_type='Lock')=1;
+                        if clock_timestamp()>deadline then raise exception 'missing the transition library waiter'; end if;
                         perform pg_stat_clear_snapshot();
                         end loop; end$$"""
                 )
@@ -1058,7 +1056,10 @@ try:
                 ),
                 flush=True,
             )
-        assert len(transition_edges) == 2, transition_edges
+        time.sleep(0.3)
+        assert not any(future.done() for future in futures), futures
+        transition_edges = sql(graph)
+        assert len(transition_edges) == 1, transition_edges
         blocker.commit()
         statuses = [future.result(timeout=25)[0] for future in futures]
     assert statuses.count(204) == 1 and all(
@@ -2320,7 +2321,15 @@ try:
             f"/groups/{gid}/items/PENDNG22/file",
             urllib.parse.urlencode({"upload": pending}),
         )
-        wait_edge(deleting_pid)
+        time.sleep(0.3)
+        assert not registration.done()
+        assert (
+            sql(
+                "select pid from pg_stat_activity where %s=any(pg_blocking_pids(pid))",
+                (deleting_pid,),
+            )
+            == []
+        )
         blocker.commit()
         assert deletion.result(timeout=25)[0] == 204
         assert registration.result(timeout=25)[0] in (403, 404)

@@ -21,6 +21,7 @@ mod retirements;
 mod settings;
 mod tags;
 mod versions;
+mod writer;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
     authenticate_access_token, authorize_login, change_password, exchange_code, live_sessions,
@@ -62,6 +63,7 @@ pub(crate) use settings::{edit_setting, setting, SettingEdit, SettingEditResult}
 pub use tags::{collection_exists, delete_tags, tags};
 pub(super) use versions::version_map;
 pub use versions::{current_version, deleted};
+pub use writer::Writers;
 
 pub enum Outcome<T> {
     Done(T),

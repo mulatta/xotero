@@ -7,6 +7,7 @@ use super::server::Server;
 use super::services::Session;
 
 const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const TURN_SETTLE: Duration = Duration::from_millis(300);
 
 pub struct Holder {
     session: Session,
@@ -83,6 +84,21 @@ pub async fn lock_waiters(
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+pub async fn queued_behind(server: &Server<'_>, blocker: i32, requests: &[&JoinHandle<Response>]) {
+    tokio::time::sleep(TURN_SETTLE).await;
+    assert!(
+        requests.iter().all(|request| !request.is_finished()),
+        "a request answered while backend {blocker} held its library turn"
+    );
+    let rows = server.sql(&format!(
+        "select pid from pg_stat_activity where {blocker} = any(pg_blocking_pids(pid))"
+    ));
+    assert!(
+        rows.is_empty(),
+        "a request waited in PostgreSQL behind {blocker} instead of for its library turn: {rows:?}"
+    );
 }
 
 pub async fn blocked_by(

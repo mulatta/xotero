@@ -49,6 +49,8 @@ use crate::s3;
 pub(crate) struct AppState {
     pub(crate) config: Arc<Config>,
     pub(crate) pool: PgPool,
+    pub(crate) writers: crate::store::Writers,
+    pub(crate) admission: Arc<crate::http::admission::Admission>,
     pub(crate) stream: Option<Arc<crate::stream::Stream>>,
     pub(crate) storage: Arc<s3::Storage>,
     pub(crate) uploads: Arc<tokio::sync::Semaphore>,
@@ -535,12 +537,17 @@ mod body_tests {
             translation_addr: None,
             streaming: false,
         };
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/test")
+            .unwrap();
         AppState {
             config: Arc::new(config),
             stream: None,
-            pool: sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy("postgres://localhost/test")
-                .unwrap(),
+            writers: crate::store::Writers::new(pool.clone()),
+            admission: Arc::new(crate::http::admission::Admission::new(
+                pool.options().get_acquire_timeout(),
+            )),
+            pool,
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
             request_bodies: Arc::new(tokio::sync::Semaphore::new(1024 * 1024 * 1024)),

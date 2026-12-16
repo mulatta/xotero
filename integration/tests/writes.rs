@@ -7,7 +7,7 @@ use crate::support::fixtures::{
     bob, listing_server, seed_listing, with_recovery_key, BobKey, Scope,
 };
 use crate::support::ids::{ApiToken, Library, LibraryId};
-use crate::support::locks::{blocked_by, Holder};
+use crate::support::locks::{blocked_by, queued_behind, Holder};
 use crate::support::s3_stub::{Event, Stage, StorageRelay};
 use crate::support::seed::{self, BOB, GROUP};
 use crate::support::server::{Keys, Server, ServerConfig};
@@ -3865,7 +3865,7 @@ async fn hierarchy_delete_enforces_grants_and_cleans_descendants_in_one_version(
     };
     let delete_pid = blocked_by(server, holder.pid, &[&deleted, &registration]).await;
     relay.release(Stage::Head, &staged);
-    blocked_by(server, delete_pid, &[&registration]).await;
+    queued_behind(server, delete_pid, &[&registration]).await;
     assert_eq!(
         server.sql(&format!(
             "select state from pending_uploads where blob_key = '{staged}'"

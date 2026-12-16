@@ -1432,17 +1432,14 @@ fn updated_data(
 }
 
 pub async fn write(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     kind: &str,
     batch: Vec<Result<BatchObject, BatchFailure>>,
     expected: Option<i64>,
 ) -> sqlx::Result<ObjectMutation<BatchWrite>> {
-    let mut tx = pool.begin().await?;
-    let Some((access, _)) = proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-    else {
+    let mut tx = proof.begin(writers).await?;
+    let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(ObjectMutation::Denied);
     };
     let library_id = access.library_id;
@@ -1688,18 +1685,15 @@ pub async fn write(
 }
 
 pub async fn delete(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     kind: &str,
     keys: &[String],
     expected: Option<i64>,
 ) -> sqlx::Result<ObjectMutation<i64>> {
     let library_id = proof.access.library_id;
-    let mut tx = pool.begin().await?;
-    let Some((access, _)) = proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-    else {
+    let mut tx = proof.begin(writers).await?;
+    let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(ObjectMutation::Denied);
     };
     if keys.is_empty() {
@@ -1725,7 +1719,7 @@ pub async fn delete(
 }
 
 pub async fn write_one(
-    pool: &PgPool,
+    writers: &super::Writers,
     proof: super::MutationProof<'_>,
     kind: ListKind,
     key: ObjectKey,
@@ -1735,11 +1729,8 @@ pub async fn write_one(
         Conflict, Denied, Done, FileWriteDenied, Missing, MissingVersion, Rejected,
     };
 
-    let mut tx = pool.begin().await?;
-    let Some((access, _)) = proof
-        .lock_authority(&mut tx, Permission::LibraryWrite)
-        .await?
-    else {
+    let mut tx = proof.begin(writers).await?;
+    let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(Denied);
     };
     let library_id = access.library_id;
