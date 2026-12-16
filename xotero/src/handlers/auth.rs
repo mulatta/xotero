@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::{
     body::Bytes,
     extract::{rejection::JsonRejection, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -13,7 +13,9 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-use crate::domain::{AccessToken, AuthorizationCode, CodeVerifier, InvitationToken, RefreshToken};
+use crate::domain::{
+    AccessToken, AuthorizationCode, CodeVerifier, DeviceToken, InvitationToken, RefreshToken,
+};
 use crate::error::database_failure;
 use crate::store::{self, Pair, Renewal};
 use crate::{password, AppState};
@@ -23,6 +25,8 @@ pub(crate) const REFRESH_PATH: &str = "/xotero/auth/refresh";
 pub(crate) const LOGOUT_PATH: &str = "/xotero/auth/logout";
 pub(crate) const ACCEPT_PATH: &str = "/xotero/auth/accept";
 pub(crate) const TOKEN_PATH: &str = "/xotero/auth/token";
+const DEVICE_COOKIE: &str = "xotero_device";
+const DEVICE_COOKIE_PATH: &str = "/xotero";
 
 static VERIFIERS: LazyLock<Semaphore> = LazyLock::new(|| {
     Semaphore::new(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
@@ -114,6 +118,31 @@ fn issued(pair: &Pair, lifetimes: &store::Lifetimes) -> Response {
     .into_response()
 }
 
+pub(crate) fn presented_device(headers: &HeaderMap) -> Option<DeviceToken> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter(|(name, _)| *name == DEVICE_COOKIE)
+        .find_map(|(_, value)| DeviceToken::parse(value))
+}
+
+pub(crate) fn trusted(mut response: Response, device: &DeviceToken) -> Response {
+    let cookie = format!(
+        "{DEVICE_COOKIE}={}; Path={DEVICE_COOKIE_PATH}; Max-Age={}; HttpOnly; Secure; \
+         SameSite=Strict",
+        device.as_str(),
+        store::DEVICE_SECONDS,
+    );
+    let Ok(cookie) = HeaderValue::from_str(&cookie) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response
+}
+
 pub(crate) struct Verifier {
     _permit: SemaphorePermit<'static>,
 }
@@ -147,14 +176,16 @@ pub(crate) fn busy() -> Response {
 
 pub(crate) async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     request: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Response {
     let Ok(Json(request)) = request else {
         return malformed();
     };
-    let Ok(pair) = new_pair() else {
+    let (Ok(pair), Ok(fresh)) = (new_pair(), DeviceToken::issue()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let presented = presented_device(&headers);
     let Some(verifier) = Verifier::acquire().await else {
         return busy();
     };
@@ -164,11 +195,15 @@ pub(crate) async fn login(
         &request.username,
         request.remember,
         &pair,
+        store::Device {
+            presented: presented.as_ref(),
+            fresh: &fresh,
+        },
         |stored| async move { verifier.matches(candidate, stored).await },
     )
     .await
     {
-        Ok(Some(lifetimes)) => issued(&pair, &lifetimes),
+        Ok(Some((lifetimes, device))) => trusted(issued(&pair, &lifetimes), device),
         Ok(None) => login_refused(),
         Err(error) => failure("password login", &error),
     }

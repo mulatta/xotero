@@ -5,6 +5,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from credentials import device_cookie
 from origin_links import chromium_launch_options
 from playwright.sync_api import Browser, Page, expect, sync_playwright
 from session_journeys import (
@@ -230,7 +231,7 @@ def run(browser: Browser, report: dict[str, object], network: Network) -> None:
 
     network.settle()
     for context, opened in ((first, page), (second, other)):
-        assert context.cookies() == [], context.cookies()
+        device_cookie(context, API)
         assert opened.evaluate("() => localStorage.length") == 0
 
 

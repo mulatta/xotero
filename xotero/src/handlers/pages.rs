@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use axum::{
     body::Bytes,
     extract::{RawQuery, State},
-    http::{header, HeaderName, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 
 use crate::config::{Config, RedirectUri};
-use crate::domain::{AuthorizationCode, CodeChallenge};
+use crate::domain::{AuthorizationCode, CodeChallenge, DeviceToken};
 use crate::handlers::auth::{self, form_fields};
 use crate::store;
 use crate::AppState;
@@ -222,7 +222,11 @@ fn returned(authorization: &Authorization, code: &AuthorizationCode) -> Response
     )
 }
 
-pub(crate) async fn login(State(state): State<AppState>, body: Bytes) -> Response {
+pub(crate) async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let Some((authorization, mut fields)) = form_fields(&body).and_then(|fields| {
         authorization(&state.config, &fields).map(|authorization| (authorization, fields))
     }) else {
@@ -238,9 +242,10 @@ pub(crate) async fn login(State(state): State<AppState>, body: Bytes) -> Respons
     let Some(verifier) = auth::Verifier::acquire().await else {
         return login_page(Attempt::Unchecked, &authorization, &username, remember);
     };
-    let Ok(code) = AuthorizationCode::issue() else {
+    let (Ok(code), Ok(fresh)) = (AuthorizationCode::issue(), DeviceToken::issue()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let presented = auth::presented_device(&headers);
     let grant = store::CodeGrant {
         code: &code,
         redirect_uri: authorization.redirect.as_str(),
@@ -251,12 +256,16 @@ pub(crate) async fn login(State(state): State<AppState>, body: Bytes) -> Respons
         &username,
         remember,
         grant,
+        store::Device {
+            presented: presented.as_ref(),
+            fresh: &fresh,
+        },
         |stored| async move { verifier.matches(candidate, stored).await },
     )
     .await
     {
-        Ok(true) => returned(&authorization, &code),
-        Ok(false) => login_page(Attempt::Refused, &authorization, &username, remember),
+        Ok(Some(device)) => auth::trusted(returned(&authorization, &code), device),
+        Ok(None) => login_page(Attempt::Refused, &authorization, &username, remember),
         Err(error) => auth::failure("authorize login", &error),
     }
 }

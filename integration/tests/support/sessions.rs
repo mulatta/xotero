@@ -1,7 +1,7 @@
 use reqwest::StatusCode;
 use serde_json::json;
 
-use super::api::{Api, Response};
+use super::api::{Api, Request, Response};
 use super::ids::ApiToken;
 use super::server::Server;
 
@@ -81,4 +81,51 @@ pub async fn log_out(api: &Api, pair: &Pair) {
         .send()
         .await;
     assert_eq!(response.status, StatusCode::NO_CONTENT, "{response:?}");
+}
+
+pub const DEVICE_COOKIE: &str = "xotero_device";
+
+pub fn device_cookie(response: &Response) -> String {
+    let set: Vec<&str> = response
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().expect("ASCII Set-Cookie"))
+        .collect();
+    assert_eq!(set.len(), 1, "{response:?}");
+    let mut parts = set[0].split("; ");
+    let (name, token) = parts
+        .next()
+        .and_then(|pair| pair.split_once('='))
+        .unwrap_or_else(|| panic!("{}", set[0]));
+    assert_eq!(name, DEVICE_COOKIE, "{}", set[0]);
+    let hex = token
+        .strip_prefix("xod")
+        .unwrap_or_else(|| panic!("{}", set[0]));
+    assert_eq!(hex.len(), 64, "{}", set[0]);
+    assert!(
+        hex.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "{}",
+        set[0]
+    );
+    let mut attributes: Vec<&str> = parts.collect();
+    attributes.sort_unstable();
+    assert_eq!(
+        attributes,
+        [
+            "HttpOnly",
+            "Max-Age=15552000",
+            "Path=/xotero",
+            "SameSite=Strict",
+            "Secure"
+        ],
+        "{}",
+        set[0]
+    );
+    token.to_owned()
+}
+
+pub fn with_device(request: Request, token: &str) -> Request {
+    request.header("Cookie", &format!("{DEVICE_COOKIE}={token}"))
 }

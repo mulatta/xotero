@@ -20,10 +20,10 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "c69ae96fbf552072509e3f6799451ec100b7d013d04c76073babe37c7c3d86941b"
-    "4934bafe95e2836a4b8663f2473c67"
+    "037c294575e16df8ee0c07e3aff5b996d5912ab48c898f3cffc0411811a7e9c51f"
+    "4f004ac0e6f3fecdd583045f0f827b"
 )
-catalog_checksum = "3dd21dc5a8e61b3228d30e41109eb728945250c96f1e698cc99d0e698a81c613"
+catalog_checksum = "d1b0ecdb53d50335184606d13634b3d10188f6f7bf90ddb9c48f08f7001c5a34"
 init_password_file = "/tmp/xotero-init-password"
 init_args = (
     "init",

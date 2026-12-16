@@ -27,6 +27,7 @@ from credentials import (
     api_path,
     check_read,
     check_write,
+    device_cookie,
     fetch_head_in_page,
     fetch_in_page,
     json_body,
@@ -520,7 +521,7 @@ try:
         }
         assert upstream_config["apiKey"] == "xotero-session"
         assert upstream_config["streamingApiUrl"] == stream_url
-        assert not context.cookies()
+        device_cookie(context, api_origin)
         response = listing.value
         assert response.ok, (response.url, response.status, response.text())
         assert response.headers["cache-control"] == "no-store"

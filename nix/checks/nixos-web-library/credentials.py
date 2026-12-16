@@ -3,11 +3,19 @@ import json
 import re
 import ssl
 import subprocess
+import time
 import urllib.request
 from typing import Any, TypedDict
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import APIResponse, Locator, Page, Request, expect
+from playwright.sync_api import (
+    APIResponse,
+    BrowserContext,
+    Locator,
+    Page,
+    Request,
+    expect,
+)
 
 Proof = str
 
@@ -27,6 +35,9 @@ FORGED_PROOF: Proof = "xoa" + "0" * 64
 PROOF_REFUSED = 401
 UNSIGNED_REFUSED = 403
 INVALID_TOKEN = 'Bearer error="invalid_token"'
+DEVICE_COOKIE = "xotero_device"
+DEVICE_TOKEN = re.compile(r"xod[0-9a-f]{64}")
+DEVICE_SECONDS = 180 * 24 * 60 * 60
 TLS = ssl.create_default_context(cafile="/run/web-library-tls/ca.pem")
 
 _tokens: dict[Page, Proof] = {}
@@ -258,6 +269,30 @@ def _bearer(headers: dict[str, str]) -> Proof:
     scheme, _, token = headers["authorization"].partition(" ")
     assert scheme == "Bearer" and token.startswith("xoa"), headers["authorization"]
     return token
+
+
+def device_cookie(context: BrowserContext, api_origin: str) -> None:
+    cookies = context.cookies()
+    names = [cookie["name"] for cookie in cookies]
+    assert names == [DEVICE_COOKIE], names
+    cookie = cookies[0]
+    assert DEVICE_TOKEN.fullmatch(cookie["value"])
+    attributes = (
+        cookie["domain"],
+        cookie["path"],
+        cookie["httpOnly"],
+        cookie["secure"],
+        cookie["sameSite"],
+    )
+    assert attributes == (
+        urlsplit(api_origin).hostname,
+        "/xotero",
+        True,
+        True,
+        "Strict",
+    ), attributes
+    left = cookie["expires"] - time.time()
+    assert DEVICE_SECONDS - 3600 < left <= DEVICE_SECONDS, left
 
 
 def check_read(request: Request, api_origin: str) -> None:

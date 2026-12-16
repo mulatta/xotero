@@ -10,7 +10,7 @@ use crate::support::fixtures::Fixture;
 use crate::support::ids::ApiToken;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER, OWNER_USERNAME};
 use crate::support::services::Services;
-use crate::support::sessions::{set_password, PASSWORD};
+use crate::support::sessions::{device_cookie, set_password, with_device, PASSWORD};
 
 const AUTHORIZE: &str = "/xotero/auth/authorize";
 const TOKEN: &str = "/xotero/auth/token";
@@ -205,7 +205,7 @@ fn redirected_code(response: &Response) -> String {
     assert_eq!(response.status, StatusCode::SEE_OTHER, "{response:?}");
     assert_eq!(response.header("cache-control"), Some("no-store"));
     assert_eq!(response.header("referrer-policy"), Some("no-referrer"));
-    assert_eq!(response.header("set-cookie"), None);
+    device_cookie(response);
     let location = Url::parse(response.header("location").expect("location")).unwrap();
     assert_eq!(
         format!(
@@ -535,6 +535,58 @@ async fn a_refused_login_shows_the_same_page_and_counts_toward_the_lock() {
         .await,
     );
     pair(&exchanged(&api, &code).await, DAY);
+}
+
+#[tokio::test]
+async fn a_device_cookie_lets_the_owner_through_the_login_page_while_locked() {
+    let server = listed().await;
+    let api = server.api();
+    let fields = login_form(&body(&page(&api, &request()).await));
+    let owner = [("username", OWNER_USERNAME), ("password", PASSWORD)];
+    let wrong = [("username", OWNER_USERNAME), ("password", "wrong password")];
+    let first = submit(&api, &fields, &owner).await;
+    let device = device_cookie(&first);
+    redirected_code(&first);
+
+    for _ in 0..5 {
+        let refused = submit(&api, &fields, &wrong).await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
+    }
+    let locked = submit(&api, &fields, &owner).await;
+    assert_eq!(locked.status, StatusCode::UNAUTHORIZED, "{locked:?}");
+    served_page(&locked, LOGIN_POLICY);
+
+    let mut form: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    form.extend_from_slice(&wrong);
+    let trusted_wrong = with_device(api.post(AUTHORIZE).form(&form), &device)
+        .send()
+        .await;
+    assert_eq!(trusted_wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(served_page(&trusted_wrong, LOGIN_POLICY), body(&locked));
+    assert_eq!(
+        server.sql(&format!(
+            "select failures from trusted_devices where token_hash = sha256('{device}'::bytea)"
+        )),
+        "1"
+    );
+
+    form.truncate(fields.len());
+    form.extend_from_slice(&owner);
+    let through = with_device(api.post(AUTHORIZE).form(&form), &device)
+        .send()
+        .await;
+    assert_eq!(device_cookie(&through), device);
+    let code = redirected_code(&through);
+    pair(&exchanged(&api, &code).await, DAY);
+    assert_eq!(
+        server.sql(&format!(
+            "select locked_until > now() from users where id = {OWNER}"
+        )),
+        "t"
+    );
 }
 
 #[tokio::test]

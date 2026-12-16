@@ -91,12 +91,19 @@ impl TokenKind for Code {
     const PREFIX: &'static str = "xoc";
 }
 
+pub enum Device {}
+
+impl TokenKind for Device {
+    const PREFIX: &'static str = "xod";
+}
+
 pub struct Token<K>(String, std::marker::PhantomData<K>);
 
 pub type AccessToken = Token<Access>;
 pub type RefreshToken = Token<Refresh>;
 pub type InvitationToken = Token<Invitation>;
 pub type AuthorizationCode = Token<Code>;
+pub type DeviceToken = Token<Device>;
 
 impl<K: TokenKind> Token<K> {
     pub fn issue() -> std::io::Result<Self> {

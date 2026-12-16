@@ -7,6 +7,7 @@ use crate::support::server::{
     Keys, Server, ServerConfig, Uninitialized, OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_USERNAME,
 };
 use crate::support::services::Services;
+use crate::support::sessions::device_cookie;
 
 const LOGIN: &str = "/xotero/auth/login";
 const REFRESH: &str = "/xotero/auth/refresh";
@@ -92,8 +93,13 @@ fn token(value: &Value, prefix: &str) -> String {
 
 fn issued(response: &Response, refresh_lifetime: i64) -> Pair {
     assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    device_cookie(response);
+    handed(response, refresh_lifetime)
+}
+
+fn handed(response: &Response, refresh_lifetime: i64) -> Pair {
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
     assert_eq!(response.header("cache-control"), Some("no-store"));
-    assert_eq!(response.header("set-cookie"), None);
     let body = response.json();
     assert_eq!(body["accessTokenExpiresIn"], 600, "{body}");
     assert_eq!(body["refreshTokenExpiresIn"], refresh_lifetime, "{body}");
@@ -111,12 +117,14 @@ fn renewed(response: &Response, remaining: i64) -> Pair {
         (remaining - 60..=remaining).contains(&left),
         "{left} of {remaining}"
     );
-    issued(response, left)
+    assert_eq!(response.header("set-cookie"), None);
+    handed(response, left)
 }
 
 fn refused(response: &Response) {
     assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{response:?}");
     assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(response.header("set-cookie"), None);
 }
 
 fn audited(server: &Server<'_>, action: &str, outcome: &str) -> String {

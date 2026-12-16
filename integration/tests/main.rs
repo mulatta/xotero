@@ -6,6 +6,7 @@ mod bucket_contract;
 mod collection_hierarchy;
 mod concurrent_writes;
 mod cors;
+mod devices;
 mod file_contracts;
 mod files;
 mod fulltext;

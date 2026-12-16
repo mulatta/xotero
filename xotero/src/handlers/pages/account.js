@@ -52,8 +52,8 @@ function when(text) {
 
 function send(path, init = {}) {
   return fetch(path, {
-    ...init,
     credentials: "omit",
+    ...init,
     cache: "no-store",
     redirect: "error",
     referrerPolicy: "no-referrer",
@@ -371,6 +371,7 @@ async function changePassword() {
   }
   const response = await call("/xotero/me/password", {
     method: "POST",
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       currentPassword: fields.current.value,

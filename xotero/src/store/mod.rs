@@ -25,7 +25,8 @@ pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult
 pub use auth::{
     authenticate_access_token, authorize_login, change_password, exchange_code, live_sessions,
     logout_session, password_login, refresh_session, revoke_own_session, session_principal,
-    CodeGrant, Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification,
+    CodeGrant, Device, Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification,
+    DEVICE_SECONDS,
 };
 pub use caller::AdminDenial;
 pub use files::{

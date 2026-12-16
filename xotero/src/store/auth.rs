@@ -5,7 +5,8 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use super::audit::{append_password_change, append_session, AuditOutcome, SessionAction};
 use super::identity::principal_from_row;
 use crate::domain::{
-    AccessToken, AuthorizationCode, CodeChallenge, Principal, RefreshToken, SessionId, UserId,
+    AccessToken, AuthorizationCode, CodeChallenge, DeviceToken, Principal, RefreshToken, SessionId,
+    UserId,
 };
 use crate::password::PasswordHash;
 
@@ -15,6 +16,8 @@ const REMEMBERED_REFRESH_SECONDS: i64 = 30 * 24 * 60 * 60;
 const FAILURES_BEFORE_LOCK: i32 = 5;
 const LOCK_SECONDS: i64 = 15 * 60;
 const REUSE_GRACE_SECONDS: i64 = 30;
+pub const DEVICE_SECONDS: i64 = 180 * 24 * 60 * 60;
+const DEVICES_PER_USER: i64 = 32;
 
 pub struct Pair {
     pub access: AccessToken,
@@ -53,6 +56,11 @@ fn user_id(raw: i64) -> sqlx::Result<UserId> {
 
 const CODE_SECONDS: i64 = 60;
 
+pub struct Device<'a> {
+    pub presented: Option<&'a DeviceToken>,
+    pub fresh: &'a DeviceToken,
+}
+
 pub struct CodeGrant<'a> {
     pub code: &'a AuthorizationCode,
     pub redirect_uri: &'a str,
@@ -77,30 +85,153 @@ async fn count_failure(tx: &mut Transaction<'_, Postgres>, user: UserId) -> sqlx
     Ok(())
 }
 
-async fn admit<F>(
+async fn count_device_failure(
+    tx: &mut Transaction<'_, Postgres>,
+    user: UserId,
+    device: i64,
+) -> sqlx::Result<()> {
+    let failures: Option<i32> = sqlx::query_scalar(
+        "update trusted_devices set failures = failures + 1 \
+         where id = $1 and user_id = $2 returning failures",
+    )
+    .bind(device)
+    .bind(user.get())
+    .fetch_optional(&mut **tx)
+    .await?;
+    match failures {
+        None => count_failure(tx, user).await,
+        Some(failures) if failures >= FAILURES_BEFORE_LOCK => {
+            sqlx::query("delete from trusted_devices where id = $1")
+                .bind(device)
+                .execute(&mut **tx)
+                .await?;
+            Ok(())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+async fn trusted_device<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    user: UserId,
+    presented: Option<&DeviceToken>,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "select id from trusted_devices \
+         where token_hash = $2 and user_id = $1 and expires_at > clock_timestamp()",
+    )
+    .bind(user.get())
+    .bind(
+        presented
+            .map(DeviceToken::digest)
+            .as_ref()
+            .map(<[u8; 32]>::as_slice),
+    )
+    .fetch_optional(executor)
+    .await
+}
+
+async fn renew_device(
+    tx: &mut Transaction<'_, Postgres>,
+    user: UserId,
+    device: i64,
+    stored: Option<String>,
+) -> sqlx::Result<bool> {
+    let owner: Option<i64> = sqlx::query_scalar(
+        "select id from users where id = $1 and password_hash = $2 and disabled_at is null \
+         for share",
+    )
+    .bind(user.get())
+    .bind(stored)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if owner.is_none() {
+        return Ok(false);
+    }
+    Ok(sqlx::query(
+        "update trusted_devices set failures = 0, last_used_at = clock_timestamp(), \
+         expires_at = clock_timestamp() + $3 * interval '1 second' \
+         where id = $1 and user_id = $2 and failures < $4 \
+           and expires_at > clock_timestamp()",
+    )
+    .bind(device)
+    .bind(user.get())
+    .bind(DEVICE_SECONDS)
+    .bind(FAILURES_BEFORE_LOCK)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+async fn trust_device(
+    tx: &mut Transaction<'_, Postgres>,
+    user: UserId,
+    fresh: &DeviceToken,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "delete from trusted_devices \
+         where user_id = $1 and expires_at <= clock_timestamp()",
+    )
+    .bind(user.get())
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "insert into trusted_devices (user_id, token_hash, expires_at) \
+         values ($1, $2, clock_timestamp() + $3 * interval '1 second')",
+    )
+    .bind(user.get())
+    .bind(fresh.digest().as_slice())
+    .bind(DEVICE_SECONDS)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "delete from trusted_devices where id in \
+         (select id from trusted_devices where user_id = $1 \
+          order by last_used_at desc, id desc offset $2)",
+    )
+    .bind(user.get())
+    .bind(DEVICES_PER_USER)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn admit<'a, F>(
     pool: &PgPool,
     username: &str,
+    device: Device<'a>,
     verify: impl FnOnce(Option<String>) -> F,
-) -> sqlx::Result<Option<(Transaction<'static, Postgres>, UserId)>>
+) -> sqlx::Result<Option<(Transaction<'static, Postgres>, UserId, &'a DeviceToken)>>
 where
     F: Future<Output = bool>,
 {
-    let account: Option<(i64, Option<String>)> =
-        sqlx::query_as("select id, password_hash from users where lower(username) = lower($1)")
-            .bind(username)
-            .fetch_optional(pool)
-            .await?;
-    let stored = account.as_ref().and_then(|(_, hash)| hash.clone());
+    let presented = device.presented.map(DeviceToken::digest);
+    let account: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
+        "select u.id, u.password_hash, \
+                (select d.id from trusted_devices d \
+                 where d.token_hash = $2 and d.user_id = u.id \
+                   and d.expires_at > clock_timestamp()) \
+         from users u where lower(u.username) = lower($1)",
+    )
+    .bind(username)
+    .bind(presented.as_ref().map(<[u8; 32]>::as_slice))
+    .fetch_optional(pool)
+    .await?;
+    let stored = account.as_ref().and_then(|(_, hash, _)| hash.clone());
     let verified = verify(stored.clone()).await;
     let mut tx = pool.begin().await?;
-    let Some((raw_user, _)) = account else {
+    let Some((raw_user, _, trusted)) = account else {
         append_session(&mut tx, SessionAction::Login, None, AuditOutcome::Denied).await?;
         tx.commit().await?;
         return Ok(None);
     };
     let user = user_id(raw_user)?;
     if !verified {
-        count_failure(&mut tx, user).await?;
+        match trusted {
+            Some(device) => count_device_failure(&mut tx, user, device).await?,
+            None => count_failure(&mut tx, user).await?,
+        }
         append_session(
             &mut tx,
             SessionAction::Login,
@@ -111,18 +242,29 @@ where
         tx.commit().await?;
         return Ok(None);
     }
-    let admitted = sqlx::query(
-        "update users set failed_logins = 0, locked_until = null \
-         where id = $1 and password_hash = $2 and disabled_at is null \
-           and (locked_until is null or locked_until <= clock_timestamp())",
-    )
-    .bind(user.get())
-    .bind(stored)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        == 1;
-    if !admitted {
+    let admitted = match (trusted, device.presented) {
+        (Some(id), Some(presented)) => renew_device(&mut tx, user, id, stored)
+            .await?
+            .then_some(presented),
+        _ => {
+            let open = sqlx::query(
+                "update users set failed_logins = 0, locked_until = null \
+                 where id = $1 and password_hash = $2 and disabled_at is null \
+                   and (locked_until is null or locked_until <= clock_timestamp())",
+            )
+            .bind(user.get())
+            .bind(stored)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            if open {
+                trust_device(&mut tx, user, device.fresh).await?;
+            }
+            open.then_some(device.fresh)
+        }
+    };
+    let Some(cookie) = admitted else {
         append_session(
             &mut tx,
             SessionAction::Login,
@@ -132,8 +274,8 @@ where
         .await?;
         tx.commit().await?;
         return Ok(None);
-    }
-    Ok(Some((tx, user)))
+    };
+    Ok(Some((tx, user, cookie)))
 }
 
 async fn open_session(
@@ -172,17 +314,18 @@ async fn open_session(
     Ok((session, lifetimes))
 }
 
-pub async fn password_login<F>(
+pub async fn password_login<'a, F>(
     pool: &PgPool,
     username: &str,
     remember: bool,
     pair: &Pair,
+    device: Device<'a>,
     verify: impl FnOnce(Option<String>) -> F,
-) -> sqlx::Result<Option<Lifetimes>>
+) -> sqlx::Result<Option<(Lifetimes, &'a DeviceToken)>>
 where
     F: Future<Output = bool>,
 {
-    let Some((mut tx, user)) = admit(pool, username, verify).await? else {
+    let Some((mut tx, user, cookie)) = admit(pool, username, device, verify).await? else {
         return Ok(None);
     };
     let (_, lifetimes) = open_session(&mut tx, user, remember, pair).await?;
@@ -194,21 +337,22 @@ where
     )
     .await?;
     tx.commit().await?;
-    Ok(Some(lifetimes))
+    Ok(Some((lifetimes, cookie)))
 }
 
-pub async fn authorize_login<F>(
+pub async fn authorize_login<'a, F>(
     pool: &PgPool,
     username: &str,
     remember: bool,
     grant: CodeGrant<'_>,
+    device: Device<'a>,
     verify: impl FnOnce(Option<String>) -> F,
-) -> sqlx::Result<bool>
+) -> sqlx::Result<Option<&'a DeviceToken>>
 where
     F: Future<Output = bool>,
 {
-    let Some((mut tx, user)) = admit(pool, username, verify).await? else {
-        return Ok(false);
+    let Some((mut tx, user, cookie)) = admit(pool, username, device, verify).await? else {
+        return Ok(None);
     };
     sqlx::query("delete from authorization_codes where expires_at <= clock_timestamp()")
         .execute(&mut *tx)
@@ -234,7 +378,7 @@ where
     )
     .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(cookie))
 }
 
 pub async fn exchange_code(
@@ -587,6 +731,7 @@ pub enum PasswordChange {
 pub async fn change_password<F>(
     pool: &PgPool,
     token: &AccessToken,
+    presented: Option<&DeviceToken>,
     verify: impl FnOnce(Option<String>) -> F,
 ) -> sqlx::Result<PasswordChange>
 where
@@ -618,8 +763,23 @@ where
     if !current.is_some_and(|(_, principal)| principal.user_id == user) {
         return Ok(PasswordChange::Unauthenticated);
     }
-    let changed = match replacement {
-        Some(hash) => {
+    let trusted = trusted_device(&mut *tx, user, presented).await?;
+    let changed = match (replacement, trusted) {
+        (Some(hash), Some(device)) => {
+            renew_device(&mut tx, user, device, stored.clone()).await?
+                && sqlx::query(
+                    "update users set password_hash = $3 \
+                     where id = $1 and password_hash = $2 and disabled_at is null",
+                )
+                .bind(user.get())
+                .bind(stored)
+                .bind(hash.as_str())
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                    == 1
+        }
+        (Some(hash), None) => {
             sqlx::query(
                 "update users set password_hash = $3, failed_logins = 0, locked_until = null \
                  where id = $1 and password_hash = $2 and disabled_at is null \
@@ -633,12 +793,21 @@ where
             .rows_affected()
                 == 1
         }
-        None => {
+        (None, Some(device)) => {
+            count_device_failure(&mut tx, user, device).await?;
+            false
+        }
+        (None, None) => {
             count_failure(&mut tx, user).await?;
             false
         }
     };
     if changed {
+        sqlx::query("delete from trusted_devices where user_id = $1 and id is distinct from $2")
+            .bind(user.get())
+            .bind(trusted)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "update sessions set revoked_at = clock_timestamp() \
              where user_id = $1 and revoked_at is null",

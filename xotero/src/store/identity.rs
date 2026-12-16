@@ -118,6 +118,10 @@ pub async fn set_password(
     .bind(user_id.get())
     .execute(&mut *tx)
     .await?;
+    sqlx::query("delete from trusted_devices where user_id=$1")
+        .bind(user_id.get())
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "select xotero_append_audit(null,$1,'authority.set-password',\
          'success',gen_random_uuid())",

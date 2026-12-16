@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from credentials import account_menu
+from credentials import account_menu, device_cookie
 from origin_links import INCLUDE_GROUPS, chromium_launch_options
 from pdf_reader import FIRST_PAGE, SERVER_ERROR, pdf_fixture, psql
 from playwright.sync_api import (
@@ -92,7 +92,10 @@ class Network:
             origin = f"{url.scheme}://{url.netloc}"
             headers = set(entry["headers"])
             if (
-                "cookie" in headers
+                (
+                    "cookie" in headers
+                    and not (origin == API and url.path.startswith("/xotero/"))
+                )
                 or "<unavailable>" in headers
                 or (origin == API and "zotero-api-key" in headers)
                 or (origin == STORAGE and not CREDENTIALS.isdisjoint(headers))
@@ -522,11 +525,11 @@ def run(
         fresh.goto(UI + "/")
         expect(fresh).to_have_url(AUTHORIZE_URL)
         network.settle()
-        assert forgotten.cookies() == []
+        device_cookie(forgotten, API)
         forgotten.close()
         remembered_state = second.storage_state()
         network.settle()
-        assert second.cookies() == []
+        device_cookie(second, API)
         second.close()
         third = network.watch(browser.new_context(storage_state=remembered_state))
         back = third.new_page()
@@ -610,7 +613,7 @@ def run(
 
     network.settle()
     for context in (first, third):
-        assert context.cookies() == []
+        device_cookie(context, API)
     report["subscriptions"] = len(relay.subscriptions)
     report["streamEvents"] = sorted(set(relay.events))
 
