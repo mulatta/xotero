@@ -51,6 +51,7 @@ from playwright.sync_api import (
 )
 from psycopg import Connection, connect
 from replace_file import check_replacement
+from streaming import sign_in_to_library
 
 USERNAMES = {"reader": "reader", "owner": "group-owner", "viewer": "group-viewer"}
 
@@ -395,8 +396,7 @@ def check_member_removal(member: Page, owner: Page, api_origin: str) -> None:
     api = api_url(api_origin)
     item = api + "/groups/909/items/GRPBQQK2"
     file = api + "/groups/909/items/GRPATT22/file"
-    owner.goto(UI_ORIGIN)
-    sign_in(owner, "group-owner")
+    sign_in_to_library(owner, "Owner reading", "group-owner")
     for page, user_id in ((member, 101), (owner, 202)):
         config = web_get(page, api_origin + "/keys/current", "include")
         assert config["userID"] == user_id
