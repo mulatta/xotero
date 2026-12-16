@@ -218,10 +218,19 @@ kind and key.
 
 Bytes live in object storage. `file` rows hold the current pointer, and
 `pending_uploads` holds in-flight upload state in PostgreSQL so restarts do not
-lose it. Stored blobs use `libraries/<library-id>/uploads/<upload-token>` keys.
+lose it. Stored bytes are one object for the deployment, whatever library or attachment
+has them. The key is the lowercase hex MD5 of the stored bytes, the MD5 of the
+ZIP for a compressed file, at the root of the bucket. One deployment is one
+tenant: every account that may upload to some library is trusted with the file
+bytes of the whole deployment. [ADR 0007](adr/0007-bucket-verified-uploads.md)
+gives the reasons.
 
-Clients send attachment bytes directly to the object's final key using a
-signed multipart POST, for an API key and for a login session. The signed
+An authorization for bytes that a file row of any library already names
+records the file on the item and answers `exists` without a transfer. It
+decides that from the file rows, in the transaction that adds the new row, and
+does not ask the bucket. Otherwise clients send attachment bytes directly to
+the object's key using a signed multipart POST, for an API key and for a login
+session. The signed
 policy requires the exact size and the exact MD5 that the client declared, so
 the bucket refuses other bytes. At registration the server first checks the
 authorizing key or session and file permissions, and refuses without asking
@@ -237,22 +246,44 @@ against the size and MD5 from authorization. It writes a new object and
 verifies the stored bytes before registering the replacement. Registration
 rechecks the original upload authority inside the transaction.
 
-Removed blobs enter `blob_retirements`, so issued pre-signed URLs can expire
-before deletion. The holder of an upload policy can write the object's key
-until the policy expires, 300 seconds after the authorization. A retired
-object therefore waits for the longer of the longest download URL lifetime
-issued and the policy lifetime, plus 60 seconds. A repeated POST then lands
-before the deletion and not after it. Each server process keeps the download URL it signed for a
+Every object is deleted through `blob_retirements`. A key that no file row and
+no pending upload names is queued there, also the key of an upload that was
+never registered. The holder of an upload policy can start a POST to the key
+until the policy expires, 300 seconds after the authorization, and the body
+may take up to 3,300 seconds more. A queued key therefore waits for the longer
+of the longest download URL lifetime issued and those 3,600 seconds, plus 60
+seconds. A POST still on its way then lands before the deletion and not after
+it, and storage is freed about an hour after the last reference goes.
+
+The collector takes a queued key whose wait has passed. In one transaction it
+checks again that no file row and no pending upload names the key, signs a
+`DELETE` URL that the bucket refuses after 10 seconds, and commits a mark on
+the row with a token from a sequence and a quiet time 50 seconds after the
+signing: the 10 seconds, 5 for a lock wait in the bucket, 30 for a drive
+operation and 5 for a difference between the clocks. A key that is referenced
+loses its queue row instead. Only after the commit does the collector send the
+delete, holding no lock. An answer changes the row only while the row carries
+the token of that send. `deleted` or `no such key` removes the row, a refusal
+queues the key again for 60 seconds later, and no answer or any other answer
+leaves the mark. A marked key is taken again once its quiet time has passed,
+and the new mark's quiet time is never earlier than the old one. Several runs
+can overlap.
+
+An authorization for a key that carries a mark answers `503` with
+`Retry-After` until the quiet time. For a key that is only queued it removes
+the queue row and issues an upload, because the key of an upload that never
+arrived has no object. Each server process keeps the download URL it signed for a
 blob key and content type, and hands it out again until 120 seconds before
 it expires. The map holds at most 4,096 entries. Reuse never extends a URL's
-lifetime, so the retirement wait still covers it. Cleanup deletes the objects of an unregistered upload after
-its pending row expires, when its signed form has long expired. The PDF edit
+lifetime, so the retirement wait still covers it. Cleanup removes the pending row of an unregistered upload 60 seconds
+after the row expires and queues its key. It runs at startup and every 60
+seconds and deletes no object itself. The PDF edit
 path writes an object, and RustFS can finish a write after xotero stops
 waiting for it. So when registration claims an
 upload, its pending row expires no earlier than two upload timeouts later: one
 for the registration's own deadline and one for a late write. Registration
 sends no write to the bucket once its deadline has passed. After the lease,
-cleanup deletes the objects once and removes the row, whatever state the
+cleanup removes the row and queues its key, whatever state the
 registration left it in.
 
 ## Schema metadata
@@ -298,8 +329,8 @@ name that is not ASCII letters and digits fails the build.
   listener closed and prevents automatic restarts.
 - The NixOS module also runs `xotero maintenance gc --once` from
   `xotero-gc.timer`, hourly by default, with the server's environment, user,
-  and credentials. The collector claims each due blob in PostgreSQL before it
-  deletes the object, so a run can overlap the server or another run.
+  and credentials. The collector commits a mark with a token on each due key before
+  it sends the delete, so a run can overlap the server or another run.
 - Setup, serving, and migration acquire the same PostgreSQL advisory lock.
   The server holds the locked connection while serving. If a check of that
   connection fails, the process exits.
@@ -330,7 +361,8 @@ NixOS module option.
 | Upload sealing at registration (slot wait, authority check, `HEAD`) or PDF delta write, slot wait included, mostly answered with 408 | 300 s | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
 | Upload slots, waited for under the upload deadline | 4 | `XOTERO_UPLOAD_CONCURRENCY` (`uploadConcurrency`) |
 | Pending upload row after registration claims it | At least twice the upload timeout after the claim | Follows `XOTERO_UPLOAD_TIMEOUT` |
-| Object deletes in pending upload cleanup and `maintenance gc` | The upload timeout per pending upload (both its objects) or per retired blob, then a warning and a later retry | Follows `XOTERO_UPLOAD_TIMEOUT` |
+| Object deletes in `maintenance gc` and the server's collector | The upload timeout per retired key, then a warning. The mark stays and a later run retries | Follows `XOTERO_UPLOAD_TIMEOUT` |
+| Signed `DELETE` URL of the collector | 10 s, and the key stays marked until 50 s after the signing | Fixed |
 | `/health/ready` runs `SELECT 1` and a one-key bucket listing, answered with 503 | 2 s for both | Fixed |
 | Translation export request to the local translation server | 30 s, no retry, then 503 | Fixed |
 | Translation export slots, answered with 503 when none is free | 2 | Fixed |

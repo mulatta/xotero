@@ -361,7 +361,11 @@ Require a counterexample to the intended property in a faulty model.
 A tool error does not count, so match the reported violation and not
 only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
 ten such faulty variants, one for each rule of the design, and the check
-requires the named violation from each.
+requires the named violation from each. The
+[retirement tests](../integration/tests/retirement.rs) replay each
+variant's counterexample against PostgreSQL and RustFS and are named
+after the variants. A relay between xotero and the bucket loses, refuses
+or delays a delete where a counterexample needs it.
 
 Replay failing sequences with PostgreSQL and RustFS alongside the
 [pending upload tests](../integration/tests/pending_cleanup.rs).

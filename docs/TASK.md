@@ -61,11 +61,12 @@ The upload change follows the
 6. Done. The policy names the final key and registration sends one
    `HEAD`. Registration takes about 5 ms whatever the file size. A
    retired object waits out the policy that could write its key.
-7. Name objects by their MD5 and share them, with the
-   [rules the model found](ROADMAP.md#what-the-upload-model-found). A
-   deleted key becomes usable again at authorization.
-8. Answer an upload of bytes that the deployment holds without a
-   transfer.
+7. Done. Objects are named by their MD5 and shared, and deleted by a
+   mark and a token as
+   [ADR 0007](adr/0007-bucket-verified-uploads.md) decides. A retired
+   key waits about an hour, until step 9 sets the body time.
+8. Done with step 7. An upload of bytes that the deployment holds is
+   answered without a transfer.
 9. Shorten the policy lifetime and set the cleanup margin from the
    measurements.
 10. Rewrite the upload checks.
@@ -138,9 +139,10 @@ have to collect its upload evidence again after the upload change.
 2. Run the generator's larger shapes for the large library and PDF
    cases. The shapes are defined and none has run. Keep these runs
    outside routine PR checks.
-3. Done, apart from the replay. Upload registration and retirement over
-   shared keys are modelled in Quint. Replay the counterexamples in the
-   sandbox once step 7 exists.
+3. Done. Upload registration and retirement over shared keys are
+   modelled in Quint, and the
+   [retirement tests](../integration/tests/retirement.rs) replay the
+   counterexample of each faulty variant in the sandbox.
    The first model, of library versions, runs in
    `checks.x86_64-linux.quint`. Seeded concurrent writes against the
    same rows run in the integration check, and a failure prints the

@@ -446,9 +446,15 @@ prototype branch and is not merged.
 - [x] Change the upload path. The policy names the final key, and
   registration sends one `HEAD`. The staging key, the copy, the
   verification read at registration and the staging cleanup are gone. The
-  PDF delta path keeps its verified read. The key is still made per
-  upload. A `HEAD` cannot tell a missing object from a missing bucket, so
-  both answer `400` at registration.
+  PDF delta path keeps its verified read. The key was still made per upload then. A `HEAD` cannot tell a
+  missing object from a missing bucket, so both answer `400` at
+  registration.
+- [x] Name the object by its MD5 and share it, answer bytes that the
+  deployment holds without a transfer, and delete through the retirement
+  queue by a mark and a token. A retired key waits for the policy
+  lifetime and a body time of 3,300 seconds, so storage is freed about
+  an hour after the last reference goes. The body time is a placeholder
+  until the open item above sets it.
 - [ ] Rewrite the [upload checks](TESTING.md#upload-and-write-checks) for
   the new states.
 
@@ -511,12 +517,12 @@ that the check keeps.
 - The collector counts a pending upload as a reference when it takes a
   key, not only a file row.
 - A retired object waits for the policy lifetime and the longest time a
-  request body may take. The wait of today covers the policy lifetime
-  only, so a second POST that lands late can leave an object that
-  nothing names.
-- A key that the collector deleted accepts an upload again. Today such a
-  key is refused for ever, and that includes a key whose upload never
-  arrived.
+  request body may take. A wait that covers the policy lifetime only
+  lets a second POST that lands late leave an object that nothing
+  names.
+- A key that the collector deleted accepts an upload again. Before step 7
+  such a key was refused for ever, and that included a key whose upload
+  never arrived.
 - A `DELETE` that xotero gave up on can still arrive and would remove a newly
   registered object. The collector therefore commits a mark before it sends,
   and the mark clears only on a definite answer after every earlier send has
@@ -751,8 +757,9 @@ validated the same way.
   [upload change](#upload-verification-in-the-bucket) is designed. The
   [model](../spec/uploads.qnt) shares objects by MD5. Its findings are
   listed [below](#what-the-upload-model-found).
-- [ ] Replay the model's counterexamples in the sandbox once step 7
-  exists.
+- [x] Replay the model's counterexamples in the sandbox. The
+  [retirement tests](../integration/tests/retirement.rs) hold one case
+  for each faulty variant of the model.
 - [x] Exercise overlapping writes with a small set of keys as in
   [nixbot](https://github.com/mulatta/nixbot/blob/668d85f6c4a837f8e73e632b6a3b2ab0e0e6a4fa/nixbot/nixbot/tests/test_db_fuzz.py).
   The [concurrent write tests](../integration/tests/concurrent_writes.rs)

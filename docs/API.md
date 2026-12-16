@@ -618,6 +618,7 @@ return `408`. These three responses have an empty body.
 | --- | --- | --- | --- |
 | `503` | The server could not get a database connection in time: every connection stayed in use, or PostgreSQL did not accept a new one. Or PostgreSQL canceled a database statement, because it passed the statement or lock timeout, an operator canceled it, or it ended a deadlock between concurrent requests. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. A repeated file registration or PDF delta `PATCH` can return `400`; see below. |
 | `503` | Request bodies already held the server's buffering budget for two seconds. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. |
+| `503` | A file authorization named bytes whose stored object is being deleted. | Yes, in whole seconds, at least 1. | Yes, after the `Retry-After` delay. The request did not apply. |
 | `408` | File registration or a PDF delta `PATCH` passed the server's upload deadline. | No. | Yes, after you authorize the file again. |
 | `500` | Any other internal error, such as a failed database query. | No. | Repeat a read. Read the library version before you repeat a library write. |
 
@@ -1039,8 +1040,10 @@ routes.
    compressed upload, send `zipMD5` and `zipFilename` together. Use
    `If-None-Match: *` for a new file or `If-Match: <old-md5>` for a
    replacement. A missing precondition returns `428`. A changed file
-   returns `412`. An already present file can return `200` with
-   `{"exists":1}`. Otherwise `200` includes the storage `url`, a
+   returns `412`. When the deployment already stores the bytes,
+   for this item or any other in any library, the server records the file
+   on the item and returns `200` with `{"exists":1}` and no upload. This
+   holds with `If-Match` too. Otherwise `200` includes the storage `url`, a
    `multipart/form-data` `contentType`, `prefix`, `suffix`, and `uploadKey`.
    For a compressed upload, `filesize` is the ZIP size.
 2. POST `prefix`, the file bytes, and `suffix` to `url` with the returned
