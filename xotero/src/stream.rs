@@ -8,7 +8,6 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgListener;
-use sqlx::PgPool;
 use tokio::sync::{broadcast, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, timeout, Instant};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -16,7 +15,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::app::AppState;
 use crate::domain::{AccessToken, LibraryId, SessionId, UserId};
 use crate::http::headers::singleton;
-use crate::store;
+use crate::store::{self, Db, Holder};
 
 pub(crate) const PATH: &str = "/xotero/web/stream";
 const CHANNEL: &str = "xotero_personal_item_version";
@@ -254,30 +253,28 @@ impl Stream {
         })
     }
 
-    async fn admit(
-        &self,
-        pool: &PgPool,
-        [key]: [KeySubscription; 1],
-    ) -> Result<Session, StatusCode> {
+    async fn admit(&self, db: Db<'_>, [key]: [KeySubscription; 1]) -> Result<Session, StatusCode> {
         let token = AccessToken::parse(&key.api_key).ok_or(StatusCode::UNAUTHORIZED)?;
-        self.checked(log_in(pool, token)).await
+        self.checked(log_in(db, token)).await
     }
 
     async fn version(
         &self,
-        pool: &PgPool,
+        db: Db<'_>,
         session: &Session,
         update: Update,
     ) -> Result<Option<Version>, StatusCode> {
         self.checked(async {
-            if authorize(pool, session.id).await? != session.library {
+            if authorize(db, session.id).await? != session.library {
                 return Err(StatusCode::FORBIDDEN);
             }
 
             match update {
                 Update::Committed(version) => Ok(Some(version)),
                 Update::Snapshot => {
-                    let version = store::current_version(pool, session.library.library_id)
+                    let library = session.library.library_id;
+                    let version = db
+                        .run(async |conn| store::current_version(conn, library).await)
                         .await
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                     Ok(Version::new(version))
@@ -295,8 +292,9 @@ async fn listen_for_items(database: &str) -> sqlx::Result<PgListener> {
     Ok(listener)
 }
 
-async fn authorize(pool: &PgPool, session: SessionId) -> Result<PersonalLibrary, StatusCode> {
-    let principal = store::session_principal(pool, session)
+async fn authorize(db: Db<'_>, session: SessionId) -> Result<PersonalLibrary, StatusCode> {
+    let principal = db
+        .run(async |conn| store::session_principal(conn, session).await)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -306,8 +304,9 @@ async fn authorize(pool: &PgPool, session: SessionId) -> Result<PersonalLibrary,
     })
 }
 
-async fn log_in(pool: &PgPool, token: AccessToken) -> Result<Session, StatusCode> {
-    let (session, principal) = store::authenticate_access_token(pool, &token)
+async fn log_in(db: Db<'_>, token: AccessToken) -> Result<Session, StatusCode> {
+    let (session, principal) = db
+        .run(async |conn| store::authenticate_access_token(conn, &token).await)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -358,7 +357,7 @@ pub(crate) async fn upgrade(
             let _task = task;
             let end = tokio::select! {
                 () = stream.cancel.cancelled() => Some((close_code::AWAY, "server stopping")),
-                end = serve(&mut socket, &stream, &state.pool, handshake) => end,
+                end = serve(&mut socket, &stream, state.store.on(Holder::Stream), handshake) => end,
             };
             if let Some((code, reason)) = end {
                 let _ = send(
@@ -401,7 +400,7 @@ fn acknowledge(library: PersonalLibrary) -> Event {
 async fn serve(
     socket: &mut WebSocket,
     stream: &Stream,
-    pool: &PgPool,
+    db: Db<'_>,
     handshake: OwnedSemaphorePermit,
 ) -> Option<(u16, &'static str)> {
     event(socket, Event::Connected { retry: 10_000 }).await?;
@@ -421,7 +420,7 @@ async fn serve(
         Ok(None) => return None,
         Err(_) => return Some((4400, "subscription timed out")),
     };
-    let mut session = match stream.admit(pool, request).await {
+    let mut session = match stream.admit(db, request).await {
         Ok(session) => session,
         Err(status) => return Some(access_close(status)),
     };
@@ -437,7 +436,7 @@ async fn serve(
     };
     event(socket, acknowledge(session.library)).await?;
     if *sub.listener.borrow_and_update() {
-        sub.deliver(socket, stream, pool, &session, Update::Snapshot)
+        sub.deliver(socket, stream, db, &session, Update::Snapshot)
             .await?;
     }
     let heartbeat = sleep(PING_INTERVAL);
@@ -458,7 +457,7 @@ async fn serve(
                     let Some(request) = parse_subscription(&text) else {
                         return Some((4400, "invalid subscription"));
                     };
-                    match stream.admit(pool, request).await {
+                    match stream.admit(db, request).await {
                         Ok(again) if again.library == session.library => session = again,
                         Ok(_) => return Some((4400, "invalid subscription")),
                         Err(status) => return Some(access_close(status)),
@@ -477,7 +476,7 @@ async fn serve(
             changed = sub.listener.changed() => {
                 changed.ok()?;
                 if *sub.listener.borrow_and_update() {
-                    sub.deliver(socket, stream, pool, &session, Update::Snapshot).await?;
+                    sub.deliver(socket, stream, db, &session, Update::Snapshot).await?;
                 }
             }
             notice = sub.notices.recv() => {
@@ -485,7 +484,7 @@ async fn serve(
                     continue;
                 }
                 if let Some(update) = sub.pending_update(session.library.user_id, notice) {
-                    sub.deliver(socket, stream, pool, &session, update).await?;
+                    sub.deliver(socket, stream, db, &session, update).await?;
                 }
             }
         }
@@ -521,14 +520,14 @@ impl Subscription {
         &mut self,
         socket: &mut WebSocket,
         stream: &Stream,
-        pool: &PgPool,
+        db: Db<'_>,
         session: &Session,
         update: Update,
     ) -> Option<()> {
         if matches!(update, Update::Committed(version) if self.sent >= Some(version)) {
             return Some(());
         }
-        match stream.version(pool, session, update).await {
+        match stream.version(db, session, update).await {
             Ok(Some(version)) if self.sent < Some(version) => {
                 event(
                     socket,

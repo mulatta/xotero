@@ -1,7 +1,9 @@
 use std::{borrow::Cow, collections::HashMap};
 
 use serde_json::{Map, Value};
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, Row};
+
+use super::Db;
 
 use crate::domain::LibraryId;
 
@@ -9,7 +11,7 @@ use super::mutation_authority::Permission;
 use super::{guarded_version, no_change, version_map, Outcome};
 
 pub async fn fulltext_versions(
-    pool: &PgPool,
+    db: Db<'_>,
     library_id: LibraryId,
     since: i64,
 ) -> sqlx::Result<Value> {
@@ -20,13 +22,13 @@ pub async fn fulltext_versions(
     )
     .bind(library_id.get())
     .bind(since)
-    .fetch_all(pool)
+    .fetch_all(&mut *db.acquire().await?)
     .await?;
     Ok(version_map(rows, "item_key"))
 }
 
 pub async fn fulltext_item(
-    pool: &PgPool,
+    db: Db<'_>,
     library_id: LibraryId,
     item_key: &str,
 ) -> sqlx::Result<Option<(i64, Value)>> {
@@ -39,7 +41,7 @@ pub async fn fulltext_item(
     )
     .bind(library_id.get())
     .bind(item_key)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *db.acquire().await?)
     .await?;
     Ok(row.map(|r| {
         let mut data = Map::new();
@@ -66,13 +68,13 @@ pub enum FulltextItemWrite {
 }
 
 pub async fn write_fulltext_item(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     key: &str,
     item: Option<&Value>,
 ) -> sqlx::Result<Outcome<FulltextItemWrite>> {
     let library_id = proof.access.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     if tx.lock_authority(Permission::LibraryWrite).await?.is_none() {
         return Ok(Outcome::Denied);
     }
@@ -111,13 +113,13 @@ pub struct FulltextBatchReport {
 }
 
 pub async fn write_fulltext(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     batch: Vec<Value>,
     expected: i64,
 ) -> sqlx::Result<Outcome<(i64, FulltextBatchReport)>> {
     let library_id = proof.access.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     if tx.lock_authority(Permission::LibraryWrite).await?.is_none() {
         return Ok(Outcome::Denied);
     }

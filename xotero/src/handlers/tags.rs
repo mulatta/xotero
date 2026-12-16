@@ -9,7 +9,7 @@ use axum::{
 };
 
 use crate::error::{listing_error, server_error};
-use crate::http::access::{request_access, request_library, request_permissions};
+use crate::http::access::{request_access, request_holder, request_library, request_permissions};
 use crate::http::headers::{
     conflict, current_headers, header_value, link_header, required_version_header, version_headers,
     versioned_no_content,
@@ -48,7 +48,7 @@ async fn tags_listing(
     q: &TagQuery,
 ) -> sqlx::Result<Response> {
     let library_id = request_library();
-    let mut tx = store::listing_snapshot(&state.pool).await?;
+    let mut tx = store::listing_snapshot(state.store.on(request_holder())).await?;
     if let Some(key) = &q.collection {
         if !store::collection_exists(&mut tx, library_id, key).await? {
             return Ok(StatusCode::NOT_FOUND.into_response());
@@ -131,7 +131,7 @@ pub(crate) async fn tags_delete(
         })
         .unwrap_or_default();
     match store::delete_tags(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context: &context,

@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use super::Db;
 
 use super::audit::{append_invitation, InvitationAction};
 use super::identity::create_personal_account;
@@ -45,22 +45,22 @@ pub async fn invite(
     Ok(Some(Invited { expires_at }))
 }
 
-pub async fn invitation_open(pool: &PgPool, token: &InvitationToken) -> sqlx::Result<bool> {
+pub async fn invitation_open(db: Db<'_>, token: &InvitationToken) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "select exists(select 1 from invitations where token_hash = $1 \
          and accepted_at is null and expires_at > clock_timestamp())",
     )
     .bind(token.digest().as_slice())
-    .fetch_one(pool)
+    .fetch_one(&mut *db.acquire().await?)
     .await
 }
 
 pub async fn accept_invitation(
-    pool: &PgPool,
+    db: Db<'_>,
     token: &InvitationToken,
     password: PasswordHash,
 ) -> sqlx::Result<Option<UserId>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     sqlx::query("select xotero_lock_instance_authority()")
         .execute(&mut *tx)
         .await?;

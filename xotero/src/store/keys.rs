@@ -1,5 +1,7 @@
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
+
+use super::{Db, Tx};
 
 use super::admin::admin_guard_with_key;
 use super::audit::{append_key, AuditOutcome};
@@ -7,18 +9,18 @@ use super::caller::{AdminDenial, Candidate};
 use crate::domain::{AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, Permissions, UserId};
 
 pub async fn deny_key(
-    pool: &PgPool,
+    db: Db<'_>,
     audit: &AdminAudit,
     action: KeyAction,
     key: Option<ApiKeyId>,
 ) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     append_key(&mut tx, audit, action, key, AuditOutcome::Denied).await?;
     tx.commit().await
 }
 
-pub struct KeyGuard<'a> {
-    tx: sqlx::Transaction<'a, sqlx::Postgres>,
+pub struct KeyGuard {
+    tx: Tx,
     audit: AdminAudit,
     user: i64,
     target: Option<ApiKeyId>,
@@ -26,13 +28,13 @@ pub struct KeyGuard<'a> {
     creation: Option<CreateKey>,
 }
 
-pub async fn admin_key_guard<'a>(
-    pool: &'a PgPool,
+pub async fn admin_key_guard(
+    db: Db<'_>,
     caller: &AccessToken,
     audit: &mut AdminAudit,
     key: Option<ApiKeyId>,
-) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
-    let guard = match admin_guard_with_key(pool, caller, audit, key).await? {
+) -> sqlx::Result<Result<KeyGuard, AdminDenial>> {
+    let guard = match admin_guard_with_key(db, caller, audit, key).await? {
         Ok(guard) => guard,
         Err(denial) => return Ok(Err(denial)),
     };
@@ -54,14 +56,14 @@ enum Issuer<'p> {
     Key(&'p [u8; 32]),
 }
 
-pub async fn key_guard<'a>(
-    pool: &'a PgPool,
+pub async fn key_guard(
+    db: Db<'_>,
     caller: &AccessToken,
     audit: &mut AdminAudit,
     target: Option<ApiKeyId>,
     creation: Option<CreateKey>,
-) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
-    let mut tx = pool.begin().await?;
+) -> sqlx::Result<Result<KeyGuard, AdminDenial>> {
+    let mut tx = db.begin().await?;
     let Some(candidate) = Candidate::discover(&mut tx, caller).await? else {
         return Ok(Err(AdminDenial::Unauthenticated));
     };
@@ -70,12 +72,12 @@ pub async fn key_guard<'a>(
     guard(tx, issuer, binding, audit, target, creation).await
 }
 
-pub async fn own_key_guard<'a>(
-    pool: &'a PgPool,
+pub async fn own_key_guard(
+    db: Db<'_>,
     hash: &[u8; 32],
     audit: &mut AdminAudit,
-) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
-    let mut tx = pool.begin().await?;
+) -> sqlx::Result<Result<KeyGuard, AdminDenial>> {
+    let mut tx = db.begin().await?;
     let Some((key, principal, _)) = super::authenticate_api_key(&mut *tx, hash).await? else {
         return Ok(Err(AdminDenial::Unauthenticated));
     };
@@ -87,14 +89,14 @@ pub async fn own_key_guard<'a>(
     guard(tx, Issuer::Key(hash), binding, audit, Some(key), None).await
 }
 
-async fn guard<'a>(
-    mut tx: sqlx::Transaction<'a, sqlx::Postgres>,
+async fn guard(
+    mut tx: Tx,
     issuer: Issuer<'_>,
     (key, user, library): (Option<i64>, i64, i64),
     audit: &mut AdminAudit,
     target: Option<ApiKeyId>,
     creation: Option<CreateKey>,
-) -> sqlx::Result<Result<KeyGuard<'a>, AdminDenial>> {
+) -> sqlx::Result<Result<KeyGuard, AdminDenial>> {
     // Requested scopes determine a complete lock plan before taking any row
     // locks. A changed group binding is denied, never chased after a wait.
     let requested: Vec<i64> = creation
@@ -266,7 +268,7 @@ fn rfc3339(micros: i64) -> sqlx::Result<String> {
         .ok_or_else(|| sqlx::Error::Protocol("unformattable key time".into()))
 }
 
-impl KeyGuard<'_> {
+impl KeyGuard {
     pub async fn admit(self) -> sqlx::Result<()> {
         self.tx.commit().await
     }

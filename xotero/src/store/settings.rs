@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
 
 use serde_json::{Number, Value};
-use sqlx::{PgConnection, PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor};
+
+use super::Db;
 
 use crate::domain::{GroupId, LibraryAccess, LibraryId};
 use crate::envelope::LibraryKind;
@@ -39,11 +41,7 @@ pub(super) async fn remove_member_last_pages(
     Ok(())
 }
 
-pub async fn settings(
-    pool: &PgPool,
-    library_id: LibraryId,
-    since: i64,
-) -> sqlx::Result<(i64, Value)> {
+pub async fn settings(db: Db<'_>, library_id: LibraryId, since: i64) -> sqlx::Result<(i64, Value)> {
     sqlx::query_as(
         "select l.version, coalesce((
              select jsonb_object_agg(key, jsonb_build_object('value', value, 'version', version))
@@ -52,7 +50,7 @@ pub async fn settings(
     )
     .bind(library_id.get())
     .bind(since)
-    .fetch_one(pool)
+    .fetch_one(&mut *db.acquire().await?)
     .await
 }
 
@@ -87,13 +85,13 @@ pub(crate) enum SettingEditResult {
 }
 
 pub(crate) async fn edit_setting(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     key: &str,
     edit: SettingEdit,
 ) -> sqlx::Result<SettingEditResult> {
     let library_id = proof.access.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(SettingEditResult::Denied);
     };
@@ -212,13 +210,13 @@ async fn remove_setting(
 }
 
 pub async fn write_settings(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     body: Value,
     expected: Option<i64>,
 ) -> sqlx::Result<Result<Outcome<i64>, String>> {
     let library_id = proof.access.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(Ok(Outcome::Denied));
     };
@@ -276,13 +274,13 @@ fn library_kind(access: LibraryAccess) -> LibraryKind {
 }
 
 pub async fn delete_settings(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     keys: &[String],
     expected: Option<i64>,
 ) -> sqlx::Result<Outcome<i64>> {
     let library_id = proof.access.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(Outcome::Denied);
     };

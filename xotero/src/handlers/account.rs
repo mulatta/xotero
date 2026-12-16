@@ -12,7 +12,7 @@ use crate::domain::{Access, AccessToken, SessionId, TokenKind};
 use crate::http::headers::singleton;
 use crate::http::middleware::buffered_body;
 use crate::password::Password;
-use crate::store::{self, PasswordChange, Revocation, Verification};
+use crate::store::{self, Holder, PasswordChange, Revocation, Verification};
 use crate::AppState;
 
 pub(crate) const SESSIONS_PATH: &str = "/xotero/me/sessions";
@@ -85,10 +85,14 @@ fn access_token(headers: &HeaderMap) -> Result<AccessToken, Refusal> {
     Err(Refusal::Missing)
 }
 
+fn holder(token: &AccessToken) -> Holder {
+    Holder::credential(token.as_str().as_bytes())
+}
+
 pub(crate) async fn sessions(State(state): State<AppState>, headers: HeaderMap) -> Response {
     private(match access_token(&headers) {
         Err(refusal) => refusal.into_response(),
-        Ok(token) => match store::live_sessions(&state.pool, &token).await {
+        Ok(token) => match store::live_sessions(state.store.on(holder(&token)), &token).await {
             Ok(Some(sessions)) => Json(sessions).into_response(),
             Ok(None) => invalid_token(),
             Err(error) => failure("list sessions", &error),
@@ -104,12 +108,14 @@ pub(crate) async fn revoke(
     let target = id.parse().ok().and_then(SessionId::new);
     private(match access_token(&headers) {
         Err(refusal) => refusal.into_response(),
-        Ok(token) => match store::revoke_own_session(&state.pool, &token, target).await {
-            Ok(Revocation::Revoked) => StatusCode::NO_CONTENT.into_response(),
-            Ok(Revocation::Missing) => StatusCode::NOT_FOUND.into_response(),
-            Ok(Revocation::Unauthenticated) => invalid_token(),
-            Err(error) => failure("revoke session", &error),
-        },
+        Ok(token) => {
+            match store::revoke_own_session(state.store.on(holder(&token)), &token, target).await {
+                Ok(Revocation::Revoked) => StatusCode::NO_CONTENT.into_response(),
+                Ok(Revocation::Missing) => StatusCode::NOT_FOUND.into_response(),
+                Ok(Revocation::Unauthenticated) => invalid_token(),
+                Err(error) => failure("revoke session", &error),
+            }
+        }
     })
 }
 
@@ -123,7 +129,11 @@ async fn change(state: &AppState, request: Request) -> Response {
         Ok(token) => token,
         Err(refusal) => return refusal.into_response(),
     };
-    match store::authenticate_access_token(&state.pool, &token).await {
+    let db = state.store.on(holder(&token));
+    match db
+        .run(async |conn| store::authenticate_access_token(conn, &token).await)
+        .await
+    {
         Ok(Some(_)) => {}
         Ok(None) => return invalid_token(),
         Err(error) => return failure("authenticate session", &error),
@@ -144,20 +154,15 @@ async fn change(state: &AppState, request: Request) -> Response {
     };
     let current = input.current_password;
     let presented = presented_device(&parts.headers);
-    let outcome = store::change_password(
-        &state.pool,
-        &token,
-        presented.as_ref(),
-        |stored| async move {
-            if !verifier.matches(current, stored).await {
-                return Verification::Mismatched;
-            }
-            match verifier.hash(replacement).await {
-                Some(hash) => Verification::Matched(hash),
-                None => Verification::Failed,
-            }
-        },
-    )
+    let outcome = store::change_password(db, &token, presented.as_ref(), |stored| async move {
+        if !verifier.matches(current, stored).await {
+            return Verification::Mismatched;
+        }
+        match verifier.hash(replacement).await {
+            Some(hash) => Verification::Matched(hash),
+            None => Verification::Failed,
+        }
+    })
     .await;
     match outcome {
         Ok(PasswordChange::Changed) => StatusCode::NO_CONTENT.into_response(),

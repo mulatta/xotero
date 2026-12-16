@@ -10,7 +10,7 @@ use axum::{
 use crate::config::{Config, RedirectUri};
 use crate::domain::{AuthorizationCode, CodeChallenge, DeviceToken};
 use crate::handlers::auth::{self, form_fields};
-use crate::store;
+use crate::store::{self, Holder};
 use crate::AppState;
 
 pub(crate) const AUTHORIZE_PATH: &str = "/xotero/auth/authorize";
@@ -252,7 +252,7 @@ pub(crate) async fn login(
         challenge: &authorization.challenge,
     };
     match store::authorize_login(
-        &state.pool,
+        state.store.on(Holder::Anonymous),
         &username,
         remember,
         grant,

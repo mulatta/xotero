@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, Row};
+
+use super::Db;
 
 use crate::s3::{
     DeleteAnswer, Storage, DELETE_MARGIN_SECONDS, DELETE_URL_SECONDS, UPLOAD_BODY_SECONDS,
@@ -211,8 +213,8 @@ enum Marking {
     Marked(Sending),
 }
 
-async fn mark(pool: &PgPool, storage: &Storage, key: &str) -> sqlx::Result<Marking> {
-    let mut tx = pool.begin().await?;
+async fn mark(db: Db<'_>, storage: &Storage, key: &str) -> sqlx::Result<Marking> {
+    let mut tx = db.begin().await?;
     lock_blob_keys(&mut tx, &[key]).await?;
     let Some(current) = load(&mut tx, key).await? else {
         return Ok(Marking::Skipped);
@@ -250,12 +252,12 @@ async fn mark(pool: &PgPool, storage: &Storage, key: &str) -> sqlx::Result<Marki
 }
 
 async fn settle(
-    pool: &PgPool,
+    db: Db<'_>,
     key: &str,
     send: &Sending,
     answer: DeleteAnswer,
 ) -> sqlx::Result<Settled> {
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     lock_blob_keys(&mut tx, &[key]).await?;
     let Some(current) = load(&mut tx, key).await? else {
         return Ok(Settled::Unchanged);
@@ -271,11 +273,11 @@ async fn settle(
 }
 
 pub async fn collect_retired_blobs(
-    pool: &PgPool,
+    db: Db<'_>,
     storage: &Storage,
     timeout: Duration,
 ) -> sqlx::Result<bool> {
-    let cutoff = clock(&mut *pool.acquire().await?).await?;
+    let cutoff = clock(&mut *db.acquire().await?).await?;
     let mut after: Option<(Micros, String)> = None;
     let mut complete = true;
     loop {
@@ -291,7 +293,7 @@ pub async fn collect_retired_blobs(
         .bind(cutoff)
         .bind(after.as_ref().map(|(due, _)| *due))
         .bind(after.as_ref().map(|(_, key)| key.as_str()))
-        .fetch_all(pool)
+        .fetch_all(&mut *db.acquire().await?)
         .await?;
         if rows.is_empty() {
             return Ok(complete);
@@ -299,7 +301,7 @@ pub async fn collect_retired_blobs(
         for row in rows {
             let key: String = row.get("blob_key");
             after = Some((row.get("due"), key.clone()));
-            let send = match mark(pool, storage, &key).await? {
+            let send = match mark(db, storage, &key).await? {
                 Marking::Skipped | Marking::Released => continue,
                 Marking::Unsigned => {
                     complete = false;
@@ -308,7 +310,7 @@ pub async fn collect_retired_blobs(
                 Marking::Marked(send) => send,
             };
             let answer = storage.send_delete(&key, &send.url, timeout).await;
-            if settle(pool, &key, &send, answer).await? != Settled::Cleared {
+            if settle(db, &key, &send, answer).await? != Settled::Cleared {
                 tracing::warn!(key, ?answer, "retired object delete stays marked or queued");
                 complete = false;
             }
@@ -316,9 +318,9 @@ pub async fn collect_retired_blobs(
     }
 }
 
-pub async fn queue_abandoned_uploads(pool: &PgPool) -> sqlx::Result<()> {
+pub async fn queue_abandoned_uploads(db: Db<'_>) -> sqlx::Result<()> {
     loop {
-        let mut tx = pool.begin().await?;
+        let mut tx = db.begin().await?;
         let rows = sqlx::query(
             "select token_hash, blob_key from pending_uploads \
              where expires_at + $1 * interval '1 second' <= clock_timestamp() \

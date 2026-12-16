@@ -10,7 +10,7 @@ use axum::{
 use serde_json::{json, Map, Value};
 
 use crate::error::server_error;
-use crate::http::access::{request_access, request_library};
+use crate::http::access::{request_access, request_holder, request_library};
 use crate::http::headers::{
     conflict, csv_of, current_headers, optional_version_header, since_of, version_headers,
     versioned_json, versioned_no_content,
@@ -23,7 +23,11 @@ pub(crate) async fn setting_read(
     State(state): State<AppState>,
     Path((_id, key)): Path<(String, String)>,
 ) -> Response {
-    match store::setting(&state.pool, request_library(), &key).await {
+    let db = state.store.on(request_holder());
+    match db
+        .run(async |conn| store::setting(conn, request_library(), &key).await)
+        .await
+    {
         Ok(Some((version, value))) => {
             versioned_json(version, json!({ "value": value, "version": version }))
         }
@@ -116,7 +120,7 @@ async fn apply_setting_edit(
     edit: SettingEdit,
 ) -> Response {
     match store::edit_setting(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context,
@@ -170,7 +174,7 @@ pub(crate) async fn settings_read(
         )
             .into_response();
     };
-    match store::settings(&state.pool, request_library(), since).await {
+    match store::settings(state.store.on(request_holder()), request_library(), since).await {
         Ok((current, value)) => versioned_json(current, value),
         Err(error) => server_error("settings", error),
     }
@@ -188,7 +192,7 @@ pub(crate) async fn settings_write(
     };
     let value: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     match store::write_settings(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context: &context,
@@ -223,7 +227,7 @@ pub(crate) async fn settings_delete(
     };
     let keys = csv_of(&params, "settingKey");
     match store::delete_settings(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context: &context,
@@ -246,7 +250,7 @@ pub(crate) async fn deleted(
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let since = since_of(&params);
-    match store::deleted(&state.pool, request_library(), since).await {
+    match store::deleted(state.store.on(request_holder()), request_library(), since).await {
         Ok(value) => match current_headers(&state).await {
             Ok(headers) => (headers, Json(value)).into_response(),
             Err(error) => server_error("deleted version", error),

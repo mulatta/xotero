@@ -3,6 +3,7 @@ mod account_page;
 mod authorize;
 mod body_budget;
 mod bucket_contract;
+mod checkouts;
 mod collection_hierarchy;
 mod concurrent_writes;
 mod cors;

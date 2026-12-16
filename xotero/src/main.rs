@@ -13,13 +13,10 @@ mod stream;
 
 use crate::app::{router, AppState};
 use crate::config::Config;
-use crate::http::log::{PoolWait, POOL_ACQUIRE_TARGET};
 use sqlx::Connection;
 use std::path::{Path, PathBuf};
 use std::{ffi::OsString, future::IntoFuture, sync::Arc, time::Duration};
-use tracing_subscriber::{
-    filter::Targets, layer::SubscriberExt, util::SubscriberInitExt, Layer as _,
-};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer as _};
 
 use crate::handlers::files::{abandoned_upload_loop, queue_abandoned_uploads};
 
@@ -246,19 +243,10 @@ fn main() {
 
 #[tokio::main]
 async fn run(command: Command) {
-    let printed = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info".into())
-        .add_directive(
-            format!("{POOL_ACQUIRE_TARGET}=warn")
-                .parse()
-                .expect("pool acquire directive"),
-        );
+    let printed =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_filter(printed))
-        .with(
-            PoolWait
-                .with_filter(Targets::new().with_target(POOL_ACQUIRE_TARGET, tracing::Level::INFO)),
-        )
         .init();
 
     if let Command::Init(input) = command {
@@ -375,7 +363,9 @@ async fn run(command: Command) {
         }
         let config = Config::from_env();
         let storage = s3::Storage::new(&config.s3).expect("init object storage");
-        match store::collect_retired_blobs(&pool, &storage, config.upload_timeout).await {
+        let store = store::Store::new(pool);
+        let collector = store.on(store::Holder::Collector);
+        match store::collect_retired_blobs(collector, &storage, config.upload_timeout).await {
             Ok(true) => {}
             Ok(false) => std::process::exit(1),
             Err(error) => {
@@ -437,15 +427,14 @@ async fn run(command: Command) {
             .map(crate::handlers::exports::Exporter::new)
             .map(Arc::new),
         config,
-        writers: store::Writers::new(pool.clone()),
         admission: Arc::new(http::admission::Admission::new(
             pool.options().get_acquire_timeout(),
         )),
-        pool,
+        store: store::Store::new(pool),
         storage,
     };
-    queue_abandoned_uploads(&state.pool).await;
-    tokio::spawn(abandoned_upload_loop(state.pool.clone()));
+    queue_abandoned_uploads(&state.store).await;
+    tokio::spawn(abandoned_upload_loop(state.store.clone()));
 
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

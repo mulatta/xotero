@@ -8,7 +8,8 @@ use axum::{
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{http::access::request_library, store, AppState};
+use crate::http::access::{request_holder, request_library};
+use crate::{store, AppState};
 
 pub(crate) fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
@@ -35,7 +36,11 @@ pub(crate) fn versioned_json(version: i64, value: impl Serialize) -> Response {
 
 pub(crate) async fn current_headers(state: &AppState) -> sqlx::Result<HeaderMap> {
     Ok(version_headers(
-        store::current_version(&state.pool, request_library()).await?,
+        state
+            .store
+            .on(request_holder())
+            .run(async |conn| store::current_version(conn, request_library()).await)
+            .await?,
     ))
 }
 

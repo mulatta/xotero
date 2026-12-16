@@ -357,7 +357,7 @@ NixOS module option.
 | Stream tasks stop, inside the 20 s drain | 6 s, then a warning | Fixed |
 | Startup connects and tries the advisory lock | 30 s, then exit 1 | Fixed |
 | Ping of the locked startup connection, once a second | 5 s, then exit 1 | Fixed |
-| Connection acquire from the server pool | 30 s | `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` (`databasePoolAcquireTimeoutSeconds`) |
+| Connection acquire from the server pool. The bound covers the wait for a place in the rotation by account and the wait for the connection | 30 s | `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` (`databasePoolAcquireTimeoutSeconds`) |
 | A data API write waits to be admitted: for one account and one library one write runs and one more may read its body | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | Writes waiting to be admitted, answered with 503 and `Retry-After: 1` past either | 256 of one account, 4096 in all | Fixed |
 | A write or a group change waits for its library's turn before it opens a transaction | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
@@ -389,9 +389,14 @@ delta body, which counts against the upload deadline. A data API write is
 admitted after authorization and before its body is read, so a write that
 waits for admission holds neither body bytes nor a connection. Library turns
 rotate by account, in arrival order within an account, and a turn is held
-until the transaction commits or rolls back. Both queues live in the serving
-process. [ADR 0009](adr/0009-writes-wait-before-they-hold.md) gives the
-reasons. PostgreSQL enforces the
+until the transaction commits or rolls back. One store handle owns the server
+pool and hands connections out in turns by holder: an account, a presented
+credential before it is authenticated, or a class for anonymous pages,
+readiness, the stream and the collector. At most as many checkouts as the
+pool has connections are out, and a place is given back once its connection
+is back in the pool. All three queues live in the serving process.
+[ADR 0009](adr/0009-writes-wait-before-they-hold.md) and
+[ADR 0010](adr/0010-pool-connections-by-account.md) give the reasons. PostgreSQL enforces the
 statement and lock timeouts on server pool connections. It cancels the
 statement, and xotero rolls back the transaction. xotero sets both timeouts
 with `SET` when the pool opens a connection, after the URL's `options` and the

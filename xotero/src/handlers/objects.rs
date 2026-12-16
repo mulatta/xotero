@@ -12,7 +12,7 @@ use sqlx::PgConnection;
 use xotero_model::key::ObjectKey;
 
 use crate::error::{listing_error, server_error};
-use crate::http::access::{request_access, request_library, request_permissions};
+use crate::http::access::{request_access, request_holder, request_library, request_permissions};
 use crate::http::headers::{
     conflict, csv_of, current_headers, header_value, json_version, link_header,
     object_precondition, optional_version_header, version_headers, versioned_json,
@@ -107,7 +107,7 @@ pub(crate) async fn write_one(
         Err((status, message)) => return error(status, message),
     };
     match store::write_one(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context,
@@ -169,7 +169,7 @@ pub(crate) async fn read_one(
     };
     let head = method == Method::HEAD;
     let result = async {
-        let mut tx = store::listing_snapshot(&state.pool).await?;
+        let mut tx = store::listing_snapshot(state.store.on(request_holder())).await?;
         let object = store::ListedObject::by_key(
             &mut tx,
             request_library(),
@@ -291,7 +291,7 @@ async fn reject(state: &AppState) -> Response {
 
 async fn batch_read(state: &AppState, kind: &str, keys: &[String], notes: bool) -> Response {
     match store::objects(
-        &state.pool,
+        state.store.on(request_holder()),
         request_access(),
         kind,
         keys,
@@ -337,7 +337,7 @@ async fn listing_response(
     } else {
         None
     };
-    let mut tx = store::listing_snapshot(&state.pool).await?;
+    let mut tx = store::listing_snapshot(state.store.on(request_holder())).await?;
     let (objects, total) = fetch(&mut tx).await?;
     let version = store::current_version(&mut *tx, request_library()).await?;
     let mut headers = version_headers(version);
@@ -845,7 +845,7 @@ pub(crate) async fn write(
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
     match store::write(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context,
@@ -888,7 +888,7 @@ pub(crate) async fn delete(
     let keys = csv_of(&params, &format!("{kind}Key"));
     let access = request_access();
     match store::delete(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access,
             context,

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::store::Holder;
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
@@ -11,7 +12,6 @@ use axum::{
     routing::{delete as route_delete, get, patch, post, put, MethodFilter, MethodRouter},
     Extension, Router,
 };
-use sqlx::PgPool;
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
@@ -48,8 +48,7 @@ use crate::s3;
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) config: Arc<Config>,
-    pub(crate) pool: PgPool,
-    pub(crate) writers: crate::store::Writers,
+    pub(crate) store: crate::store::Store,
     pub(crate) admission: Arc<crate::http::admission::Admission>,
     pub(crate) stream: Option<Arc<crate::stream::Stream>>,
     pub(crate) storage: Arc<s3::Storage>,
@@ -316,7 +315,10 @@ fn data_api_cors() -> CorsLayer {
 async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
     let ready = tokio::time::timeout(Duration::from_secs(2), async {
         let (database, storage) = tokio::join!(
-            sqlx::query("SELECT 1").execute(&state.pool),
+            state
+                .store
+                .on(Holder::Health)
+                .run(async |conn| { sqlx::query("SELECT 1").execute(conn).await }),
             state.storage.bucket_accessible(),
         );
         database.is_ok() && storage
@@ -543,11 +545,10 @@ mod body_tests {
         AppState {
             config: Arc::new(config),
             stream: None,
-            writers: crate::store::Writers::new(pool.clone()),
             admission: Arc::new(crate::http::admission::Admission::new(
                 pool.options().get_acquire_timeout(),
             )),
-            pool,
+            store: crate::store::Store::new(pool),
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
             request_bodies: Arc::new(tokio::sync::Semaphore::new(1024 * 1024 * 1024)),

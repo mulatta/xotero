@@ -12,6 +12,7 @@ mod files;
 mod fulltext;
 mod group_management;
 mod groups;
+mod handle;
 mod identity;
 mod invitations;
 mod keys;
@@ -20,6 +21,7 @@ mod objects;
 mod retirements;
 mod settings;
 mod tags;
+mod turns;
 mod versions;
 mod writer;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
@@ -45,6 +47,7 @@ pub use groups::{
     active_user_exists, api_key_group_grants, group_for_user, groups_for_user,
     resolve_group_library, GroupGrant, GroupLibraryResolution, GroupMetadata,
 };
+pub use handle::{Db, Holder, Store, Tx};
 pub use identity::{
     administrator_initialized, authenticate_api_key, initialize_administrator, recovery_principal,
     set_password,
@@ -63,7 +66,6 @@ pub(crate) use settings::{edit_setting, setting, SettingEdit, SettingEditResult}
 pub use tags::{collection_exists, delete_tags, tags};
 pub(super) use versions::version_map;
 pub use versions::{current_version, deleted};
-pub use writer::Writers;
 
 pub enum Outcome<T> {
     Done(T),

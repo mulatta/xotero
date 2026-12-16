@@ -5,12 +5,13 @@ use axum::{
     Json,
 };
 
-use super::caller::{caller, presented_access, sealed};
+use super::caller::{caller, holder, presented_access, sealed};
 use crate::domain::{
     AdminAction, AdminAudit, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
 use crate::error::database_failure;
 use crate::http::middleware::{buffered_body, BodyError};
+use crate::store::Db;
 use crate::{store, AppState};
 
 fn failure() -> Response {
@@ -19,8 +20,8 @@ fn failure() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
-async fn deny(state: &AppState, event: (AdminAction, &AdminAudit), status: StatusCode) -> Response {
-    match store::deny_admin(&state.pool, event.0, event.1).await {
+async fn deny(db: Db<'_>, event: (AdminAction, &AdminAudit), status: StatusCode) -> Response {
+    match store::deny_admin(db, event.0, event.1).await {
         Ok(()) => status.into_response(),
         Err(error) => database_failure(&error, failure),
     }
@@ -75,24 +76,25 @@ async fn handle(state: &AppState, request: Request) -> Response {
         }
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
     };
-    let mut audit = match store::admin_audit(&state.pool).await {
+    let db = state.store.on(holder(&parts.headers));
+    let mut audit = match store::admin_audit(db).await {
         Ok(audit) => audit,
         Err(error) => return database_failure(&error, failure),
     };
     audit.subject = match raw_target {
         Some(id) => match id.parse::<i64>().ok().and_then(UserId::new) {
             Some(id) => Some(id),
-            None => return deny(state, (action, &audit), StatusCode::BAD_REQUEST).await,
+            None => return deny(db, (action, &audit), StatusCode::BAD_REQUEST).await,
         },
         None => None,
     };
     let caller = match caller(&parts.headers) {
         Ok(caller) => caller,
-        Err(status) => return deny(state, (action, &audit), status).await,
+        Err(status) => return deny(db, (action, &audit), status).await,
     };
-    let guard = match store::admin_guard(&state.pool, &caller, &mut audit).await {
+    let guard = match store::admin_guard(db, &caller, &mut audit).await {
         Ok(Ok(guard)) => guard,
-        Ok(Err(denial)) => return deny(state, (action, &audit), denial_status(denial)).await,
+        Ok(Err(denial)) => return deny(db, (action, &audit), denial_status(denial)).await,
         Err(error) => return database_failure(&error, failure),
     };
     if matches!(action, AdminAction::List) {
@@ -109,16 +111,16 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, 1024 * 1024).await
     {
         Ok(bytes) => bytes,
-        Err(BodyError::Rejected(status)) => return deny(state, (action, &audit), status).await,
+        Err(BodyError::Rejected(status)) => return deny(db, (action, &audit), status).await,
         Err(busy) => return busy.into_response(),
     };
     let mutation = match parse(action, &bytes) {
         Ok(mutation) => mutation,
-        Err(status) => return deny(state, (action, &audit), status).await,
+        Err(status) => return deny(db, (action, &audit), status).await,
     };
-    let guard = match store::admin_guard(&state.pool, &caller, &mut audit).await {
+    let guard = match store::admin_guard(db, &caller, &mut audit).await {
         Ok(Ok(guard)) => guard,
-        Ok(Err(denial)) => return deny(state, (action, &audit), denial_status(denial)).await,
+        Ok(Err(denial)) => return deny(db, (action, &audit), denial_status(denial)).await,
         Err(error) => return database_failure(&error, failure),
     };
     match guard.mutate(audit.subject, mutation).await {

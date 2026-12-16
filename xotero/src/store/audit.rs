@@ -1,4 +1,6 @@
-use sqlx::{Postgres, Transaction};
+use std::ops::DerefMut;
+
+use sqlx::PgConnection;
 
 use crate::domain::UserId;
 use crate::domain::{AdminAction, AdminAudit, ApiKeyId, KeyAction};
@@ -37,7 +39,7 @@ pub(super) async fn append_group(
 }
 
 pub(super) async fn append_key(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut impl DerefMut<Target = PgConnection>,
     audit: &AdminAudit,
     action: KeyAction,
     key: Option<ApiKeyId>,
@@ -65,7 +67,7 @@ pub(super) async fn append_key(
 }
 
 pub(super) async fn append_admin(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut impl DerefMut<Target = PgConnection>,
     event: (&AdminAudit, AdminAction, AuditOutcome),
 ) -> sqlx::Result<()> {
     let (audit, action, outcome) = event;
@@ -93,7 +95,7 @@ pub(super) enum SessionAction {
 }
 
 pub(super) async fn append_session(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut impl DerefMut<Target = PgConnection>,
     action: SessionAction,
     user: Option<UserId>,
     outcome: AuditOutcome,
@@ -112,7 +114,7 @@ pub(super) async fn append_session(
 }
 
 pub(super) async fn append_password_change(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut impl DerefMut<Target = PgConnection>,
     user: UserId,
     outcome: AuditOutcome,
 ) -> sqlx::Result<()> {
@@ -121,7 +123,7 @@ pub(super) async fn append_password_change(
 }
 
 pub(super) async fn append_initial_administrator(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut impl DerefMut<Target = PgConnection>,
     subject: UserId,
 ) -> sqlx::Result<()> {
     append_event(
@@ -141,7 +143,7 @@ pub(super) enum InvitationAction {
 }
 
 pub(super) async fn append_invitation(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut impl DerefMut<Target = PgConnection>,
     action: InvitationAction,
     user: Option<UserId>,
     invitation: &str,
@@ -163,7 +165,7 @@ pub(super) async fn append_invitation(
 }
 
 async fn append_event(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut impl DerefMut<Target = PgConnection>,
     actor: Option<i64>,
     subject: Option<i64>,
     action: &str,

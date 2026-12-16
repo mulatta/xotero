@@ -7,13 +7,14 @@ use axum::{
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::caller::{caller, presented_access, sealed};
+use super::caller::{caller, holder, presented_access, sealed};
 use crate::domain::{
     AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, Permissions, RequestContext, UserId,
 };
 use crate::error::{database_failure, server_error};
 use crate::http::headers::singleton;
 use crate::http::middleware::{buffered_body, BodyError};
+use crate::store::{Db, Holder};
 use crate::{store, AppState};
 
 fn digest(value: &str) -> [u8; 32] {
@@ -56,12 +57,13 @@ pub(crate) async fn key_current(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
 ) -> Response {
+    let db = state.store.on(Holder::of(&context));
     let key = match context.credential {
         crate::domain::RequestCredential::ApiKey(token) => Some(token),
         crate::domain::RequestCredential::Session(_) => None,
     };
     let group_grants = match context.api_key_id {
-        Some(api_key_id) => match store::api_key_group_grants(&state.pool, api_key_id).await {
+        Some(api_key_id) => match store::api_key_group_grants(db, api_key_id).await {
             Ok(grants) => grants,
             Err(error) => return server_error("read API key group grants", error),
         },
@@ -92,13 +94,13 @@ fn failure() -> Response {
 }
 
 async fn denied(
-    state: &AppState,
+    db: Db<'_>,
     audit: &AdminAudit,
     action: KeyAction,
     target: Option<ApiKeyId>,
     status: StatusCode,
 ) -> Response {
-    match store::deny_key(&state.pool, audit, action, target).await {
+    match store::deny_key(db, audit, action, target).await {
         Ok(()) => status.into_response(),
         Err(error) => database_failure(&error, failure),
     }
@@ -144,7 +146,8 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
         (Method::DELETE, ["", "keys", "current"]) => (KeyAction::Revoke, false, None, None, true),
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
     };
-    let mut audit = match store::admin_audit(&state.pool).await {
+    let db = state.store.on(holder(&parts.headers));
+    let mut audit = match store::admin_audit(db).await {
         Ok(audit) => audit,
         Err(error) => return database_failure(&error, failure),
     };
@@ -152,13 +155,13 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
     if let Some(raw) = raw_key {
         target = match raw.parse().ok().and_then(ApiKeyId::new) {
             Some(key) => Some(key),
-            None => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
+            None => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
         };
     }
     if let Some(raw) = raw_user {
         audit.subject = match raw.parse().ok().and_then(UserId::new) {
             Some(user) => Some(user),
-            None => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
+            None => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
         };
     }
     let proof = if admin {
@@ -182,22 +185,16 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
     };
     let proof = match proof {
         Ok(proof) => proof,
-        Err(status) => return denied(state, &audit, action, target, status).await,
+        Err(status) => return denied(db, &audit, action, target, status).await,
     };
     let guard = match &proof {
-        Proof::Admin(caller) => {
-            store::admin_key_guard(&state.pool, caller, &mut audit, target).await
-        }
-        Proof::Manager(proof) => {
-            store::key_guard(&state.pool, proof, &mut audit, target, None).await
-        }
-        Proof::OwnKey(hash) => store::own_key_guard(&state.pool, hash, &mut audit).await,
+        Proof::Admin(caller) => store::admin_key_guard(db, caller, &mut audit, target).await,
+        Proof::Manager(proof) => store::key_guard(db, proof, &mut audit, target, None).await,
+        Proof::OwnKey(hash) => store::own_key_guard(db, hash, &mut audit).await,
     };
     let guard = match guard {
         Ok(Ok(guard)) => guard,
-        Ok(Err(reason)) => {
-            return denied(state, &audit, action, target, denial_status(reason)).await
-        }
+        Ok(Err(reason)) => return denied(db, &audit, action, target, denial_status(reason)).await,
         Err(error) => return database_failure(&error, failure),
     };
     match action {
@@ -220,25 +217,24 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
                 {
                     Ok(bytes) => bytes,
                     Err(BodyError::Rejected(status)) => {
-                        return denied(state, &audit, action, target, status).await
+                        return denied(db, &audit, action, target, status).await
                     }
                     Err(busy) => return busy.into_response(),
                 };
             let input: CreateKey = match serde_json::from_slice::<CreateKey>(&bytes) {
                 Ok(input) if input.valid(time::OffsetDateTime::now_utc()) => input,
-                _ => return denied(state, &audit, action, target, StatusCode::BAD_REQUEST).await,
+                _ => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
             };
             let Proof::Manager(proof) = &proof else {
                 return failure();
             };
-            let guard =
-                match store::key_guard(&state.pool, proof, &mut audit, target, Some(input)).await {
-                    Ok(Ok(guard)) => guard,
-                    Ok(Err(reason)) => {
-                        return denied(state, &audit, action, target, denial_status(reason)).await
-                    }
-                    Err(error) => return database_failure(&error, failure),
-                };
+            let guard = match store::key_guard(db, proof, &mut audit, target, Some(input)).await {
+                Ok(Ok(guard)) => guard,
+                Ok(Err(reason)) => {
+                    return denied(db, &audit, action, target, denial_status(reason)).await
+                }
+                Err(error) => return database_failure(&error, failure),
+            };
             use tokio::io::AsyncReadExt;
             let mut random = [0u8; 32];
             let Ok(mut rng) = tokio::fs::File::open("/dev/urandom").await else {

@@ -24,6 +24,7 @@ use crate::http::headers::{
 };
 use crate::http::validation::valid_key;
 use crate::s3::Md5Digest;
+use crate::store::Holder;
 use crate::{store, upload_token, AppState};
 
 const MAX_PDF_DELTA_BYTES: usize = 8 * 1024 * 1024;
@@ -62,13 +63,14 @@ pub(crate) async fn file_post(
     }
     if let Some(token) = form.get("upload") {
         let token_hash = key_hash(token);
-        let upload = match store::pending_upload(&state.pool, &token_hash).await {
-            Ok(Some(upload)) => upload,
-            Ok(None) => {
-                return (StatusCode::BAD_REQUEST, "no pending upload").into_response();
-            }
-            Err(error) => return server_error("pending upload lookup", error),
-        };
+        let upload =
+            match store::pending_upload(state.store.on(Holder::of(&context)), &token_hash).await {
+                Ok(Some(upload)) => upload,
+                Ok(None) => {
+                    return (StatusCode::BAD_REQUEST, "no pending upload").into_response();
+                }
+                Err(error) => return server_error("pending upload lookup", error),
+            };
         if upload.item_key != key {
             return (StatusCode::BAD_REQUEST, "upload token does not match item").into_response();
         }
@@ -104,7 +106,7 @@ pub(crate) async fn file_post(
             _ => return (StatusCode::BAD_REQUEST, "no uploaded bytes").into_response(),
         }
         let outcome = store::register_file(
-            &state.writers,
+            &state.store,
             &token_hash,
             &key,
             access,
@@ -144,7 +146,13 @@ pub(crate) async fn file_post(
         )
             .into_response();
     }
-    match store::stored_file_attachment_exists(&state.pool, request_library(), &key).await {
+    match store::stored_file_attachment_exists(
+        state.store.on(Holder::of(&context)),
+        request_library(),
+        &key,
+    )
+    .await
+    {
         Ok(true) => {}
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => return server_error("file attachment lookup", error),
@@ -207,7 +215,7 @@ pub(crate) async fn file_post(
             config: &state.config,
         };
         return match store::FileRegistrationOutcome::rename_existing(
-            &state.writers,
+            &state.store,
             &proof,
             &key,
             &md5,
@@ -235,7 +243,11 @@ pub(crate) async fn file_post(
         };
     }
 
-    let stored_md5 = match store::file_meta(&state.pool, request_library(), &key).await {
+    let db = state.store.on(Holder::of(&context));
+    let stored_md5 = match db
+        .run(async |conn| store::file_meta(conn, request_library(), &key).await)
+        .await
+    {
         Ok(meta) => meta.map(|meta| meta.md5),
         Err(error) => return server_error("file auth", error),
     };
@@ -249,7 +261,12 @@ pub(crate) async fn file_post(
                     Err(error) => server_error("file authorization version", error),
                 };
             }
-            return match store::current_version(&state.pool, request_library()).await {
+            return match state
+                .store
+                .on(Holder::of(&context))
+                .run(async |conn| store::current_version(conn, request_library()).await)
+                .await
+            {
                 Ok(current) => conflict(current),
                 Err(error) => server_error("file authorization version", error),
             };
@@ -259,7 +276,12 @@ pub(crate) async fn file_post(
             .as_deref()
             .is_some_and(|m| m.eq_ignore_ascii_case(want))
         {
-            return match store::current_version(&state.pool, request_library()).await {
+            return match state
+                .store
+                .on(Holder::of(&context))
+                .run(async |conn| store::current_version(conn, request_library()).await)
+                .await
+            {
                 Ok(current) => conflict(current),
                 Err(error) => server_error("file authorization version", error),
             };
@@ -304,7 +326,7 @@ pub(crate) async fn file_post(
         context: &context,
         config: &state.config,
     };
-    match store::authorize_upload(&state.writers, &proof, &key_hash(&token), &upload).await {
+    match store::authorize_upload(&state.store, &proof, &key_hash(&token), &upload).await {
         Ok(store::UploadAuthorization::Issued) => {
             body["uploadKey"] = json!(token);
             Json(body).into_response()
@@ -368,11 +390,12 @@ pub(crate) async fn file_patch(
         return StatusCode::PRECONDITION_REQUIRED.into_response();
     };
     let token_hash = key_hash(&patch.upload);
-    let upload = match store::pending_upload(&state.pool, &token_hash).await {
-        Ok(Some(upload)) => upload,
-        Ok(None) => return (StatusCode::BAD_REQUEST, "no pending upload").into_response(),
-        Err(error) => return server_error("pending delta lookup", error),
-    };
+    let upload =
+        match store::pending_upload(state.store.on(Holder::of(&context)), &token_hash).await {
+            Ok(Some(upload)) => upload,
+            Ok(None) => return (StatusCode::BAD_REQUEST, "no pending upload").into_response(),
+            Err(error) => return server_error("pending delta lookup", error),
+        };
     if upload.library_id != access.library_id
         || upload.group_id.is_some()
         || !upload.authorizer.admits(&context.credential)
@@ -388,7 +411,12 @@ pub(crate) async fn file_patch(
     let Some(expected_md5) = &upload.expected_md5 else {
         return StatusCode::PRECONDITION_REQUIRED.into_response();
     };
-    let source = match store::file_meta(&state.pool, access.library_id, &key).await {
+    let source = match state
+        .store
+        .on(Holder::of(&context))
+        .run(async |conn| store::file_meta(conn, access.library_id, &key).await)
+        .await
+    {
         Ok(Some(source))
             if source.md5.eq_ignore_ascii_case(if_match)
                 && expected_md5.eq_ignore_ascii_case(if_match) =>
@@ -467,8 +495,12 @@ pub(crate) async fn file_patch(
     };
     let task = tokio::spawn(async move {
         let _permit = permit;
-        match store::claim_pending_upload(&state.pool, &token_hash, state.config.upload_timeout)
-            .await
+        match store::claim_pending_upload(
+            state.store.on(Holder::of(&context)),
+            &token_hash,
+            state.config.upload_timeout,
+        )
+        .await
         {
             Ok(true) => {}
             Ok(false) => return StatusCode::CONFLICT.into_response(),
@@ -500,7 +532,7 @@ pub(crate) async fn file_patch(
         .await;
         match result {
             Ok(Ok(true)) => match store::register_file(
-                &state.writers,
+                &state.store,
                 &token_hash,
                 &key,
                 access,
@@ -770,7 +802,7 @@ async fn seal_upload(
         u64::try_from(upload.filesize).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
     let authorized = tokio::time::timeout_at(
         deadline,
-        store::upload_authorized(&state.writers, access, &context, &upload, &state.config),
+        store::upload_authorized(&state.store, access, &context, &upload, &state.config),
     )
     .await
     .map_err(|_| StatusCode::REQUEST_TIMEOUT.into_response())?
@@ -780,10 +812,13 @@ async fn seal_upload(
             .into_response()
             .into());
     }
-    let claimed =
-        store::claim_pending_upload(&state.pool, &token_hash, state.config.upload_timeout)
-            .await
-            .map_err(|error| server_error("claim upload", error))?;
+    let claimed = store::claim_pending_upload(
+        state.store.on(Holder::of(&context)),
+        &token_hash,
+        state.config.upload_timeout,
+    )
+    .await
+    .map_err(|error| server_error("claim upload", error))?;
     if !claimed {
         return Err(StatusCode::CONFLICT.into_response().into());
     }
@@ -799,7 +834,13 @@ async fn seal_upload(
     .await;
     let failure = match verified {
         Ok(Ok(true)) => {
-            match store::mark_pending_upload_uploaded(&state.pool, &token_hash, deadline).await {
+            match store::mark_pending_upload_uploaded(
+                state.store.on(Holder::of(&context)),
+                &token_hash,
+                deadline,
+            )
+            .await
+            {
                 Ok(true) => return Ok(()),
                 Ok(false) => StatusCode::CONFLICT.into_response(),
                 Err(error) => return Err(server_error("complete upload", error).into()),
@@ -816,16 +857,16 @@ async fn seal_upload(
     Err(failure.into())
 }
 
-pub(crate) async fn queue_abandoned_uploads(pool: &sqlx::PgPool) {
-    if let Err(error) = store::queue_abandoned_uploads(pool).await {
+pub(crate) async fn queue_abandoned_uploads(store: &store::Store) {
+    if let Err(error) = store::queue_abandoned_uploads(store.on(Holder::Collector)).await {
         tracing::warn!(%error, "queue abandoned uploads");
     }
 }
 
-pub(crate) async fn abandoned_upload_loop(pool: sqlx::PgPool) {
+pub(crate) async fn abandoned_upload_loop(store: store::Store) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        queue_abandoned_uploads(&pool).await;
+        queue_abandoned_uploads(&store).await;
     }
 }
 
@@ -889,7 +930,7 @@ async fn serve_file(
     if !valid_key(key) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let mut tx = match state.pool.begin().await {
+    let mut tx = match state.store.on(Holder::of(context)).begin().await {
         Ok(tx) => tx,
         Err(error) => return server_error("begin file signing", error),
     };
