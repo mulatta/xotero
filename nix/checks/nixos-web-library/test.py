@@ -612,11 +612,15 @@ with subtest("The first stream update reaches empty and loading personal librari
     )
 
 with subtest("Native Web Library streaming recovers from a listener disconnect"):
-    machine.succeed(
-        "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
-        "python -m native_stream "
-        + shlex.join([api_origin, key, search["titleAfterReload"]])
+    print(
+        machine.succeed(
+            "cd /etc/xotero-test && NODE_EXTRA_CA_CERTS=/run/web-library-tls/ca.pem "
+            "python -m native_stream "
+            + shlex.join([api_origin, key, search["titleAfterReload"]])
+        ),
+        flush=True,
     )
+    machine.copy_from_machine("/tmp/web-library-stream-subscription.json")
 
 with subtest("Disabled streaming opens no WebSocket"):
     machine.succeed(

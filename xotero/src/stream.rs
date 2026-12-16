@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -23,7 +23,10 @@ const CHANNEL: &str = "xotero_personal_item_version";
 const NOTICE_CAPACITY: usize = 64;
 const DB_TIMEOUT: Duration = Duration::from_secs(3);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
+const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_SOCKETS: usize = 256;
+const SUBSCRIBED_SOCKETS: usize = 128;
+const ACCOUNT_SOCKETS: usize = 16;
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -124,10 +127,27 @@ enum Update {
     Snapshot,
 }
 
+struct Slot<'a> {
+    holders: &'a Mutex<Vec<(UserId, usize)>>,
+    user_id: UserId,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut holders = self.holders.lock().unwrap();
+        if let Some(index) = holders.iter().position(|(user, _)| *user == self.user_id) {
+            holders[index].1 -= 1;
+            if holders[index].1 == 0 {
+                holders.swap_remove(index);
+            }
+        }
+    }
+}
+
 pub(crate) struct Stream {
     notices: broadcast::Sender<Notice>,
     listener: watch::Sender<bool>,
-    sockets: Arc<Semaphore>,
+    subscribed: Mutex<Vec<(UserId, usize)>>,
     handshakes: Arc<Semaphore>,
     database_checks: Semaphore,
     cancel: CancellationToken,
@@ -139,8 +159,8 @@ impl Stream {
         Self {
             notices: broadcast::channel(NOTICE_CAPACITY).0,
             listener: watch::channel(false).0,
-            sockets: Arc::new(Semaphore::new(128)),
-            handshakes: Arc::new(Semaphore::new(16)),
+            subscribed: Mutex::new(Vec::new()),
+            handshakes: Arc::new(Semaphore::new(HANDSHAKE_SOCKETS)),
             database_checks: Semaphore::new(4),
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
@@ -202,6 +222,36 @@ impl Stream {
         })
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    }
+
+    fn hold(&self, user_id: UserId) -> Result<Slot<'_>, (u16, &'static str)> {
+        let mut holders = self.subscribed.lock().unwrap();
+        let total: usize = holders.iter().map(|(_, held)| held).sum();
+        let account = holders.iter().position(|(user, _)| *user == user_id);
+        let account_sockets = account.map_or(0, |index| holders[index].1);
+        if total >= SUBSCRIBED_SOCKETS || account_sockets >= ACCOUNT_SOCKETS {
+            let largest_account_sockets = holders.iter().map(|(_, held)| *held).max().unwrap_or(0);
+            tracing::warn!(
+                pool = "subscribed",
+                total,
+                account_sockets,
+                largest_account_sockets,
+                "stream pool full"
+            );
+            return Err(if account_sockets >= ACCOUNT_SOCKETS {
+                (4429, "account holds too many streams")
+            } else {
+                (close_code::AGAIN, "stream busy")
+            });
+        }
+        match account {
+            Some(index) => holders[index].1 += 1,
+            None => holders.push((user_id, 1)),
+        }
+        Ok(Slot {
+            holders: &self.subscribed,
+            user_id,
+        })
     }
 
     async fn admit(
@@ -290,22 +340,25 @@ pub(crate) async fn upgrade(
     if query.is_some_and(|query| !query.is_empty()) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let permit = stream
-        .handshakes
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let Ok(handshake) = stream.handshakes.clone().try_acquire_owned() else {
+        tracing::warn!(
+            pool = "handshake",
+            sockets = HANDSHAKE_SOCKETS,
+            "stream pool full"
+        );
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
     Ok(upgrade
+        .read_buffer_size(4096)
         .max_frame_size(4096)
         .max_message_size(4096)
         .write_buffer_size(0)
         .max_write_buffer_size(8192)
         .on_upgrade(move |mut socket| async move {
             let _task = task;
-            let mut permit = permit;
             let end = tokio::select! {
                 () = stream.cancel.cancelled() => Some((close_code::AWAY, "server stopping")),
-                end = serve(&mut socket, &stream, &state.pool, &mut permit) => end,
+                end = serve(&mut socket, &stream, &state.pool, handshake) => end,
             };
             if let Some((code, reason)) = end {
                 let _ = send(
@@ -349,7 +402,7 @@ async fn serve(
     socket: &mut WebSocket,
     stream: &Stream,
     pool: &PgPool,
-    permit: &mut OwnedSemaphorePermit,
+    handshake: OwnedSemaphorePermit,
 ) -> Option<(u16, &'static str)> {
     event(socket, Event::Connected { retry: 10_000 }).await?;
     let subscribed = timeout(SUBSCRIBE_TIMEOUT, async {
@@ -372,10 +425,11 @@ async fn serve(
         Ok(session) => session,
         Err(status) => return Some(access_close(status)),
     };
-    let Ok(socket_permit) = stream.sockets.clone().try_acquire_owned() else {
-        return Some((close_code::AGAIN, "stream busy"));
+    let _slot = match stream.hold(session.library.user_id) {
+        Ok(slot) => slot,
+        Err(end) => return Some(end),
     };
-    *permit = socket_permit;
+    drop(handshake);
     let mut sub = Subscription {
         notices: stream.notices.subscribe(),
         listener: stream.listener.subscribe(),

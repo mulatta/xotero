@@ -5,6 +5,7 @@ import tempfile
 import urllib.request
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from pathlib import Path
 from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -21,10 +22,12 @@ from credentials import (
     stored_refresh,
     url_origin,
 )
-from origin_links import UI_ORIGIN, launch_browser
+from origin_links import UI_ORIGIN, chromium_launch_options, launch_browser
 from playwright.sync_api import (
+    Browser,
     BrowserContext,
     Page,
+    Playwright,
     Response,
     WebSocket,
     expect,
@@ -39,6 +42,9 @@ from streaming import (
     sign_in_to_library,
 )
 
+SUBSCRIPTION_REPORT = Path("/tmp/web-library-stream-subscription.json")
+SUBSCRIPTION_LOADS = 12
+SUBSCRIPTION_WAIT_MS = 5000
 OWNER_TOPIC = "/users/202"
 CONNECTED = {"event": "connected", "retry": 10000}
 LISTENERS = """
@@ -176,6 +182,64 @@ def check_delta(response: Response, item_key: str, title: str, version: int) -> 
     )
 
 
+def measure_subscription(playwright: Playwright, api_origin: str, endpoint: str) -> None:
+    with tempfile.TemporaryDirectory() as data:
+        browser = playwright.chromium.launch(**chromium_launch_options(data))
+        try:
+            samples = subscription_samples(browser, api_origin, endpoint)
+        finally:
+            browser.close()
+    SUBSCRIPTION_REPORT.write_text(json.dumps(samples, indent=2) + "\n")
+    print(json.dumps({"subscriptionSamples": samples}), flush=True)
+    assert len(samples) == SUBSCRIPTION_LOADS, samples
+    slowest = max(sample["openToSubscriptionMs"] for sample in samples)
+    assert slowest * 5 < SUBSCRIPTION_WAIT_MS, samples
+
+
+def subscription_samples(
+    browser: Browser, api_origin: str, endpoint: str
+) -> list[dict[str, float]]:
+    context = browser.new_context(service_workers="block")
+    page = context.new_page()
+    cdp = context.new_cdp_session(page)
+    sockets: dict[str, dict[str, float]] = {}
+
+    def mark(name: str, first: bool) -> Callable[[dict[str, Any]], None]:
+        def record(event: dict[str, Any]) -> None:
+            socket = sockets.get(event["requestId"])
+            if socket is not None and not (first and name in socket):
+                socket[name] = event["timestamp"]
+
+        return record
+
+    def created(event: dict[str, Any]) -> None:
+        if event["url"] == endpoint:
+            sockets[event["requestId"]] = {}
+
+    cdp.on("Network.webSocketCreated", created)
+    cdp.on("Network.webSocketHandshakeResponseReceived", mark("open", False))
+    cdp.on("Network.webSocketFrameReceived", mark("connected", True))
+    cdp.on("Network.webSocketFrameSent", mark("sent", True))
+    cdp.send("Network.enable")
+
+    sign_in_for_stream(page, api_origin)
+    for load in range(SUBSCRIPTION_LOADS):
+        if load:
+            page.reload()
+        deadline = monotonic() + 20
+        while len([s for s in sockets.values() if "sent" in s]) <= load:
+            assert monotonic() < deadline, sockets
+            page.wait_for_timeout(50)
+    context.close()
+    return [
+        {
+            "openToSubscriptionMs": round((s["sent"] - s["open"]) * 1000, 1),
+            "connectedToSubscriptionMs": round((s["sent"] - s["connected"]) * 1000, 1),
+        }
+        for s in sockets.values()
+    ]
+
+
 def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
     path = "/xotero/web/stream"
     endpoint = f"wss://{api_origin.removeprefix('https://')}{path}"
@@ -187,6 +251,7 @@ def check_native_stream(api_origin: str, item_key: str, title: str) -> None:
     updated_title = "Native stream live edit"
     recovered_title = "Native stream edit during listener outage"
     with tempfile.TemporaryDirectory() as data, sync_playwright() as playwright:
+        measure_subscription(playwright, api_origin, endpoint)
         browser = launch_browser(playwright, data)
         writer_context = browser.new_context(service_workers="block")
         writer = writer_context.new_page()

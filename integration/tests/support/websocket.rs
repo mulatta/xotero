@@ -133,4 +133,9 @@ impl WebSocket {
     pub fn rest(&mut self) -> Vec<Frame> {
         std::iter::from_fn(|| self.next()).collect()
     }
+
+    pub fn close(mut self) {
+        self.write_frame(0x8, &1000u16.to_be_bytes());
+        while self.next().is_some() {}
+    }
 }

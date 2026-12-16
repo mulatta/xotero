@@ -1,9 +1,12 @@
+use std::time::{Duration, Instant};
+
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::support::api::Api;
-use crate::support::fixtures::{seed_listing, Listing};
-use crate::support::ids::{ApiToken, Library};
+use crate::support::fixtures::{bob, seed_listing, Listing};
+use crate::support::ids::{ApiToken, Library, UserId};
+use crate::support::seed::BOB;
 use crate::support::server::{Keys, Server, ServerConfig, OWNER};
 use crate::support::services::Services;
 use crate::support::sessions::{log_in, log_out, set_password, Pair, PASSWORD};
@@ -11,6 +14,10 @@ use crate::support::websocket::{connect, Frame, WebSocket};
 
 const DENIED: u16 = 4403;
 const INVALID: u16 = 4400;
+const ACCOUNT_FULL: u16 = 4429;
+const ACCOUNT_SOCKETS: usize = 16;
+const FORMER_HANDSHAKE_SLOTS: usize = 16;
+const SUBSCRIPTION_WAIT: Duration = Duration::from_secs(5);
 
 async fn streaming_server() -> Listing {
     let config = ServerConfig {
@@ -25,7 +32,11 @@ async fn streaming_server() -> Listing {
 }
 
 fn topic() -> String {
-    format!("/users/{OWNER}")
+    topic_of(OWNER)
+}
+
+fn topic_of(user: UserId) -> String {
+    format!("/users/{user}")
 }
 
 fn open(server: &Server<'_>) -> WebSocket {
@@ -46,22 +57,26 @@ fn subscribe_with(socket: &mut WebSocket, token: &str) {
     create_subscriptions(socket, json!([{"apiKey": token}]));
 }
 
-fn acknowledged(socket: &mut WebSocket) {
+fn acknowledged(socket: &mut WebSocket, user: UserId) {
     assert_eq!(
         socket.next(),
         Some(Frame::Text(json!({
             "event": "subscriptionsCreated",
-            "subscriptions": [{"topics": [topic()]}],
+            "subscriptions": [{"topics": [topic_of(user)]}],
             "errors": [],
         })))
     );
 }
 
-fn subscribed(server: &Server<'_>, token: &ApiToken) -> WebSocket {
+fn subscribed_as(server: &Server<'_>, token: &ApiToken, user: UserId) -> WebSocket {
     let mut socket = open(server);
     subscribe_with(&mut socket, token.as_str());
-    acknowledged(&mut socket);
+    acknowledged(&mut socket, user);
     socket
+}
+
+fn subscribed(server: &Server<'_>, token: &ApiToken) -> WebSocket {
+    subscribed_as(server, token, OWNER)
 }
 
 fn updated(frame: &Frame) -> Option<i64> {
@@ -277,4 +292,73 @@ async fn the_session_outlives_its_access_token_on_an_open_socket() {
     ));
     let version = write(&api, &log_in(&api, "alice").await.access).await;
     hears(&mut socket, version);
+}
+
+#[tokio::test]
+async fn one_account_holds_its_share_of_sockets_across_sessions() {
+    let listing = streaming_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    set_password(server, "alice", PASSWORD).await;
+    bob(server, &[]);
+    set_password(server, "bob", PASSWORD).await;
+    let sessions = [log_in(&api, "alice").await, log_in(&api, "alice").await];
+
+    let mut held: Vec<WebSocket> = (0..ACCOUNT_SOCKETS)
+        .map(|n| subscribed(server, &sessions[n % 2].access))
+        .collect();
+    for session in &sessions {
+        let mut socket = open(server);
+        subscribe_with(&mut socket, session.access.as_str());
+        assert_eq!(socket.next(), Some(Frame::Close(ACCOUNT_FULL)));
+        assert_eq!(socket.rest(), []);
+    }
+    let refusals: Vec<String> = server
+        .log()
+        .lines()
+        .filter(|line| line.contains("stream pool full"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(refusals.len(), sessions.len(), "{}", server.log());
+    for line in &refusals {
+        assert!(line.contains(r#"pool="subscribed""#), "{line}");
+        assert!(line.contains(" account_sockets=16"), "{line}");
+        assert!(line.contains(" largest_account_sockets=16"), "{line}");
+    }
+    let other = log_in(&api, "bob").await;
+    let _other = subscribed_as(server, &other.access, BOB);
+
+    held.pop().expect("a held socket").close();
+    held.push(subscribed(server, &sessions[0].access));
+}
+
+#[tokio::test]
+async fn sockets_that_never_subscribe_leave_room_for_a_new_stream() {
+    let listing = streaming_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    set_password(server, "alice", PASSWORD).await;
+    let session = log_in(&api, "alice").await;
+
+    let _idle: Vec<WebSocket> = (0..FORMER_HANDSHAKE_SLOTS).map(|_| open(server)).collect();
+    let mut socket = subscribed(server, &session.access);
+    let version = write(&api, &session.access).await;
+    hears(&mut socket, version);
+}
+
+#[tokio::test]
+async fn a_socket_that_does_not_subscribe_is_closed_after_the_wait() {
+    let listing = streaming_server().await;
+    let server = &listing.server;
+
+    let mut socket = open(server);
+    let opened = Instant::now();
+    assert_eq!(socket.next(), Some(Frame::Close(INVALID)));
+    let waited = opened.elapsed();
+    assert!(
+        (SUBSCRIPTION_WAIT - Duration::from_secs(1)..SUBSCRIPTION_WAIT + Duration::from_secs(1))
+            .contains(&waited),
+        "{waited:?}"
+    );
+    assert_eq!(socket.rest(), []);
 }
