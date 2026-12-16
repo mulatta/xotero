@@ -121,13 +121,13 @@ pub async fn tags(
 }
 
 pub async fn delete_tags(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     tags: &[String],
     expected: Option<i64>,
 ) -> sqlx::Result<Outcome<i64>> {
     let library_id = proof.access.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     if tx.lock_authority(Permission::LibraryWrite).await?.is_none() {
         return Ok(Outcome::Denied);
     }

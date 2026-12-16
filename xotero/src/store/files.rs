@@ -1,6 +1,8 @@
 use serde_json::Value;
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
+
+use super::Db;
 
 use crate::config::Config;
 use crate::domain::{
@@ -58,7 +60,7 @@ pub async fn file_meta<'e>(
 }
 
 pub async fn stored_file_attachment_exists(
-    pool: &PgPool,
+    db: Db<'_>,
     library_id: LibraryId,
     item_key: &str,
 ) -> sqlx::Result<bool> {
@@ -67,7 +69,7 @@ pub async fn stored_file_attachment_exists(
     )
     .bind(library_id.get())
     .bind(item_key)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *db.acquire().await?)
     .await?;
     Ok(data.as_ref().is_some_and(is_stored_file_attachment))
 }
@@ -185,7 +187,7 @@ impl PendingUpload {
 }
 
 pub async fn upload_authorized(
-    writers: &super::Writers,
+    store: &super::Store,
     access: LibraryAccess,
     context: &RequestContext,
     upload: &PendingUpload,
@@ -199,7 +201,7 @@ pub async fn upload_authorized(
         context,
         config,
     };
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let allowed = tx
         .lock_authority(Permission::File(FileMode::Write(Some(authorizer))))
         .await?
@@ -356,23 +358,20 @@ fn pending_upload_from_row(row: PgRow) -> PendingUpload {
     }
 }
 
-pub async fn pending_upload(
-    pool: &PgPool,
-    token_hash: &[u8],
-) -> sqlx::Result<Option<PendingUpload>> {
+pub async fn pending_upload(db: Db<'_>, token_hash: &[u8]) -> sqlx::Result<Option<PendingUpload>> {
     let query = format!(
         "select {PENDING_UPLOAD_COLUMNS} \
          from pending_uploads where token_hash = $1 and expires_at > now()"
     );
     let row = sqlx::query(&query)
         .bind(token_hash)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *db.acquire().await?)
         .await?;
     Ok(row.map(pending_upload_from_row))
 }
 
 pub async fn claim_pending_upload(
-    pool: &PgPool,
+    db: Db<'_>,
     token_hash: &[u8],
     upload_timeout: std::time::Duration,
 ) -> sqlx::Result<bool> {
@@ -384,19 +383,19 @@ pub async fn claim_pending_upload(
     )
     .bind(token_hash)
     .bind((upload_timeout * 2).as_secs_f64())
-    .execute(pool)
+    .execute(&mut *db.acquire().await?)
     .await?
     .rows_affected();
     Ok(changed == 1)
 }
 
 pub async fn mark_pending_upload_uploaded(
-    pool: &PgPool,
+    db: Db<'_>,
     token_hash: &[u8],
     deadline: tokio::time::Instant,
 ) -> sqlx::Result<bool> {
     let prepare = async {
-        let mut tx = pool.begin().await?;
+        let mut tx = db.begin().await?;
         sqlx::query("select token_hash from pending_uploads where token_hash = $1 for update")
             .bind(token_hash)
             .fetch_optional(&mut *tx)
@@ -445,7 +444,7 @@ pub enum FileRegistration<'a> {
 
 impl FileRegistrationOutcome {
     pub async fn rename_existing(
-        writers: &super::Writers,
+        store: &super::Store,
         proof: &MutationProof<'_>,
         item_key: &str,
         md5: &str,
@@ -457,7 +456,7 @@ impl FileRegistrationOutcome {
         if !matches!(proof.context.credential, RequestCredential::Session(_)) {
             return Ok(Self::Denied);
         }
-        let mut tx = proof.begin(writers).await?;
+        let mut tx = proof.begin(store).await?;
         let Some((_, current_version)) = tx
             .lock_authority(Permission::File(FileMode::Write(None)))
             .await?
@@ -527,7 +526,7 @@ impl FileRegistrationOutcome {
 /// its capability. Library serialization makes the file compare-and-swap safe
 /// for both existing rows and concurrent first uploads.
 pub async fn register_file(
-    writers: &super::Writers,
+    store: &super::Store,
     token_hash: &[u8],
     item_key: &str,
     access: LibraryAccess,
@@ -541,7 +540,7 @@ pub async fn register_file(
         config,
     };
     let prepare = async {
-        let mut tx = proof.begin(writers).await?;
+        let mut tx = proof.begin(store).await?;
         let outcome =
             prepare_file_registration(&mut tx, token_hash, item_key, &registration).await?;
         Ok::<_, sqlx::Error>((tx, outcome))
@@ -755,13 +754,13 @@ pub enum UploadAuthorization {
 }
 
 pub async fn authorize_upload(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: &MutationProof<'_>,
     token_hash: &[u8],
     upload: &PendingUpload,
 ) -> sqlx::Result<UploadAuthorization> {
     let library_id = upload.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let Some((_, current_version)) = tx
         .lock_authority(Permission::File(FileMode::Write(None)))
         .await?

@@ -1,5 +1,7 @@
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
+
+use super::Db;
 
 use crate::domain::{ApiKeyId, GroupId, LibraryAccess, LibraryId, Permissions, UserId};
 use crate::query::{Listing, Sort};
@@ -11,7 +13,7 @@ pub struct GroupGrant {
 }
 
 pub async fn api_key_group_grants(
-    pool: &PgPool,
+    db: Db<'_>,
     api_key_id: ApiKeyId,
 ) -> sqlx::Result<Vec<GroupGrant>> {
     let rows = sqlx::query(
@@ -23,7 +25,7 @@ pub async fn api_key_group_grants(
          order by group_id nulls first",
     )
     .bind(api_key_id.get())
-    .fetch_all(pool)
+    .fetch_all(&mut *db.acquire().await?)
     .await?;
     rows.into_iter()
         .map(|row| {
@@ -124,7 +126,7 @@ const VISIBLE_GROUPS: &str = "\
     )";
 
 pub async fn groups_for_user(
-    pool: &PgPool,
+    db: Db<'_>,
     target_user_id: UserId,
     requesting_user_id: UserId,
     api_key_id: Option<ApiKeyId>,
@@ -158,7 +160,7 @@ pub async fn groups_for_user(
         .bind(api_key_id.map(ApiKeyId::get))
         .bind(listing.limit)
         .bind(listing.start)
-        .fetch_all(pool)
+        .fetch_all(&mut *db.acquire().await?)
         .await?;
     let total = rows[0].get("total");
     let groups = rows
@@ -169,10 +171,10 @@ pub async fn groups_for_user(
     Ok((total, groups))
 }
 
-pub async fn active_user_exists(pool: &PgPool, user_id: UserId) -> sqlx::Result<bool> {
+pub async fn active_user_exists(db: Db<'_>, user_id: UserId) -> sqlx::Result<bool> {
     sqlx::query_scalar("select exists(select 1 from users where id = $1 and disabled_at is null)")
         .bind(user_id.get())
-        .fetch_one(pool)
+        .fetch_one(&mut *db.acquire().await?)
         .await
 }
 
@@ -280,7 +282,7 @@ pub(super) async fn resolve_group_library_with_grants<'e>(
 }
 
 pub async fn group_for_user(
-    pool: &PgPool,
+    db: Db<'_>,
     group_id: GroupId,
     user_id: UserId,
     api_key_id: Option<ApiKeyId>,
@@ -294,7 +296,7 @@ pub async fn group_for_user(
         .bind(static_library_access)
         .bind(api_key_id.map(ApiKeyId::get))
         .bind(group_id.get())
-        .fetch_optional(pool)
+        .fetch_optional(&mut *db.acquire().await?)
         .await?;
     row.as_ref().map(group_metadata_from_row).transpose()
 }

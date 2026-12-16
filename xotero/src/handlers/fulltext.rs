@@ -10,7 +10,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::error::server_error;
-use crate::http::access::{request_access, request_library};
+use crate::http::access::{request_access, request_holder, request_library};
 use crate::http::headers::{
     conflict, required_version_header, since_of, versioned_json, versioned_no_content,
 };
@@ -28,11 +28,17 @@ pub(crate) async fn fulltext_versions(
 ) -> Response {
     let since = since_of(&params);
     // Always 200 + map (never 304); see `read` — a 304 here loops the client.
-    let current = match store::current_version(&state.pool, request_library()).await {
+    let current = match state
+        .store
+        .on(request_holder())
+        .run(async |conn| store::current_version(conn, request_library()).await)
+        .await
+    {
         Ok(current) => current,
         Err(error) => return server_error("fulltext versions", error),
     };
-    match store::fulltext_versions(&state.pool, request_library(), since).await {
+    match store::fulltext_versions(state.store.on(request_holder()), request_library(), since).await
+    {
         Ok(value) => versioned_json(current, value),
         Err(error) => server_error("fulltext versions", error),
     }
@@ -44,7 +50,7 @@ pub(crate) async fn fulltext_item(
     State(state): State<AppState>,
     Path((_id, key)): Path<(String, String)>,
 ) -> Response {
-    match store::fulltext_item(&state.pool, request_library(), &key).await {
+    match store::fulltext_item(state.store.on(request_holder()), request_library(), &key).await {
         Ok(Some((version, data))) => versioned_json(version, data),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => server_error("fulltext item", error),
@@ -60,7 +66,7 @@ pub(crate) async fn fulltext_item_put(
 ) -> Response {
     let item = fulltext_put_payload(&headers, &body);
     match store::write_fulltext_item(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context: &context,
@@ -144,7 +150,7 @@ pub(crate) async fn fulltext_write(
             .into_response();
     }
     match store::write_fulltext(
-        &state.writers,
+        &state.store,
         store::MutationProof {
             access: request_access(),
             context: &context,

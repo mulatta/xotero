@@ -5,6 +5,7 @@ use axum::{
 
 use crate::domain::{Access, AccessToken, TokenKind};
 use crate::http::headers::singleton;
+use crate::store::Holder;
 
 pub(crate) fn presented_access(headers: &HeaderMap) -> Option<String> {
     let token = if headers.contains_key("zotero-api-key") {
@@ -17,6 +18,19 @@ pub(crate) fn presented_access(headers: &HeaderMap) -> Option<String> {
         token.trim_start_matches(' ')
     };
     token.starts_with(Access::PREFIX).then(|| token.to_owned())
+}
+
+pub(crate) fn holder(headers: &HeaderMap) -> Holder {
+    let token = if headers.contains_key("zotero-api-key") {
+        singleton(headers, "zotero-api-key")
+    } else {
+        singleton(headers, "authorization")
+            .and_then(|value| value.split_once(' '))
+            .map(|(_, token)| token.trim_start_matches(' '))
+    };
+    token.map_or(Holder::Anonymous, |token| {
+        Holder::credential(token.as_bytes())
+    })
 }
 
 pub(crate) fn caller(headers: &HeaderMap) -> Result<AccessToken, StatusCode> {

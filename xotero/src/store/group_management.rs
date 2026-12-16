@@ -1,9 +1,10 @@
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 
 use super::audit::{append_group, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
-use super::writer::{LibraryTx, Turn, Writers};
+use super::handle::WriterTurn;
+use super::{Db, Tx};
 use crate::domain::{
     AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
 };
@@ -35,7 +36,7 @@ struct Binding {
 /// A live transaction, not an actor-ID capability. Its complete lock plan is
 /// fixed before taking positive authority rows, including list membership.
 pub struct GroupGuard {
-    tx: LibraryTx,
+    tx: Tx,
     audit: AdminAudit,
     target: GroupTarget,
     session: Candidate,
@@ -43,22 +44,18 @@ pub struct GroupGuard {
     role_locked: bool,
 }
 
-pub async fn deny_group(
-    pool: &PgPool,
-    audit: &AdminAudit,
-    target: GroupTarget,
-) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+pub async fn deny_group(db: Db<'_>, audit: &AdminAudit, target: GroupTarget) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
     append_group(&mut tx, audit, target, AuditOutcome::Denied).await?;
     tx.commit().await
 }
 
 async fn group_turn(
-    writers: &Writers,
+    db: Db<'_>,
     caller: &AccessToken,
     group: GroupId,
-) -> sqlx::Result<Option<Turn>> {
-    let mut conn = writers.pool().acquire().await?;
+) -> sqlx::Result<Option<WriterTurn>> {
+    let mut conn = db.acquire().await?;
     let Some(session) = Candidate::discover(&mut conn, caller).await? else {
         return Ok(None);
     };
@@ -73,20 +70,23 @@ async fn group_turn(
     ) else {
         return Ok(None);
     };
-    writers.turn(library, account).await.map(Some)
+    db.store().turn(library, account).await.map(Some)
 }
 
 pub async fn group_guard(
-    writers: &Writers,
+    db: Db<'_>,
     caller: &AccessToken,
     audit: &mut AdminAudit,
     mut target: GroupTarget,
 ) -> sqlx::Result<Result<GroupGuard, GroupDenial>> {
     let turn = match target.id.filter(|_| target.action.mutation()) {
-        Some(group) => group_turn(writers, caller, group).await?,
+        Some(group) => group_turn(db, caller, group).await?,
         None => None,
     };
-    let mut tx = writers.begin_library(turn).await?;
+    let mut tx = match turn {
+        Some(turn) => db.store().begin_turn(turn).await?,
+        None => db.begin().await?,
+    };
     let Some(session) = Candidate::discover(&mut tx, caller).await? else {
         append_group(&mut tx, audit, target, AuditOutcome::Denied).await?;
         tx.commit().await?;

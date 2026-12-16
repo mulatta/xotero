@@ -1,6 +1,8 @@
 use serde_json::{Map, Value};
 use sqlx::postgres::{PgExecutor, PgRow};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
+
+use super::Db;
 
 use crate::domain::LibraryId;
 
@@ -23,11 +25,11 @@ pub async fn current_version<'e>(
     Ok(row.get("version"))
 }
 
-pub async fn deleted(pool: &PgPool, library_id: LibraryId, since: i64) -> sqlx::Result<Value> {
+pub async fn deleted(db: Db<'_>, library_id: LibraryId, since: i64) -> sqlx::Result<Value> {
     let rows = sqlx::query("select kind, key from deletion where library_id = $1 and version > $2")
         .bind(library_id.get())
         .bind(since)
-        .fetch_all(pool)
+        .fetch_all(&mut *db.acquire().await?)
         .await?;
     let (mut collections, mut searches, mut items, mut settings, mut tags) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());

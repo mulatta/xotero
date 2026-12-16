@@ -2,7 +2,9 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{PgConnection, Postgres, QueryBuilder, Row};
+
+use super::{Db, Tx};
 use xotero_model::collection::CollectionChange;
 use xotero_model::item::{retype, Context, ItemChange, LibraryType, Saving};
 use xotero_model::key::ObjectKey;
@@ -171,20 +173,20 @@ fn object_kind(kind: ListKind) -> &'static str {
     }
 }
 
-pub async fn listing_snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
-    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+pub async fn listing_snapshot(db: Db<'_>) -> sqlx::Result<Tx> {
+    db.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
 }
 
 pub async fn objects(
-    pool: &PgPool,
+    db: Db<'_>,
     access: LibraryAccess,
     kind: &str,
     keys: &[String],
     include_notes: bool,
     base: &str,
 ) -> sqlx::Result<(Value, i64)> {
-    let mut tx = listing_snapshot(pool).await?;
+    let mut tx = listing_snapshot(db).await?;
     let rows = sqlx::query(
         "select key, version, data from object \
          where library_id = $1 and kind = $2 and key = any($3) \
@@ -1432,13 +1434,13 @@ fn updated_data(
 }
 
 pub async fn write(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     kind: &str,
     batch: Vec<Result<BatchObject, BatchFailure>>,
     expected: Option<i64>,
 ) -> sqlx::Result<ObjectMutation<BatchWrite>> {
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(ObjectMutation::Denied);
     };
@@ -1685,14 +1687,14 @@ pub async fn write(
 }
 
 pub async fn delete(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     kind: &str,
     keys: &[String],
     expected: Option<i64>,
 ) -> sqlx::Result<ObjectMutation<i64>> {
     let library_id = proof.access.library_id;
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(ObjectMutation::Denied);
     };
@@ -1719,7 +1721,7 @@ pub async fn delete(
 }
 
 pub async fn write_one(
-    writers: &super::Writers,
+    store: &super::Store,
     proof: super::MutationProof<'_>,
     kind: ListKind,
     key: ObjectKey,
@@ -1729,7 +1731,7 @@ pub async fn write_one(
         Conflict, Denied, Done, FileWriteDenied, Missing, MissingVersion, Rejected,
     };
 
-    let mut tx = proof.begin(writers).await?;
+    let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(Denied);
     };

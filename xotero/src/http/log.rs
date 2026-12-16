@@ -9,13 +9,9 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use tracing::field::{display, DisplayValue, Field, Visit};
-use tracing::{Event, Subscriber};
-use tracing_subscriber::layer::{Context, Layer};
+use tracing::field::{display, DisplayValue};
 
 use crate::domain::UserId;
-
-pub(crate) const POOL_ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
 
 tokio::task_local! {
     static POOL_WAIT: Arc<AtomicU64>;
@@ -26,30 +22,9 @@ pub(crate) fn authenticated(user: UserId) {
     let _ = ACCOUNT.try_with(|account| account.set(user));
 }
 
-pub(crate) struct PoolWait;
-
-impl<S: Subscriber> Layer<S> for PoolWait {
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut acquired = Acquired(None);
-        event.record(&mut acquired);
-        if let Some(seconds) = acquired.0 {
-            let micros = (seconds * 1_000_000.0) as u64;
-            let _ = POOL_WAIT.try_with(|wait| wait.fetch_add(micros, Ordering::Relaxed));
-        }
-    }
-}
-
-struct Acquired(Option<f64>);
-
-impl Visit for Acquired {
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        // sqlx 0.8 spells this field without the second "c".
-        if field.name() == "aquired_after_secs" {
-            self.0 = Some(value);
-        }
-    }
-
-    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+pub(crate) fn waited_for_connection(waited: Duration) {
+    let micros = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+    let _ = POOL_WAIT.try_with(|wait| wait.fetch_add(micros, Ordering::Relaxed));
 }
 
 struct RequestLine {

@@ -25,13 +25,14 @@ use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, 
 use crate::handlers::pages::{
     ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
 };
-use crate::http::access::{request_access_scope, request_library};
+use crate::http::access::{request_access_scope, request_holder, request_library};
 use crate::http::headers::{if_modified_since, version_headers};
 use crate::http::log::authenticated;
 use crate::http::validation::{
     is_attachment_permission_path, is_group_discovery_path, is_public_metadata_path,
     path_group_data_id, path_user_id,
 };
+use crate::store::Holder;
 use crate::{store, AppState};
 
 pub(crate) const MAX_BODY: usize = 256 * 1024 * 1024;
@@ -319,8 +320,12 @@ async fn authenticate_request(
 ) -> Result<RequestContext, Refusal> {
     let (token, allow_recovery) = match presented {
         Presented::Session(token) => {
+            let db = state.store.on(Holder::credential(token.as_bytes()));
             let token = AccessToken::parse(token).ok_or(Refusal::AccessToken)?;
-            return match store::authenticate_access_token(&state.pool, &token).await {
+            return match db
+                .run(async |conn| store::authenticate_access_token(conn, &token).await)
+                .await
+            {
                 Ok(Some((session, principal))) => Ok(RequestContext {
                     credential: RequestCredential::Session(session),
                     principal,
@@ -337,13 +342,14 @@ async fn authenticate_request(
         } => (token, allow_recovery),
     };
     let digest = Sha256::digest(token.as_bytes());
+    let db = state.store.on(Holder::credential(token.as_bytes()));
     let recovery_grant = if allow_recovery {
         state.config.recovery_grant(&digest)
     } else {
         None
     };
     let context = if let Some((owner, permissions)) = recovery_grant {
-        store::recovery_principal(&state.pool, owner)
+        db.run(async |conn| store::recovery_principal(conn, owner).await)
             .await
             .map(|principal| {
                 principal.map(|principal| RequestContext {
@@ -354,7 +360,7 @@ async fn authenticate_request(
                 })
             })
     } else {
-        store::authenticate_api_key(&state.pool, digest.as_slice())
+        db.run(async |conn| store::authenticate_api_key(conn, digest.as_slice()).await)
             .await
             .map(|found| {
                 found.map(|(api_key_id, principal, permissions)| RequestContext {
@@ -416,14 +422,19 @@ async fn library_access(
         Err(()) => return Err(LibraryAccessError::Missing),
     };
     let access = if let Some(group_id) = group_id {
-        match store::resolve_group_library(
-            &state.pool,
-            group_id,
-            context.principal.user_id,
-            context.api_key_id,
-            context.api_key_id.is_none().then_some(context.permissions),
-        )
-        .await
+        let db = state.store.on(Holder::Account(context.principal.user_id));
+        match db
+            .run(async |conn| {
+                store::resolve_group_library(
+                    conn,
+                    group_id,
+                    context.principal.user_id,
+                    context.api_key_id,
+                    context.api_key_id.is_none().then_some(context.permissions),
+                )
+                .await
+            })
+            .await
         {
             Ok(store::GroupLibraryResolution::Allowed(access)) => Some(access),
             Ok(store::GroupLibraryResolution::Denied) => {
@@ -457,7 +468,11 @@ pub(crate) async fn not_modified(
     let Some(since) = if_modified_since(request.headers()) else {
         return next.run(request).await;
     };
-    match store::current_version(&state.pool, request_library()).await {
+    let db = state.store.on(request_holder());
+    match db
+        .run(async |conn| store::current_version(conn, request_library()).await)
+        .await
+    {
         Ok(current) if current <= since => {
             (StatusCode::NOT_MODIFIED, version_headers(current)).into_response()
         }
@@ -581,7 +596,7 @@ pub(crate) async fn log_and_auth(
                 }
             }
         }
-        selected_access = access;
+        selected_access = access.map(|access| (access, context.principal.user_id));
         parts.extensions.insert(context);
     }
 
@@ -603,7 +618,7 @@ pub(crate) async fn log_and_auth(
     };
     let request = Request::from_parts(parts, body);
     let response = match selected_access {
-        Some(access) => request_access_scope(access, next.run(request)).await,
+        Some((access, account)) => request_access_scope(access, account, next.run(request)).await,
         None => next.run(request).await,
     };
     drop(admitted);

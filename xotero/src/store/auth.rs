@@ -1,6 +1,8 @@
 use std::future::Future;
 
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::Row;
+
+use super::{Db, Tx};
 
 use super::audit::{append_password_change, append_session, AuditOutcome, SessionAction};
 use super::identity::principal_from_row;
@@ -67,7 +69,7 @@ pub struct CodeGrant<'a> {
     pub challenge: &'a CodeChallenge,
 }
 
-async fn count_failure(tx: &mut Transaction<'_, Postgres>, user: UserId) -> sqlx::Result<()> {
+async fn count_failure(tx: &mut Tx, user: UserId) -> sqlx::Result<()> {
     sqlx::query(
         "update users set \
          failed_logins = case when failed_logins + 1 >= $2 then 0 \
@@ -85,11 +87,7 @@ async fn count_failure(tx: &mut Transaction<'_, Postgres>, user: UserId) -> sqlx
     Ok(())
 }
 
-async fn count_device_failure(
-    tx: &mut Transaction<'_, Postgres>,
-    user: UserId,
-    device: i64,
-) -> sqlx::Result<()> {
+async fn count_device_failure(tx: &mut Tx, user: UserId, device: i64) -> sqlx::Result<()> {
     let failures: Option<i32> = sqlx::query_scalar(
         "update trusted_devices set failures = failures + 1 \
          where id = $1 and user_id = $2 returning failures",
@@ -132,7 +130,7 @@ async fn trusted_device<'e>(
 }
 
 async fn renew_device(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut Tx,
     user: UserId,
     device: i64,
     stored: Option<String>,
@@ -164,11 +162,7 @@ async fn renew_device(
         == 1)
 }
 
-async fn trust_device(
-    tx: &mut Transaction<'_, Postgres>,
-    user: UserId,
-    fresh: &DeviceToken,
-) -> sqlx::Result<()> {
+async fn trust_device(tx: &mut Tx, user: UserId, fresh: &DeviceToken) -> sqlx::Result<()> {
     sqlx::query(
         "delete from trusted_devices \
          where user_id = $1 and expires_at <= clock_timestamp()",
@@ -198,11 +192,11 @@ async fn trust_device(
 }
 
 async fn admit<'a, F>(
-    pool: &PgPool,
+    db: Db<'_>,
     username: &str,
     device: Device<'a>,
     verify: impl FnOnce(Option<String>) -> F,
-) -> sqlx::Result<Option<(Transaction<'static, Postgres>, UserId, &'a DeviceToken)>>
+) -> sqlx::Result<Option<(Tx, UserId, &'a DeviceToken)>>
 where
     F: Future<Output = bool>,
 {
@@ -216,11 +210,11 @@ where
     )
     .bind(username)
     .bind(presented.as_ref().map(<[u8; 32]>::as_slice))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *db.acquire().await?)
     .await?;
     let stored = account.as_ref().and_then(|(_, hash, _)| hash.clone());
     let verified = verify(stored.clone()).await;
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     let Some((raw_user, _, trusted)) = account else {
         append_session(&mut tx, SessionAction::Login, None, AuditOutcome::Denied).await?;
         tx.commit().await?;
@@ -279,7 +273,7 @@ where
 }
 
 async fn open_session(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut Tx,
     user: UserId,
     remember: bool,
     pair: &Pair,
@@ -315,7 +309,7 @@ async fn open_session(
 }
 
 pub async fn password_login<'a, F>(
-    pool: &PgPool,
+    db: Db<'_>,
     username: &str,
     remember: bool,
     pair: &Pair,
@@ -325,7 +319,7 @@ pub async fn password_login<'a, F>(
 where
     F: Future<Output = bool>,
 {
-    let Some((mut tx, user, cookie)) = admit(pool, username, device, verify).await? else {
+    let Some((mut tx, user, cookie)) = admit(db, username, device, verify).await? else {
         return Ok(None);
     };
     let (_, lifetimes) = open_session(&mut tx, user, remember, pair).await?;
@@ -341,7 +335,7 @@ where
 }
 
 pub async fn authorize_login<'a, F>(
-    pool: &PgPool,
+    db: Db<'_>,
     username: &str,
     remember: bool,
     grant: CodeGrant<'_>,
@@ -351,7 +345,7 @@ pub async fn authorize_login<'a, F>(
 where
     F: Future<Output = bool>,
 {
-    let Some((mut tx, user, cookie)) = admit(pool, username, device, verify).await? else {
+    let Some((mut tx, user, cookie)) = admit(db, username, device, verify).await? else {
         return Ok(None);
     };
     sqlx::query("delete from authorization_codes where expires_at <= clock_timestamp()")
@@ -382,12 +376,12 @@ where
 }
 
 pub async fn exchange_code(
-    pool: &PgPool,
+    db: Db<'_>,
     grant: CodeGrant<'_>,
     pair: &Pair,
 ) -> sqlx::Result<Option<Lifetimes>> {
     let code = grant.code.digest();
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     let row = sqlx::query(
         "select c.user_id, c.remember, c.session_id, \
                 c.redirect_uri = $2 and c.code_challenge = $3 \
@@ -440,12 +434,12 @@ pub async fn exchange_code(
 }
 
 pub async fn refresh_session(
-    pool: &PgPool,
+    db: Db<'_>,
     presented: &RefreshToken,
     pair: &Pair,
 ) -> sqlx::Result<Renewal> {
     let presented = presented.digest();
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     let session: Option<i64> =
         sqlx::query_scalar("select session_id from refresh_tokens where token_hash = $1")
             .bind(presented.as_slice())
@@ -531,8 +525,8 @@ pub async fn refresh_session(
     }))
 }
 
-pub async fn logout_session(pool: &PgPool, presented: &RefreshToken) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+pub async fn logout_session(db: Db<'_>, presented: &RefreshToken) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
     let user: Option<i64> = sqlx::query_scalar(
         "update sessions set revoked_at = clock_timestamp() \
          where id = (select session_id from refresh_tokens where token_hash = $1) \
@@ -617,10 +611,12 @@ pub struct LiveSession {
 }
 
 pub async fn live_sessions(
-    pool: &PgPool,
+    db: Db<'_>,
     token: &AccessToken,
 ) -> sqlx::Result<Option<Vec<LiveSession>>> {
-    let Some((caller, principal)) = authenticate_access_token(pool, token).await? else {
+    let Some((caller, principal)) =
+        authenticate_access_token(&mut *db.acquire().await?, token).await?
+    else {
         return Ok(None);
     };
     let rows = sqlx::query(&format!(
@@ -632,7 +628,7 @@ pub async fn live_sessions(
          order by id"
     ))
     .bind(principal.user_id.get())
-    .fetch_all(pool)
+    .fetch_all(&mut *db.acquire().await?)
     .await?;
     Ok(Some(
         rows.iter()
@@ -658,11 +654,11 @@ pub enum Revocation {
 }
 
 pub async fn revoke_own_session(
-    pool: &PgPool,
+    db: Db<'_>,
     token: &AccessToken,
     target: Option<SessionId>,
 ) -> sqlx::Result<Revocation> {
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     let Some((caller, principal)) = authenticate_access_token(&mut *tx, token).await? else {
         return Ok(Revocation::Unauthenticated);
     };
@@ -729,7 +725,7 @@ pub enum PasswordChange {
 }
 
 pub async fn change_password<F>(
-    pool: &PgPool,
+    db: Db<'_>,
     token: &AccessToken,
     presented: Option<&DeviceToken>,
     verify: impl FnOnce(Option<String>) -> F,
@@ -737,14 +733,15 @@ pub async fn change_password<F>(
 where
     F: Future<Output = Verification>,
 {
-    let Some((_, principal)) = authenticate_access_token(pool, token).await? else {
+    let Some((_, principal)) = authenticate_access_token(&mut *db.acquire().await?, token).await?
+    else {
         return Ok(PasswordChange::Unauthenticated);
     };
     let user = principal.user_id;
     let stored: Option<String> =
         sqlx::query_scalar::<_, Option<String>>("select password_hash from users where id = $1")
             .bind(user.get())
-            .fetch_optional(pool)
+            .fetch_optional(&mut *db.acquire().await?)
             .await?
             .flatten();
     let replacement = match verify(stored.clone()).await {
@@ -754,7 +751,7 @@ where
             return Err(sqlx::Error::Protocol("password hashing failed".into()));
         }
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = db.begin().await?;
     sqlx::query("select id from users where id = $1 for no key update")
         .bind(user.get())
         .execute(&mut *tx)

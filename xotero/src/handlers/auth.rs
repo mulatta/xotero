@@ -17,7 +17,7 @@ use crate::domain::{
     AccessToken, AuthorizationCode, CodeVerifier, DeviceToken, InvitationToken, RefreshToken,
 };
 use crate::error::database_failure;
-use crate::store::{self, Pair, Renewal};
+use crate::store::{self, Holder, Pair, Renewal};
 use crate::{password, AppState};
 
 pub(crate) const LOGIN_PATH: &str = "/xotero/auth/login";
@@ -191,7 +191,7 @@ pub(crate) async fn login(
     };
     let candidate = request.password;
     match store::password_login(
-        &state.pool,
+        state.store.on(Holder::Anonymous),
         &request.username,
         request.remember,
         &pair,
@@ -222,7 +222,7 @@ pub(crate) async fn refresh(
     let Ok(pair) = new_pair() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    match store::refresh_session(&state.pool, &presented, &pair).await {
+    match store::refresh_session(state.store.on(Holder::Anonymous), &presented, &pair).await {
         Ok(Renewal::Renewed(lifetimes)) => issued(&pair, &lifetimes),
         Ok(Renewal::Racing) => error(StatusCode::CONFLICT, "Refresh token already used"),
         Ok(Renewal::Refused) => refresh_refused(),
@@ -240,7 +240,7 @@ pub(crate) async fn logout(
     let Some(presented) = RefreshToken::parse(&request.refresh_token) else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    match store::logout_session(&state.pool, &presented).await {
+    match store::logout_session(state.store.on(Holder::Anonymous), &presented).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => failure("log out session", &error),
     }
@@ -260,7 +260,7 @@ pub(crate) async fn accept(
     let Some(token) = InvitationToken::parse(&request.token) else {
         return invitation_refused();
     };
-    match store::invitation_open(&state.pool, &token).await {
+    match store::invitation_open(state.store.on(Holder::Anonymous), &token).await {
         Ok(true) => {}
         Ok(false) => return invitation_refused(),
         Err(error) => return failure("check invitation", &error),
@@ -271,7 +271,7 @@ pub(crate) async fn accept(
     let Some(hash) = verifier.hash(password).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    match store::accept_invitation(&state.pool, &token, hash).await {
+    match store::accept_invitation(state.store.on(Holder::Anonymous), &token, hash).await {
         Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
         Ok(None) => invitation_refused(),
         Err(error) => failure("accept invitation", &error),
@@ -312,7 +312,7 @@ pub(crate) async fn token(State(state): State<AppState>, body: Bytes) -> Respons
         redirect_uri,
         challenge: &verifier.challenge(),
     };
-    match store::exchange_code(&state.pool, grant, &pair).await {
+    match store::exchange_code(state.store.on(Holder::Anonymous), grant, &pair).await {
         Ok(Some(lifetimes)) => issued(&pair, &lifetimes),
         Ok(None) => grant_error("invalid_grant"),
         Err(error) => failure("exchange code", &error),

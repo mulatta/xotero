@@ -1,5 +1,7 @@
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
+
+use super::{Db, Tx};
 
 use super::audit::{append_admin, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
@@ -11,28 +13,28 @@ use crate::domain::{
 /// Only this constructor can produce a transaction carrying live instance
 /// authority. Admission drops it before reading a body; mutation obtains a new
 /// guard, keeping validation, mutation and audit in one transaction.
-pub struct AdminGuard<'a> {
-    pub(super) tx: sqlx::Transaction<'a, sqlx::Postgres>,
+pub struct AdminGuard {
+    pub(super) tx: Tx,
     pub(super) actor: i64,
     pub(super) audit: AdminAudit,
     pub(super) target_key_locked: bool,
 }
 
-pub async fn admin_guard<'a>(
-    pool: &'a PgPool,
+pub async fn admin_guard(
+    db: Db<'_>,
     caller: &AccessToken,
     audit: &mut AdminAudit,
-) -> sqlx::Result<Result<AdminGuard<'a>, AdminDenial>> {
-    admin_guard_with_key(pool, caller, audit, None).await
+) -> sqlx::Result<Result<AdminGuard, AdminDenial>> {
+    admin_guard_with_key(db, caller, audit, None).await
 }
 
-pub(super) async fn admin_guard_with_key<'a>(
-    pool: &'a PgPool,
+pub(super) async fn admin_guard_with_key(
+    db: Db<'_>,
     caller: &AccessToken,
     audit: &mut AdminAudit,
     target_key: Option<ApiKeyId>,
-) -> sqlx::Result<Result<AdminGuard<'a>, AdminDenial>> {
-    let mut tx = pool.begin().await?;
+) -> sqlx::Result<Result<AdminGuard, AdminDenial>> {
+    let mut tx = db.begin().await?;
     sqlx::query("select xotero_lock_instance_authority()")
         .execute(&mut *tx)
         .await?;
@@ -88,27 +90,23 @@ pub enum AdminResult {
     Conflict,
 }
 
-pub async fn admin_audit(pool: &PgPool) -> sqlx::Result<AdminAudit> {
+pub async fn admin_audit(db: Db<'_>) -> sqlx::Result<AdminAudit> {
     Ok(AdminAudit {
         request_id: sqlx::query_scalar("select gen_random_uuid()::text")
-            .fetch_one(pool)
+            .fetch_one(&mut *db.acquire().await?)
             .await?,
         actor: None,
         subject: None,
     })
 }
 
-pub async fn deny_admin(
-    pool: &PgPool,
-    action: AdminAction,
-    audit: &AdminAudit,
-) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+pub async fn deny_admin(db: Db<'_>, action: AdminAction, audit: &AdminAudit) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
     append_admin(&mut tx, (audit, action, AuditOutcome::Denied)).await?;
     tx.commit().await
 }
 
-impl AdminGuard<'_> {
+impl AdminGuard {
     pub async fn admit(self) -> sqlx::Result<()> {
         self.tx.commit().await
     }
