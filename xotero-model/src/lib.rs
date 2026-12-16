@@ -26,6 +26,8 @@ macro_rules! named {
 }
 
 pub mod collection;
+#[cfg(test)]
+mod fuzz;
 pub mod item;
 pub mod item_type;
 pub mod key;
