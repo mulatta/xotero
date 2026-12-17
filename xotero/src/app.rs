@@ -54,6 +54,7 @@ pub(crate) struct AppState {
     pub(crate) storage: Arc<s3::Storage>,
     pub(crate) uploads: crate::turns::Turns<(), crate::domain::UserId>,
     pub(crate) request_bodies: Arc<tokio::sync::Semaphore>,
+    pub(crate) write_work: crate::turns::Turns<(), crate::domain::UserId>,
     pub(crate) exporter: Option<Arc<crate::handlers::exports::Exporter>>,
 }
 
@@ -553,6 +554,7 @@ mod body_tests {
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             uploads: crate::turns::Turns::new(4),
             request_bodies: Arc::new(tokio::sync::Semaphore::new(1024 * 1024 * 1024)),
+            write_work: crate::turns::Turns::new(crate::http::middleware::WRITE_WORK_BUDGET),
             exporter: None,
         }
     }

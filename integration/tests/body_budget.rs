@@ -1,12 +1,17 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use serde_json::json;
+use serde_json::{json, Value};
+use tokio::task::JoinHandle;
 
 use crate::support::api::Api;
 use crate::support::ids::{ApiToken, Library};
+use crate::support::locks::{blocked_by, Holder};
+use crate::support::raw::Head;
 use crate::support::seed::{self, BOB, BOB_LIBRARY};
-use crate::support::server::{KeySpec, Server, ServerConfig, OWNER};
+use crate::support::server::{
+    DatabasePoolLimits, KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY,
+};
 use crate::support::services::Services;
 
 fn budgeted(key: &ApiToken) -> ServerConfig {
@@ -44,6 +49,17 @@ struct PaddedWrite {
 
 impl PaddedWrite {
     fn open(address: &str, library: Library, key: &ApiToken, title: &str, length: usize) -> Self {
+        let items = json!([{"itemType": "book", "title": title}]);
+        Self::open_items(address, library, key, &items, length)
+    }
+
+    fn open_items(
+        address: &str,
+        library: Library,
+        key: &ApiToken,
+        items: &Value,
+        length: usize,
+    ) -> Self {
         use std::io::Write;
         let mut stream = std::net::TcpStream::connect(address).expect("connect to xotero");
         stream
@@ -61,12 +77,9 @@ impl PaddedWrite {
             key.as_str()
         )
         .expect("send request head");
-        let body = json!([{"itemType": "book", "title": title}])
-            .to_string()
-            .into_bytes();
         Self {
             stream,
-            body,
+            body: items.to_string().into_bytes(),
             length,
             sent: 0,
         }
@@ -86,12 +99,12 @@ impl PaddedWrite {
         }
     }
 
-    fn finish(mut self) -> crate::support::raw::Head {
+    fn finish(mut self) -> Head {
         self.send(self.length);
-        self.response()
+        self.head()
     }
 
-    fn response(mut self) -> crate::support::raw::Head {
+    fn head(&mut self) -> Head {
         use std::io::Read;
         let mut received = Vec::new();
         let mut buffer = [0; 4096];
@@ -114,7 +127,7 @@ impl PaddedWrite {
             .filter_map(|line| line.split_once(':'))
             .map(|(name, value)| (name.to_owned(), value.trim().to_owned()))
             .collect();
-        crate::support::raw::Head { status, headers }
+        Head { status, headers }
     }
 }
 
@@ -256,4 +269,116 @@ async fn declared_length_without_bytes_leaves_the_budget_free() {
         book_titles(&server.api(), Library::User(OWNER), &key).await,
         Vec::<String>::new()
     );
+}
+
+async fn full_write_behind_a_lock(
+    server: &Server<'_>,
+    key: &ApiToken,
+) -> (Holder, JoinHandle<Head>) {
+    let holder = Holder::begin(
+        server,
+        &format!("select version from library where id = {OWNER_LIBRARY} for update"),
+    );
+    let (address, key) = (server.address(), key.clone());
+    let write = tokio::spawn(blocking(move || {
+        PaddedWrite::open(&address, Library::User(OWNER), &key, "full", MAX_BODY).finish()
+    }));
+    blocked_by(server, holder.pid, &[]).await;
+    (holder, write)
+}
+
+fn small_write(server: &Server<'_>, key: &ApiToken) -> JoinHandle<Head> {
+    let (address, key) = (server.address(), key.clone());
+    tokio::spawn(blocking(move || {
+        PaddedWrite::open(&address, Library::User(BOB), &key, "small", MIB).finish()
+    }))
+}
+
+#[tokio::test]
+async fn a_write_waits_for_the_work_of_a_running_full_body() {
+    let key = ApiToken::new("budget-fixture-key");
+    let config = ServerConfig::owner_keys(KeySpec::read_write(&key), vec![]);
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
+    let other = second_account(&server);
+    let (holder, full) = full_write_behind_a_lock(&server, &key).await;
+    let mut small = small_write(&server, &other);
+    let early = tokio::time::timeout(Duration::from_secs(3), &mut small).await;
+    holder.rollback();
+    if let Ok(answer) = early {
+        panic!(
+            "answered {} while a full body was being written",
+            answer.expect("small write").status
+        );
+    }
+    let small = small.await.expect("small write");
+    assert_eq!(small.status, 200, "{:?}", small.headers);
+    let full = full.await.expect("full write");
+    assert_eq!(full.status, 200, "{:?}", full.headers);
+    assert_eq!(
+        book_titles(&server.api(), Library::User(BOB), &other).await,
+        ["small"]
+    );
+}
+
+#[tokio::test]
+async fn a_write_past_its_wait_for_the_work_budget_is_refused() {
+    let key = ApiToken::new("budget-fixture-key");
+    let config = ServerConfig {
+        database_pool_limits: Some(DatabasePoolLimits {
+            max_connections: 10,
+            acquire_timeout_seconds: 1,
+        }),
+        ..ServerConfig::owner_keys(KeySpec::read_write(&key), vec![])
+    };
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
+    let other = second_account(&server);
+    let (holder, full) = full_write_behind_a_lock(&server, &key).await;
+    let refused = small_write(&server, &other).await.expect("small write");
+    holder.rollback();
+    assert_eq!(refused.status, 503, "{:?}", refused.headers);
+    assert_eq!(refused.header("Retry-After"), Some("1"));
+    let full = full.await.expect("full write");
+    assert_eq!(full.status, 200, "{:?}", full.headers);
+    assert_eq!(
+        book_titles(&server.api(), Library::User(BOB), &other).await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn an_unread_response_leaves_the_work_budget_free() {
+    const NOTES: usize = 50;
+    const NOTE_BYTES: usize = 200 * 1024;
+    let key = ApiToken::new("budget-fixture-key");
+    let config = ServerConfig::owner_keys(KeySpec::read_write(&key), vec![]);
+    let server = Server::start(Services::shared().await, config)
+        .await
+        .expect("server starts");
+    let other = second_account(&server);
+    let address = server.address();
+    let (unread, head) = blocking(move || {
+        let note = json!({"itemType": "note", "note": "z".repeat(NOTE_BYTES)});
+        let notes = Value::Array(vec![note; NOTES]);
+        let mut write =
+            PaddedWrite::open_items(&address, Library::User(OWNER), &key, &notes, MAX_BODY);
+        write.send(MAX_BODY);
+        let head = write.head();
+        (write, head)
+    })
+    .await;
+    assert_eq!(head.status, 200, "{:?}", head.headers);
+    let length = head
+        .header("Content-Length")
+        .and_then(|length| length.parse::<usize>().ok());
+    assert!(length > Some(NOTES * NOTE_BYTES), "{:?}", head.headers);
+    let small = tokio::time::timeout(Duration::from_secs(2), small_write(&server, &other))
+        .await
+        .expect("a write waited behind an unread response")
+        .expect("small write");
+    assert_eq!(small.status, 200, "{:?}", small.headers);
+    drop(unread);
 }

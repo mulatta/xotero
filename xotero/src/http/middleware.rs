@@ -15,6 +15,7 @@ use axum::{
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 use crate::domain::{
     Access, AccessToken, LibraryAccess, Permissions, RequestContext, RequestCredential, TokenKind,
@@ -37,6 +38,8 @@ use crate::{store, AppState};
 
 pub(crate) const MAX_BODY: usize = 256 * 1024 * 1024;
 const MAX_PUBLIC_BODY: usize = 1024 * 1024;
+const WORK_PER_BODY_BYTE: usize = 4;
+pub(crate) const WRITE_WORK_BUDGET: usize = WORK_PER_BODY_BYTE * MAX_BODY;
 const INVALID_API_KEY: (StatusCode, &str) = (StatusCode::FORBIDDEN, "invalid API key");
 
 // Admission precedes collection and spawning. The blocking job owns the permit:
@@ -514,6 +517,7 @@ pub(crate) async fn log_and_auth(
 
     let mut selected_access = None;
     let mut admitted = None;
+    let mut work = None;
     let is_public_metadata = is_public_metadata_path(&path)
         && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
     let is_bootstrap = is_public_metadata
@@ -612,6 +616,20 @@ pub(crate) async fn log_and_auth(
             Ok(bytes) => bytes,
             Err(error) => return private(error.into_response()),
         };
+        if let Some((_, account)) =
+            selected_access.filter(|_| admitted.is_some() && !bytes.is_empty())
+        {
+            let deadline = Instant::now() + state.store.acquire_timeout();
+            let weight = WORK_PER_BODY_BYTE * bytes.len();
+            work = state
+                .write_work
+                .wait_for_weight((), account, weight, deadline)
+                .await;
+            if work.is_none() {
+                tracing::warn!(bytes = bytes.len(), "write work budget exhausted");
+                return private(BodyError::Busy.into_response());
+            }
+        }
         parts.headers.remove("content-encoding");
         parts.headers.remove("content-length");
         Body::from(bytes)
@@ -621,6 +639,7 @@ pub(crate) async fn log_and_auth(
         Some((access, account)) => request_access_scope(access, account, next.run(request)).await,
         None => next.run(request).await,
     };
+    drop(work);
     drop(admitted);
     private(response)
 }

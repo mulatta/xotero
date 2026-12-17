@@ -428,6 +428,7 @@ async fn run(command: Command) {
         stream: stream.clone(),
         uploads: turns::Turns::new(config.upload_concurrency),
         request_bodies: Arc::new(tokio::sync::Semaphore::new(config.request_body_budget)),
+        write_work: turns::Turns::new(http::middleware::WRITE_WORK_BUDGET),
         exporter: config
             .translation_addr
             .map(crate::handlers::exports::Exporter::new)
