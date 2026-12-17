@@ -34,6 +34,7 @@ pub struct ServerConfig {
     pub upload_timeout: Option<u32>,
     pub upload_concurrency: Option<u32>,
     pub request_body_budget_bytes: Option<usize>,
+    pub send_stall_seconds: Option<u32>,
     pub streaming: bool,
     pub ui_origins: Option<String>,
     pub public_url: Option<String>,
@@ -87,6 +88,7 @@ impl ServerConfig {
             upload_timeout: None,
             upload_concurrency: None,
             request_body_budget_bytes: None,
+            send_stall_seconds: None,
             streaming: false,
             ui_origins: None,
             public_url: None,
@@ -143,6 +145,9 @@ impl ServerConfig {
         }
         if let Some(bytes) = self.request_body_budget_bytes {
             env.push(("XOTERO_REQUEST_BODY_BUDGET_BYTES", bytes.to_string()));
+        }
+        if let Some(seconds) = self.send_stall_seconds {
+            env.push(("XOTERO_SEND_STALL_TIMEOUT_SECONDS", seconds.to_string()));
         }
         if self.streaming {
             env.push(("XOTERO_STREAMING", "true".to_owned()));

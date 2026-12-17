@@ -536,6 +536,7 @@ mod body_tests {
             upload_max_bytes: 256 * 1024 * 1024,
             upload_timeout: Duration::from_secs(300),
             request_body_budget: 1024 * 1024 * 1024,
+            send_stall_timeout: Duration::from_secs(300),
             translation_addr: None,
             streaming: false,
         };

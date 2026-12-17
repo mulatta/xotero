@@ -31,6 +31,7 @@ mod registration;
 mod request_log;
 mod retirement;
 mod selection;
+mod send_deadline;
 mod session_credential;
 mod session_keys;
 mod session_management;

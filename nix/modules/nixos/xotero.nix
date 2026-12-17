@@ -125,6 +125,7 @@ let
     XOTERO_UPLOAD_PARTS = toString cfg.uploadParts;
     XOTERO_UPLOAD_MAX_BYTES = toString cfg.uploadMaxBytes;
     XOTERO_UPLOAD_TIMEOUT = toString cfg.uploadTimeout;
+    XOTERO_SEND_STALL_TIMEOUT_SECONDS = toString cfg.sendStallTimeoutSeconds;
     # %d expands to the systemd credentials directory at runtime.
     XOTERO_S3_ACCESS_KEY_FILE = "%d/s3-access-key";
     XOTERO_S3_SECRET_KEY_FILE = "%d/s3-secret-key";
@@ -312,6 +313,11 @@ in
       type = lib.types.ints.positive;
       default = 300;
       description = "Total attachment upload deadline in seconds, including admission.";
+    };
+    sendStallTimeoutSeconds = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 300;
+      description = "Seconds a connection may accept no response bytes before xotero closes it.";
     };
     s3 = lib.mkOption {
       description = "S3-compatible object storage for attachment bytes (e.g. Cloudflare R2).";

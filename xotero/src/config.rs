@@ -29,6 +29,7 @@ pub(crate) struct Config {
     pub(crate) upload_max_bytes: u64,
     pub(crate) upload_timeout: std::time::Duration,
     pub(crate) request_body_budget: usize,
+    pub(crate) send_stall_timeout: std::time::Duration,
 }
 
 pub(crate) struct RedirectUri {
@@ -239,6 +240,10 @@ impl Config {
                 300,
             )),
             request_body_budget: request_body_budget(),
+            send_stall_timeout: std::time::Duration::from_secs(positive_env(
+                "XOTERO_SEND_STALL_TIMEOUT_SECONDS",
+                300,
+            )),
         }
     }
 }

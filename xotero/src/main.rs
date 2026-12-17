@@ -448,9 +448,12 @@ async fn run(command: Command) {
     #[cfg(unix)]
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .expect("register SIGINT handler");
-    let listener = tokio::net::TcpListener::bind(&state.config.bind)
-        .await
-        .expect("bind address");
+    let listener = http::send_stall::Listener::new(
+        tokio::net::TcpListener::bind(&state.config.bind)
+            .await
+            .expect("bind address"),
+        state.config.send_stall_timeout,
+    );
     tracing::info!(bind = %state.config.bind, "xotero listening");
 
     let shutdown = async {
