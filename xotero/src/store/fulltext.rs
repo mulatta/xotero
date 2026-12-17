@@ -5,7 +5,7 @@ use sqlx::{PgConnection, Row};
 
 use super::Db;
 
-use crate::domain::LibraryId;
+use crate::domain::{Capped, LibraryId};
 
 use super::mutation_authority::Permission;
 use super::{guarded_version, no_change, version_map, Outcome};
@@ -115,18 +115,23 @@ pub struct FulltextBatchReport {
 pub async fn write_fulltext(
     store: &super::Store,
     proof: super::MutationProof<'_>,
-    batch: Vec<Value>,
+    batch: Capped<Vec<Value>, 10>,
     expected: i64,
-) -> sqlx::Result<Outcome<(i64, FulltextBatchReport)>> {
+) -> sqlx::Result<Result<Outcome<(i64, FulltextBatchReport)>, super::TooMany>> {
     let library_id = proof.access.library_id;
     let mut tx = proof.begin(store).await?;
     if tx.lock_authority(Permission::LibraryWrite).await?.is_none() {
-        return Ok(Outcome::Denied);
+        return Ok(Ok(Outcome::Denied));
     }
     let current = match no_change(&mut tx, library_id, Some(expected)).await? {
         Outcome::Done(version) => version,
-        Outcome::Conflict(current) => return Ok(Outcome::Conflict(current)),
-        Outcome::Denied => return Ok(Outcome::Denied),
+        Outcome::Conflict(current) => return Ok(Ok(Outcome::Conflict(current))),
+        Outcome::Denied => return Ok(Ok(Outcome::Denied)),
+    };
+    let Capped::Within(batch) = batch else {
+        return Ok(Err(super::TooMany(
+            "Cannot add full text for more than 10 items at a time",
+        )));
     };
     let keys: Vec<&str> = batch
         .iter()
@@ -177,7 +182,7 @@ pub async fn write_fulltext(
             .await?;
     }
     tx.commit().await?;
-    Ok(Outcome::Done((version, report)))
+    Ok(Ok(Outcome::Done((version, report))))
 }
 
 fn batch_content<'a>(

@@ -9,6 +9,7 @@ use axum::{
 };
 use serde_json::{json, Map, Value};
 
+use crate::domain::Capped;
 use crate::error::server_error;
 use crate::http::access::{request_access, request_holder, request_library};
 use crate::http::headers::{
@@ -190,7 +191,8 @@ pub(crate) async fn settings_write(
         Ok(version) => version,
         Err(message) => return setting_error(StatusCode::BAD_REQUEST, message),
     };
-    let value: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let value: Capped<Map<String, Value>, 270> =
+        serde_json::from_slice(&body).unwrap_or(Capped::Within(Map::new()));
     match store::write_settings(
         &state.store,
         store::MutationProof {
@@ -206,7 +208,10 @@ pub(crate) async fn settings_write(
         Ok(Ok(store::Outcome::Done(version))) => versioned_no_content(version),
         Ok(Ok(store::Outcome::Conflict(current))) => conflict(current),
         Ok(Ok(store::Outcome::Denied)) => StatusCode::FORBIDDEN.into_response(),
-        Ok(Err(message)) => setting_error(StatusCode::BAD_REQUEST, &message),
+        Ok(Err(store::SettingsRefusal::Invalid(message))) => {
+            setting_error(StatusCode::BAD_REQUEST, &message)
+        }
+        Ok(Err(store::SettingsRefusal::TooMany(too_many))) => too_many.into_response(),
         Err(error) => server_error("settings write", error),
     }
 }

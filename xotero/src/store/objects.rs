@@ -13,7 +13,7 @@ use xotero_model::validation::{
     is_embedded_image, Departure, Failure, Place, Reference, Rejection, RejectionClass, Shape,
 };
 
-use crate::domain::{LibraryAccess, LibraryId};
+use crate::domain::{Capped, LibraryAccess, LibraryId};
 use crate::envelope::{
     is_trashed, AttachmentFile, BestAttachment, Children, ItemAuthors, Library, LibraryKind,
 };
@@ -1437,24 +1437,31 @@ pub async fn write(
     store: &super::Store,
     proof: super::MutationProof<'_>,
     kind: &str,
-    batch: Vec<Result<BatchObject, BatchFailure>>,
+    batch: Capped<impl Iterator<Item = Result<BatchObject, BatchFailure>>, 50>,
     expected: Option<i64>,
-) -> sqlx::Result<ObjectMutation<BatchWrite>> {
+) -> sqlx::Result<Result<ObjectMutation<BatchWrite>, super::TooMany>> {
     let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
-        return Ok(ObjectMutation::Denied);
+        return Ok(Ok(ObjectMutation::Denied));
     };
     let library_id = access.library_id;
     let snapshot = write_snapshot(&mut tx, library_id, kind, None).await?;
     let current = snapshot.library_version;
     if expected.is_some_and(|expected| current > expected) {
-        return Ok(ObjectMutation::Conflict(current));
+        return Ok(Ok(ObjectMutation::Conflict(current)));
     }
+    let Capped::Within(batch) = batch else {
+        return Ok(Err(super::TooMany(match kind {
+            "item" => "Cannot add more than 50 items at a time",
+            "collection" => "Cannot add more than 50 collections at a time",
+            "search" => "Cannot add more than 50 searches at a time",
+            _ => unreachable!("unknown object kind {kind}"),
+        })));
+    };
 
     let allow_stored_file_write = access.group_id.is_none() || access.file_write;
     let library = library_type(&access);
     let batch: Vec<_> = batch
-        .into_iter()
         .map(|entry| {
             entry.map(|object| {
                 let key = object.key.unwrap_or_else(generate_key);
@@ -1679,11 +1686,11 @@ pub async fn write(
         })
     };
     tx.commit().await?;
-    Ok(ObjectMutation::Done(BatchWrite {
+    Ok(Ok(ObjectMutation::Done(BatchWrite {
         version,
         outcomes: results,
         metadata,
-    }))
+    })))
 }
 
 pub async fn delete(

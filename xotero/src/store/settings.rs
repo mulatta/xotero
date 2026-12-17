@@ -1,11 +1,11 @@
 use std::cmp::Ordering;
 
-use serde_json::{Number, Value};
+use serde_json::{Map, Number, Value};
 use sqlx::{PgConnection, PgExecutor};
 
 use super::Db;
 
-use crate::domain::{GroupId, LibraryAccess, LibraryId};
+use crate::domain::{Capped, GroupId, LibraryAccess, LibraryId};
 use crate::envelope::LibraryKind;
 
 use super::mutation_authority::Permission;
@@ -209,39 +209,49 @@ async fn remove_setting(
     Ok(())
 }
 
+pub enum SettingsRefusal {
+    Invalid(String),
+    TooMany(super::TooMany),
+}
+
 pub async fn write_settings(
     store: &super::Store,
     proof: super::MutationProof<'_>,
-    body: Value,
+    body: Capped<Map<String, Value>, 270>,
     expected: Option<i64>,
-) -> sqlx::Result<Result<Outcome<i64>, String>> {
+) -> sqlx::Result<Result<Outcome<i64>, SettingsRefusal>> {
     let library_id = proof.access.library_id;
     let mut tx = proof.begin(store).await?;
     let Some((access, _)) = tx.lock_authority(Permission::LibraryWrite).await? else {
         return Ok(Ok(Outcome::Denied));
     };
-    if body.as_object().is_some_and(|entries| {
-        entries
+    if let Capped::Within(entries) = &body {
+        if entries
             .keys()
             .any(|key| super::mutation_authority::protected_setting(access, key))
-    }) {
-        return Ok(Ok(Outcome::Denied));
+        {
+            return Ok(Ok(Outcome::Denied));
+        }
+        if entries.is_empty() {
+            return no_change(&mut tx, library_id, expected).await.map(Ok);
+        }
     }
-    let entries = match body {
-        Value::Object(entries) if !entries.is_empty() => entries,
-        _ => return no_change(&mut tx, library_id, expected).await.map(Ok),
-    };
     let version = match guarded_version(&mut tx, library_id, expected).await? {
         Outcome::Done(version) => version,
         Outcome::Conflict(current) => return Ok(Ok(Outcome::Conflict(current))),
         Outcome::Denied => return Ok(Ok(Outcome::Denied)),
+    };
+    let Capped::Within(entries) = body else {
+        return Ok(Err(SettingsRefusal::TooMany(super::TooMany(
+            "Cannot add more than 270 settings at a time",
+        ))));
     };
     let library = library_kind(access);
     let mut values = Vec::with_capacity(entries.len());
     for (key, entry) in entries {
         match bulk_value(&key, entry, library) {
             Ok(value) => values.push((key, value)),
-            Err(message) => return Ok(Err(message)),
+            Err(message) => return Ok(Err(SettingsRefusal::Invalid(message))),
         }
     }
     values.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));

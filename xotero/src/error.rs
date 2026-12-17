@@ -44,6 +44,12 @@ pub(crate) fn database_failure(
         .into_response()
 }
 
+impl IntoResponse for crate::store::TooMany {
+    fn into_response(self) -> Response {
+        (StatusCode::PAYLOAD_TOO_LARGE, self.0).into_response()
+    }
+}
+
 pub(crate) fn listing_error(status: StatusCode, mut headers: HeaderMap) -> Response {
     headers.insert(
         header::CONTENT_TYPE,

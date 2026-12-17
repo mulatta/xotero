@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
 use xotero_model::key::ObjectKey;
 
+use crate::domain::Capped;
 use crate::error::{listing_error, server_error};
 use crate::http::access::{request_access, request_holder, request_library, request_permissions};
 use crate::http::headers::{
@@ -833,7 +834,7 @@ pub(crate) async fn write(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let batch: Vec<Value> = match serde_json::from_slice(&body) {
+    let batch: Capped<Vec<Value>, 50> = match serde_json::from_slice(&body) {
         Ok(batch) => batch,
         Err(error) => {
             tracing::warn!(%error, "malformed write body");
@@ -852,12 +853,12 @@ pub(crate) async fn write(
             config: &state.config,
         },
         kind,
-        batch.into_iter().map(batch_object).collect(),
+        batch.map(|batch| batch.into_iter().map(batch_object)),
         expected,
     )
     .await
     {
-        Ok(store::ObjectMutation::Done(result)) => versioned_json(
+        Ok(Ok(store::ObjectMutation::Done(result))) => versioned_json(
             result.version,
             batch_report(
                 result.outcomes,
@@ -865,11 +866,12 @@ pub(crate) async fn write(
                 result.metadata.as_ref(),
             ),
         ),
-        Ok(store::ObjectMutation::Conflict(current)) => conflict(current),
-        Ok(store::ObjectMutation::Denied) => StatusCode::FORBIDDEN.into_response(),
-        Ok(store::ObjectMutation::FileWriteDenied) => {
+        Ok(Ok(store::ObjectMutation::Conflict(current))) => conflict(current),
+        Ok(Ok(store::ObjectMutation::Denied)) => StatusCode::FORBIDDEN.into_response(),
+        Ok(Ok(store::ObjectMutation::FileWriteDenied)) => {
             (StatusCode::FORBIDDEN, "group file editing denied").into_response()
         }
+        Ok(Err(too_many)) => too_many.into_response(),
         Err(error) => server_error("write", error),
     }
 }

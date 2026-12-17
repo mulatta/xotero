@@ -9,6 +9,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
+use crate::domain::Capped;
 use crate::error::server_error;
 use crate::http::access::{request_access, request_holder, request_library};
 use crate::http::headers::{
@@ -135,20 +136,13 @@ pub(crate) async fn fulltext_write(
         Ok(v) => v,
         Err(rejection) => return rejection.into_response(),
     };
-    let batch: Vec<Value> = match serde_json::from_slice(&body) {
+    let batch: Capped<Vec<Value>, 10> = match serde_json::from_slice(&body) {
         Ok(batch) => batch,
         Err(error) => {
             tracing::warn!(%error, "malformed fulltext body");
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
-    if batch.len() > 10 {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Cannot add full text for more than 10 items at a time",
-        )
-            .into_response();
-    }
     match store::write_fulltext(
         &state.store,
         store::MutationProof {
@@ -161,9 +155,10 @@ pub(crate) async fn fulltext_write(
     )
     .await
     {
-        Ok(store::Outcome::Done((version, report))) => versioned_json(version, report),
-        Ok(store::Outcome::Conflict(current)) => conflict(current),
-        Ok(store::Outcome::Denied) => StatusCode::FORBIDDEN.into_response(),
+        Ok(Ok(store::Outcome::Done((version, report)))) => versioned_json(version, report),
+        Ok(Ok(store::Outcome::Conflict(current))) => conflict(current),
+        Ok(Ok(store::Outcome::Denied)) => StatusCode::FORBIDDEN.into_response(),
+        Ok(Err(too_many)) => too_many.into_response(),
         Err(error) => server_error("fulltext write", error),
     }
 }

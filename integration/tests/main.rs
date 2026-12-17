@@ -45,4 +45,5 @@ mod uploads;
 mod verifiers;
 mod version_faults;
 mod write_admission;
+mod write_caps;
 mod writes;

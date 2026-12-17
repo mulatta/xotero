@@ -544,12 +544,138 @@ pub struct GroupTarget {
     pub expected: Option<i64>,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Capped<T, const CAP: usize> {
+    Within(T),
+    Over,
+}
+
+impl<T, const CAP: usize> Capped<T, CAP> {
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Capped<U, CAP> {
+        match self {
+            Self::Within(batch) => Capped::Within(f(batch)),
+            Self::Over => Capped::Over,
+        }
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>, const CAP: usize> serde::Deserialize<'de>
+    for Capped<Vec<T>, CAP>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Elements<T, const CAP: usize>(std::marker::PhantomData<T>);
+
+        impl<'de, T: serde::Deserialize<'de>, const CAP: usize> serde::de::Visitor<'de>
+            for Elements<T, CAP>
+        {
+            type Value = Capped<Vec<T>, CAP>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an array")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut elements = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(CAP));
+                while elements.len() < CAP {
+                    match seq.next_element()? {
+                        Some(element) => elements.push(element),
+                        None => return Ok(Capped::Within(elements)),
+                    }
+                }
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                    return Ok(Capped::Within(elements));
+                }
+                drop(elements);
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Capped::Over)
+            }
+        }
+
+        deserializer.deserialize_seq(Elements(std::marker::PhantomData))
+    }
+}
+
+impl<'de, const CAP: usize> serde::Deserialize<'de>
+    for Capped<serde_json::Map<String, serde_json::Value>, CAP>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries<const CAP: usize>;
+
+        impl<'de, const CAP: usize> serde::de::Visitor<'de> for Entries<CAP> {
+            type Value = Capped<serde_json::Map<String, serde_json::Value>, CAP>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if entries.len() == CAP && !entries.contains_key(&key) {
+                        drop(entries);
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        return Ok(Capped::Over);
+                    }
+                    entries.insert(key, map.next_value()?);
+                }
+                Ok(Capped::Within(entries))
+            }
+        }
+
+        deserializer.deserialize_map(Entries)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessToken, ApiKeyId, AuthorizationCode, CodeChallenge, CodeVerifier, GroupId,
+        AccessToken, ApiKeyId, AuthorizationCode, Capped, CodeChallenge, CodeVerifier, GroupId,
         InvitationToken, LibraryId, Permissions, RefreshToken, UserId,
     };
+    use serde_json::{json, Map, Value};
+
+    #[test]
+    fn a_capped_array_keeps_up_to_its_cap_and_refuses_past_it() {
+        let within: Capped<Vec<Value>, 2> = serde_json::from_str("[1, {\"a\": 2}]").unwrap();
+        assert_eq!(within, Capped::Within(vec![json!(1), json!({"a": 2})]));
+        let empty: Capped<Vec<Value>, 2> = serde_json::from_str("[]").unwrap();
+        assert_eq!(empty, Capped::Within(vec![]));
+        let over: Capped<Vec<Value>, 2> =
+            serde_json::from_str("[1, 2, [3, {\"b\": [4]}], 5]").unwrap();
+        assert_eq!(over, Capped::Over);
+        assert!(serde_json::from_str::<Capped<Vec<Value>, 2>>("[1, 2, 3, x]").is_err());
+        assert!(serde_json::from_str::<Capped<Vec<Value>, 2>>("[1, 2, 3").is_err());
+        assert!(serde_json::from_str::<Capped<Vec<Value>, 2>>("[1, 2, 3] x").is_err());
+        assert!(serde_json::from_str::<Capped<Vec<Value>, 2>>("{}").is_err());
+    }
+
+    #[test]
+    fn a_capped_object_counts_distinct_keys() {
+        let within: Capped<Map<String, Value>, 2> =
+            serde_json::from_str("{\"a\": 1, \"b\": 2, \"a\": 3}").unwrap();
+        let mut expected = Map::new();
+        expected.insert("a".into(), json!(3));
+        expected.insert("b".into(), json!(2));
+        assert_eq!(within, Capped::Within(expected));
+        let over: Capped<Map<String, Value>, 2> =
+            serde_json::from_str("{\"a\": 1, \"b\": 2, \"c\": {\"d\": [3]}, \"e\": 4}").unwrap();
+        assert_eq!(over, Capped::Over);
+        assert!(serde_json::from_str::<Capped<Map<String, Value>, 2>>(
+            "{\"a\": 1, \"b\": 2, \"c\": 3, \"e\": x}"
+        )
+        .is_err());
+        assert!(serde_json::from_str::<Capped<Map<String, Value>, 2>>("[]").is_err());
+    }
 
     #[test]
     fn session_tokens_carry_their_kind_and_256_random_bits() {

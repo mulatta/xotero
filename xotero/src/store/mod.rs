@@ -60,7 +60,7 @@ pub use objects::{
     BatchOutcome, ListedObject, ObjectMutation, SingleObjectMutation, SingleObjectWrite,
 };
 pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
-pub use settings::{delete_settings, settings, write_settings};
+pub use settings::{delete_settings, settings, write_settings, SettingsRefusal};
 pub(crate) use settings::{edit_setting, setting, SettingEdit, SettingEditResult};
 pub use tags::{collection_exists, delete_tags, tags};
 pub(super) use versions::version_map;
@@ -71,6 +71,8 @@ pub enum Outcome<T> {
     Conflict(i64),
     Denied,
 }
+
+pub struct TooMany(pub &'static str);
 
 pub fn child_types(data: &Value) -> Option<&'static [&'static str]> {
     match data["itemType"].as_str() {
