@@ -107,6 +107,10 @@ The test files under `integration/tests/` cover these API areas:
 - `upload_slots.rs`: with every upload slot held and more registrations of
   one account waiting, another account's registration takes the next slot
   that frees
+- `send_deadline.rs`: a client that reads nothing of a large response is
+  disconnected after the send bound, a reader that stays slow for longer
+  than the bound gets the whole response, and an idle keep-alive connection
+  outlives the bound
 - `write_admission.rs`: writes that wait before they read a body or take a
   connection. A flood from one account keeps one backend waiting in
   PostgreSQL, another account's read and write answer within a second, a

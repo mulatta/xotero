@@ -1190,8 +1190,10 @@ validated the same way.
   counts only the body. A prototype reserved four times the body length
   until the response was sent and took the budget in turns by account. It
   bounded memory, but it refuses requests that pass today and lets a client
-  that never reads hold the budget, so it also needs a deadline on a
-  stalled response.
+  that never reads hold the budget. The deadline on a stalled response now
+  exists, 300 seconds by default. The reservation is the next unit and has
+  to show what a client that never reads costs other accounts during that
+  time.
 - [x] Cap the objects in one write at the dataserver's values and stop
   parsing at the cap. A body of 200000 tiny objects grew the server by
   about 95 MiB and now by under 3 MiB.

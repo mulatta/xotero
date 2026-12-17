@@ -73,7 +73,10 @@ in its header. The login page hands a session only to an HTTPS origin, and
 the account page at `/xotero/account` needs an HTTPS `publicUrl`.
 
 xotero's listener has no header read timeout or idle timeout, and it reads most
-request bodies without a deadline, so the proxy must cut slow clients. It must
+request bodies without a deadline, so the proxy must cut slow clients. xotero
+itself closes a connection that accepts no response bytes for
+`sendStallTimeoutSeconds`, 300 by default, which matters behind a proxy that
+does not buffer responses. It must
 close a connection whose request header does not finish, whose request body
 stops arriving, or that sits idle between requests. It must also read the whole
 request body before it sends the request to xotero. Nginx does this by

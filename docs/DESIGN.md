@@ -381,6 +381,7 @@ NixOS module option.
 | Subscribed stream sockets of one account, closed with code 4429 when it holds them all | 16 | Fixed |
 | Password hashing and verification at once | One for each available CPU, waited for 2 s, then 503 with `Retry-After: 2` | Fixed |
 | Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
+| A connection whose socket accepts no response bytes, then closed with a warning | 300 s | `XOTERO_SEND_STALL_TIMEOUT_SECONDS` (`sendStallTimeoutSeconds`) |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
 
@@ -388,6 +389,13 @@ On Linux with glibc the server fixes malloc's mmap threshold at 128 KiB when
 it starts. glibc otherwise raises the threshold up to 32 MiB after large
 blocks are freed and keeps later buffers in its arenas, so resident memory
 stayed high after a burst of large writes.
+
+A response has a deadline on progress and none on its total time. The clock
+runs only while a write to the socket is pending, so a client that keeps
+reading slowly and a connection idle between requests are not closed. With a
+4 MiB send buffer the bound cuts a reader slower than about 5 KiB a second.
+Behind a proxy that buffers responses the wait never starts, because the
+proxy takes the whole response.
 
 Request header reads and request body reads have no deadline, except the PDF
 delta body, which counts against the upload deadline. A data API write is
