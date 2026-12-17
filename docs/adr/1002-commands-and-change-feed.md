@@ -41,7 +41,7 @@ whole-item documents do not allow.
   version. Otherwise the answer is `conflict`. The client keeps the
   refused text and shows both versions.
 - A command that builds on an edit still waiting in the outbox names that
-  command as its base. It succeeds if the earlier one did. An edit that started
+  command as its base. It succeeds if the earlier one was applied and wrote the cell. An edit that started
   from another version, for example in a second tab, is a conflict on the device
   already, and the client shows both texts.
 - A purge names a digest of the versions of all cells of the record that the user
@@ -72,8 +72,8 @@ whole-item documents do not allow.
 
 ### Restore
 
-- A restore from a backup starts a new epoch. Every request names its epoch,
-  and the server refuses another one. Numbers are comparable within one epoch
+- A restore from a backup starts a new epoch. Every request that
+  sends commands or reads changes names its epoch, and the server refuses another one. Numbers are comparable within one epoch
   only.
 - A client that learns of a new epoch keeps its commands as they are. It loads
   the library again into a second copy, shows the first until the second is

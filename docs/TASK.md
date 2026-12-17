@@ -17,18 +17,18 @@ The owner confirms the limits and the devices first.
 | 1104 | Extend the sync model: purge, creation, equal values, a second tab, replaced and sidelined commands, parts of an outbox, replies that overtake, forgotten outcomes, a second restore | Nothing | The check runs it, and a variant without each rule fails |
 | 1105 | Extend the upload model: the finished row, the attach command, a restore | Nothing | As for 1104 |
 | 1106 | Test whether the pinned RustFS checks SHA-256 in a signed form | Nothing | A test shows yes or no |
-| 1107 | Prototype of the server: cells, commands, feed, files, limits | 1101, 1102, 1104 | The server rows have passed |
+| 1107 | Prototype of the server: cells, commands, feed, files, limits | 1101, 1102, 1104, 1105 | The server rows have passed |
 | 1108 | Faults between 1102 and 1107 | 1107 | The row on faults has passed |
 | 1109 | Change the series after the results. The owner decides the scope and the series as a whole | 1102 to 1108 | The status of every ADR is set, and the replaced ones are marked |
 
 1102 comes before 1107, because it can stop the plan and costs less. Nothing below
-starts before 1109.
+starts before 1109, except 1111 and 1116.
 
 ## Phase 1: server
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
-| 1110 | Delete the Zotero API: its routes, stores, contracts, fixtures and tests, the `web-library` package with module and patches, the bundled schema, the model of versions. Move the pins of the translation server out of the contract data. `getrandom`. The rust-s3 patch stays | 1109 | The rest builds, its tests pass, and no old name is left. The time of the Quint check is recorded |
+| 1110 | Delete the Zotero API: its routes, stores, contracts, fixtures and tests, the `web-library` package with module and patches, the bundled schema, the model of versions. Move the pins of the translation server out of the contract data. `getrandom`. The rust-s3 patch stays | 1109 | The rest builds, its tests pass, and no old name is left. README.md, DESIGN.md, API.md, TESTING.md and UPSTREAM.md lose what is gone. The time of the Quint check is recorded |
 | 1111 | Advisory and license checks for Rust and JavaScript in CI | Nothing | A known bad version fails the check |
 | 1112 | New baseline schema with random ids, accounts, groups with their rules, keys, administration | 1110 | A database of the first generation is refused and unchanged, tested in the sandbox |
 | 1113 | Commands, outcomes, feed, epochs. Traces of the sync model against the server | 1104, 1112 | Each broken variant of the model has a test that fails without the rule |
@@ -47,21 +47,21 @@ starts before 1109.
 | --- | --- | --- | --- |
 | 1201 | Types generated for the client, a build in Nix without network | 1111, 1113 | A change of a command breaks the client's build |
 | 1202 | Local database, outbox, sync, one owner among tabs | 1201 | Fault tests pass in Chromium and Firefox |
-| 1203 | Login, online only use, accounts on a device, sign-out in all tabs, lost access | 1117, 1202 | Each device rule of ADR 1005 has a test |
-| 1204 | Account page: sessions by device, last password change, last use of a key | 1112 | Shown and tested |
-| 1205 | Upload queue and files on the device | 1114, 1202 | A file added offline arrives after a restart |
+| 1203 | Account page: sessions by device, last password change, last use of a key | 1112 | Shown and tested |
+| 1204 | Upload queue, files on the device, the text of a PDF extracted and sent | 1114, 1202 | A file added offline arrives after a restart, and its text is found |
+| 1205 | Login, online only use, accounts on a device, sign-out in all tabs, lost access | 1117, 1203, 1204 | Each device rule of ADR 1005 has a test |
 | 1206 | New epoch, client too old, migration of the local schema | 1119, 1202 | The outbox survives each, with a real client across a restore |
-| 1207 | Lifetime of the signed form and longest upload time | 1205 | Measured, and the wait of the collector follows from them |
+| 1207 | Lifetime of the signed form and longest upload time | 1204 | Measured, and the wait of the collector follows from them |
 
 ## Phase 3: client screens
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
-| 1301 | Frame of the client: security policy, service worker, updates, state of the sync | 1203, 1206 | It starts offline, and the policy blocks a script in a note |
+| 1301 | Frame of the client: security policy, service worker, updates, state of the sync | 1205, 1206 | It starts offline, and the policy blocks a script in a note |
 | 1302 | NixOS module for server and client | 1112, 1301 | A VM installs both from the module, with separate origins |
-| 1303 | Library, items, collections, tags, links, trash, local search | 1301 | Scope rows pass online and offline |
-| 1304 | Notes with images and sanitizing, conflicts | 1205, 1301 | Hostile notes are harmless, and no refused text is lost |
-| 1305 | PDF reader and annotations, large files by range | 1103, 1205, 1301 | Annotations from two devices merge |
+| 1303 | Library, items, collections, tags, links, trash, local search, search in the text of files, opening and pinning any file | 1301 | Scope rows pass online and offline |
+| 1304 | Notes with images and sanitizing, conflicts | 1204, 1301 | Hostile notes are harmless, and no refused text is lost |
+| 1305 | PDF reader and annotations, large files by range | 1103, 1204, 1301 | Annotations from two devices merge |
 | 1306 | Groups, roles and editing rules | 1303 | The permission table holds in the browser |
 | 1307 | Lookup, reference files, export | 1115, 1303 | Works, and a missing service or connection is shown |
 
@@ -71,7 +71,7 @@ starts before 1109.
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
-| 1401 | Documentation, and the tests of the [security work](ROADMAP.md#security-work) on the candidate | 1302 to 1307 | A person installs and restores with the documentation alone, and every security row has its test |
+| 1401 | Documentation, and the tests of the [security work](ROADMAP.md#security-work) on the candidate | All of phases 1 to 3 | A person installs and restores with the documentation alone, and every security row has its test |
 | 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate |
 | 1403 | Compare S3 clients, SQLx 0.9 | 1110 | Decided from measurements |
 

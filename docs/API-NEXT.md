@@ -70,6 +70,10 @@ The client never reaches PostgreSQL. File bytes never pass through xotero.
 
 ## Versions of client and server
 
+Account, session, key, group and administration routes do what [API.md](API.md)
+describes, except for what [ADR 1005](adr/1005-accounts-and-devices.md) changes. They
+move under `/v1` and take the `Authorization` header only.
+
 Every request carries `Xotero-Client: <protocol number>`. The server answers `426`
 with the lowest number it accepts when a client is too old. The client then stops
 syncing, keeps its outbox and asks for an update.
@@ -131,7 +135,7 @@ Authorization: Bearer <access token>
 | Command | Effect | Base |
 | --- | --- | --- |
 | `item.create`, `note.create`, `attachment.create`, `annotation.create`, `collection.create` | Creates a record with its first values | None. The id must be new |
-| `item.set`, `annotation.set`, `collection.set` | Sets one value. The item type is one of them | The cell |
+| `item.set`, `attachment.set`, `annotation.set`, `collection.set` | Sets one value. The item type is one of them | The cell |
 | `note.set_text` | Replaces the text of a note | The cell |
 | `attachment.set_file` | Attaches a file by MD5 and size | The cell |
 | `item.tag`, `item.collect` | Adds or removes a membership | The cell, `null` if it was never set |
@@ -139,7 +143,7 @@ Authorization: Bearer <access token>
 | `record.move` | Gives a note, attachment or collection another parent | The cell |
 | `item.link` | Links two items, or removes the link | The cell |
 | `tag.color` | Sets the colour of a tag in the library | The cell |
-| `record.purge` | Deletes a record that has no children | A digest of the names and versions of all cells that the client has of the record |
+| `record.purge` | Deletes a record that has no children | A digest of the names and versions of all cells of the record as the user saw them |
 
 A change of the item type removes nothing. A field that the new type does not
 use stays stored and is not shown. A purge is the only command that destroys
@@ -220,7 +224,7 @@ new ids.
 | Value of a cell | 64 KiB |
 | List of creators | 512 KiB, 5,000 names |
 | Text of a note | 2 MiB |
-| All other values of one command | 1 MiB, 200 cells |
+| All values of one command, the text of a note included | 2 MiB, 200 cells |
 | Names and cells in a request | 20,000 |
 
 Limits on values count decoded bytes. One byte can take six in JSON, so a
@@ -261,6 +265,7 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   entry is left, `through` is `head`. A page ends at 1,000 entries or 4 MiB. It holds
   at least one whole number, so it can be as large as one encoded command. The
   server reads cells until the page is full and not beyond.
+- The first entry of a record also names the account that created it and the time.
 - A purged record appears as one cell, `purged`. The client drops its other cells, its own
   applied values among them.
 - The client applies a page and moves its cursor to `through` in one local
@@ -306,13 +311,15 @@ without a new epoch. It stops syncing and reports it.
 [ADR 1004](adr/1004-files-in-the-bucket.md) holds the rules for the bucket.
 
 - `POST /v1/libraries/{library}/uploads` takes `md5` and `size`. It answers
-  `{"upload", "form"}`, or `{"present": true}` when a file row names the key. It
+  `{"upload", "form"}`, or `{"present": true}` when a file row that is not marked missing
+  names the key. It
   answers `503` while the object is being deleted. `present` reserves nothing.
 - `POST …/uploads/{upload}/finish` sends the `HEAD` and marks the upload row as
   finished. A finished row keeps the object for 7 days, so the command can wait
   while the device is offline.
 - `attachment.set_file` names `md5`, `size`, `filename` and `content_type`. Its
-  transaction adds the file row if another file row names the key, or if the
+  transaction adds the file row if another file row that is not marked missing names the
+  key, or if the
   account has a finished upload of it that has not expired, which it uses up.
   Otherwise the result is `file_missing`.
 - The client stores the chosen file and the base at the moment of the choice. It
@@ -355,7 +362,8 @@ never reaches it. They answer `503` when it is missing or busy.
 
 When a library answers `404`, the client hides its copy and deletes it once
 `GET /v1/libraries` no longer lists the library. It keeps the texts of all
-commands without an outcome, sent or not, until the user dismisses them.
+commands without an outcome, sent or not, all refused texts and all files that were
+not attached yet, until the user dismisses them.
 
 ## Open questions
 

@@ -23,10 +23,11 @@ first generation is suspended and not cancelled.
 This takes the place of the promise of a complete public Zotero API.
 
 - An edit that the client reported as saved is never lost silently. It is applied, or
-  the user sees why not and still has the text. Two exceptions are stated: a
+  the user sees why not and still has the text. Three exceptions are stated: a
   [restore](adr/1008-restore-across-database-bucket-and-clients.md#consequences) loses
-  what came after the backup, and a browser can delete its storage, against which the
-  client asks for protection and warns.
+  what came after the backup, a browser can delete its storage, against which the client
+  asks for protection and warns, and a user can have the copy on a lost device
+  [deleted](adr/1005-accounts-and-devices.md#decision) with what it had not sent.
 - Nobody's change is overwritten by someone who had not seen it.
 - On a remembered device the client lists, searches and edits without a connection.
 - The server's work stays within a total of memory that the operator sets.
@@ -225,7 +226,7 @@ accepted.
 | Alpha readiness of the data API, Web Library and operations | Replaced by the alpha criteria above |
 | Federated login, linking, accounts without a password, other providers | Kept for beta, task 1501 |
 | Self-registration, two-factor login, mail, settings for lock and expiry | Kept after beta |
-| Times of the last password change and key use on the account page | Kept in task 1204 |
+| Times of the last password change and key use on the account page | Kept in task 1203 |
 | A limit for unauthenticated stream connections | Dropped. The new API starts without a stream |
 | Browser other than Chromium | Kept, Firefox from the gate on |
 | Task 35: shutdown, deadlines, health probes, CORS | Done. The code stays |

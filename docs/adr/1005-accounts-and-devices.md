@@ -43,8 +43,8 @@ Permissions, checked in the transaction that decides a command or reads a page:
 
 | | Own library | Group: owner | Group: admin | Group: member | Not a member | API key |
 | --- | --- | --- | --- | --- | --- | --- |
-| Read records, notes, changes, search, export | Yes | Yes | Yes | Yes | No | If it names the library |
-| Read files and their text | Yes | Yes | Yes | Yes | No | If it also has files |
+| Read records, notes, changes, export | Yes | Yes | Yes | Yes | No | If it names the library |
+| Read files and their text, search in it | Yes | Yes | Yes | Yes | No | If it also has files |
 | Change records, trash and purge | Yes | Yes | Yes | If members may edit | No | If it also may write |
 | Change files and their text | Yes | Unless files are off | Unless files are off | If members may change files | No | If it has write and files |
 | Change name, description and editing rules | | Yes | Yes | No | No | No |
@@ -76,8 +76,9 @@ Devices:
   everything at its next contact, unsent edits too. A session that expired or ended with
   a password change deletes nothing. A disabled account is treated like lost access.
 - When a member has lost access to a group, the client deletes the group's copy at the
-  next contact with the server. It keeps the text of edits that were not decided
-  until the user dismisses them.
+  next contact with the server. It keeps the text of edits that were not decided,
+  the refused texts and the files that were not attached yet, until the user dismisses
+  them.
 - The server applies the permission of the moment at which a command arrives. An edit
   that arrives while the role is too low is `denied` for good. If access was lost and
   given back while a device was offline, its edits are applied as if nothing had

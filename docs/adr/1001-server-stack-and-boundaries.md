@@ -24,8 +24,8 @@ with [ADR 1000](1000-own-offline-client.md). The choice has to stand on its own.
 - Types and rules that need no database stay in a crate without database and HTTP
   dependencies. The server uses them natively. The client gets its types
   generated from the same source.
-- WebAssembly is used for the client's database engine only. Sharing Rust code
-  with the client needs a measurement that shows what it saves.
+- WebAssembly is used for the client's database engine only. The client shares types
+  with the server and no Rust code.
 - gRPC is not used.
 - One server process serves one database. The queues of
   [ADR 1006](1006-admission-and-memory.md) and the startup lock rely on it.
