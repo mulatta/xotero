@@ -4,7 +4,7 @@
   this record in two places. The boot page keeps its delete version
   adapter. The stream also accepts the origin
   that `XOTERO_WEB_LIBRARY_ORIGIN` names, or the API origin without it. The
-  [roadmap](../ROADMAP.md#account-login-and-header-credentials) lists what
+  [roadmap](../ROADMAP.md#what-happens-to-the-earlier-plan) lists what
   remains.
 - Date: 2026-12-14
 - Supersedes: the session, identity proxy and login session decisions of

@@ -420,7 +420,8 @@ No earlier schema version has a supported upgrade path.
 
 See the [browser workflows](docs/TESTING.md#verified-web-library-workflows)
 and [restore checks](docs/TESTING.md#release-verification) for the evidence.
-The [roadmap](docs/ROADMAP.md#alpha-readiness) lists the remaining work.
+The [roadmap](docs/ROADMAP.md) proposes a second generation with an API and an
+offline client of its own. Nothing of it is built yet.
 A future [MCP endpoint](docs/ROADMAP.md#mcp-integration) will accept the
 same login sessions.
 

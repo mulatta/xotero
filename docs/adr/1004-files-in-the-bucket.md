@@ -1,0 +1,77 @@
+# ADR 1004: Files go through the bucket
+
+- Status: Proposed
+- Date: 2026-12-17
+- Replaces, once accepted: [ADR 0005](0005-reused-signed-downloads.md) and
+  [ADR 0007](0007-bucket-verified-uploads.md)
+
+## Context
+
+ADR 0007 made the bucket check each upload and named objects by MD5. A model and
+tests hold it. The new API keeps this and changes the last step. A client can be
+offline between the upload and the command that attaches the file. ADR 0005
+reuses signed URLs because Web Library relies on the browser's cache. The new
+client stores files itself.
+
+## Decision
+
+Kept from ADR 0007:
+
+- The client sends the bytes to the bucket with a signed form that fixes the key,
+  the exact size and the exact MD5, for a short time. File bytes never pass
+  through xotero.
+- The key is the MD5 of the bytes. All libraries of a deployment share objects.
+- The server compares size and MD5 with one `HEAD` after the upload.
+- Objects are deleted only from the retirement queue, by a mark with a token and
+  a delete request that expires.
+
+Changed:
+
+- `finish` does the `HEAD` and marks the upload row as finished. A finished row
+  counts as a reference for 7 days, so the collector leaves the object alone.
+- The command `attachment.set_file` adds the file row in its own transaction. It
+  needs another file row with the key, or a finished upload of the same account
+  that has not expired. It uses the upload up.
+- An upload row belongs to an account and a library. The command checks both, and
+  the permission to change files in that library.
+- A file row whose object is missing after a restore is marked. It does not count as
+  present, so the same bytes can be uploaded again.
+- The client that adds a file extracts its text and sends it. The server never reads the
+  file. Text is stored with the digest of that file. It goes when
+  the attachment gets another file or is purged.
+- The answer `present` reserves nothing. A client keeps its bytes until the
+  command has been applied.
+- The old path that applies a binary patch to a PDF goes away. The client never
+  changes a stored PDF. Annotations are records.
+- The client keeps files that the user opened or pinned in its own storage. The
+  server signs a new URL for each download and no longer reuses one. The browser is told
+  not to keep a download of its own.
+- A download carries `Content-Disposition: attachment` and a content type from a
+  fixed list. Anything else is sent as `application/octet-stream`.
+- The bucket has an origin of its own that serves neither the client nor the API.
+
+## Security
+
+- One deployment is one tenant. An account that may upload is trusted with the
+  file bytes of the whole deployment. If it knows the MD5 of a file, it can attach
+  and read that file. If it makes two files with one MD5, others may receive the
+  wrong one. Titles, notes and annotations are not shared this way.
+- A signed URL works for anyone who has it until it expires. URLs are not logged.
+- Another digest ends cheap collisions and does not end the sharing. A deployment
+  whose groups must not reach each other's files needs a key space for each library,
+  or a deployment for each group.
+
+## Consequences
+
+- [The model](../../spec/uploads.qnt) covers the kept rules. It does not yet
+  cover the finished row that lives for days, the attach command and a restore. The
+  model is extended before this part is built. A reviewer ran the first two
+  changes on a copy of the model and found no violation.
+- A finished upload that no command uses occupies storage for a week.
+
+## Open
+
+- Whether the bucket can check SHA-256 in a signed form. It would end the cheap
+  collisions. RustFS has to be tested for it.
+- The lifetime of the form and the longest time of an upload, which set the wait
+  before a deletion. They have to be measured with the new client.

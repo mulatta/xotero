@@ -102,24 +102,24 @@ in
     test "$(grep -c 'was witnessed in [1-9]' "$out/uploads-run.log")" -eq $# \
       || { grep -F 'was witnessed' "$out/uploads-run.log"; exit 1; }
     # Apalache refuses a spec over 20 MB of JSON, so TLC gets one instance at a time.
-    uploads=$PWD/uploads.qnt
+    specs=$PWD
     instance() {
-      mkdir -p "$TMPDIR/$1"
-      { sed '/^}$/q' "$uploads"; echo; sed -n "/^module $1 {/,/^}$/p" "$uploads"; } > "$TMPDIR/$1/uploads.qnt"
-      cd "$TMPDIR/$1"
+      mkdir -p "$TMPDIR/$2"
+      { sed '/^}$/q' "$specs/$1.qnt"; echo; sed -n "/^module $2 {/,/^}$/p" "$specs/$1.qnt"; } > "$TMPDIR/$2/$1.qnt"
+      cd "$TMPDIR/$2"
     }
     invariants="filesNameStoredObjects registrationsKept uploadsKept orphansAreQueued retryLaterOnlyWhileDeleting"
-    instance uploadsDeleteMark
+    instance uploads uploadsDeleteMark
     quint verify uploads.qnt --main uploadsDeleteMark --invariants $invariants \
       --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/DeleteMark-tlc.log" 2>&1 \
       || { cat "$out/DeleteMark-tlc.log"; exit 1; }
-    instance uploadsDeleteMarkTwoKeys
+    instance uploads uploadsDeleteMarkTwoKeys
     quint verify uploads.qnt --main uploadsDeleteMarkTwoKeys --invariants $invariants \
       --temporal=markClears \
       --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/DeleteMarkTwoKeys-tlc.log" 2>&1 \
       || { cat "$out/DeleteMarkTwoKeys-tlc.log"; exit 1; }
     while read -r variant invariant; do
-      instance "uploads$variant"
+      instance uploads "uploads$variant"
       quint verify uploads.qnt --main "uploads$variant" --invariant="$invariant" \
         --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$variant-tlc.log" 2>&1 || true
       grep -qF 'found a counterexample' "$out/$variant-tlc.log"
@@ -134,6 +134,50 @@ in
     ExistsByHead filesNameStoredObjects
     QueuedExists filesNameStoredObjects
     NoToken uploadsKept
+    EOF
+    cd "$specs"
+    quint test sync_test.qnt --main sync_test --seed=1 --max-samples=100
+    invariants="exactlyOnce noLostUpdate nothingDropped feedComplete ownWritesStay"
+    while read -r size witnesses; do
+      cd "$specs"
+      quint run sync.qnt --main "sync$size" --invariants $invariants --witnesses $witnesses \
+        --seed=1 --max-steps=40 --max-samples=10000 > "$out/sync$size-run.log" 2>&1 \
+        || { cat "$out/sync$size-run.log"; exit 1; }
+      set -- $witnesses
+      test "$(grep -c 'was witnessed in [1-9]' "$out/sync$size-run.log")" -eq $# \
+        || { grep -F 'was witnessed' "$out/sync$size-run.log"; exit 1; }
+    done <<EOF
+    TwoEdits conflictKnown repeatedRequest writeAwaitsFeed secondEditApplied staleEditor
+    TwoEditsPages partialPage
+    Restore lateRequestAfterRestore editWhileRebuilding
+    TwoEditsRestore lateRequestAfterRestore editWhileRebuilding
+    Converges finished
+    EOF
+    instance sync syncPages
+    quint verify sync.qnt --main syncPages --invariants $invariants \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/syncPages-tlc.log" 2>&1 \
+      || { cat "$out/syncPages-tlc.log"; exit 1; }
+    instance sync syncConverges
+    quint verify sync.qnt --main syncConverges --invariants $invariants --temporal=converges \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/syncConverges-tlc.log" 2>&1 \
+      || { cat "$out/syncConverges-tlc.log"; exit 1; }
+    while read -r variant invariant; do
+      instance sync "sync$variant"
+      quint verify sync.qnt --main "sync$variant" --invariant="$invariant" \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/sync$variant-tlc.log" 2>&1 || true
+      grep -qF 'found a counterexample' "$out/sync$variant-tlc.log"
+    done <<EOF
+    NoMemory nothingDropped
+    NoBaseCheck noLostUpdate
+    NoMemoryNoBaseCheck exactlyOnce
+    BaseAtSave noLostUpdate
+    NumberAsBase noLostUpdate
+    EarlyNumber feedComplete
+    PageSkips feedComplete
+    DropOnReply ownWritesStay
+    DropAtCursor ownWritesStay
+    NoEpoch feedComplete
+    OneCopy ownWritesStay
     EOF
   '';
 

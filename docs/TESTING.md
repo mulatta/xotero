@@ -434,7 +434,7 @@ to 256 MiB. It times the authorization, the POST to the bucket and the
 registration separately for 1 MiB, 32 MiB and 256 MiB, with one warm-up and
 31, 11 and 5 samples, and prints the minimum, median and maximum of each.
 Every sample uploads bytes that no earlier sample uploaded. Two runs of one
-revision before the [upload change](ROADMAP.md#upload-verification-in-the-bucket)
+revision before the [upload change](adr/0007-bucket-verified-uploads.md)
 gave these medians, with registration differing by at most 3% between the
 runs.
 
@@ -784,7 +784,7 @@ the phases.
 
 Use the Tier 1 sandbox tests for backend and wire behavior, the Tier 1 VMs for
 deployment behavior, and Tier 2 for the browser workflows
-above. Task 39 still calls for a complete feature inventory. The
+above. The inventory of the client's features was never completed. The
 [journey baselines](#browser-journey-baselines) cover the existing journeys.
 
 The browser check verifies that an Everything search finds committed content
@@ -880,7 +880,7 @@ first bucket,
 and verifies the original API manifest and the same four attachment hashes.
 Both boots use the API and fall outside the browser timing interval.
 
-For Task 37, the owner opens a restored PDF in the pinned viewer. The VM
+The owner opens a restored PDF in the pinned viewer. The VM
 checks that the popup fetches the signed object from the restored bucket,
 that the response matches the expected SHA-256, and that the first page has
 the expected text in its text layer and a visible canvas. The compressed and
@@ -891,9 +891,7 @@ copy against the backup by path and bytes. The
 [restore timing](#restore-timing) section describes the timed intervals and
 their limits.
 
-Production readiness also requires the remaining
-runtime limits and audits F1 to F4. See the
-[release plan](ROADMAP.md#wave-f-operations-and-release-gates).
+Production readiness needs more. See the [release plan](ROADMAP.md#releases).
 
 ### Role and isolation coverage
 
@@ -963,9 +961,6 @@ authenticated HTTP service.
 
 ## Remaining release-gate work
 
-For alpha, match the required [API cases](API.md#support-levels) and
-[browser journeys](#remaining-browser-journeys) to checks on the same
-candidate. Verify role and library isolation, follow the installation guide,
-and repeat recovery from a current-format backup. Record unsupported cases
-and missing evidence separately. See the [release criteria](ROADMAP.md#alpha-readiness)
-for later upgrade and production checks.
+The checks above cover the first generation and keep running until its code is
+deleted. The [roadmap](ROADMAP.md#alpha) holds the criteria for alpha, which the
+second generation has to meet.

@@ -1,8 +1,8 @@
 # xotero API
 
 This reference describes xotero's HTTP API for authenticated personal and
-private group libraries. xotero targets Zotero Web API v3. Use the
-[roadmap](ROADMAP.md) for compatibility and release plans.
+private group libraries. It follows Zotero Web API v3. The
+[roadmap](ROADMAP.md) proposes to replace it.
 
 ## Support levels
 
@@ -1179,7 +1179,7 @@ The `integration/tests/history.rs` tests
 `personal_listings_match_the_22a_fixtures` and
 `private_group_listings_match_the_22a_fixtures` seed
 `contracts/data/listing-seed.json` into a user and a group library,
-then replay each Task 22a fixture and page every listing to its end. See
+then replay each listing fixture and page every listing to its end. See
 `personal.items.json` and `private-group.items.json` for authenticated item
 list examples.
 

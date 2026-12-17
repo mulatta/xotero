@@ -2,8 +2,7 @@
 // Upload registration and object retirement with objects shared by MD5.
 //
 // Covers the design in docs/adr/0007-bucket-verified-uploads.md and
-// docs/ROADMAP.md "Upload verification in the bucket": the bucket key is the
-// MD5 of the bytes, and every attachment with those bytes shares one object.
+// docs/DESIGN.md "Attachments": the bucket key is the MD5 of the bytes, and every attachment with those bytes shares one object.
 // Clients authorize, POST under a policy (late, repeated or never) and
 // register. Registration sends one HEAD. Attachments lose their file rows.
 // The pending cleanup removes uploads that were never registered and queues
