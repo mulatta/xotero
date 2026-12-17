@@ -62,7 +62,37 @@
 //
 // Update this model, and run checks.<system>.quint, before changing how
 // xotero names, registers, cleans up or retires stored objects.
+module steps {
+  // The next generation of the protocol, docs/adr/1004 and 1008. The first
+  // field turns it on. Each other one is a rule that a variant drops.
+  type Next = {
+    attach: bool,
+    finishedCounts: bool,
+    looksAtAttach: bool,
+    restores: int,
+    waitsForDeletes: bool,
+    waitsForForms: bool,
+    dropsUploads: bool,
+    marksMissing: bool,
+    queuesUnnamed: bool,
+  }
+  pure val NOW: Next = {
+    attach: false,
+    finishedCounts: true,
+    looksAtAttach: true,
+    restores: 0,
+    waitsForDeletes: true,
+    waitsForForms: true,
+    dropsUploads: true,
+    marksMissing: true,
+    queuesUnnamed: true,
+  }
+  pure val NEXT: Next = { ...NOW, attach: true }
+}
+
 module uploads {
+  import steps.*
+
   const EXISTS_BY_HEAD: bool
   const PENDING_IS_REFERENCE: bool
   const CLEANUP_THROUGH_QUEUE: bool
@@ -76,13 +106,14 @@ module uploads {
   const RUNS: int
   const MD5S: Set[str]
   const UPLOADS: Set[str]
+  const STEPS: Next
 
   type Att = str
   type Md5 = str
   type Upload = str
   type RetirementState = Queued | Deleting
   type Retirement = { state: RetirementState, notBefore: int, quiet: int, mark: int }
-  type PendingState = Authorized | Uploaded | Purging
+  type PendingState = Authorized | Uploaded | Finished | Purging
   type Pending = { att: Att, md5: Md5, state: PendingState, expires: int, purge: bool }
   type Policy = { md5: Md5, expires: int }
   type Post = { upload: Upload, deadline: int }
@@ -102,7 +133,12 @@ module uploads {
     sending: Set[Sending],
     scanned: Set[Md5],
     lookups: Upload -> Request,
+    missing: Set[Att],
+    told: Set[Md5],
+    backup: Set[Saved],
+    restored: int,
   }
+  type Saved = { files: Att -> Md5, pending: Upload -> Pending, retirements: Md5 -> Retirement, missing: Set[Att] }
   type Action =
     | Start
     | Tick
@@ -127,6 +163,12 @@ module uploads {
     | AnswerLost
     | StaleDeletion
     | DeletionDropped
+    | Finish
+    | Present
+    | Attachment
+    | FileMissing
+    | Backup
+    | Restore
   type Event = { kind: Action, md5: Md5, late: bool }
   type History = { lostRegistration: bool, lostUpload: bool }
 
@@ -135,6 +177,7 @@ module uploads {
   pure val BODY: int = 1
   pure val MARGIN: int = 1
   pure val DELETE_LIFE: int = 1
+  pure val KEEP: int = 2
   pure val MAX_TIME: int = 5
 
   var state: State
@@ -156,10 +199,14 @@ module uploads {
   pure def later(x: int, y: int): int = if (x > y) x else y
 
   pure def fileNames(s: State, k: Md5): bool =
-    s.files.keys().exists(a => s.files.get(a) == k)
+    s.files.keys().exists(a => not(s.missing.contains(a)) and s.files.get(a) == k)
 
   pure def pendingNames(s: State, k: Md5, except: Set[Upload]): bool =
-    s.pending.keys().exists(u => not(except.contains(u)) and s.pending.get(u).md5 == k)
+    s.pending.keys().exists(u => and {
+      not(except.contains(u)),
+      s.pending.get(u).md5 == k,
+      STEPS.finishedCounts or s.pending.get(u).state != Finished,
+    })
 
   pure def referenced(s: State, k: Md5): bool = fileNames(s, k) or (PENDING_IS_REFERENCE and pendingNames(s, k, Set()))
 
@@ -184,7 +231,7 @@ module uploads {
   }
 
   pure def setFile(s: State, a: Att, k: Md5): State = {
-    val after = { ...s, files: s.files.put(a, k) }
+    val after = { ...s, files: s.files.put(a, k), missing: s.missing.exclude(Set(a)) }
     if (s.files.keys().contains(a) and s.files.get(a) != k) retire(after, s.files.get(a)) else after
   }
 
@@ -197,7 +244,7 @@ module uploads {
 
   pure def valid(s: State, p: Pending): bool = s.now < p.expires + BODY
 
-  pure def cutoff(p: Pending): int = p.expires + BODY + MARGIN
+  pure def cutoff(p: Pending): int = if (p.state == Finished) p.expires else p.expires + BODY + MARGIN
 
   pure def fresh(s: State): int =
     1.to(RUNS).fold(RUNS + 1, (best, t) => if (t < best and not(s.sending.exists(r => r.mark == t))) t else best)
@@ -250,6 +297,10 @@ module uploads {
       sending: Set(),
       scanned: Set(),
       lookups: Map(),
+      missing: Set(),
+      told: Set(),
+      backup: Set(),
+      restored: 0,
     },
     history' = { lostRegistration: false, lostUpload: false },
     event' = note(Start, ""),
@@ -273,7 +324,9 @@ module uploads {
 
   action authorize(u: Upload, a: Att, k: Md5): bool = all {
     not(state.used.contains(u)),
-    if (EXISTS_BY_HEAD and state.bucket.contains(k))
+    if (STEPS.attach and fileNames(state, k))
+      apply({ ...state, told: state.told.union(Set(k)) }, note(Present, k))
+    else if (EXISTS_BY_HEAD and state.bucket.contains(k))
       apply(
         { ...state, used: state.used.union(Set(u)), lookups: state.lookups.put(u, { att: a, md5: k }) },
         note(Lookup, k),
@@ -316,6 +369,7 @@ module uploads {
     apply({ ...state, posts: state.posts.exclude(Set(p)) }, note(PostDropped, state.policies.get(p.upload).md5))
 
   action checkHead(u: Upload): bool = all {
+    not(STEPS.attach),
     state.pending.keys().contains(u),
     val p = state.pending.get(u)
     all {
@@ -324,6 +378,79 @@ module uploads {
       state.bucket.contains(p.md5),
       apply({ ...state, pending: state.pending.set(u, { ...p, state: Uploaded }) }, note(Head, p.md5)),
     },
+  }
+
+  action finish(u: Upload): bool = all {
+    STEPS.attach,
+    state.pending.keys().contains(u),
+    val p = state.pending.get(u)
+    all {
+      p.state == Authorized,
+      valid(state, p),
+      state.bucket.contains(p.md5),
+      apply(
+        { ...state, pending: state.pending.set(u, { ...p, state: Finished, expires: later(cutoff(p), state.now + KEEP) }) },
+        note(Finish, p.md5),
+      ),
+    },
+  }
+
+  action attach(a: Att, k: Md5): bool = {
+    val ready = state.pending.keys().filter(u => {
+      val p = state.pending.get(u)
+      p.md5 == k and p.state == Finished and state.now < p.expires
+    })
+    all {
+      STEPS.attach,
+      state.now < MAX_TIME,
+      if (fileNames(state, k) or (not(STEPS.looksAtAttach) and state.told.contains(k)))
+        apply(setFile(state, a, k), note(Attachment, k))
+      else if (ready != Set()) {
+        nondet u = ready.oneOf()
+        apply({ ...setFile(state, a, k), pending: withoutUpload(state.pending, u) }, note(Attachment, k))
+      } else
+        apply(state, note(FileMissing, k)),
+    }
+  }
+
+  action save = all {
+    state.restored < STEPS.restores,
+    state.backup == Set(),
+    apply(
+      { ...state, backup: Set({ files: state.files, pending: state.pending, retirements: state.retirements, missing: state.missing }) },
+      note(Backup, ""),
+    ),
+  }
+
+  action restore = all {
+    state.backup != Set(),
+    STEPS.waitsForDeletes implies (state.sending == Set() and state.deletions == Set()),
+    STEPS.waitsForForms implies and {
+      state.posts == Set(),
+      state.policies.keys().forall(u => state.policies.get(u).expires <= state.now),
+    },
+    nondet old = state.backup.oneOf()
+    val lost = old.files.keys().filter(a => not(state.bucket.contains(old.files.get(a))))
+    val named = old.files.keys().exclude(lost).map(a => old.files.get(a))
+    val due = state.now + POLICY + BODY + MARGIN
+    val again = old.retirements.keys().union(if (STEPS.queuesUnnamed) state.bucket.exclude(named) else Set())
+    apply(
+      {
+        ...state,
+        files: old.files,
+        missing: if (STEPS.marksMissing) lost else old.missing,
+        pending: if (STEPS.dropsUploads) Map() else old.pending,
+        retirements: again.mapBy(_ => queued(due)),
+        deletions: state.deletions.union(state.sending.map(r => { md5: r.md5, deadline: r.deadline })),
+        sending: Set(),
+        scanned: Set(),
+        lookups: Map(),
+        told: Set(),
+        backup: Set(),
+        restored: state.restored + 1,
+      },
+      note(Restore, ""),
+    ),
   }
 
   action register(u: Upload): bool = all {
@@ -445,6 +572,8 @@ module uploads {
 
   action step = any {
     tick,
+    save,
+    restore,
     all {
       state.sending != Set(),
       nondet r = state.sending.oneOf()
@@ -459,6 +588,8 @@ module uploads {
       startPost(u),
       checkHead(u),
       register(u),
+      finish(u),
+      attach(a, k),
       cleanupPending(u),
       purgePending(u),
       removeFile(a),
@@ -477,7 +608,9 @@ module uploads {
     },
   }
 
-  val filesNameStoredObjects = state.files.keys().forall(a => state.bucket.contains(state.files.get(a)))
+  val filesNameStoredObjects = state.files.keys().forall(a =>
+    state.missing.contains(a) or state.bucket.contains(state.files.get(a))
+  )
   val registrationsKept = not(history.lostRegistration)
   val uploadsKept = not(history.lostUpload)
   val orphansAreQueued = MD5S.forall(k => orphan(state, k) implies state.retirements.keys().contains(k))
@@ -525,10 +658,16 @@ module uploads {
   val retryLaterAnswered = event.kind == RetryLater
   val retryLaterWhileSending = event.kind == RetryLater and state.sending.exists(r => r.md5 == event.md5)
   val reuploadIssued = event.kind == Reupload
+  val attached = event.kind == Attachment
+  val attachedAfterForm = event.kind == Attachment and state.policies.keys().forall(u => state.policies.get(u).expires < state.now)
+  val fileMissing = event.kind == FileMissing
+  val markedMissing = state.missing != Set()
+  val healed = event.kind == Attachment and state.restored > 0
   val markCleared = event.kind == DeletionAnswered and not(state.retirements.keys().contains(event.md5))
 }
 
 module uploadsDeleteMark {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -543,10 +682,12 @@ module uploadsDeleteMark {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2", "u3"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsDeleteMarkTwoKeys {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -561,10 +702,12 @@ module uploadsDeleteMarkTwoKeys {
     RUNS = 1,
     MD5S = Set("m1", "m2"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsDeleteMarkTwoKeysTwoRuns {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -579,10 +722,12 @@ module uploadsDeleteMarkTwoKeysTwoRuns {
     RUNS = 2,
     MD5S = Set("m1", "m2"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsNoMark {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -597,10 +742,12 @@ module uploadsNoMark {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsEarlyClear {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -615,10 +762,12 @@ module uploadsEarlyClear {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsNoRecheck {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -633,10 +782,12 @@ module uploadsNoRecheck {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2", "u3"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsIgnoreMark {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -651,10 +802,12 @@ module uploadsIgnoreMark {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsPendingIgnored {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = false,
@@ -669,10 +822,12 @@ module uploadsPendingIgnored {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsShortWait {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -687,10 +842,12 @@ module uploadsShortWait {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsDirectCleanup {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -705,10 +862,12 @@ module uploadsDirectCleanup {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsExistsByHead {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = true,
     PENDING_IS_REFERENCE = true,
@@ -723,10 +882,12 @@ module uploadsExistsByHead {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsQueuedExists {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -741,10 +902,12 @@ module uploadsQueuedExists {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
   ).*
 }
 
 module uploadsNoToken {
+  import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -759,5 +922,186 @@ module uploadsNoToken {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
+    STEPS = NOW,
+  ).*
+}
+
+module uploadsAttach {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = NEXT,
+  ).*
+}
+
+module uploadsAttachRestore {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, restores: 1 },
+  ).*
+}
+
+module uploadsFinishedIgnored {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, finishedCounts: false },
+  ).*
+}
+
+module uploadsTrustPresent {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, looksAtAttach: false },
+  ).*
+}
+
+module uploadsRestoreOverDeletes {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, restores: 1, waitsForDeletes: false },
+  ).*
+}
+
+module uploadsRestoreOverForms {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, restores: 1, waitsForForms: false },
+  ).*
+}
+
+module uploadsRestoreKeepsUploads {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, restores: 1, dropsUploads: false },
+  ).*
+}
+
+module uploadsRestoreTrustsFiles {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, restores: 1, marksMissing: false },
+  ).*
+}
+
+module uploadsRestoreForgetsObjects {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, restores: 1, queuesUnnamed: false },
   ).*
 }

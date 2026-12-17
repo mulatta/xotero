@@ -94,6 +94,7 @@ in
       grep -qF 'versions_test::staleObjectTest failed' "$out/$variant-test.log"
     done
     quint test uploads_test.qnt --main uploads_test --seed=1 --max-samples=100
+    quint test uploads_test.qnt --main attach_test --seed=1 --max-samples=100
     witnesses="existsAnswered sharedObject latePostLanded objectDeleted retryLaterAnswered retryLaterWhileSending reuploadIssued staleDeletionLanded markCleared"
     quint run uploads.qnt --main uploadsDeleteMark --witnesses $witnesses \
       --seed=1 --max-steps=40 --max-samples=10000 > "$out/uploads-run.log" 2>&1 \
@@ -101,11 +102,12 @@ in
     set -- $witnesses
     test "$(grep -c 'was witnessed in [1-9]' "$out/uploads-run.log")" -eq $# \
       || { grep -F 'was witnessed' "$out/uploads-run.log"; exit 1; }
-    # Apalache refuses a spec over 20 MB of JSON, so TLC gets one instance at a time.
+    # Apalache refuses a spec over 20 MB of JSON, so TLC gets one instance at a time, without the witnesses.
     specs=$PWD
     instance() {
       mkdir -p "$TMPDIR/$2"
-      { sed '/^}$/q' "$specs/$1.qnt"; echo; sed -n "/^module $2 {/,/^}$/p" "$specs/$1.qnt"; } > "$TMPDIR/$2/$1.qnt"
+      { sed "/^module $1[A-Z]/,\$d" "$specs/$1.qnt"; sed -n "/^module $2 {/,/^}$/p" "$specs/$1.qnt"; } \
+        | sed '/^  \/\/ Witnesses$/,/^}$/{/^}$/!d}' > "$TMPDIR/$2/$1.qnt"
       cd "$TMPDIR/$2"
     }
     invariants="filesNameStoredObjects registrationsKept uploadsKept orphansAreQueued retryLaterOnlyWhileDeleting"
@@ -118,6 +120,10 @@ in
       --temporal=markClears \
       --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/DeleteMarkTwoKeys-tlc.log" 2>&1 \
       || { cat "$out/DeleteMarkTwoKeys-tlc.log"; exit 1; }
+    instance uploads uploadsAttachRestore
+    quint verify uploads.qnt --main uploadsAttachRestore --invariants $invariants \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/AttachRestore-tlc.log" 2>&1 \
+      || { cat "$out/AttachRestore-tlc.log"; exit 1; }
     while read -r variant invariant; do
       instance uploads "uploads$variant"
       quint verify uploads.qnt --main "uploads$variant" --invariant="$invariant" \
@@ -134,10 +140,23 @@ in
     ExistsByHead filesNameStoredObjects
     QueuedExists filesNameStoredObjects
     NoToken uploadsKept
+    FinishedIgnored filesNameStoredObjects
+    TrustPresent filesNameStoredObjects
+    RestoreOverDeletes registrationsKept
+    RestoreOverForms orphansAreQueued
+    RestoreKeepsUploads filesNameStoredObjects
+    RestoreTrustsFiles filesNameStoredObjects
+    RestoreForgetsObjects orphansAreQueued
     EOF
     cd "$specs"
-    quint test sync_test.qnt --main sync_test --seed=1 --max-samples=100
-    invariants="exactlyOnce noLostUpdate nothingDropped feedComplete ownWritesStay"
+    for main in sync_test record_test equalTestKept; do
+      quint test sync_test.qnt --main "$main" --seed=1 --max-samples=100
+    done
+    quint test sync_test.qnt --main equalTestWritten --seed=1 --max-samples=100 \
+      > "$out/equalTestWritten.log" 2>&1 || true
+    grep -qF 'repeatedEqualTest failed' "$out/equalTestWritten.log" \
+      || { cat "$out/equalTestWritten.log"; exit 1; }
+    invariants="exactlyOnce noLostUpdate nothingDropped standingIsApplied inOrder feedComplete ownWritesStay purgeIsFinal"
     while read -r size witnesses; do
       cd "$specs"
       quint run sync.qnt --main "sync$size" --invariants $invariants --witnesses $witnesses \
@@ -152,11 +171,23 @@ in
     Restore lateRequestAfterRestore editWhileRebuilding
     TwoEditsRestore lateRequestAfterRestore editWhileRebuilding
     Converges finished
+    RecordsTwoFields purgeApplied purgeRefused
+    Creation purgeApplied refusedAfterForgetting
+    CreationTwo purgeApplied
+    EqualTexts equalApplied refusedAfterForgetting
+    Replace editReplaced refusedOnDevice
+    Parts secondEditApplied
+    AsideTwo putAsideYetApplied chainPutAside refusedOnDevice
+    Overtake repliesOvertake pagesOvertake
+    TwoRestores secondRestore
+    Everything purgeApplied equalApplied editReplaced putAsideYetApplied repliesOvertake
     EOF
-    instance sync syncPages
-    quint verify sync.qnt --main syncPages --invariants $invariants \
-      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/syncPages-tlc.log" 2>&1 \
-      || { cat "$out/syncPages-tlc.log"; exit 1; }
+    for size in Pages Records Equal Forget Aside Creation; do
+      instance sync "sync$size"
+      quint verify sync.qnt --main "sync$size" --invariants $invariants \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/sync$size-tlc.log" 2>&1 \
+        || { cat "$out/sync$size-tlc.log"; exit 1; }
+    done
     instance sync syncConverges
     quint verify sync.qnt --main syncConverges --invariants $invariants --temporal=converges \
       --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/syncConverges-tlc.log" 2>&1 \
@@ -178,6 +209,19 @@ in
     DropAtCursor ownWritesStay
     NoEpoch feedComplete
     OneCopy ownWritesStay
+    NoStanding standingIsApplied
+    LastVersion noLostUpdate
+    NoTombstone exactlyOnce
+    WritesOutlivePurge purgeIsFinal
+    ReplaceOther nothingDropped
+    ReplaceSent nothingDropped
+    AnyPart inOrder
+    AsideIsRefused nothingDropped
+    AsideAlone inOrder
+    UnknownBase inOrder
+    TwoSnapshots feedComplete
+    AnyPage feedComplete
+    SameEpoch feedComplete
     EOF
   '';
 

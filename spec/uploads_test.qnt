@@ -1,5 +1,6 @@
 // -*- mode: Bluespec; -*-
 module uploads_test {
+  import steps.* from "./uploads"
   import uploads(
     EXISTS_BY_HEAD = false,
     PENDING_IS_REFERENCE = true,
@@ -14,6 +15,7 @@ module uploads_test {
     RUNS = 2,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2", "u3"),
+    STEPS = NOW,
   ).* from "./uploads"
 
   action land(u: Upload): bool = landPost({ upload: u, deadline: state.now + BODY })
@@ -206,4 +208,64 @@ module uploads_test {
       .expect(latePostLanded and state.bucket.contains("m1"))
       .then(registerAfterHead("u1"))
       .expect(state.files == Map("a1" -> "m1"))
+}
+
+module attach_test {
+  import steps.* from "./uploads"
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, restores: 1 },
+  ).* from "./uploads"
+
+  action uploaded(u: Upload): bool =
+    authorize(u, "a1", "m1")
+      .then(startPost(u))
+      .then(landPost({ upload: u, deadline: state.now + BODY }))
+      .then(finish(u))
+
+  run attachLaterTest =
+    init
+      .then(uploaded("u1"))
+      .then(tick)
+      .then(tick)
+      .then(attach("a1", "m1"))
+      .expect(state.files == Map("a1" -> "m1") and state.pending == Map())
+
+  run presentReservesNothingTest =
+    init
+      .then(uploaded("u1"))
+      .then(attach("a1", "m1"))
+      .then(authorize("u2", "a2", "m1"))
+      .expect(event.kind == Present)
+      .then(removeFile("a1"))
+      .then(attach("a2", "m1"))
+      .expect(event.kind == FileMissing and state.files == Map())
+
+  run restoreMarksMissingTest =
+    init
+      .then(uploaded("u1"))
+      .then(attach("a1", "m1"))
+      .then(save)
+      .then(removeFile("a1"))
+      .then(tick)
+      .then(tick)
+      .then(collect("m1"))
+      .then(nondet r = state.sending.oneOf() answerDeleted(r))
+      .then(restore)
+      .expect(state.missing == Set("a1") and filesNameStoredObjects)
+      .then(uploaded("u2"))
+      .then(attach("a1", "m1"))
+      .expect(state.missing == Set() and state.files == Map("a1" -> "m1"))
 }
