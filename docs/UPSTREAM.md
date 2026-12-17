@@ -314,6 +314,22 @@ scopes and checks server-chosen dates against the request's time window.
 These are source findings checked by replay against xotero, not runs of the
 dataserver.
 
+### Write size caps
+
+- Source finding at the pinned dataserver revision: one write takes at most
+  50 items, 50 collections, 50 searches, 270 settings and 10 full-text
+  entries (`model/API.inc.php`, `$maxWrite*`). A larger write gets `413`
+  with a plain text message, after the access and version checks and
+  before any object is validated.
+- xotero applies the same caps, statuses and messages.
+- Web Library 1.8.3 sends item and collection writes in chunks of 50 and
+  settings one key at a time, so it stays under every cap. Source finding.
+- Two differences remain. xotero also caps a multi-object `PATCH`, which the
+  dataserver does not accept at all. The dataserver reports a protected
+  group setting sent by a non-admin as a failure of that key and counts the
+  rest against the cap. xotero refuses the whole request with `403`, or with
+  `413` when the request is over the cap.
+
 ### Item write validation
 
 The pinned dataserver [validates each item before saving it](https://github.com/zotero/dataserver/blob/9a9d1f1b73bdca25aac78eec4e1307300f8f6361/model/Items.inc.php#L1661-L1679).

@@ -752,6 +752,17 @@ object with a chosen key, use version zero. Omitting both the key and version
 lets the server assign a key. An empty batch returns `200` and the current
 library version.
 
+One write takes at most 50 collections, searches or items, and a settings
+`POST` at most 270 settings, the dataserver's caps. A write over the cap
+returns `413` with the plain text body `Cannot add more than 50 items at a
+time`, with `collections`, `searches` or `270 settings` in its place, and no
+`Last-Modified-Version`. Nothing is applied. The cap is checked after write
+access (`403`) and the library version (`412`) and before any object is
+validated. A settings write over the cap returns `413` even when it names a
+protected setting that would otherwise return `403`. The server reads past
+the cap only to check the JSON syntax, so a body that is not valid JSON
+still returns `400` for objects.
+
 A collection's `parentCollection` is a collection key, `false`, or `null`.
 These rules apply to bulk writes and single-object writes in both library
 scopes. An empty value such as `false`, `0` or `""` stores `false`. `null`
@@ -1028,7 +1039,9 @@ Set `If-Unmodified-Since-Version` to the current library version. A missing
 header returns `428` and a malformed value returns `400`. A version mismatch
 returns `412` with the current library version in `Last-Modified-Version`.
 An unsupported content type or a body that is not a JSON array returns
-`400`. A batch with more than 10 entries returns `413`.
+`400`. A batch with more than 10 entries returns `413` with the body
+`Cannot add full text for more than 10 items at a time`, after the version
+check.
 
 The report uses zero-based input indexes as JSON object keys. Each stored entry
 appears in `successful` as an object with `key`, and in `success` as the key

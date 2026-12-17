@@ -1192,9 +1192,9 @@ validated the same way.
   bounded memory, but it refuses requests that pass today and lets a client
   that never reads hold the budget, so it also needs a deadline on a
   stalled response.
-- [ ] Decide whether a write takes at most 50 objects, as the dataserver
-  does. Without it a body of many small objects uses far more than four
-  times its length.
+- [x] Cap the objects in one write at the dataserver's values and stop
+  parsing at the cap. A body of 200000 tiny objects grew the server by
+  about 95 MiB and now by under 3 MiB.
 - [x] Take upload slots in turns by account.
 - [ ] Decide whether translation exports should wait for a slot. They answer
   `503` at once when both slots are taken, so one account that holds both

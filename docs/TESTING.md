@@ -98,6 +98,10 @@ The test files under `integration/tests/` cover these API areas:
   slow reads that holds every connection, another account's read waits for
   about one checkout, the acquire deadline still answers `503`, and a
   waiter whose client left gives up its place
+- `write_caps.rs`: the dataserver's caps on one write for each kind. One
+  over the cap returns `413` with its message after the `403` and `412`
+  checks and applies nothing, exactly the cap succeeds, and a body of
+  200000 tiny objects raises the server's peak memory by less than 8 MiB
 - `freed_memory.rs`: resident memory of the server falls back under 48 MiB
   within five seconds after sixteen 10 MiB writes
 - `upload_slots.rs`: with every upload slot held and more registrations of
