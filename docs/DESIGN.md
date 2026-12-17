@@ -384,6 +384,7 @@ NixOS module option.
 | A connection whose socket accepts no response bytes, then closed with a warning | 300 s | `XOTERO_SEND_STALL_TIMEOUT_SECONDS` (`sendStallTimeoutSeconds`) |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
+| Working memory of data API writes, taken as four times the decoded body once the body is complete and given back when the handler returns | 1 GiB, four times the 256 MiB body limit. A write waits for the acquire timeout, then 503 with `Retry-After: 1` | Fixed |
 
 On Linux with glibc the server fixes malloc's mmap threshold at 128 KiB when
 it starts. glibc otherwise raises the threshold up to 32 MiB after large
@@ -408,9 +409,11 @@ credential before it is authenticated, or a class for anonymous pages,
 readiness, the stream and the collector. At most as many checkouts as the
 pool has connections are out, and a place is given back once its connection
 is back in the pool. Upload slots use the same rotation, keyed by account.
-All four queues live in the serving process.
-[ADR 0009](adr/0009-writes-wait-before-they-hold.md) and
-[ADR 0010](adr/0010-pool-connections-by-account.md) give the reasons. PostgreSQL enforces the
+So does the working memory of writes, where each waiter asks for an amount and
+the one at the head is not skipped when it does not fit. All five queues live in the
+serving process. [ADR 0009](adr/0009-writes-wait-before-they-hold.md),
+[ADR 0010](adr/0010-pool-connections-by-account.md) and
+[ADR 0011](adr/0011-write-work-in-turns.md) give the reasons. PostgreSQL enforces the
 statement and lock timeouts on server pool connections. It cancels the
 statement, and xotero rolls back the transaction. xotero sets both timeouts
 with `SET` when the pool opens a connection, after the URL's `options` and the

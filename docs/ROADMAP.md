@@ -1184,16 +1184,10 @@ validated the same way.
 - [x] Find where the memory of a write flood goes. Over half of the 3.9 GiB
   was freed memory that glibc kept. The server now fixes the mmap threshold
   and resident memory after the flood fell from about 1.5 GiB to 60 MiB.
-- [ ] Decide how to bound what a write holds. A write uses up to 3.4 times
-  its body while it runs, and its response stays in memory until a slow
-  client has read it, about 1.3 GiB in the measured flood. The body budget
-  counts only the body. A prototype reserved four times the body length
-  until the response was sent and took the budget in turns by account. It
-  bounded memory, but it refuses requests that pass today and lets a client
-  that never reads hold the budget. The deadline on a stalled response now
-  exists, 300 seconds by default. The reservation is the next unit and has
-  to show what a client that never reads costs other accounts during that
-  time.
+- [x] Decide how to bound what a write holds. Transfers are the proxy's
+  work, and writes take turns for working memory. A load over 24 libraries
+  peaked at about 1.5 GiB instead of 2.2 GiB. See
+  [ADR 0011](adr/0011-write-work-in-turns.md).
 - [x] Cap the objects in one write at the dataserver's values and stop
   parsing at the cap. A body of 200000 tiny objects grew the server by
   about 95 MiB and now by under 3 MiB.
@@ -1255,5 +1249,6 @@ validated the same way.
 | Add no limit on requests in flight for alpha                        | Superseded | See ADR 0009. One account's writes starved every other account          |
 | Make writes wait before they hold a body or a connection            | Accepted   | See ADR 0009. Per-library turns by account, and no per-account cap      |
 | Hand out pool connections by account                                | Accepted   | See ADR 0010. One store handle owns the pool, stock sqlx                |
+| Take turns for the working memory of writes                         | Accepted   | See ADR 0011. Four times the body, 1 GiB in all, after the transfer     |
 | Reject item fields that the bundled schema lacks                    | Accepted   | Follows the dataserver and lets the API and schema be frozen later      |
 | Reproduce Zotero.org internal infrastructure                        | Rejected   | Not required for public API compatibility                              |

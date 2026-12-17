@@ -217,8 +217,9 @@ their deadline. `uploadParts` sets the multipart parts in flight for a PDF
 delta write, the only upload xotero writes to the bucket itself.
 `requestBodyBudgetBytes` bounds the memory all buffered request bodies share,
 1 GiB by default. A request that cannot get its bytes within two seconds gets
-`503` with `Retry-After`. The budget counts request bodies only, not the
-working memory of a write or a response that is still being sent.
+`503` with `Retry-After`. The working memory of writes has a budget of its own,
+fixed at 1 GiB, and a write waits up to `databasePoolAcquireTimeoutSeconds` for
+its share. Neither budget counts a response that is still being sent.
 
 Use the backend listener for the health probes. `GET /health/live` returns
 `204` while the HTTP listener responds. `GET /health/ready` also runs a

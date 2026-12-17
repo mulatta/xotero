@@ -3,7 +3,8 @@
 - Status: Accepted
 - Date: 2026-12-17
 - Supersedes: [ADR 0006](0006-no-request-in-flight-limit.md)
-- Extended by: [ADR 0010](0010-pool-connections-by-account.md)
+- Extended by: [ADR 0010](0010-pool-connections-by-account.md) and
+  [ADR 0011](0011-write-work-in-turns.md)
 
 ## Context
 
