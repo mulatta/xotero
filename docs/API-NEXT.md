@@ -196,7 +196,8 @@ user sees a conflict that needs no action. It cannot undo a later change.
   replaced. Saving a note every few seconds while
   offline leaves one command. An edit with another base, for example from a second
   tab, is not merged. The client treats it as a conflict at once and keeps both
-  texts.
+  texts. It does the same when the base is a command that was replaced or put aside,
+  because the server does not have that version.
 - The outbox belongs to one library and one account. It is never sent with
   another account's session. One tab sends at a time, and a request begins with
   the oldest command in the outbox.
@@ -206,7 +207,8 @@ user sees a conflict that needs no action. It cannot undo a later change.
   version is a new command whose base is the version that was shown beside it.
 - When a request fails with `400`, `413` or repeatedly with `500`, the client
   sends its commands one at a time. A command that fails alone is put
-  aside with its text, and the following ones go on. It may still have been
+  aside with its text, and the commands that build on it go with it. The others go
+  on. It may still have been
   applied, so the client asks again after an update of either side.
 - The client asks the browser for persistent storage, and shows how many edits
   are not sent yet.
@@ -267,7 +269,8 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   server reads cells until the page is full and not beyond.
 - The first entry of a record also names the account that created it and the time.
 - A purged record appears as one cell, `purged`. The client drops its other cells, its own
-  applied values among them.
+  applied values among them. An answer that arrives later for another cell of that
+  record adds no value.
 - The client applies a page and moves its cursor to `through` in one local
   transaction. It ignores a page with another epoch, or whose `after` is not its
   cursor.

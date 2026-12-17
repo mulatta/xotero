@@ -18,8 +18,10 @@ A restored database must not be served before these steps are done. The order ma
 
 1. The operator stops the server and the collector.
 2. The operator waits for the quiet time of a signed delete, which also covers a delete
-   that the bucket has accepted and not finished. It is under a minute today. Restoring
-   into a new bucket needs no wait.
+   that the bucket has accepted and not finished. It is under a minute today. The
+   operator also waits until the last signed form has expired and an upload that began
+   under it has ended. Otherwise an object can arrive after step 4 has listed the bucket,
+   and nothing would ever delete it. Restoring into a new bucket needs no wait.
 3. The operator restores the database, and the bucket if it lost objects.
 4. The operator runs `xotero restored`. The command can be repeated. It
    - deletes all upload rows, clears the marks on the retirement queue and queues their

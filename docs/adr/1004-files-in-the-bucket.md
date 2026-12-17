@@ -63,10 +63,10 @@ Changed:
 
 ## Consequences
 
-- [The model](../../spec/uploads.qnt) covers the kept rules. It does not yet
-  cover the finished row that lives for days, the attach command and a restore. The
-  model is extended before this part is built. A reviewer ran the first two
-  changes on a copy of the model and found no violation.
+- [The model](../../spec/uploads.qnt) covers the kept rules, the
+  finished row, the attach command and a restore. TLC searched every state of an instance
+  with one key, two uploads and one restore and found no violation. Seven variants that
+  drop one of the new rules each break a property. Accounts and libraries are not in it.
 - A finished upload that no command uses occupies storage for a week.
 
 ## Open

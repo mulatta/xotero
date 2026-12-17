@@ -276,11 +276,9 @@ Open:
   [Security work](#security-work).
 - P1. [ADR 0011](adr/0011-write-work-in-turns.md) claims a bound that does not hold.
   ADR 1006 says so and replaces it.
-- P1. The upload model lacks the finished row, the attach command and a restore. Task
-  1105.
-- P1. The sync model leaves out what
-  [ADR 1002](adr/1002-commands-and-change-feed.md#verification) lists, and what the
-  reviews of this plan found was in that part. Task 1104 extends it, and tasks 1113 and 1117
+- P1. The models leave out what
+  [ADR 1002](adr/1002-commands-and-change-feed.md#verification) and
+  [ADR 1004](adr/1004-files-in-the-bucket.md#consequences) list. Tasks 1113, 1114 and 1117
   test the rest.
 - P2. The Quint check took 18 minutes in one run on a busy machine. One model goes with the
   old API in task 1110.

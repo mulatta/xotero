@@ -118,38 +118,45 @@ whole-item documents do not allow.
 [A model](../../spec/sync.qnt) runs two clients against the server over a
 network that loses and repeats messages and lets requests overtake each other.
 A user may edit from any value that their client ever showed, which stands for
-editors left open. The model states five properties.
+editors left open. The model states eight properties.
 
 - No command applies twice.
 - No write replaces a value that its user was not looking at.
-- Every edit is waiting in the outbox or decided, and the client is told the true
-  decision.
+- Every edit is waiting, put aside, replaced by its own user, refused on the
+  device or decided, and the client is told the true decision.
 - A copy is complete up to its number.
-- A client never shows less than a saved change of its own, unless a restore undid
-  that change.
+- A client never shows less than a saved change of its own, unless a restore or a
+  purge undid that change.
+- A command whose version the cell still holds is never answered with a conflict,
+  even after the server forgot its outcome.
+- No command is refused only because the server has not decided the one it builds
+  on.
+- A client that knows of a purge shows nothing else of the record.
 
-The base check makes the first two true by itself. The other three depend on how
-the rules work together.
+The base check makes the first two true by itself. The others depend on how the
+rules work together.
 
-The Nix check searches every state of two instances with one edit for each
-client: one with one cell and one with two. All five properties hold, and in the
-first the copies become equal once edits stop. TLC was run by hand on three
-larger instances and searched every state of them, with no violation: one edit
-each with a restore, and a second edit with one and with two cells. An instance
-with a second edit and a restore is only sampled. Convergence after a restore
-was not checked.
+The Nix check searches every state of small instances: two cells, purge, creation
+with forgotten outcomes, equal values, forgotten outcomes, and commands put aside.
+The copies become equal once edits stop in an instance with one edit for each
+client. TLC was also run by hand on larger instances with replaced commands, parts
+of an outbox, commands put aside and creation, and on convergence with purges and
+with commands put aside. It searched every state and found no violation. Restores
+and answers that overtake each other are sampled, as is one instance that allows
+everything at once. An earlier form of the model with one restore was searched in
+full. Convergence after a restore was not checked.
 
-Eleven more instances drop a rule, and the check expects each to break a
+Twenty-four more instances and one test drop a rule, and the check expects each to break a
 property.
 
+Writing the model down found three gaps, which [the API](../API-NEXT.md) now closes. A
+command that builds on one put aside has to go with it. An edit of a text that the
+server never received is a conflict on the device. An answer that arrives after the purge
+of its record must not bring a value back.
+
 The model does not show that the API as a whole is right. It leaves out
-permissions, limits, commands on several cells, creation and purge, writes of a
-value that the cell already has, a page read from two snapshots, forgotten
-outcomes, replies and pages that overtake each other, requests with a part of
-the outbox, commands that the client puts aside or replaces, and a second
-restore. [The file protocol](../../spec/uploads.qnt) has a model of its own. The
-last step of an upload is argued to match its `register` and `answerExists`,
-and the longer life of a finished upload and the restore are not in it. The
+permissions, limits, more than one record, parents and the trash.
+[The file protocol](../../spec/uploads.qnt) has a model of its own. The
 prototype has to test these points.
 
 ## Consequences
