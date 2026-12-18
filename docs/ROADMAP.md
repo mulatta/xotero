@@ -81,7 +81,7 @@ plan and need no server.
 | Opening the list after that | 1 second | Another local schema |
 | Memory that the client adds to the browser, and stored bytes, with 100,000 items | 1 GB and 2 GB | Another local schema |
 | A start without "Remember this device", 10,000 items | 30 seconds | Another rule for shared computers |
-| The same copies on one phone | A hint, no limit | The owner decides whether the feed needs a filter before phase 1 |
+| The same copies on one phone | A hint, no limit | The owner decides at the acceptance whether the feed may need a filter later |
 | A full disk and a browser that refuses persistent storage | No edit is reported as saved and then missing | Offline editing only on the desktop |
 | Annotations on PDF.js: highlight, underline, note, text, image area and ink on three PDFs, and some made by Zotero's reader | Right position after reload, zoom and rotation | Fewer kinds in alpha |
 | The worst request, page and search that the limits allow | 128 MiB each | Lower limits |
@@ -113,13 +113,14 @@ Due before the old code is deleted:
 | --- | --- | --- |
 | Restores, answers that overtake and the instance with everything were only sampled in the model. Equal copies after a restore were not checked | 1120 | A full search of smaller instances that still show the case, and convergence after a restore |
 | Rules that the fault trial added are in no model. Neither is a second record: an edit against its creation, a child against a purge | 1120 | The model, with a variant for each rule |
-| The check of the models takes 24 minutes for each change | 1120, 1110 | Measured after the split and again after the deletion. Above 30 minutes the owner decides whether the check leaves the path of every change |
+| The check of the models takes 24 minutes for each change | 1120 | Measured after the split. Above 30 minutes the owner decides whether the check leaves the path of every change |
 
 Due before alpha:
 
 | Weak point of the gate | Settled at | By |
 | --- | --- | --- |
-| The prototypes were not reviewed and are gone. Every result rests on them | 1113, 1118, 1202, 1205, 1305, 1401 | Each row of the gate is run again on the reviewed code, at the task that builds what the row measures |
+| The prototypes were not reviewed and are gone. Every result rests on them | 1113, 1118, 1202, 1205, 1305, 1401 | Each row of the gate except the one on the phone is run again on the reviewed code, at the task that builds what the row measures |
+| The time of the model check after the deletion | 1110 | Measured again, with the same rule as before the deletion |
 | The model has no permissions, limits, parents or trash | 1113, 1117, 1118 | Tests of stale moves, cycles and parents on the server, a test for each cell of the permission table, the test of the worst request |
 | Files were not in the prototype, and accounts, libraries and a second digest are not in their model | 1114, 1117, 1119, 1207 | Traces of the upload model, races of two files, the restore into the same bucket, an enforced lifetime |
 | Only the pinned RustFS was tested for SHA-256 | 1114 | A documented requirement and a test that an operator can run |
@@ -128,7 +129,7 @@ Due before alpha:
 | Most figures come from one workstation, and the laptop measured the load only | 1202, 1401 | The browser rows on a laptop with the real client, and again on the candidate |
 | One first load in Firefox took 110 seconds and is not explained | 1202 | Each of ten loads in Firefox on a laptop stays under three minutes |
 | Memory was measured with another database driver, for 30 seconds | 1118 | The real server for an hour, with the work of the gate done within the total |
-| The database grew to 4.5 times its values under edits, and autovacuum did not run | 1113 | Size after a million commands with chosen settings. Above 5 times the owner decides |
+| The database grew to 4.5 times its values under edits, and autovacuum did not run | 1113 | Size after a million commands with chosen settings, and a record of whether autovacuum ran. Above 5 times the owner decides |
 | The limits for the text of a file, for search results and for names, and the reserves, are proposals | 1114, 1118 | Fixed from measurements, with a defined answer at the limit of the index |
 | The annotation trial rests on an interface of PDF.js that is not stable, and left out vertical text, text from right to left, scans, touch, changing, deleting and local storage | 1305 | A test at each update of PDF.js that covers them |
 | Tabs of an old and a new version of the client together were not tried | 1301 | A stale tab cannot write, and the outbox survives the migration |
@@ -198,7 +199,7 @@ Exit: the [alpha review](#alpha).
 - The alpha scope works end to end on one candidate.
 - A fresh installation, an update of the client and a restore were done from the
   documentation.
-- The permission tests and the tests in the [security work](#security-work) pass. File
+- The permission tests and the tests in the [security work](#security-work) that are due by alpha pass. File
   bytes shared by their digest are the [stated exception](adr/1004-files-in-the-bucket.md#security).
 - From alpha on a change of the schema or the API comes with a migration.
 
@@ -230,7 +231,7 @@ Exit: the [alpha review](#alpha).
 | A script in the client's origin reads the tokens and the whole copy | Content security policy, sanitized notes, an origin that serves nothing else, pinned dependencies with an advisory check | A note with known attacks runs nothing. The policy blocks an injected script. CI fails on a known bad package | 1 to 3 |
 | A member sends a harmful note, file name or PDF | Untrusted at display, PDF scripts off, downloads as attachments | Hostile notes, names and PDFs make no request and run nothing | 1 and 3 |
 | A member or a key reaches another library or more than its rights | Permission in the transaction of each command and page | Each cell of the table in ADR 1005 for commands, feed, notes, search, export and files | 1 |
-| A removed member keeps a copy | Stated exception, deletion at next contact | The copy and the files are gone after contact | 2 |
+| A removed member keeps a copy | Stated exception, deletion at next contact | The copy and the files are gone after contact. The texts of edits that were not decided and the files that were not attached stay until the user dismisses them | 2 |
 | A lost or shared device | Nothing is stored without consent, sessions named by device | Storage is empty without the box and after sign-out | 2 |
 | One account exhausts the server | Limits on counts and bytes, reserves from one total, turns by account | The worst request, and eight accounts at once | Gate and 1 |
 | Forged files through MD5 collisions | Objects are named by SHA-256, and the bucket checks it | The bucket test of task 1106 | Gate |
@@ -316,8 +317,8 @@ Open:
 | Start the gate, with its limits and devices | The table above | Task 1101 |
 | Accept the series, and with it the deletion of the old code | On the [conditions](#conditions-of-the-acceptance) | Task 1110 |
 | What to do when a condition fails after the deletion | Go on from the tagged revision of the first generation, or change the ADR and go on | Task 1110 |
-| A filtered feed for phones may have to be added to a server that is built | Accept the risk, or load the copy on the phone first | Task 1112 |
-| How long after 90 days a command of an offline client is still decided | Open | Task 1113 |
+| A filtered feed for phones may have to be added to a server that is built | Accept the risk, or load the copy on the phone first | The acceptance |
+| Whether a denial stays final after the server forgot it. A command that was `denied`, whose answer was lost, can be decided again after 90 days | Let it be decided again, because its user has the right by then and the base check still holds. The other way refuses every command of a client that was away longer | Task 1113 |
 | What comes in alpha, beta and later | The table above | Task 1109 |
 | File bytes shared across a deployment | Keep | Phase 1 |
 | A key that may read a library also reads its notes, and recovery keys go | Yes | Phase 1 |

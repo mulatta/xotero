@@ -211,11 +211,12 @@ user sees a conflict that needs no action. It cannot undo a later change.
   the same for a text that was put aside. Keeping one's own
   version is a new command whose base is the version that was shown beside it.
 - When a request fails with `400`, `413` or three times in a row with `500`, the client
-  sends its commands one at a time. A command that fails alone, with `500` three times
+  sends its commands one at a time. A command that fails alone with `400` or `413`, or with `500` three times
   more, is put aside with its text, and the commands that build on it go with it. The
   others go on. It may still have been applied, or the server may only have been ill.
-  So the client sends a command that it put aside after `500` again alone at an interval,
-  and after an update of either side, and stores the outcome when it comes.
+  So the client sends a command that it put aside after `500` again alone at an interval.
+  It sends every command that it put aside again after an update of either side, and
+  stores the outcome when it comes.
 - A command counts as sent once the client has recorded that locally, before the request
   leaves. An answer with another epoch than the client's own is ignored, as a page is.
   So is an outcome for a command that is neither in the outbox nor put aside. A late

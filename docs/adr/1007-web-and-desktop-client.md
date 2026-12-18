@@ -80,7 +80,8 @@ therefore not part of alpha. The desktop client serves those users later.
 
 If the large copy does not fit a phone, the phone gets a copy of chosen collections
 or works online. The protocol would need a filtered feed for that, so this has to be
-known before the server is built.
+known before the server is built, or the owner accepts that the feed may change later.
+The [roadmap](../ROADMAP.md#decisions-the-owner-has-to-make) records the choice.
 
 ## Consequences
 
