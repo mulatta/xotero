@@ -101,7 +101,7 @@ A cell is stored with its library, record, field and value, the `number` that
 its last change took, its time, the account that made it and the id of its command. That id is
 the cell's version. An index on library and number serves the feed. The library
 row holds the current number, `head`. A table of outcomes holds the result of
-each command by its id for 90 days.
+each command by its id for 91 days, a day longer than a command is valid.
 
 ## Commands
 
@@ -154,18 +154,30 @@ data. The server computes the same digest and answers `conflict` when it differs
 1. It checks the session and the epoch. It locks the library row and checks the
    permission in the same transaction.
 2. It takes the commands in order. For a command whose outcome it remembers, it
-   answers with that outcome and changes nothing. An id that another account used
-   is `invalid`.
-3. It checks limits, permission and rules. A command that fails gets an outcome
+   answers with that outcome and changes nothing. An id that another account used,
+   or that was used for another cell or value, is `invalid`.
+3. The id of a command is a UUIDv7, whose time says when the command was made. Another
+   kind of id is `invalid`. A command whose time is more than a day ahead of the server's
+   time is `early`: it is not decided, the answer is not final, and the client sends it
+   again later. Every command of the request that builds on an `early` one is `early`
+   too. Otherwise an equal value could let the later edit pass first, and the earlier
+   one would undo it when it arrives. A command that is at least 90 days old is `expired`. Nothing is stored for
+   either. The server looks for a remembered outcome first, so a command that was decided
+   on its last valid day still gets its answer the day after.
+
+   The server's time for this is one that it keeps in the database and that never goes
+   back, whatever its clock does. The cleanup of outcomes uses the same time, and the
+   `Date` of an answer shows it.
+4. It checks limits, permission and rules. A command that fails gets an outcome
    that says so, and the next command is decided as usual.
-4. When the cell has another version than the base, it compares values. If the cell
+5. When the cell has another version than the base, it compares values. If the cell
    already has the value that the command sets, the result is `applied` with the
    cell's number and its version, and the cell keeps its version. The client takes that
    version as the base of its next edit of the cell. Two devices that add one tag, or
    correct a title in the same way, get no conflict. Otherwise the result is
    `conflict`.
-5. Otherwise it writes the cells with the next number.
-6. It stores the outcomes with the cells and commits. It answers with the
+6. Otherwise it writes the cells with the next number.
+7. It stores the outcomes with the cells and commits. It answers with the
    outcomes of the commands in the request.
 
 An outcome is final. A request that fails as a whole, for example with `503`,
@@ -180,12 +192,26 @@ database, because the client takes a repeated `500` for a defect in a command.
 | `gone` | The record was purged, or a restore removed it | Keeps the text and offers a new record |
 | `denied` | The account may not do this | Keeps the text and says so |
 | `invalid` | A value breaks a rule or a limit, or a collection would contain itself | Keeps the text and says which rule |
-| `file_missing` | No such file is stored | Uploads the file again and sends a new command with the same base |
+| `file_missing` | No such file is stored | Uploads the file again and sends a new command with the same base, while the first command is still valid |
+| `expired` | The command is at least 90 days old, and the server holds no outcome for it | Keeps the text and offers to apply it as a new edit |
+| `early` | The time in the id is more than a day ahead of the server | Keeps the command, tells the user that the clock of the device is wrong, and sends it again |
 
-After 90 days the server has forgotten an outcome. If the cell still holds the
-version that the command made, the answer is `applied`. Otherwise the base
-check decides. The command gets `conflict` even if it was applied once, and the
-user sees a conflict that needs no action. It cannot undo a later change.
+A command is a ticket with a date. It is valid for 90 days from the time in its id, and
+the server keeps its outcome for 91 days from the decision. The extra day is the day by
+which a client's clock may be ahead. So a command whose outcome the server has forgotten
+is always expired: no command is decided twice, and none is decided again after its
+outcome is gone. A `denied` stays a denial for good within one history of the database. A
+restore takes the decisions after the backup with it, as it takes the writes, and a command
+that is sent again after it is decided anew.
+
+An `expired` command may have been applied long ago, if its answer was lost. Two things
+tell. The feed delivers the cell that the command sets, with the id of the command as its
+version. Or a later command of the same client that names it as its base is `applied`
+and has written, which its own id as the version of the outcome shows. An `applied` for
+an equal value shows nothing. In both cases the client treats the command as `applied`,
+also when the `expired` came first, so it keeps the id of an expired command and still
+stores a late answer for it. If someone changed the cell again since, the client cannot
+know, and shows the text as expired.
 
 ### What the client keeps
 
@@ -217,9 +243,20 @@ user sees a conflict that needs no action. It cannot undo a later change.
   So the client sends a command that it put aside after `500` again alone at an interval.
   It sends every command that it put aside again after an update of either side, and
   stores the outcome when it comes.
+- The client makes the id of a command from its clock, corrected by the difference to
+  the server's clock that it saw at its last contact. It shows the age of the oldest edit
+  that has no outcome yet, sent or not, and warns the user before one expires. It takes
+  the server's time from the `Date` of any answer. A client that is closed cannot warn.
+  An expired text goes to the list of refused texts. The commands that build on it are
+  sent and decided on their own: they apply if the expired one had been applied, and are
+  refused with their texts if not. A command put aside is no longer sent again once it
+  has expired. After `file_missing` the client uploads again and makes a new command
+  only while the first one is still valid.
+- A new edit that replaces a waiting command gets an id and a time of its own. It
+  inherits the base only.
 - A command counts as sent once the client has recorded that locally, before the request
   leaves. An answer with another epoch than the client's own is ignored, as a page is.
-  So is an outcome for a command that is neither in the outbox nor put aside. A late
+  So is an outcome for a command that is neither in the outbox nor put aside nor expired. A late
   answer of the same epoch is stored like any other.
 - An edit of a value of one's own that was applied, and that the feed has not delivered
   yet, has the version that the outcome named as its base. That is the id of the command,
@@ -392,11 +429,6 @@ not attached yet, until the user dismisses them.
 - How a server notices a restore after which no new epoch was written. See ADR 1008.
 - Renaming a tag on many items. One command may not change many records, so the
   client would send one for each item.
-- How long an offline client may have been away before its commands are refused as too
-  old, beyond the 90 days for which outcomes are known. Until this is decided a command
-  that was `denied` can be applied when it is sent again after that time, although
-  [ADR 1005](adr/1005-accounts-and-devices.md#decision) calls the denial final. The
-  decision is needed before task 1113.
 - Limits for the text of a file, for the results of a search and for the length of a field
   or tag name. The [prototype](GATE.md#1107-the-server) used 4 MiB, 1,000 and 1,024 bytes.
 - The size of a browser's copy of a large library. See

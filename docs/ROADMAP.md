@@ -115,6 +115,7 @@ Due before the old code is deleted:
 | --- | --- | --- |
 | Restores, answers that overtake and the instance with everything were only sampled in the model. Equal copies after a restore were not checked | 1120 | A full search of smaller instances that still show the case, and convergence after a restore |
 | Rules that the fault trial added are in no model. Neither is a second record: an edit against its creation, a child against a purge | 1120 | The model, with a variant for each rule |
+| The rule that a command expires was checked in a small model of its own, and is not in the model of the sync | 1120 | The rule in the model of the sync, with a variant for each part of it |
 | The check of the models takes 24 minutes for each change | 1120 | Measured after the split. Above 30 minutes the owner decides whether the check leaves the path of every change |
 
 Due before alpha:
@@ -328,12 +329,13 @@ Decided on 2026-12-18:
 - Files are named and checked by SHA-256.
 - A cell whose text was refused or put aside shows the value of the server with a mark.
 - What comes in alpha, in beta and later is the table of the [alpha scope](#alpha-scope).
+- A command is valid for 90 days from the time in its id, and the server keeps its outcome a
+  day longer. A device that was away longer gets its waiting edits back as texts.
 
 Open:
 
 | Decision | Proposed | Needed before |
 | --- | --- | --- |
-| Whether a denial stays final after the server forgot it. A command that was `denied`, whose answer was lost, can be decided again after 90 days | Let it be decided again, because its user has the right by then and the base check still holds. The other way refuses every command of a client that was away longer | Task 1113 |
 | File bytes shared across a deployment | Keep | Phase 1 |
 | A key that may read a library also reads its notes, and recovery keys go | Yes | Phase 1 |
 | A restore revokes every API key | Yes | Phase 1 |

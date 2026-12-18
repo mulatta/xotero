@@ -81,7 +81,8 @@ Devices:
   the refused texts and the files that were not attached yet, until the user dismisses
   them.
 - The server applies the permission of the moment at which a command arrives. An edit
-  that arrives while the role is too low is `denied` for good. If access was lost and
+  that arrives while the role is too low is `denied` for good, within one history of the
+  database. A restore loses the decisions after the backup. If access was lost and
   given back while a device was offline, its edits are applied as if nothing had
   happened.
 

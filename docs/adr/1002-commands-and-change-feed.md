@@ -51,11 +51,14 @@ whole-item documents do not allow.
   edit of someone else before it.
 - A membership, such as a tag on an item, is a cell with the value true or false
   and follows the same rule. A tag that two devices add is no conflict.
-- The server remembers the outcome of each command by account and id for 90 days.
+- A command is valid for 90 days from the time in its id, like a ticket with a date.
+  The server remembers the outcome of each command by account and id for a day longer.
   An id that belongs to another account, or to a cell with another value, is
-  refused. A
-  repeated command gets the first answer and changes nothing. After that time the
-  base check still keeps a repeated command from undoing a later change.
+  refused. A repeated command gets the first answer and changes nothing. A command
+  that is at least 90 days old and has no remembered outcome is refused as expired, and
+  the client keeps its text. So the server never decides a command whose outcome it
+  has forgotten. It measures both times on a clock that it stores and that never goes
+  back. A restore is the exception: it loses the decisions after the backup.
 - The server decides a request in one transaction that locks the library's row.
   It takes the numbers under that lock, so they become visible in order.
 - A command that breaks a rule gets an outcome of its own. It does not hold up
@@ -99,6 +102,11 @@ whole-item documents do not allow.
 - Memberships without a base. The last command would win and no conflict could
   arise. A command repeated after its outcome was forgotten would then bring back
   a tag that someone had removed.
+- Commands that stay valid for ever while outcomes are forgotten after 90 days. The
+  series had this first. A command that returned after its outcome was gone needed a
+  rule of its own, and under that rule a command that was denied could be applied
+  later. A date on the command removes the case. The price is that a device which was
+  away for more than 90 days gets its waiting edits back as texts to apply again.
 - A general merge of concurrent edits (CRDT). It merges without asking, but two
   people who rewrite one abstract get a text that neither wrote. It also stores
   an editing history for each text. Cells with a base solve the common case,
@@ -154,6 +162,18 @@ Writing the model down found three gaps, which [the API](../API-NEXT.md) now clo
 command that builds on one put aside has to go with it. An edit of a text that the
 server never received is a conflict on the device. An answer that arrives after the purge
 of its record must not bring a value back.
+
+The rule that a command expires is not in this model yet, which still lets the
+server forget an outcome and decide the command again.
+[A small model of its own](../../spec/tickets.qnt) has the clocks, the day of
+tolerance, the time for which an outcome is kept, and a server clock that goes back. TLC
+searched all of its 277,255 states and found no command that is decided twice and no
+command called expired while its outcome is known. Five variants each break one of the
+two: no expiry, an outcome kept only as long as the command is valid, no check for a
+time ahead of the clock, the expiry checked before the remembered outcome, and a server
+that trusts a clock that went back. The small model has no restore, no answers and no
+queue, and does not show that a valid command is accepted. Task 1120 moves the rule
+into the model above, adds those, and takes out what the rule makes impossible.
 
 The model does not show that the API as a whole is right. It leaves out
 permissions, limits, more than one record, parents and the trash.
