@@ -18,7 +18,7 @@ module uploads_test {
     STEPS = NOW,
   ).* from "./uploads"
 
-  action land(u: Upload): bool = landPost({ upload: u, deadline: state.now + BODY })
+  action land(u: Upload): bool = nondet p = state.posts.filter(x => x.upload == u).oneOf() landPost(p)
 
   action registerAfterHead(u: Upload): bool = checkHead(u).then(register(u))
 
@@ -205,7 +205,7 @@ module uploads_test {
       .then(startPost("u1"))
       .then(tick)
       .then(land("u1"))
-      .expect(latePostLanded and state.bucket.contains("m1"))
+      .expect(latePostLanded and state.bucket.contains("m1") and state.posts == Set())
       .then(registerAfterHead("u1"))
       .expect(state.files == Map("a1" -> "m1"))
 }

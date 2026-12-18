@@ -149,54 +149,126 @@ in
     RestoreForgetsObjects orphansAreQueued
     EOF
     cd "$specs"
-    for main in sync_test record_test equalTestKept; do
+    witnesses="decidedOnce decidedOnLastDay decidedAhead forgottenAndAsked clockWentBack decisionLost"
+    quint run tickets.qnt --main ticketsRestore --invariants exactlyOnce noLie accepted \
+      --witnesses $witnesses --seed=1 --max-steps=40 --max-samples=10000 > "$out/tickets-run.log" 2>&1 \
+      || { cat "$out/tickets-run.log"; exit 1; }
+    set -- $witnesses
+    test "$(grep -c 'was witnessed in [1-9]' "$out/tickets-run.log")" -eq $# \
+      || { grep -F 'was witnessed' "$out/tickets-run.log"; exit 1; }
+    for size in Ok Restore; do
+      instance tickets "tickets$size"
+      quint verify tickets.qnt --main "tickets$size" --invariants exactlyOnce noLie accepted \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/tickets$size-tlc.log" 2>&1 \
+        || { cat "$out/tickets$size-tlc.log"; exit 1; }
+    done
+    while read -r variant invariant; do
+      instance tickets "tickets$variant"
+      quint verify tickets.qnt --main "tickets$variant" --invariant="$invariant" \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/tickets$variant-tlc.log" 2>&1 || true
+      grep -qF 'found a counterexample' "$out/tickets$variant-tlc.log"
+    done <<EOF
+    NoExpiry exactlyOnce
+    ShortKeep exactlyOnce
+    NoFutureCheck exactlyOnce
+    ExpireFirst noLie
+    NoFloor exactlyOnce
+    NoTolerance accepted
+    EOF
+    cd "$specs"
+    for main in sync_test record_test creation_test familyTestCreated familyTestMoved ticket_test note_test equalTestKept; do
       quint test sync_test.qnt --main "$main" --seed=1 --max-samples=100
     done
-    quint test sync_test.qnt --main equalTestWritten --seed=1 --max-samples=100 \
-      > "$out/equalTestWritten.log" 2>&1 || true
-    grep -qF 'repeatedEqualTest failed' "$out/equalTestWritten.log" \
-      || { cat "$out/equalTestWritten.log"; exit 1; }
-    invariants="exactlyOnce noLostUpdate nothingDropped standingIsApplied inOrder feedComplete ownWritesStay purgeIsFinal"
-    while read -r size witnesses; do
-      cd "$specs"
-      quint run sync.qnt --main "sync$size" --invariants $invariants --witnesses $witnesses \
-        --seed=1 --max-steps=40 --max-samples=10000 > "$out/sync$size-run.log" 2>&1 \
+    for main in equalTestWritten equalTestOwnId; do
+      quint test sync_test.qnt --main "$main" --seed=1 --max-samples=100 > "$out/$main.log" 2>&1 || true
+      grep -qF 'editOnEqualTest failed' "$out/$main.log" || { cat "$out/$main.log"; exit 1; }
+    done
+    invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays"
+    # quint reads every module of a file, and Apalache refuses a spec over 20 MB of JSON. So each
+    # instance runs alone: "whole" with the witnesses and its own traces, "alone" without both, for TLC.
+    whole() {
+      mkdir -p "$TMPDIR/$2-whole"
+      cp "$specs/sync.qnt" "$TMPDIR/$2-whole/"
+      sed -n "/^module $2 {/,/^}$/p" "$specs/$1.qnt" > "$TMPDIR/$2-whole/$2.qnt"
+      cd "$TMPDIR/$2-whole"
+    }
+    alone() {
+      mkdir -p "$TMPDIR/$2"
+      sed '/^  \/\/ Witnesses$/,/^}$/{/^}$/!d}' "$specs/sync.qnt" > "$TMPDIR/$2/sync.qnt"
+      { sed -n "/^module $2 {/,/^  )\.\* from/p" "$specs/$1.qnt"; echo "}"; } > "$TMPDIR/$2/$2.qnt"
+      cd "$TMPDIR/$2"
+    }
+    for size in Converges Overtake Restore TwoRestores Expired LateAnswer Early Note NotePurge NoteRestore; do
+      whole sync_instances "sync$size"
+      quint test "sync$size.qnt" --main "sync$size" --seed=1 --max-samples=100
+    done
+    while read -r size samples witnesses; do
+      whole sync_instances "sync$size"
+      quint run "sync$size.qnt" --main "sync$size" --invariants $invariants --witnesses $witnesses \
+        --seed=1 --max-steps=40 --max-samples="$samples" > "$out/sync$size-run.log" 2>&1 \
         || { cat "$out/sync$size-run.log"; exit 1; }
       set -- $witnesses
       test "$(grep -c 'was witnessed in [1-9]' "$out/sync$size-run.log")" -eq $# \
         || { grep -F 'was witnessed' "$out/sync$size-run.log"; exit 1; }
     done <<EOF
-    TwoEdits conflictKnown repeatedRequest writeAwaitsFeed secondEditApplied staleEditor
-    TwoEditsPages partialPage
-    Restore lateRequestAfterRestore editWhileRebuilding
-    TwoEditsRestore lateRequestAfterRestore editWhileRebuilding
-    Converges finished
-    RecordsTwoFields purgeApplied purgeRefused
-    Creation purgeApplied refusedAfterForgetting
-    CreationTwo purgeApplied
-    EqualTexts equalApplied refusedAfterForgetting
-    Replace editReplaced refusedOnDevice
-    Parts secondEditApplied
-    AsideTwo putAsideYetApplied chainPutAside refusedOnDevice
-    Overtake repliesOvertake pagesOvertake
-    TwoRestores secondRestore
-    Everything purgeApplied equalApplied editReplaced putAsideYetApplied repliesOvertake
+    Pages 2000 conflictKnown partialPage
+    Records 2000 purgeApplied purgeRefused waitingHidden
+    Creation 2000 creationPutAside
+    Equal 2000 equalApplied
+    EqualEdit 2000 equalApplied editOnEqual
+    Aside 2000 putAsideYetApplied chainPutAside
+    AsideConverges 2000 chainPutAside finished
+    RestoreTwoEdits 2000 lateRequestAfterRestore editWhileRebuilding conflictKnown
+    Tickets 2000 expiredKnown forgottenAndAsked clockWentBack
+    TicketsRestore 2000 expiredKnown lateRequestAfterRestore clockWentBack
+    Family 2000 childInside purgeRefusedForChild childRefusedForPurge
+    FamilyMoved 2000 childInside purgeRefusedForChild childRefusedForPurge
+    FamilyCreation 2000 childPutAside childInside
+    TwoEdits 5000 conflictKnown repeatedRequest writeAwaitsFeed secondEditApplied staleEditor
+    TwoEditsPages 5000 partialPage
+    RecordsTwoFields 5000 purgeApplied purgeRefused waitingHidden
+    CreationTwo 5000 purgeApplied
+    EqualTexts 5000 equalApplied
+    Replace 5000 editReplaced refusedOnDevice
+    Parts 5000 secondEditApplied
+    AsideTwo 5000 putAsideYetApplied chainPutAside refusedOnDevice
+    Everything 10000 purgeApplied equalApplied editReplaced putAsideYetApplied replyOvertook pageOvertook expiredKnown childInside
     EOF
-    for size in Pages Records Equal Forget Aside Creation; do
-      instance sync "sync$size"
-      quint verify sync.qnt --main "sync$size" --invariants $invariants \
+    while read -r size temporal; do
+      alone sync_instances "sync$size"
+      quint verify "sync$size.qnt" --main "sync$size" --invariants $invariants ''${temporal:+--temporal=$temporal} \
         --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/sync$size-tlc.log" 2>&1 \
         || { cat "$out/sync$size-tlc.log"; exit 1; }
-    done
-    instance sync syncConverges
-    quint verify sync.qnt --main syncConverges --invariants $invariants --temporal=converges \
-      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/syncConverges-tlc.log" 2>&1 \
-      || { cat "$out/syncConverges-tlc.log"; exit 1; }
+    done <<EOF
+    Pages
+    Converges converges
+    Records
+    Creation
+    Equal
+    EqualEdit
+    Aside
+    AsideConverges converges
+    Overtake
+    Restore converges
+    RestoreTwoEdits
+    TwoRestores
+    Tickets
+    TicketsRestore
+    Expired
+    LateAnswer
+    Early
+    Family
+    FamilyMoved
+    FamilyCreation
+    Note
+    NotePurge
+    NoteRestore
+    EOF
     while read -r variant invariant; do
-      instance sync "sync$variant"
-      quint verify sync.qnt --main "sync$variant" --invariant="$invariant" \
-        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/sync$variant-tlc.log" 2>&1 || true
-      grep -qF 'found a counterexample' "$out/sync$variant-tlc.log"
+      whole sync_variants "sync$variant"
+      quint run "sync$variant.qnt" --main "sync$variant" --invariant="$invariant" \
+        --seed=1 --max-steps=40 --max-samples=10000 > "$out/sync$variant-run.log" 2>&1 || true
+      grep -qF '[violation]' "$out/sync$variant-run.log"
     done <<EOF
     NoMemory nothingDropped
     NoBaseCheck noLostUpdate
@@ -207,21 +279,59 @@ in
     PageSkips feedComplete
     DropOnReply ownWritesStay
     DropAtCursor ownWritesStay
-    NoEpoch feedComplete
+    PageAnyEpoch feedComplete
+    AnswerAnyEpoch nothingDropped
     OneCopy ownWritesStay
-    NoStanding standingIsApplied
+    TwoSnapshots feedComplete
     LastVersion noLostUpdate
-    NoTombstone exactlyOnce
+    NoTombstone feedComplete
     WritesOutlivePurge purgeIsFinal
+    PurgeShowsWaiting purgeIsFinal
+    PurgeWithChild noOrphan
+    ChildOfPurged noOrphan
+    MoveIntoPurged noOrphan
     ReplaceOther nothingDropped
     ReplaceSent nothingDropped
     AnyPart inOrder
     AsideIsRefused nothingDropped
     AsideAlone inOrder
+    AsideAnyOrder inOrder
+    CreationAlone inOrder
+    ChildAlone inOrder
     UnknownBase inOrder
-    TwoSnapshots feedComplete
+    DropsRefused nothingDropped
+    OwnIdAsVersion appliedNamesVersion
+    NoExpiry exactlyOnce
+    ShortKeep exactlyOnce
+    NoFutureCheck exactlyOnce
+    ExpireFirst finalAnswers
+    NarrowWindow validIsDecided
+    EarlyAlone inOrder
+    EarlyIsFinal nothingDropped
+    FeedProvesNothing knowsApplied
+    BaseProvesNothing knowsApplied
+    EqualProves nothingDropped
+    TextAnyVersion feedComplete
+    TextAfterPurge purgeIsFinal
+    EditWithoutText noLostUpdate
+    ForgetsOwnText ownTextStays
+    EOF
+    while read -r variant property; do
+      alone sync_variants "sync$variant"
+      case $property in
+        converges) set -- --temporal=converges ;;
+        *) set -- --invariant="$property" ;;
+      esac
+      quint verify "sync$variant.qnt" --main "sync$variant" "$@" \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/sync$variant-tlc.log" 2>&1 || true
+      grep -qF 'found a counterexample' "$out/sync$variant-tlc.log"
+    done <<EOF
     AnyPage feedComplete
     SameEpoch feedComplete
+    NoEpoch nothingDropped
+    NoFloor exactlyOnce
+    LateAnswerLost knowsApplied
+    AsideHeadOnly converges
     EOF
   '';
 

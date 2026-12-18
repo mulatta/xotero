@@ -1,0 +1,514 @@
+// -*- mode: Bluespec; -*-
+// The variants of spec/sync.qnt. Each module drops one rule, in a small instance in
+// which that breaks an invariant. nix/checks/default.nix names the invariant beside each
+// module and fails when TLC finds no state that breaks it. syncAsideHeadOnly breaks the
+// temporal property converges.
+module syncNoMemory {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, remember: false },
+  ).* from "./sync"
+}
+
+module syncNoBaseCheck {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, baseCheck: false },
+  ).* from "./sync"
+}
+
+module syncNoMemoryNoBaseCheck {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, remember: false, baseCheck: false },
+  ).* from "./sync"
+}
+
+module syncBaseAtSave {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, baseIsSeen: false },
+  ).* from "./sync"
+}
+
+module syncNumberAsBase {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 2),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, restores: 1 },
+    RULES = { ...ALL, baseIsId: false },
+  ).* from "./sync"
+}
+
+module syncEarlyNumber {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f", "g"),
+    USES = PLAIN,
+    RULES = { ...ALL, numberUnderLock: false },
+  ).* from "./sync"
+}
+
+module syncPageSkips {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f", "g"),
+    USES = PLAIN,
+    RULES = { ...ALL, pageEndsAtLast: false },
+  ).* from "./sync"
+}
+
+module syncDropOnReply {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, keepAfterReply: false },
+  ).* from "./sync"
+}
+
+module syncDropAtCursor {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 1),
+    FIELDS = Set("f", "g"),
+    USES = PLAIN,
+    RULES = { ...ALL, keepUntilDelivered: false },
+  ).* from "./sync"
+}
+
+module syncNoEpoch {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, restores: 1 },
+    RULES = { ...ALL, epochCheck: false },
+  ).* from "./sync"
+}
+
+module syncPageAnyEpoch {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, restores: 1 },
+    RULES = { ...ALL, pageEpoch: false },
+  ).* from "./sync"
+}
+
+module syncAnswerAnyEpoch {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, restores: 1 },
+    RULES = { ...ALL, answerEpoch: false },
+  ).* from "./sync"
+}
+
+module syncOneCopy {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, restores: 1 },
+    RULES = { ...ALL, secondCopy: false },
+  ).* from "./sync"
+}
+
+module syncSameEpoch {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, restores: 2 },
+    RULES = { ...ALL, epochIsNew: false },
+  ).* from "./sync"
+}
+
+module syncTwoSnapshots {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, oneSnapshot: false },
+  ).* from "./sync"
+}
+
+module syncAnyPage {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f", "g"),
+    USES = { ...PLAIN, overtake: true },
+    RULES = { ...ALL, pageFits: false },
+  ).* from "./sync"
+}
+
+module syncLastVersion {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 1),
+    FIELDS = Set("life", "f", "g"),
+    USES = { ...PLAIN, records: true, born: true },
+    RULES = { ...ALL, wholeDigest: false },
+  ).* from "./sync"
+}
+
+module syncNoTombstone {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, born: true },
+    RULES = { ...ALL, tombstone: false },
+  ).* from "./sync"
+}
+
+module syncWritesOutlivePurge {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, born: true },
+    RULES = { ...ALL, purgeEndsWrites: false },
+  ).* from "./sync"
+}
+
+module syncPurgeShowsWaiting {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, born: true },
+    RULES = { ...ALL, purgeHidesWaiting: false },
+  ).* from "./sync"
+}
+
+module syncPurgeWithChild {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, born: true, kid: "new" },
+    RULES = { ...ALL, purgeNeedsNoChild: false },
+  ).* from "./sync"
+}
+
+module syncChildOfPurged {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, born: true, kid: "new" },
+    RULES = { ...ALL, parentMustLive: false },
+  ).* from "./sync"
+}
+
+module syncMoveIntoPurged {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, born: true, kid: "born" },
+    RULES = { ...ALL, parentMustLive: false },
+  ).* from "./sync"
+}
+
+module syncReplaceOther {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, replace: true },
+    RULES = { ...ALL, replaceOwnBase: false },
+  ).* from "./sync"
+}
+
+module syncReplaceSent {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, replace: true },
+    RULES = { ...ALL, replaceUnsent: false },
+  ).* from "./sync"
+}
+
+module syncAnyPart {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, parts: true },
+    RULES = { ...ALL, fromOldest: false },
+  ).* from "./sync"
+}
+
+module syncAsideIsRefused {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, aside: true },
+    RULES = { ...ALL, asideIsOpen: false },
+  ).* from "./sync"
+}
+
+module syncAsideAlone {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, aside: true },
+    RULES = { ...ALL, asideTakesChain: false },
+  ).* from "./sync"
+}
+
+module syncAsideAnyOrder {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, aside: true },
+    RULES = { ...ALL, asideInOrder: false },
+  ).* from "./sync"
+}
+
+module syncCreationAlone {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, aside: true },
+    RULES = { ...ALL, recordChain: false },
+  ).* from "./sync"
+}
+
+module syncChildAlone {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, kid: "new", aside: true },
+    RULES = { ...ALL, recordChain: false },
+  ).* from "./sync"
+}
+
+module syncUnknownBase {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, aside: true },
+    RULES = { ...ALL, baseIsKnown: false },
+  ).* from "./sync"
+}
+
+module syncDropsRefused {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, keepsRefused: false },
+  ).* from "./sync"
+}
+
+module syncOwnIdAsVersion {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x") },
+    RULES = { ...ALL, outcomeVersion: false },
+  ).* from "./sync"
+}
+
+module syncNoExpiry {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 4 },
+    RULES = { ...ALL, expires: false },
+  ).* from "./sync"
+}
+
+module syncShortKeep {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 3, skew: Set(1) },
+    RULES = { ...ALL, keepsLonger: false },
+  ).* from "./sync"
+}
+
+module syncNoFutureCheck {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 4, skew: Set(2) },
+    RULES = { ...ALL, early: false },
+  ).* from "./sync"
+}
+
+module syncNoFloor {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 4, backs: 1 },
+    RULES = { ...ALL, floor: false },
+  ).* from "./sync"
+}
+
+module syncExpireFirst {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 3 },
+    RULES = { ...ALL, memoryFirst: false },
+  ).* from "./sync"
+}
+
+module syncNarrowWindow {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 2, skew: Set(0, 1) },
+    RULES = { ...ALL, fullWindow: false },
+  ).* from "./sync"
+}
+
+module syncEarlyAlone {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x", "y"), start: "x", ticks: 1, skew: Set(0, 2) },
+    RULES = { ...ALL, earlyTakesChain: false },
+  ).* from "./sync"
+}
+
+module syncEarlyIsFinal {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 1, skew: Set(2) },
+    RULES = { ...ALL, earlyStays: false },
+  ).* from "./sync"
+}
+
+module syncFeedProvesNothing {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = PLAIN,
+    RULES = { ...ALL, feedProves: false },
+  ).* from "./sync"
+}
+
+module syncBaseProvesNothing {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, ticks: 4 },
+    RULES = { ...ALL, baseProves: false },
+  ).* from "./sync"
+}
+
+module syncLateAnswerLost {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, overtake: true, ticks: 4 },
+    RULES = { ...ALL, lateAnswerCounts: false },
+  ).* from "./sync"
+}
+
+module syncEqualProves {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x", "y"), start: "x", ticks: 3 },
+    RULES = { ...ALL, equalProvesNothing: false },
+  ).* from "./sync"
+}
+
+module syncTextAnyVersion {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 0, "b" -> 2),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x", "y"), large: Set("f") },
+    RULES = { ...ALL, textFitsVersion: false },
+  ).* from "./sync"
+}
+
+module syncTextAfterPurge {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, texts: Set("x"), records: true, born: true, large: Set("f") },
+    RULES = { ...ALL, textFitsVersion: false },
+  ).* from "./sync"
+}
+
+module syncEditWithoutText {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x", "y"), large: Set("f") },
+    RULES = { ...ALL, editNeedsText: false },
+  ).* from "./sync"
+}
+
+module syncForgetsOwnText {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x"), large: Set("f") },
+    RULES = { ...ALL, keepsOwnText: false },
+  ).* from "./sync"
+}
+
+module syncAsideHeadOnly {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, aside: true, repeat: false },
+    RULES = { ...ALL, asideWholeChain: false },
+  ).* from "./sync"
+}

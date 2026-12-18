@@ -1,51 +1,81 @@
+// -*- mode: Bluespec; -*-
+// The ticket rule alone, over a longer time than spec/sync.qnt can afford.
+//
 // A command is a ticket that is valid for W after the time in its id. The server keeps
 // each outcome for KEEP after the decision. S is how far ahead a client clock may be.
 // The clock of the server can go back twice. The server acts on a time that it stores
-// and that never goes back.
+// and that never goes back. A restore takes the outcomes and the stored time back to a
+// backup, while the clock goes on.
+//
+// Invariants:
+// - exactlyOnce: no command is decided twice in one history of the database.
+// - noLie: a command whose outcome the server holds is never called expired.
+// - accepted: a command that has no outcome, is younger than W and is at most S ahead is
+//   decided when it arrives. A server that refuses everything fails this one.
+//
+// Each module after ticketsRestore drops one part of the rule and breaks an invariant.
+// The check searches every state of ticketsOk and ticketsRestore with TLC.
+//
+// Not covered: answers, clients and the feed. spec/sync.qnt has the same rule with them.
 module tickets {
   const W: int
   const S: int
   const KEEP: int
+  const END: int
+  const RESTORES: int
   const EXPIRE: bool
   const FUTURE_CHECK: bool
   const EXPIRE_FIRST: bool
   const FLOOR: bool
+  const TOLERANCE: bool
 
   pure val IDS = Set("a", "b")
   pure val OFFSETS = Set(-1, 0, 1, 2)
-  pure val END = 10
   pure val NONE = -100
+
+  // What a restore takes back. count is the number of decisions in this history.
+  type Db = { kept: str -> int, count: str -> int, floor: int }
 
   var now: int
   var stamp: str -> int
-  var kept: str -> int
-  var count: str -> int
+  var db: Db
+  var backup: Set[Db]
   var lied: bool
-  var floor: int
+  var shut: bool
+  var asked: bool
   var backs: int
+  var restores: int
 
   // The time the server acts on. With FLOOR it never goes back, whatever the clock does.
-  val time = if (FLOOR and floor > now) floor else now
+  val time = if (FLOOR and db.floor > now) db.floor else now
 
   action init = all {
     now' = 0,
     stamp' = IDS.mapBy(_ => NONE),
-    kept' = IDS.mapBy(_ => NONE),
-    count' = IDS.mapBy(_ => 0),
+    db' = { kept: IDS.mapBy(_ => NONE), count: IDS.mapBy(_ => 0), floor: 0 },
+    backup' = Set(),
     lied' = false,
-    floor' = 0,
+    shut' = false,
+    asked' = false,
     backs' = 0,
+    restores' = 0,
+  }
+
+  action keepServer = all {
+    db' = db,
+    backup' = backup,
+    lied' = lied,
+    shut' = shut,
+    asked' = asked,
+    restores' = restores,
   }
 
   action tick = all {
     now < END,
     now' = now + 1,
     stamp' = stamp,
-    kept' = kept,
-    count' = count,
-    lied' = lied,
-    floor' = floor,
     backs' = backs,
+    keepServer,
   }
 
   action back = all {
@@ -54,102 +84,150 @@ module tickets {
     now' = now - 1,
     backs' = backs + 1,
     stamp' = stamp,
-    kept' = kept,
-    count' = count,
-    lied' = lied,
-    floor' = floor,
+    keepServer,
   }
 
   action create(id: str, d: int): bool = all {
     stamp.get(id) == NONE,
     stamp' = stamp.set(id, now + d),
     now' = now,
-    kept' = kept,
-    count' = count,
-    lied' = lied,
-    floor' = floor,
     backs' = backs,
+    keepServer,
   }
 
+  def remembered(id: str): bool = db.kept.get(id) != NONE
   def expired(id: str): bool = EXPIRE and stamp.get(id) + W <= time
-  def remembered(id: str): bool = kept.get(id) != NONE
+  def early(id: str): bool = FUTURE_CHECK and stamp.get(id) > time + (if (TOLERANCE) S else 0)
+  def eligible(id: str): bool = not(remembered(id)) and stamp.get(id) + W > time and stamp.get(id) <= time + S
 
   action deliver(id: str): bool = all {
     stamp.get(id) != NONE,
     now' = now,
     stamp' = stamp,
-    floor' = time,
     backs' = backs,
+    backup' = backup,
+    restores' = restores,
     if (EXPIRE_FIRST and expired(id)) all {
       lied' = (lied or remembered(id)),
-      kept' = kept,
-      count' = count,
+      shut' = (shut or eligible(id)),
+      asked' = (asked or (db.count.get(id) > 0 and not(remembered(id)))),
+      db' = { ...db, floor: time },
     } else if (remembered(id)) all {
       lied' = lied,
-      kept' = kept,
-      count' = count,
-    } else if (FUTURE_CHECK and stamp.get(id) > time + S) all {
+      shut' = shut,
+      asked' = asked,
+      db' = { ...db, floor: time },
+    } else if (early(id) or expired(id)) all {
       lied' = lied,
-      kept' = kept,
-      count' = count,
-    } else if (expired(id)) all {
-      lied' = lied,
-      kept' = kept,
-      count' = count,
+      shut' = (shut or eligible(id)),
+      asked' = (asked or (expired(id) and db.count.get(id) > 0)),
+      db' = { ...db, floor: time },
     } else all {
       lied' = lied,
-      kept' = kept.set(id, time),
-      count' = count.set(id, count.get(id) + 1),
+      shut' = shut,
+      asked' = asked,
+      db' = { kept: db.kept.set(id, time), count: db.count.set(id, db.count.get(id) + 1), floor: time },
     },
   }
 
   action forget(id: str): bool = all {
     remembered(id),
-    time >= kept.get(id) + KEEP,
-    kept' = kept.set(id, NONE),
+    time >= db.kept.get(id) + KEEP,
+    db' = { ...db, kept: db.kept.set(id, NONE), floor: time },
     now' = now,
     stamp' = stamp,
-    count' = count,
-    lied' = lied,
-    floor' = time,
     backs' = backs,
+    backup' = backup,
+    lied' = lied,
+    shut' = shut,
+    asked' = asked,
+    restores' = restores,
+  }
+
+  action save = all {
+    restores < RESTORES,
+    backup == Set(),
+    backup' = Set(db),
+    db' = db,
+    now' = now,
+    stamp' = stamp,
+    backs' = backs,
+    lied' = lied,
+    shut' = shut,
+    asked' = asked,
+    restores' = restores,
+  }
+
+  action restore = all {
+    restores < RESTORES,
+    backup != Set(),
+    nondet old = backup.oneOf()
+    db' = old,
+    backup' = Set(),
+    restores' = restores + 1,
+    now' = now,
+    stamp' = stamp,
+    backs' = backs,
+    lied' = lied,
+    shut' = shut,
+    asked' = asked,
   }
 
   action step = any {
     tick,
     back,
+    save,
+    restore,
     nondet id = IDS.oneOf()
-    nondet d = OFFSETS.oneOf()
-    create(id, d),
-    nondet id = IDS.oneOf()
-    deliver(id),
-    nondet id = IDS.oneOf()
-    forget(id),
+    any {
+      deliver(id),
+      forget(id),
+      nondet d = OFFSETS.oneOf()
+      create(id, d),
+    },
   }
 
-  val exactlyOnce = IDS.forall(i => count.get(i) <= 1)
+  val exactlyOnce = IDS.forall(i => db.count.get(i) <= 1)
   val noLie = not(lied)
-  val safe = exactlyOnce and noLie
-  val decidedOnce = IDS.exists(i => count.get(i) == 1)
-  val forgottenAndAsked = IDS.exists(i => count.get(i) == 1 and not(remembered(i)) and stamp.get(i) + W <= time)
+  val accepted = not(shut)
+
+  // Witnesses
+  val decidedOnce = IDS.exists(i => db.count.get(i) == 1)
+  val decidedOnLastDay = IDS.exists(i => db.kept.get(i) != NONE and db.kept.get(i) == stamp.get(i) + W - 1)
+  val decidedAhead = IDS.exists(i => db.kept.get(i) != NONE and db.kept.get(i) == stamp.get(i) - S)
+  val forgottenAndAsked = asked
+  val clockWentBack = now < db.floor
+  val decisionLost = restores > 0 and IDS.exists(i => stamp.get(i) != NONE and db.count.get(i) == 0 and db.floor > stamp.get(i))
 }
 
 module ticketsOk {
-  import tickets(W = 3, S = 1, KEEP = 4, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true).*
+  import tickets(W = 3, S = 1, KEEP = 4, END = 10, RESTORES = 0, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
 }
+
+module ticketsRestore {
+  import tickets(W = 3, S = 1, KEEP = 4, END = 8, RESTORES = 1, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
+}
+
 module ticketsNoExpiry {
-  import tickets(W = 3, S = 1, KEEP = 4, EXPIRE = false, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true).*
+  import tickets(W = 3, S = 1, KEEP = 4, END = 10, RESTORES = 0, EXPIRE = false, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
 }
+
 module ticketsShortKeep {
-  import tickets(W = 3, S = 1, KEEP = 3, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true).*
+  import tickets(W = 3, S = 1, KEEP = 3, END = 10, RESTORES = 0, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
 }
+
 module ticketsNoFutureCheck {
-  import tickets(W = 3, S = 1, KEEP = 4, EXPIRE = true, FUTURE_CHECK = false, EXPIRE_FIRST = false, FLOOR = true).*
+  import tickets(W = 3, S = 1, KEEP = 4, END = 10, RESTORES = 0, EXPIRE = true, FUTURE_CHECK = false, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
 }
+
 module ticketsExpireFirst {
-  import tickets(W = 3, S = 1, KEEP = 4, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = true, FLOOR = true).*
+  import tickets(W = 3, S = 1, KEEP = 4, END = 10, RESTORES = 0, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = true, FLOOR = true, TOLERANCE = true).*
 }
 
 module ticketsNoFloor {
-  import tickets(W = 3, S = 1, KEEP = 4, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = false).*
+  import tickets(W = 3, S = 1, KEEP = 4, END = 10, RESTORES = 0, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = false, TOLERANCE = true).*
+}
+
+module ticketsNoTolerance {
+  import tickets(W = 3, S = 1, KEEP = 4, END = 10, RESTORES = 0, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = false).*
 }
