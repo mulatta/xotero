@@ -22,48 +22,48 @@ The owner confirms the limits and the devices first.
 | 1109 | Change the series after the results. The owner decides the scope and the series as a whole | 1102 to 1108 | The status of every ADR is set, and the replaced ones are marked |
 
 1101 to 1108 are done, and [GATE.md](GATE.md) holds the results. The prototype of 1107 has no files: its rows passed without them, and the model and the bucket test cover their rules until task 1114. 1102 comes before 1107, because it can stop the plan and costs less. Nothing below
-starts before 1109, except 1111 and 1116.
+starts before 1109, except 1111, 1116 and 1120.
 
 ## Phase 1: server
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
-| 1110 | Delete the Zotero API: its routes, stores, contracts, fixtures and tests, the `web-library` package with module and patches, the bundled schema, the model of versions. Move the pins of the translation server out of the contract data. `getrandom`. The rust-s3 patch stays | 1109 | The rest builds, its tests pass, and no old name is left. README.md, DESIGN.md, API.md, TESTING.md and UPSTREAM.md lose what is gone. The time of the Quint check is recorded |
+| 1110 | Tag the last revision of the first generation. Delete the Zotero API: its routes, stores, contracts, fixtures and tests, the `web-library` package with module and patches, the bundled schema, the model of versions. Move the pins of the translation server out of the contract data. `getrandom`. The rust-s3 patch stays | 1109, 1120 | The rest builds, its tests pass, and no old name is left. README.md, DESIGN.md, API.md, TESTING.md and UPSTREAM.md lose what is gone. The time of the Quint check is recorded |
 | 1111 | Advisory and license checks for Rust and JavaScript in CI | Nothing | A known bad version fails the check |
-| 1112 | New baseline schema with random ids, accounts, groups with their rules, keys, administration | 1110 | A database of the first generation is refused and unchanged, tested in the sandbox |
-| 1113 | Commands, outcomes, feed, epochs. Traces of the sync model against the server | 1112, 1120 | Each broken variant of the model has a test that fails without the rule. The server rows of the gate hold on this code, and the size is measured again after a million commands with the settings for autovacuum that the module ships |
-| 1114 | Files: finish, attach, sign, collect, text of files and its search | 1105, 1113 | Traces of the upload model pass. The limit for the text of a file is set from a measurement of the index. The documentation says what a bucket other than RustFS has to do, and how an operator tests it |
+| 1112 | New baseline schema with random ids, accounts, groups with their rules, keys, administration | 1110 | A database of the first generation is refused and unchanged, tested in the sandbox. The server can tell a device to delete its copy, in an answer that differs from an ended session |
+| 1113 | Commands, outcomes, feed, epochs. Traces of the sync model against the server | 1112, 1120 | Each broken variant of the model has a test that fails without the rule. The server rows of the gate hold on this code, and the size is measured again after a million commands with settings for autovacuum that are chosen here. A creation with many cells at the limit of a page arrives under one number. A move or a trash command with a stale base is refused, as are a cycle and a parent in another library. If the size passes 5 times the values, the owner decides |
+| 1114 | Files: finish, attach, sign, collect, text of files and its search | 1105, 1113 | Traces of the upload model pass, except those with a restore. The limit for the text of a file is set from a measurement of the index. The documentation says what a bucket other than RustFS has to do, and how an operator tests it. Two files race for one attachment, and a retry after `file_missing` keeps its base and its bytes. An upload of another account or library is refused before any file row exists. A text with more distinct words than the index takes gets a defined answer |
 | 1115 | Lookup, conversion and export through two translation processes, with waiting for a slot | 1113 | Hostile answers are refused |
 | 1116 | RustFS answers a refused form with the right error | Nothing | Patched in Nix, or the reason against it is recorded |
-| 1117 | Permissions and limits for every route | 1114, 1115 | Every cell of the table in [ADR 1005](adr/1005-accounts-and-devices.md#decision) has a test |
-| 1118 | Reserves from one total, and the test of the worst request, page, search and export | 1114, 1115 | The test fails when a limit is raised alone, and when more accounts than fit push resident memory above the total, also in a run of one hour. The reserves and the limits that [GATE.md](GATE.md) proposes are fixed from these figures |
-| 1119 | `xotero restored`, the mark in the bucket, the documentation | 1114 | A restore into a second database and bucket passes with a scripted client, and no object is left without a row |
+| 1117 | Permissions and limits for every route | 1114, 1115 | Every cell of the table in [ADR 1005](adr/1005-accounts-and-devices.md#decision) has a test. A command that was denied, whose answer was lost and that is sent again after the role came back, gets the answer that the decision on the oldest command fixes |
+| 1118 | Reserves from one total, and the test of the worst request, page, search and export | 1114, 1115 | The test fails when a limit is raised alone, and when more accounts than fit push resident memory above the total, also in a run of one hour. The reserves and the limits that [GATE.md](GATE.md) proposes are fixed from these figures. Eight accounts finish the work of the gate within the total, work goes on when more accounts ask than fit, and the buffers that a connection keeps are measured |
+| 1119 | `xotero restored`, the mark in the bucket, the documentation | 1114 | A restore into a second database and bucket passes with a scripted client, and no object is left without a row. Traces of the upload model with a restore pass against the same bucket, with uploads and deletes that arrive late. The decision on the mark is recorded in ADR 1008 |
 
-| 1120 | Extend the sync model before code follows it: a command put aside that is decided later, with the commands that went aside with it. The version that `applied` names for an equal value. A purge against the creation of a child, which needs a second record. Split the model so that it stays within the limit of the checker | Nothing | The check runs it, a variant without each rule fails, and every instance with a restore or with answers that overtake is searched in full, or made smaller until it is. The document says which instances are still sampled |
+| 1120 | Extend the models before code follows them. A command put aside that is decided later, and that its whole chain goes on. The version that `applied` names for an equal value, apart from the id of the command, with an edit before the feed delivers the cell. A second record: an edit that depends on a creation, a child created or moved against a purge in both orders. The text of a large note that arrives after an edit, a purge or a restore. A refused edit keeps its text. After a purge the client shows no waiting value of the record. Split the model so that it stays within the limit of the checker, and correct the deadline in the upload test | Nothing | The check runs it, and a variant without each rule fails. Copies become equal after a restore and after commands were put aside, in instances small enough to search in full. Every instance with a restore or with answers that overtake is searched in full or made smaller until it is, and a witness shows that the smaller one still has two restores with edits between them and an answer that overtakes. The instance with everything stays as a sample. The document says which instances are sampled |
 
-1114 and 1115 do not depend on each other. 1120 comes first, because 1113 and 1202 are written against the model.
+1114 and 1115 do not depend on each other. 1120 comes first, before the deletion too, because 1113 and 1202 are written against the model and a failure there can still stop the plan.
 
 ## Phase 2: client core
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
 | 1201 | Types generated for the client, a build in Nix without network | 1111, 1113 | A change of a command breaks the client's build |
-| 1202 | Local database, outbox, sync, one owner among tabs | 1120, 1201 | Fault tests pass in Chromium and Firefox with three devices, with creations and with notes above 64 KiB. A test fails for each rule of the client when the rule is dropped. The browser rows of the gate hold with this code on a laptop, the first load ten times in Firefox. It is decided whether a hidden tab on a computer keeps the lock |
+| 1202 | Local database, outbox, sync, one owner among tabs | 1120, 1201 | Fault tests pass in Chromium and Firefox with three devices, with creations, purges and notes above 64 KiB, and every saved text is found again by comparing with the log of what was saved. A test fails for each rule of the client and of the server when the rule is dropped. A command that fails for good does not hold up the edits behind it, and one put aside is sent again. The first load, the list, the memory and the stored bytes keep the limits of the gate with this code on a laptop, and each of ten first loads in Firefox stays under three minutes. It is decided whether a hidden tab on a computer keeps the lock |
 | 1203 | Account page: sessions by device, last password change, last use of a key | 1112 | Shown and tested |
 | 1204 | Upload queue, files on the device, the text of a PDF extracted and sent | 1114, 1202 | A file added offline arrives after a restart, and its text is found |
-| 1205 | Login, online only use, accounts on a device, sign-out in all tabs, lost access | 1117, 1203, 1204 | Each device rule of ADR 1005 has a test |
-| 1206 | New epoch, client too old, migration of the local schema | 1119, 1202 | The outbox survives each, with a real client across a restore, and the copies are equal afterwards |
-| 1207 | Lifetime of the signed form and longest upload time | 1204 | Measured, and the wait of the collector follows from them |
+| 1205 | Login, online only use, accounts on a device, sign-out in all tabs, lost access | 1117, 1203, 1204 | Each device rule of ADR 1005 has a test. An ended session, an order to delete the copy and lost access are told apart, each with an unsent edit and a file that is not attached. The start without a stored copy keeps the limit of the gate |
+| 1206 | New epoch, client too old, migration of the local schema | 1119, 1202 | The outbox survives each, with a real client across a restore. Every saved edit is applied, refused with its text or known to be lost with the backup, also when an answer of the old epoch or the text of a large note arrives late. The copies are equal afterwards |
+| 1207 | Lifetime of the signed form and longest upload time | 1204 | Measured, and the wait of the collector follows from them. The server enforces the bound, for a restore and for the collector. A longest time that was only observed is not a bound |
 
 ## Phase 3: client screens
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
-| 1301 | Frame of the client: security policy, service worker, updates, state of the sync | 1205, 1206 | It starts offline, and the policy blocks a script in a note |
+| 1301 | Frame of the client: security policy, service worker, updates, state of the sync | 1205, 1206 | It starts offline, and the policy blocks a script in a note. A tab of an older version cannot write after an update, and a full outbox survives the migration during a handover |
 | 1302 | NixOS module for server and client | 1112, 1301 | A VM installs both from the module, with separate origins |
 | 1303 | Library, items, collections, tags, links, trash, local search, search in the text of files, opening and pinning any file | 1301 | Scope rows pass online and offline |
 | 1304 | Notes with images and sanitizing, conflicts | 1204, 1301 | Hostile notes are harmless, and no refused text is lost |
-| 1305 | PDF reader and annotations, large files by range | 1103, 1204, 1301 | Annotations from two devices merge. The trial of the gate runs as a test at each update of PDF.js, and covers vertical text, text from right to left, a scan without text, touch, changing and deleting |
+| 1305 | PDF reader and annotations, large files by range | 1103, 1204, 1301 | Annotations from two devices merge. The trial of the gate runs as a test at each update of PDF.js, and covers vertical text, text from right to left, a scan without text, touch, changing and deleting. Annotations made offline are there after a restart |
 | 1306 | Groups, roles and editing rules | 1303 | The permission table holds in the browser |
 | 1307 | Lookup, reference files, export | 1115, 1303 | Works, and a missing service or connection is shown |
 
@@ -73,8 +73,8 @@ starts before 1109, except 1111 and 1116.
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
-| 1401 | Documentation, and the tests of the [security work](ROADMAP.md#security-work) on the candidate | All of phases 1 to 3 | A person installs and restores with the documentation alone, and every security row has its test |
-| 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate, and every [condition of the acceptance](ROADMAP.md#conditions-of-the-acceptance) is closed |
+| 1401 | Documentation, and the tests of the [security work](ROADMAP.md#security-work) on the candidate | All of phases 1 to 3 | A person installs and restores with the documentation alone, and every security row has its test. The browser rows of the gate are run again on a laptop with the candidate |
+| 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate, and every [condition of the acceptance](ROADMAP.md#conditions-of-the-acceptance) that is due before alpha is closed |
 | 1403 | Compare S3 clients, SQLx 0.9 | 1110 | Decided from measurements |
 
 ## Beta
