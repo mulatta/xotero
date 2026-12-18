@@ -31,26 +31,28 @@ starts before 1109, except 1111 and 1116.
 | 1110 | Delete the Zotero API: its routes, stores, contracts, fixtures and tests, the `web-library` package with module and patches, the bundled schema, the model of versions. Move the pins of the translation server out of the contract data. `getrandom`. The rust-s3 patch stays | 1109 | The rest builds, its tests pass, and no old name is left. README.md, DESIGN.md, API.md, TESTING.md and UPSTREAM.md lose what is gone. The time of the Quint check is recorded |
 | 1111 | Advisory and license checks for Rust and JavaScript in CI | Nothing | A known bad version fails the check |
 | 1112 | New baseline schema with random ids, accounts, groups with their rules, keys, administration | 1110 | A database of the first generation is refused and unchanged, tested in the sandbox |
-| 1113 | Commands, outcomes, feed, epochs. Traces of the sync model against the server | 1104, 1112 | Each broken variant of the model has a test that fails without the rule |
-| 1114 | Files: finish, attach, sign, collect, text of files and its search | 1105, 1113 | Traces of the upload model pass |
+| 1113 | Commands, outcomes, feed, epochs. Traces of the sync model against the server | 1112, 1120 | Each broken variant of the model has a test that fails without the rule. The server rows of the gate hold on this code, and the size is measured again after a million commands with the settings for autovacuum that the module ships |
+| 1114 | Files: finish, attach, sign, collect, text of files and its search | 1105, 1113 | Traces of the upload model pass. The limit for the text of a file is set from a measurement of the index. The documentation says what a bucket other than RustFS has to do, and how an operator tests it |
 | 1115 | Lookup, conversion and export through two translation processes, with waiting for a slot | 1113 | Hostile answers are refused |
 | 1116 | RustFS answers a refused form with the right error | Nothing | Patched in Nix, or the reason against it is recorded |
 | 1117 | Permissions and limits for every route | 1114, 1115 | Every cell of the table in [ADR 1005](adr/1005-accounts-and-devices.md#decision) has a test |
-| 1118 | Reserves from one total, and the test of the worst request, page, search and export | 1114, 1115 | The test fails when a limit is raised alone, and when more accounts than fit push resident memory above the total |
+| 1118 | Reserves from one total, and the test of the worst request, page, search and export | 1114, 1115 | The test fails when a limit is raised alone, and when more accounts than fit push resident memory above the total, also in a run of one hour. The reserves and the limits that [GATE.md](GATE.md) proposes are fixed from these figures |
 | 1119 | `xotero restored`, the mark in the bucket, the documentation | 1114 | A restore into a second database and bucket passes with a scripted client, and no object is left without a row |
 
-1114 and 1115 do not depend on each other.
+| 1120 | Extend the sync model before code follows it: a command put aside that is decided later, with the commands that went aside with it. The version that `applied` names for an equal value. A purge against the creation of a child, which needs a second record. Split the model so that it stays within the limit of the checker | Nothing | The check runs it, a variant without each rule fails, and every instance with a restore or with answers that overtake is searched in full, or made smaller until it is. The document says which instances are still sampled |
+
+1114 and 1115 do not depend on each other. 1120 comes first, because 1113 and 1202 are written against the model.
 
 ## Phase 2: client core
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
 | 1201 | Types generated for the client, a build in Nix without network | 1111, 1113 | A change of a command breaks the client's build |
-| 1202 | Local database, outbox, sync, one owner among tabs | 1201 | Fault tests pass in Chromium and Firefox |
+| 1202 | Local database, outbox, sync, one owner among tabs | 1120, 1201 | Fault tests pass in Chromium and Firefox with three devices, with creations and with notes above 64 KiB. A test fails for each rule of the client when the rule is dropped. The browser rows of the gate hold with this code on a laptop, the first load ten times in Firefox. It is decided whether a hidden tab on a computer keeps the lock |
 | 1203 | Account page: sessions by device, last password change, last use of a key | 1112 | Shown and tested |
 | 1204 | Upload queue, files on the device, the text of a PDF extracted and sent | 1114, 1202 | A file added offline arrives after a restart, and its text is found |
 | 1205 | Login, online only use, accounts on a device, sign-out in all tabs, lost access | 1117, 1203, 1204 | Each device rule of ADR 1005 has a test |
-| 1206 | New epoch, client too old, migration of the local schema | 1119, 1202 | The outbox survives each, with a real client across a restore |
+| 1206 | New epoch, client too old, migration of the local schema | 1119, 1202 | The outbox survives each, with a real client across a restore, and the copies are equal afterwards |
 | 1207 | Lifetime of the signed form and longest upload time | 1204 | Measured, and the wait of the collector follows from them |
 
 ## Phase 3: client screens
@@ -61,7 +63,7 @@ starts before 1109, except 1111 and 1116.
 | 1302 | NixOS module for server and client | 1112, 1301 | A VM installs both from the module, with separate origins |
 | 1303 | Library, items, collections, tags, links, trash, local search, search in the text of files, opening and pinning any file | 1301 | Scope rows pass online and offline |
 | 1304 | Notes with images and sanitizing, conflicts | 1204, 1301 | Hostile notes are harmless, and no refused text is lost |
-| 1305 | PDF reader and annotations, large files by range | 1103, 1204, 1301 | Annotations from two devices merge |
+| 1305 | PDF reader and annotations, large files by range | 1103, 1204, 1301 | Annotations from two devices merge. The trial of the gate runs as a test at each update of PDF.js, and covers vertical text, text from right to left, a scan without text, touch, changing and deleting |
 | 1306 | Groups, roles and editing rules | 1303 | The permission table holds in the browser |
 | 1307 | Lookup, reference files, export | 1115, 1303 | Works, and a missing service or connection is shown |
 
@@ -72,7 +74,7 @@ starts before 1109, except 1111 and 1116.
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
 | 1401 | Documentation, and the tests of the [security work](ROADMAP.md#security-work) on the candidate | All of phases 1 to 3 | A person installs and restores with the documentation alone, and every security row has its test |
-| 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate |
+| 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate, and every [condition of the acceptance](ROADMAP.md#conditions-of-the-acceptance) is closed |
 | 1403 | Compare S3 clients, SQLx 0.9 | 1110 | Decided from measurements |
 
 ## Beta
@@ -90,13 +92,13 @@ starts before 1109, except 1111 and 1116.
 | 1509 | Copying items between libraries | 1402 |
 | 1510 | Recognizing a PDF in the installation, first by the DOI, arXiv id or ISBN in its text | 1402 |
 | 1511 | Other export formats, split view, popups for references | 1402 |
-| 1512 | Safari, online | 1402 |
+| 1512 | Safari, online. The tabs and the storage are tried in Safari itself | 1402 |
 
 ## After beta
 
 | Task | Work |
 | --- | --- |
-| 1601 | Phones, with a filtered feed if the gate showed the need |
+| 1601 | Phones, with a filtered feed if a copy of 100,000 items does not fit one. The rule for a hidden tab is tried in Safari on a phone |
 | 1602 | EPUB and web pages, a PDF file with its annotations |
 | 1603 | Public groups, saved searches, ranking of results, repeated import |
 | 1604 | Files larger than one signed upload, editing one note together |

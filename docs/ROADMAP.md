@@ -98,6 +98,33 @@ A row passes within its limit. If it misses, the fallback is built and the row r
 or the owner changes the scope or the limit in writing. The gate is passed when every row
 has passed. The owner then accepts or rejects the series as a whole.
 
+### Conditions of the acceptance
+
+The gate ran on prototypes that are thrown away, on one workstation for most rows, and
+with models that leave parts out. The series is accepted on the condition that each of
+these points is settled at the task named here. If one fails there, the owner decides again
+about the ADR that it belongs to, and the work that builds on it stops until then.
+
+| Weak point of the gate | Settled at | By |
+| --- | --- | --- |
+| The prototypes were not reviewed and are gone. Every result rests on them | 1113, 1118, 1202 | The rows of the gate are run again on the reviewed code |
+| Restores, answers that overtake and the instance with everything were only sampled in the model. Copies after a restore were not checked | 1120, 1206 | A full search or a smaller instance, and a real client across a restore |
+| Rules that the fault trial added are not in the model, and a purge against a new child is in neither | 1120 | The model, with a variant for each rule |
+| The model has no permissions, limits, parents or trash | 1113, 1117, 1118 | Tests on the server. The permission table has a test for each cell |
+| Files were not in the prototype, and accounts and libraries are not in their model | 1114, 1117, 1207 | Traces of the upload model, the permission tests, measured lifetimes |
+| Only the pinned RustFS was tested for SHA-256 | 1114 | A documented requirement and a test that an operator can run |
+| A new epoch, a purge, creations and large notes were not in the fault trial, and it had two devices | 1202, 1206 | The fault tests with three devices and these cases |
+| The check of the fault trial was not read by a person | 1202 | A test fails for each rule that is dropped |
+| Most figures come from one workstation, and the laptop measured the load only | 1202, 1401 | The browser rows on a laptop with the real client, and again on the candidate |
+| One first load in Firefox took 110 seconds and is not explained | 1202 | Ten loads in Firefox on a laptop |
+| Memory was measured with another database driver, for 30 seconds | 1118, 1502 | The real server for an hour, then the long load of beta |
+| The database grew to 4.5 times its values under edits, and autovacuum did not run | 1113, 1502 | Size after a million commands with the shipped settings, then the long load |
+| The limits for the text of a file, for search results and for names, and the reserves, are proposals | 1114, 1118 | Fixed from measurements |
+| The annotation trial rests on an interface of PDF.js that is not stable, and left out vertical text, text from right to left, scans, touch, changing and deleting | 1305 | A test at each update of PDF.js that covers them |
+| Whether a hidden tab on a computer keeps the lock | 1202 | Decided there |
+| Safari was not run, and the phone ran once in Firefox | 1512, 1601 | Tried in Safari, on a computer and on a phone |
+| The check of the models takes 24 minutes for each change | 1110, 1120 | Measured again after the deletion and the split |
+
 ### Phase 1: server
 
 - Deletion of the old API, its client, contracts and tests.
