@@ -61,3 +61,16 @@ Changed:
   say. The turns by account bound the harm to others and not the cost.
 - The worst request has to be found again when a command or a limit changes. The
   test names the limits it covers.
+
+## Open
+
+The [prototype of the gate](../GATE.md#1107-the-server) kept the proposed limits and found
+what the total still needs:
+
+- The allocator has to return freed memory, or resident memory passes the total while the
+  reserves stay within it. A fixed threshold for large blocks did this in the prototype.
+  Another allocator may do as well.
+- The buffers that a database connection keeps after a large request have to come off the
+  total, or be given back.
+- The reserve for each kind of work. The prototype used 64 MiB for a request of commands,
+  16 MiB for a page, 1 MiB for a search and 24 MiB for the text of a file of at most 4 MiB.

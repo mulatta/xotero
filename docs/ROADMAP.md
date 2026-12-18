@@ -70,8 +70,9 @@ Why the beta column is not alpha:
 ### Gate: prototype
 
 The prototype answers whether the ADRs can be accepted. It is thrown away. It runs on
-generated data only. The operator counts in the real libraries what the limits concern, such
-as the longest note and the most tags, and only those maxima shape the generated data. The questions about the browser come first, because they can stop the
+generated data only. No real library exists yet whose
+longest note or most tags could shape the generated data, so the import of task 1508 reports
+what the limits refuse. The questions about the browser come first, because they can stop the
 plan and need no server.
 
 | Question | Proposed limit | If it is missed |

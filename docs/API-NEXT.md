@@ -375,5 +375,7 @@ not attached yet, until the user dismisses them.
   client would send one for each item.
 - How long an offline client may have been away before its commands are refused as too
   old, beyond the 90 days for which outcomes are known.
+- Limits for the text of a file, for the results of a search and for the length of a field
+  or tag name. The [prototype](GATE.md#1107-the-server) used 4 MiB, 1,000 and 1,024 bytes.
 - The size of a browser's copy of a large library. See
   [ADR 1007](adr/1007-web-and-desktop-client.md#to-measure-before-accepting).

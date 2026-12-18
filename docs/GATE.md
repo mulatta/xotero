@@ -19,7 +19,10 @@ browsers ran without a window. The laptop has an Apple Silicon processor and 16 
 | The same copies on one phone | Open | Not run. The phone was used for the tabs only |
 | A full disk and refused persistent storage | Open | A full disk passed in Chromium, and a refusal passed in Firefox. A full disk in Firefox was not run |
 | Annotations on PDF.js | Passed | See below |
-| The four rows on the server | Open | Task 1107 |
+| The worst request, page and search, 128 MiB each | Passed | 53 MiB for a request, 18 MiB for a page, 65 MiB for the text of a file |
+| Eight accounts at once, 1.5 GiB | Passed | 1,404 MiB at the peak, 1,327 to 1,448 in five runs. See below for what it needs |
+| 100 commands in one request, 95 percent under 200 ms | Passed | 6.3 ms with one client, 25 ms with four clients on one library |
+| Database size, 5 times the values | Passed | 3.8 times after the load |
 | Faults | Open | Task 1108 |
 
 The run of 110 seconds in Firefox is not explained. Calls between JavaScript and WebAssembly
@@ -101,6 +104,65 @@ found four gaps in the plan, which the documents now close:
   upload has ended. Otherwise an object could stay in the bucket for ever.
 
 The check of the models takes 24 minutes on the workstation.
+
+## 1107: the server
+
+A throwaway server in Rust with axum and PostgreSQL 16 stored the generated library of
+100,000 items, which has 2.87 million cells. All figures are from the workstation, with
+the client, the server and the database on one machine. Files, sessions and permissions
+are not in it yet.
+
+One row for each cell, as the plan has it, against one row for each record:
+
+| Figure | A row for each cell | A row for each record |
+| --- | --- | --- |
+| 95th percentile of a request of 100 commands, one client | 6.3 ms, 6.0 to 6.4 | 11.9 ms, 11.1 to 12.5 |
+| The same with four clients on one library | 25 ms, 24 to 26 | 47 ms, 47 to 48 |
+| Size after the load, against the decoded values | 3.8 times | 2.1 times |
+
+Each figure is the median of five runs of 300 requests, with the two forms in turn. No
+request failed, every outcome was `applied`, and the stored cells held what was sent.
+PostgreSQL bounds the time, and the server's own work is a tenth of a millisecond. With
+several clients the wait for the lock of the library row is most of it, so the time grows
+with the number of requests that write to one library at once.
+
+Memory of the server with the limits of [API-NEXT.md](API-NEXT.md#limits) in force, one
+request at a time, five runs each:
+
+| Work | Worst shape found | Memory in use | Resident memory |
+| --- | --- | --- | --- |
+| A request of commands | A body of 16 MiB that is two notes written in escapes of six bytes | 53 MiB | 56 MiB |
+| A page of changes | One entry of 2 MiB that takes 12 MiB encoded | 18 MiB | 26 MiB |
+| A search | 1,000 results | 0.2 MiB | 7 MiB |
+| The text of a file | 16 MiB | 65 MiB | 90 MiB |
+
+Nine shapes of a request were tried. 20,000 cells of one byte took 8 MiB. A shape counted
+only when the server applied it.
+
+Eight accounts sent their worst request and read their worst page for 30 seconds, with a
+total of 1.5 GiB and a fixed reserve for each kind of work. Resident memory peaked at
+1,404 MiB with a library for each account and at 1,304 MiB with one library for all. No
+request failed.
+
+The total needs two things that the plan does not name yet:
+
+- With the allocator of the C library as it comes, resident memory reached 1,683 MiB with
+  16 accounts and 1,986 MiB with 32, above the total, although the reserves stayed within
+  it. The allocator kept freed memory. With its threshold for large blocks fixed, 32
+  accounts peaked at 1,047 MiB. Each of these is one run.
+- A database connection keeps its buffers after a large request, up to 38 MiB. That memory
+  outlives the reserve of the request and has to come off the total.
+
+What the documents do not limit yet, with the values that the prototype used: the text of
+a file (4 MiB, because the database needs about 21 times the text to index it), the
+results of a search (1,000), and the length of a field or tag name (1,024 bytes, because
+the index refuses names near 2.7 KiB). PostgreSQL also refuses the index of a text with
+more than about 1 MiB of distinct words.
+
+After 600,000 more commands and a vacuum, the cells with their indexes took 4.5 times the
+values they then held. The row above is measured after the load. The table of outcomes
+grows by 13 MB for 100,000 commands. Reading the whole library through the feed took
+about 4 seconds.
 
 ## 1106: SHA-256 in the bucket
 
