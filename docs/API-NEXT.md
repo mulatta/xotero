@@ -160,7 +160,8 @@ data. The server computes the same digest and answers `conflict` when it differs
    that says so, and the next command is decided as usual.
 4. When the cell has another version than the base, it compares values. If the cell
    already has the value that the command sets, the result is `applied` with the
-   cell's number, and the cell keeps its version. Two devices that add one tag, or
+   cell's number and its version, and the cell keeps its version. The client takes that
+   version as the base of its next edit of the cell. Two devices that add one tag, or
    correct a title in the same way, get no conflict. Otherwise the result is
    `conflict`.
 5. Otherwise it writes the cells with the next number.
@@ -168,7 +169,9 @@ data. The server computes the same digest and answers `conflict` when it differs
    outcomes of the commands in the request.
 
 An outcome is final. A request that fails as a whole, for example with `503`,
-decides nothing, and the client sends the same commands again.
+decides nothing, and the client sends the same commands again. So do `502`, `504` and
+no answer at all. The server answers `503` and never `500` when it cannot reach its
+database, because the client takes a repeated `500` for a defect in a command.
 
 | Result | Meaning | What the client does |
 | --- | --- | --- |
@@ -205,11 +208,19 @@ user sees a conflict that needs no action. It cannot undo a later change.
   from the outbox, and keeps applied values and refused texts.
 - A refused text goes to a local list until the user decides. Keeping one's own
   version is a new command whose base is the version that was shown beside it.
-- When a request fails with `400`, `413` or repeatedly with `500`, the client
-  sends its commands one at a time. A command that fails alone is put
-  aside with its text, and the commands that build on it go with it. The others go
-  on. It may still have been
-  applied, so the client asks again after an update of either side.
+- When a request fails with `400`, `413` or three times in a row with `500`, the client
+  sends its commands one at a time. A command that fails alone, with `500` three times
+  more, is put aside with its text, and the commands that build on it go with it. The
+  others go on. It may still have been applied, or the server may only have been ill.
+  So the client sends a command that it put aside after `500` again alone at an interval,
+  and after an update of either side, and stores the outcome when it comes.
+- A command counts as sent once the client has recorded that locally, before the request
+  leaves. An outcome for a command that is no longer in the outbox is ignored. A late
+  answer is stored like any other.
+- An edit of a value of one's own that was applied, and that the feed has not delivered
+  yet, has the id of that command as its base.
+- A tab that asked the owning tab repeats its request after a handover. The new owner
+  recognises a command id that is already written.
 - The client asks the browser for persistent storage, and shows how many edits
   are not sent yet.
 
@@ -375,6 +386,8 @@ not attached yet, until the user dismisses them.
   client would send one for each item.
 - How long an offline client may have been away before its commands are refused as too
   old, beyond the 90 days for which outcomes are known.
+- What the screen shows for a cell after its command was refused or put aside: the copy,
+  or the refused text with a mark.
 - Limits for the text of a file, for the results of a search and for the length of a field
   or tag name. The [prototype](GATE.md#1107-the-server) used 4 MiB, 1,000 and 1,024 bytes.
 - The size of a browser's copy of a large library. See
