@@ -231,7 +231,7 @@ Exit: the [alpha review](#alpha).
 | A script in the client's origin reads the tokens and the whole copy | Content security policy, sanitized notes, an origin that serves nothing else, pinned dependencies with an advisory check | A note with known attacks runs nothing. The policy blocks an injected script. CI fails on a known bad package | 1 to 3 |
 | A member sends a harmful note, file name or PDF | Untrusted at display, PDF scripts off, downloads as attachments | Hostile notes, names and PDFs make no request and run nothing | 1 and 3 |
 | A member or a key reaches another library or more than its rights | Permission in the transaction of each command and page | Each cell of the table in ADR 1005 for commands, feed, notes, search, export and files | 1 |
-| A removed member keeps a copy | Stated exception, deletion at next contact | The copy and the files are gone after contact. The texts of edits that were not decided and the files that were not attached stay until the user dismisses them | 2 |
+| A removed member keeps a copy | Stated exception, deletion at next contact | The copy and the files are gone after contact. The texts of edits that were not decided, the refused texts and the files that were not attached stay until the user dismisses them | 2 |
 | A lost or shared device | Nothing is stored without consent, sessions named by device | Storage is empty without the box and after sign-out | 2 |
 | One account exhausts the server | Limits on counts and bytes, reserves from one total, turns by account | The worst request, and eight accounts at once | Gate and 1 |
 | Forged files through MD5 collisions | Objects are named by SHA-256, and the bucket checks it | The bucket test of task 1106 | Gate |
