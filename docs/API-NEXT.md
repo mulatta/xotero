@@ -217,10 +217,13 @@ user sees a conflict that needs no action. It cannot undo a later change.
   So the client sends a command that it put aside after `500` again alone at an interval,
   and after an update of either side, and stores the outcome when it comes.
 - A command counts as sent once the client has recorded that locally, before the request
-  leaves. An outcome for a command that is no longer in the outbox is ignored. A late
-  answer is stored like any other.
+  leaves. An answer with another epoch than the client's own is ignored, as a page is.
+  So is an outcome for a command that is neither in the outbox nor put aside. A late
+  answer of the same epoch is stored like any other.
 - An edit of a value of one's own that was applied, and that the feed has not delivered
-  yet, has the id of that command as its base.
+  yet, has the version that the outcome named as its base. That is the id of the command,
+  or the version of the cell when the value was equal. An editor that was open before
+  keeps the base it had.
 - A tab that asked the owning tab repeats its request after a handover. The new owner
   recognises a command id that is already written.
 - The client asks the browser for persistent storage, and shows how many edits
@@ -291,8 +294,10 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   that number or a higher one. The cursor alone does not tell: a page leaves out
   a cell that changed again later.
 - The text of a note above 64 KiB is not in the entry, which says so.
-  `GET /v1/libraries/{library}/notes/{note}/text` returns it with its version.
-  The note cannot be edited until its text has arrived.
+  `GET /v1/libraries/{library}/notes/{note}/text` returns it with its version and the
+  epoch. The client stores the text only if the copy still holds that version of the cell
+  in that epoch, and asks again otherwise. The note cannot be edited until its text has
+  arrived.
 - A client that meets a kind of record or cell it does not know keeps it
   unread. After an update of the client it loads the library again.
 - A first load reads from `after=0`. The client shows the library when it has
@@ -387,7 +392,10 @@ not attached yet, until the user dismisses them.
 - Renaming a tag on many items. One command may not change many records, so the
   client would send one for each item.
 - How long an offline client may have been away before its commands are refused as too
-  old, beyond the 90 days for which outcomes are known.
+  old, beyond the 90 days for which outcomes are known. Until this is decided a command
+  that was `denied` can be applied when it is sent again after that time, although
+  [ADR 1005](adr/1005-accounts-and-devices.md#decision) calls the denial final. The
+  decision is needed before task 1113.
 - Limits for the text of a file, for the results of a search and for the length of a field
   or tag name. The [prototype](GATE.md#1107-the-server) used 4 MiB, 1,000 and 1,024 bytes.
 - The size of a browser's copy of a large library. See
