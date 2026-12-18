@@ -18,15 +18,21 @@ client stores files itself.
 Kept from ADR 0007:
 
 - The client sends the bytes to the bucket with a signed form that fixes the key,
-  the exact size and the exact MD5, for a short time. File bytes never pass
+  the exact size and the exact digest, for a short time. File bytes never pass
   through xotero.
-- The key is the MD5 of the bytes. All libraries of a deployment share objects.
-- The server compares size and MD5 with one `HEAD` after the upload.
+- The key is the digest of the bytes. All libraries of a deployment share objects.
+- The server compares size and digest with one `HEAD` after the upload.
 - Objects are deleted only from the retirement queue, by a mark with a token and
   a delete request that expires.
 
 Changed:
 
+- The digest is SHA-256 and no longer MD5. The owner decided this after the
+  [bucket test](../../integration/tests/bucket_contract.rs) of the gate. The pinned
+  RustFS refuses a signed form whose `x-amz-checksum-sha256` field differs from the
+  policy or from the bytes, stores nothing then, and returns the digest of a stored
+  object on `HEAD`. The client computes the digest in pieces, so a large file is
+  never held in memory as a whole.
 - `finish` does the `HEAD` and marks the upload row as finished. A finished row
   counts as a reference for 7 days, so the collector leaves the object alone.
 - The command `attachment.set_file` adds the file row in its own transaction. It
@@ -53,11 +59,11 @@ Changed:
 ## Security
 
 - One deployment is one tenant. An account that may upload is trusted with the
-  file bytes of the whole deployment. If it knows the MD5 of a file, it can attach
-  and read that file. If it makes two files with one MD5, others may receive the
-  wrong one. Titles, notes and annotations are not shared this way.
+  file bytes of the whole deployment. If it knows the SHA-256 of a file, it can attach
+  and read that file. Titles, notes and annotations are not shared this way.
 - A signed URL works for anyone who has it until it expires. URLs are not logged.
-- Another digest ends cheap collisions and does not end the sharing. A deployment
+- With MD5 an account could make two files with one digest, and others could receive
+  the wrong one. SHA-256 ends that and does not end the sharing. A deployment
   whose groups must not reach each other's files needs a key space for each library,
   or a deployment for each group.
 
@@ -67,15 +73,13 @@ Changed:
   finished row, the attach command and a restore. TLC searched every state of an instance
   with one key, two uploads and one restore and found no violation. Seven variants that
   drop one of the new rules each break a property. Accounts and libraries are not in it.
+  The model calls the key an MD5, as the first generation does. No rule in it depends on
+  the digest.
+- An S3 server that does not check `x-amz-checksum-sha256` in a signed form cannot hold
+  the files. Only the pinned RustFS was tested.
 - A finished upload that no command uses occupies storage for a week.
 
 ## Open
 
-- Whether objects are named and checked by SHA-256, which would end the cheap
-  collisions. The pinned RustFS can do it. It refuses a signed form whose
-  `x-amz-checksum-sha256` field differs from the policy or from the bytes, stores
-  nothing then, and returns the digest of a stored object on `HEAD`
-  ([test](../../integration/tests/bucket_contract.rs)). Other S3 servers were not
-  tested. Task 1109 decides.
 - The lifetime of the form and the longest time of an upload, which set the wait
   before a deletion. They have to be measured with the new client.

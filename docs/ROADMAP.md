@@ -146,7 +146,7 @@ Exit: the [alpha review](#alpha).
 - A fresh installation, an update of the client and a restore were done from the
   documentation.
 - The permission tests and the tests in the [security work](#security-work) pass. File
-  bytes shared by MD5 are the [stated exception](adr/1004-files-in-the-bucket.md#security).
+  bytes shared by their digest are the [stated exception](adr/1004-files-in-the-bucket.md#security).
 - From alpha on a change of the schema or the API comes with a migration.
 
 ### Beta
@@ -180,7 +180,7 @@ Exit: the [alpha review](#alpha).
 | A removed member keeps a copy | Stated exception, deletion at next contact | The copy and the files are gone after contact | 2 |
 | A lost or shared device | Nothing is stored without consent, sessions named by device | Storage is empty without the box and after sign-out | 2 |
 | One account exhausts the server | Limits on counts and bytes, reserves from one total, turns by account | The worst request, and eight accounts at once | Gate and 1 |
-| Forged files through MD5 collisions | Stated exception. Try SHA-256 in the bucket | The bucket test of task 1106 | Gate |
+| Forged files through MD5 collisions | Objects are named by SHA-256, and the bucket checks it | The bucket test of task 1106 | Gate |
 | A restore brings back access or is served without its steps | Sessions, keys and invitations end. The operator repeats later changes | A revoked key, an old invitation and an old session are refused. If the mark of task 1119 is adopted, the server refuses to start without the steps | 1 |
 | Signed addresses and keys in logs | They are not logged | The logs of a test run contain none | 1 and 3 |
 | The translation server sees data or is misused | It gets one checked identifier, a file to convert or the chosen fields, and no credential. Size and time limits. Only the process for lookups reaches the internet | A hostile answer is refused. An identifier that is an address is refused. Conversion and export make no connection | 1 |

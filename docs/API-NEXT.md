@@ -36,12 +36,12 @@ sequenceDiagram
 
     rect rgba(128, 128, 128, 0.12)
     Note over C,S: Add a file
-    C->>X: POST /v1/libraries/{id}/uploads<br/>md5, size
+    C->>X: POST /v1/libraries/{id}/uploads<br/>sha256, size
     X->>D: is the file stored? else add an upload row
     X-->>C: signed form, or already present
     C->>S: POST file with the signed form
     C->>X: POST …/uploads/{upload}/finish
-    X->>S: HEAD, compare size and MD5
+    X->>S: HEAD, compare size and SHA-256
     X->>D: mark the upload finished
     X-->>C: finished
     C->>X: command attachment.set_file, sent as above
@@ -65,7 +65,7 @@ The client never reaches PostgreSQL. File bytes never pass through xotero.
 | --- | --- | --- | --- |
 | Client | xotero | Commands, changes, search, signed requests | xotero checks the session and the permission on every request |
 | xotero | PostgreSQL | Cells, outcomes, upload rows | One transaction for each request |
-| Client | Bucket | File bytes | The signature: one key, one size, one MD5, a short time |
+| Client | Bucket | File bytes | The signature: one key, one size, one SHA-256, a short time |
 | xotero | Bucket | `HEAD` and delete | xotero's own credentials |
 
 ## Versions of client and server
@@ -137,7 +137,7 @@ Authorization: Bearer <access token>
 | `item.create`, `note.create`, `attachment.create`, `annotation.create`, `collection.create` | Creates a record with its first values | None. The id must be new |
 | `item.set`, `attachment.set`, `annotation.set`, `collection.set` | Sets one value. The item type is one of them | The cell |
 | `note.set_text` | Replaces the text of a note | The cell |
-| `attachment.set_file` | Attaches a file by MD5 and size | The cell |
+| `attachment.set_file` | Attaches a file by SHA-256 and size | The cell |
 | `item.tag`, `item.collect` | Adds or removes a membership | The cell, `null` if it was never set |
 | `record.trash` | Moves a record into the trash or out of it | The cell, `null` if it was never set |
 | `record.move` | Gives a note, attachment or collection another parent | The cell |
@@ -313,14 +313,14 @@ without a new epoch. It stops syncing and reports it.
 
 [ADR 1004](adr/1004-files-in-the-bucket.md) holds the rules for the bucket.
 
-- `POST /v1/libraries/{library}/uploads` takes `md5` and `size`. It answers
+- `POST /v1/libraries/{library}/uploads` takes `sha256` and `size`. It answers
   `{"upload", "form"}`, or `{"present": true}` when a file row that is not marked missing
   names the key. It
   answers `503` while the object is being deleted. `present` reserves nothing.
 - `POST …/uploads/{upload}/finish` sends the `HEAD` and marks the upload row as
   finished. A finished row keeps the object for 7 days, so the command can wait
   while the device is offline.
-- `attachment.set_file` names `md5`, `size`, `filename` and `content_type`. Its
+- `attachment.set_file` names `sha256`, `size`, `filename` and `content_type`. Its
   transaction adds the file row if another file row that is not marked missing names the
   key, or if the
   account has a finished upload of it that has not expired, which it uses up.
@@ -330,7 +330,7 @@ without a new epoch. It stops syncing and reports it.
   an upload that still waits. The client keeps the bytes until the command is
   applied, and shows the file from them.
 - `GET …/files/{attachment}` answers with a signed URL and its expiry.
-- `PUT …/files/{attachment}/text?md5=` stores the text that the client extracted
+- `PUT …/files/{attachment}/text?sha256=` stores the text that the client extracted
   from a PDF. The server refuses it when the attachment has another file by then.
   `GET …/search?q=` searches these texts and returns attachment ids. Neither is
   part of the feed.
@@ -370,8 +370,6 @@ not attached yet, until the user dismisses them.
 
 ## Open questions
 
-- Whether files are named by SHA-256 instead of MD5. The pinned RustFS can check it.
-  See ADR 1004.
 - How a server notices a restore after which no new epoch was written. See ADR 1008.
 - Renaming a tag on many items. One command may not change many records, so the
   client would send one for each item.

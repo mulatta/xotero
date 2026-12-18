@@ -26,7 +26,7 @@ A restored database must not be served before these steps are done. The order ma
 4. The operator runs `xotero restored`. The command can be repeated. It
    - deletes all upload rows, clears the marks on the retirement queue and queues their
      keys again,
-   - compares size and MD5 of every file that the database names with the bucket, marks
+   - compares size and SHA-256 of every file that the database names with the bucket, marks
      the missing ones, lists them and asks whether to go on,
    - queues every key in the bucket that the database does not name, so uploads made after
      the backup are collected once the longest upload time has passed,
