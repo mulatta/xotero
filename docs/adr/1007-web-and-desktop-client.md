@@ -17,13 +17,17 @@ connection, in a browser first and as a desktop program later.
   when the user opens or pins them.
 - The copy, the outbox, the refused edits and the list of waiting uploads live in
   one SQLite database for each account. In the browser it is SQLite in WebAssembly
-  on the origin private file system, in a worker. On the desktop it is native.
+  on the origin private file system, in a worker, through the pool of synchronous
+  access handles. On the desktop it is native. The copy has one row for each cell.
 - The sync code is one module without screens. It runs against a real server in
   tests before any screen exists.
 - The client is written in TypeScript, the sync code included. Screens use React and
   components from shadcn/ui, which are copied into the repository and changed there. Vite
   builds static files. The desktop program wraps the same code with Tauri.
-- One tab at a time owns the database and the sync. Other tabs ask it.
+- One tab at a time owns the database and the sync. Other tabs ask it. The owner holds a
+  web lock and hands the database over when another tab asks or when it closes. A tab
+  that a phone hides gives the lock up at once, because the phone stops it and it could
+  not answer.
 - The search over metadata is local. The search in the text of files asks the server
   and says so when offline.
 - The client is served as static files from an origin of its own. A service worker
@@ -61,6 +65,8 @@ pages, a split view, popups for references and reading aloud. It is under the AG
 
 ## To measure before accepting
 
+[GATE.md](../GATE.md) holds what was measured so far and what the choices above rest on.
+
 - Copies of 10,000 and 100,000 items on a laptop in Chromium and Firefox: time of the
   first load, time to open the list, memory and stored bytes. The same on one phone as a
   hint, because phones are not part of alpha.
@@ -88,6 +94,13 @@ known before the server is built.
 
 ## Alternatives
 
+- TanStack DB with its SQLite persistence. It reads the whole copy into memory at a start,
+  and opening the list of 100,000 items took 4 to 7 seconds.
+- IndexedDB with one entry for each cell. The first load took 2 to 5 times as long, and
+  Firefox added more than 1 GB of memory.
+- The SQLite file system that locks through web locks, so that every tab opens the
+  database. Firefox did not finish the first load in 10 minutes.
+- PGlite. Its engine is more than ten times the size, it has one connection, and it was not measured.
 - Rust for the screens. PDF.js and the mature editors for formatted text are JavaScript, so
   the client would carry both languages and the code between them.
 - Rust for the sync code, compiled to WebAssembly. It would share types and rules with the

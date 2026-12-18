@@ -21,7 +21,7 @@ The owner confirms the limits and the devices first.
 | 1108 | Faults between 1102 and 1107 | 1107 | The row on faults has passed |
 | 1109 | Change the series after the results. The owner decides the scope and the series as a whole | 1102 to 1108 | The status of every ADR is set, and the replaced ones are marked |
 
-1102 comes before 1107, because it can stop the plan and costs less. Nothing below
+1101 to 1106 are done, and [GATE.md](GATE.md) holds their results. 1102 comes before 1107, because it can stop the plan and costs less. Nothing below
 starts before 1109, except 1111 and 1116.
 
 ## Phase 1: server

@@ -1,0 +1,106 @@
+# Results of the gate
+
+This file records what the tasks of the [gate](ROADMAP.md#gate-prototype) measured. The
+prototypes ran on generated data and are not in the repository. A figure with a range comes
+from three runs unless the text says otherwise.
+
+Two kinds of device were used. The workstation is a Linux machine with many cores, and its
+browsers ran without a window. The laptop has an Apple Silicon processor and 16 GB of memory.
+
+## State of the rows
+
+| Row | State | Result |
+| --- | --- | --- |
+| First load of 100,000 items, 3 minutes | Passed | 33 to 43 seconds in Chrome 158 on the laptop. 35, 37 and 110 seconds in Firefox 162 |
+| Opening the list after that, 1 second | Passed | 0.49 to 0.65 seconds in Chrome, 0.53 to 0.63 seconds in Firefox |
+| Memory that the client adds, 1 GB | Passed | 0.30 to 0.39 GB in Chrome, 0.14 to 0.29 GB in Firefox, at the peak of the load |
+| Stored bytes, 2 GB | Passed | 0.5 GB |
+| A start without "Remember this device", 10,000 items, 30 seconds | Open | About 3 seconds on the workstation in Chromium. Not run on the laptop |
+| The same copies on one phone | Open | Not run. The phone was used for the tabs only |
+| A full disk and refused persistent storage | Open | A full disk passed in Chromium. Firefox and a refusal were not run |
+| Annotations on PDF.js | Passed | See below |
+| The four rows on the server | Open | Task 1107 |
+| Faults | Open | Task 1108 |
+
+The run of 110 seconds in Firefox is not explained. Calls between JavaScript and WebAssembly
+are suspected. A real client inserts a page in one call, which the prototype did not.
+
+Memory is the memory of all processes of the browser at the peak of the load, less the
+same before the load. The owner chose this meaning, because the whole browser depends on
+what else is open.
+
+## 1102: the local database
+
+The owner chose SQLite in WebAssembly on the origin private file system through the pool
+of synchronous access handles, one row for each cell, and one tab that owns the database.
+
+Measured on the workstation with 100,000 items:
+
+| Store | First load, Chromium 156 | List, Chromium | First load, Firefox 157 | List, Firefox |
+| --- | --- | --- | --- | --- |
+| The choice | 38 s | 0.33 s | 43 s | 0.65 s |
+| TanStack DB with SQLite persistence | 66 to 67 s | 3.7 to 3.9 s | 250 to 253 s | 6.4 to 6.8 s |
+| IndexedDB, one entry for each cell | 139 to 146 s | 1.06 to 1.46 s | 96 to 97 s | 0.27 s |
+| SQLite that locks through web locks | 52 to 53 s | Not measured | Not finished in 10 minutes | Not measured |
+
+IndexedDB added about 1.3 GB of memory in Firefox. PGlite was rejected without a
+measurement, as [ADR 1007](adr/1007-web-and-desktop-client.md#alternatives) says.
+
+Edits that were reported as saved:
+
+- The browser was killed ten times in each of Chromium and Firefox during edits. No
+  reported edit was missing afterwards.
+- With a full disk in Chromium the failed edits were reported as failed, and the reported
+  ones were kept.
+- Three tabs edited while the owning tab was closed ten times. None of 5,253 reported
+  edits was missing in Chromium and none of 2,707 in Firefox. The next tab took over in at
+  most 0.05 seconds in Chromium and 0.24 seconds in Firefox.
+
+On an iPhone with Firefox, which runs on WebKit there, one run each:
+
+- The phone stopped the owning tab when a second tab hid it. For 150 seconds the tab in
+  front could save nothing. No reported edit was lost.
+- When a hidden tab gives up the lock at once, the tab in front owned the database within
+  0.3 seconds each time. None of 25,857 reported edits was missing.
+- While the browser was in the background, no tab could write.
+
+Not covered: Safari itself, the copy of 100,000 items on the phone, and tabs of an old and a
+new version of the client together. Whether a hidden tab on a computer should keep the lock
+until another tab asks is decided with task 1202.
+
+## 1103: annotations on PDF.js
+
+Highlight, underline, note, text, image area and ink kept their place on three PDFs at three
+zoom levels and four rotations after a reload, in Chromium 156 and Firefox 157 on the
+workstation. Seventeen text annotations made by Zotero's reader differed by at most
+0.0005 points across and 1.8 points down. A highlight across two pages works. The content
+security policy reported no violation.
+
+The text layer that PDF.js draws is off by up to 8 points inside a line, and a selection in
+a rotated page starts at the beginning of the document in Firefox. The trial therefore takes
+the position of each glyph from the operator list of PDF.js. That is not a stable interface,
+so the version of PDF.js is pinned and the trial runs again at each update.
+
+Not covered: vertical text and text from right to left, scans without text, touch, changing
+and deleting an annotation, and storing them in the local database.
+
+## 1104 and 1105: the models
+
+[ADR 1002](adr/1002-commands-and-change-feed.md#verification) and
+[ADR 1004](adr/1004-files-in-the-bucket.md#consequences) say what the models cover. They
+found four gaps in the plan, which the documents now close:
+
+- A command that builds on one that was put aside goes aside with it.
+- An edit whose base is a command that was replaced or put aside is a conflict on the
+  device at once.
+- A late answer for a purged record brings no value back.
+- A restore into the same bucket waits until the last signed form has expired and its
+  upload has ended. Otherwise an object could stay in the bucket for ever.
+
+The check of the models takes 24 minutes on the workstation.
+
+## 1106: SHA-256 in the bucket
+
+The pinned RustFS checks SHA-256 in a signed form.
+[ADR 1004](adr/1004-files-in-the-bucket.md#decision) has the details and the decision that
+followed.

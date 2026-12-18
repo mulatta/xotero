@@ -78,7 +78,7 @@ plan and need no server.
 | --- | --- | --- |
 | First load of 100,000 items on a laptop, Chromium and Firefox | 3 minutes | Binary format or a prepared snapshot |
 | Opening the list after that | 1 second | Another local schema |
-| Client memory and stored bytes with 100,000 items | 1 GB and 2 GB | Another local schema |
+| Memory that the client adds to the browser, and stored bytes, with 100,000 items | 1 GB and 2 GB | Another local schema |
 | A start without "Remember this device", 10,000 items | 30 seconds | Another rule for shared computers |
 | The same copies on one phone | A hint, no limit | The owner decides whether the feed needs a filter before phase 1 |
 | A full disk and a browser that refuses persistent storage | No edit is reported as saved and then missing | Offline editing only on the desktop |
@@ -90,7 +90,8 @@ plan and need no server.
 | Faults: loss, repetition and reordering, two tabs, server and client killed at random | No lost edit, equal copies at the end | Back to the model |
 
 The owner confirms limits and devices before the runs. Each figure comes from at least
-three runs and is recorded with its spread, the device and the browser version.
+three runs and is recorded with its spread, the kind of device and the major version of
+the browser. [GATE.md](GATE.md) holds the results.
 
 A row passes within its limit. If it misses, the fallback is built and the row runs again,
 or the owner changes the scope or the limit in writing. The gate is passed when every row
