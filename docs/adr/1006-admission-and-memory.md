@@ -68,9 +68,18 @@ The [prototype of the gate](../GATE.md#1107-the-server) kept the proposed limits
 what the total still needs:
 
 - The allocator has to return freed memory, or resident memory passes the total while the
-  reserves stay within it. A fixed threshold for large blocks did this in the prototype.
-  Another allocator may do as well.
-- The buffers that a database connection keeps after a large request have to come off the
-  total, or be given back.
-- The reserve for each kind of work. The prototype used 64 MiB for a request of commands,
-  16 MiB for a page, 1 MiB for a search and 24 MiB for the text of a file of at most 4 MiB.
+  reserves stay within it. Proposed: the allocator of the C library with its threshold
+  for large blocks fixed at 128 KiB, set by the server when it starts. jemalloc and
+  mimalloc kept more memory in the prototype, or did less work when they kept less.
+- A large value must not travel in the message that binds a statement, because the
+  driver holds that message twice and its connection keeps the buffers. Proposed: values
+  of 256 KiB and more go to the database by `COPY` in slices. A connection then keeps
+  1.5 MiB and no longer 44 MiB, and a request of commands needs 24 MiB and no longer 64 MiB.
+- The total then has to cover the reserves, 8 MiB for the idle server and 1.5 MiB for each
+  connection of the pool.
+- The reserve for each kind of work. The prototype used 24 MiB for a request of commands,
+  24 MiB for a page, 1 MiB for a search and 24 MiB for the text of a file of at most 4 MiB.
+
+The prototype used another database driver than the server will. The figures for a
+connection have to be measured again there. Task 1118 does that under more accounts than
+fit the total.

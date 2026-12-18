@@ -21,7 +21,7 @@ The owner confirms the limits and the devices first.
 | 1108 | Faults between 1102 and 1107 | 1107 | The row on faults has passed |
 | 1109 | Change the series after the results. The owner decides the scope and the series as a whole | 1102 to 1108 | The status of every ADR is set, and the replaced ones are marked |
 
-1101 to 1106 are done, and of 1107 everything but the files. [GATE.md](GATE.md) holds the results. 1102 comes before 1107, because it can stop the plan and costs less. Nothing below
+1101 to 1107 are done, and [GATE.md](GATE.md) holds the results. The prototype of 1107 has no files: its rows passed without them, and the model and the bucket test cover their rules until task 1114. 1102 comes before 1107, because it can stop the plan and costs less. Nothing below
 starts before 1109, except 1111 and 1116.
 
 ## Phase 1: server
@@ -36,7 +36,7 @@ starts before 1109, except 1111 and 1116.
 | 1115 | Lookup, conversion and export through two translation processes, with waiting for a slot | 1113 | Hostile answers are refused |
 | 1116 | RustFS answers a refused form with the right error | Nothing | Patched in Nix, or the reason against it is recorded |
 | 1117 | Permissions and limits for every route | 1114, 1115 | Every cell of the table in [ADR 1005](adr/1005-accounts-and-devices.md#decision) has a test |
-| 1118 | Reserves from one total, and the test of the worst request, page, search and export | 1114, 1115 | The test fails when a limit is raised alone |
+| 1118 | Reserves from one total, and the test of the worst request, page, search and export | 1114, 1115 | The test fails when a limit is raised alone, and when more accounts than fit push resident memory above the total |
 | 1119 | `xotero restored`, the mark in the bucket, the documentation | 1114 | A restore into a second database and bucket passes with a scripted client, and no object is left without a row |
 
 1114 and 1115 do not depend on each other.

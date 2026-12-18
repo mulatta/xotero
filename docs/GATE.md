@@ -150,8 +150,26 @@ The total needs two things that the plan does not name yet:
   16 accounts and 1,986 MiB with 32, above the total, although the reserves stayed within
   it. The allocator kept freed memory. With its threshold for large blocks fixed, 32
   accounts peaked at 1,047 MiB. Each of these is one run.
-- A database connection keeps its buffers after a large request, up to 38 MiB. That memory
-  outlives the reserve of the request and has to come off the total.
+- A database connection keeps its buffers after a large request, up to 44 MiB. That memory
+  outlives the reserve of the request.
+
+A second round tried four allocators and four ways to treat the buffers under 8, 16 and 32
+accounts. The best was the allocator of the C library with its threshold for large blocks
+fixed, and values of 256 KiB and more sent by `COPY`:
+
+| Accounts | Resident memory before | With both changes |
+| --- | --- | --- |
+| 8 | 1,384 MiB, 1,375 to 1,491 | 246 MiB, 244 to 252 |
+| 16 | 1,753 MiB, 1,601 to 1,882 | 451 MiB, 448 to 456 |
+| 32 | 1,765 MiB, 1,670 to 1,851 | 713 MiB, 707 to 720 |
+
+Each figure is the median of five runs of 30 seconds. With 32 accounts the server then held
+30 MiB half a minute after the load and no longer 1,415 MiB, no request waited for a
+reserve, and the request of 100 commands took as long as before. jemalloc peaked at
+1,366 MiB and mimalloc at 1,742 MiB. With a total set to the reserves and 32 MiB more, 32
+accounts peaked at 536 MiB under a total of 800 MiB in five runs.
+[ADR 1006](adr/1006-admission-and-memory.md#open) proposes the rule. Runs of hours and the
+driver of the real server were not measured.
 
 What the documents do not limit yet, with the values that the prototype used: the text of
 a file (4 MiB, because the database needs about 21 times the text to index it), the
