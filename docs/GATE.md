@@ -16,7 +16,7 @@ browsers ran without a window. The laptop has an Apple Silicon processor and 16 
 | Memory that the client adds, 1 GB | Passed | 0.30 to 0.39 GB in Chrome, 0.14 to 0.29 GB in Firefox, at the peak of the load |
 | Stored bytes, 2 GB | Passed | 0.5 GB |
 | A start without "Remember this device", 10,000 items, 30 seconds | Passed | 3.2 to 3.3 seconds in Chromium 156 and 2.8 to 2.9 seconds in Firefox 157, on the workstation |
-| The same copies on one phone | Left out | The owner left it out. The row is a hint without a limit, and phones come after beta. The phone was used for the tabs only |
+| The same copies on one phone | Done, a hint | One run on an iPhone in Firefox: first load 28 seconds, list 0.44 seconds, 0.5 GB stored. The browser did not grant persistent storage |
 | A full disk and refused persistent storage | Passed | Failed edits were reported as failed and the reported ones were kept, in Chromium and in Firefox. A refusal passed in Firefox |
 | Annotations on PDF.js | Passed | See below |
 | The worst request, page and search, 128 MiB each | Passed | 53 MiB for a request, 18 MiB for a page, 65 MiB for the text of a file |
@@ -71,8 +71,12 @@ On an iPhone with Firefox, which runs on WebKit there, one run each:
   0.3 seconds each time. None of 25,857 reported edits was missing.
 - While the browser was in the background, no tab could write.
 
-Not covered: Safari itself, the copy of 100,000 items on the phone, and tabs of an old and a
-new version of the client together. Whether a hidden tab on a computer should keep the lock
+The copy of 100,000 items was loaded on the same phone once. The first load took 28
+seconds, of which 15 were the download and 12 the writing. The list opened again in 0.44
+seconds. The copy took 0.5 GB of a quota of 41 GB, and the browser did not grant persistent
+storage. Memory was not measured.
+
+Not covered: Safari itself, and tabs of an old and a new version of the client together. Whether a hidden tab on a computer should keep the lock
 until another tab asks is decided with task 1202.
 
 ## 1103: annotations on PDF.js

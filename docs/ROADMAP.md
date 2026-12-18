@@ -142,7 +142,7 @@ Due later, and open until then:
 | --- | --- | --- |
 | Memory and size over days | 1502 | The long load of beta |
 | Safari was not run | 1512 | The tabs and the storage in Safari |
-| The phone ran once, in Firefox, and no copy of 100,000 items was loaded on it | 1601 | Safari on a phone, and the copy. See the decision below |
+| The phone ran once, in Firefox, without persistent storage and without a figure for memory | 1601 | Safari on a phone, the copy with its memory, and what the browser does to storage that it did not promise to keep |
 
 Two risks have no task, and the owner takes them with the acceptance. A condition can
 fail after task 1110 has deleted the first generation. The last revision before the
