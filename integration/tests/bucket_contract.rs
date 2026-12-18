@@ -16,6 +16,9 @@ const BODY: &[u8] = b"attachment body A";
 const BODY_MD5: &str = "WySG+9NP2m8W7QA98A0YZw==";
 const OTHER: &[u8; BODY.len()] = b"attachment body B";
 const OTHER_MD5: &str = "SR7SVXD2Fw11ZcBfQhoVRw==";
+const BODY_SHA256: &str = "iPATGQF/+YLDmpcSwN1nzZ94zNC8dLSVfZVSFHQjzKs=";
+const OTHER_SHA256: &str = "CbyHhPx0jC67jAa+bO3wbj0KrhgZrQEDJnwDEaMlsaY=";
+const SHA256_FIELD: &str = "x-amz-checksum-sha256";
 const KEY: &str = "object";
 const BOUNDARY: &str = "bucket-contract";
 
@@ -27,6 +30,14 @@ struct Upload {
 
 impl Upload {
     async fn new(case: &str, ttl: u64) -> Self {
+        Self::with_digest(case, ttl, "Content-MD5", BODY_MD5).await
+    }
+
+    async fn sha256(case: &str) -> Self {
+        Self::with_digest(case, 300, SHA256_FIELD, BODY_SHA256).await
+    }
+
+    async fn with_digest(case: &str, ttl: u64, field: &str, digest: &str) -> Self {
         let endpoint = Services::shared().await.s3_endpoint();
         let name = format!("bucket-contract-{case}");
         let bucket = Bucket::new(endpoint, &name);
@@ -45,10 +56,7 @@ impl Upload {
         let policy = s3::PostPolicy::new(expiry)
             .condition(Field::Key, Value::Exact(KEY.into()))
             .unwrap()
-            .condition(
-                Field::Custom("Content-MD5".into()),
-                Value::Exact(BODY_MD5.into()),
-            )
+            .condition(Field::Custom(field.into()), Value::Exact(digest.into()))
             .unwrap()
             .condition(Field::ContentLengthRange, Value::Range(size, size))
             .unwrap()
@@ -222,4 +230,44 @@ async fn same_policy_stores_matching_body_again() {
     assert_eq!(upload.send(BODY).await, StatusCode::CREATED);
     upload.assert_stored().await;
     assert_ne!(upload.head().await.last_modified.unwrap(), first);
+}
+
+#[tokio::test]
+async fn matching_body_is_stored_with_its_sha256() {
+    let upload = Upload::sha256("sha256-match").await;
+    assert_eq!(upload.send(BODY).await, StatusCode::CREATED);
+    upload.assert_stored().await;
+    assert_eq!(
+        upload.bucket.sha256(KEY).await.as_deref(),
+        Some(BODY_SHA256)
+    );
+}
+
+#[tokio::test]
+async fn wrong_body_sha256_is_rejected_without_storing() {
+    let upload = Upload::sha256("sha256-wrong-body").await;
+    let status = upload.send(OTHER).await;
+    assert!(status.is_client_error(), "{status}");
+    assert!(!upload.bucket.contains(KEY).await);
+}
+
+#[tokio::test]
+async fn sha256_field_different_from_policy_is_rejected_without_storing() {
+    let mut upload = Upload::sha256("sha256-wrong-field").await;
+    upload
+        .post
+        .fields
+        .insert(SHA256_FIELD.into(), OTHER_SHA256.into());
+    let status = upload.send(OTHER).await;
+    assert!(status.is_client_error(), "{status}");
+    assert!(!upload.bucket.contains(KEY).await);
+}
+
+#[tokio::test]
+async fn missing_sha256_field_is_rejected_without_storing() {
+    let mut upload = Upload::sha256("sha256-missing-field").await;
+    upload.post.fields.remove(SHA256_FIELD).unwrap();
+    let status = upload.send(BODY).await;
+    assert!(status.is_client_error(), "{status}");
+    assert!(!upload.bucket.contains(KEY).await);
 }

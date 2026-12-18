@@ -100,11 +100,37 @@ impl Bucket {
         Some(hex(&digest.finalize()))
     }
 
+    pub async fn sha256(&self, key: &str) -> Option<String> {
+        let response = self
+            .send_with(
+                Method::HEAD,
+                Some(key),
+                &[],
+                &[("x-amz-checksum-mode", "ENABLED")],
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "HeadObject {key:?}");
+        let digest = response.headers().get("x-amz-checksum-sha256")?;
+        Some(digest.to_str().expect("checksum is ASCII").to_owned())
+    }
+
     async fn send(
         &self,
         method: Method,
         key: Option<&str>,
         query: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> reqwest::Response {
+        self.send_with(method, key, query, &[], body).await
+    }
+
+    async fn send_with(
+        &self,
+        method: Method,
+        key: Option<&str>,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> reqwest::Response {
         let host = self.endpoint.trim_start_matches("http://");
@@ -120,9 +146,23 @@ impl Bucket {
         let query = query.join("&");
         let (date, time) = amz_time(SystemTime::now());
         let payload = hex(&Sha256::digest(&body));
-        let canonical = format!(
-            "{method}\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{payload}\nx-amz-date:{time}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload}"
-        );
+        let mut signed = vec![
+            ("host", host),
+            ("x-amz-content-sha256", payload.as_str()),
+            ("x-amz-date", time.as_str()),
+        ];
+        signed.extend_from_slice(headers);
+        signed.sort_unstable();
+        let names = signed
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(";");
+        let lines: String = signed
+            .iter()
+            .map(|(name, value)| format!("{name}:{value}\n"))
+            .collect();
+        let canonical = format!("{method}\n{path}\n{query}\n{lines}\n{names}\n{payload}");
         let scope = format!("{date}/{S3_REGION}/s3/aws4_request");
         let string_to_sign = format!(
             "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
@@ -138,14 +178,17 @@ impl Bucket {
             "" => format!("{}{path}", self.endpoint),
             query => format!("{}{path}?{query}", self.endpoint),
         };
-        reqwest::Client::new()
-            .request(method, url)
+        let mut request = reqwest::Client::new().request(method, url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request
             .header("x-amz-content-sha256", &payload)
             .header("x-amz-date", &time)
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential={S3_ACCESS_KEY}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+                    "AWS4-HMAC-SHA256 Credential={S3_ACCESS_KEY}/{scope}, SignedHeaders={names}, Signature={signature}"
                 ),
             )
             .timeout(Duration::from_secs(30))
