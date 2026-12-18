@@ -124,61 +124,126 @@ whole-item documents do not allow.
 
 ## Verification
 
-[A model](../../spec/sync.qnt) runs two clients against the server over a
-network that loses and repeats messages and lets requests overtake each other.
-A user may edit from any value that their client ever showed, which stands for
-editors left open. The model states eight properties.
+[A model](../../spec/sync.qnt) runs two clients against the server over a network that
+loses and repeats messages. A user may edit from any value that their client ever
+showed, which stands for editors left open. The model has the rule of the ticket with
+the clocks of both sides, a restore, commands put aside, a second record with a parent,
+and a note whose text the feed leaves out. It states thirteen properties.
 
-- No command applies twice.
+- No command is decided twice in one history of the server.
+- A command whose outcome the server holds is never called expired.
+- A valid command that builds on no `early` one is decided when it arrives.
 - No write replaces a value that its user was not looking at.
-- Every edit is waiting, put aside, replaced by its own user, refused on the
-  device or decided, and the client is told the true decision.
+- Every edit stays in the log of its client with its text. One that the client holds as
+  applied or refused was decided so by the server, and one that was replaced was never
+  applied.
+- The server decides no command while one that it builds on still waits at its client.
+- A client does not hold a command as waiting or expired when its copy, a later command
+  of its own or an answer that it received shows that the command was applied.
+- The value that a client shows for an applied command has the version that the server
+  holds at that number.
 - A copy is complete up to its number.
-- A client never shows less than a saved change of its own, unless a restore or a
-  purge undid that change.
-- A command whose version the cell still holds is never answered with a conflict,
-  even after the server forgot its outcome.
-- No command is refused only because the server has not decided the one it builds
-  on.
-- A client that knows of a purge shows nothing else of the record.
+- A client never shows less than a saved change of its own, unless a restore or a purge
+  undid that change.
+- A copy holds the text of a large note that its own client wrote.
+- A client that knows of a purge shows nothing else of the record, and no waiting edit
+  of it.
+- No live record is inside a purged one.
 
-The base check makes the first two true by itself. The others depend on how the
-rules work together.
+The base check makes the first and the fourth true where time plays no part. The others
+depend on how the rules work together. One more property says that the copies become
+equal once edits stop.
 
-The Nix check searches every state of small instances: two cells, purge, creation
-with forgotten outcomes, equal values, forgotten outcomes, and commands put aside.
-The copies become equal once edits stop in an instance with one edit for each
-client. TLC was also run by hand on larger instances with replaced commands, parts
-of an outbox, commands put aside and creation, and on convergence with purges and
-with commands put aside. It searched every state and found no violation. Restores
-and answers that overtake each other are sampled, as is one instance that allows
-everything at once. An earlier form of the model with one restore was searched in
-full. Convergence after a restore was not checked.
+Each of [the instances](../../spec/sync_instances.qnt) allows one case, because TLC
+cannot search the model with every case at once. The Nix check searches every state of
+these twenty-three and finds no violation.
 
-Twenty-four more instances and one test drop a rule, and the check expects each to break a
-property.
+| Instance | Case | States |
+| --- | --- | --- |
+| `syncPages` | two cells and pages of the feed | 71,268 |
+| `syncConverges` | one edit for each client, with convergence | 21,668 |
+| `syncRecords` | a purge against an edit | 51,812 |
+| `syncCreation` | a creation put aside with an edit of the new record | 63,850 |
+| `syncEqual` | two clients set the same value | 21,668 |
+| `syncEqualEdit` | an edit on a value that was applied as equal | 100,186 |
+| `syncAside` | a command put aside and one that builds on it | 62,794 |
+| `syncAsideConverges` | the same, with convergence | 31,965 |
+| `syncOvertake` | an answer or a page delivered before an earlier one | 217,098 |
+| `syncRestore` | a restore, with convergence | 14,793 |
+| `syncRestoreTwoEdits` | a restore with two edits | 60,703 |
+| `syncTwoRestores` | two restores with an edit between them | 353,901 |
+| `syncTickets` | the ticket, a client clock that is off, a server clock that goes back | 71,020 |
+| `syncTicketsRestore` | the ticket with a restore | 463,622 |
+| `syncExpired` | an expired command and an edit that builds on it | 392,045 |
+| `syncLateAnswer` | an answer that comes after `expired` | 6,638 |
+| `syncEarly` | an `early` command and an edit on it that sets the old value back | 94,924 |
+| `syncFamily` | a child created against the purge of its parent | 139,524 |
+| `syncFamilyMoved` | a child moved against the purge | 131,332 |
+| `syncFamilyCreation` | a child created in a record whose creation was put aside | 184,362 |
+| `syncNote` | the text of a large note after an edit | 98,308 |
+| `syncNotePurge` | the text after a purge | 173,764 |
+| `syncNoteRestore` | the text after a restore | 22,390 |
 
-Writing the model down found three gaps, which [the API](../API-NEXT.md) now closes. A
+The copies become equal in `syncConverges`, `syncRestore` and `syncAsideConverges`.
+The property assumes that a request which is sent again and again is received and
+answered at some time, and that a client does not put off for ever a step that stays
+possible. In `syncAsideConverges` the network loses messages and does not repeat them.
+With repeats the model can deliver the answer to an old request for ever in place of the
+one that the client waits for. That comes from the one place that the model has for an
+answer, not from a rule.
+
+Nine larger instances are sampled and not searched: `syncTwoEdits`,
+`syncTwoEditsPages`, `syncRecordsTwoFields`, `syncCreationTwo`, `syncEqualTexts`,
+`syncReplace`, `syncParts`, `syncAsideTwo`, and `syncEverything`, which allows every
+case at once. A sample is 5,000 runs of 40 steps, and 10,000 for the last one.
+TLC searched five of them in full by hand, which takes four to seven minutes each:
+`syncTwoEdits` and `syncParts` with 2,194,982 states, `syncReplace` with 1,913,564,
+`syncCreationTwo` with 1,301,882 and `syncAsideTwo` with 5,106,698. A part that begins
+with the oldest command is a request that the client sent before, and the network
+repeats requests, so `syncParts` adds no state. `syncTwoEditsPages`,
+`syncRecordsTwoFields` and `syncEqualTexts` did not end in fifteen minutes each. By
+hand TLC also searched larger forms of the instances with a restore, with answers that
+overtake, with an expired and with an `early` command, of 0.7 to 3 million states each.
+It found no violation.
+
+For each searched instance the check also shows that it reaches its case, with a trace
+or with a sample.
+
+[Fifty-one more instances](../../spec/sync_variants.qnt) and two tests each drop a
+rule, and the check expects each to break a property.
+One rule of the model has no such instance: that the text of a note is stored only when
+its answer has the epoch of the copy. A version is the id of one command, and a command
+has one text, so the version decides alone. TLC searched two instances without the rule,
+of 22,390 and 13,218,723 states, and found no violation.
+
+[A small model](../../spec/tickets.qnt) has the rule of the ticket alone, over a longer
+time. TLC searched all of its 328,579 states, and all 2,011,847 with a restore. No
+command is decided twice in one history, none is called expired while its outcome is
+known, and a valid command is accepted. Six variants each break one of the three: no
+expiry, an outcome kept only as long as the command is valid, no check for a time ahead
+of the clock, the expiry checked before the remembered outcome, a server that trusts a
+clock that went back, and no day of tolerance.
+
+Writing the model down found three gaps, which [the API](../API-NEXT.md) closes. A
 command that builds on one put aside has to go with it. An edit of a text that the
-server never received is a conflict on the device. An answer that arrives after the purge
-of its record must not bring a value back.
+server never received is a conflict on the device. An answer that arrives after the
+purge of its record must not bring a value back.
 
-The rule that a command expires is not in this model yet, which still lets the
-server forget an outcome and decide the command again.
-[A small model of its own](../../spec/tickets.qnt) has the clocks, the day of
-tolerance, the time for which an outcome is kept, and a server clock that goes back. TLC
-searched all of its 277,255 states and found no command that is decided twice and no
-command called expired while its outcome is known. Five variants each break one of the
-two: no expiry, an outcome kept only as long as the command is valid, no check for a
-time ahead of the clock, the expiry checked before the remembered outcome, and a server
-that trusts a clock that went back. The small model has no restore, no answers and no
-queue, and does not show that a valid command is accepted. Task 1120 moves the rule
-into the model above, adds those, and takes out what the rule makes impossible.
+Extending the model found five rules that the API had left open and now states. The
+model holds each one, and the instance without it breaks a property. A command also builds on the one
+that creates its record or the parent that it names. Commands that were put aside go
+out oldest first, and one that builds on another waits for its outcome. A client that
+learns of a purge shows no waiting edit of the record. A client keeps the text of a
+large note of its own when the feed delivers the entry without it. A creation or a move
+into a purged record is refused, and so is the purge of a record that has a child.
 
-The model does not show that the API as a whole is right. It leaves out
-permissions, limits, more than one record, parents and the trash.
-[The file protocol](../../spec/uploads.qnt) has a model of its own. The
-prototype has to test these points.
+The model does not show that the API as a whole is right. It leaves out permissions,
+limits, a command on several cells other than a creation and a purge, more than two
+records, the purge of a child, the trash, an id that is used for two commands, and time
+together with convergence. It counts three units of time where the API has 90 days and
+one where the API has a day.
+[The file protocol](../../spec/uploads.qnt) has a model of its own. The prototype has
+to test these points.
 
 ## Consequences
 
@@ -188,9 +253,8 @@ prototype has to test these points.
 - An operator who restores a backup has to follow
   [ADR 1008](1008-restore-across-database-bucket-and-clients.md). A restore
   without a new epoch can hide changes from clients.
-- Writing a new version for an equal value would be wrong. A review found the case: a
-  forgotten command that is repeated would become the version of a value that someone
-  else had set, and a later command that builds on it would overwrite that person.
+- Writing a new version for an equal value would be wrong. The person who had set the
+  value first would get a conflict on their next edit, although the value never changed.
 - A user with several waiting edits of one cell gets a conflict for all of them
   if the first is refused. The client shows only the last text.
 - Commands on one library run one after another. The lock is held for a batch,

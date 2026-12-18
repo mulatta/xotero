@@ -108,7 +108,8 @@ found four gaps in the plan, which the documents now close:
 - A restore into the same bucket waits until the last signed form has expired and its
   upload has ended. Otherwise an object could stay in the bucket for ever.
 
-The check of the models takes 24 minutes on the workstation.
+The check of the models takes 24 minutes on the workstation, and 25 minutes after task
+1120 extended them.
 
 ## 1107: the server
 

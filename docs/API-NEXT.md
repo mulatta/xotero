@@ -148,6 +148,11 @@ Authorization: Bearer <access token>
 A change of the item type removes nothing. A field that the new type does not
 use stays stored and is not shown. A purge is the only command that destroys
 data. The server computes the same digest and answers `conflict` when it differs.
+A purge of a record that has a child is `conflict` too. A creation or a move whose
+parent is purged or absent is `gone`.
+
+A command builds on another when it names it as its base or in its digest, or when the
+other one creates the record that it changes or the parent that it names.
 
 ### How the server decides
 
@@ -242,7 +247,8 @@ know, and shows the text as expired.
   others go on. It may still have been applied, or the server may only have been ill.
   So the client sends a command that it put aside after `500` again alone at an interval.
   It sends every command that it put aside again after an update of either side, and
-  stores the outcome when it comes.
+  stores the outcome when it comes. It sends a command that builds on another one put
+  aside only after that one has its outcome.
 - The client makes the id of a command from its clock, corrected by the difference to
   the server's clock that it saw at its last contact. It shows the age of the oldest edit
   that has no outcome yet, sent or not, and warns the user before one expires. It takes
@@ -323,7 +329,8 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   server reads cells until the page is full and not beyond.
 - The first entry of a record also names the account that created it and the time.
 - A purged record appears as one cell, `purged`. The client drops its other cells, its own
-  applied values among them. An answer that arrives later for another cell of that
+  applied values among them, and shows no waiting edit of the record, which stays in the
+  outbox until its answer. An answer that arrives later for another cell of that
   record adds no value.
 - The client applies a page and moves its cursor to `through` in one local
   transaction. It ignores a page with another epoch, or whose `after` is not its
@@ -335,7 +342,8 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   `GET /v1/libraries/{library}/notes/{note}/text` returns it with its version and the
   epoch. The client stores the text only if the copy still holds that version of the cell
   in that epoch, and asks again otherwise. The note cannot be edited until its text has
-  arrived.
+  arrived. When the entry names a command of this client as the version, the client
+  stores the text of that command and does not ask for it.
 - A client that meets a kind of record or cell it does not know keeps it
   unread. After an update of the client it loads the library again.
 - A first load reads from `after=0`. The client shows the library when it has
