@@ -370,7 +370,8 @@ not attached yet, until the user dismisses them.
 
 ## Open questions
 
-- Whether the bucket can check SHA-256 instead of MD5. See ADR 1004.
+- Whether files are named by SHA-256 instead of MD5. The pinned RustFS can check it.
+  See ADR 1004.
 - How a server notices a restore after which no new epoch was written. See ADR 1008.
 - Renaming a tag on many items. One command may not change many records, so the
   client would send one for each item.

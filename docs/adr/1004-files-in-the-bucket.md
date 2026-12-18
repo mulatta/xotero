@@ -71,7 +71,11 @@ Changed:
 
 ## Open
 
-- Whether the bucket can check SHA-256 in a signed form. It would end the cheap
-  collisions. RustFS has to be tested for it.
+- Whether objects are named and checked by SHA-256, which would end the cheap
+  collisions. The pinned RustFS can do it. It refuses a signed form whose
+  `x-amz-checksum-sha256` field differs from the policy or from the bytes, stores
+  nothing then, and returns the digest of a stored object on `HEAD`
+  ([test](../../integration/tests/bucket_contract.rs)). Other S3 servers were not
+  tested. Task 1109 decides.
 - The lifetime of the form and the longest time of an upload, which set the wait
   before a deletion. They have to be measured with the new client.
