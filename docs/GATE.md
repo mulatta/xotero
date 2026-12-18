@@ -16,8 +16,8 @@ browsers ran without a window. The laptop has an Apple Silicon processor and 16 
 | Memory that the client adds, 1 GB | Passed | 0.30 to 0.39 GB in Chrome, 0.14 to 0.29 GB in Firefox, at the peak of the load |
 | Stored bytes, 2 GB | Passed | 0.5 GB |
 | A start without "Remember this device", 10,000 items, 30 seconds | Passed | 3.2 to 3.3 seconds in Chromium 156 and 2.8 to 2.9 seconds in Firefox 157, on the workstation |
-| The same copies on one phone | Open | Not run. The phone was used for the tabs only |
-| A full disk and refused persistent storage | Open | A full disk passed in Chromium, and a refusal passed in Firefox. A full disk in Firefox was not run |
+| The same copies on one phone | Left out | The owner left it out. The row is a hint without a limit, and phones come after beta. The phone was used for the tabs only |
+| A full disk and refused persistent storage | Passed | Failed edits were reported as failed and the reported ones were kept, in Chromium and in Firefox. A refusal passed in Firefox |
 | Annotations on PDF.js | Passed | See below |
 | The worst request, page and search, 128 MiB each | Passed | 53 MiB for a request, 18 MiB for a page, 65 MiB for the text of a file |
 | Eight accounts at once, 1.5 GiB | Passed | 1,404 MiB at the peak, 1,327 to 1,448 in five runs. See below for what it needs |
@@ -54,8 +54,9 @@ Edits that were reported as saved:
 - The browser was killed ten times in each of Chromium and Firefox during edits. No
   reported edit was missing afterwards.
 - With a full disk in Chromium the failed edits were reported as failed, and the reported
-  ones were kept. The trial has no way yet to limit the storage of Firefox, so a full disk
-  was not tried there.
+  ones were kept. Firefox ran with its profile on a file system of 220 MB. In each of three runs
+  the store refused after 62 MiB more, 470 of 500 edits were reported as failed, and the
+  30 reported ones were there after a restart.
 - Firefox was killed ten times after it had refused persistent storage. None of 605
   reported edits was missing.
 - Three tabs edited while the owning tab was closed ten times. None of 5,253 reported

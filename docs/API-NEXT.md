@@ -206,7 +206,9 @@ user sees a conflict that needs no action. It cannot undo a later change.
   the oldest command in the outbox.
 - The client stores an answer in one local transaction: it removes the commands
   from the outbox, and keeps applied values and refused texts.
-- A refused text goes to a local list until the user decides. Keeping one's own
+- A refused text goes to a local list until the user decides. The screen then shows the
+  value of the server for that cell, with a mark that a text of one's own is kept. It does
+  the same for a text that was put aside. Keeping one's own
   version is a new command whose base is the version that was shown beside it.
 - When a request fails with `400`, `413` or three times in a row with `500`, the client
   sends its commands one at a time. A command that fails alone, with `500` three times
@@ -386,8 +388,6 @@ not attached yet, until the user dismisses them.
   client would send one for each item.
 - How long an offline client may have been away before its commands are refused as too
   old, beyond the 90 days for which outcomes are known.
-- What the screen shows for a cell after its command was refused or put aside: the copy,
-  or the refused text with a mark.
 - Limits for the text of a file, for the results of a search and for the length of a field
   or tag name. The [prototype](GATE.md#1107-the-server) used 4 MiB, 1,000 and 1,024 bytes.
 - The size of a browser's copy of a large library. See
