@@ -1,8 +1,9 @@
 # ADR 1007: One client for web and desktop on a local database
 
-- Status: Proposed
+- Status: Accepted on conditions on 2026-12-18. The
+  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
 - Date: 2026-12-17
-- Replaces, once accepted: [ADR 0002](0002-web-library-client.md) and
+- Replaces: [ADR 0002](0002-web-library-client.md) and
   [ADR 0004](0004-web-library-boot-page.md)
 
 ## Context

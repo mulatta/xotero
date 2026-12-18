@@ -1,11 +1,13 @@
 # ADR 1000: Leave the Zotero API and build an offline client
 
-- Status: Proposed
+- Status: Accepted on conditions on 2026-12-18. The
+  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
 - Date: 2026-12-17
 
 The ADRs from 1000 on describe the second generation of xotero. They are one
-proposal and are accepted or rejected together. Until then, and for the old code
-until it is deleted, the ADRs below 1000 hold.
+series and were accepted together. If a condition of the acceptance fails, the owner
+decides again about the ADR that it belongs to. For the old code, until task 1110 deletes
+it, the ADRs below 1000 hold.
 
 ## Context
 

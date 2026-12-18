@@ -1,8 +1,9 @@
 # ADR 1006: Work waits by account, and limits on counts bound memory
 
-- Status: Proposed
+- Status: Accepted on conditions on 2026-12-18. The
+  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
 - Date: 2026-12-17
-- Replaces, once accepted: [ADR 0009](0009-writes-wait-before-they-hold.md),
+- Replaces: [ADR 0009](0009-writes-wait-before-they-hold.md),
   [ADR 0010](0010-pool-connections-by-account.md) and
   [ADR 0011](0011-write-work-in-turns.md)
 

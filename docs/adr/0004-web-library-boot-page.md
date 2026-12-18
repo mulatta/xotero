@@ -7,6 +7,8 @@
   `/xotero/web/session` or a CSRF token. It signs in through xotero's login
   page. The consequences about fixture proxies, the reference VM and the
   stored CSRF token no longer hold.
+- Replaced by: [ADR 1007](1007-web-and-desktop-client.md). The code follows this record until task 1110
+  deletes it
 - Date: 2026-12-11
 
 ## Context

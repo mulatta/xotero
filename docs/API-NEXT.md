@@ -1,8 +1,8 @@
 # xotero API, next version
 
-This is a draft. No code serves it. [API.md](API.md) describes the API that
-exists. The [ADRs from 1000 on](adr/1000-own-offline-client.md) hold the reasons.
-The limits below are proposals to be measured.
+No code serves this yet. [API.md](API.md) describes the API that exists. The
+[ADRs from 1000 on](adr/1000-own-offline-client.md) hold the reasons. The prototype of
+the [gate](GATE.md) kept the limits below, and task 1118 fixes them on the real server.
 
 ## Who talks to whom
 

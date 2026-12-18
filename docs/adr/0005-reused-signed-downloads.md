@@ -1,6 +1,8 @@
 # ADR 0005: Reuse a signed download URL for each stored object
 
 - Status: Accepted
+- Replaced by: [ADR 1004](1004-files-in-the-bucket.md). The code follows this record until task 1110
+  deletes it
 - Date: 2026-12-12
 
 ## Context

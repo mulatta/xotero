@@ -1,12 +1,13 @@
 # xotero roadmap
 
 This file holds what comes next. [DESIGN.md](DESIGN.md) describes what exists
-today, which is the first generation. This roadmap is the plan for the second. It
-is proposed together with the [ADRs from 1000 on](adr/1000-own-offline-client.md),
-and [TASK.md](TASK.md) holds the order of the work.
+today, which is the first generation. This roadmap is the plan for the second, with
+the [ADRs from 1000 on](adr/1000-own-offline-client.md), and [TASK.md](TASK.md) holds
+the order of the work.
 
-Until the owner accepts the series after the [gate](#gate-prototype), the work on the
-first generation is suspended and not cancelled.
+The owner accepted the series on 2026-12-18, after the [gate](#gate-prototype), on the
+[conditions](#conditions-of-the-acceptance) below. The work on the first generation has
+ended. Task 1110 deletes its code.
 
 ## Direction
 
@@ -96,7 +97,8 @@ the browser. [GATE.md](GATE.md) holds the results.
 
 A row passes within its limit. If it misses, the fallback is built and the row runs again,
 or the owner changes the scope or the limit in writing. The gate is passed when every row
-has passed. The owner then accepts or rejects the series as a whole.
+has passed. The owner then accepts or rejects the series as a whole. Every row has a
+result in [GATE.md](GATE.md), and the owner accepted on conditions.
 
 ### Conditions of the acceptance
 
@@ -144,11 +146,15 @@ Due later, and open until then:
 | Safari was not run | 1512 | The tabs and the storage in Safari |
 | The phone ran once, in Firefox, without persistent storage and without a figure for memory | 1601 | Safari on a phone, the copy with its memory, and what the browser does to storage that it did not promise to keep |
 
-Two risks have no task, and the owner takes them with the acceptance. A condition can
-fail after task 1110 has deleted the first generation. The last revision before the
-deletion is tagged, and an installation of it keeps its own database and bucket, but the
-main branch has no client until phase 3. And the feed may need a filter for phones after
-the server is built, because the row on the phone was left out.
+One risk has no task, and the owner took it with the acceptance. A condition can fail
+after task 1110 has deleted the first generation. The owner then chooses between going on
+from the tagged revision of the first generation and changing the ADR. An installation of
+that revision keeps its own database and bucket, but the main branch has no client until
+phase 3.
+
+The revision before the deletion gets the tag `pre-0.0.1`. Each later checkpoint gets the
+next number: the end of each phase, and any revision that the owner wants to be able to
+return to.
 
 ### Phase 1: server
 
@@ -310,16 +316,24 @@ Decided on 2026-12-17:
 - The client is written in TypeScript with React and shadcn/ui, and uses PDF.js. It stays
   under the MIT license.
 
+Decided on 2026-12-18:
+
+- The gate ran with the limits of its table, on the owner's laptop and phone.
+- The series is accepted on the [conditions](#conditions-of-the-acceptance), and with it
+  the deletion of the old code.
+- When a condition fails after the deletion, the owner chooses then between the tagged
+  revision of the first generation and a changed ADR.
+- The feed gets no filter for phones now. The copy of 100,000 items fitted the owner's
+  phone.
+- Files are named and checked by SHA-256.
+- A cell whose text was refused or put aside shows the value of the server with a mark.
+- What comes in alpha, in beta and later is the table of the [alpha scope](#alpha-scope).
+
 Open:
 
 | Decision | Proposed | Needed before |
 | --- | --- | --- |
-| Start the gate, with its limits and devices | The table above | Task 1101 |
-| Accept the series, and with it the deletion of the old code | On the [conditions](#conditions-of-the-acceptance) | Task 1110 |
-| What to do when a condition fails after the deletion | Go on from the tagged revision of the first generation, or change the ADR and go on | Task 1110 |
-| A filtered feed for phones may have to be added to a server that is built | Accept the risk, or load the copy on the phone first | The acceptance |
 | Whether a denial stays final after the server forgot it. A command that was `denied`, whose answer was lost, can be decided again after 90 days | Let it be decided again, because its user has the right by then and the base check still holds. The other way refuses every command of a client that was away longer | Task 1113 |
-| What comes in alpha, beta and later | The table above | Task 1109 |
 | File bytes shared across a deployment | Keep | Phase 1 |
 | A key that may read a library also reads its notes, and recovery keys go | Yes | Phase 1 |
 | A restore revokes every API key | Yes | Phase 1 |
@@ -346,20 +360,20 @@ Decisions below that are not listed as replaced stay in force for both generatio
 
 | Decision | Status | Record |
 | --- | --- | --- |
-| Leave the Zotero API and build an offline client | Proposed | ADR 1000 |
-| Keep Rust, Axum, SQLx, PostgreSQL and HTTP with JSON | Proposed | ADR 1001, replaces ADR 0001 |
-| Sync with commands and a change feed | Proposed | ADR 1002 |
-| Own the item schema, store cells | Proposed | ADR 1003, replaces canonical JSONB objects and the bundled schema |
-| Files through the bucket, attached by a command | Proposed | ADR 1004, replaces ADR 0005 and 0007 |
-| Accounts stay, rules for permissions and devices | Proposed | ADR 1005, replaces ADR 0008 |
-| Limits on counts and reserves from one total | Proposed | ADR 1006, replaces ADR 0009 to 0011 |
-| One client for web and desktop on SQLite | Proposed | ADR 1007, replaces ADR 0002 and 0004 |
+| Leave the Zotero API and build an offline client | Accepted on conditions | ADR 1000 |
+| Keep Rust, Axum, SQLx, PostgreSQL and HTTP with JSON | Accepted on conditions | ADR 1001, replaces ADR 0001 |
+| Sync with commands and a change feed | Accepted on conditions | ADR 1002 |
+| Own the item schema, store cells | Accepted on conditions | ADR 1003, replaces canonical JSONB objects and the bundled schema |
+| Files through the bucket, attached by a command | Accepted on conditions | ADR 1004, replaces ADR 0005 and 0007 |
+| Accounts stay, rules for permissions and devices | Accepted on conditions | ADR 1005, replaces ADR 0008 |
+| Limits on counts and reserves from one total | Accepted on conditions | ADR 1006, replaces ADR 0009 to 0011 |
+| One client for web and desktop on SQLite | Accepted on conditions | ADR 1007, replaces ADR 0002 and 0004 |
 | TypeScript, React, shadcn/ui and PDF.js for the client, Rust for the server | Accepted | ADR 1001 and 1007 |
-| Restore database, bucket and clients together | Proposed | ADR 1008 |
-| No compatibility before alpha | Decided by the owner, recorded with the series | ADR 1009, replaces the compatibility profiles |
-| Public Zotero API completeness, delivered in profiles | Accepted, to be replaced | ADR 1000 and 1009 |
-| `dataserver` as the reference of behavior | Accepted, to be replaced | ADR 1000 |
-| Reject item fields that the bundled schema lacks | Accepted, to be replaced | ADR 1003 |
+| Restore database, bucket and clients together | Accepted on conditions | ADR 1008 |
+| No compatibility before alpha | Accepted on conditions | ADR 1009, replaces the compatibility profiles |
+| Public Zotero API completeness, delivered in profiles | Replaced, in the code until task 1110 | ADR 1000 and 1009 |
+| `dataserver` as the reference of behavior | Replaced, in the code until task 1110 | ADR 1000 |
+| Reject item fields that the bundled schema lacks | Replaced, in the code until task 1110 | ADR 1003 |
 | One deployment equals one tenant | Accepted | Groups need no second tenancy layer |
 | Identities, keys, libraries, groups and memberships are relational | Accepted | Security rules need constraints |
 | Map `(issuer, subject)` to local users | Accepted | An email address is not a stable identity |

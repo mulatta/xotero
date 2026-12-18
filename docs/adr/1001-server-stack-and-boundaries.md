@@ -1,8 +1,9 @@
 # ADR 1001: Server stack and boundaries
 
-- Status: Proposed
+- Status: Accepted on conditions on 2026-12-18. The
+  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
 - Date: 2026-12-17
-- Replaces, once accepted: [ADR 0001](0001-server-stack.md)
+- Replaces: [ADR 0001](0001-server-stack.md)
 
 ## Context
 

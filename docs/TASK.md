@@ -21,14 +21,14 @@ The owner confirms the limits and the devices first.
 | 1108 | Faults between 1102 and 1107 | 1107 | The row on faults has passed |
 | 1109 | Change the series after the results. The owner decides the scope and the series as a whole | 1102 to 1108 | The status of every ADR is set, and the replaced ones are marked |
 
-1101 to 1108 are done, and [GATE.md](GATE.md) holds the results. The prototype of 1107 has no files: its rows passed without them, and the model and the bucket test cover their rules until task 1114. 1102 comes before 1107, because it can stop the plan and costs less. Nothing below
+1101 to 1109 are done, and [GATE.md](GATE.md) holds the results. The owner accepted the series on the [conditions](ROADMAP.md#conditions-of-the-acceptance) of the roadmap. The prototype of 1107 has no files: its rows passed without them, and the model and the bucket test cover their rules until task 1114. 1102 comes before 1107, because it can stop the plan and costs less. Nothing below
 starts before 1109, except 1111, 1116 and 1120.
 
 ## Phase 1: server
 
 | Task | Work | Needs | Done when |
 | --- | --- | --- | --- |
-| 1110 | Tag the last revision of the first generation. Delete the Zotero API: its routes, stores, contracts, fixtures and tests, the `web-library` package with module and patches, the bundled schema, the model of versions. Move the pins of the translation server out of the contract data. `getrandom`. The rust-s3 patch stays | 1109, 1120 | The rest builds, its tests pass, and no old name is left. README.md, DESIGN.md, API.md, TESTING.md and UPSTREAM.md lose what is gone. The time of the Quint check is recorded |
+| 1110 | Tag the last revision of the first generation as `pre-0.0.1`. Delete the Zotero API: its routes, stores, contracts, fixtures and tests, the `web-library` package with module and patches, the bundled schema, the model of versions. Move the pins of the translation server out of the contract data. `getrandom`. The rust-s3 patch stays | 1109, 1120 | The rest builds, its tests pass, and no old name is left. README.md, DESIGN.md, API.md, TESTING.md and UPSTREAM.md lose what is gone. The time of the Quint check is recorded |
 | 1111 | Advisory and license checks for Rust and JavaScript in CI | Nothing | A known bad version fails the check |
 | 1112 | New baseline schema with random ids, accounts, groups with their rules, keys, administration | 1110 | A database of the first generation is refused and unchanged, tested in the sandbox. The server can tell a device to delete its copy, in an answer that differs from an ended session |
 | 1113 | Commands, outcomes, feed, epochs. Traces of the sync model against the server | 1112, 1120 | Each broken variant of the model that concerns the server has a test that fails without the rule. The rows of the gate on the time of a request and on the size hold on this code. The size is measured again after a million commands with settings for autovacuum that are chosen here, and it is recorded whether autovacuum ran. A creation with many cells at the limit of a page arrives under one number. A move or a trash command with a stale base and another value is refused, and one with an equal value is `applied`. A cycle and a parent in another library are refused. If the size passes 5 times the values, the owner decides |
@@ -108,5 +108,5 @@ starts before 1109, except 1111, 1116 and 1120.
 
 ## The old code
 
-Until 1109 it is frozen. It changes only for a defect that loses data or exposes it. Task
-1110 deletes it.
+It is frozen. It changes only for a defect that loses data or exposes it. Task 1110
+deletes it, after task 1120.

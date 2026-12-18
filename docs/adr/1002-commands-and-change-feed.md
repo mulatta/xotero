@@ -1,6 +1,7 @@
 # ADR 1002: Sync with commands and a change feed
 
-- Status: Proposed
+- Status: Accepted on conditions on 2026-12-18. The
+  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
 - Date: 2026-12-17
 
 ## Context

@@ -1,8 +1,9 @@
 # ADR 1004: Files go through the bucket
 
-- Status: Proposed
+- Status: Accepted on conditions on 2026-12-18. The
+  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
 - Date: 2026-12-17
-- Replaces, once accepted: [ADR 0005](0005-reused-signed-downloads.md) and
+- Replaces: [ADR 0005](0005-reused-signed-downloads.md) and
   [ADR 0007](0007-bucket-verified-uploads.md)
 
 ## Context
