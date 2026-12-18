@@ -15,9 +15,9 @@ browsers ran without a window. The laptop has an Apple Silicon processor and 16 
 | Opening the list after that, 1 second | Passed | 0.49 to 0.65 seconds in Chrome, 0.53 to 0.63 seconds in Firefox |
 | Memory that the client adds, 1 GB | Passed | 0.30 to 0.39 GB in Chrome, 0.14 to 0.29 GB in Firefox, at the peak of the load |
 | Stored bytes, 2 GB | Passed | 0.5 GB |
-| A start without "Remember this device", 10,000 items, 30 seconds | Open | About 3 seconds on the workstation in Chromium. Not run on the laptop |
+| A start without "Remember this device", 10,000 items, 30 seconds | Passed | 3.2 to 3.3 seconds in Chromium 156 and 2.8 to 2.9 seconds in Firefox 157, on the workstation |
 | The same copies on one phone | Open | Not run. The phone was used for the tabs only |
-| A full disk and refused persistent storage | Open | A full disk passed in Chromium. Firefox and a refusal were not run |
+| A full disk and refused persistent storage | Open | A full disk passed in Chromium, and a refusal passed in Firefox. A full disk in Firefox was not run |
 | Annotations on PDF.js | Passed | See below |
 | The four rows on the server | Open | Task 1107 |
 | Faults | Open | Task 1108 |
@@ -51,7 +51,10 @@ Edits that were reported as saved:
 - The browser was killed ten times in each of Chromium and Firefox during edits. No
   reported edit was missing afterwards.
 - With a full disk in Chromium the failed edits were reported as failed, and the reported
-  ones were kept.
+  ones were kept. The trial has no way yet to limit the storage of Firefox, so a full disk
+  was not tried there.
+- Firefox was killed ten times after it had refused persistent storage. None of 605
+  reported edits was missing.
 - Three tabs edited while the owning tab was closed ten times. None of 5,253 reported
   edits was missing in Chromium and none of 2,707 in Firefox. The next tab took over in at
   most 0.05 seconds in Chromium and 0.24 seconds in Firefox.
