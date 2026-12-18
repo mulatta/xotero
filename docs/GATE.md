@@ -23,7 +23,7 @@ browsers ran without a window. The laptop has an Apple Silicon processor and 16 
 | Eight accounts at once, 1.5 GiB | Passed | 1,404 MiB at the peak, 1,327 to 1,448 in five runs. See below for what it needs |
 | 100 commands in one request, 95 percent under 200 ms | Passed | 6.3 ms with one client, 25 ms with four clients on one library |
 | Database size, 5 times the values | Passed | 3.8 times after the load |
-| Faults | Open | Task 1108 |
+| Faults | Passed | No edit lost of 22,058 in 20 runs, and equal copies at the end of each |
 
 The run of 110 seconds in Firefox is not explained. Calls between JavaScript and WebAssembly
 are suspected. A real client inserts a page in one call, which the prototype did not.
@@ -181,6 +181,51 @@ After 600,000 more commands and a vacuum, the cells with their indexes took 4.5 
 values they then held. The row above is measured after the load. The table of outcomes
 grows by 13 MB for 100,000 commands. Reading the whole library through the feed took
 about 4 seconds.
+
+## 1108: faults
+
+The sync code of the client was written as [API-NEXT.md](API-NEXT.md#what-the-client-keeps)
+has it and ran in Chromium 156 and Firefox 157 against the server of task 1107, on the
+workstation. Two devices with two tabs each edited the same 20 cells for 90 seconds. A
+proxy between them dropped requests and answers, sent requests twice, delayed answers
+past later ones and answered with errors. Each run killed the server four times, the
+database three times and a browser four times, closed eight tabs and handed the database
+over six times. Then the faults stopped.
+
+Every edit was recorded when the client reported it as saved. At the end each had to be
+applied on the server, replaced by a later edit of its device, or kept with its text as
+refused or put aside.
+
+| | Edits |
+| --- | --- |
+| Reported as saved, 10 seeds in each browser | 22,058 |
+| Applied | 7,828 |
+| Replaced by a later edit of the device | 7,802 |
+| Refused on the device, text kept | 2,486 |
+| Refused by the server, text kept | 3,815 |
+| Put aside, text kept | 127 |
+| Lost | 0 |
+
+In all 20 runs both devices held the cells of the server at the end, no command was
+applied twice, no write had a base that it had not seen, and the local databases were
+sound. The copies were equal within 6.3 seconds after the faults stopped.
+
+The check can fail. Each of four rules was broken in three seeds for each browser, and
+every one of those runs failed: an outbox that is emptied at sending lost 268 edits, a
+server that forgets outcomes decided 696 commands twice, a cursor that moves without its
+page left unequal copies, and a server without the base check let 815 edits be overwritten
+unseen.
+
+The trial found one gap. A sound command that meets `500` three times alone is put aside
+and stayed there, although the server was only ill. With `500` on a quarter of the
+requests, four of six runs ended with edits listed as put aside that the server had
+applied. The documents now say that such a command is sent again alone at an interval. The
+same six seeds then left none aside. The trial also showed that an `applied` for an equal
+value has to carry the version of the cell, or the next edit of that cell is a conflict
+for no reason: 403 of the 3,815 conflicts were of that kind.
+
+Not covered: a new epoch, files, purges, permissions, creations by clients, notes above
+64 KiB, more than two devices, and phones.
 
 ## 1106: SHA-256 in the bucket
 
