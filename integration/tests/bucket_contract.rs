@@ -78,7 +78,11 @@ impl Upload {
     }
 
     async fn send(&self, body: &[u8]) -> StatusCode {
-        reqwest::Client::new()
+        self.send_for_answer(body).await.0
+    }
+
+    async fn send_for_answer(&self, body: &[u8]) -> (StatusCode, String) {
+        let response = reqwest::Client::new()
             .post(&self.post.url)
             .header(
                 "Content-Type",
@@ -88,8 +92,8 @@ impl Upload {
             .timeout(Duration::from_secs(15))
             .send()
             .await
-            .unwrap()
-            .status()
+            .unwrap();
+        (response.status(), response.text().await.unwrap())
     }
 
     fn send_half(&self) -> (TcpStream, Vec<u8>) {
@@ -270,4 +274,40 @@ async fn missing_sha256_field_is_rejected_without_storing() {
     let status = upload.send(BODY).await;
     assert!(status.is_client_error(), "{status}");
     assert!(!upload.bucket.contains(KEY).await);
+}
+
+#[tokio::test]
+async fn wrong_body_sha256_is_answered_as_a_content_md5_mismatch() {
+    let upload = Upload::sha256("sha256-wrong-body-answer").await;
+    let (status, answer) = upload.send_for_answer(OTHER).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(answer.contains("<Code>BadDigest</Code>"), "{answer}");
+    assert!(answer.contains("Content-Md5"), "{answer}");
+}
+
+#[tokio::test]
+async fn sha256_field_different_from_policy_is_answered_as_an_unknown_access_key() {
+    let mut upload = Upload::sha256("sha256-wrong-field-answer").await;
+    upload
+        .post
+        .fields
+        .insert(SHA256_FIELD.into(), OTHER_SHA256.into());
+    let (status, answer) = upload.send_for_answer(OTHER).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert!(
+        answer.contains("<Code>InvalidAccessKeyId</Code>"),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn missing_sha256_field_is_answered_as_an_unknown_access_key() {
+    let mut upload = Upload::sha256("sha256-missing-field-answer").await;
+    upload.post.fields.remove(SHA256_FIELD).unwrap();
+    let (status, answer) = upload.send_for_answer(BODY).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert!(
+        answer.contains("<Code>InvalidAccessKeyId</Code>"),
+        "{answer}"
+    );
 }
