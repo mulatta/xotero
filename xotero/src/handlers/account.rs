@@ -12,11 +12,12 @@ use crate::domain::{Access, AccessToken, SessionId, TokenKind};
 use crate::http::headers::singleton;
 use crate::http::middleware::buffered_body;
 use crate::password::Password;
-use crate::store::{self, Holder, PasswordChange, Revocation, Verification};
+use crate::store::{self, Holder, PasswordChange, Revocation, Verification, Withdrawal};
 use crate::AppState;
 
 pub(crate) const SESSIONS_PATH: &str = "/xotero/me/sessions";
 pub(crate) const SESSION_PATH: &str = "/xotero/me/sessions/{id}";
+pub(crate) const COPY_ORDER_PATH: &str = "/xotero/me/sessions/{id}/copy-order";
 pub(crate) const PASSWORD_PATH: &str = "/xotero/me/password";
 const BODY_LIMIT: usize = 16 * 1024;
 
@@ -101,7 +102,7 @@ fn holder(token: &AccessToken) -> Holder {
 pub(crate) async fn sessions(State(state): State<AppState>, headers: HeaderMap) -> Response {
     private(match access_token(&headers) {
         Err(refusal) => refusal.into_response(),
-        Ok(token) => match store::live_sessions(state.store.on(holder(&token)), &token).await {
+        Ok(token) => match store::listed_sessions(state.store.on(holder(&token)), &token).await {
             Ok(Some(sessions)) => Json(sessions).into_response(),
             Ok(None) => invalid_token(),
             Err(error) => failure("list sessions", &error),
@@ -127,6 +128,30 @@ pub(crate) async fn revoke(
                 Ok(Revocation::Missing) => StatusCode::NOT_FOUND.into_response(),
                 Ok(Revocation::Unauthenticated) => invalid_token(),
                 Err(error) => failure("revoke session", &error),
+            }
+        }
+    })
+}
+
+pub(crate) async fn withdraw_copy_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let target = SessionId::parse(&id);
+    private(match access_token(&headers) {
+        Err(refusal) => refusal.into_response(),
+        Ok(token) => {
+            let db = state.store.on(holder(&token));
+            match store::withdraw_copy_order(db, &token, target).await {
+                Ok(Withdrawal::Withdrawn) => StatusCode::NO_CONTENT.into_response(),
+                Ok(Withdrawal::Delivered) => message(
+                    StatusCode::CONFLICT,
+                    "The device already received the order",
+                ),
+                Ok(Withdrawal::Missing) => StatusCode::NOT_FOUND.into_response(),
+                Ok(Withdrawal::Unauthenticated) => invalid_token(),
+                Err(error) => failure("withdraw copy order", &error),
             }
         }
     })

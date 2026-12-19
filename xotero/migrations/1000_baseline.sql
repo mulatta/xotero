@@ -409,6 +409,8 @@ CREATE TABLE public.sessions (
     access_hash bytea NOT NULL,
     access_expires_at timestamp with time zone NOT NULL,
     delete_copy boolean DEFAULT false NOT NULL,
+    delete_copy_delivered_at timestamp with time zone,
+    CONSTRAINT sessions_delete_copy_delivered_ordered CHECK (((delete_copy_delivered_at IS NULL) OR delete_copy)),
     CONSTRAINT sessions_delete_copy_ends CHECK (((NOT delete_copy) OR (revoked_at IS NOT NULL))),
     CONSTRAINT sessions_access_hash_check CHECK ((octet_length(access_hash) = 32)),
     CONSTRAINT sessions_method_valid CHECK ((method = 'password'::text))

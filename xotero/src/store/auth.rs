@@ -455,6 +455,14 @@ pub async fn refresh_session(
     .fetch_one(&mut *tx)
     .await?;
     if row.get::<bool, _>("delete_copy") {
+        sqlx::query(
+            "update sessions set delete_copy_delivered_at = \
+             coalesce(delete_copy_delivered_at, clock_timestamp()) where id = $1",
+        )
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         return Ok(Renewal::DeleteCopy);
     }
     if !row.get::<bool, _>("live") {
@@ -584,19 +592,21 @@ const RFC3339_UTC: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LiveSession {
+pub struct ListedSession {
     pub id: SessionId,
     pub created_at: String,
     pub expires_at: String,
     pub remember: bool,
     pub method: String,
     pub current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_order: Option<String>,
 }
 
-pub async fn live_sessions(
+pub async fn listed_sessions(
     db: Db<'_>,
     token: &AccessToken,
-) -> sqlx::Result<Option<Vec<LiveSession>>> {
+) -> sqlx::Result<Option<Vec<ListedSession>>> {
     let Some((caller, principal)) =
         authenticate_access_token(&mut *db.acquire().await?, token).await?
     else {
@@ -605,9 +615,12 @@ pub async fn live_sessions(
     let rows = sqlx::query(&format!(
         "select id, remember, method, \
                 to_char(created_at at time zone 'UTC', {RFC3339_UTC}) as created_at, \
-                to_char(expires_at at time zone 'UTC', {RFC3339_UTC}) as expires_at \
+                to_char(expires_at at time zone 'UTC', {RFC3339_UTC}) as expires_at, \
+                case when not delete_copy then null \
+                     when delete_copy_delivered_at is null then 'pending' \
+                     else 'delivered' end as copy_order \
          from sessions where user_id = $1 \
-           and revoked_at is null and expires_at > clock_timestamp() \
+           and (delete_copy or (revoked_at is null and expires_at > clock_timestamp())) \
          order by sessions.created_at, id"
     ))
     .bind(principal.user_id)
@@ -617,13 +630,14 @@ pub async fn live_sessions(
         rows.iter()
             .map(|row| {
                 let id: SessionId = row.get("id");
-                LiveSession {
+                ListedSession {
                     id,
                     created_at: row.get("created_at"),
                     expires_at: row.get("expires_at"),
                     remember: row.get("remember"),
                     method: row.get("method"),
                     current: id == caller,
+                    copy_order: row.get("copy_order"),
                 }
             })
             .collect(),
@@ -636,16 +650,84 @@ pub enum Revocation {
     Unauthenticated,
 }
 
-pub async fn copy_ordered<'e>(
+pub enum Withdrawal {
+    Withdrawn,
+    Delivered,
+    Missing,
+    Unauthenticated,
+}
+
+pub async fn deliver_copy_order<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     token: &AccessToken,
 ) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "select exists(select 1 from sessions where access_hash = $1 and delete_copy)",
+    let delivered: Option<bool> = sqlx::query_scalar(
+        "update sessions set delete_copy_delivered_at = \
+         coalesce(delete_copy_delivered_at, clock_timestamp()) \
+         where access_hash = $1 and delete_copy returning true",
     )
     .bind(token.digest().as_slice())
-    .fetch_one(executor)
-    .await
+    .fetch_optional(executor)
+    .await?;
+    Ok(delivered.is_some())
+}
+
+async fn lock_with_caller(
+    tx: &mut Tx,
+    token: &AccessToken,
+    target: Option<SessionId>,
+) -> sqlx::Result<Option<UserId>> {
+    let Some((caller, principal)) = authenticate_access_token(&mut **tx, token).await? else {
+        return Ok(None);
+    };
+    let user = principal.user_id;
+    sqlx::query("select id from users where id = $1 for share")
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
+    let mut sessions = vec![caller];
+    sessions.extend(target);
+    sessions.sort_unstable();
+    sqlx::query(
+        "select id from sessions where id = any($1) and user_id = $2 order by id for update",
+    )
+    .bind(&sessions[..])
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
+    let current = authenticate_access_token(&mut **tx, token).await?;
+    Ok((current.map(|(session, _)| session) == Some(caller)).then_some(user))
+}
+
+pub async fn withdraw_copy_order(
+    db: Db<'_>,
+    token: &AccessToken,
+    target: Option<SessionId>,
+) -> sqlx::Result<Withdrawal> {
+    let mut tx = db.begin().await?;
+    let Some(user) = lock_with_caller(&mut tx, token, target).await? else {
+        return Ok(Withdrawal::Unauthenticated);
+    };
+    let delivered: Option<bool> = sqlx::query_scalar(
+        "select delete_copy_delivered_at is not null from sessions \
+         where id = $1 and user_id = $2 and delete_copy",
+    )
+    .bind(target)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match delivered {
+        None => Ok(Withdrawal::Missing),
+        Some(true) => Ok(Withdrawal::Delivered),
+        Some(false) => {
+            sqlx::query("update sessions set delete_copy = false where id = $1")
+                .bind(target)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(Withdrawal::Withdrawn)
+        }
+    }
 }
 
 pub async fn revoke_own_session(
@@ -655,30 +737,12 @@ pub async fn revoke_own_session(
     delete_copy: bool,
 ) -> sqlx::Result<Revocation> {
     let mut tx = db.begin().await?;
-    let Some((caller, principal)) = authenticate_access_token(&mut *tx, token).await? else {
+    let Some(user) = lock_with_caller(&mut tx, token, target).await? else {
         return Ok(Revocation::Unauthenticated);
     };
     let Some(target) = target else {
         return Ok(Revocation::Missing);
     };
-    let user = principal.user_id;
-    sqlx::query("select id from users where id = $1 for share")
-        .bind(user)
-        .execute(&mut *tx)
-        .await?;
-    let mut sessions = [caller, target];
-    sessions.sort_unstable();
-    sqlx::query(
-        "select id from sessions where id = any($1) and user_id = $2 order by id for update",
-    )
-    .bind(&sessions[..])
-    .bind(user)
-    .execute(&mut *tx)
-    .await?;
-    let current = authenticate_access_token(&mut *tx, token).await?;
-    if current.map(|(session, _)| session) != Some(caller) {
-        return Ok(Revocation::Unauthenticated);
-    }
     let live: Option<bool> = sqlx::query_scalar(
         "select revoked_at is null and expires_at > clock_timestamp() \
          from sessions where id = $1 and user_id = $2",

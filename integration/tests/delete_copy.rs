@@ -9,6 +9,58 @@ use crate::support::sessions::{log_in, password_session, Pair, REFRESH};
 const SESSIONS: &str = "/xotero/me/sessions";
 const LIBRARIES: &str = "/v1/libraries";
 
+fn order_path(id: &str) -> String {
+    format!("{SESSIONS}/{id}/copy-order")
+}
+
+async fn end(api: &Api, page: &Pair, id: &str, copy: &[(&str, &str)]) {
+    let ended = api
+        .delete(&format!("{SESSIONS}/{id}"))
+        .query(copy)
+        .bearer(&page.access)
+        .send()
+        .await;
+    assert_eq!(ended.status, StatusCode::NO_CONTENT, "{ended:?}");
+}
+
+async fn order(api: &Api, page: &Pair, device: &Pair) -> String {
+    let id = own_id(api, device).await;
+    end(api, page, &id, &[("copy", "delete")]).await;
+    id
+}
+
+async fn withdraw(api: &Api, page: &Pair, id: &str) -> Response {
+    api.delete(&order_path(id))
+        .bearer(&page.access)
+        .send()
+        .await
+}
+
+async fn listed(api: &Api, page: &Pair, id: &str) -> Option<Value> {
+    let listed = api.get(SESSIONS).bearer(&page.access).send().await;
+    assert_eq!(listed.status, StatusCode::OK, "{listed:?}");
+    let sessions = listed.json();
+    let sessions = sessions.as_array().expect("a list of sessions");
+    sessions.iter().find(|session| session["id"] == id).cloned()
+}
+
+async fn listed_order(api: &Api, page: &Pair, id: &str) -> Option<String> {
+    let session = listed(api, page, id).await?;
+    session["copyOrder"].as_str().map(str::to_owned)
+}
+
+async fn told(api: &Api, device: &Pair) {
+    let told = api.get(LIBRARIES).bearer(&device.access).send().await;
+    assert_eq!(told.status, StatusCode::UNAUTHORIZED, "{told:?}");
+    assert_eq!(told.json(), json!({"code": "delete_copy"}), "{told:?}");
+}
+
+fn delivered_at(server: &Server<'_>, id: &str) -> String {
+    server.sql(&format!(
+        "select coalesce(delete_copy_delivered_at::text, 'never') from sessions where id = '{id}'"
+    ))
+}
+
 async fn own_id(api: &Api, pair: &Pair) -> String {
     let listed = api.get(SESSIONS).bearer(&pair.access).send().await;
     assert_eq!(listed.status, StatusCode::OK, "{listed:?}");
@@ -110,4 +162,184 @@ async fn an_unknown_way_to_treat_the_copy_is_refused_and_ends_nothing() {
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
     let alive = api.get(LIBRARIES).bearer(&other.access).send().await;
     assert_eq!(alive.status, StatusCode::OK, "{alive:?}");
+}
+
+#[tokio::test]
+async fn the_session_list_shows_an_order_as_pending_until_the_device_is_told() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let page = password_session(&server, OWNER_USERNAME).await;
+    let by_request = log_in(&api, OWNER_USERNAME).await;
+    let by_renewal = log_in(&api, OWNER_USERNAME).await;
+    let waiting = log_in(&api, OWNER_USERNAME).await;
+    let ended = log_in(&api, OWNER_USERNAME).await;
+    let ended_id = own_id(&api, &ended).await;
+    end(&api, &page, &ended_id, &[]).await;
+    let by_request_id = order(&api, &page, &by_request).await;
+    let by_renewal_id = order(&api, &page, &by_renewal).await;
+    let waiting_id = order(&api, &page, &waiting).await;
+
+    for id in [&by_request_id, &by_renewal_id, &waiting_id] {
+        assert_eq!(
+            listed_order(&api, &page, id).await.as_deref(),
+            Some("pending"),
+            "{id}"
+        );
+    }
+    assert_eq!(listed(&api, &page, &ended_id).await, None);
+    let own = listed(&api, &page, &own_id(&api, &page).await)
+        .await
+        .expect("the session of the page");
+    assert_eq!(own.get("copyOrder"), None, "{own}");
+
+    told(&api, &by_request).await;
+    let renewal = refresh(&api, &by_renewal).await;
+    assert_eq!(
+        code(&renewal).as_deref(),
+        Some("delete_copy"),
+        "{renewal:?}"
+    );
+
+    log_in(&api, OWNER_USERNAME).await;
+    for (id, state) in [
+        (&by_request_id, "delivered"),
+        (&by_renewal_id, "delivered"),
+        (&waiting_id, "pending"),
+    ] {
+        assert_eq!(
+            listed_order(&api, &page, id).await.as_deref(),
+            Some(state),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_time_of_the_first_answer_with_the_order_is_kept() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let page = password_session(&server, OWNER_USERNAME).await;
+    let device = log_in(&api, OWNER_USERNAME).await;
+    let id = order(&api, &page, &device).await;
+    assert_eq!(delivered_at(&server, &id), "never");
+
+    told(&api, &device).await;
+    let first = delivered_at(&server, &id);
+    assert_ne!(first, "never");
+
+    told(&api, &device).await;
+    let renewal = refresh(&api, &device).await;
+    assert_eq!(renewal.status, StatusCode::UNAUTHORIZED, "{renewal:?}");
+    assert_eq!(
+        code(&renewal).as_deref(),
+        Some("delete_copy"),
+        "{renewal:?}"
+    );
+    assert_eq!(delivered_at(&server, &id), first);
+}
+
+#[tokio::test]
+async fn a_pending_order_is_withdrawn_and_the_session_stays_ended() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let page = password_session(&server, OWNER_USERNAME).await;
+    let device = log_in(&api, OWNER_USERNAME).await;
+    let id = order(&api, &page, &device).await;
+
+    let withdrawn = withdraw(&api, &page, &id).await;
+    assert_eq!(withdrawn.status, StatusCode::NO_CONTENT, "{withdrawn:?}");
+    assert_eq!(withdrawn.header("cache-control"), Some("no-store"));
+
+    let plain = api.get(LIBRARIES).bearer(&device.access).send().await;
+    assert_eq!(plain.status, StatusCode::UNAUTHORIZED, "{plain:?}");
+    assert_eq!(code(&plain), None, "{plain:?}");
+    assert_eq!(
+        plain.header("www-authenticate"),
+        Some(r#"Bearer error="invalid_token""#)
+    );
+    let renewal = refresh(&api, &device).await;
+    assert_eq!(renewal.status, StatusCode::UNAUTHORIZED, "{renewal:?}");
+    assert_eq!(code(&renewal), None, "{renewal:?}");
+    assert_eq!(listed(&api, &page, &id).await, None);
+
+    let again = withdraw(&api, &page, &id).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND, "{again:?}");
+}
+
+#[tokio::test]
+async fn a_delivered_order_is_not_withdrawn() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let page = password_session(&server, OWNER_USERNAME).await;
+    let device = log_in(&api, OWNER_USERNAME).await;
+    let id = order(&api, &page, &device).await;
+    told(&api, &device).await;
+
+    let refused = withdraw(&api, &page, &id).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{refused:?}");
+    assert_eq!(
+        refused.json(),
+        json!({"error": "The device already received the order"})
+    );
+    assert_eq!(refused.header("cache-control"), Some("no-store"));
+
+    told(&api, &device).await;
+    assert_eq!(
+        listed_order(&api, &page, &id).await.as_deref(),
+        Some("delivered")
+    );
+}
+
+#[tokio::test]
+async fn a_session_without_an_order_of_the_account_has_nothing_to_withdraw() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let page = password_session(&server, OWNER_USERNAME).await;
+    let live = log_in(&api, OWNER_USERNAME).await;
+    let live_id = own_id(&api, &live).await;
+    let ended = log_in(&api, OWNER_USERNAME).await;
+    let ended_id = own_id(&api, &ended).await;
+    end(&api, &page, &ended_id, &[]).await;
+    server.sql(
+        "with l as (insert into library(kind) values ('personal') returning id), \
+              u as (insert into users(username, display_name) \
+                    values ('carol', 'carol') returning id) \
+         insert into personal_libraries(user_id, library_id) select u.id, l.id from u, l",
+    );
+    let carol = password_session(&server, "carol").await;
+    let carols = log_in(&api, "carol").await;
+    let carols_id = order(&api, &carol, &carols).await;
+
+    for id in [
+        live_id.as_str(),
+        ended_id.as_str(),
+        carols_id.as_str(),
+        "00000000-0000-0000-0000-000000999999",
+        "no-session",
+    ] {
+        let missing = withdraw(&api, &page, id).await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{id}: {missing:?}");
+    }
+    let alive = api.get(LIBRARIES).bearer(&live.access).send().await;
+    assert_eq!(alive.status, StatusCode::OK, "{alive:?}");
+    assert_eq!(
+        listed_order(&api, &carol, &carols_id).await.as_deref(),
+        Some("pending")
+    );
+
+    let by_ended = withdraw(&api, &ended, &carols_id).await;
+    assert_eq!(by_ended.status, StatusCode::UNAUTHORIZED, "{by_ended:?}");
+    let anonymous = api.delete(&order_path(&carols_id)).send().await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED, "{anonymous:?}");
+    told(&api, &carols).await;
 }

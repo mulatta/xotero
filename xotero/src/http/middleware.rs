@@ -382,7 +382,7 @@ pub(crate) async fn copy_order(
     let ordered = state
         .store
         .on(Holder::credential(token.as_str().as_bytes()))
-        .run(async |conn| store::copy_ordered(conn, &token).await)
+        .run(async |conn| store::deliver_copy_order(conn, &token).await)
         .await;
     match ordered {
         Ok(true) => {
@@ -400,7 +400,7 @@ pub(crate) async fn copy_order(
         }
         Ok(false) => response,
         Err(error) => {
-            tracing::warn!(%error, "look up an order to delete the copy");
+            tracing::warn!(%error, "deliver an order to delete the copy");
             response
         }
     }

@@ -15,9 +15,10 @@ mod libraries;
 mod retirements;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
-    authenticate_access_token, authorize_login, change_password, copy_ordered, exchange_code,
-    live_sessions, logout_session, password_login, refresh_session, revoke_own_session, CodeGrant,
-    Device, Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification, DEVICE_SECONDS,
+    authenticate_access_token, authorize_login, change_password, deliver_copy_order, exchange_code,
+    listed_sessions, logout_session, password_login, refresh_session, revoke_own_session,
+    withdraw_copy_order, CodeGrant, Device, Lifetimes, Pair, PasswordChange, Renewal, Revocation,
+    Verification, Withdrawal, DEVICE_SECONDS,
 };
 pub use caller::AdminDenial;
 pub use group_management::{deny_group, group_guard, GroupDenial};

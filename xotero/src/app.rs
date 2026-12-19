@@ -13,7 +13,7 @@ use axum::{
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
-use crate::handlers::account::{self, PASSWORD_PATH, SESSIONS_PATH, SESSION_PATH};
+use crate::handlers::account::{self, COPY_ORDER_PATH, PASSWORD_PATH, SESSIONS_PATH, SESSION_PATH};
 use crate::handlers::auth::{self, ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
 use crate::handlers::keys::manage;
 use crate::handlers::pages::{
@@ -167,6 +167,11 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             SESSION_PATH,
             route_delete(account::revoke).layer(data_api_cors().allow_methods([Method::DELETE])),
+        )
+        .route(
+            COPY_ORDER_PATH,
+            route_delete(account::withdraw_copy_order)
+                .layer(data_api_cors().allow_methods([Method::DELETE])),
         )
         .route(
             PASSWORD_PATH,

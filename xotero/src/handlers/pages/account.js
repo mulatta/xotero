@@ -206,7 +206,9 @@ async function loadSessions() {
     say(sessionsMessage, await reason(response, "xotero could not list the sessions."), true);
     return;
   }
-  sessionRows.replaceChildren(...(await response.json()).map(sessionRow));
+  sessionRows.replaceChildren(
+    ...(await response.json()).filter((entry) => !entry.copyOrder).map(sessionRow),
+  );
 }
 
 async function revokeSession(entry) {
