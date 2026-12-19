@@ -258,7 +258,7 @@ fn base(text: Option<String>) -> Result<Option<CommandId>, Rule> {
         .transpose()
 }
 
-fn name(text: &str) -> Result<(), Rule> {
+pub fn name(text: &str) -> Result<(), Rule> {
     if text.is_empty() || text.chars().any(char::is_control) {
         return Err(Rule::Field);
     }

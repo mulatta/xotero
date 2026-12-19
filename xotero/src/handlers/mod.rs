@@ -7,3 +7,4 @@ pub(crate) mod keys;
 pub(crate) mod libraries;
 pub(crate) mod pages;
 pub mod sync;
+pub(crate) mod translation;

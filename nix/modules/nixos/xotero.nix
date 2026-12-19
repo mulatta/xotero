@@ -10,7 +10,12 @@ let
   cfg = config.services.xotero;
   localDatabaseName = "xotero";
   localDatabaseUrl = "postgres:///${localDatabaseName}?host=/run/postgresql";
-  translationPort = 1969;
+  translationLookupSocket = "/run/xotero-translation/lookup.sock";
+  translationFilesSocket = "/run/xotero-translation/files.sock";
+  translationSockets = lib.optionals cfg.translationServer.enable [
+    "xotero-translation-lookup.socket"
+    "xotero-translation-files.socket"
+  ];
 
   validPort =
     port:
@@ -138,6 +143,39 @@ let
   }
   // lib.optionalAttrs (cfg.uiOrigins != [ ]) {
     XOTERO_UI_ORIGINS = lib.concatStringsSep "," cfg.uiOrigins;
+  }
+  // lib.optionalAttrs cfg.translationServer.enable {
+    XOTERO_TRANSLATION_LOOKUP_SOCKET = translationLookupSocket;
+    XOTERO_TRANSLATION_FILES_SOCKET = translationFilesSocket;
+  }
+  // lib.optionalAttrs (cfg.translationServer.timeoutSeconds != null) {
+    XOTERO_TRANSLATION_TIMEOUT_SECONDS = toString cfg.translationServer.timeoutSeconds;
+  };
+
+  translationEnvironment = {
+    DEBUG_LEVEL = "0";
+    NODE_CONFIG = builtins.toJSON {
+      host = "socket";
+      port.fd = 3;
+    };
+  };
+
+  translationServiceConfig = {
+    ExecStart = utils.escapeSystemdExecArg (lib.getExe pkgs.translation-server);
+    Restart = "on-failure";
+    DynamicUser = true;
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateDevices = true;
+    NoNewPrivileges = true;
+    CapabilityBoundingSet = "";
+    RestrictNamespaces = true;
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectControlGroups = true;
+    LockPersonality = true;
+    InaccessiblePaths = [ "-/run/postgresql" ];
   };
 
   unitServiceConfig = {
@@ -162,7 +200,19 @@ in
 {
   options.services.xotero = {
     enable = lib.mkEnableOption "the xotero server";
-    translationServer.enable = lib.mkEnableOption "the local translation server";
+    translationServer = {
+      enable = lib.mkEnableOption ''
+        the two translation processes: one that looks up identifiers and
+        reaches the internet, and one that converts and exports files and has
+        no network. Without them the routes for lookup, conversion and export
+        answer 503
+      '';
+      timeoutSeconds = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = null;
+        description = "Seconds xotero waits for the whole answer of a translation process before it answers 504. Null uses the server default of 30.";
+      };
+    };
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -365,8 +415,8 @@ in
         "network.target"
       ]
       ++ localDatabaseUnits
-      ++ lib.optional cfg.translationServer.enable "xotero-translation.service";
-      wants = lib.optional cfg.translationServer.enable "xotero-translation.service";
+      ++ translationSockets;
+      wants = translationSockets;
       requires = localDatabaseUnits;
       environment = unitEnvironment;
 
@@ -398,26 +448,51 @@ in
       };
     };
 
-    systemd.services.xotero-translation = lib.mkIf cfg.translationServer.enable {
-      description = "Local Zotero item translation engine";
-      environment = {
-        DEBUG_LEVEL = "0";
-        NODE_CONFIG = builtins.toJSON {
-          host = "127.0.0.1";
-          port = translationPort;
-        };
+    systemd.sockets.xotero-translation-lookup = lib.mkIf cfg.translationServer.enable {
+      description = "Socket of the xotero translation process for lookups";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = translationLookupSocket;
+        SocketUser = cfg.user;
+        SocketMode = "0600";
       };
-      serviceConfig = {
-        ExecStart = utils.escapeSystemdExecArg (lib.getExe pkgs.translation-server);
-        Restart = "on-failure";
-        DynamicUser = true;
-        IPAddressDeny = "any";
-        IPAddressAllow = "127.0.0.1/32";
+    };
+
+    systemd.services.xotero-translation-lookup = lib.mkIf cfg.translationServer.enable {
+      description = "xotero translation process for lookups";
+      after = [ "network.target" ];
+      environment = translationEnvironment;
+      serviceConfig = translationServiceConfig // {
+        IPAddressDeny = [
+          "localhost"
+          "link-local"
+          "multicast"
+        ];
         RestrictAddressFamilies = [
           "AF_INET"
           "AF_INET6"
           "AF_UNIX"
         ];
+      };
+    };
+
+    systemd.sockets.xotero-translation-files = lib.mkIf cfg.translationServer.enable {
+      description = "Socket of the xotero translation process for files";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = translationFilesSocket;
+        SocketUser = cfg.user;
+        SocketMode = "0600";
+      };
+    };
+
+    systemd.services.xotero-translation-files = lib.mkIf cfg.translationServer.enable {
+      description = "xotero translation process for files";
+      environment = translationEnvironment;
+      serviceConfig = translationServiceConfig // {
+        PrivateNetwork = true;
+        IPAddressDeny = "any";
+        RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
   };

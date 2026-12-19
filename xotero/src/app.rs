@@ -31,6 +31,7 @@ pub(crate) struct AppState {
     pub(crate) storage: Arc<s3::Storage>,
     pub(crate) request_bodies: Arc<tokio::sync::Semaphore>,
     pub(crate) write_work: crate::turns::Turns<(), crate::domain::UserId>,
+    pub(crate) translation: Arc<crate::translation::client::Translation>,
 }
 
 const DATA_API_HEADERS: [&str; 3] = ["authorization", "content-type", "if-match"];
@@ -230,6 +231,18 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v1/libraries/{library}/notes/{note}/text",
             records(get(crate::handlers::sync::note_text), &[Method::GET]),
         )
+        .route(
+            "/v1/libraries/{library}/export",
+            records(post(crate::handlers::translation::export), &[Method::POST]),
+        )
+        .route(
+            "/v1/lookup",
+            records(post(crate::handlers::translation::lookup), &[Method::POST]),
+        )
+        .route(
+            "/v1/convert",
+            records(post(crate::handlers::translation::convert), &[Method::POST]),
+        )
         .merge(sessions)
         .route(
             "/health/live",
@@ -287,6 +300,11 @@ mod body_tests {
             upload_timeout: Duration::from_secs(300),
             request_body_budget: 1024 * 1024 * 1024,
             send_stall_timeout: Duration::from_secs(300),
+            translation: crate::config::Translation {
+                lookup_socket: None,
+                files_socket: None,
+                timeout: Duration::from_secs(30),
+            },
         };
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/test")
@@ -300,6 +318,11 @@ mod body_tests {
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             request_bodies: Arc::new(tokio::sync::Semaphore::new(1024 * 1024 * 1024)),
             write_work: crate::turns::Turns::new(crate::http::middleware::WRITE_WORK_BUDGET),
+            translation: Arc::new(crate::translation::client::Translation::new(
+                None,
+                None,
+                Duration::from_secs(30),
+            )),
         }
     }
 

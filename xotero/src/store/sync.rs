@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
@@ -6,8 +8,8 @@ use crate::domain::{Epoch, LibraryId, RecordId, RequestContext, UserId, Uuid};
 use crate::sync::decide::{decide, wanted, Cell, Moment, Remembered, Seen, Wanted, Writes};
 use crate::sync::feed::{self, Page};
 use crate::sync::model::{
-    Decision, Field, Final, Home, Millis, Number, Rule, Sent, Stored, CLEANUP_ROWS, KEPT,
-    LARGE_TEXT,
+    Decision, Field, Final, Home, Kind, Millis, Number, Rule, Sent, Stored, CLEANUP_ROWS, KEPT,
+    LARGE_TEXT, PURGED,
 };
 
 pub enum Answer<T> {
@@ -467,4 +469,66 @@ pub async fn read_note_text(
             state.epoch
         ),
     )))
+}
+
+pub enum Items {
+    Found(Vec<Vec<(String, String)>>),
+    TooLarge,
+    Missing,
+}
+
+pub async fn read_items(
+    db: Db<'_>,
+    id: LibraryId,
+    context: &RequestContext,
+    records: &[RecordId],
+    most: i64,
+) -> sqlx::Result<Items> {
+    let mut tx = snapshot(db).await?;
+    if library(&mut tx, id, context, "").await?.is_none() {
+        return Ok(Items::Missing);
+    }
+    let ids: Vec<Uuid> = records.iter().map(|record| record.uuid()).collect();
+    let items = Home::Record(Kind::Item).code();
+    let bytes: i64 = sqlx::query_scalar(
+        "select coalesce(sum(octet_length(value)), 0)::bigint from cells \
+         where library_id = $1 and record_id = any($2) and kind = $3",
+    )
+    .bind(id)
+    .bind(&ids)
+    .bind(items)
+    .fetch_one(&mut *tx)
+    .await?;
+    if bytes > most {
+        return Ok(Items::TooLarge);
+    }
+    let rows = sqlx::query(
+        "select record_id, field, value from cells \
+         where library_id = $1 and record_id = any($2) and kind = $3",
+    )
+    .bind(id)
+    .bind(&ids)
+    .bind(items)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut cells: HashMap<RecordId, Vec<(String, String)>> = HashMap::new();
+    for row in &rows {
+        cells
+            .entry(row.try_get("record_id")?)
+            .or_default()
+            .push((row.try_get("field")?, row.try_get("value")?));
+    }
+    let live = Stored::flag(false);
+    Ok(Items::Found(
+        records
+            .iter()
+            .filter_map(|record| cells.remove(record))
+            .filter(|cells| {
+                cells
+                    .iter()
+                    .any(|(field, value)| field == PURGED && value == live.as_str())
+            })
+            .collect(),
+    ))
 }

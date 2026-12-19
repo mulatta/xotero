@@ -8,6 +8,7 @@ mod password;
 mod s3;
 mod store;
 mod sync;
+mod translation;
 mod turns;
 
 use crate::app::{router, AppState};
@@ -408,6 +409,11 @@ async fn run(command: Command) {
     let state = AppState {
         request_bodies: Arc::new(tokio::sync::Semaphore::new(config.request_body_budget)),
         write_work: turns::Turns::new(http::middleware::WRITE_WORK_BUDGET),
+        translation: Arc::new(translation::client::Translation::new(
+            config.translation.lookup_socket.as_deref(),
+            config.translation.files_socket.as_deref(),
+            config.translation.timeout,
+        )),
         config,
         admission: Arc::new(http::admission::Admission::new(
             pool.options().get_acquire_timeout(),

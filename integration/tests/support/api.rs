@@ -75,6 +75,10 @@ impl Request {
         Self(self.0.header(CONTENT_TYPE, "application/json").body(body))
     }
 
+    pub fn bytes(self, body: Vec<u8>) -> Self {
+        Self(self.0.header(CONTENT_TYPE, "text/plain").body(body))
+    }
+
     pub fn query(self, fields: &[(&str, &str)]) -> Self {
         Self(self.0.query(fields))
     }

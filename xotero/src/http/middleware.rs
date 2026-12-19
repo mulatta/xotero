@@ -489,7 +489,7 @@ pub(crate) async fn log_and_auth(
                 | axum::http::Method::PUT
                 | axum::http::Method::PATCH
                 | axum::http::Method::DELETE
-        );
+        ) && !path.ends_with("/export");
         if let Some(access) = access.filter(|_| mutating) {
             match state
                 .admission
@@ -517,6 +517,12 @@ pub(crate) async fn log_and_auth(
         MAX_PUBLIC_BODY
     } else if writer.is_some() && path.ends_with("/commands") {
         crate::sync::model::MAX_BODY
+    } else if writer.is_some() && path.ends_with("/export") {
+        crate::translation::client::EXPORT_BODY
+    } else if path == "/v1/lookup" {
+        crate::translation::client::LOOKUP_BODY
+    } else if path == "/v1/convert" {
+        crate::translation::client::CONVERT_FILE
     } else {
         MAX_BODY
     };

@@ -11,3 +11,4 @@ pub mod server;
 pub mod services;
 pub mod sessions;
 pub mod sync;
+pub mod translator;

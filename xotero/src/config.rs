@@ -11,6 +11,14 @@ pub(crate) struct Config {
     pub(crate) upload_timeout: std::time::Duration,
     pub(crate) request_body_budget: usize,
     pub(crate) send_stall_timeout: std::time::Duration,
+    pub(crate) translation: Translation,
+}
+
+#[derive(Clone)]
+pub(crate) struct Translation {
+    pub(crate) lookup_socket: Option<std::path::PathBuf>,
+    pub(crate) files_socket: Option<std::path::PathBuf>,
+    pub(crate) timeout: std::time::Duration,
 }
 
 pub(crate) struct RedirectUri {
@@ -151,8 +159,31 @@ impl Config {
                 "XOTERO_SEND_STALL_TIMEOUT_SECONDS",
                 300,
             )),
+            translation: Translation {
+                lookup_socket: socket_env("XOTERO_TRANSLATION_LOOKUP_SOCKET"),
+                files_socket: socket_env("XOTERO_TRANSLATION_FILES_SOCKET"),
+                timeout: std::time::Duration::from_secs(positive_env(
+                    "XOTERO_TRANSLATION_TIMEOUT_SECONDS",
+                    30,
+                )),
+            },
         }
     }
+}
+
+fn socket_env(name: &str) -> Option<std::path::PathBuf> {
+    match std::env::var(name) {
+        Ok(value) => {
+            Some(socket_path(&value).unwrap_or_else(|| panic!("{name} must be an absolute path")))
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => panic!("{name} must be Unicode"),
+    }
+}
+
+fn socket_path(value: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(value);
+    path.is_absolute().then_some(path)
 }
 
 fn request_body_budget() -> usize {
@@ -331,6 +362,17 @@ fn load_s3() -> s3::Config {
 mod tests {
     use super::*;
     use std::process::{Command, Output};
+
+    #[test]
+    fn a_translation_socket_is_an_absolute_path() {
+        assert_eq!(
+            socket_path("/run/xotero-translation/lookup.sock"),
+            Some("/run/xotero-translation/lookup.sock".into())
+        );
+        for value in ["", "lookup.sock", "run/lookup.sock", "127.0.0.1:1969"] {
+            assert_eq!(socket_path(value), None, "{value}");
+        }
+    }
 
     #[test]
     fn ui_origins_are_https_origins_and_admit_their_redirects() {
