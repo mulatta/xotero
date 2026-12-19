@@ -57,7 +57,9 @@ without being a member.
 The two settings for editing records and files exist today and are kept. The server lets
 a member who may change records change the annotations of others too. The client offers
 this for one's own annotations only, as Web Library does today. A key never has more
-than its owner.
+than its owner. The server does not refuse a key that asks for more when it is made. It
+takes the lower of the two at each use, so the key follows its owner's rights when they
+change.
 
 Devices:
 
@@ -76,6 +78,10 @@ Devices:
 - The account page can end a session and have its copy deleted. The device deletes
   everything at its next contact, unsent edits too. A session that expired or ended with
   a password change deletes nothing. A disabled account is treated like lost access.
+  The server keeps the order until the account is deleted, so that a device that was
+  off for long still gets it. The user can withdraw the order until the device has
+  received it. The account page names the device and its last use, and warns that the
+  unsent edits on it are lost.
 - When a member has lost access to a group, the client deletes the group's copy at the
   next contact with the server. It keeps the text of edits that were not decided,
   the refused texts and the files that were not attached yet, until the user dismisses

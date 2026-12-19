@@ -313,14 +313,18 @@ Send the access token as `Authorization: Bearer`.
 
 | Request | Response |
 | --- | --- |
-| `GET /xotero/me/sessions` | `200` with an array of the user's live sessions. |
+| `GET /xotero/me/sessions` | `200` with an array of the user's live sessions and of the ended sessions that carry an order to delete the copy. |
 | `DELETE /xotero/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown ID and for a session of another user. |
 | `DELETE /xotero/me/sessions/<id>?copy=delete` | `204` revokes the session and orders the copy on its device deleted. |
+| `DELETE /xotero/me/sessions/<id>/copy-order` | `204` withdraws the order while it is pending. The session stays ended. `409` with `{"error":"The device already received the order"}` for a delivered order. `404` for a session without an order, for an unknown ID and for a session of another user. |
 | `POST /xotero/me/password` | JSON with `currentPassword` and `newPassword`. `204` stores the new password and ends every session of the account, the caller's too. `403` with `{"error":"Invalid current password"}`. `400` with `{"error":"Invalid request body"}` or the password rule that failed. `413` for a body over 16 KiB. |
 
 A session record has `id`, `createdAt` and `expiresAt` as RFC 3339 UTC
 times, `remember`, `method`, which is `password`, and `current`, which is
-true for the session that made the request.
+true for the session that made the request. An ended session with an order
+also has `copyOrder`. It is `pending` until xotero has answered a request
+of that session with the order, and `delivered` from then on. A live
+session has no `copyOrder`.
 
 xotero stores an order to delete the copy with the ended session and sets no
 time after which it forgets the order. The device learns of the order at its
@@ -332,7 +336,15 @@ with the same `WWW-Authenticate` header as an ended session.
 was logged out, was revoked without the order or ended with a password
 change gets `401` without a code, so a client can tell the two cases apart.
 [ADR 1005](adr/1005-accounts-and-devices.md) says what a device does with
-the order. The account page has no control for it yet.
+the order.
+
+xotero records the time of the first of these answers, and the order counts
+as delivered from that time, whether or not the answer reached the device.
+Until then the account can withdraw the order. The device of a withdrawn
+order gets the `401` without a code, and the session leaves the list. A
+delivered order cannot be withdrawn. The account page has no control for
+the order or its withdrawal yet, and it shows an ended session with an order
+in the same way as a live one.
 
 ### API keys
 

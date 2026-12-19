@@ -275,6 +275,10 @@ Later tools propose commands. A user approves the library, the records and the
 change. The proposal carries the bases that the agent read, so a change in between
 is a conflict and not a loss. Provider credentials stay in the agent's runtime.
 
+A session of an agent may need a narrower reach than its user has: some libraries,
+reading only, perhaps without notes. A grant then has the shape that a key has today, a
+library with what may be done in it. This is decided with the tools.
+
 ## What happens to the earlier plan
 
 The earlier roadmap is in the history of this file. "Dropped" takes effect when the series is
@@ -341,12 +345,22 @@ Decided on 2026-12-18:
 - A command is valid for 90 days from the time in its id, and the server keeps its outcome a
   day longer. A device that was away longer gets its waiting edits back as texts.
 
+Decided on 2026-12-19:
+
+- A key that may read a library also reads its notes. The question comes back with the
+  tools for agents, whose sessions may need a narrower reach than their user has.
+- Recovery keys go.
+- A key that asks for more than its owner may do is lowered at each use and not refused
+  when it is made.
+- A device that is told to delete its copy gets `401` with the code `delete_copy`. The
+  server keeps the order until the account is deleted, and the user can withdraw it until
+  the device has received it.
+
 Open:
 
 | Decision | Proposed | Needed before |
 | --- | --- | --- |
 | File bytes shared across a deployment | Keep | Phase 1 |
-| A key that may read a library also reads its notes, and recovery keys go | Yes | Phase 1 |
 | A restore revokes every API key | Yes | Phase 1 |
 | No offline use and a full load at each start without "Remember this device" | Yes | Phase 2 |
 

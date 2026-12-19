@@ -73,8 +73,9 @@ The test files under `integration/tests/` cover these API areas:
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
   logout and the login lock, every way a session ends, and the key, group,
   administration and account routes under a session
-- `delete_copy.rs`: the order to delete the copy on a device, and the `401`
-  that differs from the `401` of an ended session
+- `delete_copy.rs`: the order to delete the copy on a device, the `401`
+  that differs from the `401` of an ended session, the pending and the
+  delivered order in the session list, and the withdrawal of a pending order
 - `generation.rs`: the refusal of a database of the first generation
 - `devices.rs`: the device cookie that exempts a browser from the login
   lock, its failure count, and its removal on a password change

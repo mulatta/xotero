@@ -421,6 +421,7 @@ never reaches it. They answer `503` when it is missing or busy.
 | --- | --- | --- |
 | 400 | `malformed` | Not a request of this API. The client has a defect |
 | 401 | | The session ended. The outbox stays until the user logs in again |
+| 401 | `delete_copy` | The account page ended the session and ordered its copy deleted. The client deletes everything on the device, unsent edits too |
 | 404 | | No such library, or no access to it |
 | 409 | `epoch_changed` | See above |
 | 426 | | The client is too old. See above |

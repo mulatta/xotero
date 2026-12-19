@@ -169,7 +169,10 @@ enforce it:
 
 A row of `api_key_libraries` names one library that a key reaches, with
 `write` and `files`. `sessions.delete_copy` marks an ended session whose
-device has to delete its copy.
+device has to delete its copy. `sessions.delete_copy_delivered_at` is the
+time of the first `401` that carried the order to that device. It is null
+while the order is pending, and only a pending order can be withdrawn, which
+clears `delete_copy`. The cleanup at login keeps a session with an order.
 
 ## Attachments
 
