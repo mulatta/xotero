@@ -69,6 +69,29 @@ The test files under `integration/tests/` cover these API areas:
 - `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
   lower of a key's flags and of what its owner may do, and a key whose owner
   left a group and came back
+- `commands.rs`: the route for commands with a creation and an edit and their
+  numbers in the feed, a repeated command, a stale base and an equal value, an
+  ID that was used before, a request of another epoch, a library out of reach,
+  a request that cannot be read, a command that breaks a rule before one that
+  does not, a credential that may not write, a purge with its digest and its
+  tombstone, a purge and a child that refuse each other, a move with a cycle
+  and with a parent in another library, the trash, memberships, links and the
+  colour of a tag, two requests on one library that take their numbers in
+  turn, a database connection that is cut under the check of a credential, the
+  lookup of a library or the request itself, which gets `503`, a login session
+  that sends commands, a preflight and a refusal from another origin with their
+  CORS headers, and `epoch` and `head` in `GET /v1/libraries`
+- `changes.rs`: a full page that ends at a whole number, a creation with many
+  cells at the limit of a page, a page that stops at its bytes, a cell that
+  changed twice, a page that is read from one snapshot, and the text of a
+  large note, which the page leaves out and its own route returns
+- `tickets.rs`: the time of a command to the millisecond, with a command just
+  under 90 days old and one of 90 days, a command a day ahead and one further
+  ahead with the commands that build on it, an outcome that is kept for 91
+  days and looked up before the expiry, and the time of a library that does
+  not go back across a restart of the server
+- `traces.rs` and `rules.rs`: the traces and the rules of the
+  [sync model](#the-sync-model-against-the-server)
 - `sessions.rs`, `session_credential.rs`, `session_keys.rs`,
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
   logout and the login lock, every way a session ends, and the key, group,
@@ -92,8 +115,80 @@ The test files under `integration/tests/` cover these API areas:
 - `harness.rs`: the health probes, a database owner without superuser, and
   a saturated pool
 
-A change to a file in `integration/tests/` rebuilds this check. The server
-package and the VM checks keep their derivations.
+A change to a file in `integration/tests/` rebuilds this check. So does a
+change of `spec/sync.qnt` or `spec/sync_test.qnt`, which `rules.rs` reads when
+it is compiled. The server package and the VM checks keep their derivations.
+
+##### The sync model against the server
+
+`commands.rs`, `changes.rs` and `tickets.rs` test the routes for the
+[records of a library](API.md#records-of-a-library). They share
+`support/sync.rs`. Its `Desk` is one credential in one library. It sends
+commands, reads pages and rebuilds the cells of the library from the feed.
+The decision, the parser and the builder of a page also have unit tests in
+`xotero/src/sync/`, which `cargo test` runs without a database.
+
+[`spec/sync.qnt`](../spec/sync.qnt) models the server and the client
+together. Its type `Rules` has one field for each rule, so that a variant of
+the model can switch one rule off. `rules.rs` holds a table with every field.
+A rule of the server names the integration tests that are there to fail when
+the server drops the rule. A rule of the client is marked as such and waits
+for task 1202. The table has 21 rules of the server and 28 of the client.
+
+A test in `rules.rs` reads the type `Rules` from the spec. It fails when the
+spec has a rule that the table lacks, when the table has a rule that the spec
+lacks, and when a rule of the server names no test. The table names each test
+as a function, so the crate does not compile when a named test is gone.
+Nothing in the repository removes a rule from the server to prove that the
+named tests fail.
+
+`traces.rs` replays the traces of
+[`spec/sync_test.qnt`](../spec/sync_test.qnt) against the server. Each test
+is one trace, translated by hand, with a call for each step of the model.
+`purgeThenChildTest` and `childThenPurgeTest` have two tests each, one where
+the child is created and one where it is moved. A small scripted client in
+`support/play.rs` plays the steps. Its `Play` holds two clients with an
+outbox, a cursor and a copy each, and the requests, the answers and the
+texts of notes that are on their way. So a test can deliver a request twice,
+lose an answer, deliver answers out of order and put a command aside, as a
+trace does.
+
+A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
+the tests that replay it. `secondTabTest` is left to the client, because
+it has no step of the server. A test fails when the spec gains a trace that
+the table lacks.
+
+The traces are translated by hand and are not ITF traces that a tool
+replays, for three reasons.
+
+- The model counts 90 days as three units of time and a day as one. No scale
+  maps these stamps onto real time so that `early`, `expired` and a forgotten
+  outcome all agree. A trace with time could run only against a server whose
+  limits a test can set.
+- The model forgets an outcome at any time after 91 days, and the server
+  forgets it at 91 days. A sampled trace that forgets later differs from the
+  server although both are right.
+- The replayer would need `quint` in the integration check.
+
+The cost is that a translation can drift from the model. The table catches a
+trace that has no test. It does not catch a test that no longer follows its
+trace.
+
+A restore in a trace is done by the test in SQL. `Play::save` copies `cells`,
+`outcomes` and `head` and `time_ms` of the library rows aside.
+`Play::restore` puts them back and writes a new epoch to `instance`. That is
+what a restore of the database does to these tables. `xotero restored` is
+task 1119.
+
+A test moves the time by writing `library.time_ms` ahead of the clock, with
+`pin` in `support/sync.rs`. The time of that library is then the written
+value to the millisecond, until the clock passes it. The tests write times
+from the year 2100 on and make the IDs of their commands for those times with
+`id_at`. `pin` only moves the time forward. A test cannot move the time
+back, because the server does not let the time go back. A stored time ahead
+of the clock is also what the server sees after its clock went back, which
+`the_time_of_the_server_never_goes_back_across_a_restart` and the trace
+`clockBackTest` use.
 
 #### NixOS VM checks
 

@@ -9,7 +9,9 @@ in `adr/`.
 xotero is a self-hosted, multi-user reference manager. Task 1110 deleted the
 first generation, which served the public Zotero Web API. This file describes
 what is left: accounts, sessions, API keys, groups, the pool, the queues and the
-collector of the bucket. No route stores or reads library content.
+collector of the bucket. It also describes the first routes of the second
+generation, which store and read [library content](#library-content). No route
+stores or reads a file.
 
 ## Deployment model
 
@@ -41,6 +43,7 @@ has signed in from the login lock.
 | `xotero/src/http/`    | middleware, the write queue, headers, path checks        |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
+| `xotero/src/sync/`    | commands, their decision and the page of changes         |
 | `xotero/migrations/`  | ordered SQL migrations                                   |
 | `nix/`                | package, NixOS module, checks and VM test scripts        |
 
@@ -133,12 +136,15 @@ Every authenticated request resolves to one `RequestContext` before a handler
 runs. The context holds the principal and, for an API key, the ID of the key.
 The middleware resolves a library from a path under `/v1/libraries/<id>`,
 answers 404 when the credential does not reach the library and admits a write
-to the queue. No route has such a path yet, so nothing reaches that code.
+to the queue. The three routes of [library content](#library-content) have such
+a path.
 
 One query decides what a credential may do in a library. A session gets what
 its user may do. A key gets the lower of its own flags and of what its owner
 may do at that moment, so a key never has more than its owner.
-`GET /v1/libraries` returns the result.
+`GET /v1/libraries` returns the result. A request for commands runs the query
+again in its transaction, under the lock of the library row, and a command of
+a credential that may not write is `denied`.
 
 Requests are routed first, so an unknown path is 404 whatever the key. Matched
 requests are authorized before the server reads their bodies. Lookup failures
@@ -166,6 +172,8 @@ enforce it:
   `storage_policy`
 - sessions: `sessions`, `refresh_tokens`, `authorization_codes`
 - audit: `audit_events`
+- content: `instance`, `cells`, `outcomes`, which
+  [Library content](#library-content) describes
 
 A row of `api_key_libraries` names one library that a key reaches, with
 `write` and `files`. `sessions.delete_copy` marks an ended session whose
@@ -173,6 +181,163 @@ device has to delete its copy. `sessions.delete_copy_delivered_at` is the
 time of the first `401` that carried the order to that device. It is null
 while the order is pending, and only a pending order can be withdrawn, which
 clears `delete_copy`. The cleanup at login keeps a session with an order.
+
+## Library content
+
+Commands, the change feed and the text of a note are the first routes of the
+second generation. [ADR 1002](adr/1002-commands-and-change-feed.md) gives the
+reasons, and [API.md](API.md#records-of-a-library) holds the wire contract.
+Files, the whole permission table and `xotero restored` are later tasks.
+
+### Tables
+
+| Table | Key | Other columns |
+| --- | --- | --- |
+| `instance` | One row | `epoch`, a random UUID that the migration writes |
+| `library` | `id` | `head`, the last number taken in the library, and `time_ms`, the time of the library in milliseconds. Both start at 0 |
+| `cells` | `library_id`, `record_id`, `field` | `number`, `changed_ms`, `command_id`, `account_id`, `kind`, `value` |
+| `outcomes` | `library_id`, `command_id` | `decided_ms`, `number`, `account_id`, `version`, `result`, `rule`, `fingerprint` |
+
+Three indexes serve the routes. `cells_feed_idx` on `(library_id, number)`
+serves the feed. `cells_children_idx` on `(library_id, value)` holds only the
+rows whose field is `parent` and finds the children of a record.
+`outcomes_decided_idx` on `(library_id, decided_ms)` serves the cleanup.
+
+- A row of `cells` is one cell as it is now. `command_id` is the command that
+  last wrote it and so its version, `number` is the number that this command
+  took, `changed_ms` is the time of the library at that decision, and
+  `account_id` is the account that sent the command. A table of earlier
+  values does not exist.
+- A record has no table. Its life is the cell `purged`. A creation writes it
+  with `false`. A purge deletes the other cells of the record and writes it
+  with `true`. That row is the tombstone of the record.
+- Every row of `cells` carries the kind of its record as a number from 0 to 5,
+  so the feed reads one index and joins nothing. The kind of a record never
+  changes.
+- `value` holds JSON text in one fixed form that the server writes. Two values
+  are equal when their bytes are equal, and the feed copies the bytes into
+  the page.
+- The colour of a tag is a cell of the library. Its `record_id` is the ID of
+  the library, its kind is 5, and no cell `purged` exists for it.
+- `outcomes` holds final results only, with the account, the time of the
+  decision and, for `applied`, the number and the version. The server stores
+  nothing for `early` and `expired`, nor for a command whose ID is no UUIDv7
+  or was used before for another command.
+- `fingerprint` is the first 16 bytes of a SHA-256 over the type of the
+  command, its record, its field and its value, without the base. It tells a
+  command ID that was used before for another cell or value.
+- In both tables the columns of fixed width come first, so a row has no
+  padding between them.
+- `cells` and `outcomes` reference `library` with `ON DELETE CASCADE`.
+
+### A pure module, a store and a handler
+
+| Path | Contents | Reaches |
+| --- | --- | --- |
+| `xotero/src/sync/` | The types, the parser, the decision and the builder of a page | Neither the database nor HTTP |
+| `xotero/src/store/sync.rs` | The transaction of a request for commands, of a page and of the text of a note | PostgreSQL |
+| `xotero/src/handlers/sync.rs` | The statuses, the bodies and the `Date` header | HTTP |
+
+In `xotero/src/sync/`, `model.rs` holds the limits, the kinds, the results
+and the names of the rules. `schema.rs` holds the list of item types and
+fields, written by hand as [ADR 1003](adr/1003-own-item-schema.md) decides.
+`parse.rs` reads a body into the types of the commands. It builds no general
+JSON tree and stops at the limits on counts. `decide.rs` decides and
+`feed.rs` builds a page.
+
+The decision takes what the transaction read and the time as arguments, so
+unit tests run it with no database and no clock. `wanted` lists the rows
+that a request needs. `decide` goes through the commands in their order over
+`Seen`, which holds the cells and the outcomes that were read. It changes
+`Seen` as each command applies, so a later command of the request sees the
+earlier one. `into_writes` returns the rows to write.
+
+### The transaction of a request for commands
+
+1. The middleware checks the credential, resolves the library and answers
+   404 when the credential does not reach it. It admits the write and then
+   reads the body, which is at most 16 MiB for this route.
+2. The handler parses the body. A request that is not of this API ends with
+   400. More than 100 commands, or more than 20,000 commands, entries and
+   creators together, end the parse with 413. A command that can be read and
+   breaks a rule stays in the list with the rule, and its outcome will be
+   `invalid`.
+3. The request takes the turn of its library, as a group change does, and
+   opens a transaction.
+4. It locks the library row with `FOR UPDATE` and reads `head`, `time_ms`
+   and the epoch. Requests for commands of one library wait for each other
+   here. Requests of two libraries lock no common row.
+5. It reads the permission in the same transaction. No access is 404.
+   Another epoch than the request named is 409. Both leave the transaction
+   without a write.
+6. It takes the time as the later of `time_ms` and the clock.
+7. It reads all rows that the commands need, in at most five statements.
+   These are the outcomes of the command IDs, the cells that the commands
+   name with the cell `purged` of every record they name, the parents above
+   each new parent, and for a purge all cells of the record and its
+   children. A value comes back only where the decision compares it. That
+   is when the cell has another version than the base, and always for
+   `purged` and `parent`.
+8. `decide` runs in memory. Each command that writes takes the next number
+   above `head`, under the lock.
+9. The transaction deletes the cells of purged records except `purged`,
+   upserts the written cells, upserts the outcomes, writes `head` and
+   `time_ms` to the library row, runs the cleanup of outcomes and commits.
+10. The handler answers with the epoch and the outcomes in the order of the
+    commands.
+
+One command decides in this order: a remembered outcome, the kind of ID,
+`early`, `expired`, the form and the limits, the permission, the state of
+the records and then the base.
+
+### Time of a library
+
+The time of a library is the later of `library.time_ms` and the clock, in
+milliseconds. A request for commands reads the column under the lock of the
+library row and writes the time back in the same transaction. The time
+therefore never goes back when the clock does, and it survives a restart.
+The decision uses it for `early` and `expired`, the cleanup uses it for the
+age of an outcome, and `Date` on a 200 of the three routes shows it.
+
+The time is a column of `library` and not one row for the whole server. A
+request for commands locks the row that holds the time. With one row for
+the server every such request would wait for every other. With the column,
+requests wait only within one library, where they already wait for `head`.
+So two libraries can have different times after the clock went back.
+
+A page of changes and the text of a note compute the same time for `Date`
+and store nothing. `Millis::clock` is the one function that reads the clock
+for these routes, and only `store/sync.rs` calls it.
+
+### A page of changes
+
+A page is read in one transaction that is `REPEATABLE READ` and read only,
+so `head` and the cells come from one snapshot. With two snapshots a write
+between them could raise `head` past cells that the page does not hold, and
+the client would skip them.
+
+The transaction reads `head`, `time_ms`, the epoch and the permission. It
+then declares a cursor over the cells of the library above `after` in the
+order of their numbers, which `cells_feed_idx` gives, and fetches 512 rows
+at a time. The builder in `feed.rs` groups the rows of one number into an
+entry and says when the page is full, at 1,000 entries or 4 MiB. The
+transaction fetches no further. A page holds whole numbers only, and at
+least one.
+
+The query returns no value for the text of a note above 64 KiB decoded, and
+the builder lists that cell under `large`. The route for the text of a note
+reads the one cell in a transaction of the same kind.
+
+### Cleanup of outcomes
+
+The transaction of a request for commands deletes outcomes of its library
+that are 91 days old or older, oldest first and at most 1,000 in a request.
+It uses the time of the library, under the same lock. No timer and no other
+process deletes outcomes, so a library without requests keeps its rows.
+
+The decision treats an outcome of that age as absent whether or not the
+cleanup has deleted it, so an answer does not depend on when the cleanup
+ran.
 
 ## Attachments
 

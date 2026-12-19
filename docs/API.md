@@ -3,8 +3,9 @@
 This reference describes the HTTP API that is left after task 1110 deleted
 the Zotero Web API: authentication, login sessions, the account routes, group
 management and instance administration. [API-NEXT.md](API-NEXT.md) drafts the
-API of the second generation. Of its routes the server has only
-[`GET /v1/libraries`](#libraries-of-a-credential) so far.
+API of the second generation. Of its routes the server has
+[`GET /v1/libraries`](#libraries-of-a-credential) and the three routes for
+the [records of a library](#records-of-a-library) so far.
 
 Every ID of a user, a library, a group, an API key and a session is a random
 UUID. JSON carries it as a string and a path as one segment, in lowercase
@@ -32,7 +33,7 @@ removal of recovery keys is an
 
 | Routes | Access token | API key |
 | --- | --- | --- |
-| `GET /v1/libraries` | Accepted. | Accepted. |
+| `/v1/libraries` and below | Accepted. | Accepted. |
 | `/xotero/me/keys` except `current`, `/xotero/groups` and `/xotero/admin` | Accepted. `/xotero/admin` also requires an instance administrator. | Refused. |
 | `/xotero/me/sessions` and `/xotero/me/password` | Accepted. | Refused. |
 | `DELETE /xotero/me/keys/current` | Refused. | Accepted. The key revokes itself. |
@@ -43,7 +44,7 @@ issue one that does not.
 Matched routes refuse a credential as follows. Unmatched paths return `404`
 whatever the credential.
 
-| Case | `GET /v1/libraries` | `/xotero/me/keys` except `current` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
+| Case | `/v1/libraries` and below | `/xotero/me/keys` except `current` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
 | --- | --- | --- | --- | --- |
 | No credential | `403` with the body `invalid API key` | `401` | `401` | `401` with `WWW-Authenticate: Bearer` |
 | An API key | Accepted | `403` | `401` | `403` |
@@ -58,8 +59,8 @@ change. A client that receives the `invalid_token` challenge refreshes the
 session and repeats the request. A session that was ended with an
 [order to delete the copy](#sessions-and-password) gets a `401` with a code.
 
-On `GET /v1/libraries` a Bearer credential must be one or more ASCII letters
-and digits. Another value returns `400` with the body
+On `/v1/libraries` and below a Bearer credential must be one or more ASCII
+letters and digits. Another value returns `400` with the body
 `Invalid Authorization header format`. An `Authorization` header with
 another scheme counts as no credential.
 
@@ -67,18 +68,20 @@ another scheme counts as no credential.
 
 | Request | Response |
 | --- | --- |
-| `GET /v1/libraries` | `200` with the libraries that the credential reaches. |
+| `GET /v1/libraries` | `200` with the epoch and the libraries that the credential reaches. |
 
-`GET /v1/libraries` is the only route under `/v1` so far. A client calls it
-to check that a credential works.
+A client calls `GET /v1/libraries` to check that a credential works, and to
+learn the epoch and how far each library has got.
 
 ```json
 {
+  "epoch": "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17",
   "libraries": [
     {
       "id": "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02",
       "kind": "personal",
       "group": null,
+      "head": 1014,
       "write": true,
       "files": true,
       "write_files": true
@@ -87,6 +90,7 @@ to check that a credential works.
       "id": "5a0c8e2f-9d6b-4b17-a3c4-e6f8a0b2d4c6",
       "kind": "group",
       "group": "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24",
+      "head": 0,
       "write": false,
       "files": true,
       "write_files": false
@@ -95,6 +99,11 @@ to check that a credential works.
 }
 ```
 
+`epoch` is the [epoch](#records-of-a-library) of the database. `head` is the
+number of the last change in the library, and 0 in a library that no
+command has changed. A client compares it with the `through` of its last
+[page of changes](#changes) to see whether the library has changed.
+
 The list holds the user's personal library and the library of each group
 that the user is a member of, in the order of the library IDs. `kind` is
 `personal` or `group`, and `group` is the ID of the group or `null`.
@@ -102,6 +111,440 @@ that the user is a member of, in the order of the library IDs. `kind` is
 may read files, and `write_files` whether it may change files. An API key
 gets only the libraries that it [names](#api-keys), and each flag is the
 lower of the key's flag and of what the user may do in the library now.
+
+## Records of a library
+
+Three routes store and read what a library holds. `<library>` is the ID of
+the library.
+
+| Request | Response |
+| --- | --- |
+| `POST /v1/libraries/<library>/commands` | `200` with one outcome for each [command](#commands). |
+| `GET /v1/libraries/<library>/changes` | `200` with a page of [changes](#changes). |
+| `GET /v1/libraries/<library>/notes/<note>/text` | `200` with the [text of a note](#text-of-a-note). |
+
+A record is an item, a note, an attachment, an annotation or a collection.
+The client makes the ID of a record, which is a UUID. A cell is one field of
+a record and has a name and a value. A command creates a record with its
+first cells, sets one cell or purges a record. The ID of the command that
+last wrote a cell is the version of that cell. Each command that writes
+takes the next number of the library, and `head` is the last number taken.
+
+The epoch is a random UUID that names one history of the database. The
+migration that creates the database writes it. A request for commands or
+for changes names the epoch that the client knows, and the server answers
+`409` when its own epoch differs.
+
+A credential that does not reach the library gets `404` from all three
+routes, as an unknown library does. A credential that reaches the library
+reads its changes and the text of its notes. A command needs `write` too,
+which [`GET /v1/libraries`](#libraries-of-a-credential) reports.
+[What is missing](#what-is-missing) lists what these routes lack against
+[API-NEXT.md](API-NEXT.md).
+
+### Commands
+
+`POST /v1/libraries/<library>/commands` takes the epoch and at most 100
+commands. The server decides the commands in their order, in one
+transaction, and answers with one outcome for each command in the same
+order.
+
+```json
+{
+  "epoch": "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17",
+  "commands": [
+    {"id": "01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35", "type": "item.set",
+     "item": "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03",
+     "field": "title", "value": "A new title",
+     "base": "01a28dbe-7901-7b6e-a3d2-4c8e1f5a9b70"},
+    {"id": "01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92", "type": "item.tag",
+     "item": "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03",
+     "tag": "to read", "present": true, "base": null}
+  ]
+}
+```
+
+```json
+{
+  "epoch": "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17",
+  "outcomes": [
+    {"id": "01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35", "result": "applied",
+     "number": 1013, "version": "01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35"},
+    {"id": "01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92", "result": "applied",
+     "number": 1014, "version": "01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92"}
+  ]
+}
+```
+
+The body is a JSON object with `epoch` and `commands` and no other key.
+Every command has `id`, `type` and the keys of its type, and no other key.
+The `id` is a UUIDv7 that the client makes at the time of the edit. An
+outcome repeats the `id` as the request wrote it.
+
+#### Command types
+
+| Type | Keys besides `id` and `type` | Effect |
+| --- | --- | --- |
+| `item.create` | `item`, `values` | Creates the item. |
+| `note.create`, `attachment.create`, `collection.create` | `note`, `attachment` or `collection`, then `parent` and `values` | Creates the record under `parent`, or under no parent when `parent` is `null`. |
+| `annotation.create` | `annotation`, `parent`, `values` | Creates the annotation under the attachment `parent`. |
+| `item.set`, `attachment.set`, `annotation.set`, `collection.set` | `item`, `attachment`, `annotation` or `collection`, then `field`, `value` and `base` | Sets the cell that `field` names. |
+| `note.set_text` | `note`, `text`, `base` | Sets the cell `text` of the note. |
+| `item.tag` | `item`, `tag`, `present`, `base` | Sets the cell `tag:<tag>` of the item to `present`. |
+| `item.collect` | `item`, `collection`, `present`, `base` | Sets the cell `collection:<collection>` of the item to `present`. |
+| `item.link` | `item`, `other`, `present`, `base` | Sets the link between the two items to `present`. |
+| `record.trash` | `record`, `trashed`, `base` | Sets the cell `trashed` of a record of any kind. |
+| `record.move` | `record`, `parent`, `base` | Sets the cell `parent` of a note, an attachment or a collection. |
+| `record.purge` | `record`, `base` | Deletes the cells of the record and sets its cell `purged` to `true`. |
+| `tag.color` | `tag`, `color`, `base` | Sets the cell `color:<tag>` of the library. |
+
+- `item`, `note`, `attachment`, `annotation`, `collection`, `record` and
+  `other` each hold the ID of a record. The key of a creation holds the ID
+  of the new record.
+- `values` is an object that maps [fields](#fields-and-values) to their
+  first values. It can be empty. A creation writes the cell `purged` with
+  `false`, the cell `parent` for every kind but an item, and one cell for
+  each entry of `values`. All of them get the number of the command and
+  its ID as their version.
+- `parent` is the ID of a record or `null`. A note and an attachment go
+  under an item, a collection under a collection, and an annotation under
+  an attachment. An annotation needs a parent. `item.create` takes no
+  `parent`.
+- `present` and `trashed` are booleans.
+- `tag` is the name of a tag. It is text of 1 to 1,024 bytes without
+  control characters. A tag is its name, so two clients that add the same
+  tag set the same cell.
+- `color` is `#` and six lowercase hexadecimal digits, or `null`.
+- `base` is the version of the cell that the user saw. It is the ID of the
+  command that wrote the cell, or `null` when the user saw no such cell. A
+  command that takes `base` must send the key, also for `null`. The `base`
+  of `record.purge` is the [digest of the record](#digest-of-a-purge).
+- `item.link` writes one cell for both directions. The cell is on the item
+  with the lower ID and has the name `link:<ID of the other item>`. IDs
+  compare as their lowercase text.
+- `item.collect` and `item.link` with `present` set to `true` need the
+  collection or the other item to exist. With `false` they do not.
+- A purge is the only command that removes cells. The cell `purged` stays,
+  and no later command can create a record with that ID.
+
+#### Fields and values
+
+The server checks a field against a list for the kind of the record. This
+is a first list, written by hand in
+[`schema.rs`](../xotero/src/sync/schema.rs).
+[ADR 1003](adr/1003-own-item-schema.md) says how it may grow.
+
+| Kind | Fields |
+| --- | --- |
+| Item | `type`, `creators`, `DOI`, `ISBN`, `ISSN`, `PMID`, `abstract`, `accessed`, `archive`, `callNumber`, `citationKey`, `date`, `edition`, `extra`, `institution`, `issue`, `language`, `number`, `pages`, `place`, `publication`, `publisher`, `rights`, `series`, `shortTitle`, `title`, `url`, `volume` |
+| Note | `text`, which `note.create` and `note.set_text` write. No `note.set` exists. |
+| Attachment | `accessed`, `title`, `url` |
+| Annotation | `color`, `comment`, `order`, `page`, `position`, `text`, `type` |
+| Collection | `name` |
+
+A value is a JSON string, except the value of `creators`.
+
+- `type` of an item is one of `article`, `book`, `chapter`, `conference`,
+  `dataset`, `document`, `manuscript`, `patent`, `preprint`,
+  `presentation`, `report`, `software`, `thesis` and `webpage`. The server
+  does not check that a field suits the type.
+- `creators` is an array of objects, and its order is kept. Each object
+  has `role`, which is `author`, `contributor`, `editor` or `translator`.
+  It also has either `name`, or `family` with an optional `given`. `name`
+  and `family` are not empty. An object without `role` or with another key
+  makes the request malformed.
+
+The server stores each value as JSON text in one form of its own. Two
+values are equal when these texts are equal byte for byte.
+
+#### Results
+
+Every outcome has `id` and `result`.
+
+| Result | Meaning |
+| --- | --- |
+| `applied` | The cell holds the value of the command. The outcome also has `number` and `version`. |
+| `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a creation, the record exists. For a purge, the digest differs or the record has a child. |
+| `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. |
+| `denied` | The credential may not write to the library. |
+| `invalid` | The command breaks a rule. The outcome also has `rule`. |
+| `early` | The time in the `id` is more than a day ahead of the time of the library. The server decided nothing, and the client sends the command again later. |
+| `expired` | The command is 90 days old or older, and the server holds no outcome for it. |
+
+`number` and `version` of an `applied` outcome are those of the cell after
+the command. When the command wrote the cell, `version` is the `id` of the
+command and `number` is the number that it took. When the cell already held
+the same value under another version, the command writes nothing, and the
+outcome names the number and the version that the cell has. The client
+takes `version` as the base of its next edit of the cell.
+
+An `invalid` outcome names one of these rules in `rule`.
+
+| Rule | Cause |
+| --- | --- |
+| `id` | The `id` of the command is not a UUIDv7 in lowercase. |
+| `reused` | The server holds an outcome for this `id` from another account, or for another type, record, field or value. |
+| `record` | A key that holds the ID of a record holds another text, `item.link` names one item twice, or a creation names the ID of the library. |
+| `field` | The kind of the record has no such field, `values` names a field twice, or the name of a tag is empty or has a control character. |
+| `value` | The value has the wrong form: an array for a text or a text for `creators`, an unknown item type, a creator outside the rules above, or a colour that is not `#` and six lowercase hexadecimal digits. |
+| `base` | `base` is neither `null` nor a UUID in lowercase, or the digest of a purge is not 64 lowercase hexadecimal digits. |
+| `limit` | A value is over one of the [limits](#limits). |
+| `kind` | The record has another kind than the command takes. `record.move` takes no item and no annotation. The collection of `item.collect` is no collection, or the other record of `item.link` is no item. |
+| `parent` | `annotation.create` has `null` as its parent, or the parent has a kind that cannot hold the record. |
+| `cycle` | `record.move` would put a record under itself or under a record below it. |
+
+#### How a command is decided
+
+The server takes each command through these steps and stops at the first
+that gives a result.
+
+1. An `id` that is not a UUID is `invalid` with the rule `id`.
+2. When the server holds an outcome for the `id`, it answers with that
+   outcome and changes nothing. If the outcome is from another account or
+   for another type, record, field or value, the result is `invalid` with
+   the rule `reused`. The comparison leaves `base` out.
+3. An `id` that is a UUID of another version than 7 is `invalid` with the
+   rule `id`.
+4. A command dated too far ahead is `early`, and so is a command that
+   builds on an `early` command of the same request.
+5. A command that is too old is `expired`.
+6. A command that breaks a rule of its form is `invalid` with the rule
+   `record`, `field`, `value`, `base`, `limit` or `parent`.
+7. A credential without `write` gets `denied`.
+8. The records that the command names decide next: `gone`, or `invalid`
+   with the rule `kind`, `parent` or `cycle`.
+9. The `base` decides last, with `applied` or `conflict`.
+
+A creation is `conflict` when the record exists, and the server checks
+that before the parent. A later command of a request sees what the earlier
+commands of the request wrote. After a command that fails, the server
+decides the next one as usual.
+
+The server stores the outcomes of steps 6 to 9 with the cells and repeats
+them for 91 days. Such an outcome is final. A `denied` stays a denial when
+the account can write again, and a repeated command never writes twice.
+The server stores nothing for `early`, for `expired` and for the rules `id`
+and `reused`.
+
+#### Time of the library and the ticket of a command
+
+Each library has a time in milliseconds. It is the clock of the server, or
+the time that the library stored at its last request for commands when the
+clock is behind that. It never goes back. A `200` from any of the three
+routes carries it in `Date`, in whole seconds. The server sets `Date` this
+way on no other answer.
+
+The time of a command is the 48-bit timestamp in its `id`, in milliseconds.
+With `now` as the time of the library, the bounds are these.
+
+- A command is `early` when its time is above `now` plus 86,400,000 ms,
+  which is one day. A command dated exactly one day ahead is decided.
+- A command is `expired` when its time plus 7,776,000,000 ms, which is 90
+  days, is at or below `now`. A command one millisecond younger is decided.
+- The server holds an outcome while the time of the decision plus
+  7,862,400,000 ms, which is 91 days, is above `now`. It looks for the
+  outcome before it checks the two bounds above, so a command that was
+  decided on its last valid day gets the same answer a day later.
+
+A command builds on an `early` command that comes before it in the request
+in three cases. Its `base` is the `id` of that command. Or that command
+creates the record that it changes or names as parent, collection or other
+item. Or it purges a record that the `early` command creates, changes or
+purges.
+
+#### Digest of a purge
+
+`record.purge` sends in `base` a digest of every cell of the record as the
+client saw it. The server computes the digest of the cells that it holds
+and answers `conflict` when the two differ.
+
+1. Take every cell of the record: `purged`, `parent`, `trashed`, the
+   fields, and the cells named `tag:<tag>`, `collection:<ID>` and
+   `link:<ID>` that the record holds. A cell that a page listed under
+   `large` counts too.
+2. Sort the cells by the bytes of their names in ascending order, so
+   `DOI` comes before `abstract`.
+3. Feed SHA-256, for each cell in that order, the UTF-8 bytes of the name,
+   one zero byte and the 16 bytes of the version.
+4. Write the 32 bytes of the result as 64 lowercase hexadecimal digits.
+
+A record with the cells `purged` and `type` at the version
+`01a28dbe-7901-7b6e-a3d2-4c8e1f5a9b70`, `title` at
+`01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35` and `tag:to read` at
+`01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92` has the digest
+`54e51999ee2ed2e4b58e7e025595771f402bc166946d38b8e56df84521621457`.
+
+A purge of a record that has a child is `conflict` whatever the digest. A
+child is a record whose cell `parent` holds the ID of the record.
+
+#### Limits
+
+| Limit | Value | Past the limit |
+| --- | --- | --- |
+| Request body, after decoding when it is sent with gzip | 16 MiB | `413` |
+| Commands in a request | 100 | `413` |
+| Commands, entries of `values` and creators in a request, counted together | 20,000 | `413` |
+| A text value | 64 KiB | `invalid` with the rule `limit` |
+| The text of a note | 2 MiB | `invalid` with the rule `limit` |
+| `creators` | 5,000 creators, and 512 KiB for their roles and names together | `invalid` with the rule `limit` |
+| `values` of one creation | 200 entries and 2 MiB | `invalid` with the rule `limit` |
+| The name of a tag | 1,024 bytes | `invalid` with the rule `limit` |
+
+The limits on values count the bytes of the decoded text in UTF-8, not the
+bytes of its JSON form.
+
+#### Answers to a whole request
+
+These answers decide no command. The client sends the same commands again
+after `409` with the new epoch, after `413` in smaller requests and after
+`503` as they are.
+
+| Status | Body | Cause |
+| --- | --- | --- |
+| `400` | `{"code":"malformed"}` | The body is not JSON, lacks `epoch` or `commands`, or has another key. The epoch is not a UUID in lowercase. A command lacks `id`, `type` or a key of its type, has a key that its type does not take, has a value of a JSON type that the key never takes, such as a number in `value`, or has a type that the table above does not list. |
+| `404` | Empty | The library is unknown, or the credential does not reach it. The server decides this before it reads the body. |
+| `409` | `{"code":"epoch_changed"}` | The request names another epoch than the server has. |
+| `413` | Empty | The request is over one of the first three [limits](#limits). |
+| `503` | Empty | The server could not reach its database, with `Retry-After: 1`. The [common cases](#responses-common-to-every-request) apply too. |
+
+The refusals of a credential are those of
+[authentication](#authentication). A connection to the database that is
+lost during the check of the credential or the lookup of the library
+returns `503` too, on these three routes and on `GET /v1/libraries`.
+
+### Changes
+
+`GET /v1/libraries/<library>/changes?epoch=<epoch>&after=<number>` returns
+the cells of the library with a number above `after`, in the order of their
+numbers. A client reads a library from `after=0` and then asks with the
+`through` of the page before.
+
+```json
+{
+  "epoch": "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17",
+  "after": 1011,
+  "through": 1014,
+  "head": 1014,
+  "changes": [
+    {"number": 1012, "command": "01a28dbe-7901-7b6e-a3d2-4c8e1f5a9b70",
+     "record": "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03", "kind": "item",
+     "account": "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83",
+     "time": "2026-12-19T10:00:01.482Z",
+     "cells": {"purged": false, "type": "book"}},
+    {"number": 1013, "command": "01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35",
+     "record": "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03", "kind": "item",
+     "account": "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83",
+     "cells": {"title": "A new title"}},
+    {"number": 1014, "command": "01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92",
+     "record": "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03", "kind": "item",
+     "account": "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83",
+     "cells": {"tag:to read": true}}
+  ]
+}
+```
+
+Both query parameters are required. `epoch` is the epoch that the client
+knows, and `after` is a whole number from 0. A missing or malformed
+parameter and a parameter of another name return `400` with
+`{"code":"malformed"}`. Another epoch than the server's returns `409` with
+`{"code":"epoch_changed"}`, and a library out of reach returns `404`.
+
+The page has these keys.
+
+| Key | Value |
+| --- | --- |
+| `epoch` | The epoch of the server. |
+| `after` | The number that the request sent. |
+| `through` | The number up to which the page is complete. The next request sends it as `after`. |
+| `head` | The last number of the library, read in the same snapshot as the cells. |
+| `changes` | The entries, in ascending order of `number`. |
+
+An entry holds the cells that have one number. They are the cells that one
+command wrote and that no later command wrote again. The feed holds the
+present cells only, so a cell that changed twice appears once, at its last
+number. In the example the title is no longer in the entry of the creation.
+
+| Key | Value |
+| --- | --- |
+| `number` | The number of the cells. |
+| `command` | The ID of the command that wrote the cells, which is their version. |
+| `record` | The ID of the record. For the colour of a tag it is the ID of the library. |
+| `kind` | `item`, `note`, `attachment`, `annotation` or `collection`. For the colour of a tag it is `library`. |
+| `account` | The ID of the account whose command wrote the cells. |
+| `time` | The time of the library at which the command was decided, as an RFC 3339 time in UTC. Only the entry that holds the cell `purged` has it. |
+| `cells` | An object that maps the name of each cell to its value. |
+| `large` | An array of the names of cells whose value the page leaves out. The key is absent when the page leaves out none. |
+
+The entry that holds `purged` with `false` is the creation of the record,
+so its `account` and `time` are those of the creation. A purged record
+appears as one entry whose only cell is `purged` with `true`, and its
+`account` and `time` are those of the purge.
+
+The values in `cells` have these forms.
+
+| Cell | Value |
+| --- | --- |
+| A [field](#fields-and-values) | A string, or the array of creators. A creator has `role` and then `family`, `given` and `name` where they were sent. |
+| `purged`, `trashed`, `tag:<tag>`, `collection:<ID>`, `link:<ID>` | `true` or `false`. |
+| `parent` | The ID of the parent or `null`. |
+| `color:<tag>` | The colour or `null`. |
+
+The page leaves out the text of a note that is above 64 KiB in decoded
+UTF-8 bytes and lists the cell `text` under `large`. The version of that
+text is the `command` of the entry. The client reads the text from the
+[route for the text of a note](#text-of-a-note).
+
+A page ends before the entry that would be its 1,001st, and before an entry
+that would take the encoded entries past 4 MiB. It always holds whole
+entries and at least one, so one large entry can pass 4 MiB. `through` is
+the number of the last entry when the page ended at a limit, and `head`
+when no entry is left. The client has the whole library when `through`
+equals `head`. An `after` at or above `head` returns no entry and `head`
+as `through`. The server does not refuse an `after` above `head`.
+
+### Text of a note
+
+`GET /v1/libraries/<library>/notes/<note>/text` returns the cell `text` of a
+note of any size. It takes no epoch.
+
+```json
+{
+  "epoch": "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17",
+  "version": "01a28dc0-1f4b-7d63-9a27-3e5c8b1f6d04",
+  "number": 1021,
+  "text": "The text of the note"
+}
+```
+
+`version` is the ID of the command that wrote the text, and `number` is the
+number of the cell. The client compares `epoch` and `version` with the
+entry that named the text as `large`, and asks again when its copy holds
+another version of the cell by then. `404` means that the library holds no
+note with this ID that has a text. The ID is unknown or of another kind,
+the note was created without a text, or the note was purged.
+
+### What is missing
+
+These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
+
+- Files. The server has no `attachment.set_file`, and a request that holds
+  one is `400` with `malformed`. No route uploads, signs, serves or
+  searches a file, and no command gets the result `file_missing`. Task
+  1114 adds them.
+- The `Xotero-Client` header and the `426` answer. The server reads no
+  such header.
+- The whole permission table of
+  [ADR 1005](adr/1005-accounts-and-devices.md#decision). Today `write`
+  alone decides whether a command is `denied`, and reach of the library
+  alone decides a read. Task 1117 completes the table and moves the
+  account routes under `/v1`.
+- `xotero restored`, which writes a new epoch after a restore. Nothing in
+  the server writes a new epoch until task 1119.
+- Lookup, conversion and export, which are task 1115.
+- A settled list of item types and fields. The
+  [lists above](#fields-and-values) are a first list.
+- The time of the library in `Date` on an answer other than `200`.
+  API-NEXT.md lets a client take the time from any answer.
 
 ## Login sessions
 
@@ -482,7 +925,7 @@ missing credential or role.
 ## Browser clients
 
 A page on any origin can call xotero with a header credential.
-`GET /v1/libraries`, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
+`/v1/libraries` and below, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
 and the refresh, logout and token routes answer CORS preflights and send
 these headers.
 
@@ -491,7 +934,7 @@ these headers.
 | `Access-Control-Allow-Origin` | `*` |
 | `Access-Control-Allow-Methods` | The methods of the route, among `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` |
 | `Access-Control-Allow-Headers` | `Authorization`, `Content-Type`, `If-Match` |
-| `Access-Control-Expose-Headers` | `ETag`, `Retry-After`, `Total-Results`, `WWW-Authenticate` |
+| `Access-Control-Expose-Headers` | `Date`, `ETag`, `Retry-After`, `Total-Results`, `WWW-Authenticate` |
 | `Access-Control-Max-Age` | `86400` |
 
 xotero never sends `Access-Control-Allow-Credentials`. A browser therefore
@@ -499,14 +942,17 @@ refuses a request that would attach its own stored credentials, and a page
 can use only a token that it holds itself. Refusals from these routes carry
 the same headers, so a page can read a `401` and its challenge.
 
+A page reads the [time of a library](#time-of-the-library-and-the-ticket-of-a-command)
+from `Date`, which is why the header is exposed.
+
 `POST /xotero/auth/login`, both authorize routes, both accept routes and
 the account page send no CORS headers. A page on another origin cannot call
 them.
 
 A response to a request that a login session authenticated carries
-`Cache-Control: no-store` on `GET /v1/libraries`, for successes and refusals.
-Every response of `/xotero/me`, `/xotero/groups` and `/xotero/admin` carries
-it.
+`Cache-Control: no-store` on `/v1/libraries` and below, for successes and
+refusals. Every response of `/xotero/me`, `/xotero/groups` and
+`/xotero/admin` carries it.
 
 ## Responses common to every request
 
@@ -518,6 +964,7 @@ documented response. Both have an empty body.
 | `503` | The server could not get a database connection in time: every connection stayed in use, or PostgreSQL did not accept a new one. Requests that wait for a connection take turns by account. Or PostgreSQL canceled a database statement, because it passed the statement or lock timeout, an operator canceled it, or it ended a deadlock between concurrent requests. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. |
 | `503` | Request bodies already held the server's buffering budget for two seconds. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. |
 | `503` | A login, a login page submission, a password change or an invitation acceptance waited two seconds for a password verifier. The attempt was not checked and does not count as a failed login. The login page comes back with its form. | Yes, `2`. | Yes, after the `Retry-After` delay. The request did not apply. |
+| `503` | The connection to PostgreSQL was lost, or PostgreSQL was shutting down or out of a resource, during the check of a credential, the lookup of a library or a request to one of the three routes for the [records of a library](#records-of-a-library). | Yes, `1`. | Yes, after the `Retry-After` delay. A request for commands can have applied, and the server then repeats the stored outcomes. |
 | `500` | Any other internal error, such as a failed database query. | No. | Repeat a read. |
 
 A write that returns `500` can have applied.
