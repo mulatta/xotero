@@ -27,9 +27,9 @@ pub(super) async fn append_group(
          (actor_user_id,subject_user_id,subject_group_id,action,outcome,request_id) \
          values($1,$2,$3,$4::audit_action,$5::audit_outcome,$6::uuid)",
     )
-    .bind(audit.actor.map(UserId::get))
-    .bind(target.member.or(target.owner).map(UserId::get))
-    .bind(target.id.map(crate::domain::GroupId::get))
+    .bind(audit.actor)
+    .bind(target.member.or(target.owner))
+    .bind(target.id)
     .bind(target.action.as_str())
     .bind(outcome)
     .bind(&audit.request_id)
@@ -55,9 +55,9 @@ pub(super) async fn append_key(
          (actor_user_id,subject_user_id,subject_key_id,action,outcome,request_id) \
          values($1,$2,$3,$4::audit_action,$5::audit_outcome,$6::uuid)",
     )
-    .bind(audit.actor.map(UserId::get))
-    .bind(audit.subject.map(UserId::get))
-    .bind(key.map(ApiKeyId::get))
+    .bind(audit.actor)
+    .bind(audit.subject)
+    .bind(key)
     .bind(action.as_str())
     .bind(outcome)
     .bind(&audit.request_id)
@@ -77,8 +77,8 @@ pub(super) async fn append_admin(
         AuditOutcome::Denied => "denied",
     };
     sqlx::query("select xotero_append_audit($1,$2,$3::audit_action,$4::audit_outcome,$5::uuid)")
-        .bind(audit.actor.map(UserId::get))
-        .bind(audit.subject.map(UserId::get))
+        .bind(audit.actor)
+        .bind(audit.subject)
         .bind(action.as_str())
         .bind(outcome)
         .bind(&audit.request_id)
@@ -105,7 +105,7 @@ pub(super) async fn append_session(
         SessionAction::Logout => "session.logout",
         SessionAction::Reuse => "session.reuse",
     };
-    let subject = user.map(UserId::get);
+    let subject = user;
     let actor = match outcome {
         AuditOutcome::Success => subject,
         AuditOutcome::Noop | AuditOutcome::Denied => None,
@@ -118,7 +118,7 @@ pub(super) async fn append_password_change(
     user: UserId,
     outcome: AuditOutcome,
 ) -> sqlx::Result<()> {
-    let user = Some(user.get());
+    let user = Some(user);
     append_event(tx, user, user, "authority.set-password", outcome).await
 }
 
@@ -129,7 +129,7 @@ pub(super) async fn append_initial_administrator(
     append_event(
         tx,
         None,
-        Some(subject.get()),
+        Some(subject),
         "bootstrap.instance-admin",
         AuditOutcome::Success,
     )
@@ -152,7 +152,6 @@ pub(super) async fn append_invitation(
         InvitationAction::Invite => "authority.invite-user",
         InvitationAction::Accept => "authority.accept-invitation",
     };
-    let user = user.map(UserId::get);
     sqlx::query(
         "select xotero_append_audit($1,$1,$2::audit_action,'success'::audit_outcome,$3::uuid)",
     )
@@ -166,8 +165,8 @@ pub(super) async fn append_invitation(
 
 async fn append_event(
     tx: &mut impl DerefMut<Target = PgConnection>,
-    actor: Option<i64>,
-    subject: Option<i64>,
+    actor: Option<UserId>,
+    subject: Option<UserId>,
     action: &str,
     outcome: AuditOutcome,
 ) -> sqlx::Result<()> {

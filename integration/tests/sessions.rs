@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Response};
 use crate::support::fixtures::Fixture;
 use crate::support::server::{
-    Keys, Server, ServerConfig, Uninitialized, OIDC_ISSUER, OIDC_SUBJECT, OWNER, OWNER_USERNAME,
+    Server, ServerConfig, Uninitialized, OIDC_ISSUER, OIDC_SUBJECT, OWNER_USERNAME,
 };
 use crate::support::services::Services;
 use crate::support::sessions::device_cookie;
@@ -23,7 +23,7 @@ struct Pair {
 }
 
 async fn started() -> Server<'static> {
-    Server::start(Services::shared().await, ServerConfig::new(Keys::None))
+    Server::start(Services::shared().await, ServerConfig::new())
         .await
         .expect("server starts")
 }
@@ -47,7 +47,7 @@ async fn set_password(server: &Server<'_>, username: &str, password: &str) {
 
 fn add_user(server: &Server<'_>, username: &str) -> String {
     server.sql(&format!(
-        "with l as (insert into library(version, kind) values (0, 'personal') returning id), \
+        "with l as (insert into library(kind) values ('personal') returning id), \
               u as (insert into users(username, display_name) \
                     values ('{username}', '{username}') returning id), \
               p as (insert into personal_libraries(user_id, library_id) \
@@ -279,6 +279,7 @@ async fn every_failed_login_answers_alike() {
 #[tokio::test]
 async fn five_failures_lock_the_account_but_not_its_open_sessions() {
     let server = started().await;
+    let owner = server.owner();
     set_password(&server, OWNER_USERNAME, PASSWORD).await;
     let api = server.api();
     let open = issued(&login(&api, "owner", PASSWORD).await, DAY);
@@ -296,7 +297,7 @@ async fn five_failures_lock_the_account_but_not_its_open_sessions() {
         server.sql(&format!(
             "select locked_until > now() + interval '14 minutes' \
                 and locked_until <= now() + interval '15 minutes' \
-             from users where id = {OWNER}"
+             from users where id = '{owner}'"
         )),
         "t"
     );
@@ -304,7 +305,7 @@ async fn five_failures_lock_the_account_but_not_its_open_sessions() {
     renewed(&refresh(&api, &open.refresh).await, DAY);
 
     server.sql(&format!(
-        "update users set locked_until = now() - interval '1 second' where id = {OWNER}"
+        "update users set locked_until = now() - interval '1 second' where id = '{owner}'"
     ));
     issued(&login(&api, "owner", PASSWORD).await, DAY);
 }
@@ -380,23 +381,23 @@ async fn expiry_disablement_and_a_new_password_end_sessions() {
 
     let disabled = issued(&login(&api, "reader", PASSWORD).await, DAY);
     server.sql(&format!(
-        "update users set disabled_at = now() where id = {reader}"
+        "update users set disabled_at = now() where id = '{reader}'"
     ));
     refused(&refresh(&api, &disabled.refresh).await);
     server.sql(&format!(
-        "update users set disabled_at = null where id = {reader}"
+        "update users set disabled_at = null where id = '{reader}'"
     ));
 
     let revived = issued(&login(&api, "reader", PASSWORD).await, DAY);
     assert_eq!(
         server.sql(&format!(
-            "select xotero_change_authority({reader}, 'disable-user', null, null, null, \
+            "select xotero_change_authority('{reader}', 'disable-user', null, null, null, \
              gen_random_uuid())"
         )),
         "success"
     );
     server.sql(&format!(
-        "update users set disabled_at = null where id = {reader}"
+        "update users set disabled_at = null where id = '{reader}'"
     ));
     refused(&refresh(&api, &revived.refresh).await);
 
@@ -433,7 +434,7 @@ async fn a_password_keeps_the_only_administrator_reachable() {
     for change in ["disable-user", "revoke-admin"] {
         assert_eq!(
             fresh.sql(&format!(
-                "select xotero_change_authority({admin}, '{change}', null, null, null, \
+                "select xotero_change_authority('{admin}', '{change}', null, null, null, \
                  gen_random_uuid())"
             )),
             "conflict",
@@ -446,10 +447,11 @@ async fn a_password_keeps_the_only_administrator_reachable() {
     );
 
     let server = started().await;
+    let owner = server.owner();
     set_password(&server, OWNER_USERNAME, PASSWORD).await;
     assert_eq!(
         server.sql(&format!(
-            "select xotero_change_authority({OWNER}, 'unlink-identity', '{OIDC_ISSUER}', \
+            "select xotero_change_authority('{owner}', 'unlink-identity', '{OIDC_ISSUER}', \
              '{OIDC_SUBJECT}', null, gen_random_uuid())"
         )),
         "success"
@@ -457,7 +459,7 @@ async fn a_password_keeps_the_only_administrator_reachable() {
     issued(&login(&server.api(), "owner", PASSWORD).await, DAY);
     assert_eq!(
         server.sql(&format!(
-            "select xotero_change_authority({OWNER}, 'disable-user', null, null, null, \
+            "select xotero_change_authority('{owner}', 'disable-user', null, null, null, \
              gen_random_uuid())"
         )),
         "conflict"

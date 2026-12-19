@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use reqwest::StatusCode;
 use serde_json::json;
 
-use crate::support::server::{Keys, Server, ServerConfig, Uninitialized, OWNER, OWNER_USERNAME};
+use crate::support::server::{Server, ServerConfig, Uninitialized, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::LOGIN;
 
@@ -54,7 +54,7 @@ async fn init_with_a_password_file_stores_an_argon2id_hash_and_serves() {
     assert_eq!(fresh.sql("select count(*) from external_identities"), "0");
     assert_eq!(fresh.sql("select count(*) from instance_admins"), "1");
 
-    let server = fresh.start(ServerConfig::new(Keys::None)).await;
+    let server = fresh.start(ServerConfig::new()).await;
     assert!(server.is_ok(), "{:?}", server.err());
 }
 
@@ -134,7 +134,7 @@ async fn init_needs_a_password_and_takes_an_identity_only_as_a_pair() {
     );
     assert_eq!(fresh.sql("select count(*) from users"), "1");
 
-    let server = fresh.start(ServerConfig::new(Keys::None)).await.unwrap();
+    let server = fresh.start(ServerConfig::new()).await.unwrap();
     let login = server
         .api()
         .post(LOGIN)
@@ -147,12 +147,11 @@ async fn init_needs_a_password_and_takes_an_identity_only_as_a_pair() {
 #[tokio::test]
 async fn set_password_replaces_the_stored_hash_of_an_existing_account() {
     let services = Services::shared().await;
-    let server = Server::start(services, ServerConfig::new(Keys::None))
-        .await
-        .unwrap();
+    let server = Server::start(services, ServerConfig::new()).await.unwrap();
+    let owner = server.owner();
     let hash = || {
         server.sql(&format!(
-            "select coalesce(password_hash, 'none') from users where id = {OWNER}"
+            "select coalesce(password_hash, 'none') from users where id = '{owner}'"
         ))
     };
     let initial = hash();
@@ -160,13 +159,18 @@ async fn set_password_replaces_the_stored_hash_of_an_existing_account() {
     let first = password_file(server.dir(), "first", &"é".repeat(128));
     let set = server.run(set_password(OWNER_USERNAME, &first)).await;
     assert!(set.status.success(), "{}", set.log);
+    assert!(
+        set.log.contains(&format!("Password set for user {owner}.")),
+        "{}",
+        set.log
+    );
     let first_hash = hash();
     assert!(first_hash.starts_with("$argon2id$"), "{first_hash}");
     assert_ne!(first_hash, initial);
     assert_eq!(
         server.sql(&format!(
             "select count(*) from audit_events \
-             where action = 'authority.set-password' and subject_user_id = {OWNER}"
+             where action = 'authority.set-password' and subject_user_id = '{owner}'"
         )),
         "1"
     );
@@ -192,9 +196,7 @@ async fn set_password_replaces_the_stored_hash_of_an_existing_account() {
 #[tokio::test]
 async fn usernames_are_unique_without_regard_to_case() {
     let services = Services::shared().await;
-    let server = Server::start(services, ServerConfig::new(Keys::None))
-        .await
-        .unwrap();
+    let server = Server::start(services, ServerConfig::new()).await.unwrap();
     let upper = OWNER_USERNAME.to_uppercase();
     let duplicate = server.try_sql(&format!(
         "insert into users(username, display_name) values ('{upper}', 'Upper')"

@@ -2,90 +2,22 @@ use axum::{
     extract::{Request, State},
     http::{Method, StatusCode},
     response::{IntoResponse, Response},
-    Extension, Json,
+    Json,
 };
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::caller::{caller, holder, presented_access, sealed};
+use super::caller::{caller, holder, presented_access, presented_bearer, sealed};
 use crate::domain::{
-    AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, Permissions, RequestContext, UserId,
+    Access, AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, TokenKind, UserId,
 };
-use crate::error::{database_failure, server_error};
-use crate::http::headers::singleton;
+use crate::error::database_failure;
 use crate::http::middleware::{buffered_body, BodyError};
-use crate::store::{Db, Holder};
+use crate::store::Db;
 use crate::{store, AppState};
 
 fn digest(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
-}
-
-/// Zotero omits false permission fields and empty access families.
-fn access_payload(permissions: Permissions, group_grants: &[store::GroupGrant]) -> Value {
-    let mut user = Map::new();
-    for (name, allowed) in [
-        ("library", permissions.library),
-        ("files", permissions.files),
-        ("notes", permissions.notes),
-        ("write", permissions.write),
-    ] {
-        if allowed {
-            user.insert(name.into(), Value::Bool(true));
-        }
-    }
-    let mut access = Map::new();
-    if !user.is_empty() {
-        access.insert("user".into(), Value::Object(user));
-    }
-    let mut groups = Map::new();
-    for grant in group_grants.iter().filter(|grant| grant.library) {
-        groups.insert(
-            grant
-                .group_id
-                .map_or_else(|| "all".to_string(), |id| id.get().to_string()),
-            json!({ "library": true, "write": grant.write }),
-        );
-    }
-    if !groups.is_empty() {
-        access.insert("groups".into(), Value::Object(groups));
-    }
-    Value::Object(access)
-}
-
-pub(crate) async fn key_current(
-    State(state): State<AppState>,
-    Extension(context): Extension<RequestContext>,
-) -> Response {
-    let db = state.store.on(Holder::of(&context));
-    let key = match context.credential {
-        crate::domain::RequestCredential::ApiKey(token) => Some(token),
-        crate::domain::RequestCredential::Session => None,
-    };
-    let group_grants = match context.api_key_id {
-        Some(api_key_id) => match store::api_key_group_grants(db, api_key_id).await {
-            Ok(grants) => grants,
-            Err(error) => return server_error("read API key group grants", error),
-        },
-        None if context.permissions.library => vec![store::GroupGrant {
-            group_id: None,
-            library: true,
-            write: context.permissions.write,
-        }],
-        None => Vec::new(),
-    };
-    let mut current = Map::new();
-    if let Some(key) = key {
-        current.insert("key".into(), Value::String(key));
-    }
-    current.insert("userID".into(), context.principal.user_id.get().into());
-    current.insert("username".into(), context.principal.username.into());
-    current.insert("displayName".into(), context.principal.display_name.into());
-    current.insert(
-        "access".into(),
-        access_payload(context.permissions, &group_grants),
-    );
-    Json(Value::Object(current)).into_response()
 }
 
 fn failure() -> Response {
@@ -120,12 +52,11 @@ fn denial_status(denial: store::AdminDenial) -> StatusCode {
 }
 
 pub(crate) async fn manage(State(state): State<AppState>, request: Request) -> Response {
-    let access = request.uri().path().starts_with("/xotero/")
-        && presented_access(request.headers()).is_some();
-    sealed(handle(&state, request, access).await, access)
+    let access = presented_access(request.headers()).is_some();
+    sealed(handle(&state, request).await, access)
 }
 
-async fn handle(state: &AppState, request: Request, access: bool) -> Response {
+async fn handle(state: &AppState, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, admin, raw_user, raw_key, current) = match (parts.method.clone(), path.as_slice())
@@ -133,6 +64,9 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
         (Method::GET, ["", "xotero", "me", "keys"]) => (KeyAction::List, false, None, None, false),
         (Method::POST, ["", "xotero", "me", "keys"]) => {
             (KeyAction::Create, false, None, None, false)
+        }
+        (Method::DELETE, ["", "xotero", "me", "keys", "current"]) => {
+            (KeyAction::Revoke, false, None, None, true)
         }
         (Method::DELETE, ["", "xotero", "me", "keys", key]) => {
             (KeyAction::Revoke, false, None, Some(*key), false)
@@ -143,7 +77,6 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
         (Method::DELETE, ["", "xotero", "admin", "users", user, "keys", key]) => {
             (KeyAction::Revoke, true, Some(*user), Some(*key), false)
         }
-        (Method::DELETE, ["", "keys", "current"]) => (KeyAction::Revoke, false, None, None, true),
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
     };
     let db = state.store.on(holder(&parts.headers));
@@ -153,32 +86,24 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
     };
     let mut target = None;
     if let Some(raw) = raw_key {
-        target = match raw.parse().ok().and_then(ApiKeyId::new) {
+        target = match ApiKeyId::parse(raw) {
             Some(key) => Some(key),
             None => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
         };
     }
     if let Some(raw) = raw_user {
-        audit.subject = match raw.parse().ok().and_then(UserId::new) {
+        audit.subject = match UserId::parse(raw) {
             Some(user) => Some(user),
             None => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
         };
     }
+    let key = presented_bearer(&parts.headers).filter(|token| !token.starts_with(Access::PREFIX));
     let proof = if admin {
         caller(&parts.headers).map(Proof::Admin)
     } else if current {
-        match singleton(&parts.headers, "zotero-api-key") {
-            Some(token) => {
-                let hash = digest(token);
-                if state.config.recovery_permissions(&hash).is_some() {
-                    Err(StatusCode::FORBIDDEN)
-                } else {
-                    Ok(Proof::OwnKey(hash))
-                }
-            }
-            None => Err(StatusCode::UNAUTHORIZED),
-        }
-    } else if !access && parts.headers.contains_key("zotero-api-key") {
+        key.map(|token| Proof::OwnKey(digest(token)))
+            .ok_or(StatusCode::UNAUTHORIZED)
+    } else if key.is_some() {
         Err(StatusCode::FORBIDDEN)
     } else {
         caller(&parts.headers).map(Proof::Manager)
@@ -256,21 +181,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn creation_requires_explicit_scope_without_duplicates_or_defaults() {
-        let user = r#""user":{"library":true,"notes":false,"write":false,"files":false}"#;
-        let groups = r#""groups":{"all":{"library":false,"write":false},"individual":[]}"#;
-        let valid = format!(r#"{{"name":"Named","access":{{{user},{groups}}}}}"#);
+    fn creation_names_each_library_once_with_both_flags() {
+        let library = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+        let scope = format!(r#"{{"library":"{library}","write":false,"files":true}}"#);
+        let valid = format!(r#"{{"name":"Named","libraries":[{scope}]}}"#);
         let parsed: CreateKey = serde_json::from_str(&valid).unwrap();
         assert!(parsed.valid(time::OffsetDateTime::UNIX_EPOCH));
+        let twice: CreateKey = serde_json::from_str(&format!(
+            r#"{{"name":"Named","libraries":[{scope},{scope}]}}"#
+        ))
+        .unwrap();
+        assert!(!twice.valid(time::OffsetDateTime::UNIX_EPOCH));
+        let none: CreateKey = serde_json::from_str(r#"{"name":"Named","libraries":[]}"#).unwrap();
+        assert!(none.valid(time::OffsetDateTime::UNIX_EPOCH));
         for body in [
             r#"{"name":"Missing"}"#.to_owned(),
-            format!(r#"{{"name":"Missing","access":{{{user}}}}}"#),
-            valid.replace(r#""notes":false,"#, ""),
+            valid.replace(r#""files":true"#, r#""files":true,"notes":true"#),
+            valid.replace(r#","files":true"#, ""),
             valid.replace(r#""write":false"#, r#""write":false,"write":true"#),
-            valid.replace(r#""library":true"#, r#""library":null"#),
-            valid.replace(r#""name":"Named""#, r#""name":"Named","userID":1"#),
+            valid.replace(r#""write":false"#, r#""write":null"#),
+            valid.replace(library, "1"),
+            valid.replace(r#""name":"Named""#, r#""name":"Named","userID":"1""#),
         ] {
-            assert!(serde_json::from_str::<CreateKey>(&body).is_err());
+            assert!(serde_json::from_str::<CreateKey>(&body).is_err(), "{body}");
         }
     }
 }

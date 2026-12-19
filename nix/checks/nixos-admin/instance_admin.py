@@ -63,9 +63,18 @@ def migrate(database):
 def init_admin(database, subject="owner"):
     return subprocess.run(
         [
-            "xotero", "init", "--username", "owner", "--display-name", "Owner",
-            "--password-file", str(owner_password),
-            "--oidc-issuer", "https://id.example.test", "--oidc-subject", subject,
+            "xotero",
+            "init",
+            "--username",
+            "owner",
+            "--display-name",
+            "Owner",
+            "--password-file",
+            str(owner_password),
+            "--oidc-issuer",
+            "https://id.example.test",
+            "--oidc-subject",
+            subject,
         ],
         env={"XOTERO_DATABASE_URL": "postgres://xotero@127.0.0.1/" + database},
         executable=shutil.which("xotero"),
@@ -78,9 +87,13 @@ def init_admin(database, subject="owner"):
 
 def prepare_first_admin(database):
     migrate(database)
-    sql(database, "alter table users alter column id restart with 101")
     result = init_admin(database)
     assert result.returncode == 0, result.stdout
+    return sql(database, "select id from users where username='owner'")[0][0]
+
+
+def fixture_id(number):
+    return uuid.UUID(int=number)
 
 
 def start(
@@ -138,7 +151,7 @@ def start(
         with contextlib.closing(
             http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         ) as client:
-            client.request("GET", "/keys/current")
+            client.request("GET", "/v1/libraries")
             response = client.getresponse()
             assert response.status == 403
             response.read()
@@ -171,10 +184,10 @@ def wait_edges(database, predicate):
 try:
     fresh = database("fresh")
     assert start(fresh, expect_failure=True).returncode == 78
-    prepare_first_admin(fresh)
+    owner = prepare_first_admin(fresh)
     start(fresh)
     assert reachable(fresh) == 1
-    assert sql(fresh, "select user_id from instance_admins") == [(101,)]
+    assert sql(fresh, "select user_id from instance_admins") == [(owner,)]
     assert sql(
         fresh,
         "select outcome from audit_events where action='bootstrap.instance-admin'",
@@ -186,14 +199,15 @@ try:
     ) == [(1,)]
     sql(
         fresh,
-        "update users set username='renamed', display_name='Changed' where id=101 returning id",
+        "update users set username='renamed', display_name='Changed' where id=%s returning id",
+        (owner,),
     )
     sql(fresh, "delete from instance_admins returning user_id")
     sql(fresh, "delete from external_identities returning user_id")
     start(fresh)
-    assert sql(fresh, "select username, display_name from users where id=101") == [
-        ("renamed", "Changed")
-    ]
+    assert sql(
+        fresh, "select username, display_name from users where id=%s", (owner,)
+    ) == [("renamed", "Changed")]
     assert reachable(fresh) == 0
     assert sql(fresh, "select count(*) from external_identities") == [(0,)]
     assert sql(
@@ -201,18 +215,14 @@ try:
     ) == [(1,)]
     receipts["one_shot"] = True
 
-    recovery = database("recovery")
-    prepare_first_admin(recovery)
-    sql(recovery, "delete from instance_admins")
-    start(
-        recovery,
-        XOTERO_KEYS="rw:/etc/xotero-test/recovery-key",
-        XOTERO_RECOVERY_USER_ID="101",
-    )
-    assert reachable(recovery) == 0
-    duplicate_init = init_admin(recovery)
+    explicit = database("explicit")
+    prepare_first_admin(explicit)
+    sql(explicit, "delete from instance_admins")
+    start(explicit)
+    assert reachable(explicit) == 0
+    duplicate_init = init_admin(explicit)
     assert duplicate_init.returncode == 78, duplicate_init.stdout
-    assert reachable(recovery) == 0
+    assert reachable(explicit) == 0
     receipts["explicit_initialization"] = True
 
     concurrent_db = database("concurrent")
@@ -248,45 +258,52 @@ try:
 
     conflict_db = database("conflict")
     migrate(conflict_db)
-    sql(conflict_db, "insert into library(kind) values('personal')")
+    existing, other, preserved_group = (fixture_id(n) for n in (101, 202, 303))
+    personal = sql(
+        conflict_db, "insert into library(kind) values('personal') returning id"
+    )[0][0]
     sql(
         conflict_db,
         """insert into users(id,username,display_name) values
-        (101,'existing','Existing'),(202,'other','Other') returning id""",
+        (%s,'existing','Existing'),(%s,'other','Other') returning id""",
+        (existing, other),
     )
     sql(
         conflict_db,
-        "insert into personal_libraries(user_id,library_id) values(101,1) returning user_id",
+        "insert into personal_libraries(user_id,library_id) values(%s,%s) returning user_id",
+        (existing, personal),
     )
     sql(
         conflict_db,
         """insert into external_identities(issuer,subject,user_id)
-        values('https://id.example.test','secret-claim-conflict',202) returning user_id""",
+        values('https://id.example.test','secret-claim-conflict',%s) returning user_id""",
+        (other,),
     )
-    sql(
-        conflict_db,
-        "insert into library(id,version,kind) values(33,17,'group') returning id",
-    )
+    shared = sql(conflict_db, "insert into library(kind) values('group') returning id")[
+        0
+    ][0]
     with connect(conflict_db) as fixture:
-        fixture.execute("""insert into groups(id,library_id,owner_user_id,name,version)
-            values(303,33,101,'Preserved private group',7)""")
-        fixture.execute("""insert into group_memberships(group_id,user_id,role)
-            values(303,101,'owner'),(303,202,'admin')""")
+        fixture.execute(
+            """insert into groups(id,library_id,owner_user_id,name,version)
+            values(%s,%s,%s,'Preserved private group',7)""",
+            (preserved_group, shared, existing),
+        )
+        fixture.execute(
+            """insert into group_memberships(group_id,user_id,role)
+            values(%s,%s,'owner'),(%s,%s,'admin')""",
+            (preserved_group, existing, preserved_group, other),
+        )
+    preserved_key = sql(
+        conflict_db,
+        """insert into api_keys(user_id,name,token_hash)
+        values(%s,'Preserved key',decode(repeat('42',32),'hex')) returning id""",
+        (existing,),
+    )[0][0]
     sql(
         conflict_db,
-        """insert into object(library_id,kind,key,version,data)
-        values(1,'item','PRESRV22',3,'{"itemType":"book","title":"Private fixture"}'),
-              (33,'item','GROUP222',17,'{"itemType":"book","title":"Group fixture"}') returning key""",
-    )
-    sql(
-        conflict_db,
-        """insert into api_keys(id,user_id,name,token_hash)
-        values(401,101,'Preserved key',decode(repeat('42',32),'hex')) returning id""",
-    )
-    sql(
-        conflict_db,
-        """insert into api_key_user_permissions(api_key_id,library,notes,write,files)
-        values(401,true,true,true,true) returning api_key_id""",
+        """insert into api_key_libraries(api_key_id,library_id,write,files)
+        values(%s,%s,true,true),(%s,%s,true,true) returning api_key_id""",
+        (preserved_key, personal, preserved_key, shared),
     )
     snapshot = """select jsonb_build_array(
         (select jsonb_agg(to_jsonb(u) order by id) from users u),
@@ -294,11 +311,9 @@ try:
         (select jsonb_agg(to_jsonb(p) order by user_id) from personal_libraries p),
         (select jsonb_agg(to_jsonb(g) order by id) from groups g),
         (select jsonb_agg(to_jsonb(m) order by group_id,user_id) from group_memberships m),
-        (select jsonb_agg(to_jsonb(o) order by library_id,kind,key) from object o),
         (select jsonb_agg(to_jsonb(k) order by id) from api_keys k),
-        (select jsonb_agg(to_jsonb(p) order by api_key_id) from api_key_user_permissions p))"""
+        (select jsonb_agg(to_jsonb(p) order by api_key_id,library_id) from api_key_libraries p))"""
     preserved = sql(conflict_db, snapshot)
-    sql(conflict_db, "alter table users alter column id restart with 203")
     result = init_admin(conflict_db, subject="secret-claim-conflict")
     assert result.returncode == 1, result.stdout
     assert "first administrator registration failed" in result.stdout
@@ -307,31 +322,37 @@ try:
     assert sql(conflict_db, "select name from bootstrap_state") == []
     assert sql(conflict_db, "select count(*) from instance_admins") == [(0,)]
     assert sql(conflict_db, "select count(*) from audit_events") == [(0,)]
-    assert sql(conflict_db, "select username,display_name from users where id=101") == [
-        ("existing", "Existing")
-    ]
+    assert sql(
+        conflict_db, "select username,display_name from users where id=%s", (existing,)
+    ) == [("existing", "Existing")]
     receipts["populated_init_conflict_atomic"] = True
 
     race = database("race")
-    prepare_first_admin(race)
+    first = prepare_first_admin(race)
     start(race)
-    sql(
-        race,
-        "insert into library(id,version,kind) values(22,0,'personal') returning id",
-    )
+    second, ordinary, unmapped = (fixture_id(n) for n in (202, 303, 404))
+
+    def personal_library(user):
+        sql(
+            race,
+            """with created as (insert into library(kind) values('personal') returning id)
+            insert into personal_libraries(user_id,library_id)
+            select %s,id from created returning user_id""",
+            (user,),
+        )
+
     sql(
         race,
         """insert into users(id,username,display_name,password_hash)
-        values(202,'second','Second','fixture-hash') returning id""",
+        values(%s,'second','Second','fixture-hash') returning id""",
+        (second,),
     )
-    sql(
-        race,
-        "insert into personal_libraries(user_id,library_id) values(202,22) returning user_id",
-    )
+    personal_library(second)
     sql(
         race,
         """insert into external_identities(issuer,subject,user_id)
-        values('https://id.example.test','second',202) returning user_id""",
+        values('https://id.example.test','second',%s) returning user_id""",
+        (second,),
     )
 
     def transition(user, change, request, subject=None):
@@ -342,8 +363,8 @@ try:
                     user,
                     change,
                     "https://id.example.test",
-                    subject or ("owner" if user == 101 else "second"),
-                    101,
+                    subject or ("owner" if user == first else "second"),
+                    first,
                     uuid.uuid4(),
                 ),
             ).fetchone()[0]
@@ -356,13 +377,15 @@ try:
         sql(race, "update users set disabled_at=null returning id")
         sql(
             race,
-            "insert into instance_admins(user_id) values(101),(202) on conflict do nothing returning user_id",
+            "insert into instance_admins(user_id) values(%s),(%s) on conflict do nothing returning user_id",
+            (first, second),
         )
         sql(
             race,
             """insert into external_identities(issuer,subject,user_id)
-            values('https://id.example.test','owner',101),('https://id.example.test','second',202)
+            values('https://id.example.test','owner',%s),('https://id.example.test','second',%s)
             on conflict do nothing returning user_id""",
+            (first, second),
         )
         with (
             connect(race) as blocker,
@@ -370,13 +393,15 @@ try:
         ):
             blocker.execute("select xotero_lock_instance_authority()")
             futures = [
-                executor.submit(transition, user, change, "race-" + str(user))
-                for user, change in zip((101, 202), changes)
+                executor.submit(transition, user, change, request)
+                for user, request, change in zip(
+                    (first, second), ("race-first", "race-second"), changes
+                )
             ]
             wait_edges(
                 race,
                 f"""(select count(*) from pg_stat_activity
-                where application_name in ('race-101','race-202')
+                where application_name in ('race-first','race-second')
                 and {blocker.info.backend_pid}=any(pg_blocking_pids(pid)))=2""",
             )
             blocker.commit()
@@ -390,21 +415,16 @@ try:
     receipts["serialized_mixed_final_admin"] = True
     sql(
         race,
-        "insert into users(id,username,display_name) values(303,'ordinary','Ordinary') returning id",
+        "insert into users(id,username,display_name) values(%s,'ordinary','Ordinary') returning id",
+        (ordinary,),
     )
-    sql(
-        race,
-        "insert into library(id,version,kind) values(44,0,'personal') returning id",
-    )
-    sql(
-        race,
-        "insert into personal_libraries(user_id,library_id) values(303,44) returning user_id",
-    )
+    personal_library(ordinary)
     sql(
         race,
         """insert into external_identities(issuer,subject,user_id)
-        values('https://id.example.test','identity-a',303),
-              ('https://id.example.test','identity-b',303) returning user_id""",
+        values('https://id.example.test','identity-a',%s),
+              ('https://id.example.test','identity-b',%s) returning user_id""",
+        (ordinary, ordinary),
     )
     with (
         connect(race) as blocker,
@@ -412,7 +432,7 @@ try:
     ):
         blocker.execute("select xotero_lock_instance_authority()")
         futures = [
-            executor.submit(transition, 303, "unlink-identity", name, name)
+            executor.submit(transition, ordinary, "unlink-identity", name, name)
             for name in ("identity-a", "identity-b")
         ]
         wait_edges(
@@ -424,31 +444,36 @@ try:
         blocker.commit()
         outcomes = [future.result(timeout=25) for future in futures]
     assert outcomes == ["success", "success"], outcomes
-    assert sql(race, "select count(*) from external_identities where user_id=303") == [
-        (0,)
-    ]
-    assert transition(303, "unlink-identity", "absent-identity", "identity-a") == "noop"
+    assert sql(
+        race, "select count(*) from external_identities where user_id=%s", (ordinary,)
+    ) == [(0,)]
+    assert (
+        transition(ordinary, "unlink-identity", "absent-identity", "identity-a")
+        == "noop"
+    )
     receipts["identities_are_not_a_sign_in_method"] = True
-    assert transition(999, "revoke-admin", "missing") == "missing"
+    assert transition(fixture_id(999), "revoke-admin", "missing") == "missing"
     survivor = sql(race, "select user_id from xotero_reachable_admins()")[0][0]
     assert transition(survivor, "unlink-identity", "last-identity") == "success"
     assert reachable(race) == 1
     assert transition(survivor, "disable-user", "last-enabled") == "conflict"
     assert transition(survivor, "revoke-admin", "last-role") == "conflict"
-    assert transition(101, "disable-user", "already-disabled") in ("noop", "conflict")
+    assert transition(first, "disable-user", "already-disabled") in ("noop", "conflict")
     assert (
         sql(race, "select count(*) from audit_events where outcome='denied'")[0][0] >= 3
     )
     sql(race, "update users set disabled_at=null returning id")
     sql(
         race,
-        "insert into instance_admins(user_id) values(101),(202) on conflict do nothing returning user_id",
+        "insert into instance_admins(user_id) values(%s),(%s) on conflict do nothing returning user_id",
+        (first, second),
     )
     before = sql(race, "select count(*) from audit_events")
     try:
         with connect(race, autocommit=True) as connection:
             connection.execute(
-                """select xotero_change_authority(202,'revoke-admin',null,null,101,null)"""
+                """select xotero_change_authority(%s,'revoke-admin',null,null,%s,null)""",
+                (second, first),
             )
     except psycopg.errors.NotNullViolation:
         pass
@@ -458,32 +483,39 @@ try:
     assert sql(race, "select count(*) from audit_events") == before
     receipts["audit_rollback_atomic"] = True
 
-    sql(race, "update users set disabled_at=now() where id=202 returning id")
-    sql(race, "update users set disabled_at=null where id=303 returning id")
+    sql(race, "update users set disabled_at=now() where id=%s returning id", (second,))
+    sql(race, "update users set disabled_at=null where id=%s returning id", (ordinary,))
     sql(
         race,
         """insert into external_identities(issuer,subject,user_id)
-        values('https://id.example.test','identity-a',303) returning user_id""",
+        values('https://id.example.test','identity-a',%s) returning user_id""",
+        (ordinary,),
     )
     sql(
         race,
         """insert into users(id,username,display_name) values
-        (404,'unmapped','Unmapped') returning id""",
+        (%s,'unmapped','Unmapped') returning id""",
+        (unmapped,),
     )
     sql(
         race,
         """insert into external_identities(issuer,subject,user_id)
-        values('https://id.example.test','unmapped',404) returning user_id""",
+        values('https://id.example.test','unmapped',%s) returning user_id""",
+        (unmapped,),
     )
     sql(
-        race, "insert into instance_admins(user_id) values(303),(404) returning user_id"
+        race,
+        "insert into instance_admins(user_id) values(%s),(%s) returning user_id",
+        (ordinary, unmapped),
     )
     assert reachable(race) == 1
-    assert transition(101, "revoke-admin", "unreachable-not-counted") == "conflict"
+    assert transition(first, "revoke-admin", "unreachable-not-counted") == "conflict"
     sql(
-        race, "delete from instance_admins where user_id in (303,404) returning user_id"
+        race,
+        "delete from instance_admins where user_id in (%s,%s) returning user_id",
+        (ordinary, unmapped),
     )
-    sql(race, "update users set disabled_at=null where id=202 returning id")
+    sql(race, "update users set disabled_at=null where id=%s returning id", (second,))
     receipts["unreachable_roles_not_counted"] = True
 
     assert not any("secret-claim-conflict" in line for line in logs), logs

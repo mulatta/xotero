@@ -53,7 +53,7 @@ impl Drop for RequestLine {
         let account = self
             .account
             .get()
-            .map_or_else(|| "none".to_owned(), |user| user.get().to_string());
+            .map_or_else(|| "none".to_owned(), |user| user.to_string());
         match &self.answered {
             Some((status, bytes)) => {
                 macro_rules! answered {

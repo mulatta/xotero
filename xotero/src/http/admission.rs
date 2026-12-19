@@ -207,9 +207,10 @@ mod tests {
     use super::*;
 
     fn pair(account: i64, library: i64) -> Pair {
+        let id = |number: i64| format!("00000000-0000-0000-0000-{number:012x}");
         (
-            UserId::new(account).unwrap(),
-            LibraryId::new(library).unwrap(),
+            UserId::parse(&id(account)).unwrap(),
+            LibraryId::parse(&id(library)).unwrap(),
         )
     }
 

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Request, Response};
 use crate::support::fixtures::{listing_server, Fixture, Listing};
 use crate::support::ids::ApiToken;
-use crate::support::server::{Keys, Server, ServerConfig, OWNER};
+use crate::support::server::{Server, ServerConfig};
 use crate::support::sessions::{
     log_in, log_out, password_session, renew, set_password, Pair, LOGIN, PASSWORD, REFRESH,
 };
@@ -15,33 +15,26 @@ const SESSIONS: &str = "/xotero/me/sessions";
 const CHANGE: &str = "/xotero/me/password";
 const NEW_PASSWORD: &str = "a much longer passphrase";
 const ELSEWHERE: &str = "https://elsewhere.example.test";
+const MISSING: &str = "00000000-0000-0000-0000-000000999999";
 
-fn revoke_path(id: i64) -> String {
+fn revoke_path(id: &str) -> String {
     format!("{SESSIONS}/{id}")
 }
 
-fn session_id(server: &Server<'_>, access: &ApiToken) -> i64 {
-    server
-        .sql(&format!(
-            "select id from sessions where access_hash = sha256('{}'::bytea)",
-            access.as_str()
-        ))
-        .parse()
-        .expect("session ID")
+fn session_id(server: &Server<'_>, access: &ApiToken) -> String {
+    server.sql(&format!(
+        "select id from sessions where access_hash = sha256('{}'::bytea)",
+        access.as_str()
+    ))
 }
 
-fn add_user(server: &Server<'_>, username: &str) -> i64 {
-    server
-        .sql(&format!(
-            "with l as (insert into library(version, kind) values (0, 'personal') returning id), \
-                  u as (insert into users(username, display_name) \
-                        values ('{username}', '{username}') returning id), \
-                  p as (insert into personal_libraries(user_id, library_id) \
-                        select u.id, l.id from u, l returning user_id) \
-             select user_id from p"
-        ))
-        .parse()
-        .expect("user ID")
+fn add_user(server: &Server<'_>, username: &str) {
+    server.sql(&format!(
+        "with l as (insert into library(kind) values ('personal') returning id), \
+              u as (insert into users(username, display_name) \
+                    values ('{username}', '{username}') returning id) \
+         insert into personal_libraries(user_id, library_id) select u.id, l.id from u, l"
+    ));
 }
 
 fn change_body(current: &str, new: &str) -> Value {
@@ -58,13 +51,13 @@ fn listed(response: &Response) -> Vec<Value> {
     response.json().as_array().expect("session list").clone()
 }
 
-fn listed_ids(rows: &[Value]) -> BTreeSet<i64> {
+fn listed_ids(rows: &[Value]) -> BTreeSet<String> {
     rows.iter()
-        .map(|row| row["id"].as_i64().expect("session ID"))
+        .map(|row| row["id"].as_str().expect("session ID").to_owned())
         .collect()
 }
 
-async fn revoke(api: &Api, access: &ApiToken, id: i64) -> Response {
+async fn revoke(api: &Api, access: &ApiToken, id: &str) -> Response {
     api.delete(&revoke_path(id)).bearer(access).send().await
 }
 
@@ -120,7 +113,7 @@ async fn ended(api: &Api, pair: &Pair, what: &str) {
     assert_eq!(refresh(api, pair).await, StatusCode::UNAUTHORIZED, "{what}");
 }
 
-fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: i64) {
+fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: &str) {
     let text = reported
         .as_str()
         .unwrap_or_else(|| panic!("{column} of {id}: {reported}"));
@@ -131,7 +124,7 @@ fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: i64) {
     );
     assert_eq!(
         server.sql(&format!(
-            "select {column} = '{text}'::timestamptz from sessions where id = {id}"
+            "select {column} = '{text}'::timestamptz from sessions where id = '{id}'"
         )),
         "t",
         "{column} of {id}: {text}"
@@ -142,7 +135,8 @@ fn audited(server: &Server<'_>, action: &str, outcome: &str) -> String {
     server.sql(&format!(
         "select count(*) from audit_events \
          where action = '{action}' and outcome = '{outcome}' \
-           and actor_user_id = {OWNER} and subject_user_id = {OWNER}"
+           and actor_user_id = '{owner}' and subject_user_id = '{owner}'",
+        owner = server.owner()
     ))
 }
 
@@ -163,7 +157,7 @@ async fn a_session_lists_its_users_live_sessions_and_marks_itself() {
     log_out(&api, &gone).await;
     let expired = log_in(&api, "alice").await;
     server.sql(&format!(
-        "update sessions set expires_at = now() - interval '1 second' where id = {}",
+        "update sessions set expires_at = now() - interval '1 second' where id = '{}'",
         session_id(server, &expired.access)
     ));
     add_user(server, "carol");
@@ -175,9 +169,13 @@ async fn a_session_lists_its_users_live_sessions_and_marks_itself() {
     let rows = listed(&response);
     let own = session_id(server, &caller.access);
     let other = session_id(server, &remembered);
-    assert_eq!(listed_ids(&rows), BTreeSet::from([own, other]), "{rows:?}");
+    assert_eq!(
+        listed_ids(&rows),
+        BTreeSet::from([own.clone(), other.clone()]),
+        "{rows:?}"
+    );
     for row in &rows {
-        let id = row["id"].as_i64().expect("session ID");
+        let id = row["id"].as_str().expect("session ID");
         let fields: BTreeSet<_> = row.as_object().expect("session").keys().cloned().collect();
         assert_eq!(
             fields,
@@ -217,9 +215,12 @@ async fn a_session_lists_its_users_live_sessions_and_marks_itself() {
     );
     assert_eq!(theirs[0]["current"], true);
     let seen = listed(&list(&api, &remembered).await);
-    assert_eq!(listed_ids(&seen), BTreeSet::from([own, other]));
+    assert_eq!(
+        listed_ids(&seen),
+        BTreeSet::from([own.clone(), other.clone()])
+    );
     for row in &seen {
-        assert_eq!(row["current"], row["id"] == other, "{row}");
+        assert_eq!(row["current"], row["id"] == other.as_str(), "{row}");
     }
 }
 
@@ -235,21 +236,21 @@ async fn a_session_revokes_another_session_and_then_itself() {
     let target = session_id(server, &other.access);
     let revoked = Fixture::global(server, "me.sessions.revoke");
 
-    let answer = revoke(&api, &caller.access, target).await;
+    let answer = revoke(&api, &caller.access, &target).await;
     revoked.assert_answered(&answer, &[]);
     no_content(&answer, "other");
     ended(&api, &other, "revoked by another session").await;
-    let answer = revoke(&api, &caller.access, target).await;
+    let answer = revoke(&api, &caller.access, &target).await;
     revoked.assert_answered(&answer, &[]);
     no_content(&answer, "repeated");
     let rows = listed(&list(&api, &caller.access).await);
     assert_eq!(
         listed_ids(&rows),
-        BTreeSet::from([own, session_id(server, &kept.access)])
+        BTreeSet::from([own.clone(), session_id(server, &kept.access)])
     );
     assert_eq!(audited(server, "session.logout", "success"), "1");
 
-    let answer = revoke(&api, &caller.access, own).await;
+    let answer = revoke(&api, &caller.access, &own).await;
     revoked.assert_answered(&answer, &[]);
     no_content(&answer, "own");
     ended(&api, &caller, "revoked itself").await;
@@ -274,10 +275,13 @@ async fn another_users_session_answers_as_a_missing_one() {
 
     let mut answers = Vec::new();
     for (path, what) in [
-        (revoke_path(carols), "another user's session"),
-        (revoke_path(999_999), "missing session"),
-        (format!("{SESSIONS}/0"), "zero"),
-        (format!("{SESSIONS}/abc"), "not a number"),
+        (revoke_path(&carols), "another user's session"),
+        (revoke_path(MISSING), "missing session"),
+        (revoke_path("12"), "a number"),
+        (
+            revoke_path("00000000-0000-0000-0000-0000000000AB"),
+            "not lowercase",
+        ),
     ] {
         let answer = api.delete(&path).bearer(&alice.access).send().await;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{what}: {answer:?}");
@@ -331,6 +335,7 @@ async fn a_new_password_ends_every_session_of_the_account() {
 async fn a_wrong_current_password_counts_toward_the_login_lock() {
     let listing = listing_server().await;
     let server = &listing.server;
+    let owner = server.owner();
     let api = server.api();
     let caller = password_session(server, "alice").await;
     let stored = "select password_hash from users where username = 'alice'";
@@ -353,7 +358,7 @@ async fn a_wrong_current_password_counts_toward_the_login_lock() {
         server.sql(&format!(
             "select locked_until > now() + interval '14 minutes' \
                 and locked_until <= now() + interval '15 minutes' \
-             from users where id = {OWNER}"
+             from users where id = '{owner}'"
         )),
         "t"
     );
@@ -375,7 +380,7 @@ async fn a_wrong_current_password_counts_toward_the_login_lock() {
     assert_eq!(audited(server, "authority.set-password", "denied"), "5");
 
     server.sql(&format!(
-        "update users set locked_until = now() - interval '1 second' where id = {OWNER}"
+        "update users set locked_until = now() - interval '1 second' where id = '{owner}'"
     ));
     for _ in 0..4 {
         let refused = change(&api, &caller.access, "not the password", NEW_PASSWORD).await;
@@ -394,14 +399,14 @@ async fn a_wrong_current_password_counts_toward_the_login_lock() {
     );
 
     server.sql(&format!(
-        "update users set password_hash = null where id = {OWNER}"
+        "update users set password_hash = null where id = '{owner}'"
     ));
     let without = change(&api, &next, NEW_PASSWORD, PASSWORD).await;
     assert_eq!(without.status, StatusCode::FORBIDDEN, "{without:?}");
     assert_eq!(without.body, refusals[0].body);
     assert_eq!(
         server.sql(&format!(
-            "select password_hash is null from users where id = {OWNER}"
+            "select password_hash is null from users where id = '{owner}'"
         )),
         "t"
     );
@@ -477,6 +482,7 @@ async fn a_new_password_outside_the_rules_changes_nothing() {
 async fn every_end_of_a_session_answers_401_on_the_account_routes() {
     let listing = listing_server().await;
     let server = &listing.server;
+    let owner = server.owner();
     let api = server.api();
     set_password(server, "alice", PASSWORD).await;
     let stored = "select password_hash from users where username = 'alice'";
@@ -487,7 +493,7 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
         async move {
             for attempt in [
                 api.get(SESSIONS).bearer(&token),
-                api.delete(&revoke_path(1)).bearer(&token),
+                api.delete(&revoke_path(MISSING)).bearer(&token),
                 api.post(CHANGE)
                     .bearer(&token)
                     .json(&change_body(PASSWORD, NEW_PASSWORD)),
@@ -507,14 +513,14 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
     let second = renew(&api, &first).await;
     refused(first.access.clone(), "superseded").await;
     server.sql(&format!(
-        "update sessions set access_expires_at = now() - interval '1 second' where id = {}",
+        "update sessions set access_expires_at = now() - interval '1 second' where id = '{}'",
         session_id(server, &second.access)
     ));
     refused(second.access.clone(), "access token expired").await;
 
     let expired = log_in(&api, "alice").await;
     server.sql(&format!(
-        "update sessions set expires_at = now() - interval '1 second' where id = {}",
+        "update sessions set expires_at = now() - interval '1 second' where id = '{}'",
         session_id(server, &expired.access)
     ));
     refused(expired.access.clone(), "session expired").await;
@@ -526,18 +532,18 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
     let revoked = log_in(&api, "alice").await;
     let revoker = log_in(&api, "alice").await;
     no_content(
-        &revoke(&api, &revoker.access, session_id(server, &revoked.access)).await,
+        &revoke(&api, &revoker.access, &session_id(server, &revoked.access)).await,
         "revoke",
     );
     refused(revoked.access.clone(), "revoked").await;
 
     let disabled = log_in(&api, "alice").await;
     server.sql(&format!(
-        "update users set disabled_at = now() where id = {OWNER}"
+        "update users set disabled_at = now() where id = '{owner}'"
     ));
     refused(disabled.access.clone(), "disabled user").await;
     server.sql(&format!(
-        "update users set disabled_at = null where id = {OWNER}"
+        "update users set disabled_at = null where id = '{owner}'"
     ));
 
     assert_eq!(server.sql(stored), before);
@@ -559,7 +565,7 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
 async fn a_key_is_refused_without_a_lookup() {
     let Listing { server, key } = listing_server().await;
     let server = server
-        .log_statements(ServerConfig::new(Keys::None))
+        .log_statements(ServerConfig::new())
         .await
         .expect("server restarts with statement logging");
     let api = server.api();
@@ -570,43 +576,32 @@ async fn a_key_is_refused_without_a_lookup() {
     let own = session_id(&server, &session.access);
     let foreign = Fixture::global(&server, "me.sessions.api-key");
 
-    let attempts: Vec<(&str, Box<dyn Fn(Request) -> Request + '_>)> = vec![
-        ("API key", Box::new(|request: Request| request.key(&key))),
-        (
-            "API key as bearer",
-            Box::new(|request: Request| request.bearer(&key)),
-        ),
-        (
-            "access token as API key",
-            Box::new(|request: Request| request.key(&session.access)),
-        ),
-    ];
-    for (what, credential) in &attempts {
-        for (method, path) in [
-            (Method::GET, SESSIONS.to_owned()),
-            (Method::DELETE, revoke_path(own)),
-            (Method::POST, CHANGE.to_owned()),
-        ] {
-            let request = credential(api.request(method.clone(), &path))
-                .json(&change_body(PASSWORD, NEW_PASSWORD));
-            let (answer, statements) = server.statements_during(request.send()).await;
-            assert_eq!(
-                answer.status,
-                StatusCode::FORBIDDEN,
-                "{what} {method} {path}: {answer:?}"
-            );
-            assert_eq!(answer.header("cache-control"), Some("no-store"));
-            foreign.assert_answered(&answer, &[]);
-            let lookups: Vec<_> = statements
-                .iter()
-                .filter(|statement| {
-                    ["api_keys", "sessions", "users"]
-                        .iter()
-                        .any(|table| statement.contains(table))
-                })
-                .collect();
-            assert!(lookups.is_empty(), "{what} {method} {path}: {lookups:?}");
-        }
+    for (method, path) in [
+        (Method::GET, SESSIONS.to_owned()),
+        (Method::DELETE, revoke_path(&own)),
+        (Method::POST, CHANGE.to_owned()),
+    ] {
+        let request = api
+            .request(method.clone(), &path)
+            .bearer(&key)
+            .json(&change_body(PASSWORD, NEW_PASSWORD));
+        let (answer, statements) = server.statements_during(request.send()).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::FORBIDDEN,
+            "{method} {path}: {answer:?}"
+        );
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+        foreign.assert_answered(&answer, &[]);
+        let lookups: Vec<_> = statements
+            .iter()
+            .filter(|statement| {
+                ["api_keys", "sessions", "users"]
+                    .iter()
+                    .any(|table| statement.contains(table))
+            })
+            .collect();
+        assert!(lookups.is_empty(), "{method} {path}: {lookups:?}");
     }
     assert_eq!(server.sql(state), before);
     assert_eq!(listed(&list(&api, &session.access).await).len(), 1);
@@ -646,7 +641,7 @@ async fn the_account_routes_answer_any_origin_without_credentials() {
 
     for (path, method) in [
         (SESSIONS.to_owned(), "GET"),
-        (revoke_path(1), "DELETE"),
+        (revoke_path(MISSING), "DELETE"),
         (CHANGE.to_owned(), "POST"),
     ] {
         let what = format!("{method} {path}");
@@ -679,7 +674,7 @@ async fn the_account_routes_answer_any_origin_without_credentials() {
         .await;
     assert_eq!(rows.status, StatusCode::OK, "{rows:?}");
     any_origin(&rows, "list");
-    let revoked = elsewhere(api.delete(&revoke_path(session_id(server, &other.access))))
+    let revoked = elsewhere(api.delete(&revoke_path(&session_id(server, &other.access))))
         .bearer(&session.access)
         .send()
         .await;

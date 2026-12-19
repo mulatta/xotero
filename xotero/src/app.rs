@@ -15,12 +15,12 @@ use tower_http::cors::{Any, CorsLayer};
 use crate::config::Config;
 use crate::handlers::account::{self, PASSWORD_PATH, SESSIONS_PATH, SESSION_PATH};
 use crate::handlers::auth::{self, ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
-use crate::handlers::keys::{key_current, manage};
+use crate::handlers::keys::manage;
 use crate::handlers::pages::{
     self, ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
 };
 use crate::http::log::request_log;
-use crate::http::middleware::{log_and_auth, not_found, MAX_BODY};
+use crate::http::middleware::{copy_order, log_and_auth, not_found, MAX_BODY};
 use crate::s3;
 
 #[derive(Clone)]
@@ -33,12 +33,7 @@ pub(crate) struct AppState {
     pub(crate) write_work: crate::turns::Turns<(), crate::domain::UserId>,
 }
 
-const DATA_API_HEADERS: [&str; 4] = [
-    "authorization",
-    "content-type",
-    "if-match",
-    "zotero-api-key",
-];
+const DATA_API_HEADERS: [&str; 3] = ["authorization", "content-type", "if-match"];
 
 fn data_api_cors() -> CorsLayer {
     CorsLayer::new()
@@ -88,14 +83,10 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(TOKEN_PATH, post(auth::token))
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .layer(data_api_cors());
-    let current_key = get(key_current)
+    let libraries = get(crate::handlers::libraries::list)
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .options(|| async { StatusCode::METHOD_NOT_ALLOWED })
-        .layer(data_api_cors().allow_methods([Method::GET, Method::HEAD]))
-        .merge(
-            route_delete(manage)
-                .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth)),
-        );
+        .layer(data_api_cors().allow_methods([Method::GET, Method::HEAD]));
     let sessions = Router::new()
         .route(LOGIN_PATH, post(auth::login))
         .route(ACCEPT_PATH, get(pages::accept).post(auth::accept))
@@ -162,6 +153,10 @@ pub(crate) fn router(state: AppState) -> Router {
                 .layer(data_api_cors().allow_methods([Method::GET, Method::POST])),
         )
         .route(
+            "/xotero/me/keys/current",
+            route_delete(manage).layer(data_api_cors().allow_methods([Method::DELETE])),
+        )
+        .route(
             "/xotero/me/keys/{id}",
             route_delete(manage).layer(data_api_cors().allow_methods([Method::DELETE])),
         )
@@ -206,7 +201,7 @@ pub(crate) fn router(state: AppState) -> Router {
         // Route before authenticating: an unknown path is 404 whatever the
         // key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
-        .route("/keys/current", current_key)
+        .route("/v1/libraries", libraries)
         .merge(sessions)
         .route(
             "/health/live",
@@ -220,6 +215,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/health/ready", get(readiness))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn_with_state(state.clone(), copy_order))
         .layer(middleware::from_fn(request_log))
         .with_state(state)
 }
@@ -256,7 +252,6 @@ mod body_tests {
         let config = Config {
             api_origin: api_origin.into(),
             ui_origins: Vec::new(),
-            recovery_keys: None,
             bind: "127.0.0.1:8189".into(),
             database_url: "postgres://localhost/test".into(),
             database_pool: Default::default(),
@@ -288,7 +283,7 @@ mod body_tests {
             observed.fetch_add(1, Ordering::SeqCst);
             Poll::<Option<Result<Bytes, Infallible>>>::Pending
         }));
-        let request = Request::get("/keys/current").body(body).unwrap();
+        let request = Request::get("/v1/libraries").body(body).unwrap();
 
         let response = tokio::time::timeout(Duration::from_secs(2), test_router().oneshot(request))
             .await
@@ -323,14 +318,14 @@ mod body_tests {
     #[tokio::test]
     async fn data_api_distinguishes_malformed_bearer_from_other_schemes() {
         for (path, authorization, expected) in [
-            ("/keys/current", "Bearer", StatusCode::BAD_REQUEST),
-            ("/keys/current", "Bearer\tkey", StatusCode::BAD_REQUEST),
+            ("/v1/libraries", "Bearer", StatusCode::BAD_REQUEST),
+            ("/v1/libraries", "Bearer\tkey", StatusCode::BAD_REQUEST),
             (
-                "/keys/current",
+                "/v1/libraries",
                 "bEaReR  key=unknown",
                 StatusCode::BAD_REQUEST,
             ),
-            ("/keys/current", "Basic fixture", StatusCode::FORBIDDEN),
+            ("/v1/libraries", "Basic fixture", StatusCode::FORBIDDEN),
         ] {
             let request = Request::get(path)
                 .header("authorization", authorization)

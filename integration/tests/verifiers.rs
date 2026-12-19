@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::support::api::Response;
 use crate::support::pages::{attribute, body, served_page, tags};
-use crate::support::server::{Keys, Server, ServerConfig, OWNER, OWNER_USERNAME};
+use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{password_session, LOGIN, PASSWORD};
 
@@ -60,7 +60,7 @@ async fn every_password_route_answers_503_when_no_verifier_frees_up_in_two_secon
     let config = ServerConfig {
         ui_origins: Some(UI.to_owned()),
         one_cpu: true,
-        ..ServerConfig::new(Keys::None)
+        ..ServerConfig::new()
     };
     let server = Server::start(Services::shared().await, config)
         .await
@@ -79,13 +79,14 @@ async fn every_password_route_answers_503_when_no_verifier_frees_up_in_two_secon
     assert!(invited.status.success(), "{}", invited.log);
     let invitation = invitation_token(&invited.log);
     server.sql(&format!(
-        "with l as (insert into library(version, kind) values (0, 'personal') returning id), \
+        "with l as (insert into library(kind) values ('personal') returning id), \
               u as (insert into users(username, display_name, password_hash) \
                     values ('slow', 'Slow', '{SLOW_HASH}') returning id) \
          insert into personal_libraries(user_id, library_id) select u.id, l.id from u, l"
     ));
     let stored = server.sql(&format!(
-        "select password_hash from users where id = {OWNER}"
+        "select password_hash from users where id = '{}'",
+        server.owner()
     ));
     let api = server.api();
 
@@ -168,7 +169,8 @@ async fn every_password_route_answers_503_when_no_verifier_frees_up_in_two_secon
     assert_eq!(
         server.sql(&format!(
             "select failed_logins || ' ' || (locked_until is null) || ' ' || password_hash \
-             from users where id = {OWNER}"
+             from users where id = '{}'",
+            server.owner()
         )),
         format!("0 true {stored}")
     );

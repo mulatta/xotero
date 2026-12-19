@@ -1,6 +1,6 @@
 use sqlx::PgConnection;
 
-use crate::domain::{AccessToken, AdminAudit, SessionId, UserId};
+use crate::domain::{AccessToken, AdminAudit, LibraryId, SessionId, UserId};
 
 pub enum AdminDenial {
     Unauthenticated,
@@ -10,8 +10,8 @@ pub enum AdminDenial {
 // Callers lock users and personal libraries before the identity.
 pub(super) struct Candidate {
     session: SessionId,
-    user: i64,
-    library: i64,
+    user: UserId,
+    library: LibraryId,
 }
 
 impl Candidate {
@@ -23,22 +23,22 @@ impl Candidate {
             .await?
             .map(|(session, principal)| Self {
                 session,
-                user: principal.user_id.get(),
-                library: principal.library_id.get(),
+                user: principal.user_id,
+                library: principal.library_id,
             }))
     }
 
-    pub(super) fn user(&self) -> i64 {
+    pub(super) fn user(&self) -> UserId {
         self.user
     }
 
-    pub(super) fn library(&self) -> i64 {
+    pub(super) fn library(&self) -> LibraryId {
         self.library
     }
 
     pub(super) async fn lock_identity(&self, conn: &mut PgConnection) -> sqlx::Result<bool> {
         Ok(sqlx::query("select id from sessions where id=$1 for share")
-            .bind(self.session.get())
+            .bind(self.session)
             .fetch_optional(conn)
             .await?
             .is_some())
@@ -53,12 +53,12 @@ impl Candidate {
         let current = super::authenticate_access_token(&mut *conn, token).await?;
         if !current.is_some_and(|(id, principal)| {
             id == self.session
-                && principal.user_id.get() == self.user
-                && principal.library_id.get() == self.library
+                && principal.user_id == self.user
+                && principal.library_id == self.library
         }) {
             return Ok(Err(AdminDenial::Unauthenticated));
         }
-        audit.actor = UserId::new(self.user);
+        audit.actor = Some(self.user);
         Ok(Ok(()))
     }
 }

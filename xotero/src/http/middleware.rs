@@ -7,7 +7,10 @@ use axum::{
     body::{Body, Bytes, HttpBody},
     extract::{Request, State},
     http::{
-        header::{AUTHORIZATION, CACHE_CONTROL, RETRY_AFTER, WWW_AUTHENTICATE},
+        header::{
+            AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
+            WWW_AUTHENTICATE,
+        },
         HeaderMap, HeaderValue, StatusCode,
     },
     middleware::Next,
@@ -17,17 +20,16 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::domain::{
-    Access, AccessToken, LibraryAccess, Permissions, RequestContext, RequestCredential, TokenKind,
-};
+use crate::domain::{Access, AccessToken, LibraryAccess, RequestContext, TokenKind, DELETE_COPY};
 use crate::error::server_error;
 use crate::handlers::account::{PASSWORD_PATH, SESSIONS_PATH};
 use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
+use crate::handlers::caller::presented_access;
 use crate::handlers::pages::{
     ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
 };
 use crate::http::log::authenticated;
-use crate::http::validation::{path_group_data_id, path_user_id};
+use crate::http::validation::path_library_id;
 use crate::store::Holder;
 use crate::{store, AppState};
 
@@ -237,24 +239,8 @@ fn decode_gzip(
 }
 
 enum Presented<'a> {
-    ApiKey {
-        token: &'a str,
-        allow_recovery: bool,
-    },
+    ApiKey(&'a str),
     Session(&'a str),
-}
-
-impl<'a> Presented<'a> {
-    fn new(token: &'a str, allow_recovery: bool) -> Self {
-        if token.starts_with(Access::PREFIX) {
-            Self::Session(token)
-        } else {
-            Self::ApiKey {
-                token,
-                allow_recovery,
-            }
-        }
-    }
 }
 
 fn request_credential(
@@ -262,22 +248,12 @@ fn request_credential(
 ) -> Result<Option<Presented<'_>>, (StatusCode, &'static str)> {
     const BEARER: &[u8] = b"bearer";
 
-    let zotero_key = headers.get("zotero-api-key");
-    if let Some(value) = zotero_key.filter(|value| !value.is_empty()) {
-        let token = value.to_str().map_err(|_| INVALID_API_KEY)?;
-        return Ok(Some(Presented::new(token, true)));
-    }
-
     let bearer = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.as_bytes().split_at_checked(BEARER.len()))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(BEARER));
     let Some((_, value)) = bearer else {
-        return if zotero_key.is_some() {
-            Err(INVALID_API_KEY)
-        } else {
-            Ok(None)
-        };
+        return Ok(None);
     };
     let token = std::str::from_utf8(value)
         .ok()
@@ -288,7 +264,11 @@ fn request_credential(
             StatusCode::BAD_REQUEST,
             "Invalid Authorization header format",
         ))?;
-    Ok(Some(Presented::new(token, false)))
+    Ok(Some(if token.starts_with(Access::PREFIX) {
+        Presented::Session(token)
+    } else {
+        Presented::ApiKey(token)
+    }))
 }
 
 enum Refusal {
@@ -316,69 +296,42 @@ async fn authenticate_request(
     state: &AppState,
     presented: Presented<'_>,
 ) -> Result<RequestContext, Refusal> {
-    let (token, allow_recovery) = match presented {
+    match presented {
         Presented::Session(token) => {
             let db = state.store.on(Holder::credential(token.as_bytes()));
             let token = AccessToken::parse(token).ok_or(Refusal::AccessToken)?;
-            return match db
+            match db
                 .run(async |conn| store::authenticate_access_token(conn, &token).await)
                 .await
             {
                 Ok(Some((_, principal))) => Ok(RequestContext {
-                    credential: RequestCredential::Session,
                     principal,
-                    permissions: Permissions::FULL,
                     api_key_id: None,
                 }),
                 Ok(None) => Err(Refusal::AccessToken),
                 Err(error) => Err(Refusal::Database("session authentication", error)),
-            };
+            }
         }
-        Presented::ApiKey {
-            token,
-            allow_recovery,
-        } => (token, allow_recovery),
-    };
-    let digest = Sha256::digest(token.as_bytes());
-    let db = state.store.on(Holder::credential(token.as_bytes()));
-    let recovery_grant = if allow_recovery {
-        state.config.recovery_grant(&digest)
-    } else {
-        None
-    };
-    let context = if let Some((owner, permissions)) = recovery_grant {
-        db.run(async |conn| store::recovery_principal(conn, owner).await)
-            .await
-            .map(|principal| {
-                principal.map(|principal| RequestContext {
-                    credential: RequestCredential::ApiKey(token.to_owned()),
+        Presented::ApiKey(token) => {
+            let digest = Sha256::digest(token.as_bytes());
+            let db = state.store.on(Holder::credential(token.as_bytes()));
+            match db
+                .run(async |conn| store::authenticate_api_key(conn, digest.as_slice()).await)
+                .await
+            {
+                Ok(Some((api_key_id, principal))) => Ok(RequestContext {
                     principal,
-                    permissions,
-                    api_key_id: None,
-                })
-            })
-    } else {
-        db.run(async |conn| store::authenticate_api_key(conn, digest.as_slice()).await)
-            .await
-            .map(|found| {
-                found.map(|(api_key_id, principal, permissions)| RequestContext {
-                    credential: RequestCredential::ApiKey(token.to_owned()),
-                    principal,
-                    permissions,
                     api_key_id: Some(api_key_id),
-                })
-            })
-    };
-    match context {
-        Ok(Some(context)) => Ok(context),
-        Ok(None) => Err(Refusal::ApiKey),
-        Err(error) => Err(Refusal::Database("API key authentication", error)),
+                }),
+                Ok(None) => Err(Refusal::ApiKey),
+                Err(error) => Err(Refusal::Database("API key authentication", error)),
+            }
+        }
     }
 }
 
 enum LibraryAccessError {
     Missing,
-    Denied(&'static str),
     Database(sqlx::Error),
 }
 
@@ -386,20 +339,9 @@ impl IntoResponse for LibraryAccessError {
     fn into_response(self) -> Response {
         match self {
             Self::Missing => StatusCode::NOT_FOUND.into_response(),
-            Self::Denied(message) => (StatusCode::FORBIDDEN, message).into_response(),
-            Self::Database(error) => server_error("resolve group library", error),
+            Self::Database(error) => server_error("resolve library", error),
         }
     }
-}
-
-pub(crate) fn personal_library_access(context: &RequestContext) -> Option<LibraryAccess> {
-    context.permissions.library.then_some(LibraryAccess {
-        library_id: context.principal.library_id,
-        group_id: None,
-        permissions: context.permissions,
-        is_admin: true,
-        file_write: context.permissions.write && context.permissions.files,
-    })
 }
 
 async fn library_access(
@@ -407,49 +349,61 @@ async fn library_access(
     path: &str,
     context: &RequestContext,
 ) -> Result<Option<LibraryAccess>, LibraryAccessError> {
-    match path_user_id(path) {
-        Ok(Some(path_user_id)) if path_user_id == context.principal.user_id.get() => {}
-        Ok(Some(_)) => return Err(LibraryAccessError::Denied("user access denied")),
-        Err(()) => return Err(LibraryAccessError::Missing),
-        Ok(None) => {}
-    }
-    let group_id = match path_group_data_id(path) {
-        Ok(group_id) => group_id,
-        Err(()) => return Err(LibraryAccessError::Missing),
+    let Some(library) = path_library_id(path) else {
+        return Ok(None);
     };
-    let access = if let Some(group_id) = group_id {
-        let db = state.store.on(Holder::Account(context.principal.user_id));
-        match db
-            .run(async |conn| {
-                store::resolve_group_library(
-                    conn,
-                    group_id,
-                    context.principal.user_id,
-                    context.api_key_id,
-                    context.api_key_id.is_none().then_some(context.permissions),
-                )
-                .await
-            })
-            .await
-        {
-            Ok(store::GroupLibraryResolution::Allowed(access)) => Some(access),
-            Ok(store::GroupLibraryResolution::Denied) => {
-                return Err(LibraryAccessError::Denied("group access denied"));
-            }
-            Ok(store::GroupLibraryResolution::Missing) => {
-                return Err(LibraryAccessError::Missing);
-            }
-            Err(error) => return Err(LibraryAccessError::Database(error)),
+    let library = library.ok_or(LibraryAccessError::Missing)?;
+    let user = context.principal.user_id;
+    let found = state
+        .store
+        .on(Holder::Account(user))
+        .run(async |conn| {
+            store::library_access(conn, user, context.api_key_id, Some(library)).await
+        })
+        .await
+        .map_err(LibraryAccessError::Database)?;
+    found
+        .into_iter()
+        .next()
+        .map(Some)
+        .ok_or(LibraryAccessError::Missing)
+}
+
+pub(crate) async fn copy_order(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = presented_access(request.headers()).and_then(|token| AccessToken::parse(&token));
+    let response = next.run(request).await;
+    let Some(token) = token.filter(|_| response.status() == StatusCode::UNAUTHORIZED) else {
+        return response;
+    };
+    let ordered = state
+        .store
+        .on(Holder::credential(token.as_str().as_bytes()))
+        .run(async |conn| store::copy_ordered(conn, &token).await)
+        .await;
+    match ordered {
+        Ok(true) => {
+            let (mut parts, _) = response.into_parts();
+            parts.headers.remove(CONTENT_LENGTH);
+            parts
+                .headers
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            parts.headers.insert(
+                WWW_AUTHENTICATE,
+                HeaderValue::from_static(r#"Bearer error="invalid_token""#),
+            );
+            let body = serde_json::json!({ "code": DELETE_COPY }).to_string();
+            Response::from_parts(parts, Body::from(body))
         }
-    } else if path != "/keys/current" {
-        Some(
-            personal_library_access(context)
-                .ok_or(LibraryAccessError::Denied("library access denied"))?,
-        )
-    } else {
-        None
-    };
-    Ok(access)
+        Ok(false) => response,
+        Err(error) => {
+            tracing::warn!(%error, "look up an order to delete the copy");
+            response
+        }
+    }
 }
 
 pub(crate) async fn not_found() -> Response {
@@ -478,7 +432,6 @@ pub(crate) async fn log_and_auth(
             .strip_prefix(SESSIONS_PATH)
             .is_some_and(|rest| rest.starts_with('/'))
         || path == PASSWORD_PATH
-        || (path == "/keys/current" && method == axum::http::Method::DELETE)
     {
         return next.run(Request::from_parts(parts, body)).await;
     }
@@ -516,7 +469,7 @@ pub(crate) async fn log_and_auth(
     };
     let session = context
         .as_ref()
-        .is_some_and(|context| matches!(context.credential, RequestCredential::Session));
+        .is_some_and(|context| context.api_key_id.is_none());
     let private = |mut response: Response| {
         if session {
             response
@@ -537,9 +490,6 @@ pub(crate) async fn log_and_auth(
                 | axum::http::Method::PATCH
                 | axum::http::Method::DELETE
         );
-        if mutating && access.is_some_and(|access| !access.permissions.write) {
-            return private((StatusCode::FORBIDDEN, "Write access denied").into_response());
-        }
         if let Some(access) = access.filter(|_| mutating) {
             match state
                 .admission
@@ -549,7 +499,7 @@ pub(crate) async fn log_and_auth(
                 Ok(slot) => admitted = Some(slot),
                 Err(refusal) => {
                     tracing::warn!(
-                        library = access.library_id.get(),
+                        library = %access.library_id,
                         reason = refusal.reason(),
                         "write admission refused"
                     );

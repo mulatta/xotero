@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Request, State},
+    extract::{rejection::QueryRejection, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -19,6 +19,18 @@ pub(crate) const SESSIONS_PATH: &str = "/xotero/me/sessions";
 pub(crate) const SESSION_PATH: &str = "/xotero/me/sessions/{id}";
 pub(crate) const PASSWORD_PATH: &str = "/xotero/me/password";
 const BODY_LIMIT: usize = 16 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Copy {
+    Delete,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ending {
+    copy: Option<Copy>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -67,9 +79,6 @@ impl IntoResponse for Refusal {
 }
 
 fn access_token(headers: &HeaderMap) -> Result<AccessToken, Refusal> {
-    if headers.contains_key("zotero-api-key") {
-        return Err(Refusal::Foreign);
-    }
     if headers.contains_key(header::AUTHORIZATION) {
         let token = singleton(headers, "authorization")
             .and_then(|value| value.split_once(' '))
@@ -104,12 +113,16 @@ pub(crate) async fn revoke(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    ending: Result<Query<Ending>, QueryRejection>,
 ) -> Response {
-    let target = id.parse().ok().and_then(SessionId::new);
-    private(match access_token(&headers) {
-        Err(refusal) => refusal.into_response(),
-        Ok(token) => {
-            match store::revoke_own_session(state.store.on(holder(&token)), &token, target).await {
+    let target = SessionId::parse(&id);
+    private(match (access_token(&headers), ending) {
+        (Err(refusal), _) => refusal.into_response(),
+        (Ok(_), Err(_)) => message(StatusCode::BAD_REQUEST, "Invalid query"),
+        (Ok(token), Ok(Query(ending))) => {
+            let delete_copy = matches!(ending.copy, Some(Copy::Delete));
+            let db = state.store.on(holder(&token));
+            match store::revoke_own_session(db, &token, target, delete_copy).await {
                 Ok(Revocation::Revoked) => StatusCode::NO_CONTENT.into_response(),
                 Ok(Revocation::Missing) => StatusCode::NOT_FOUND.into_response(),
                 Ok(Revocation::Unauthenticated) => invalid_token(),

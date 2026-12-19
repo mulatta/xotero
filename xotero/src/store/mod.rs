@@ -7,28 +7,27 @@ mod auth;
 mod caller;
 mod files;
 mod group_management;
-mod groups;
 mod handle;
 mod identity;
 mod invitations;
 mod keys;
+mod libraries;
 mod retirements;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
-    authenticate_access_token, authorize_login, change_password, exchange_code, live_sessions,
-    logout_session, password_login, refresh_session, revoke_own_session, CodeGrant, Device,
-    Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification, DEVICE_SECONDS,
+    authenticate_access_token, authorize_login, change_password, copy_ordered, exchange_code,
+    live_sessions, logout_session, password_login, refresh_session, revoke_own_session, CodeGrant,
+    Device, Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification, DEVICE_SECONDS,
 };
 pub use caller::AdminDenial;
 pub use group_management::{deny_group, group_guard, GroupDenial};
-pub use groups::{api_key_group_grants, resolve_group_library, GroupGrant, GroupLibraryResolution};
 pub use handle::{Db, Holder, Store, Tx};
 pub use identity::{
-    administrator_initialized, authenticate_api_key, initialize_administrator, recovery_principal,
-    set_password,
+    administrator_initialized, authenticate_api_key, initialize_administrator, set_password,
 };
 pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard};
+pub use libraries::library_access;
 pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
 
 pub(crate) async fn lock_startup(url: &str) -> sqlx::Result<Option<PgConnection>> {
@@ -67,10 +66,18 @@ pub(crate) async fn database_schema(
     }
 
     if has_ledger {
+        let baseline = MIGRATOR.iter().map(|migration| migration.version).min();
+        let applied = tx.list_applied_migrations().await?;
+        if applied.iter().any(|entry| Some(entry.version) < baseline) {
+            return Err(
+                "this database belongs to the first generation of xotero, which this version \
+                 neither reads nor converts; it needs a new database and a new bucket"
+                    .into(),
+            );
+        }
         if let Some(version) = tx.dirty_version().await? {
             return Err(format!("incomplete migration: {}", MigrateError::Dirty(version)).into());
         }
-        let applied = tx.list_applied_migrations().await?;
         if !applied.is_empty() {
             for entry in &applied {
                 let Some(migration) = MIGRATOR.iter().find(|m| m.version == entry.version) else {
@@ -122,16 +129,6 @@ pub(crate) async fn database_schema(
 
 pub(crate) async fn migrate(connection: &mut PgConnection) -> Result<(), SchemaError> {
     if database_schema(connection).await? == DatabaseSchema::Empty {
-        let misplaced_trigram: bool = sqlx::query_scalar(
-            "select exists (select 1 from pg_catalog.pg_extension e \
-             join pg_catalog.pg_namespace n on n.oid = e.extnamespace \
-             where e.extname = 'pg_trgm' and n.nspname <> 'public')",
-        )
-        .fetch_one(&mut *connection)
-        .await?;
-        if misplaced_trigram {
-            return Err("pg_trgm must be installed in the public schema".into());
-        }
         MIGRATOR.run(connection).await?;
     }
     Ok(())

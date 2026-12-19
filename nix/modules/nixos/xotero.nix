@@ -104,11 +104,6 @@ let
       "/"
     ];
 
-  credName = name: "key-${name}";
-  keyManifest = lib.concatStringsSep "," (
-    lib.mapAttrsToList (name: k: "${if k.readOnly then "ro" else "rw"}:%d/${credName name}") cfg.keys
-  );
-
   localDatabaseUnits = lib.optional cfg.createLocalDatabase "postgresql-setup.service";
 
   unitEnvironment = {
@@ -143,18 +138,12 @@ let
   }
   // lib.optionalAttrs (cfg.uiOrigins != [ ]) {
     XOTERO_UI_ORIGINS = lib.concatStringsSep "," cfg.uiOrigins;
-  }
-  // lib.optionalAttrs (cfg.keys != { }) {
-    XOTERO_KEYS = keyManifest;
-  }
-  // lib.optionalAttrs (cfg.recoveryUserId != null) {
-    XOTERO_RECOVERY_USER_ID = toString cfg.recoveryUserId;
   };
 
   unitServiceConfig = {
     User = cfg.user;
     Group = cfg.user;
-    LoadCredential = (lib.mapAttrsToList (name: k: "${credName name}:${k.file}") cfg.keys) ++ [
+    LoadCredential = [
       "s3-access-key:${cfg.s3.accessKeyFile}"
       "s3-secret-key:${cfg.s3.secretKeyFile}"
     ];
@@ -310,44 +299,6 @@ in
       };
     };
 
-    recoveryUserId = lib.mkOption {
-      type = lib.types.nullOr lib.types.ints.positive;
-      default = null;
-      description = "Database user whose personal library the configured recovery keys authorize.";
-    };
-
-    keys = lib.mkOption {
-      type = lib.types.attrsOf (
-        lib.types.submodule {
-          options = {
-            file = lib.mkOption {
-              type = lib.types.path;
-              description = "File holding this key's single-line token (e.g. a sops-nix secret).";
-            };
-            readOnly = lib.mkOption {
-              type = lib.types.bool;
-              default = false;
-              description = "Reject writes for this key (reads still work).";
-            };
-          };
-        }
-      );
-      default = { };
-      example = lib.literalExpression ''
-        {
-          app.file = config.sops.secrets.xotero-app-key.path;
-          cli = {
-            file = config.sops.secrets.xotero-cli-key.path;
-            readOnly = true;
-          };
-        }
-      '';
-      description = ''
-        Optional named recovery API keys, each loaded from a secret file
-        as a systemd credential and retained only as a digest.
-      '';
-    };
-
     createLocalDatabase = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -384,10 +335,6 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
-      {
-        assertion = cfg.keys == { } || cfg.recoveryUserId != null;
-        message = "services.xotero.recoveryUserId is required when recovery keys are configured.";
-      }
       {
         assertion = cfg.createLocalDatabase -> lib.elem cfg.user config.services.postgresql.ensureDatabases;
         message = "services.xotero.createLocalDatabase requires a database named ${cfg.user} in services.postgresql.ensureDatabases. Set createLocalDatabase to false for a separately managed database and role.";

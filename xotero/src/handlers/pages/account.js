@@ -228,24 +228,22 @@ async function revokeSession(entry) {
   await loadSessions();
 }
 
-function describe({ user, groups }) {
-  const lines = [];
-  if (user.library) {
-    const extra = [user.write && "write", user.notes && "notes", user.files && "files"];
-    lines.push(["Personal library: read", ...extra.filter(Boolean)].join(", "));
-  }
-  if (groups.all.library) {
-    lines.push(groups.all.write ? "All groups: read, write" : "All groups: read");
-  }
-  for (const group of groups.individual) {
-    if (group.library) {
-      lines.push(`Group ${group.groupID}: read${group.write ? ", write" : ""}`);
-    }
-  }
+async function reachable() {
+  const response = await call("/v1/libraries");
+  return response.ok ? (await response.json()).libraries : null;
+}
+
+function describe(scopes, known) {
+  const lines = scopes.map((scope) => {
+    const found = known.find((entry) => entry.id === scope.library);
+    const name = found?.kind === "personal" ? "Personal library" : `Group library ${scope.library}`;
+    const extra = [scope.write && "write", scope.files && "files"];
+    return [`${name}: read`, ...extra.filter(Boolean)].join(", ");
+  });
   return lines.length ? lines.join(". ") : "No access";
 }
 
-function keyRow(key) {
+function keyRow(key, known) {
   const control = document.createElement("td");
   if (key.revokedAt) {
     control.textContent = "Revoked " + when(key.revokedAt);
@@ -259,7 +257,7 @@ function keyRow(key) {
   const row = document.createElement("tr");
   row.append(
     cell(key.name),
-    cell(describe(key.access)),
+    cell(describe(key.libraries, known)),
     cell(when(key.createdAt)),
     cell(when(key.expiresAt)),
     control,
@@ -277,7 +275,8 @@ async function loadKeys() {
     return;
   }
   const keys = await response.json();
-  keyRows.replaceChildren(...keys.map(keyRow));
+  const known = (await reachable()) ?? [];
+  keyRows.replaceChildren(...keys.map((key) => keyRow(key, known)));
   noKeys.hidden = keys.length > 0;
 }
 
@@ -316,26 +315,29 @@ async function createKey() {
   const fields = createForm.elements;
   const library = fields.library.value;
   const groups = fields.groups.value;
-  if (library === "none" && (fields.notes.checked || fields.files.checked)) {
-    say(keysMessage, "A key that reads notes or files must also read the personal library.", true);
-    return;
-  }
   const expiresAt = expiry(fields.expiry.value, fields.date.value);
   if (expiresAt === false) {
     say(keysMessage, "Choose an expiry date after today.", true);
     return;
   }
+  const known = await reachable();
+  if (!session) {
+    return;
+  }
+  if (!known) {
+    say(keysMessage, "xotero could not list your libraries.", true);
+    return;
+  }
+  const chosen = { personal: library, group: groups };
   const body = {
     name: fields.name.value,
-    access: {
-      user: {
-        library: library !== "none",
-        notes: fields.notes.checked,
-        write: library === "write",
+    libraries: known
+      .filter((entry) => chosen[entry.kind] !== "none")
+      .map((entry) => ({
+        library: entry.id,
+        write: chosen[entry.kind] === "write",
         files: fields.files.checked,
-      },
-      groups: { all: { library: groups !== "none", write: groups === "write" }, individual: [] },
-    },
+      })),
   };
   if (expiresAt !== undefined) {
     body.expiresAt = expiresAt;

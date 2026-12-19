@@ -5,7 +5,8 @@ use serde_json::json;
 
 use crate::support::api::{Api, Request, Response};
 use crate::support::ids::ApiToken;
-use crate::support::server::{Keys, Server, ServerConfig, Uninitialized, OWNER, OWNER_USERNAME};
+use crate::support::seed::{personal_library, BOB, BOB_LIBRARY};
+use crate::support::server::{Server, ServerConfig, Uninitialized, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{password_session, set_password, LOGIN, PASSWORD};
 
@@ -14,7 +15,7 @@ const ORIGIN: &str = "https://elsewhere.example.test";
 const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn started() -> Server<'static> {
-    Server::start(Services::shared().await, ServerConfig::new(Keys::None))
+    Server::start(Services::shared().await, ServerConfig::new())
         .await
         .expect("server starts")
 }
@@ -101,7 +102,7 @@ fn add_identity_only_admin(server: &Server<'_>, username: &str) -> String {
     let user = add_user(server, username);
     server.sql(&format!(
         "with i as (insert into external_identities(issuer, subject, user_id) \
-                    values ('https://id.example.test', '{username}-subject', {user}) \
+                    values ('https://id.example.test', '{username}-subject', '{user}') \
                     returning user_id), \
               a as (insert into instance_admins(user_id) select user_id from i returning user_id) \
          select user_id from a"
@@ -110,7 +111,7 @@ fn add_identity_only_admin(server: &Server<'_>, username: &str) -> String {
 
 fn add_user(server: &Server<'_>, username: &str) -> String {
     server.sql(&format!(
-        "with l as (insert into library(version, kind) values (0, 'personal') returning id), \
+        "with l as (insert into library(kind) values ('personal') returning id), \
               u as (insert into users(username, display_name) \
                     values ('{username}', '{username}') returning id), \
               p as (insert into personal_libraries(user_id, library_id) \
@@ -205,16 +206,16 @@ async fn an_invited_user_sets_a_password_and_logs_in() {
     assert_eq!(
         server.sql(&format!(
             "select display_name || '|' || left(password_hash, 10) || '|' || \
-             (select count(*) from external_identities where user_id = {user}) || '|' || \
-             (select l.kind || ':' || l.version from personal_libraries p \
-              join library l on l.id = p.library_id where p.user_id = {user}) \
-             from users where id = {user} and disabled_at is null"
+             (select count(*) from external_identities where user_id = '{user}') || '|' || \
+             (select l.kind from personal_libraries p \
+              join library l on l.id = p.library_id where p.user_id = '{user}') \
+             from users where id = '{user}' and disabled_at is null"
         )),
-        "Alice Liddell|$argon2id$|0|personal:0"
+        "Alice Liddell|$argon2id$|0|personal"
     );
     assert_eq!(
         server.sql(&format!(
-            "select count(*) from instance_admins where user_id = {user}"
+            "select count(*) from instance_admins where user_id = '{user}'"
         )),
         "0"
     );
@@ -226,15 +227,18 @@ async fn an_invited_user_sets_a_password_and_logs_in() {
         .await;
     assert_eq!(login.status, StatusCode::OK, "{login:?}");
     let access = ApiToken::new(login.json()["accessToken"].as_str().expect("access token"));
-    let current = api.get("/keys/current").bearer(&access).send().await;
+    let current = api.get("/v1/libraries").bearer(&access).send().await;
     assert_eq!(current.status, StatusCode::OK, "{current:?}");
-    assert_eq!(current.json()["userID"].to_string(), user);
+    assert_eq!(
+        current.json()["libraries"][0]["id"],
+        personal_library(&server, &user)
+    );
 
     assert_eq!(
         server.sql(
             "select string_agg(action || ':' || outcome || ':' || \
              coalesce(actor_user_id::text, '-') || ':' || coalesce(subject_user_id::text, '-'), \
-             ',' order by id) from audit_events \
+             ',' order by occurred_at) from audit_events \
              where action::text like '%invit%' \
              group by request_id"
         ),
@@ -433,7 +437,7 @@ async fn two_accepts_of_one_token_create_one_account() {
     assert!(!user.contains(','), "{user}");
     assert_eq!(
         server.sql(&format!(
-            "select count(*) from personal_libraries where user_id = {user}"
+            "select count(*) from personal_libraries where user_id = '{user}'"
         )),
         "1"
     );
@@ -505,9 +509,9 @@ async fn a_password_counts_as_a_credential_for_administrators() {
     assert_eq!(
         server.sql(&format!(
             "select string_agg(u.id || ':' || (u.disabled_at is null) || ':' || \
-             (a.user_id is not null), ',' order by u.id) from users u \
+             (a.user_id is not null), ',' order by u.created_at) from users u \
              left join instance_admins a on a.user_id = u.id \
-             where u.id in ({password_only}, {without_credential}, {identity_only})"
+             where u.id in ('{password_only}', '{without_credential}', '{identity_only}')"
         )),
         format!(
             "{password_only}:true:true,{without_credential}:false:false,\
@@ -517,7 +521,7 @@ async fn a_password_counts_as_a_credential_for_administrators() {
     assert_eq!(
         server.sql(&format!(
             "select count(*) from external_identities \
-             where user_id in ({password_only}, {identity_only})"
+             where user_id in ('{password_only}', '{identity_only}')"
         )),
         "2"
     );
@@ -589,7 +593,7 @@ async fn the_users_path_answers_post_like_any_method_it_does_not_support() {
 async fn only_administrators_who_can_sign_in_keep_the_last_one() {
     let server = started().await;
     let administrator = Administrator::of(&server).await;
-    let owner = OWNER.to_string();
+    let owner = server.owner().to_owned();
     let first = add_identity_only_admin(&server, "kim");
     let second = add_identity_only_admin(&server, "lee");
 
@@ -612,9 +616,9 @@ async fn only_administrators_who_can_sign_in_keep_the_last_one() {
     assert_eq!(
         server.sql(&format!(
             "select string_agg(u.id || ':' || (u.disabled_at is null) || ':' || \
-             (a.user_id is not null), ',' order by u.id) from users u \
+             (a.user_id is not null), ',' order by u.created_at) from users u \
              left join instance_admins a on a.user_id = u.id \
-             where u.id in ({owner}, {first}, {second})"
+             where u.id in ('{owner}', '{first}', '{second}')"
         )),
         format!("{owner}:true:true,{first}:true:false,{second}:false:true")
     );
@@ -636,19 +640,19 @@ async fn a_database_with_only_an_identity_only_administrator_still_serves() {
     let fresh = Uninitialized::new(services).await;
     let migrate = fresh.run(["migrate"]).await;
     assert!(migrate.status.success(), "{}", migrate.log);
-    fresh.sql(
-        "insert into users (id, username, display_name) values (1, 'legacy', 'Legacy'); \
-         insert into library (kind) values ('personal'); \
-         insert into personal_libraries (user_id, library_id) values (1, 1); \
+    fresh.sql(&format!(
+        "insert into users (id, username, display_name) values ('{BOB}', 'legacy', 'Legacy'); \
+         insert into library (id, kind) values ('{BOB_LIBRARY}', 'personal'); \
+         insert into personal_libraries (user_id, library_id) \
+             values ('{BOB}', '{BOB_LIBRARY}'); \
          insert into external_identities (issuer, subject, user_id) \
-             values ('https://id.example.test', 'legacy-subject', 1); \
-         insert into instance_admins (user_id) values (1); \
-         insert into bootstrap_state (name) values ('identity'), ('instance-admin'); \
-         select setval(pg_get_serial_sequence('users', 'id'), 1)",
-    );
+             values ('https://id.example.test', 'legacy-subject', '{BOB}'); \
+         insert into instance_admins (user_id) values ('{BOB}'); \
+         insert into bootstrap_state (name) values ('identity'), ('instance-admin')"
+    ));
 
     let server = fresh
-        .start(ServerConfig::new(Keys::None))
+        .start(ServerConfig::new())
         .await
         .expect("an identity-only administrator does not block startup");
     let api = server.api();

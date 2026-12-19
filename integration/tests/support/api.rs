@@ -52,10 +52,6 @@ impl Api {
 pub struct Request(RequestBuilder);
 
 impl Request {
-    pub fn key(self, token: &ApiToken) -> Self {
-        Self(self.0.header("Zotero-API-Key", token.as_str()))
-    }
-
     pub fn bearer(self, token: &ApiToken) -> Self {
         Self(
             self.0

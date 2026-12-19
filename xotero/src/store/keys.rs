@@ -6,7 +6,9 @@ use super::{Db, Tx};
 use super::admin::admin_guard_with_key;
 use super::audit::{append_key, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
-use crate::domain::{AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, Permissions, UserId};
+use crate::domain::{
+    AccessToken, AdminAudit, ApiKeyId, CreateKey, GroupId, KeyAction, LibraryId, UserId,
+};
 
 pub async fn deny_key(
     db: Db<'_>,
@@ -22,7 +24,7 @@ pub async fn deny_key(
 pub struct KeyGuard {
     tx: Tx,
     audit: AdminAudit,
-    user: i64,
+    user: UserId,
     target: Option<ApiKeyId>,
     target_locked: bool,
     creation: Option<CreateKey>,
@@ -44,7 +46,7 @@ pub async fn admin_key_guard(
     Ok(Ok(KeyGuard {
         tx: guard.tx,
         audit: guard.audit,
-        user: user.get(),
+        user,
         target: key,
         target_locked: guard.target_key_locked,
         creation: None,
@@ -78,69 +80,54 @@ pub async fn own_key_guard(
     audit: &mut AdminAudit,
 ) -> sqlx::Result<Result<KeyGuard, AdminDenial>> {
     let mut tx = db.begin().await?;
-    let Some((key, principal, _)) = super::authenticate_api_key(&mut *tx, hash).await? else {
+    let Some((key, principal)) = super::authenticate_api_key(&mut *tx, hash).await? else {
         return Ok(Err(AdminDenial::Unauthenticated));
     };
-    let binding = (
-        Some(key.get()),
-        principal.user_id.get(),
-        principal.library_id.get(),
-    );
+    let binding = (Some(key), principal.user_id, principal.library_id);
     guard(tx, Issuer::Key(hash), binding, audit, Some(key), None).await
 }
 
 async fn guard(
     mut tx: Tx,
     issuer: Issuer<'_>,
-    (key, user, library): (Option<i64>, i64, i64),
+    (key, user, library): (Option<ApiKeyId>, UserId, LibraryId),
     audit: &mut AdminAudit,
     target: Option<ApiKeyId>,
     creation: Option<CreateKey>,
 ) -> sqlx::Result<Result<KeyGuard, AdminDenial>> {
     // Requested scopes determine a complete lock plan before taking any row
     // locks. A changed group binding is denied, never chased after a wait.
-    let requested: Vec<i64> = creation
+    let requested: Vec<LibraryId> = creation
         .as_ref()
-        .map(|input| {
-            input
-                .access
-                .groups
-                .individual
-                .iter()
-                .map(|g| g.group_id)
-                .collect()
-        })
+        .map(|input| input.libraries.iter().map(|scope| scope.library).collect())
         .unwrap_or_default();
-    let groups =
-        sqlx::query("select id,library_id,owner_user_id from groups where id=any($1) order by id")
-            .bind(&requested)
-            .fetch_all(&mut *tx)
-            .await?;
-    let mut libraries = vec![library];
-    libraries.extend(groups.iter().map(|row| row.get::<i64, _>("library_id")));
+    type Binding = (GroupId, LibraryId, UserId);
+    let groups: Vec<Binding> = sqlx::query_as(
+        "select id,library_id,owner_user_id from groups where library_id=any($1) order by id",
+    )
+    .bind(&requested)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut libraries = requested.clone();
+    libraries.push(library);
     libraries.sort_unstable();
     libraries.dedup();
     sqlx::query("select id from library where id=any($1) order by id for share")
         .bind(&libraries)
         .fetch_all(&mut *tx)
         .await?;
-    let locked_groups = sqlx::query(
-        "select id,library_id,owner_user_id from groups where id=any($1) order by id for share",
+    let locked_groups: Vec<Binding> = sqlx::query_as(
+        "select id,library_id,owner_user_id from groups where library_id=any($1) \
+         order by id for share",
     )
     .bind(&requested)
     .fetch_all(&mut *tx)
     .await?;
-    if groups.len() != locked_groups.len()
-        || groups.iter().zip(&locked_groups).any(|(before, after)| {
-            ["id", "library_id", "owner_user_id"]
-                .iter()
-                .any(|column| before.get::<i64, _>(*column) != after.get::<i64, _>(*column))
-        })
-    {
+    if groups != locked_groups {
         return Ok(Err(AdminDenial::Unauthorized));
     }
     let mut users = vec![user];
-    users.extend(groups.iter().map(|row| row.get::<i64, _>("owner_user_id")));
+    users.extend(groups.iter().map(|(_, _, owner)| *owner));
     users.sort_unstable();
     users.dedup();
     sqlx::query("select id from users where id=any($1) order by id for share")
@@ -166,13 +153,12 @@ async fn guard(
     if !identified {
         return Ok(Err(AdminDenial::Unauthenticated));
     }
-    let mut keys: Vec<i64> = key.into_iter().collect();
-    keys.extend(target.map(ApiKeyId::get));
+    let mut keys: Vec<ApiKeyId> = key.into_iter().chain(target).collect();
     keys.sort_unstable();
     keys.dedup();
     let mut target_locked = false;
     for id in keys {
-        let query = if target.is_some_and(|target| target.get() == id) {
+        let query = if target == Some(id) {
             "select id from api_keys where id=$1 for update"
         } else {
             "select id from api_keys where id=$1 for share"
@@ -182,23 +168,17 @@ async fn guard(
             .fetch_optional(&mut *tx)
             .await?
             .is_some();
-        if target.is_some_and(|target| target.get() == id) {
+        if target == Some(id) {
             target_locked = locked;
         }
     }
-    let personal = sqlx::query(
-        "select library,notes,write,files from api_key_user_permissions \
-         where api_key_id=$1 for share",
-    )
-    .bind(key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let memberships: Vec<i64> = sqlx::query_scalar(
+    let member_of: Vec<GroupId> = groups.iter().map(|(group, _, _)| *group).collect();
+    let memberships: Vec<GroupId> = sqlx::query_scalar(
         "select group_id from group_memberships \
          where user_id=$1 and group_id=any($2) order by group_id for share",
     )
     .bind(user)
-    .bind(&requested)
+    .bind(&member_of)
     .fetch_all(&mut *tx)
     .await?;
     // Session validation may itself wait, so the permission reads below are
@@ -211,41 +191,24 @@ async fn guard(
         }
         Issuer::Key(hash) => {
             let current = super::authenticate_api_key(&mut *tx, *hash).await?;
-            if !current.is_some_and(|(id, principal, _)| {
-                Some(id.get()) == key
-                    && principal.user_id.get() == user
-                    && principal.library_id.get() == library
-            }) || personal.is_none()
-            {
+            if !current.is_some_and(|(id, principal)| {
+                Some(id) == key && principal.user_id == user && principal.library_id == library
+            }) {
                 return Ok(Err(AdminDenial::Unauthenticated));
             }
-            audit.actor = UserId::new(user);
+            audit.actor = Some(user);
         }
     }
-    audit.subject = UserId::new(user);
+    audit.subject = Some(user);
     if let Some(input) = &creation {
-        for group in &input.access.groups.individual {
-            if !memberships.contains(&group.group_id) {
-                return Ok(Err(AdminDenial::Unauthorized));
-            }
-            let group_id = crate::domain::GroupId::new(group.group_id)
-                .ok_or_else(|| sqlx::Error::Protocol("invalid group scope".into()))?;
-            let user_id = UserId::new(user)
-                .ok_or_else(|| sqlx::Error::Protocol("invalid key owner".into()))?;
-            let access = super::groups::resolve_group_library(
-                &mut *tx,
-                group_id,
-                user_id,
-                None,
-                Some(Permissions::recovery(true)),
-            )
-            .await?;
-            let super::GroupLibraryResolution::Allowed(access) = access else {
-                return Ok(Err(AdminDenial::Unauthorized));
-            };
-            if group.write && !access.permissions.write {
-                return Ok(Err(AdminDenial::Unauthorized));
-            }
+        let reachable = |requested: LibraryId| {
+            requested == library
+                || groups
+                    .iter()
+                    .any(|(group, of, _)| *of == requested && memberships.contains(group))
+        };
+        if !input.libraries.iter().all(|scope| reachable(scope.library)) {
+            return Ok(Err(AdminDenial::Unauthorized));
         }
     }
     Ok(Ok(KeyGuard {
@@ -278,49 +241,27 @@ impl KeyGuard {
             "select k.id,k.name,(extract(epoch from k.created_at)*1000000)::bigint as created_at, \
              (extract(epoch from k.revoked_at)*1000000)::bigint as revoked_at, \
              (extract(epoch from k.expires_at)*1000000)::bigint as expires_at, \
-             p.library,p.notes,p.write,p.files, \
-             coalesce(a.library,false) as all_library,coalesce(a.write,false) as all_write \
-             from api_keys k join api_key_user_permissions p on p.api_key_id=k.id \
-             left join api_key_all_groups_permissions a on a.api_key_id=k.id \
-             where k.user_id=$1 and ($2::bigint is null or k.id=$2) order by k.id",
+             (select coalesce(jsonb_agg(jsonb_build_object( \
+                 'library',l.library_id,'write',l.write,'files',l.files) order by l.library_id), \
+                 '[]') from api_key_libraries l where l.api_key_id=k.id) as libraries \
+             from api_keys k \
+             where k.user_id=$1 and ($2::uuid is null or k.id=$2) order by k.created_at,k.id",
         )
         .bind(self.user)
-        .bind(key.map(ApiKeyId::get))
+        .bind(key)
         .fetch_all(&mut *self.tx)
         .await?;
-        let mut metadata = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id: i64 = row.get("id");
-            let groups = sqlx::query(
-                "select group_id,library,write from api_key_group_permissions \
-                 where api_key_id=$1 order by group_id",
-            )
-            .bind(id)
-            .fetch_all(&mut *self.tx)
-            .await?;
-            let groups: Vec<Value> = groups
-                .iter()
-                .map(|g| {
-                    json!({
-                        "groupID":g.get::<i64,_>("group_id"),
-                        "library":g.get::<bool,_>("library"),"write":g.get::<bool,_>("write")
-                    })
-                })
-                .collect();
-            metadata.push(json!({
-                "id":id,"name":row.get::<String,_>("name"),
-                "createdAt":rfc3339(row.get("created_at"))?,
-                "revokedAt":row.get::<Option<i64>,_>("revoked_at").map(rfc3339).transpose()?,
-                "expiresAt":row.get::<Option<i64>,_>("expires_at").map(rfc3339).transpose()?,
-                "access":{"user":{
-                    "library":row.get::<bool,_>("library"),"notes":row.get::<bool,_>("notes"),
-                    "write":row.get::<bool,_>("write"),"files":row.get::<bool,_>("files")
-                },"groups":{"all":{
-                    "library":row.get::<bool,_>("all_library"),"write":row.get::<bool,_>("all_write")
-                },"individual":groups}}
-            }));
-        }
-        Ok(metadata)
+        rows.iter()
+            .map(|row| {
+                Ok(json!({
+                    "id":row.get::<ApiKeyId,_>("id"),"name":row.get::<String,_>("name"),
+                    "createdAt":rfc3339(row.get("created_at"))?,
+                    "revokedAt":row.get::<Option<i64>,_>("revoked_at").map(rfc3339).transpose()?,
+                    "expiresAt":row.get::<Option<i64>,_>("expires_at").map(rfc3339).transpose()?,
+                    "libraries":row.get::<Value,_>("libraries"),
+                }))
+            })
+            .collect()
     }
 
     pub async fn list(mut self) -> sqlx::Result<Option<Value>> {
@@ -354,7 +295,7 @@ impl KeyGuard {
             .map(|at| at.format(&time::format_description::well_known::Rfc3339))
             .transpose()
             .map_err(|_| sqlx::Error::Protocol("unformattable key expiry".into()))?;
-        let id: i64 = sqlx::query_scalar(
+        let key: ApiKeyId = sqlx::query_scalar(
             "insert into api_keys(user_id,name,token_hash,expires_at) \
              values($1,$2,$3,$4::timestamptz) returning id",
         )
@@ -364,42 +305,18 @@ impl KeyGuard {
         .bind(expires_at)
         .fetch_one(&mut *self.tx)
         .await?;
-        let permissions = input.access.user;
-        sqlx::query(
-            "insert into api_key_user_permissions(api_key_id,library,notes,write,files) \
-             values($1,$2,$3,$4,$5)",
-        )
-        .bind(id)
-        .bind(permissions.library)
-        .bind(permissions.notes)
-        .bind(permissions.write)
-        .bind(permissions.files)
-        .execute(&mut *self.tx)
-        .await?;
-        sqlx::query(
-            "insert into api_key_all_groups_permissions(api_key_id,library,write) values($1,$2,$3)",
-        )
-        .bind(id)
-        .bind(input.access.groups.all.library)
-        .bind(input.access.groups.all.write)
-        .execute(&mut *self.tx)
-        .await?;
-        for group in input.access.groups.individual {
+        for scope in input.libraries {
             sqlx::query(
-                "insert into api_key_group_permissions \
-                 (api_key_id,user_id,group_id,library,write,policy_limited) \
-                 values($1,$2,$3,$4,$5,true)",
+                "insert into api_key_libraries(api_key_id,library_id,write,files) \
+                 values($1,$2,$3,$4)",
             )
-            .bind(id)
-            .bind(self.user)
-            .bind(group.group_id)
-            .bind(group.library)
-            .bind(group.write)
+            .bind(key)
+            .bind(scope.library)
+            .bind(scope.write)
+            .bind(scope.files)
             .execute(&mut *self.tx)
             .await?;
         }
-        let key = ApiKeyId::new(id)
-            .ok_or_else(|| sqlx::Error::Protocol("invalid generated key".into()))?;
         let result = self
             .metadata(Some(key))
             .await?
@@ -424,7 +341,7 @@ impl KeyGuard {
         let revoked: Option<bool> = sqlx::query_scalar(
             "select revoked_at is not null from api_keys k where id=$1 and user_id=$2 and $3",
         )
-        .bind(key.get())
+        .bind(key)
         .bind(self.user)
         .bind(self.target_locked)
         .fetch_optional(&mut *self.tx)
@@ -432,7 +349,7 @@ impl KeyGuard {
         let outcome = match revoked {
             Some(false) => {
                 sqlx::query("update api_keys set revoked_at=clock_timestamp() where id=$1")
-                    .bind(key.get())
+                    .bind(key)
                     .execute(&mut *self.tx)
                     .await?;
                 AuditOutcome::Success

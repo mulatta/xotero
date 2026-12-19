@@ -74,7 +74,7 @@ impl Store {
         match self.libraries.wait(library, account, deadline).await {
             Some(turn) => Ok(turn),
             None => {
-                tracing::warn!(library = library.get(), "library turn unavailable");
+                tracing::warn!(%library, "library turn unavailable");
                 Err(sqlx::Error::PoolTimedOut)
             }
         }

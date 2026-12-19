@@ -24,8 +24,6 @@ testPkgs.testers.runNixOSTest {
     services.rustfs = common.rustfs { };
     environment.etc."xotero-test/instance_admin.py".source = ./instance_admin.py;
     environment.etc."xotero-test/web_admin.py".source = ./web_admin.py;
-    environment.etc."xotero-test/recovery-key".text = "fixture-recovery";
-    environment.etc."xotero-test/admin-recovery-key".text = "fixture-admin-recovery";
     environment.systemPackages = [
       testPkgs.xotero
       testPkgs.postgresql

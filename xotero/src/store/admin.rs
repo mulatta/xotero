@@ -15,7 +15,7 @@ use crate::domain::{
 /// guard, keeping validation, mutation and audit in one transaction.
 pub struct AdminGuard {
     pub(super) tx: Tx,
-    pub(super) actor: i64,
+    pub(super) actor: UserId,
     pub(super) audit: AdminAudit,
     pub(super) target_key_locked: bool,
 }
@@ -44,7 +44,7 @@ pub(super) async fn admin_guard_with_key(
     };
     sqlx::query("select xotero_lock_admin_users($1,$2)")
         .bind(candidate.user())
-        .bind(audit.subject.map(UserId::get))
+        .bind(audit.subject)
         .execute(&mut *tx)
         .await?;
     if !candidate.lock_identity(&mut tx).await? {
@@ -53,7 +53,7 @@ pub(super) async fn admin_guard_with_key(
     let mut target_key_locked = false;
     if let Some(target) = target_key {
         target_key_locked = sqlx::query("select id from api_keys where id=$1 for update")
-            .bind(target.get())
+            .bind(target)
             .fetch_optional(&mut *tx)
             .await?
             .is_some();
@@ -115,7 +115,8 @@ impl AdminGuard {
         let rows = sqlx::query(
             "select u.id,u.username,u.display_name,u.disabled_at is not null as disabled, \
              p.library_id,exists(select 1 from instance_admins a where a.user_id=u.id) as admin \
-             from users u left join personal_libraries p on p.user_id=u.id order by u.id",
+             from users u left join personal_libraries p on p.user_id=u.id \
+             order by u.created_at,u.id",
         )
         .fetch_all(&mut *self.tx)
         .await?;
@@ -123,8 +124,8 @@ impl AdminGuard {
             .iter()
             .map(|row| {
                 json!({
-                    "userID":row.get::<i64,_>("id"),
-                    "libraryID":row.get::<Option<i64>,_>("library_id"),
+                    "userID":row.get::<UserId,_>("id"),
+                    "libraryID":row.get::<Option<crate::domain::LibraryId>,_>("library_id"),
                     "username":row.get::<String,_>("username"),
                     "displayName":row.get::<String,_>("display_name"),
                     "disabled":row.get::<bool,_>("disabled"),
@@ -207,7 +208,7 @@ impl AdminGuard {
         let row = sqlx::query(
             "select display_name,disabled_at is not null as disabled from users where id=$1",
         )
-        .bind(target.get())
+        .bind(target)
         .fetch_optional(&mut *self.tx)
         .await?;
         let Some(row) = row else {
@@ -219,7 +220,7 @@ impl AdminGuard {
                     let owns: bool = sqlx::query_scalar(
                         "select exists(select 1 from groups where owner_user_id=$1)",
                     )
-                    .bind(target.get())
+                    .bind(target)
                     .fetch_one(&mut *self.tx)
                     .await?;
                     if owns {
@@ -245,7 +246,7 @@ impl AdminGuard {
                     "update users set display_name=coalesce($2,display_name), \
                      disabled_at=case when $3=false then null else disabled_at end where id=$1",
                 )
-                .bind(target.get())
+                .bind(target)
                 .bind(input.display_name)
                 .bind(input.disabled)
                 .execute(&mut *self.tx)
@@ -260,7 +261,7 @@ impl AdminGuard {
                     sqlx::query(
                         "insert into instance_admins(user_id) values($1) on conflict do nothing",
                     )
-                    .bind(target.get())
+                    .bind(target)
                     .execute(&mut *self.tx)
                     .await?
                     .rows_affected()
@@ -275,7 +276,7 @@ impl AdminGuard {
                 }
             }
             AdminMutation::Link(identity) => {
-                let mapped: Option<i64> = sqlx::query_scalar(
+                let mapped: Option<UserId> = sqlx::query_scalar(
                     "select user_id from external_identities where issuer=$1 and subject=$2",
                 )
                 .bind(&identity.issuer)
@@ -283,13 +284,13 @@ impl AdminGuard {
                 .fetch_optional(&mut *self.tx)
                 .await?;
                 match mapped {
-                    Some(user) if user != target.get() => {
+                    Some(user) if user != target => {
                         return Ok((AdminResult::Conflict, AuditOutcome::Denied))
                     }
                     Some(_) => false,
                     None => {
                         sqlx::query("insert into external_identities(issuer,subject,user_id) values($1,$2,$3)")
-                            .bind(identity.issuer).bind(identity.subject).bind(target.get())
+                            .bind(identity.issuer).bind(identity.subject).bind(target)
                             .execute(&mut *self.tx).await?;
                         true
                     }
@@ -311,7 +312,7 @@ impl AdminGuard {
 
     async fn has_sign_in_method(&mut self, target: UserId) -> sqlx::Result<bool> {
         sqlx::query_scalar("select xotero_has_sign_in_method($1)")
-            .bind(target.get())
+            .bind(target)
             .fetch_one(&mut *self.tx)
             .await
     }
@@ -323,7 +324,7 @@ impl AdminGuard {
             "update api_keys set revoked_at=clock_timestamp() \
              where user_id=$1 and revoked_at is null",
         )
-        .bind(target.get())
+        .bind(target)
         .execute(&mut *self.tx)
         .await?;
         Ok(())
@@ -338,7 +339,7 @@ impl AdminGuard {
         sqlx::query_scalar(
             "select xotero_change_authority($1,$2::authority_change,$3,$4,$5,$6::uuid)::text",
         )
-        .bind(target.get())
+        .bind(target)
         .bind(change)
         .bind(identity.map(|i| i.issuer.as_str()))
         .bind(identity.map(|i| i.subject.as_str()))

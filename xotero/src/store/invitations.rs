@@ -85,8 +85,6 @@ pub async fn accept_invitation(
         },
     )
     .await?;
-    let user = UserId::new(user)
-        .ok_or_else(|| sqlx::Error::Protocol("invalid generated user ID".into()))?;
     append_invitation(&mut tx, InvitationAction::Accept, Some(user), &invitation).await?;
     tx.commit().await?;
     Ok(Some(user))
