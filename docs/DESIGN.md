@@ -339,6 +339,37 @@ The decision treats an outcome of that age as absent whether or not the
 cleanup has deleted it, so an answer does not depend on when the cleanup
 ran.
 
+### Autovacuum of `cells` and `outcomes`
+
+The baseline migration sets `autovacuum_vacuum_scale_factor` to 0.02 on
+`cells` and on `outcomes`. PostgreSQL then vacuums each of the two tables
+when 2 percent of its rows are dead. Its default waits for 20 percent.
+
+Every command that writes a cell gives the row a new `number`, and
+`cells_feed_idx` holds `number`. PostgreSQL therefore writes a whole new
+row and new index entries for each edit, and the old ones take space until a
+vacuum removes them. A fill factor keeps room in a page for a new version of
+a row, which PostgreSQL uses only when no indexed column changes. The tables
+set none.
+
+Task 1113 chose the value from runs of a million commands on a library of
+100,000 items, which [GATE.md](GATE.md#size) records. With the default,
+`cells` and its indexes took 1,545 MB at the end, and the whole database
+reached 5 times its values on the way. With 0.02 they took 1,456 MB. The
+table itself is then 4 percent above its packed size. The rest of the excess
+is in the indexes, which a vacuum does not pack again.
+
+The setting costs vacuum work. In those runs autovacuum went over `cells`
+eight times and wrote 5.3 GB of write-ahead log, against one time and 1.2 GB
+with the default. A deployment that archives the log stores that volume.
+
+`outcomes` is filled at one end and emptied at the other 91 days later. Its
+files do not shrink, so its size follows the most rows that it ever held,
+and a vacuum only lets new rows use the space of deleted ones. At a steady
+rate the table took 115 MB for 500,000 rows with 0.02 and 128 MB with the
+default. The TOAST table of `cells`, which holds the long texts, keeps the
+default. Its size did not differ between the settings.
+
 ## Attachments
 
 Bytes live in object storage. No route stores or serves a file since the Zotero
