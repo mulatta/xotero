@@ -1,13 +1,13 @@
 # xotero roadmap
 
 This file holds what comes next. [DESIGN.md](DESIGN.md) describes what exists
-today, which is the first generation. This roadmap is the plan for the second, with
-the [ADRs from 1000 on](adr/1000-own-offline-client.md), and [TASK.md](TASK.md) holds
-the order of the work.
+today, which is what task 1110 left of the first generation. This roadmap is the
+plan for the second, with the [ADRs from 1000 on](adr/1000-own-offline-client.md),
+and [TASK.md](TASK.md) holds the order of the work.
 
 The owner accepted the series on 2026-12-18, after the [gate](#gate-prototype), on the
 [conditions](#conditions-of-the-acceptance) below. The work on the first generation has
-ended. Task 1110 deletes its code.
+ended. Task 1110 deleted its code.
 
 ## Direction
 
@@ -143,6 +143,10 @@ Due before alpha:
 | A device cannot tell an order to delete its copy from an ended session | 1112, 1205 | A distinct answer, and a test of each case with unsent work |
 | Whether a hidden tab on a computer keeps the lock | 1202 | Decided there |
 
+Task 1110 settled the row on the time of the model check. Without the model of versions
+the check took 24 minutes in one run, on a machine that ran other builds at the time.
+That is under the 30 minutes of the rule.
+
 Due later, and open until then:
 
 | Weak point of the gate | Settled at | By |
@@ -252,9 +256,10 @@ Exit: the [alpha review](#alpha).
 | The import reads hostile data or leaks a key | Rights of the user only, limits of the API, key from a file or standard input | Hostile source data, and no key in the report | Beta |
 | An agent changes data on its own | Reading only at first, a user approves each change | With the tools | After alpha |
 
-The old server has a known weakness until it is deleted, and an installation that stays on
-its last revision keeps it: a small request with very many values can use up its memory, and
-so can reads of such items. It must not serve accounts that the operator does not trust.
+The old server had a known weakness until task 1110 deleted its routes, and an installation
+that stays on its last revision keeps it: a small request with very many values can use up
+its memory, and so can reads of such items. It must not serve accounts that the operator
+does not trust.
 
 ## MCP integration
 
@@ -350,15 +355,16 @@ Open:
 - **P0** can lose data or break isolation. **P1** blocks alpha. **P2** comes before
   1.0.
 - P0. The memory weakness of the old server, as stated under
-  [Security work](#security-work).
+  [Security work](#security-work). Its routes went in task 1110, and its last revision
+  keeps it.
 - P1. [ADR 0011](adr/0011-write-work-in-turns.md) claims a bound that does not hold.
   ADR 1006 says so and replaces it.
 - P1. The models leave out what
   [ADR 1002](adr/1002-commands-and-change-feed.md#verification) and
   [ADR 1004](adr/1004-files-in-the-bucket.md#consequences) list. Tasks 1113, 1114 and 1117
   test the rest.
-- P2. The Quint check took 18 minutes in one run on a busy machine. One model goes with the
-  old API in task 1110.
+- P2. The Quint check took 24 minutes in one run on a busy machine, after the model of
+  versions went with the old API in task 1110.
 
 ## Decision log
 

@@ -1,8 +1,7 @@
 # ADR 0010: Pool connections are handed out by account
 
 - Status: Accepted
-- Replaced by: [ADR 1006](1006-admission-and-memory.md). The code follows this record until task 1110
-  deletes it
+- Replaced by: [ADR 1006](1006-admission-and-memory.md). The code still follows this record
 - Date: 2026-12-17
 - Extends: [ADR 0009](0009-writes-wait-before-they-hold.md)
 

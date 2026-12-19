@@ -6,10 +6,10 @@ in `adr/`.
 
 ## Purpose
 
-xotero is a self-hosted, multi-user server for the public Zotero Web API. It
-follows Zotero's HTTP contract and keeps a smaller storage and deployment
-architecture than Zotero's `dataserver`. `dataserver` is a behavioral reference,
-not an architecture to reproduce.
+xotero is a self-hosted, multi-user reference manager. Task 1110 deleted the
+first generation, which served the public Zotero Web API. This file describes
+what is left: accounts, sessions, API keys, groups, the pool, the queues and the
+collector of the bucket. No route stores or reads library content.
 
 ## Deployment model
 
@@ -26,60 +26,11 @@ browser or API client
     -> S3-compatible object store (attachment bytes)
 ```
 
-A browser deployment has three origins.
-
-| Origin | Serves | Credentials it sees |
-| --- | --- | --- |
-| UI origin | The static Web Library assets and the boot page | None |
-| API origin | xotero: the data API, the login and account pages, the token routes and the stream | Passwords at login, then a token in a header on every request |
-| Storage origin | The object store, for signed uploads and downloads | None. The signature in the URL or form is the capability |
-
 xotero owns accounts and login. The reverse proxy ends TLS and passes every
 path of the API origin through. It adds no identity. No cookie is a
 credential, so the UI can sit on any HTTPS site that the deployer lists in
 `XOTERO_UI_ORIGINS`. The `xotero_device` cookie only exempts a browser that
 has signed in from the login lock.
-
-`nixosModules.web-library` serves the pinned assets and a boot page built
-from the module's options on an Nginx host of its own. The boot page does
-these things.
-
-- It sends a browser without a session to xotero's login page with an
-  authorization code request and PKCE, and exchanges the returned code for
-  a session.
-- It keeps the access token in memory. It keeps the refresh token in
-  `sessionStorage`, or in `localStorage` when the user ticked "Remember
-  this device".
-- It renews the access token one minute before it expires and when a
-  request returns the `invalid_token` challenge, and then repeats that
-  request. Tabs take turns through a Web Lock and pass the new tokens to
-  each other over a `BroadcastChannel`.
-- It replaces the client's placeholder key with `Authorization: Bearer` on
-  each request to the API origin and with the access token in the stream's
-  subscription message.
-- It routes the client's item template request from api.zotero.org to
-  xotero.
-- It adds the library version it last saw to a permanent item deletion that
-  carries none.
-- It reads the user ID and the name from `GET /keys/current` and builds
-  the client configuration and the menu of the Web Library's navigation
-  bar. The bar ends with the user's name, which opens a link to the
-  account page and "Sign out".
-
-Sign out revokes the session at xotero and clears the tokens in every tab.
-The page shows a sign-out button of its own only on the notice for another
-user's library, where the Web Library does not start.
-The page's Content-Security-Policy loads scripts from the UI host only and
-lets the page connect to the API origin, the storage origin and the origins
-of the configured services. See
-[ADR 0004](adr/0004-web-library-boot-page.md) and
-[ADR 0008](adr/0008-account-login-and-header-credentials.md).
-
-The API builds [HTML links](API.md#web-library-links) with the configured
-UI origin, the library owner or group ID and the resource identifier.
-The boot page keeps the destination through sign-in and maps it to a client
-route. Only the UI host needs the personal library slug or the Reader's
-route syntax.
 
 ## Repository layout
 
@@ -87,13 +38,11 @@ route syntax.
 | --------------------- | -------------------------------------------------------- |
 | `xotero/src/main.rs`  | process bootstrap                                        |
 | `xotero/src/app.rs`   | router assembly                                          |
-| `xotero/src/http/`    | middleware, request access, headers, path checks         |
-| `xotero-model/`       | bundled schema, generated item types, object checks, key type; no database or HTTP |
+| `xotero/src/http/`    | middleware, the write queue, headers, path checks        |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
 | `xotero/migrations/`  | ordered SQL migrations                                   |
 | `nix/`                | package, NixOS module, checks and VM test scripts        |
-| `contracts/data/`     | API contract inventory                                   |
 
 ## Identity and authentication
 
@@ -176,9 +125,10 @@ with the actor, the subject, the outcome and a request ID.
 ## Authorization
 
 Every authenticated request resolves to one `RequestContext` before a handler
-touches data. The context holds the principal, the library, and the permissions.
-`/users/<id>/...` and `/groups/<id>/...` resolve to a library, and then share data
-handlers. URL identifiers, object keys, and file keys never bypass this context.
+runs. The context holds the principal and the permissions. The middleware still
+resolves a library from a path under `/users/<id>/` or `/groups/<id>/`, checks
+the write permission and admits a write to the queue. No route has such a path
+since the Zotero API was deleted, so nothing reaches that code.
 
 Requests are routed first, so an unknown path is 404 whatever the key. Matched
 requests are authorized before the server reads their bodies. Lookup failures
@@ -189,15 +139,9 @@ ownership transitions live under `/xotero/...`.
 
 ## Data model
 
-Items, collections, searches, and settings stay canonical JSONB objects. This
-supports object-level sync. An item write is parsed once at the boundary
-against the pinned schema, in the `xotero-model` crate: the submitted JSON
-is checked with the stored item as context, an unknown property or a field
-that the item type lacks is rejected, and the accepted values are stored in
-the form the dataserver returns. Each rejection has a class that the server
-maps to a status. Collection and search writes are parsed the same way. An indexed
-projection must be derivable from canonical data or have a documented rebuild
-path.
+The baseline migration still creates the tables of the Zotero API: `object`,
+`deletion`, `setting`, `fulltext`, `file` and `pending_uploads`. No code writes
+them. Deleting a group removes its rows from them.
 
 Security and ownership data is relational, so constraints and transactions
 enforce it:
@@ -211,43 +155,11 @@ enforce it:
 - sessions: `sessions`, `refresh_tokens`, `authorization_codes`
 - audit: `audit_events`
 
-Group items store the authenticated creator and last editor as nullable
-user IDs on `object`. Reads resolve the current username and display name.
-Removing a member revokes access and leaves the attribution intact.
-The `deletion` row retains the creator for a later write to the same library,
-kind and key.
-
 ## Attachments
 
-Bytes live in object storage. `file` rows hold the current pointer, and
-`pending_uploads` holds in-flight upload state in PostgreSQL so restarts do not
-lose it. Stored bytes are one object for the deployment, whatever library or attachment
-has them. The key is the lowercase hex MD5 of the stored bytes, the MD5 of the
-ZIP for a compressed file, at the root of the bucket. One deployment is one
-tenant: every account that may upload to some library is trusted with the file
-bytes of the whole deployment. [ADR 0007](adr/0007-bucket-verified-uploads.md)
-gives the reasons.
-
-An authorization for bytes that a file row of any library already names
-records the file on the item and answers `exists` without a transfer. It
-decides that from the file rows, in the transaction that adds the new row, and
-does not ask the bucket. Otherwise clients send attachment bytes directly to
-the object's key using a signed multipart POST, for an API key and for a login
-session. The signed
-policy requires the exact size and the exact MD5 that the client declared, so
-the bucket refuses other bytes. At registration the server first checks the
-authorizing key or session and file permissions, and refuses without asking
-the bucket if either was revoked. It then sends one `HEAD` for the object.
-The object must exist, have the authorized size, and carry the authorized MD5
-as its quoted `ETag`. The server reads no uploaded byte. The transaction
-rechecks the authority and the original upload precondition before publishing
-the file pointer.
-
-For personal PDF edits, the server verifies the registered source bytes,
-applies the Web Library's VCDIFF patch with xdelta3, and checks the result
-against the size and MD5 from authorization. It writes a new object and
-verifies the stored bytes before registering the replacement. Registration
-rechecks the original upload authority inside the transaction.
+Bytes live in object storage. No route stores or serves a file since the Zotero
+API was deleted. What is left is the deletion of objects, with the waits of the
+upload it was built for.
 
 Every object is deleted through `blob_retirements`. A key that no file row and
 no pending upload names is queued there, also the key of an upload that was
@@ -272,44 +184,9 @@ leaves the mark. A marked key is taken again once its quiet time has passed,
 and the new mark's quiet time is never earlier than the old one. Several runs
 can overlap.
 
-An authorization for a key that carries a mark answers `503` with
-`Retry-After` until the quiet time. For a key that is only queued it removes
-the queue row and issues an upload, because the key of an upload that never
-arrived has no object. Each server process keeps the download URL it signed for a
-blob key and content type, and hands it out again until 120 seconds before
-it expires. The map holds at most 4,096 entries. Reuse never extends a URL's
-lifetime, so the retirement wait still covers it. Cleanup removes the pending row of an unregistered upload 60 seconds
+Cleanup removes the pending row of an unregistered upload 60 seconds
 after the row expires and queues its key. It runs at startup and every 60
-seconds and deletes no object itself. The PDF edit
-path writes an object, and RustFS can finish a write after xotero stops
-waiting for it. So when registration claims an
-upload, its pending row expires no earlier than two upload timeouts later: one
-for the registration's own deadline and one for a late write. Registration
-sends no write to the bucket once its deadline has passed. After the lease,
-cleanup removes the row and queues its key, whatever state the
-registration left it in.
-
-## Schema metadata
-
-The server embeds one `zotero-schema` commit at build time: the one that Web
-Library 1.8.3 vendors, packaged as `packages.zotero-schema`. `/schema` returns
-that file unchanged. The mapping routes (`/itemTypes`, `/itemFields`,
-`/creatorFields`, `/itemTypeFields`, `/itemTypeCreatorTypes`) and the
-`/items/new` templates derive from it, following dataserver's shapes, ordering,
-locale fallback, and errors. They need no credential because they carry no library
-data, but a presented credential must be valid. A schema that lacks en-US strings,
-repeats an item type, or gives a type other than one primary creator type fails
-startup. Every response carries `Zotero-Schema-Version`.
-
-The build of `xotero-model` also generates Rust from the same file: one
-variant for each item type, and for each type its fields, its creator
-types and its base field mappings. The crate keeps no second list. A
-[snapshot](../xotero-model/schema.snapshot) of those tables is committed,
-and a test compares it with what the build generated. A new schema pin
-fails that test and prints the lines that were added and removed. Accept
-them with `XOTERO_UPDATE_SCHEMA_SNAPSHOT=1 cargo test -p xotero-model
-generated_tables_match_the_snapshot` in the development shell. A schema
-name that is not ASCII letters and digits fails the build.
+seconds and deletes no object itself.
 
 ## Migrations
 
@@ -353,8 +230,7 @@ NixOS module option.
 
 | Wait | Bound | Setting |
 | --- | --- | --- |
-| HTTP connections and stream tasks finish after SIGINT or SIGTERM | 20 s, then exit 1 | Fixed |
-| Stream tasks stop, inside the 20 s drain | 6 s, then a warning | Fixed |
+| HTTP connections finish after SIGINT or SIGTERM | 20 s, then exit 1 | Fixed |
 | Startup connects and tries the advisory lock | 30 s, then exit 1 | Fixed |
 | Ping of the locked startup connection, once a second | 5 s, then exit 1 | Fixed |
 | Connection acquire from the server pool. The bound covers the wait for a place in the rotation by account and the wait for the connection | 30 s | `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` (`databasePoolAcquireTimeoutSeconds`) |
@@ -364,21 +240,9 @@ NixOS module option.
 | Server pool size | 10 connections | `XOTERO_DB_POOL_MAX_CONNECTIONS` (`databasePoolMaxConnections`) |
 | A statement on a server pool connection, its lock waits included, answered with 503 | 30 s | `XOTERO_DB_STATEMENT_TIMEOUT_SECONDS` (`databaseStatementTimeoutSeconds`) |
 | Each lock wait of a statement on a server pool connection, answered with 503 | 10 s | `XOTERO_DB_LOCK_TIMEOUT_SECONDS` (`databaseLockTimeoutSeconds`) |
-| Upload sealing at registration (slot wait, authority check, `HEAD`) or PDF delta write, slot wait included, mostly answered with 408 | 300 s | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
-| Upload slots, waited for under the upload deadline and taken in turns by account | 4 | `XOTERO_UPLOAD_CONCURRENCY` (`uploadConcurrency`) |
-| Pending upload row after registration claims it | At least twice the upload timeout after the claim | Follows `XOTERO_UPLOAD_TIMEOUT` |
-| Object deletes in `maintenance gc` and the server's collector | The upload timeout per retired key, then a warning. The mark stays and a later run retries | Follows `XOTERO_UPLOAD_TIMEOUT` |
+| Object deletes in `maintenance gc` | The upload timeout per retired key, 300 s, then a warning. The mark stays and a later run retries | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
 | Signed `DELETE` URL of the collector | 10 s, and the key stays marked until 50 s after the signing | Fixed |
 | `/health/ready` runs `SELECT 1` and a one-key bucket listing, answered with 503 | 2 s for both | Fixed |
-| Translation export request to the local translation server | 30 s, no retry, then 503 | Fixed |
-| Translation export slots, answered with 503 when none is free | 2 | Fixed |
-| Stream database steps: listener connect, session check and version read. The last two share 4 slots and wait for them within the bound | 3 s each, then the socket closes | Fixed |
-| Stream WebSocket send | 2 s | Fixed |
-| Stream subscription message after connect | 5 s | Fixed |
-| Stream heartbeat | Ping after 20 s, close if no pong in 10 s | Fixed |
-| Stream sockets that have not subscribed yet, answered with 503 when none is free | 256 | Fixed |
-| Subscribed stream sockets, closed with code 1013 when none is free | 128 | Fixed |
-| Subscribed stream sockets of one account, closed with code 4429 when it holds them all | 16 | Fixed |
 | Password hashing and verification at once | One for each available CPU, waited for 2 s, then 503 with `Retry-After: 2` | Fixed |
 | Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
 | A connection whose socket accepts no response bytes, then closed with a warning | 300 s | `XOTERO_SEND_STALL_TIMEOUT_SECONDS` (`sendStallTimeoutSeconds`) |
@@ -398,19 +262,17 @@ reading slowly and a connection idle between requests are not closed. With a
 Behind a proxy that buffers responses the wait never starts, because the
 proxy takes the whole response.
 
-Request header reads and request body reads have no deadline, except the PDF
-delta body, which counts against the upload deadline. A data API write is
+Request header reads and request body reads have no deadline. A data API write is
 admitted after authorization and before its body is read, so a write that
 waits for admission holds neither body bytes nor a connection. Library turns
 rotate by account, in arrival order within an account, and a turn is held
 until the transaction commits or rolls back. One store handle owns the server
 pool and hands connections out in turns by holder: an account, a presented
 credential before it is authenticated, or a class for anonymous pages,
-readiness, the stream and the collector. At most as many checkouts as the
+readiness and the collector. At most as many checkouts as the
 pool has connections are out, and a place is given back once its connection
-is back in the pool. Upload slots use the same rotation, keyed by account.
-So does the working memory of writes, where each waiter asks for an amount and
-the one at the head is not skipped when it does not fit. All five queues live in the
+is back in the pool. The working memory of writes uses the same rotation, where each waiter asks for an amount and
+the one at the head is not skipped when it does not fit. All four queues live in the
 serving process. [ADR 0009](adr/0009-writes-wait-before-they-hold.md),
 [ADR 0010](adr/0010-pool-connections-by-account.md) and
 [ADR 0011](adr/0011-write-work-in-turns.md) give the reasons. PostgreSQL enforces the
@@ -420,25 +282,6 @@ with `SET` when the pool opens a connection, after the URL's `options` and the
 role and database defaults, so its settings win. A connection that cannot set
 them is closed and never used. The pool retries until the acquire timeout.
 Pending upload cleanup also runs on the server pool. xotero sets no deadline on statements and lock waits
-on the startup connection and the stream notification listener, or in `init`,
+on the startup connection, or in `init`,
 `migrate`, and `maintenance gc`. `maintenance gc` connects with the sqlx
 pool defaults, not the server pool settings.
-
-## Personal item notifications
-
-xotero serves the browser stream on its existing HTTP listener. Committed
-personal item changes notify one PostgreSQL listener. A bounded in-process
-channel wakes browser connections. A socket names its session in its first
-message, and xotero checks that session before it sends each new version.
-
-On subscription, listener recovery, or a lagging connection, xotero reads
-the committed library version. The browser gets the changed records through
-its existing `since` requests. The notification path needs no dedicated
-publisher, Redis instance, or Node server.
-
-## Not reproduced from upstream
-
-Zotero.org internal administration, billing, MySQL sharding, Redis, Memcached,
-Elasticsearch, SQS, SNS, StatsD, Scribe, TTS, translation services, and the
-Zotero.org website. A public endpoint that depends on one of these still needs a
-smaller local implementation.

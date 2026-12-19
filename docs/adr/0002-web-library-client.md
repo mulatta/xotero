@@ -7,8 +7,8 @@
   and `/login` no longer exist. The three consequences about the login
   session path, `loginKdfKeyFile` and the `login_sessions` table no longer
   hold. The rest stands.
-- Replaced by: [ADR 1007](1007-web-and-desktop-client.md). The code follows this record until task 1110
-  deletes it
+- Replaced by: [ADR 1007](1007-web-and-desktop-client.md). Task 1110 deleted the code that followed
+  this record
 - Date: 2026-11-02
 
 ## Context

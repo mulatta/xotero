@@ -6,8 +6,7 @@
   that `XOTERO_WEB_LIBRARY_ORIGIN` names, or the API origin without it. The
   [roadmap](../ROADMAP.md#what-happens-to-the-earlier-plan) lists what
   remains.
-- Replaced by: [ADR 1005](1005-accounts-and-devices.md). The code follows this record until task 1110
-  deletes it
+- Replaced by: [ADR 1005](1005-accounts-and-devices.md). The code still follows this record
 - Date: 2026-12-14
 - Supersedes: the session, identity proxy and login session decisions of
   [ADR 0002](0002-web-library-client.md), and the sign-in and CSRF decisions

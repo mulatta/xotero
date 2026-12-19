@@ -6,8 +6,8 @@
 
 The ADRs from 1000 on describe the second generation of xotero. They are one
 series and were accepted together. If a condition of the acceptance fails, the owner
-decides again about the ADR that it belongs to. For the old code, until task 1110 deletes
-it, the ADRs below 1000 hold.
+decides again about the ADR that it belongs to. For what task 1110 left of the old code,
+the ADRs below 1000 hold.
 
 ## Context
 
