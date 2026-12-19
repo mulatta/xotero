@@ -69,7 +69,7 @@ struct GroupCreation {
     #[serde(default, rename = "fileEditing")]
     file_editing: Option<String>,
     #[serde(default, rename = "ownerUserID")]
-    owner: Option<i64>,
+    owner: Option<UserId>,
 }
 
 #[derive(serde::Deserialize)]
@@ -82,7 +82,7 @@ struct MembershipChange {
 #[serde(deny_unknown_fields)]
 struct OwnershipChange {
     #[serde(rename = "ownerUserID")]
-    owner: i64,
+    owner: UserId,
 }
 
 fn group_input(
@@ -109,7 +109,7 @@ fn group_input(
                 return Err(invalid());
             }
             let owner = match (admin, input.owner) {
-                (true, Some(owner)) => Some(UserId::new(owner).ok_or_else(invalid)?),
+                (true, Some(owner)) => Some(owner),
                 (true, None) => return Err(invalid()),
                 (false, _) => None,
             };
@@ -189,13 +189,13 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
         expected: None,
     };
     if let Some(raw_id) = route.first() {
-        target.id = raw_id.parse().ok().and_then(GroupId::new);
+        target.id = GroupId::parse(raw_id);
         if target.id.is_none() {
             return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
         }
     }
     if let [_, "members", raw_user] = route {
-        target.member = raw_user.parse().ok().and_then(UserId::new);
+        target.member = UserId::parse(raw_user);
         if target.member.is_none() {
             return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
         }
@@ -264,10 +264,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
             let Ok(input) = serde_json::from_slice::<OwnershipChange>(&bytes) else {
                 return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
             };
-            target.owner = UserId::new(input.owner);
-            if target.owner.is_none() {
-                return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
-            }
+            target.owner = Some(input.owner);
             GroupChanges::default()
         }
         GroupAction::RemoveMember => {
@@ -324,8 +321,8 @@ mod tests {
         for input in [
             r#"{"ownerUserID":true}"#,
             r#"{"ownerUserID":null}"#,
-            r#"{"ownerUserID":2,"ownerUserID":3}"#,
-            r#"{"ownerUserID":2,"role":"owner"}"#,
+            r#"{"ownerUserID":"00000000-0000-0000-0000-000000000002","ownerUserID":"00000000-0000-0000-0000-000000000003"}"#,
+            r#"{"ownerUserID":"00000000-0000-0000-0000-000000000002","role":"owner"}"#,
         ] {
             assert!(serde_json::from_str::<OwnershipChange>(input).is_err());
         }
@@ -363,7 +360,7 @@ mod tests {
             r#"{"name":null}"#,
             r#"{"description":null}"#,
             r#"{"name":"a","name":"b"}"#,
-            r#"{"ownerUserID":1}"#,
+            r#"{"ownerUserID":"00000000-0000-0000-0000-000000000001"}"#,
             r#"{"libraryReading":"all"}"#,
             r#"{"libraryEditing":"none"}"#,
             r#"{"fileEditing":"all"}"#,
@@ -376,7 +373,7 @@ mod tests {
 
     #[test]
     fn creation_requires_owner_only_on_explicit_admin_route() {
-        let owner = br#"{"name":"Private","ownerUserID":101}"#;
+        let owner = br#"{"name":"Private","ownerUserID":"00000000-0000-0000-0000-000000000001"}"#;
         assert!(group_input(GroupAction::Create, true, owner).is_ok());
         assert!(group_input(GroupAction::Create, false, owner).is_err());
         assert!(group_input(GroupAction::Create, true, br#"{"name":"Private"}"#).is_err());

@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
@@ -8,23 +8,21 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::api::Api;
-use super::ids::{ApiToken, LibraryId, UserId};
 use super::process::{NotReady, Probe, Process};
 use super::services::{
     free_port, Services, Session, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY,
 };
 
-pub const OWNER: UserId = UserId::new(101);
-pub const OWNER_LIBRARY: LibraryId = LibraryId::new(11);
 pub const OWNER_USERNAME: &str = "owner";
 pub const OWNER_DISPLAY_NAME: &str = "Owner";
 pub const OIDC_ISSUER: &str = "https://id.example.test";
 pub const OIDC_SUBJECT: &str = "owner-subject";
 const OWNER_INITIAL_PASSWORD: &str = "the owner starts with this password";
+const REGISTERED: &str = "First administrator registered as user ";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ServerConfig {
-    pub keys: Keys,
+    pub environment: Vec<(&'static str, String)>,
     pub s3_endpoint: Option<String>,
     pub database_socket_dir: Option<PathBuf>,
     pub database_pool_limits: Option<DatabasePoolLimits>,
@@ -47,35 +45,10 @@ pub struct DatabaseTimeouts {
     pub lock_seconds: u32,
 }
 
-pub enum Keys {
-    None,
-    Some(Recovery),
-}
-
-pub struct Recovery {
-    pub owner: UserId,
-    pub keys: NonEmpty<KeySpec>,
-}
-
-pub struct NonEmpty<T> {
-    pub first: T,
-    pub rest: Vec<T>,
-}
-
-pub struct KeySpec {
-    pub access: Access,
-    pub token: ApiToken,
-}
-
-pub enum Access {
-    ReadWrite,
-    ReadOnly,
-}
-
 impl ServerConfig {
-    pub fn new(keys: Keys) -> Self {
+    pub fn new() -> Self {
         Self {
-            keys,
+            environment: Vec::new(),
             s3_endpoint: None,
             database_socket_dir: None,
             database_pool_limits: None,
@@ -87,13 +60,6 @@ impl ServerConfig {
             public_url: None,
             one_cpu: false,
         }
-    }
-
-    pub fn owner_keys(first: KeySpec, rest: Vec<KeySpec>) -> Self {
-        Self::new(Keys::Some(Recovery {
-            owner: OWNER,
-            keys: NonEmpty { first, rest },
-        }))
     }
 
     fn env(&self, services: &Services, tenant: &Tenant, port: u16) -> Vec<(&'static str, String)> {
@@ -159,40 +125,8 @@ impl ServerConfig {
                 timeouts.lock_seconds.to_string(),
             ));
         }
-        if let Keys::Some(recovery) = &self.keys {
-            let keys = std::iter::once(&recovery.keys.first).chain(&recovery.keys.rest);
-            let manifest = keys
-                .enumerate()
-                .map(|(index, key)| {
-                    let role = match key.access {
-                        Access::ReadWrite => "rw",
-                        Access::ReadOnly => "ro",
-                    };
-                    let path = write(&tenant.dir, &format!("key-{index}"), key.token.as_str());
-                    format!("{role}:{path}")
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            env.push(("XOTERO_KEYS", manifest));
-            env.push(("XOTERO_RECOVERY_USER_ID", recovery.owner.to_string()));
-        }
+        env.extend(self.environment.iter().cloned());
         env
-    }
-}
-
-impl KeySpec {
-    pub fn read_write(token: &ApiToken) -> Self {
-        Self {
-            access: Access::ReadWrite,
-            token: token.clone(),
-        }
-    }
-
-    pub fn read_only(token: &ApiToken) -> Self {
-        Self {
-            access: Access::ReadOnly,
-            token: token.clone(),
-        }
     }
 }
 
@@ -221,6 +155,7 @@ pub struct Server<'s> {
     tenant: Tenant,
     process: Process,
     port: u16,
+    owner: Option<String>,
 }
 
 impl<'s> Server<'s> {
@@ -232,16 +167,8 @@ impl<'s> Server<'s> {
             &log,
         )
         .await?;
-        services.psql(
-            &tenant.name,
-            &tenant.name,
-            &format!(
-                "alter table users alter column id restart with {OWNER};
-                 alter table library alter column id restart with {OWNER_LIBRARY}"
-            ),
-        );
         let password = write(&tenant.dir, "owner-password", OWNER_INITIAL_PASSWORD);
-        run(
+        let registered = run(
             xotero(services, &tenant, &config, free_port())
                 .args(["init", "--username", OWNER_USERNAME])
                 .args(["--display-name", OWNER_DISPLAY_NAME])
@@ -250,7 +177,12 @@ impl<'s> Server<'s> {
             &log,
         )
         .await?;
-        Self::serve(services, tenant, config, free_port()).await
+        let owner = registered
+            .lines()
+            .find_map(|line| line.strip_prefix(REGISTERED)?.strip_suffix('.'))
+            .unwrap_or_else(|| panic!("init names the first administrator:\n{registered}"))
+            .to_owned();
+        Self::serve(services, tenant, config, free_port(), Some(owner)).await
     }
 
     pub async fn restart(self, config: ServerConfig) -> Result<Self, StartFailure> {
@@ -271,13 +203,21 @@ impl<'s> Server<'s> {
             tenant,
             process,
             port,
+            owner,
         } = self;
         process.terminate().await;
         Stopped {
             services,
             tenant,
             port,
+            owner,
         }
+    }
+
+    pub fn owner(&self) -> &str {
+        self.owner
+            .as_deref()
+            .expect("the harness registered the first administrator")
     }
 
     pub fn api(&self) -> Api {
@@ -319,6 +259,7 @@ impl<'s> Server<'s> {
         tenant: Tenant,
         config: ServerConfig,
         mut port: u16,
+        owner: Option<String>,
     ) -> Result<Self, StartFailure> {
         let mut attempts = 0;
         loop {
@@ -337,6 +278,7 @@ impl<'s> Server<'s> {
                         tenant,
                         process,
                         port,
+                        owner,
                     })
                 }
                 Err(NotReady::Exited(_))
@@ -387,54 +329,12 @@ pub struct Stopped<'s> {
     services: &'s Services,
     tenant: Tenant,
     port: u16,
-}
-
-pub struct Rejected {
-    pub status: Option<ExitStatus>,
-    pub log: Vec<u8>,
-}
-
-impl Rejected {
-    pub fn contains(&self, needle: &[u8]) -> bool {
-        self.log
-            .windows(needle.len())
-            .any(|window| window == needle)
-    }
+    owner: Option<String>,
 }
 
 impl<'s> Stopped<'s> {
-    pub fn dir(&self) -> &Path {
-        &self.tenant.dir
-    }
-
     pub async fn start(self, config: ServerConfig) -> Result<Server<'s>, StartFailure> {
-        Server::serve(self.services, self.tenant, config, self.port).await
-    }
-
-    pub async fn serve_with(&self, overrides: &[(&str, Option<&OsStr>)]) -> Rejected {
-        let config = ServerConfig::new(Keys::None);
-        let mut env: Vec<(String, OsString)> = config
-            .env(self.services, &self.tenant, self.port)
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.into()))
-            .collect();
-        for (name, value) in overrides {
-            env.retain(|(existing, _)| existing != name);
-            env.extend(value.map(|value| ((*name).to_owned(), value.to_owned())));
-        }
-        let binary = std::env::var_os("XOTERO_BIN").expect("XOTERO_BIN names the xotero binary");
-        let mut command = Command::new(binary);
-        command
-            .env_clear()
-            .env("NO_COLOR", "1")
-            .envs(env)
-            .arg("serve");
-        let mut process = Process::spawn(&mut command, &self.tenant.dir.join("rejected.log"));
-        let status = process.wait(Duration::from_secs(10)).await;
-        Rejected {
-            status,
-            log: process.log_bytes(),
-        }
+        Server::serve(self.services, self.tenant, config, self.port, self.owner).await
     }
 }
 
@@ -474,7 +374,7 @@ impl<'s> Uninitialized<'s> {
     }
 
     pub async fn start(self, config: ServerConfig) -> Result<Server<'s>, StartFailure> {
-        Server::serve(self.services, self.tenant, config, free_port()).await
+        Server::serve(self.services, self.tenant, config, free_port(), None).await
     }
 }
 
@@ -493,7 +393,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let config = ServerConfig::new(Keys::None);
+    let config = ServerConfig::new();
     let mut process = Process::spawn(
         xotero(services, tenant, &config, free_port()).args(arguments),
         &tenant.dir.join("commands.log"),
@@ -508,10 +408,10 @@ where
     }
 }
 
-async fn run(command: &mut Command, log: &Path) -> Result<(), StartFailure> {
+async fn run(command: &mut Command, log: &Path) -> Result<String, StartFailure> {
     let mut process = Process::spawn(command, log);
     match process.wait(START_TIMEOUT).await {
-        Some(status) if status.success() => Ok(()),
+        Some(status) if status.success() => Ok(process.log()),
         Some(status) => Err(StartFailure::Exited {
             status,
             log: process.log(),

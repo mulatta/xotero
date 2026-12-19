@@ -7,17 +7,20 @@ from datetime import timedelta
 from time import perf_counter
 
 base = "http://localhost:8189"
-recovery = "recoverytoken"
-migration_version = 1
+migration_version = 1000
 legacy_initial_checksum = (
     "0b2cb5a424dbba7403dc07cfc8a0a181472aea304bb87a496681b4589ee50f81ad"
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
+    "55a2ac84f1b988d52a330d04ad6b2b6ae0944fe2648469fd33322e884b1979d16a"
+    "3b7683a3cb19bb5ced2b1dec23851d"
+)
+catalog_checksum = "1fbd253a3445193555af7f1e0d700085c81de514f7dc1ed59db8362d8678a282"
+first_generation_checksum = (
     "037c294575e16df8ee0c07e3aff5b996d5912ab48c898f3cffc0411811a7e9c51f"
     "4f004ac0e6f3fecdd583045f0f827b"
 )
-catalog_checksum = "d1b0ecdb53d50335184606d13634b3d10188f6f7bf90ddb9c48f08f7001c5a34"
 init_password_file = "/tmp/xotero-init-password"
 init_args = (
     "init",
@@ -177,19 +180,19 @@ def database_manifest(database):
 def assert_port_closed():
     listeners = machine.succeed("ss -ltnH")
     assert ":8189 " not in listeners, f"nothing may listen on 8189:\n{listeners}"
-    machine.fail(f"curl -s --max-time 2 {base}/keys/current")
+    machine.fail(f"curl -s --max-time 2 {base}/health/live")
 
 
 def http_code(path, token):
     return machine.succeed(
         f"curl -s -o /dev/null -w '%{{http_code}}' "
-        f"-H 'Zotero-API-Key: {token}' {base}{path}"
+        f"-H 'Authorization: Bearer {token}' {base}{path}"
     ).strip()
 
 
 def get_json(path, token):
     raw = machine.succeed(
-        f"curl -s -w '\\n%{{http_code}}' -H 'Zotero-API-Key: {token}' '{base}{path}'"
+        f"curl -s -w '\\n%{{http_code}}' -H 'Authorization: Bearer {token}' '{base}{path}'"
     )
     body, _, status = raw.rpartition("\n")
     assert status == "200", f"GET {path} must return 200, got {status}: {body}"
@@ -218,6 +221,17 @@ def log_in(username):
 
 def bearer(session):
     return f"-H 'Authorization: Bearer {session['accessToken']}'"
+
+
+def issue_key(session, library):
+    scope = [{"library": library, "write": True, "files": True}]
+    created = machine.succeed(
+        f"curl -fsS --max-time 10 {bearer(session)} "
+        "-H 'Content-Type: application/json' "
+        f"-d {shlex.quote(json.dumps({'name': 'operations', 'libraries': scope}))} "
+        f"{base}/xotero/me/keys"
+    )
+    return json.loads(created)["token"]
 
 
 def journal_cursor():
@@ -365,14 +379,18 @@ with subtest("incompatible databases are rejected before writes or listening"):
             insert into bootstrap_state values ('instance-admin');""",
         database,
     )
-    assert_baseline_rejected(database, all_commands, "invalid migration checksum")
+    assert_baseline_rejected(
+        database, all_commands, "belongs to the first generation of xotero"
+    )
     psql(
         """insert into _sqlx_migrations (version, description, success, checksum, execution_time)
            select version, 'historical fixture', true, decode('00','hex'), 0
            from generate_series(2, 26) version""",
         database,
     )
-    assert_baseline_rejected(database, all_commands, "invalid migration checksum")
+    assert_baseline_rejected(
+        database, all_commands, "belongs to the first generation of xotero"
+    )
 
     witness_key = "22222222222222222222222222222222"
     machine.succeed(
@@ -439,6 +457,29 @@ with subtest("incompatible databases are rejected before writes or listening"):
     assert psql("select count(*) from blob_retirements", database) == "0"
     machine.fail(f"aws s3api head-object --bucket zotero --key {witness_key}")
 
+with subtest("a database of the first generation is refused and left unchanged"):
+    database = "first_generation"
+    recreate_database(database)
+    machine.succeed(
+        f"printf '%s' {shlex.quote(ledger_ddl)} | "
+        f"sudo -u xotero psql -X -v ON_ERROR_STOP=1 -d {database}"
+    )
+    psql(
+        f"""insert into _sqlx_migrations (version, description, success, checksum, execution_time)
+            values (1, 'baseline', true, decode('{first_generation_checksum}', 'hex'), 0);
+            create table library (id bigint primary key, version bigint not null, kind text not null);
+            insert into library values (1, 7, 'personal');
+            create table object (library_id bigint not null references library, kind text not null,
+                key text not null, version bigint not null, data jsonb not null,
+                primary key (library_id, kind, key));
+            insert into object values (1, 'item', 'AAAA2222', 7, '{{"title": "kept"}}');
+            create table bootstrap_state (name text primary key);
+            insert into bootstrap_state values ('identity'), ('instance-admin');""",
+        database,
+    )
+    assert_baseline_rejected(database, all_commands, "first generation of xotero")
+    assert psql("select data->>'title' from object", database) == "kept"
+
 
 with subtest("baseline installation requires public as the current schema"):
     database = "nonpublic_baseline"
@@ -449,29 +490,11 @@ with subtest("baseline installation requires public as the current schema"):
     assert_baseline_rejected(
         database, all_commands, "the database schema must resolve to public"
     )
-    assert psql("select to_regclass('public._sqlx_migrations') is null", database) == "t"
-    assert psql("select to_regclass('legacy._sqlx_migrations') is null", database) == "t"
-
-
-with subtest("a misplaced trigram extension cannot leave a partial baseline"):
-    database = "misplaced_trigram"
-    recreate_database(database)
-    machine.succeed(
-        f"sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d {database} "
-        "-c 'create schema fixture; create extension pg_trgm with schema fixture'"
-    )
-    status, output = run_with_database_env(
-        "XOTERO_DATABASE_URL", "migrate", database=database
-    )
-    assert status == 1 and "pg_trgm must be installed in the public schema" in output, (
-        status,
-        output,
-    )
-    assert psql("select to_regclass('public._sqlx_migrations') is null", database) == "t"
-    assert psql("select to_regclass('public.library') is null", database) == "t"
     assert (
-        psql("select extnamespace::regnamespace from pg_extension where extname='pg_trgm'", database)
-        == "fixture"
+        psql("select to_regclass('public._sqlx_migrations') is null", database) == "t"
+    )
+    assert (
+        psql("select to_regclass('legacy._sqlx_migrations') is null", database) == "t"
     )
 
 
@@ -572,16 +595,24 @@ with subtest("first administrator is registered separately before serving"):
         "XOTERO_DATABASE_URL", *init_args, database="first_install"
     )
     assert status == 0, output
-    assert "First administrator registered as user 1." in output, output
+    registered = re.search(
+        r"First administrator registered as user ([0-9a-f-]{36})\.", output
+    )
+    assert registered, output
     assert migration_state("first_install") == expected_state
     assert (
         psql(
-            "select library_id from personal_libraries where user_id=1", "first_install"
+            "select l.kind from personal_libraries p join library l on l.id=p.library_id "
+            f"where p.user_id='{registered[1]}'",
+            "first_install",
         )
-        == "1"
+        == "personal"
     )
     assert (
-        psql("select count(*) from instance_admins where user_id=1", "first_install")
+        psql(
+            f"select count(*) from instance_admins where user_id='{registered[1]}'",
+            "first_install",
+        )
         == "1"
     )
     before = identity_snapshot("first_install")
@@ -594,9 +625,24 @@ with subtest("first administrator is registered separately before serving"):
 
     status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
     assert status == 0, output
-    psql("alter table users alter column id restart with 101")
     status, output = run_with_database_env("XOTERO_DATABASE_URL", *init_args)
     assert status == 0, output
+    alice_library = psql(
+        "select p.library_id from personal_libraries p join users u on u.id=p.user_id "
+        "where u.username='alice'"
+    )
+    alice_libraries = {
+        "libraries": [
+            {
+                "id": alice_library,
+                "kind": "personal",
+                "group": None,
+                "write": True,
+                "files": True,
+                "write_files": True,
+            }
+        ]
+    }
     machine.succeed("systemctl reset-failed xotero.service")
     start_xotero()
     start = machine.succeed("systemctl show -p ExecStart --value xotero.service")
@@ -604,7 +650,8 @@ with subtest("first administrator is registered separately before serving"):
     assert not machine.succeed(
         "systemctl show -p ExecStartPre --value xotero.service"
     ).strip()
-    assert http_code("/keys/current", recovery) == "200"
+    credential = issue_key(log_in("alice"), alice_library)
+    assert get_json("/v1/libraries", credential) == alice_libraries
 
 
 with subtest("the scheduled collector deletes a due retired blob beside the server"):
@@ -627,7 +674,7 @@ with subtest("the scheduled collector deletes a due retired blob beside the serv
     )
     machine.fail(f"aws s3api head-object --bucket zotero --key {retired_key}")
     machine.succeed("systemctl is-active xotero.service")
-    assert http_code("/keys/current", recovery) == "200"
+    assert http_code("/v1/libraries", credential) == "200"
 
 
 with subtest("a one-shot install reads only the external database credential"):
@@ -689,10 +736,11 @@ with subtest("a one-shot install reads only the external database credential"):
 
 with subtest("active server excludes another server and migration"):
     psql(
-        """insert into pending_uploads
+        f"""insert into pending_uploads
            (token_hash, library_id, authorizer_key_hash, item_key, blob_key,
             md5, upload_md5, filename, filesize, mtime, state)
-           values (decode(repeat('11',32),'hex'), 1, decode(repeat('22',32),'hex'),
+           values (decode(repeat('11',32),'hex'), '{alice_library}',
+                   decode(repeat('22',32),'hex'),
                    'PENDUL22', 'ops-held-upload', repeat('a',32), repeat('a',32),
                    'pending.pdf', 5, 0,
                    'uploading')"""
@@ -717,7 +765,7 @@ with subtest("active server excludes another server and migration"):
     assert identity_snapshot("xotero") == before
     assert psql(pending) == uploads
     assert migration_state() == expected_state
-    assert http_code("/keys/current", recovery) == "200"
+    assert http_code("/v1/libraries", credential) == "200"
     machine.succeed("systemctl stop xotero.service")
     status, output = run_with_database_env("XOTERO_DATABASE_URL", "migrate")
     assert status == 0, (status, output)
@@ -737,7 +785,7 @@ with subtest("systemd SIGTERM exits cleanly and preserves committed data"):
     assert_port_closed()
     start_xotero()
     assert psql("select value from shutdown_probe") == "saved"
-    assert http_code("/keys/current", recovery) == "200"
+    assert http_code("/v1/libraries", credential) == "200"
 
 
 with subtest("server exits after losing its startup lock connection"):
@@ -758,7 +806,7 @@ with subtest("server exits after losing its startup lock connection"):
     )
     assert "lost the PostgreSQL startup lock connection" in unit_journal(cursor)
     machine.wait_for_open_port(8189)
-    assert http_code("/keys/current", recovery) == "200"
+    assert http_code("/v1/libraries", credential) == "200"
 
 
 def wait_for_user_lock(mode, granted):
@@ -814,8 +862,8 @@ for outcome in ("completed", "expired"):
         )
         wait_for_user_lock("AccessExclusiveLock", "true")
         pending_request = (
-            f"curl -fsS --max-time 30 -H 'Zotero-API-Key: {recovery}' "
-            f"{base}/keys/current > {response}"
+            f"curl -fsS --max-time 30 -H 'Authorization: Bearer {credential}' "
+            f"{base}/v1/libraries > {response}"
         )
         machine.succeed(
             f"systemd-run --unit=ops-drain-request-{outcome} --collect "
@@ -840,7 +888,8 @@ for outcome in ("completed", "expired"):
             machine.succeed(f"touch {release}")
         if outcome == "completed":
             machine.wait_until_succeeds(
-                f"jq -e '.userID == 101' {response}", timeout=timedelta(seconds=5)
+                f"jq -e --arg id {alice_library} '.libraries[0].id == $id' {response}",
+                timeout=timedelta(seconds=5),
             )
             machine.succeed("systemctl stop xotero.service")
         assert_port_closed()
@@ -851,11 +900,11 @@ for outcome in ("completed", "expired"):
 
 
 with subtest("ordinary authenticated reads record serial and concurrent latency"):
-    path = "/keys/current"
+    path = "/v1/libraries"
     url = base + path
-    key_before = get_json(path, recovery)
-    assert (key_before["userID"], key_before["username"]) == (101, "alice")
-    library_before = psql("select version from library where id = 1")
+    key_before = get_json(path, credential)
+    assert key_before == alice_libraries
+    database_before = database_manifest("xotero")
     saved_before = psql("select value from shutdown_probe")
     pid_command = "systemctl show -p MainPID --value xotero.service"
     pid_before = machine.succeed(pid_command).strip()
@@ -880,7 +929,7 @@ with subtest("ordinary authenticated reads record serial and concurrent latency"
             "--write-out",
             "%{filename_effective} %{http_code} %{time_total}\n",
             "-H",
-            f"Zotero-API-Key: {recovery}",
+            f"Authorization: Bearer {credential}",
         ]
         commands = ["set -e"]
         for start in range(0, count, concurrency):
@@ -937,8 +986,8 @@ with subtest("ordinary authenticated reads record serial and concurrent latency"
 
     machine.wait_for_open_port(8189)
     assert machine.succeed(pid_command).strip() == pid_before
-    assert get_json(path, recovery) == key_before
-    assert psql("select version from library where id = 1") == library_before
+    assert get_json(path, credential) == key_before
+    assert database_manifest("xotero") == database_before
     assert psql("select value from shutdown_probe") == saved_before
     for concurrency, times in timings.items():
         p95 = times[math.ceil(0.95 * len(times)) - 1]
@@ -960,13 +1009,13 @@ with subtest("ordinary authenticated reads record serial and concurrent latency"
 
 with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"):
     serve_with_database_deadlines(statement=60, lock=60)
-    url = f"{base}/keys/current"
+    url = f"{base}/v1/libraries"
     curl = [
         "curl",
         "--silent",
         "--show-error",
         "-H",
-        f"Zotero-API-Key: {recovery}",
+        f"Authorization: Bearer {credential}",
     ]
     healthy = shlex.join(
         [*curl, "--max-time", "5", "--write-out", "\n%{http_code}", url]
@@ -978,8 +1027,8 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
         return json.loads(body)
 
     key_before = healthy_key()
-    assert key_before["userID"] == 101
-    library_before = psql("select version from library where id = 1")
+    assert key_before == alice_libraries
+    database_before = database_manifest("xotero")
     saved_before = psql("select value from shutdown_probe")
     main_pid_before = machine.succeed(
         "systemctl show -p MainPID --value xotero.service"
@@ -1105,7 +1154,8 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
         finally:
             machine.succeed(release_lock)
         machine.wait_until_succeeds(
-            "jq -s -e 'length == 10 and all(.[]; .userID == 101)' "
+            f"jq -s -e --arg id {alice_library} "
+            "'length == 10 and all(.[]; .libraries[0].id == $id)' "
             + shlex.quote(scratch)
             + "/waiter-*.json",
             timeout=timedelta(seconds=10),
@@ -1123,7 +1173,7 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
         == main_pid_before
     )
     assert healthy_key() == key_before
-    assert psql("select version from library where id = 1") == library_before
+    assert database_manifest("xotero") == database_before
     assert psql("select value from shutdown_probe") == saved_before
     print(
         "O01_POOL_BASELINE",
@@ -1135,7 +1185,7 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
                 "queued_response_bytes": int(size),
                 "queued_retry_after_seconds": int(retry_after),
                 "resumed_waiters": 10,
-                "recovery_http_status": 200,
+                "resumed_http_status": 200,
                 "same_main_pid": True,
                 "committed_state_preserved": True,
                 "stop_properties": stop_properties,
@@ -1178,9 +1228,9 @@ with subtest("a request behind a held lock answers 503 at the database deadline"
         try:
             status, elapsed, size, retry_after = machine.succeed(
                 f"curl -sS --max-time 25 -o /dev/null "
-                f"-H 'Zotero-API-Key: {recovery}' -w "
+                f"-H 'Authorization: Bearer {credential}' -w "
                 "'%{http_code} %{time_total} %{size_download} %header{retry-after}' "
-                f"{base}/keys/current"
+                f"{base}/v1/libraries"
             ).split(" ")
         finally:
             machine.succeed(f"touch {release}")
@@ -1194,7 +1244,7 @@ with subtest("a request behind a held lock answers 503 at the database deadline"
             "database deadline exceeded" in line and cause in line
             for line in journal.splitlines()
         ), journal
-        assert http_code("/keys/current", recovery) == "200"
+        assert http_code("/v1/libraries", credential) == "200"
     serve_with_database_deadlines()
 
 
@@ -1226,44 +1276,12 @@ with subtest("liveness stays up while readiness tracks dependencies"):
     expect_probes("204")
 
 
-readonly_recovery = "recoveryreadonly"
-
-
-def restart_xotero():
-    machine.succeed("systemctl reset-failed xotero.service")
-    machine.succeed("systemctl restart xotero.service")
-    machine.wait_for_unit("xotero.service")
-    machine.wait_for_open_port(8189)
-
-
-def issue_database_key(session):
-    scope = {
-        "user": {"library": True, "notes": True, "write": True, "files": True},
-        "groups": {"all": {"library": False, "write": False}, "individual": []},
-    }
-    created = machine.succeed(
-        f"curl -fsS --max-time 10 {bearer(session)} "
-        "-H 'Content-Type: application/json' "
-        f"-d {shlex.quote(json.dumps({'name': 'operations', 'access': scope}))} "
-        f"{base}/xotero/me/keys"
-    )
-    return json.loads(created)["token"]
-
-
-with subtest("module-configured keys carry their configured permissions"):
-    start_xotero()
-    for token, write in ((recovery, True), (readonly_recovery, False)):
-        access = get_json("/keys/current", token)["access"]
-        assert access["groups"] == {"all": {"library": True, "write": write}}, access
-        assert access["user"].get("write", False) == write, access
-
-
 with subtest("unit journal keeps routing evidence without secrets or content"):
     cursor = journal_cursor()
 
     session = log_in("alice")
-    database_key = issue_database_key(session)
-    assert http_code("/keys/current", database_key) == "200"
+    database_key = issue_key(session, alice_library)
+    assert http_code("/v1/libraries", database_key) == "200"
 
     machine.succeed("journalctl --sync")
     journal = machine.succeed("journalctl -u xotero.service -o cat --no-pager")
@@ -1273,8 +1291,7 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
             ("access token", session["accessToken"]),
             ("refresh token", session["refreshToken"]),
             ("password", passwords["alice"]),
-            ("recovery key", recovery),
-            ("read-only key", readonly_recovery),
+            ("everyday API key", credential),
             ("database API key", database_key),
         )
         if secret in journal
@@ -1285,40 +1302,6 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
         "request" in line and "method=POST" in line and "path=/xotero/me/keys" in line
         for line in routed
     ), routed
-
-
-with subtest("drop-in key changes reach the deployed unit on restart"):
-    psql(
-        """insert into users (id, username, display_name) values (202, 'bob', 'Bob');
-           with created as (insert into library (kind) values ('personal') returning id)
-           insert into personal_libraries (user_id, library_id) select 202, id from created"""
-    )
-    database_key = issue_database_key(log_in("alice"))
-    override = "/run/systemd/system/xotero.service.d/test-recovery.conf"
-    machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
-    try:
-        for mode, setting, owner, write in (
-            ("removed", "UnsetEnvironment=XOTERO_KEYS", None, None),
-            ("restricted", "Environment=XOTERO_KEYS=ro:%d/key-recovery", 101, False),
-            ("reassigned", "Environment=XOTERO_RECOVERY_USER_ID=202", 202, True),
-        ):
-            machine.succeed(
-                f"printf '%s\\n' '[Service]' {shlex.quote(setting)} > {override} && "
-                "systemctl daemon-reload"
-            )
-            restart_xotero()
-            if owner is None:
-                assert http_code("/keys/current", recovery) == "403", mode
-            else:
-                key = get_json("/keys/current", recovery)
-                assert key["userID"] == owner, (mode, key)
-                assert key["access"]["user"].get("write", False) == write, (mode, key)
-            assert http_code("/keys/current", database_key) == "200", mode
-            assert http_code("/keys/current", "xotero-dev-key") == "403", mode
-    finally:
-        machine.succeed(f"rm -f {override} && systemctl daemon-reload")
-        restart_xotero()
-    assert http_code("/keys/current", recovery) == "200"
 
 
 with subtest("failed migrations retry up to the start limit without listening"):

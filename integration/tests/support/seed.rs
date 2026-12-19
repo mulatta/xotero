@@ -1,59 +1,46 @@
 use sha2::{Digest, Sha256};
 
-use super::ids::{ApiToken, GroupId, LibraryId, UserId};
-use super::server::{KeySpec, Server, ServerConfig, OWNER};
+use super::ids::ApiToken;
+use super::server::{Server, ServerConfig};
 use super::services::Services;
 
-pub const BOB: UserId = UserId::new(202);
-pub const BOB_LIBRARY: LibraryId = LibraryId::new(22);
-pub const GROUP: GroupId = GroupId::new(303);
-pub const GROUP_LIBRARY: LibraryId = LibraryId::new(33);
-pub const DISABLED_MEMBER: UserId = UserId::new(404);
+pub const BOB: &str = "00000000-0000-0000-0000-000000000202";
+pub const BOB_LIBRARY: &str = "00000000-0000-0000-0000-000000000022";
+pub const GROUP: &str = "00000000-0000-0000-0000-000000000303";
+pub const GROUP_LIBRARY: &str = "00000000-0000-0000-0000-000000000033";
 
 pub struct DbKey {
-    pub id: i64,
+    pub id: &'static str,
     pub token: ApiToken,
 }
 
 pub struct KeyAuth {
     pub owner: DbKey,
-    pub bob_reader: DbKey,
-    pub bob_read_only: DbKey,
+    pub bob_limited: DbKey,
     pub bob_full: DbKey,
-    pub bob_no_notes_writer: DbKey,
     pub revoked: DbKey,
 }
 
 impl KeyAuth {
-    fn all(&self) -> [&DbKey; 6] {
+    fn all(&self) -> [&DbKey; 4] {
         [
             &self.owner,
-            &self.bob_reader,
-            &self.bob_read_only,
+            &self.bob_limited,
             &self.bob_full,
-            &self.bob_no_notes_writer,
             &self.revoked,
         ]
     }
 }
 
-fn key(id: i64, token: &str) -> DbKey {
+fn key(id: &'static str, token: &str) -> DbKey {
     DbKey {
         id,
         token: ApiToken::new(token),
     }
 }
 
-pub fn recovery() -> ApiToken {
-    ApiToken::new("recoverytoken")
-}
-
-pub fn key_auth_config() -> ServerConfig {
-    ServerConfig::owner_keys(KeySpec::read_write(&recovery()), vec![])
-}
-
 pub async fn key_auth_server() -> (Server<'static>, KeyAuth) {
-    let server = Server::start(Services::shared().await, key_auth_config())
+    let server = Server::start(Services::shared().await, ServerConfig::new())
         .await
         .expect("server starts");
     let keys = key_auth(&server);
@@ -62,61 +49,55 @@ pub async fn key_auth_server() -> (Server<'static>, KeyAuth) {
 
 pub fn key_auth(server: &Server) -> KeyAuth {
     let keys = KeyAuth {
-        owner: key(1001, "AliceKey23456789AbCdEfGh"),
-        bob_reader: key(1002, "BobKeyAB23456789CdEfGhJk"),
-        bob_read_only: key(1006, "BobROAB23456789CdEfGhJKL"),
-        bob_full: key(1005, "BobFllAB23456789CdEfGhJK"),
-        bob_no_notes_writer: key(1007, "BobNwrtAB23456789CdEfGh"),
-        revoked: key(1003, "RevokedK23456789AbCdEfGh"),
+        owner: key(
+            "00000000-0000-0000-0000-000000001001",
+            "AliceKey23456789AbCdEfGh",
+        ),
+        bob_limited: key(
+            "00000000-0000-0000-0000-000000001002",
+            "BobKeyAB23456789CdEfGhJk",
+        ),
+        bob_full: key(
+            "00000000-0000-0000-0000-000000001005",
+            "BobFllAB23456789CdEfGhJK",
+        ),
+        revoked: key(
+            "00000000-0000-0000-0000-000000001003",
+            "RevokedK23456789AbCdEfGh",
+        ),
     };
     let digest = |key: &DbKey| digest(&key.token);
-    let owner = OWNER;
+    let owner = server.owner();
     server.sql(&format!(
-        r#"insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
-        insert into users (id, username, display_name, disabled_at)
-        values ({DISABLED_MEMBER}, 'disabled-member', 'Disabled Member', now());
-        insert into library (id, version, kind)
-        values ({BOB_LIBRARY}, 3, 'personal'), ({GROUP_LIBRARY}, 17, 'group');
-        insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});
-        insert into groups
-        (id, library_id, owner_user_id, name, description, url, type,
-         library_reading, library_editing, file_editing, version, created_at, updated_at)
-        values ({GROUP}, {GROUP_LIBRARY}, {owner}, 'Alice Research Group', 'Private collaboration fixture',
-                'https://groups.example.test/alice-research', 'Private',
-                'members', 'admins', 'admins', 4,
-                '2024-01-02 03:04:05+00', '2024-02-03 04:05:06+00');
+        r#"insert into users (id, username, display_name) values ('{BOB}', 'bob', 'Bob');
+        insert into library (id, kind)
+        values ('{BOB_LIBRARY}', 'personal'), ('{GROUP_LIBRARY}', 'group');
+        insert into personal_libraries (user_id, library_id) values ('{BOB}', '{BOB_LIBRARY}');
+        insert into groups (id, library_id, owner_user_id, name, library_editing, file_editing)
+        values ('{GROUP}', '{GROUP_LIBRARY}', '{owner}', 'Alice Research Group', 'admins', 'admins');
         insert into group_memberships (group_id, user_id, role)
-        values ({GROUP}, {owner}, 'owner'), ({GROUP}, {BOB}, 'member'),
-               ({GROUP}, {DISABLED_MEMBER}, 'member');
-        insert into api_keys (id, user_id, name, token_hash) values
-        ({owner_id}, {owner}, 'Alice desktop', decode('{owner_hash}', 'hex')),
-        ({reader_id}, {BOB}, 'Bob reader', decode('{reader_hash}', 'hex')),
-        ({read_only_id}, {BOB}, 'Bob read only', decode('{read_only_hash}', 'hex')),
-        ({full_id}, {BOB}, 'Bob desktop', decode('{full_hash}', 'hex')),
-        ({writer_id}, {BOB}, 'Bob no-notes writer', decode('{writer_hash}', 'hex')),
-        ({revoked_id}, {BOB}, 'Revoked', decode('{revoked_hash}', 'hex'));
-        insert into api_key_user_permissions (api_key_id, library, notes, write, files) values
-        ({owner_id}, true, true, true, true),
-        ({reader_id}, true, false, false, true),
-        ({read_only_id}, true, true, false, true),
-        ({full_id}, true, true, true, true),
-        ({writer_id}, true, false, true, true),
-        ({revoked_id}, true, true, true, true);
-        insert into api_key_all_groups_permissions (api_key_id, library, write)
-        values ({owner_id}, true, true);
-        insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
-        values ({reader_id}, {BOB}, {GROUP}, true, false);
-        update api_keys set revoked_at = now() where id = {revoked_id}"#,
+        values ('{GROUP}', '{owner}', 'owner'), ('{GROUP}', '{BOB}', 'member');
+        insert into api_keys (id, user_id, name, token_hash, revoked_at) values
+        ('{owner_id}', '{owner}', 'Alice desktop', decode('{owner_hash}', 'hex'), null),
+        ('{limited_id}', '{BOB}', 'Bob limited', decode('{limited_hash}', 'hex'), null),
+        ('{full_id}', '{BOB}', 'Bob desktop', decode('{full_hash}', 'hex'), null),
+        ('{revoked_id}', '{BOB}', 'Revoked', decode('{revoked_hash}', 'hex'), now());
+        insert into api_key_libraries (api_key_id, library_id, write, files)
+        select '{owner_id}', library_id, true, true
+        from personal_libraries where user_id = '{owner}';
+        insert into api_key_libraries (api_key_id, library_id, write, files) values
+        ('{owner_id}', '{GROUP_LIBRARY}', true, true),
+        ('{limited_id}', '{BOB_LIBRARY}', false, true),
+        ('{limited_id}', '{GROUP_LIBRARY}', true, false),
+        ('{full_id}', '{BOB_LIBRARY}', true, true),
+        ('{full_id}', '{GROUP_LIBRARY}', true, true),
+        ('{revoked_id}', '{BOB_LIBRARY}', true, true)"#,
         owner_id = keys.owner.id,
         owner_hash = digest(&keys.owner),
-        reader_id = keys.bob_reader.id,
-        reader_hash = digest(&keys.bob_reader),
-        read_only_id = keys.bob_read_only.id,
-        read_only_hash = digest(&keys.bob_read_only),
+        limited_id = keys.bob_limited.id,
+        limited_hash = digest(&keys.bob_limited),
         full_id = keys.bob_full.id,
         full_hash = digest(&keys.bob_full),
-        writer_id = keys.bob_no_notes_writer.id,
-        writer_hash = digest(&keys.bob_no_notes_writer),
         revoked_id = keys.revoked.id,
         revoked_hash = digest(&keys.revoked),
     ));
@@ -131,6 +112,12 @@ pub fn key_auth(server: &Server) -> KeyAuth {
         "api_keys holds exactly the issued keys"
     );
     keys
+}
+
+pub fn personal_library(server: &Server, user: &str) -> String {
+    server.sql(&format!(
+        "select library_id from personal_libraries where user_id = '{user}'"
+    ))
 }
 
 pub fn digest(token: &ApiToken) -> String {

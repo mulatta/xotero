@@ -30,18 +30,10 @@ pub(super) async fn lock_file_references(
     library_id: LibraryId,
     item_keys: &[&str],
 ) -> sqlx::Result<()> {
-    sqlx::query(
-        "select key from object where library_id = $1 and kind = 'item' \
-         and key = any($2) order by key for update",
-    )
-    .bind(library_id.get())
-    .bind(item_keys)
-    .fetch_all(&mut *conn)
-    .await?;
     let blobs: Vec<String> = sqlx::query_scalar(
         "select blob_key from file where library_id = $1 and item_key = any($2)",
     )
-    .bind(library_id.get())
+    .bind(library_id)
     .bind(item_keys)
     .fetch_all(&mut *conn)
     .await?;
@@ -60,7 +52,7 @@ pub(super) async fn remove_file_reference(
     let blob: Option<String> = sqlx::query_scalar(
         "delete from file where library_id = $1 and item_key = $2 returning blob_key",
     )
-    .bind(library_id.get())
+    .bind(library_id)
     .bind(item_key)
     .fetch_optional(&mut *conn)
     .await?;

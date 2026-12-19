@@ -63,12 +63,19 @@ nix build --no-link -L .#checks.x86_64-linux.integration
 The test files under `integration/tests/` cover these API areas:
 
 - `keys.rs`, `key_expiry.rs`, `login.rs` and `passwords.rs`: the first
-  administrator from `xotero init`, password files, the current credential,
-  key expiry and revocation, and recovery keys
+  administrator from `xotero init`, password files, key expiry and
+  revocation, a key that revokes itself, and that the key header, the route
+  and the variables of the first generation are gone
+- `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
+  lower of a key's flags and of what its owner may do, and a key whose owner
+  left a group and came back
 - `sessions.rs`, `session_credential.rs`, `session_keys.rs`,
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
   logout and the login lock, every way a session ends, and the key, group,
   administration and account routes under a session
+- `delete_copy.rs`: the order to delete the copy on a device, and the `401`
+  that differs from the `401` of an ended session
+- `generation.rs`: the refusal of a database of the first generation
 - `devices.rs`: the device cookie that exempts a browser from the login
   lock, its failure count, and its removal on a password change
 - `verifiers.rs`: the bound on the wait for a password verifier on every
@@ -116,8 +123,7 @@ The server VMs check:
   - earlier migration history and unversioned application tables are rejected
     before database or bucket changes
   - a failed baseline application rolls back schema changes and allows retry
-  - a `pg_trgm` extension outside `public` blocks fresh migration before the
-    ledger is created and remains in its original schema
+  - a database of the first generation is refused and stays unchanged
   - invalid migration history keeps the listener closed and observes the
     configured service start limit
   - `xotero-gc.timer` is active, and `xotero-gc.service` deletes a due
@@ -155,7 +161,7 @@ fresh migration against the expected catalog digest and the SHA-384
 checksum of the initial SQL file. Before `xotero init`, the VM verifies
 that `storage_policy.max_issued_presign_ttl` is zero and that no libraries
 or identities exist. Repeating the migration preserves all tables and
-sequences. A misplaced `pg_trgm` extension blocks installation.
+sequences.
 
 The VM checks three migration failures separately. It tries an unknown
 version with a valid checksum, a known version with a bad checksum and

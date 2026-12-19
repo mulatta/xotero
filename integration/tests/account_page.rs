@@ -3,7 +3,7 @@ use reqwest::{StatusCode, Url};
 use crate::support::api::{Api, Response};
 use crate::support::ids::ApiToken;
 use crate::support::pages::{assets_are_served, attribute, body, served_page, tags};
-use crate::support::server::{Keys, Server, ServerConfig, OWNER_USERNAME};
+use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{set_password, PASSWORD};
 
@@ -25,7 +25,7 @@ const REFUSED_POLICY: &str = "default-src 'none'; script-src 'self'; style-src '
 async fn started(public_url: Option<&str>) -> Server<'static> {
     let config = ServerConfig {
         public_url: public_url.map(str::to_owned),
-        ..ServerConfig::new(Keys::None)
+        ..ServerConfig::new()
     };
     let server = Server::start(Services::shared().await, config)
         .await

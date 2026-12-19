@@ -15,6 +15,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::domain::{
     AccessToken, AuthorizationCode, CodeVerifier, DeviceToken, InvitationToken, RefreshToken,
+    DELETE_COPY,
 };
 use crate::error::database_failure;
 use crate::store::{self, Holder, Pair, Renewal};
@@ -226,6 +227,11 @@ pub(crate) async fn refresh(
         Ok(Renewal::Renewed(lifetimes)) => issued(&pair, &lifetimes),
         Ok(Renewal::Racing) => error(StatusCode::CONFLICT, "Refresh token already used"),
         Ok(Renewal::Refused) => refresh_refused(),
+        Ok(Renewal::DeleteCopy) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Invalid refresh token", "code": DELETE_COPY })),
+        )
+            .into_response(),
         Err(error) => failure("refresh session", &error),
     }
 }

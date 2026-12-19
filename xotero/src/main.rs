@@ -261,7 +261,7 @@ async fn run(command: Command) {
         )
         .await;
         match result {
-            Ok(Some(user)) => println!("First administrator registered as user {}.", user.get()),
+            Ok(Some(user)) => println!("First administrator registered as user {user}."),
             Ok(None) => {
                 eprintln!("The first administrator is already registered.");
                 std::process::exit(78);
@@ -281,7 +281,7 @@ async fn run(command: Command) {
         let hash = hash_password_file(&input.password_file);
         let mut connection = command_connection().await;
         match store::set_password(&mut connection, &input.username, &hash).await {
-            Ok(Some(user)) => println!("Password set for user {}.", user.get()),
+            Ok(Some(user)) => println!("Password set for user {user}."),
             Ok(None) => {
                 eprintln!("No user is named {}.", input.username);
                 std::process::exit(1);
@@ -706,19 +706,25 @@ mod command_tests {
 
 #[cfg(test)]
 mod middleware_tests {
-    use crate::http::validation::path_group_data_id;
+    use crate::domain::LibraryId;
+    use crate::http::validation::path_library_id;
 
     #[test]
-    fn group_data_paths_resolve_only_nested_positive_ids() {
-        assert_eq!(
-            path_group_data_id("/groups/303/members")
-                .unwrap()
-                .map(|id| id.get()),
-            Some(303)
-        );
-        assert_eq!(path_group_data_id("/groups/303").unwrap(), None);
-        assert_eq!(path_group_data_id("/users/303/members").unwrap(), None);
-        assert!(path_group_data_id("/groups/not-an-id/members").is_err());
-        assert!(path_group_data_id("/groups/0/members").is_err());
+    fn a_library_path_names_its_library_and_no_other_path_does() {
+        let id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+        let library = LibraryId::parse(id);
+        assert!(library.is_some());
+        for path in [
+            format!("/v1/libraries/{id}"),
+            format!("/v1/libraries/{id}/commands"),
+        ] {
+            assert_eq!(path_library_id(&path), Some(library), "{path}");
+        }
+        for path in ["/v1/libraries/303/commands", "/v1/libraries/"] {
+            assert_eq!(path_library_id(path), Some(None), "{path}");
+        }
+        for path in ["/v1/libraries", "/xotero/groups/303", "/users/303/items"] {
+            assert_eq!(path_library_id(path), None, "{path}");
+        }
     }
 }

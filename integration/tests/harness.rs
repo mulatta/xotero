@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 use reqwest::StatusCode;
 use serde_json::Value;
 
-use crate::support::ids::ApiToken;
+use crate::support::fixtures::seed_listing;
 use crate::support::locks::{blocked_by, Holder};
 use crate::support::process::{NotReady, Probe, Process};
-use crate::support::server::{DatabasePoolLimits, KeySpec, Server, ServerConfig};
+use crate::support::server::{DatabasePoolLimits, Server, ServerConfig};
 use crate::support::services::Services;
 
 const GLOBAL_FIXTURES: &str = include_str!("../fixtures/global.json");
@@ -37,14 +37,9 @@ async fn healthy_endpoint_and_stale_log_do_not_mark_a_new_child_ready() {
     assert!(matches!(ready, Err(NotReady::TimedOut)), "{ready:?}");
 }
 
-fn config(key: &ApiToken) -> ServerConfig {
-    ServerConfig::owner_keys(KeySpec::read_write(key), vec![])
-}
-
 #[tokio::test]
 async fn saturated_database_pool_times_out_and_recovers() {
-    let key = ApiToken::new("pool-fixture-key");
-    let mut config = config(&key);
+    let mut config = ServerConfig::new();
     config.database_pool_limits = Some(DatabasePoolLimits {
         max_connections: 1,
         acquire_timeout_seconds: 1,
@@ -52,18 +47,19 @@ async fn saturated_database_pool_times_out_and_recovers() {
     let server = Server::start(Services::shared().await, config)
         .await
         .expect("server starts");
+    let key = seed_listing(&server);
     let api = server.api();
-    let before = api.get("/keys/current").key(&key).send().await;
+    let before = api.get("/v1/libraries").bearer(&key).send().await;
     assert_eq!(before.status, StatusCode::OK, "{before:?}");
 
     let holder = Holder::begin(&server, "lock table users in access exclusive mode");
-    let occupying = api.get("/keys/current").key(&key);
+    let occupying = api.get("/v1/libraries").bearer(&key);
     let occupying = tokio::spawn(async move { occupying.send().await });
     let backend = blocked_by(&server, holder.pid, &[&occupying]).await;
     let started = Instant::now();
     let waiting = tokio::time::timeout(
         Duration::from_secs(6),
-        api.get("/keys/current").key(&key).send(),
+        api.get("/v1/libraries").bearer(&key).send(),
     )
     .await;
     let elapsed = started.elapsed();
@@ -93,7 +89,7 @@ async fn saturated_database_pool_times_out_and_recovers() {
     assert_eq!(still_blocked, "t");
     let occupying = occupying.await.expect("occupying request finishes");
     assert_eq!(occupying.status, StatusCode::OK, "{occupying:?}");
-    let recovered = api.get("/keys/current").key(&key).send().await;
+    let recovered = api.get("/v1/libraries").bearer(&key).send().await;
     assert_eq!(recovered.status, StatusCode::OK, "{recovered:?}");
     assert_eq!(recovered.body, before.body);
     let ready = api.get("/health/ready").send().await;
@@ -102,8 +98,7 @@ async fn saturated_database_pool_times_out_and_recovers() {
 
 #[tokio::test]
 async fn health_probes_match_the_global_fixtures() {
-    let key = ApiToken::new("probekey");
-    let server = Server::start(Services::shared().await, config(&key))
+    let server = Server::start(Services::shared().await, ServerConfig::new())
         .await
         .expect("server starts");
     let api = server.api();
@@ -145,8 +140,7 @@ async fn health_probes_match_the_global_fixtures() {
 
 #[tokio::test]
 async fn server_connects_as_a_database_owner_without_superuser() {
-    let key = ApiToken::new("harnesskey");
-    let server = Server::start(Services::shared().await, config(&key))
+    let server = Server::start(Services::shared().await, ServerConfig::new())
         .await
         .expect("server starts");
 

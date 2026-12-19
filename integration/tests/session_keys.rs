@@ -4,23 +4,22 @@ use serde_json::{json, Value};
 use crate::support::api::{Api, Request, Response};
 use crate::support::fixtures::{bob, listing_server, BobKey, LISTING_KEY_ID};
 use crate::support::ids::ApiToken;
-use crate::support::seed::GROUP;
-use crate::support::server::{Server, OWNER};
+use crate::support::seed::{personal_library, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
+use crate::support::server::Server;
 use crate::support::sessions::{log_in, log_out, password_session, renew, set_password, PASSWORD};
 
 const KEYS: &str = "/xotero/me/keys";
 const ELSEWHERE: &str = "https://elsewhere.example.test";
-const BOB_KEY_ID: i64 = 7202;
+const LIBRARIES: &str = "/v1/libraries";
+const BOB_KEY_ID: &str = "00000000-0000-0000-0000-000000007202";
+const MISSING: &str = "00000000-0000-0000-0000-000000999999";
 
-fn scope() -> Value {
-    json!({
-        "user": {"library": true, "notes": false, "write": false, "files": false},
-        "groups": {"all": {"library": false, "write": false}, "individual": []}
-    })
+fn scope(library: &str, write: bool, files: bool) -> Value {
+    json!({"library": library, "write": write, "files": files})
 }
 
 fn request(name: &str) -> Value {
-    json!({"name": name, "access": scope()})
+    json!({"name": name, "libraries": []})
 }
 
 fn with_expiry(name: &str, expires: Value) -> Value {
@@ -29,17 +28,17 @@ fn with_expiry(name: &str, expires: Value) -> Value {
     body
 }
 
-fn revoke_path(id: i64) -> String {
+fn revoke_path(id: &str) -> String {
     format!("{KEYS}/{id}")
 }
 
-async fn issued(request: Request, body: &Value) -> (i64, ApiToken, Value) {
+async fn issued(request: Request, body: &Value) -> (String, ApiToken, Value) {
     let response = request.json(body).send().await;
     assert_eq!(response.status, StatusCode::CREATED, "{response:?}");
     assert_eq!(response.header("cache-control"), Some("no-store"));
     let key = response.json();
     let token = ApiToken::new(key["token"].as_str().expect("issued token"));
-    let id = key["id"].as_i64().expect("issued key ID");
+    let id = key["id"].as_str().expect("issued key ID").to_owned();
     (id, token, key)
 }
 
@@ -49,19 +48,19 @@ fn rows(response: &Response) -> Vec<Value> {
     response.json().as_array().expect("key list").clone()
 }
 
-fn row(rows: &[Value], id: i64) -> &Value {
+fn row<'r>(rows: &'r [Value], id: &str) -> &'r Value {
     rows.iter()
         .find(|row| row["id"] == id)
         .unwrap_or_else(|| panic!("key {id} listed in {rows:?}"))
 }
 
-fn ids(rows: &[Value]) -> Vec<i64> {
+fn ids(rows: &[Value]) -> Vec<&str> {
     rows.iter()
-        .map(|row| row["id"].as_i64().expect("key ID"))
+        .map(|row| row["id"].as_str().expect("key ID"))
         .collect()
 }
 
-fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: i64) {
+fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: &str) {
     let text = reported
         .as_str()
         .unwrap_or_else(|| panic!("{column} of {id}: {reported}"));
@@ -72,7 +71,7 @@ fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: i64) {
     );
     assert_eq!(
         server.sql(&format!(
-            "select {column} = '{text}'::timestamptz from api_keys where id = {id}"
+            "select {column} = '{text}'::timestamptz from api_keys where id = '{id}'"
         )),
         "t",
         "{column} of {id}: {text}"
@@ -80,14 +79,15 @@ fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: i64) {
 }
 
 async fn reads(api: &Api, token: &ApiToken) -> StatusCode {
-    api.get("/keys/current").key(token).send().await.status
+    api.get(LIBRARIES).bearer(token).send().await.status
 }
 
 fn audited(server: &Server<'_>, action: &str, outcome: &str) -> String {
     server.sql(&format!(
         "select count(*) from audit_events \
          where action = '{action}' and outcome = '{outcome}' \
-           and actor_user_id = {OWNER} and subject_user_id = {OWNER}"
+           and actor_user_id = '{owner}' and subject_user_id = '{owner}'",
+        owner = server.owner()
     ))
 }
 
@@ -117,8 +117,14 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
     rfc3339(server, &fixture["createdAt"], "created_at", LISTING_KEY_ID);
     assert_eq!(fixture["revokedAt"], Value::Null);
     assert_eq!(fixture["expiresAt"], Value::Null);
-    let keyed = rows(&api.get(KEYS).key(&session.access).send().await);
-    assert_eq!(keyed, listed);
+    assert_eq!(
+        fixture["libraries"]
+            .as_array()
+            .expect("libraries of the key")
+            .len(),
+        2,
+        "{fixture}"
+    );
 
     let (default_id, default, issued_default) = issued(
         api.post(KEYS).bearer(&session.access),
@@ -126,23 +132,23 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
     )
     .await;
     assert_eq!(issued_default["name"], "Default expiry");
-    assert_eq!(issued_default["access"], scope());
+    assert_eq!(issued_default["libraries"], json!([]));
     rfc3339(
         server,
         &issued_default["createdAt"],
         "created_at",
-        default_id,
+        &default_id,
     );
     rfc3339(
         server,
         &issued_default["expiresAt"],
         "expires_at",
-        default_id,
+        &default_id,
     );
     assert_eq!(
         server.sql(&format!(
             "select abs(extract(epoch from expires_at - (now() + interval '7 days'))) < 300 \
-             from api_keys where id = {default_id}"
+             from api_keys where id = '{default_id}'"
         )),
         "t"
     );
@@ -153,7 +159,7 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
     .await;
     assert_eq!(issued_never["expiresAt"], Value::Null);
     let (chosen_id, chosen, issued_chosen) = issued(
-        api.post(KEYS).key(&session.access),
+        api.post(KEYS).bearer(&session.access),
         &with_expiry("Chosen expiry", json!("2031-02-03T04:05:06+09:00")),
     )
     .await;
@@ -163,13 +169,19 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
         assert_eq!(reads(&api, token).await, StatusCode::OK);
     }
     let listed = rows(&api.get(KEYS).bearer(&session.access).send().await);
-    let mut expected = vec![LISTING_KEY_ID, default_id, never_id, chosen_id];
-    expected.sort_unstable();
-    assert_eq!(ids(&listed), expected);
+    assert_eq!(
+        ids(&listed),
+        [
+            LISTING_KEY_ID,
+            default_id.as_str(),
+            never_id.as_str(),
+            chosen_id.as_str()
+        ]
+    );
     for (id, issued) in [
-        (default_id, &issued_default),
-        (never_id, &issued_never),
-        (chosen_id, &issued_chosen),
+        (&default_id, &issued_default),
+        (&never_id, &issued_never),
+        (&chosen_id, &issued_chosen),
     ] {
         let mut expected = issued.clone();
         expected.as_object_mut().expect("key").remove("token");
@@ -177,7 +189,7 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
     }
 
     let revoked = api
-        .delete(&revoke_path(chosen_id))
+        .delete(&revoke_path(&chosen_id))
         .bearer(&session.access)
         .send()
         .await;
@@ -186,7 +198,7 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
     assert_eq!(reads(&api, &chosen).await, StatusCode::FORBIDDEN);
     assert_eq!(reads(&api, &never).await, StatusCode::OK);
     let again = api
-        .delete(&revoke_path(chosen_id))
+        .delete(&revoke_path(&chosen_id))
         .bearer(&session.access)
         .send()
         .await;
@@ -194,12 +206,12 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
     let listed = rows(&api.get(KEYS).bearer(&session.access).send().await);
     rfc3339(
         server,
-        &row(&listed, chosen_id)["revokedAt"],
+        &row(&listed, &chosen_id)["revokedAt"],
         "revoked_at",
-        chosen_id,
+        &chosen_id,
     );
 
-    assert_eq!(audited(server, "keys.list", "success"), "4");
+    assert_eq!(audited(server, "keys.list", "success"), "3");
     assert_eq!(audited(server, "keys.create", "success"), "3");
     assert_eq!(audited(server, "keys.revoke", "success"), "1");
     assert_eq!(audited(server, "keys.revoke", "noop"), "1");
@@ -216,12 +228,10 @@ async fn a_session_reaches_only_its_own_users_keys() {
         &[BobKey {
             id: BOB_KEY_ID,
             token: &bob_token,
-            notes: true,
-            files: true,
         }],
     );
     let carol = server.sql(
-        "with l as (insert into library(version, kind) values (0, 'personal') returning id), \
+        "with l as (insert into library(kind) values ('personal') returning id), \
               u as (insert into users(username, display_name) \
                     values ('carol', 'carol') returning id), \
               p as (insert into personal_libraries(user_id, library_id) \
@@ -237,9 +247,9 @@ async fn a_session_reaches_only_its_own_users_keys() {
     let listed = rows(&api.get(KEYS).bearer(&bobs.access).send().await);
     assert_eq!(ids(&listed), [BOB_KEY_ID]);
     let listed = rows(&api.get(KEYS).bearer(&carols.access).send().await);
-    assert_eq!(ids(&listed), Vec::<i64>::new());
+    assert_eq!(ids(&listed), Vec::<&str>::new());
 
-    for (id, what) in [(BOB_KEY_ID, "another user's key"), (999_999, "missing key")] {
+    for (id, what) in [(BOB_KEY_ID, "another user's key"), (MISSING, "missing key")] {
         let refused = api
             .delete(&revoke_path(id))
             .bearer(&alice.access)
@@ -259,18 +269,19 @@ async fn a_session_reaches_only_its_own_users_keys() {
         .send()
         .await;
     assert_eq!(refused.status, StatusCode::NOT_FOUND, "{refused:?}");
-    let bob_reads = api.get("/keys/current").key(&bob_token).send().await;
-    assert_eq!(bob_reads.status, StatusCode::OK, "{bob_reads:?}");
+    let malformed = api
+        .delete(&revoke_path("7202"))
+        .bearer(&alice.access)
+        .send()
+        .await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST, "{malformed:?}");
+    assert_eq!(reads(&api, &bob_token).await, StatusCode::OK);
     assert_eq!(reads(&api, &listing.key).await, StatusCode::OK);
 
-    let group: i64 = GROUP.to_string().parse().expect("group ID");
-    let mut grouped = request("Group key");
-    grouped["access"]["groups"]["individual"] =
-        json!([{"groupID": group, "library": true, "write": true}]);
+    let grouped = json!({"name": "Group key", "libraries": [scope(GROUP_LIBRARY, true, true)]});
     let (_, group_key, issued_group) = issued(api.post(KEYS).bearer(&alice.access), &grouped).await;
-    assert_eq!(issued_group["access"], grouped["access"]);
-    let group_read = api.get("/keys/current").key(&group_key).send().await;
-    assert_eq!(group_read.status, StatusCode::OK, "{group_read:?}");
+    assert_eq!(issued_group["libraries"], grouped["libraries"]);
+    assert_eq!(reads(&api, &group_key).await, StatusCode::OK);
     let refused = api
         .post(KEYS)
         .bearer(&carols.access)
@@ -280,7 +291,7 @@ async fn a_session_reaches_only_its_own_users_keys() {
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
     assert_eq!(
         server.sql(&format!(
-            "select count(*) from api_keys where user_id = {carol}"
+            "select count(*) from api_keys where user_id = '{carol}'"
         )),
         "0"
     );
@@ -305,11 +316,11 @@ async fn an_api_key_cannot_list_issue_or_revoke_keys() {
     for (attempt, action) in [
         (api.get(KEYS), "keys.list"),
         (api.post(KEYS).json(&request("Refused")), "keys.create"),
-        (api.delete(&revoke_path(target)), "keys.revoke"),
+        (api.delete(&revoke_path(&target)), "keys.revoke"),
         (api.delete(&revoke_path(LISTING_KEY_ID)), "keys.revoke"),
     ] {
         let denied: i64 = denials(action).parse().expect("count");
-        let refused = attempt.key(&listing.key).send().await;
+        let refused = attempt.bearer(&listing.key).send().await;
         assert_eq!(
             refused.status,
             StatusCode::FORBIDDEN,
@@ -336,7 +347,6 @@ async fn every_end_of_a_session_answers_401_on_the_key_routes() {
         async move {
             for attempt in [
                 api.get(KEYS).bearer(&token),
-                api.get(KEYS).key(&token),
                 api.post(KEYS).bearer(&token).json(&request("Refused")),
                 api.delete(&revoke_path(LISTING_KEY_ID)).bearer(&token),
             ] {
@@ -382,12 +392,13 @@ async fn every_end_of_a_session_answers_401_on_the_key_routes() {
 
     let disabled = log_in(&api, "alice").await;
     alive(disabled.access.clone()).await;
+    let owner = server.owner();
     server.sql(&format!(
-        "update users set disabled_at = now() where id = {OWNER}"
+        "update users set disabled_at = now() where id = '{owner}'"
     ));
     refused(disabled.access.clone(), "disabled user").await;
     server.sql(&format!(
-        "update users set disabled_at = null where id = {OWNER}"
+        "update users set disabled_at = null where id = '{owner}'"
     ));
 
     let changed = log_in(&api, "alice").await;
@@ -446,7 +457,8 @@ async fn the_key_routes_answer_any_origin_without_credentials() {
     for (path, method) in [
         (KEYS, "GET"),
         (KEYS, "POST"),
-        ("/xotero/me/keys/1", "DELETE"),
+        (revoke_path(MISSING).as_str(), "DELETE"),
+        ("/xotero/me/keys/current", "DELETE"),
     ] {
         let what = format!("{method} {path}");
         let answer = preflight(&api, path, method).await;
@@ -479,9 +491,12 @@ async fn the_key_routes_answer_any_origin_without_credentials() {
         .await;
     assert_eq!(issued.status, StatusCode::CREATED, "{issued:?}");
     any_origin(&issued, "issue");
-    let id = issued.json()["id"].as_i64().expect("issued key ID");
+    let id = issued.json()["id"]
+        .as_str()
+        .expect("issued key ID")
+        .to_owned();
     let revoked = api
-        .delete(&revoke_path(id))
+        .delete(&revoke_path(&id))
         .bearer(&session.access)
         .header("Origin", ELSEWHERE)
         .send()
@@ -501,16 +516,12 @@ async fn the_key_routes_answer_any_origin_without_credentials() {
         "{refused:?}"
     );
 
-    let answer = preflight(&api, "/xotero/admin/users/101/keys", "GET").await;
+    let admin_keys = format!("/xotero/admin/users/{}/keys", server.owner());
+    let answer = preflight(&api, &admin_keys, "GET").await;
     assert!(answer.status.is_success(), "{answer:?}");
     any_origin(&answer, "admin keys");
     assert!(
         listed(&answer, "Access-Control-Allow-Methods").contains(&"get".to_owned()),
-        "{answer:?}"
-    );
-    let answer = preflight(&api, "/keys/current", "DELETE").await;
-    assert!(
-        !listed(&answer, "Access-Control-Allow-Methods").contains(&"delete".to_owned()),
         "{answer:?}"
     );
 }
@@ -526,4 +537,113 @@ async fn the_key_routes_refuse_a_request_without_credentials() {
         "{unauthenticated:?}"
     );
     assert_eq!(unauthenticated.header("WWW-Authenticate"), None);
+}
+
+#[tokio::test]
+async fn a_key_is_issued_for_libraries_its_user_reaches_with_both_flags_named() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    bob(server, &[]);
+    server.sql(&format!(
+        "insert into group_memberships (group_id, user_id, role) \
+         values ('{GROUP}', '{BOB}', 'member'); \
+         update groups set library_editing = 'admins' where id = '{GROUP}'"
+    ));
+    let alice = password_session(server, "alice").await;
+    let bobs = password_session(server, "bob").await;
+    let own = personal_library(server, server.owner());
+    let libraries = |token: ApiToken| {
+        let api = api.clone();
+        async move {
+            let answer = api.get(LIBRARIES).bearer(&token).send().await;
+            assert_eq!(answer.status, StatusCode::OK, "{answer:?}");
+            answer.json()["libraries"].clone()
+        }
+    };
+
+    let (_, scoped, key) = issued(
+        api.post(KEYS).bearer(&alice.access),
+        &json!({"name": "Scoped", "libraries": [scope(&own, false, true)]}),
+    )
+    .await;
+    assert_eq!(key["libraries"], json!([scope(&own, false, true)]));
+    let mut fields: Vec<_> = key.as_object().expect("key").keys().cloned().collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        [
+            "createdAt",
+            "expiresAt",
+            "id",
+            "libraries",
+            "name",
+            "revokedAt",
+            "token"
+        ]
+    );
+    assert_eq!(
+        libraries(scoped).await,
+        json!([{
+            "id": own, "kind": "personal", "group": null,
+            "write": false, "files": true, "write_files": false,
+        }])
+    );
+
+    let (_, nothing, key) = issued(api.post(KEYS).bearer(&alice.access), &request("Nothing")).await;
+    assert_eq!(key["libraries"], json!([]));
+    assert_eq!(libraries(nothing).await, json!([]));
+
+    let (_, lowered, key) = issued(
+        api.post(KEYS).bearer(&bobs.access),
+        &json!({"name": "Lowered", "libraries": [scope(GROUP_LIBRARY, true, true)]}),
+    )
+    .await;
+    assert_eq!(key["libraries"], json!([scope(GROUP_LIBRARY, true, true)]));
+    assert_eq!(
+        libraries(lowered).await,
+        json!([{
+            "id": GROUP_LIBRARY, "kind": "group", "group": GROUP,
+            "write": false, "files": true, "write_files": false,
+        }])
+    );
+
+    let count = "select count(*) from api_keys";
+    let before = server.sql(count);
+    for body in [
+        json!({"name": "No libraries"}),
+        json!({"name": "Old body", "libraries": [], "access": {"user": {"library": true}}}),
+        json!({"name": "No files flag", "libraries": [{"library": own, "write": true}]}),
+        json!({"name": "No write flag", "libraries": [{"library": own, "files": true}]}),
+        json!({"name": "Notes", "libraries": [
+            {"library": own, "write": true, "files": true, "notes": true}
+        ]}),
+        json!({"name": "Twice", "libraries": [scope(&own, true, true), scope(&own, false, false)]}),
+        json!({"name": "Not an id", "libraries": [scope("11", true, true)]}),
+    ] {
+        let refused = api
+            .post(KEYS)
+            .bearer(&alice.access)
+            .json(&body)
+            .send()
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {refused:?}"
+        );
+    }
+    for (library, what) in [
+        (BOB_LIBRARY, "another user's library"),
+        (MISSING, "no library"),
+    ] {
+        let refused = api
+            .post(KEYS)
+            .bearer(&alice.access)
+            .json(&json!({"name": "Refused", "libraries": [scope(library, false, false)]}))
+            .send()
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{what}: {refused:?}");
+    }
+    assert_eq!(server.sql(count), before);
 }

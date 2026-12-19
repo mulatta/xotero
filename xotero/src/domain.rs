@@ -1,67 +1,130 @@
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct LibraryId(i64);
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Uuid([u8; 16]);
 
-impl LibraryId {
-    pub fn new(value: i64) -> Option<Self> {
-        (value > 0).then_some(Self(value))
-    }
+impl Uuid {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
-    pub fn get(self) -> i64 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct UserId(i64);
-
-impl UserId {
-    pub fn new(value: i64) -> Option<Self> {
-        (value > 0).then_some(Self(value))
-    }
-
-    pub fn get(self) -> i64 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ApiKeyId(i64);
-
-impl ApiKeyId {
-    pub fn new(value: i64) -> Option<Self> {
-        (value > 0).then_some(Self(value))
-    }
-
-    pub fn get(self) -> i64 {
-        self.0
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut bytes = [0u8; 16];
+        let mut filled = 0;
+        let mut parts = text.split('-');
+        for length in Self::GROUPS {
+            let part = parts.next().filter(|part| part.len() == length)?;
+            for pair in part.as_bytes().chunks(2) {
+                let [high, low] = [pair[0], pair[1]].map(|digit| match digit {
+                    b'0'..=b'9' => Some(digit - b'0'),
+                    b'a'..=b'f' => Some(digit - b'a' + 10),
+                    _ => None,
+                });
+                bytes[filled] = high? << 4 | low?;
+                filled += 1;
+            }
+        }
+        parts.next().is_none().then_some(Self(bytes))
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GroupId(i64);
-
-impl GroupId {
-    pub fn new(value: i64) -> Option<Self> {
-        (value > 0).then_some(Self(value))
+impl std::fmt::Display for Uuid {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut bytes = self.0.iter();
+        for (index, length) in Self::GROUPS.into_iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("-")?;
+            }
+            for byte in bytes.by_ref().take(length / 2) {
+                write!(formatter, "{byte:02x}")?;
+            }
+        }
+        Ok(())
     }
+}
 
-    pub fn get(self) -> i64 {
-        self.0
+impl serde::Serialize for Uuid {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SessionId(i64);
-
-impl SessionId {
-    pub fn new(value: i64) -> Option<Self> {
-        (value > 0).then_some(Self(value))
-    }
-
-    pub fn get(self) -> i64 {
-        self.0
+impl<'de> serde::Deserialize<'de> for Uuid {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("lowercase UUID required"))
     }
 }
+
+impl sqlx::Type<sqlx::Postgres> for Uuid {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_oid(sqlx::postgres::types::Oid(2950))
+    }
+}
+
+impl sqlx::postgres::PgHasArrayType for Uuid {
+    fn array_type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_oid(sqlx::postgres::types::Oid(2951))
+    }
+}
+
+impl sqlx::Encode<'_, sqlx::Postgres> for Uuid {
+    fn encode_by_ref(
+        &self,
+        buffer: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        buffer.extend_from_slice(&self.0);
+        Ok(sqlx::encode::IsNull::No)
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for Uuid {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        match value.format() {
+            sqlx::postgres::PgValueFormat::Binary => Ok(Self(value.as_bytes()?.try_into()?)),
+            sqlx::postgres::PgValueFormat::Text => {
+                Self::parse(value.as_str()?).ok_or_else(|| "malformed uuid".into())
+            }
+        }
+    }
+}
+
+macro_rules! id {
+    ($name:ident) => {
+        #[derive(
+            Clone,
+            Copy,
+            Debug,
+            Eq,
+            Hash,
+            Ord,
+            PartialEq,
+            PartialOrd,
+            serde::Serialize,
+            serde::Deserialize,
+            sqlx::Type,
+        )]
+        #[serde(transparent)]
+        #[sqlx(transparent)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            pub fn parse(text: &str) -> Option<Self> {
+                Uuid::parse(text).map(Self)
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(formatter)
+            }
+        }
+    };
+}
+
+id!(LibraryId);
+id!(UserId);
+id!(ApiKeyId);
+id!(GroupId);
+id!(SessionId);
+
+pub const DELETE_COPY: &str = "delete_copy";
 
 pub trait TokenKind {
     const PREFIX: &'static str;
@@ -190,54 +253,19 @@ pub struct Principal {
     pub library_id: LibraryId,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Permissions {
-    pub library: bool,
-    pub notes: bool,
-    pub write: bool,
-    pub files: bool,
-}
-
-impl Permissions {
-    pub const FULL: Self = Self {
-        library: true,
-        notes: true,
-        write: true,
-        files: true,
-    };
-
-    pub fn recovery(write: bool) -> Self {
-        Self {
-            library: true,
-            notes: true,
-            write,
-            files: true,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LibraryAccess {
     pub library_id: LibraryId,
     pub group_id: Option<GroupId>,
-    pub permissions: Permissions,
-    pub is_admin: bool,
+    pub write: bool,
+    pub files: bool,
     pub file_write: bool,
 }
 
 #[derive(Clone)]
 pub struct RequestContext {
-    pub credential: RequestCredential,
     pub principal: Principal,
-    pub permissions: Permissions,
     pub api_key_id: Option<ApiKeyId>,
-}
-
-#[derive(Clone)]
-pub enum RequestCredential {
-    ApiKey(String),
-    Session,
 }
 
 #[derive(Clone, Copy)]
@@ -257,34 +285,12 @@ impl KeyAction {
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GroupPermissions {
-    pub library: bool,
+pub struct KeyLibrary {
+    pub library: LibraryId,
     pub write: bool,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IndividualGroupScope {
-    #[serde(rename = "groupID")]
-    pub group_id: i64,
-    pub library: bool,
-    pub write: bool,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GroupScopes {
-    pub all: GroupPermissions,
-    pub individual: Vec<IndividualGroupScope>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KeyScopes {
-    pub user: Permissions,
-    pub groups: GroupScopes,
+    pub files: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -292,7 +298,7 @@ pub struct KeyScopes {
 pub struct CreateKey {
     #[serde(deserialize_with = "admin_text")]
     pub name: String,
-    pub access: KeyScopes,
+    pub libraries: Vec<KeyLibrary>,
     #[serde(default, rename = "expiresAt")]
     pub expiry: KeyExpiry,
 }
@@ -332,16 +338,13 @@ impl<'de> serde::Deserialize<'de> for KeyExpiry {
 
 impl CreateKey {
     pub fn valid(&self, now: time::OffsetDateTime) -> bool {
-        let user = self.access.user;
-        let groups = &self.access.groups;
-        let mut ids = std::collections::BTreeSet::new();
+        let mut libraries = std::collections::BTreeSet::new();
         !matches!(self.expiry, KeyExpiry::At(at) if at <= now)
             && self.name.len() <= 255
-            && (user.library || !(user.notes || user.write || user.files))
-            && (groups.all.library || !groups.all.write)
-            && groups.individual.iter().all(|group| {
-                group.group_id > 0 && (group.library || !group.write) && ids.insert(group.group_id)
-            })
+            && self
+                .libraries
+                .iter()
+                .all(|scope| libraries.insert(scope.library))
     }
 }
 
@@ -546,8 +549,8 @@ pub struct GroupTarget {
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessToken, ApiKeyId, AuthorizationCode, CodeChallenge, CodeVerifier, GroupId,
-        InvitationToken, LibraryId, Permissions, RefreshToken, UserId,
+        AccessToken, AuthorizationCode, CodeChallenge, CodeVerifier, InvitationToken, RefreshToken,
+        UserId, Uuid,
     };
 
     #[test]
@@ -616,29 +619,35 @@ mod tests {
     }
 
     #[test]
-    fn database_ids_are_positive() {
-        assert_eq!(LibraryId::new(1).map(LibraryId::get), Some(1));
-        assert_eq!(LibraryId::new(0), None);
-        assert_eq!(LibraryId::new(-1), None);
-        assert_eq!(UserId::new(1).map(UserId::get), Some(1));
-        assert_eq!(UserId::new(0), None);
-        assert_eq!(UserId::new(-1), None);
-        assert_eq!(ApiKeyId::new(1).map(ApiKeyId::get), Some(1));
-        assert_eq!(ApiKeyId::new(0), None);
-        assert_eq!(GroupId::new(1).map(GroupId::get), Some(1));
-        assert_eq!(GroupId::new(0), None);
-    }
-
-    #[test]
-    fn recovery_keys_preserve_legacy_read_scope() {
+    fn an_id_is_the_canonical_lowercase_text_of_a_uuid() {
+        let text = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+        assert_eq!(Uuid::parse(text).unwrap().to_string(), text);
+        assert_eq!(UserId::parse(text).unwrap().to_string(), text);
         assert_eq!(
-            Permissions::recovery(false),
-            Permissions {
-                library: true,
-                notes: true,
-                write: false,
-                files: true,
-            }
+            serde_json::to_string(&UserId::parse(text).unwrap()).unwrap(),
+            format!("\"{text}\"")
+        );
+        assert_eq!(
+            serde_json::from_str::<UserId>(&format!("\"{text}\"")).unwrap(),
+            UserId::parse(text).unwrap()
+        );
+        for refused in [
+            "",
+            "1",
+            "0193A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B",
+            "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b",
+            "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5",
+            "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b0",
+            "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b-",
+            "0193a1b2-c3d4-7e5f-8a9b0-c1d2e3f4a5b",
+            "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5g",
+            "{0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b}",
+        ] {
+            assert!(Uuid::parse(refused).is_none(), "{refused}");
+        }
+        assert!(
+            Uuid::parse("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b").unwrap()
+                < Uuid::parse("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c").unwrap()
         );
     }
 }

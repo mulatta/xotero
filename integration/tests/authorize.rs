@@ -4,7 +4,7 @@ use serde_json::json;
 use crate::support::api::{Api, Response};
 use crate::support::fixtures::Fixture;
 use crate::support::ids::ApiToken;
-use crate::support::server::{Keys, Server, ServerConfig, OWNER, OWNER_USERNAME};
+use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{device_cookie, set_password, with_device, PASSWORD};
 
@@ -28,7 +28,7 @@ const LOGIN_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'se
 async fn started(ui_origins: Option<&str>) -> Server<'static> {
     let config = ServerConfig {
         ui_origins: ui_origins.map(str::to_owned),
-        ..ServerConfig::new(Keys::None)
+        ..ServerConfig::new()
     };
     let server = Server::start(Services::shared().await, config)
         .await
@@ -268,7 +268,7 @@ fn invalid_grant(fixture: &Fixture, response: &Response) {
 }
 
 async fn reads(api: &Api, access: &ApiToken) -> StatusCode {
-    api.get("/keys/current").bearer(access).send().await.status
+    api.get("/v1/libraries").bearer(access).send().await.status
 }
 
 fn count(server: &Server<'_>, table: &str) -> String {
@@ -456,6 +456,7 @@ async fn a_redirect_outside_the_list_or_a_missing_parameter_gets_an_error_page()
 #[tokio::test]
 async fn a_refused_login_shows_the_same_page_and_counts_toward_the_lock() {
     let server = listed().await;
+    let owner = server.owner();
     let api = server.api();
     let fields = login_form(&body(&page(&api, &request()).await));
 
@@ -489,7 +490,7 @@ async fn a_refused_login_shows_the_same_page_and_counts_toward_the_lock() {
     assert_eq!(unknown.replace("nobody", OWNER_USERNAME), wrong);
     assert_eq!(
         server.sql(&format!(
-            "select failed_logins from users where id = {OWNER}"
+            "select failed_logins from users where id = '{owner}'"
         )),
         "1"
     );
@@ -516,7 +517,7 @@ async fn a_refused_login_shows_the_same_page_and_counts_toward_the_lock() {
     assert_eq!(count(&server, "authorization_codes"), "0");
 
     server.sql(&format!(
-        "update users set locked_until = clock_timestamp() where id = {OWNER}"
+        "update users set locked_until = clock_timestamp() where id = '{owner}'"
     ));
     let code = redirected_code(
         &submit(
@@ -575,7 +576,8 @@ async fn a_device_cookie_lets_the_owner_through_the_login_page_while_locked() {
     pair(&exchanged(&api, &code).await, DAY);
     assert_eq!(
         server.sql(&format!(
-            "select locked_until > now() from users where id = {OWNER}"
+            "select locked_until > now() from users where id = '{}'",
+            server.owner()
         )),
         "t"
     );
@@ -584,6 +586,7 @@ async fn a_device_cookie_lets_the_owner_through_the_login_page_while_locked() {
 #[tokio::test]
 async fn every_refused_exchange_answers_alike() {
     let server = listed().await;
+    let owner = server.owner();
     let api = server.api();
     let code = authorized(&api, false).await;
     let grant_refused = Fixture::global(&server, "auth.token.invalid-grant");
@@ -626,7 +629,7 @@ async fn every_refused_exchange_answers_alike() {
 
     let disabled = authorized(&api, false).await;
     server.sql(&format!(
-        "update users set disabled_at = now() where id = {OWNER}"
+        "update users set disabled_at = now() where id = '{owner}'"
     ));
     invalid_grant(&grant_refused, &exchanged(&api, &disabled).await);
     assert_eq!(
@@ -726,7 +729,13 @@ async fn an_invited_person_sets_a_password_on_the_accept_page_and_logs_in() {
         .await,
     );
     let (access, _) = pair(&exchanged(&api, &code).await, DAY);
-    let read = api.get("/keys/current").bearer(&access).send().await;
+    let read = api.get("/v1/libraries").bearer(&access).send().await;
     assert_eq!(read.status, StatusCode::OK, "{read:?}");
-    assert_eq!(read.json()["username"], "alice");
+    assert_eq!(
+        read.json()["libraries"][0]["id"],
+        server.sql(
+            "select library_id from personal_libraries p \
+             join users u on u.id = p.user_id where u.username = 'alice'"
+        )
+    );
 }

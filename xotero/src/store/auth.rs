@@ -8,7 +8,7 @@ use super::audit::{append_password_change, append_session, AuditOutcome, Session
 use super::identity::principal_from_row;
 use crate::domain::{
     AccessToken, AuthorizationCode, CodeChallenge, DeviceToken, Principal, RefreshToken, SessionId,
-    UserId,
+    UserId, Uuid,
 };
 use crate::password::PasswordHash;
 
@@ -50,10 +50,7 @@ pub enum Renewal {
     Renewed(Lifetimes),
     Racing,
     Refused,
-}
-
-fn user_id(raw: i64) -> sqlx::Result<UserId> {
-    UserId::new(raw).ok_or_else(|| sqlx::Error::Protocol(format!("invalid user ID {raw}")))
+    DeleteCopy,
 }
 
 const CODE_SECONDS: i64 = 60;
@@ -79,7 +76,7 @@ async fn count_failure(tx: &mut Tx, user: UserId) -> sqlx::Result<()> {
                              else locked_until end \
          where id = $1 and (locked_until is null or locked_until <= clock_timestamp())",
     )
-    .bind(user.get())
+    .bind(user)
     .bind(FAILURES_BEFORE_LOCK)
     .bind(LOCK_SECONDS)
     .execute(&mut **tx)
@@ -87,13 +84,13 @@ async fn count_failure(tx: &mut Tx, user: UserId) -> sqlx::Result<()> {
     Ok(())
 }
 
-async fn count_device_failure(tx: &mut Tx, user: UserId, device: i64) -> sqlx::Result<()> {
+async fn count_device_failure(tx: &mut Tx, user: UserId, device: Uuid) -> sqlx::Result<()> {
     let failures: Option<i32> = sqlx::query_scalar(
         "update trusted_devices set failures = failures + 1 \
          where id = $1 and user_id = $2 returning failures",
     )
     .bind(device)
-    .bind(user.get())
+    .bind(user)
     .fetch_optional(&mut **tx)
     .await?;
     match failures {
@@ -113,12 +110,12 @@ async fn trusted_device<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     user: UserId,
     presented: Option<&DeviceToken>,
-) -> sqlx::Result<Option<i64>> {
+) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "select id from trusted_devices \
          where token_hash = $2 and user_id = $1 and expires_at > clock_timestamp()",
     )
-    .bind(user.get())
+    .bind(user)
     .bind(
         presented
             .map(DeviceToken::digest)
@@ -132,14 +129,14 @@ async fn trusted_device<'e>(
 async fn renew_device(
     tx: &mut Tx,
     user: UserId,
-    device: i64,
+    device: Uuid,
     stored: Option<String>,
 ) -> sqlx::Result<bool> {
-    let owner: Option<i64> = sqlx::query_scalar(
+    let owner: Option<UserId> = sqlx::query_scalar(
         "select id from users where id = $1 and password_hash = $2 and disabled_at is null \
          for share",
     )
-    .bind(user.get())
+    .bind(user)
     .bind(stored)
     .fetch_optional(&mut **tx)
     .await?;
@@ -153,7 +150,7 @@ async fn renew_device(
            and expires_at > clock_timestamp()",
     )
     .bind(device)
-    .bind(user.get())
+    .bind(user)
     .bind(DEVICE_SECONDS)
     .bind(FAILURES_BEFORE_LOCK)
     .execute(&mut **tx)
@@ -167,14 +164,14 @@ async fn trust_device(tx: &mut Tx, user: UserId, fresh: &DeviceToken) -> sqlx::R
         "delete from trusted_devices \
          where user_id = $1 and expires_at <= clock_timestamp()",
     )
-    .bind(user.get())
+    .bind(user)
     .execute(&mut **tx)
     .await?;
     sqlx::query(
         "insert into trusted_devices (user_id, token_hash, expires_at) \
          values ($1, $2, clock_timestamp() + $3 * interval '1 second')",
     )
-    .bind(user.get())
+    .bind(user)
     .bind(fresh.digest().as_slice())
     .bind(DEVICE_SECONDS)
     .execute(&mut **tx)
@@ -184,7 +181,7 @@ async fn trust_device(tx: &mut Tx, user: UserId, fresh: &DeviceToken) -> sqlx::R
          (select id from trusted_devices where user_id = $1 \
           order by last_used_at desc, id desc offset $2)",
     )
-    .bind(user.get())
+    .bind(user)
     .bind(DEVICES_PER_USER)
     .execute(&mut **tx)
     .await?;
@@ -201,7 +198,7 @@ where
     F: Future<Output = bool>,
 {
     let presented = device.presented.map(DeviceToken::digest);
-    let account: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
+    let account: Option<(UserId, Option<String>, Option<Uuid>)> = sqlx::query_as(
         "select u.id, u.password_hash, \
                 (select d.id from trusted_devices d \
                  where d.token_hash = $2 and d.user_id = u.id \
@@ -215,12 +212,11 @@ where
     let stored = account.as_ref().and_then(|(_, hash, _)| hash.clone());
     let verified = verify(stored.clone()).await;
     let mut tx = db.begin().await?;
-    let Some((raw_user, _, trusted)) = account else {
+    let Some((user, _, trusted)) = account else {
         append_session(&mut tx, SessionAction::Login, None, AuditOutcome::Denied).await?;
         tx.commit().await?;
         return Ok(None);
     };
-    let user = user_id(raw_user)?;
     if !verified {
         match trusted {
             Some(device) => count_device_failure(&mut tx, user, device).await?,
@@ -246,7 +242,7 @@ where
                  where id = $1 and password_hash = $2 and disabled_at is null \
                    and (locked_until is null or locked_until <= clock_timestamp())",
             )
-            .bind(user.get())
+            .bind(user)
             .bind(stored)
             .execute(&mut *tx)
             .await?
@@ -277,23 +273,23 @@ async fn open_session(
     user: UserId,
     remember: bool,
     pair: &Pair,
-) -> sqlx::Result<(i64, Lifetimes)> {
+) -> sqlx::Result<(SessionId, Lifetimes)> {
     sqlx::query(
-        "delete from sessions where user_id = $1 \
+        "delete from sessions where user_id = $1 and not delete_copy \
          and (revoked_at is not null or expires_at <= clock_timestamp())",
     )
-    .bind(user.get())
+    .bind(user)
     .execute(&mut **tx)
     .await?;
     let lifetimes = Lifetimes::of(remember);
-    let session: i64 = sqlx::query_scalar(
+    let session: SessionId = sqlx::query_scalar(
         "insert into sessions \
          (user_id, method, remember, expires_at, access_hash, access_expires_at) \
          values ($1, 'password', $2, clock_timestamp() + $3 * interval '1 second', \
                  $4, clock_timestamp() + $5 * interval '1 second') \
          returning id",
     )
-    .bind(user.get())
+    .bind(user)
     .bind(remember)
     .bind(lifetimes.refresh)
     .bind(pair.access.digest().as_slice())
@@ -357,7 +353,7 @@ where
          values ($1, $2, $3, $4, $5, clock_timestamp() + $6 * interval '1 second')",
     )
     .bind(grant.code.digest().as_slice())
-    .bind(user.get())
+    .bind(user)
     .bind(remember)
     .bind(grant.redirect_uri)
     .bind(grant.challenge.as_str())
@@ -401,8 +397,8 @@ pub async fn exchange_code(
     if !row.get::<bool, _>("presentable") {
         return Ok(None);
     }
-    let user = user_id(row.get("user_id"))?;
-    if let Some(session) = row.get::<Option<i64>, _>("session_id") {
+    let user: UserId = row.get("user_id");
+    if let Some(session) = row.get::<Option<SessionId>, _>("session_id") {
         sqlx::query(
             "update sessions set revoked_at = clock_timestamp() \
              where id = $1 and revoked_at is null",
@@ -440,7 +436,7 @@ pub async fn refresh_session(
 ) -> sqlx::Result<Renewal> {
     let presented = presented.digest();
     let mut tx = db.begin().await?;
-    let session: Option<i64> =
+    let session: Option<SessionId> =
         sqlx::query_scalar("select session_id from refresh_tokens where token_hash = $1")
             .bind(presented.as_slice())
             .fetch_optional(&mut *tx)
@@ -449,7 +445,7 @@ pub async fn refresh_session(
         return Ok(Renewal::Refused);
     };
     let row = sqlx::query(
-        "select s.user_id, s.remember, \
+        "select s.user_id, s.remember, s.delete_copy, \
                 s.revoked_at is null and s.expires_at > clock_timestamp() \
                 and u.disabled_at is null as live \
          from sessions s join users u on u.id = s.user_id \
@@ -458,6 +454,9 @@ pub async fn refresh_session(
     .bind(session)
     .fetch_one(&mut *tx)
     .await?;
+    if row.get::<bool, _>("delete_copy") {
+        return Ok(Renewal::DeleteCopy);
+    }
     if !row.get::<bool, _>("live") {
         return Ok(Renewal::Refused);
     }
@@ -478,7 +477,7 @@ pub async fn refresh_session(
             .bind(session)
             .execute(&mut *tx)
             .await?;
-        let user = user_id(row.get("user_id"))?;
+        let user: UserId = row.get("user_id");
         append_session(
             &mut tx,
             SessionAction::Reuse,
@@ -527,7 +526,7 @@ pub async fn refresh_session(
 
 pub async fn logout_session(db: Db<'_>, presented: &RefreshToken) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
-    let user: Option<i64> = sqlx::query_scalar(
+    let user: Option<UserId> = sqlx::query_scalar(
         "update sessions set revoked_at = clock_timestamp() \
          where id = (select session_id from refresh_tokens where token_hash = $1) \
            and revoked_at is null \
@@ -540,7 +539,7 @@ pub async fn logout_session(db: Db<'_>, presented: &RefreshToken) -> sqlx::Resul
         append_session(
             &mut tx,
             SessionAction::Logout,
-            Some(user_id(user)?),
+            Some(user),
             AuditOutcome::Success,
         )
         .await?;
@@ -558,10 +557,7 @@ const LIVE_SESSION: &str = "\
       and u.disabled_at is null and l.kind = 'personal'";
 
 fn session_from_row(row: &sqlx::postgres::PgRow) -> sqlx::Result<(SessionId, Principal)> {
-    let raw = row.get::<i64, _>("session_id");
-    let session = SessionId::new(raw)
-        .ok_or_else(|| sqlx::Error::Protocol(format!("invalid session ID {raw}")))?;
-    Ok((session, principal_from_row(row)?))
+    Ok((row.try_get("session_id")?, principal_from_row(row)?))
 }
 
 pub async fn authenticate_access_token<'e>(
@@ -589,7 +585,7 @@ const RFC3339_UTC: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSession {
-    pub id: i64,
+    pub id: SessionId,
     pub created_at: String,
     pub expires_at: String,
     pub remember: bool,
@@ -612,22 +608,22 @@ pub async fn live_sessions(
                 to_char(expires_at at time zone 'UTC', {RFC3339_UTC}) as expires_at \
          from sessions where user_id = $1 \
            and revoked_at is null and expires_at > clock_timestamp() \
-         order by id"
+         order by sessions.created_at, id"
     ))
-    .bind(principal.user_id.get())
+    .bind(principal.user_id)
     .fetch_all(&mut *db.acquire().await?)
     .await?;
     Ok(Some(
         rows.iter()
             .map(|row| {
-                let id: i64 = row.get("id");
+                let id: SessionId = row.get("id");
                 LiveSession {
                     id,
                     created_at: row.get("created_at"),
                     expires_at: row.get("expires_at"),
                     remember: row.get("remember"),
                     method: row.get("method"),
-                    current: id == caller.get(),
+                    current: id == caller,
                 }
             })
             .collect(),
@@ -640,10 +636,23 @@ pub enum Revocation {
     Unauthenticated,
 }
 
+pub async fn copy_ordered<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    token: &AccessToken,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "select exists(select 1 from sessions where access_hash = $1 and delete_copy)",
+    )
+    .bind(token.digest().as_slice())
+    .fetch_one(executor)
+    .await
+}
+
 pub async fn revoke_own_session(
     db: Db<'_>,
     token: &AccessToken,
     target: Option<SessionId>,
+    delete_copy: bool,
 ) -> sqlx::Result<Revocation> {
     let mut tx = db.begin().await?;
     let Some((caller, principal)) = authenticate_access_token(&mut *tx, token).await? else {
@@ -654,16 +663,16 @@ pub async fn revoke_own_session(
     };
     let user = principal.user_id;
     sqlx::query("select id from users where id = $1 for share")
-        .bind(user.get())
+        .bind(user)
         .execute(&mut *tx)
         .await?;
-    let mut sessions = [caller.get(), target.get()];
+    let mut sessions = [caller, target];
     sessions.sort_unstable();
     sqlx::query(
         "select id from sessions where id = any($1) and user_id = $2 order by id for update",
     )
     .bind(&sessions[..])
-    .bind(user.get())
+    .bind(user)
     .execute(&mut *tx)
     .await?;
     let current = authenticate_access_token(&mut *tx, token).await?;
@@ -674,18 +683,22 @@ pub async fn revoke_own_session(
         "select revoked_at is null and expires_at > clock_timestamp() \
          from sessions where id = $1 and user_id = $2",
     )
-    .bind(target.get())
-    .bind(user.get())
+    .bind(target)
+    .bind(user)
     .fetch_optional(&mut *tx)
     .await?;
     match live {
         None => Ok(Revocation::Missing),
         Some(false) => Ok(Revocation::Revoked),
         Some(true) => {
-            sqlx::query("update sessions set revoked_at = clock_timestamp() where id = $1")
-                .bind(target.get())
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "update sessions set revoked_at = clock_timestamp(), delete_copy = $2 \
+                 where id = $1",
+            )
+            .bind(target)
+            .bind(delete_copy)
+            .execute(&mut *tx)
+            .await?;
             append_session(
                 &mut tx,
                 SessionAction::Logout,
@@ -727,7 +740,7 @@ where
     let user = principal.user_id;
     let stored: Option<String> =
         sqlx::query_scalar::<_, Option<String>>("select password_hash from users where id = $1")
-            .bind(user.get())
+            .bind(user)
             .fetch_optional(&mut *db.acquire().await?)
             .await?
             .flatten();
@@ -740,7 +753,7 @@ where
     };
     let mut tx = db.begin().await?;
     sqlx::query("select id from users where id = $1 for no key update")
-        .bind(user.get())
+        .bind(user)
         .execute(&mut *tx)
         .await?;
     let current = authenticate_access_token(&mut *tx, token).await?;
@@ -755,7 +768,7 @@ where
                     "update users set password_hash = $3 \
                      where id = $1 and password_hash = $2 and disabled_at is null",
                 )
-                .bind(user.get())
+                .bind(user)
                 .bind(stored)
                 .bind(hash.as_str())
                 .execute(&mut *tx)
@@ -769,7 +782,7 @@ where
                  where id = $1 and password_hash = $2 and disabled_at is null \
                    and (locked_until is null or locked_until <= clock_timestamp())",
             )
-            .bind(user.get())
+            .bind(user)
             .bind(stored)
             .bind(hash.as_str())
             .execute(&mut *tx)
@@ -788,7 +801,7 @@ where
     };
     if changed {
         sqlx::query("delete from trusted_devices where user_id = $1 and id is distinct from $2")
-            .bind(user.get())
+            .bind(user)
             .bind(trusted)
             .execute(&mut *tx)
             .await?;
@@ -796,7 +809,7 @@ where
             "update sessions set revoked_at = clock_timestamp() \
              where user_id = $1 and revoked_at is null",
         )
-        .bind(user.get())
+        .bind(user)
         .execute(&mut *tx)
         .await?;
     }

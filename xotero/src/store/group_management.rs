@@ -27,9 +27,9 @@ impl From<AdminDenial> for GroupDenial {
 }
 
 struct Binding {
-    id: i64,
-    library: i64,
-    owner: i64,
+    id: GroupId,
+    library: LibraryId,
+    owner: UserId,
     membership: bool,
 }
 
@@ -59,18 +59,16 @@ async fn group_turn(
     let Some(session) = Candidate::discover(&mut conn, caller).await? else {
         return Ok(None);
     };
-    let library: Option<i64> = sqlx::query_scalar("select library_id from groups where id=$1")
-        .bind(group.get())
-        .fetch_optional(&mut *conn)
-        .await?;
+    let library: Option<LibraryId> =
+        sqlx::query_scalar("select library_id from groups where id=$1")
+            .bind(group)
+            .fetch_optional(&mut *conn)
+            .await?;
     drop(conn);
-    let (Some(library), Some(account)) = (
-        library.and_then(LibraryId::new),
-        UserId::new(session.user()),
-    ) else {
+    let Some(library) = library else {
         return Ok(None);
     };
-    db.store().turn(library, account).await.map(Some)
+    db.store().turn(library, session.user()).await.map(Some)
 }
 
 pub async fn group_guard(
@@ -93,15 +91,15 @@ pub async fn group_guard(
         return Ok(Err(GroupDenial::Unauthenticated));
     };
     if matches!(target.action, GroupAction::Create) && !target.admin {
-        target.owner = UserId::new(session.user());
+        target.owner = Some(session.user());
     }
     let rows = sqlx::query(
         "select id,library_id,owner_user_id from groups g where \
-         ($1::bigint is not null and id=$1) or \
+         ($1::uuid is not null and id=$1) or \
          ($2 and ($3 or exists(select 1 from group_memberships m \
                               where m.group_id=g.id and m.user_id=$4))) order by id",
     )
-    .bind(target.id.map(GroupId::get))
+    .bind(target.id)
     .bind(matches!(target.action, GroupAction::List))
     .bind(target.admin)
     .bind(session.user())
@@ -144,19 +142,19 @@ pub async fn group_guard(
             .fetch_optional(&mut *tx)
             .await?;
         complete &= locked.is_some_and(|row| {
-            row.get::<i64, _>("library_id") == group.library
-                && row.get::<i64, _>("owner_user_id") == group.owner
+            row.get::<LibraryId, _>("library_id") == group.library
+                && row.get::<UserId, _>("owner_user_id") == group.owner
         });
     }
     let mut users = vec![session.user()];
     users.extend(groups.iter().map(|g| g.owner));
-    users.extend(target.owner.map(UserId::get));
-    users.extend(target.member.map(UserId::get));
+    users.extend(target.owner);
+    users.extend(target.member);
     users.sort_unstable();
     users.dedup();
     // Missing requested owners are handled as404 after authenticating. Missing
     // actor/group owners cannot contribute positive evidence.
-    let locked_users: Vec<i64> =
+    let locked_users: Vec<UserId> =
         sqlx::query_scalar("select id from users where id=any($1) order by id for share")
             .bind(&users)
             .fetch_all(&mut *tx)
@@ -201,26 +199,23 @@ pub async fn group_guard(
         } else {
             "select user_id from group_memberships where group_id=$1 order by user_id for share"
         };
-        let members: Vec<i64> = sqlx::query_scalar(query)
+        let members: Vec<UserId> = sqlx::query_scalar(query)
             .bind(group.id)
             .fetch_all(&mut *guard.tx)
             .await?;
         group.membership = members.contains(&guard.session.user());
         complete &= members.contains(&group.owner);
     }
-    if matches!(
-        target.action,
-        GroupAction::Delete | GroupAction::RemoveMember
-    ) {
-        sqlx::query(
-            "select api_key_id from api_key_group_permissions \
-             where group_id=$1 and ($2::bigint is null or user_id=$2) \
-             order by api_key_id for update",
-        )
-        .bind(target.id.map(GroupId::get))
-        .bind(target.member.map(UserId::get))
-        .fetch_all(&mut *guard.tx)
-        .await?;
+    if matches!(target.action, GroupAction::Delete) {
+        for group in &guard.groups {
+            sqlx::query(
+                "select api_key_id from api_key_libraries where library_id=$1 \
+                 order by api_key_id for update",
+            )
+            .bind(group.library)
+            .fetch_all(&mut *guard.tx)
+            .await?;
+        }
     }
     let session_result = guard
         .session
@@ -236,7 +231,7 @@ pub async fn group_guard(
     } else if target
         .owner
         .or(target.member)
-        .is_some_and(|owner| !locked_users.contains(&owner.get()))
+        .is_some_and(|owner| !locked_users.contains(&owner))
     {
         Err(GroupDenial::Missing)
     } else {
@@ -264,7 +259,7 @@ impl GroupGuard {
         {
             let enabled: Option<bool> =
                 sqlx::query_scalar("select disabled_at is null from users where id=$1")
-                    .bind(owner.get())
+                    .bind(owner)
                     .fetch_optional(&mut *self.tx)
                     .await?;
             match enabled {
@@ -286,8 +281,8 @@ impl GroupGuard {
             let Some(current) = current else {
                 return Ok(Err(GroupDenial::Missing));
             };
-            if current.get::<i64, _>("library_id") != group.library
-                || current.get::<i64, _>("owner_user_id") != group.owner
+            if current.get::<LibraryId, _>("library_id") != group.library
+                || current.get::<UserId, _>("owner_user_id") != group.owner
                 || !current.get::<bool, _>("enabled")
             {
                 return Ok(Err(GroupDenial::Conflict));
@@ -320,7 +315,7 @@ impl GroupGuard {
             if self
                 .target
                 .member
-                .is_some_and(|member| member.get() == group.owner)
+                .is_some_and(|member| member == group.owner)
             {
                 return Ok(Err(GroupDenial::Conflict));
             }
@@ -330,7 +325,7 @@ impl GroupGuard {
                         "select exists(select 1 from group_memberships where group_id=$1 and user_id=$2)",
                     )
                     .bind(group.id)
-                    .bind(owner.get())
+                    .bind(owner)
                     .fetch_one(&mut *self.tx)
                     .await?;
                     if !member {
@@ -356,9 +351,9 @@ impl GroupGuard {
         let rows = sqlx::query_scalar(
             "select jsonb_build_object('groupID',id,'libraryID',library_id, \
              'ownerUserID',owner_user_id,'version',version,'name',name, \
-             'description',description,'url',url,'type',type, \
-             'libraryReading',library_reading,'libraryEditing',library_editing, \
-             'fileEditing',file_editing) from groups where id=any($1) order by id",
+             'description',description,'url',url,'libraryEditing',library_editing, \
+             'fileEditing',file_editing) from groups where id=any($1) \
+             order by created_at,id",
         )
         .bind(ids)
         .fetch_all(&mut *self.tx)
@@ -375,12 +370,6 @@ impl GroupGuard {
         let mut file_keys = Vec::<String>::new();
         if matches!(self.target.action, GroupAction::Delete) {
             let group = &self.groups[0];
-            sqlx::query(
-                "select kind,key from object where library_id=$1 order by kind,key for update",
-            )
-            .bind(group.library)
-            .fetch_all(&mut *self.tx)
-            .await?;
             file_keys = sqlx::query_scalar(
                 "select item_key from file where library_id=$1 order by item_key",
             )
@@ -388,13 +377,7 @@ impl GroupGuard {
             .fetch_all(&mut *self.tx)
             .await?;
             let refs: Vec<_> = file_keys.iter().map(String::as_str).collect();
-            super::files::lock_file_references(
-                &mut self.tx,
-                LibraryId::new(group.library)
-                    .ok_or_else(|| sqlx::Error::Protocol("invalid group library".into()))?,
-                &refs,
-            )
-            .await?;
+            super::files::lock_file_references(&mut self.tx, group.library, &refs).await?;
         }
         // Expiry is time-sensitive even when all durable rows are locked.
         // This method requests no earlier lock after the object/blob set.
@@ -468,47 +451,33 @@ impl GroupGuard {
                     .target
                     .owner
                     .ok_or_else(|| sqlx::Error::Protocol("group creation owner required".into()))?;
-                // New rows have no pre-existing lock position. Skip explicit
-                // configured IDs without locking or modifying an existing row.
-                let library: i64 = loop {
-                    if let Some(id) = sqlx::query_scalar(
-                        "insert into library(version,kind) values(0,'group') \
-                         on conflict(id) do nothing returning id",
-                    )
-                    .fetch_optional(&mut *self.tx)
-                    .await?
-                    {
-                        break id;
-                    }
-                };
-                let group: i64 = loop {
-                    if let Some(id) = sqlx::query_scalar(
-                        "insert into groups(library_id,owner_user_id,name,description,url, \
-                         library_editing,file_editing) values($1,$2,$3,coalesce($4,''), \
-                         coalesce($5,''),coalesce($6,'members'),coalesce($7,'members')) \
-                         on conflict(id) do nothing returning id",
-                    )
-                    .bind(library)
-                    .bind(owner.get())
-                    .bind(&changes.name)
-                    .bind(&changes.description)
-                    .bind(&changes.url)
-                    .bind(&changes.library_editing)
-                    .bind(&changes.file_editing)
-                    .fetch_optional(&mut *self.tx)
-                    .await?
-                    {
-                        break id;
-                    }
-                };
+                let library: LibraryId =
+                    sqlx::query_scalar("insert into library(kind) values('group') returning id")
+                        .fetch_one(&mut *self.tx)
+                        .await?;
+                let group: GroupId = sqlx::query_scalar(
+                    "insert into groups(library_id,owner_user_id,name,description,url, \
+                     library_editing,file_editing) values($1,$2,$3,coalesce($4,''), \
+                     coalesce($5,''),coalesce($6,'members'),coalesce($7,'members')) \
+                     returning id",
+                )
+                .bind(library)
+                .bind(owner)
+                .bind(&changes.name)
+                .bind(&changes.description)
+                .bind(&changes.url)
+                .bind(&changes.library_editing)
+                .bind(&changes.file_editing)
+                .fetch_one(&mut *self.tx)
+                .await?;
                 sqlx::query(
                     "insert into group_memberships(group_id,user_id,role) values($1,$2,'owner')",
                 )
                 .bind(group)
-                .bind(owner.get())
+                .bind(owner)
                 .execute(&mut *self.tx)
                 .await?;
-                self.target.id = GroupId::new(group);
+                self.target.id = Some(group);
                 (
                     Some(json!({"groupID":group,"libraryID":library})),
                     AuditOutcome::Success,
@@ -524,7 +493,7 @@ impl GroupGuard {
                      (coalesce($2,name),coalesce($3,description),coalesce($4,url), \
                       coalesce($5,library_editing),coalesce($6,file_editing))",
                 )
-                .bind(self.target.id.map(GroupId::get))
+                .bind(self.target.id)
                 .bind(changes.name)
                 .bind(changes.description)
                 .bind(changes.url)
@@ -544,25 +513,16 @@ impl GroupGuard {
             }
             GroupAction::Delete => {
                 let group = &self.groups[0];
-                let library = LibraryId::new(group.library)
-                    .ok_or_else(|| sqlx::Error::Protocol("invalid group library".into()))?;
+                let library = group.library;
                 for key in file_keys {
                     super::files::remove_file_reference(&mut self.tx, library, key).await?;
                 }
-                for table in ["fulltext", "object", "setting", "deletion"] {
-                    sqlx::query(&format!("delete from {table} where library_id=$1"))
-                        .bind(library.get())
-                        .execute(&mut *self.tx)
-                        .await?;
-                }
-                // Cascades remove only this group's memberships and explicit
-                // grants. Mixed-scope keys and wildcard grants remain live.
                 sqlx::query("delete from groups where id=$1")
                     .bind(group.id)
                     .execute(&mut *self.tx)
                     .await?;
                 sqlx::query("delete from library where id=$1")
-                    .bind(library.get())
+                    .bind(library)
                     .execute(&mut *self.tx)
                     .await?;
                 (None, AuditOutcome::Success)
@@ -580,20 +540,18 @@ impl GroupGuard {
                              where group_memberships.role is distinct from excluded.role",
                         )
                         .bind(group.id)
-                        .bind(self.target.member.map(UserId::get))
+                        .bind(self.target.member)
                         .bind(role.as_str())
                         .execute(&mut *self.tx)
                         .await?
                         .rows_affected() != 0
                     }
                     GroupAction::RemoveMember => {
-                        // Membership FK cascades only this user's explicit group
-                        // grants. Never revoke the key or its unrelated scopes.
                         sqlx::query(
                             "delete from group_memberships where group_id=$1 and user_id=$2",
                         )
                         .bind(group.id)
-                        .bind(self.target.member.map(UserId::get))
+                        .bind(self.target.member)
                         .execute(&mut *self.tx)
                         .await?
                         .rows_affected()
@@ -603,7 +561,7 @@ impl GroupGuard {
                         let owner = self.target.owner.ok_or_else(|| {
                             sqlx::Error::Protocol("transfer owner required".into())
                         })?;
-                        if owner.get() == group.owner {
+                        if owner == group.owner {
                             false
                         } else {
                             // The one-owner index is immediate; the owner FK is
@@ -619,12 +577,12 @@ impl GroupGuard {
                                 "update group_memberships set role='owner' where group_id=$1 and user_id=$2",
                             )
                             .bind(group.id)
-                            .bind(owner.get())
+                            .bind(owner)
                             .execute(&mut *self.tx)
                             .await?;
                             sqlx::query("update groups set owner_user_id=$2 where id=$1")
                                 .bind(group.id)
-                                .bind(owner.get())
+                                .bind(owner)
                                 .execute(&mut *self.tx)
                                 .await?;
                             true

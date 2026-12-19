@@ -28,8 +28,9 @@ exists, and there is no client.
   access token of a login session or an API key. No cookie is a credential,
   so a browser UI can run on any HTTPS origin that the deployer lists.
 - **Groups.** Group roles are owner, admin, and member.
-- **API keys.** Keys are stored as digests, owned by a user, and scoped to
-  libraries and to read, write, notes, and files permissions. A key expires
+- **API keys.** Keys are stored as digests and owned by a user. A key names
+  the libraries it reaches, and for each whether it may write and whether it
+  may read files. A key expires
   after 7 days unless its user chooses another expiry. A revoked key stops
   working on the next request.
 
@@ -87,8 +88,6 @@ vars, or another secret manager.
   and `secretKeyFile`.
 - The first administrator's password, 12 to 128 characters, in a file that
   `xotero init` reads once.
-- Optional recovery keys, one line each, under `services.xotero.keys`.
-  Generate one with `openssl rand -hex 32`.
 
 ```nix
 imports = [ inputs.xotero.nixosModules.xotero ];
@@ -111,8 +110,9 @@ services.xotero = {
 ### Register the first administrator
 
 Prepare an empty database owned by the service user and an empty bucket
-dedicated to xotero. Databases from earlier development versions are
-unsupported. xotero rejects them before changing the database or bucket.
+dedicated to xotero. Databases of the first generation and from earlier
+development versions are unsupported. xotero rejects them before changing
+the database or bucket.
 
 Run the following with the `xotero` binary from the configured package. Put
 the administrator's password in a file that the service user can read.
@@ -184,10 +184,6 @@ write a new password to a file and run
 `xotero user set-password --username bob --password-file <path>`. The
 command also ends the account's sessions and forgets its devices.
 
-If you use recovery keys, set `services.xotero.recoveryUserId` to the existing
-database user the keys should authorize. Set each key's secret file under
-`services.xotero.keys`.
-
 `requestBodyBudgetBytes` bounds the memory all buffered request bodies share,
 1 GiB by default. A request that cannot get its bytes within two seconds gets
 `503` with `Retry-After`. The budget does not count a response that is still
@@ -203,7 +199,7 @@ the readiness probe.
 ### Back up and restore
 
 These instructions apply to installations initialized with
-`0001_baseline.sql`.
+`1000_baseline.sql`.
 
 Stop the serving process and pause scheduled blob collection before taking a
 backup. Wait for any running collector to exit. The NixOS module runs the
@@ -218,7 +214,7 @@ bucket copy from the same maintenance window. The database dump holds the
 accounts and their password hashes. Back up the deployment configuration
 and its secrets separately in the secret manager.
 
-To restore a database initialized with `0001_baseline.sql`, use a database
+To restore a database initialized with `1000_baseline.sql`, use a database
 dump and object copy from the same maintenance window. Create a fresh database
 owned by the server role and provision a bucket with its own storage credentials.
 Use `pg_restore --exit-on-error` to restore a custom-format PostgreSQL dump and
@@ -242,9 +238,7 @@ the service to use the restored database and bucket. Start it directly with
   once, and a refresh token that is replayed later ends its session.
 - **User-owned keys.** Each key belongs to one user and has explicit scopes
   and an expiry. A key cannot list, issue or revoke keys.
-- **Recovery credentials.** Configured keys are validated at startup and kept only
-  as digests.
-- **Secrets at rest.** S3 keys and recovery keys are provisioned out of band
+- **Secrets at rest.** S3 keys are provisioned out of band
   and loaded as systemd credentials. They never enter the Nix store or the
   unit's environment.
 - **Encryption at rest** for attachment bytes is the object store's concern.
@@ -297,16 +291,14 @@ curl --fail-with-body -H 'Content-Type: application/json' \
   -d '{"username":"alice","password":"<the password>"}' \
   http://127.0.0.1:8189/xotero/auth/login
 curl --fail-with-body -H 'Authorization: Bearer xoa…' \
-  http://127.0.0.1:8189/keys/current
+  http://127.0.0.1:8189/v1/libraries
 ```
 
 Configuration uses environment variables. The main ones are `XOTERO_BIND`,
 `XOTERO_PUBLIC_URL`, `XOTERO_DATABASE_URL`, `XOTERO_S3_*`,
-`XOTERO_UPLOAD_TIMEOUT`, `XOTERO_UI_ORIGINS`, and `XOTERO_KEYS`. `XOTERO_UI_ORIGINS` is a
+`XOTERO_UPLOAD_TIMEOUT`, and `XOTERO_UI_ORIGINS`. `XOTERO_UI_ORIGINS` is a
 comma-separated list of the HTTPS origins that may receive a session from
-the login page. If you configure recovery keys, set
-`XOTERO_RECOVERY_USER_ID` to the existing database user they should
-authorize. On NixOS, set `services.xotero.recoveryUserId`.
+the login page.
 
 See [`docs/TESTING.md`](docs/TESTING.md) for the verification tiers. For example,
 `nix build .#checks.x86_64-linux.integration` runs the API tests against

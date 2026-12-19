@@ -3,7 +3,12 @@
 This reference describes the HTTP API that is left after task 1110 deleted
 the Zotero Web API: authentication, login sessions, the account routes, group
 management and instance administration. [API-NEXT.md](API-NEXT.md) drafts the
-API of the second generation, which no code serves yet.
+API of the second generation. Of its routes the server has only
+[`GET /v1/libraries`](#libraries-of-a-credential) so far.
+
+Every ID of a user, a library, a group, an API key and a session is a random
+UUID. JSON carries it as a string and a path as one segment, in lowercase
+with hyphens, as in `8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02`.
 
 ## Authentication
 
@@ -17,20 +22,20 @@ request.
 | --- | --- | --- |
 | Access token of a login session | `xoa` and 64 lowercase hexadecimal characters | [Login](#login-sessions) |
 | API key | 64 lowercase hexadecimal characters | [`POST /xotero/me/keys`](#api-keys) or the [account page](#account-page) |
-| Recovery key | A single-line token that the deployer chooses | The deployment's [recovery manifest](#recovery-keys) |
 
-Send an access token or an API key as `Authorization: Bearer <credential>`
-or in `Zotero-API-Key`. When a request has a nonempty `Zotero-API-Key`,
-xotero reads that header and ignores `Authorization`. xotero tells an access
-token from a key by the `xoa` prefix. A recovery key works in
-`Zotero-API-Key` only.
+Send an access token or an API key as `Authorization: Bearer <credential>`.
+xotero reads a credential from no other header. It tells an access token
+from a key by the `xoa` prefix. A deployment has no recovery keys. An
+operator with access to the host uses the `xotero` commands there. The
+removal of recovery keys is an
+[open decision of the owner](ROADMAP.md#decisions-the-owner-has-to-make).
 
-| Routes | Access token | API key | Recovery key |
-| --- | --- | --- | --- |
-| `GET /keys/current` | Accepted. | Accepted. | Accepted. |
-| `/xotero/me/keys`, `/xotero/groups` and `/xotero/admin` | Accepted. `/xotero/admin` also requires an instance administrator. | Refused. | Refused. |
-| `/xotero/me/sessions` and `/xotero/me/password` | Accepted as `Authorization: Bearer` only. | Refused. | Refused. |
-| `DELETE /keys/current` | Refused. | Accepted in `Zotero-API-Key` only. The key revokes itself. | Refused with `403`. |
+| Routes | Access token | API key |
+| --- | --- | --- |
+| `GET /v1/libraries` | Accepted. | Accepted. |
+| `/xotero/me/keys` except `current`, `/xotero/groups` and `/xotero/admin` | Accepted. `/xotero/admin` also requires an instance administrator. | Refused. |
+| `/xotero/me/sessions` and `/xotero/me/password` | Accepted. | Refused. |
+| `DELETE /xotero/me/keys/current` | Refused. | Accepted. The key revokes itself. |
 
 An API key cannot list, issue or revoke keys, so a key that expires cannot
 issue one that does not.
@@ -38,10 +43,10 @@ issue one that does not.
 Matched routes refuse a credential as follows. Unmatched paths return `404`
 whatever the credential.
 
-| Case | `GET /keys/current` | `/xotero/me/keys` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
+| Case | `GET /v1/libraries` | `/xotero/me/keys` except `current` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
 | --- | --- | --- | --- | --- |
 | No credential | `403` with the body `invalid API key` | `401` | `401` | `401` with `WWW-Authenticate: Bearer` |
-| An API key or a recovery key | Accepted | `403` in `Zotero-API-Key`, `401` as a Bearer credential | `401` | `403` |
+| An API key | Accepted | `403` | `401` | `403` |
 | An unknown, revoked or expired API key, or a key of a disabled user | `403` with the body `invalid API key` | As for a valid key | `401` | `403` |
 | An access token that opens no live session | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | The same `401` | The same `401` | The same `401` |
 | A session without the required role | Does not apply | Does not apply | `403` | Does not apply |
@@ -50,48 +55,53 @@ An access token opens no live session when it is unknown or malformed, when
 a refresh replaced it, when it or its session expired, when the session was
 logged out or revoked, when the account is disabled, and after a password
 change. A client that receives the `invalid_token` challenge refreshes the
-session and repeats the request. `/xotero/me/sessions` and
-`/xotero/me/password` answer `403` to any request with a `Zotero-API-Key`
-header, even when the header holds an access token.
+session and repeats the request. A session that was ended with an
+[order to delete the copy](#sessions-and-password) gets a `401` with a code.
 
-On `GET /keys/current` a Bearer credential must be one or more ASCII letters
+On `GET /v1/libraries` a Bearer credential must be one or more ASCII letters
 and digits. Another value returns `400` with the body
 `Invalid Authorization header format`. An `Authorization` header with
 another scheme counts as no credential.
 
-### Recovery keys
-
-Optional recovery keys come from the deployment's `XOTERO_KEYS` manifest.
-Each `ro:<path>` or `rw:<path>` entry names a single-line secret file. All
-entries authorize the database user named by `XOTERO_RECOVERY_USER_ID`. The
-server stores only the digest of each key. The user must have a personal
-library and be enabled.
-
-### Current credential
+### Libraries of a credential
 
 | Request | Response |
 | --- | --- |
-| `GET /keys/current` | `200` with `userID`, `username`, `displayName` and `access`. An API key or a recovery key also gets its own value in `key`. A session gets no `key`. `HEAD` returns the headers. |
-| `DELETE /keys/current` | `204` revokes the API key in `Zotero-API-Key`. `401` without that header or for a key that is not live. `403` for a recovery key. |
+| `GET /v1/libraries` | `200` with the libraries that the credential reaches. |
 
-`access.user` holds the granted flags among `library`, `notes`, `write` and
-`files`, and is absent when none is granted. `access.groups` maps a group ID
-or `all` to `{"library": true, "write": <boolean>}` and is absent when the
-credential reads no group. A key with only group access can read its grants
-here. A session reports full
-personal access and `{"all": {"library": true, "write": true}}`.
+`GET /v1/libraries` is the only route under `/v1` so far. A client calls it
+to check that a credential works.
 
 ```json
 {
-  "userID": 101,
-  "username": "alice",
-  "displayName": "Alice",
-  "access": {
-    "user": {"library": true, "files": true, "notes": true, "write": true},
-    "groups": {"all": {"library": true, "write": true}}
-  }
+  "libraries": [
+    {
+      "id": "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02",
+      "kind": "personal",
+      "group": null,
+      "write": true,
+      "files": true,
+      "write_files": true
+    },
+    {
+      "id": "5a0c8e2f-9d6b-4b17-a3c4-e6f8a0b2d4c6",
+      "kind": "group",
+      "group": "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24",
+      "write": false,
+      "files": true,
+      "write_files": false
+    }
+  ]
 }
 ```
+
+The list holds the user's personal library and the library of each group
+that the user is a member of, in the order of the library IDs. `kind` is
+`personal` or `group`, and `group` is the ID of the group or `null`.
+`write` says whether the credential may change records, `files` whether it
+may read files, and `write_files` whether it may change files. An API key
+gets only the libraries that it [names](#api-keys), and each flag is the
+lower of the key's flag and of what the user may do in the library now.
 
 ## Login sessions
 
@@ -299,58 +309,79 @@ These routes act on the user of the session that calls them.
 
 ### Sessions and password
 
-Send the access token as `Authorization: Bearer`. A request with a
-`Zotero-API-Key` header returns `403`.
+Send the access token as `Authorization: Bearer`.
 
 | Request | Response |
 | --- | --- |
 | `GET /xotero/me/sessions` | `200` with an array of the user's live sessions. |
 | `DELETE /xotero/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown ID and for a session of another user. |
+| `DELETE /xotero/me/sessions/<id>?copy=delete` | `204` revokes the session and orders the copy on its device deleted. |
 | `POST /xotero/me/password` | JSON with `currentPassword` and `newPassword`. `204` stores the new password and ends every session of the account, the caller's too. `403` with `{"error":"Invalid current password"}`. `400` with `{"error":"Invalid request body"}` or the password rule that failed. `413` for a body over 16 KiB. |
 
 A session record has `id`, `createdAt` and `expiresAt` as RFC 3339 UTC
 times, `remember`, `method`, which is `password`, and `current`, which is
 true for the session that made the request.
 
+xotero stores an order to delete the copy with the ended session and sets no
+time after which it forgets the order. The device learns of the order at its
+next contact. A request that presents the access token of that session gets
+its `401` with the JSON body `{"code":"delete_copy"}`, on every route, and
+with the same `WWW-Authenticate` header as an ended session.
+`POST /xotero/auth/refresh` with a refresh token of that session returns
+`401` with `"code":"delete_copy"` in its JSON body. A session that expired,
+was logged out, was revoked without the order or ended with a password
+change gets `401` without a code, so a client can tell the two cases apart.
+[ADR 1005](adr/1005-accounts-and-devices.md) says what a device does with
+the order. The account page has no control for it yet.
+
 ### API keys
 
 | Request | Response |
 | --- | --- |
 | `GET /xotero/me/keys` | `200` with an array of the user's key records, revoked and expired keys included. |
-| `POST /xotero/me/keys` | `201` with the new key record and the key itself in `token`. `400` for an invalid body. `403` for a group grant the user cannot give. |
-| `DELETE /xotero/me/keys/<id>` | `204` revokes the key, also when it was already revoked. `404` for an unknown ID and for a key of another user. `400` for an ID that is not a positive integer. |
+| `POST /xotero/me/keys` | `201` with the new key record and the key itself in `token`. `400` for an invalid body. `403` for a library that the user does not reach. |
+| `DELETE /xotero/me/keys/<id>` | `204` revokes the key, also when it was already revoked. `404` for an unknown ID and for a key of another user. `400` for an ID that is not a UUID. |
+| `DELETE /xotero/me/keys/current` | `204` revokes the API key that the request presents. `401` without a credential, for an access token and for a key that is not live. |
 
-A creation request names the key and states every grant.
+The first three requests need an access token. The last one needs the API
+key as its Bearer credential.
+
+A creation request names the key and the libraries that it reaches.
 
 ```json
 {
   "name": "Backup script",
-  "access": {
-    "user": {"library": true, "notes": true, "write": false, "files": true},
-    "groups": {
-      "all": {"library": false, "write": false},
-      "individual": [{"groupID": 12, "library": true, "write": false}]
-    }
-  },
+  "libraries": [
+    {"library": "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02", "write": false, "files": true},
+    {"library": "5a0c8e2f-9d6b-4b17-a3c4-e6f8a0b2d4c6", "write": true, "files": false}
+  ],
   "expiresAt": "2027-06-01T00:00:00Z"
 }
 ```
 
 - `name` is nonempty text of at most 255 bytes.
-- `access.user` needs all four flags. `notes`, `write` and `files` require
-  `library`.
-- `access.groups.all` needs both flags, and `access.groups.individual` is an
-  array that can be empty. `write` requires `library`. Each `groupID`
-  appears once. The user must be a member of each named group, and a write
-  grant requires that the user can write to the group. Otherwise the request
-  returns `403`.
+- `libraries` is an array with one entry for each library. An entry needs
+  `library`, `write` and `files`. `library` is the ID of the user's personal
+  library or of the library of a group that the user is a member of. Another
+  library returns `403`. A library that appears twice returns `400`. The
+  array can be empty, and such a key reaches no library.
+- An entry lets the key read the library, its notes included. `write` lets
+  the key change records. `files` lets it read files and, with `write`,
+  change them. That a key always reads the notes is an
+  [open decision of the owner](ROADMAP.md#decisions-the-owner-has-to-make).
+- At each use xotero gives the key the lower of its flag and of what the
+  user may do in the library at that moment. A request can therefore ask
+  for `write` in a group whose members may not edit.
+- An entry stays when the user leaves the group, and the key reaches the
+  library again when the user is a member again. When a group is deleted,
+  its library leaves every key.
 - Without `expiresAt` the key expires 7 days after its creation. `null`
   means that the key does not expire. A string is an RFC 3339 time in the
   future. A past or malformed time returns `400`.
 - An unknown field returns `400`.
 
 A key record has `id`, `name`, `createdAt`, `revokedAt`, `expiresAt` and
-`access` in the shape of the request. `revokedAt` and `expiresAt` are RFC
+`libraries` in the shape of the request. `revokedAt` and `expiresAt` are RFC
 3339 times or `null`. `token` is 64 hexadecimal characters and appears only
 in the creation response. xotero stores its SHA-256 digest.
 
@@ -362,7 +393,7 @@ An expired key is refused like a revoked one, with `403` and the body
 `/xotero/groups` manages the groups of the session's user by the user's role
 in each group. `/xotero/admin/groups` takes the same requests for every
 group and requires an instance administrator, who needs no membership. Send
-an access token in either header.
+an access token as `Authorization: Bearer`.
 
 | Request | Role | Response |
 | --- | --- | --- |
@@ -372,12 +403,11 @@ an access token in either header.
 | `PATCH /xotero/groups/<id>` | Owner or admin | `204`. |
 | `DELETE /xotero/groups/<id>` | Owner | `204`. Deletes the group and the data of its library. |
 | `PUT /xotero/groups/<id>/members/<userId>` | Owner | `204`. JSON with `role`, which is `member` or `admin`. Adds the user or changes the role. |
-| `DELETE /xotero/groups/<id>/members/<userId>` | Owner | `204`. Removes the member and the grants that the member's keys held for this group. |
+| `DELETE /xotero/groups/<id>/members/<userId>` | Owner | `204`. Removes the member. The member's keys keep their entries for the library of the group. |
 | `POST /xotero/groups/<id>/owner` | Owner | `204`. JSON with `ownerUserID`, which names a current member. The earlier owner becomes an admin. |
 
 A group record has `groupID`, `libraryID`, `ownerUserID`, `version`, `name`,
-`description`, `url`, `type`, `libraryReading`, `libraryEditing` and
-`fileEditing`.
+`description`, `url`, `libraryEditing` and `fileEditing`.
 
 A creation body has `name` and can have `description`, `url`,
 `libraryEditing` and `fileEditing`. `POST /xotero/admin/groups` also
@@ -404,7 +434,7 @@ the version. Read the group again to get the new value.
 ## Instance administration
 
 `/xotero/admin` requires the session of an instance administrator. Send an
-access token in either header.
+access token as `Authorization: Bearer`.
 
 | Request | Body | Response |
 | --- | --- | --- |
@@ -440,7 +470,7 @@ missing credential or role.
 ## Browser clients
 
 A page on any origin can call xotero with a header credential.
-`GET /keys/current`, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
+`GET /v1/libraries`, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
 and the refresh, logout and token routes answer CORS preflights and send
 these headers.
 
@@ -448,7 +478,7 @@ these headers.
 | --- | --- |
 | `Access-Control-Allow-Origin` | `*` |
 | `Access-Control-Allow-Methods` | The methods of the route, among `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` |
-| `Access-Control-Allow-Headers` | `Authorization`, `Content-Type`, `If-Match`, `Zotero-API-Key` |
+| `Access-Control-Allow-Headers` | `Authorization`, `Content-Type`, `If-Match` |
 | `Access-Control-Expose-Headers` | `ETag`, `Retry-After`, `Total-Results`, `WWW-Authenticate` |
 | `Access-Control-Max-Age` | `86400` |
 
@@ -457,12 +487,12 @@ refuses a request that would attach its own stored credentials, and a page
 can use only a token that it holds itself. Refusals from these routes carry
 the same headers, so a page can read a `401` and its challenge.
 
-`POST /xotero/auth/login`, both authorize routes, both accept routes, the
-account page and `DELETE /keys/current` send no CORS headers. A page on
-another origin cannot call them.
+`POST /xotero/auth/login`, both authorize routes, both accept routes and
+the account page send no CORS headers. A page on another origin cannot call
+them.
 
 A response to a request that a login session authenticated carries
-`Cache-Control: no-store` on `GET /keys/current`, for successes and refusals.
+`Cache-Control: no-store` on `GET /v1/libraries`, for successes and refusals.
 Every response of `/xotero/me`, `/xotero/groups` and `/xotero/admin` carries
 it.
 

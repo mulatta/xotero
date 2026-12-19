@@ -82,7 +82,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
         Err(error) => return database_failure(&error, failure),
     };
     audit.subject = match raw_target {
-        Some(id) => match id.parse::<i64>().ok().and_then(UserId::new) {
+        Some(id) => match UserId::parse(id) {
             Some(id) => Some(id),
             None => return deny(db, (action, &audit), StatusCode::BAD_REQUEST).await,
         },

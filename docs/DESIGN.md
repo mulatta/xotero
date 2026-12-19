@@ -75,19 +75,24 @@ stays in the database, and `xotero user set-password` gives it a password.
 `xotero user set-password` replaces a password. It clears the login lock,
 deletes the account's trusted devices and ends the account's sessions.
 
-A request carries one of three credentials in a header.
+A request carries one of two credentials in the `Authorization` header.
 
 - An access token of a login session. A login returns an access token that
   lasts 10 minutes and a refresh token. A refresh rotates both. The session
   ends 1 day after the login, or 30 days with "Remember this device". A
   session has the full authority of its user.
-- An API key that the user created from a session, with its own grants and
-  an expiry.
-- A recovery key from the `XOTERO_KEYS` manifest, which authorizes the user
-  configured with `XOTERO_RECOVERY_USER_ID`.
+- An API key that the user created from a session, with an expiry. A key
+  names libraries, and for each whether it may write and whether it may read
+  files. A key that names a library reads its notes.
+
+A deployment has no recovery keys. An operator with access to the host uses
+the `xotero` commands there, as
+[ADR 1005](adr/1005-accounts-and-devices.md) decides. The removal of recovery
+keys and the rule that a key always reads the notes are
+[open decisions of the owner](ROADMAP.md#decisions-the-owner-has-to-make).
 
 One function in the [middleware](../xotero/src/http/middleware.rs) reads
-`Zotero-API-Key` or `Authorization: Bearer`, tells a session token from a
+`Authorization: Bearer`, tells a session token from a
 key by its prefix and resolves either to the same request context. The
 routes under `/xotero/me`, `/xotero/groups` and `/xotero/admin` accept a
 session only and check it inside the transaction that makes the change.
@@ -125,10 +130,15 @@ with the actor, the subject, the outcome and a request ID.
 ## Authorization
 
 Every authenticated request resolves to one `RequestContext` before a handler
-runs. The context holds the principal and the permissions. The middleware still
-resolves a library from a path under `/users/<id>/` or `/groups/<id>/`, checks
-the write permission and admits a write to the queue. No route has such a path
-since the Zotero API was deleted, so nothing reaches that code.
+runs. The context holds the principal and, for an API key, the ID of the key.
+The middleware resolves a library from a path under `/v1/libraries/<id>`,
+answers 404 when the credential does not reach the library and admits a write
+to the queue. No route has such a path yet, so nothing reaches that code.
+
+One query decides what a credential may do in a library. A session gets what
+its user may do. A key gets the lower of its own flags and of what its owner
+may do at that moment, so a key never has more than its owner.
+`GET /v1/libraries` returns the result.
 
 Requests are routed first, so an unknown path is 404 whatever the key. Matched
 requests are authorized before the server reads their bodies. Lookup failures
@@ -139,21 +149,27 @@ ownership transitions live under `/xotero/...`.
 
 ## Data model
 
-The baseline migration still creates the tables of the Zotero API: `object`,
-`deletion`, `setting`, `fulltext`, `file` and `pending_uploads`. No code writes
-them. Deleting a group removes its rows from them.
+The tables `object`, `deletion`, `setting` and `fulltext` of the Zotero API
+are gone. `file` and `pending_uploads` keep their first shape until task
+1114, and no code writes them. Deleting a group removes its rows from `file`.
+
+Every ID of an account, a library, a group, a key, a session, a remembered
+device, an invitation and an audit event is a random UUID.
 
 Security and ownership data is relational, so constraints and transactions
 enforce it:
 
 - identity: `users`, `external_identities`, `instance_admins`,
   `invitations`, `bootstrap_state`
-- credentials: `api_keys`, `api_key_user_permissions`,
-  `api_key_group_permissions`, `api_key_all_groups_permissions`
+- credentials: `api_keys`, `api_key_libraries`
 - libraries: `library`, `personal_libraries`, `groups`, `group_memberships`,
   `storage_policy`
 - sessions: `sessions`, `refresh_tokens`, `authorization_codes`
 - audit: `audit_events`
+
+A row of `api_key_libraries` names one library that a key reaches, with
+`write` and `files`. `sessions.delete_copy` marks an ended session whose
+device has to delete its copy.
 
 ## Attachments
 
@@ -190,19 +206,20 @@ seconds and deletes no object itself.
 
 ## Migrations
 
-- `0001_baseline.sql` installs the initial supported schema. Commands check
-  the schema, migration versions, and checksums before writes. Databases from
-  earlier development versions are unsupported, including databases that
-  applied only the former migration 1.
+- `1000_baseline.sql` installs the initial supported schema as migration
+  1000. Commands check the schema, migration versions, and checksums before
+  writes. Databases from earlier development versions are unsupported.
+- A database whose migration ledger holds a version below 1000 is a database
+  of the first generation. `migrate`, `init`, `serve` and
+  `maintenance gc --once` exit with status 1 and a message that names the
+  first generation, before any write and before the listener opens.
+  [ADR 1009](adr/1009-hard-break-before-alpha.md) decides that xotero neither
+  changes nor converts such a database.
 - Performance normalization happens only from measured query or integrity needs.
 - `xotero migrate` applies the baseline to an empty database and exits. It
   can be rerun on the current schema. It reads `XOTERO_DATABASE_URL` and
   defaults to `postgres://localhost/xotero`. A failed migration exits 1.
   Unknown arguments print the usage and exit 2.
-- The baseline requires `pg_trgm` in `public`. On a fresh database, `migrate`
-  and `init` reject an existing copy in another schema before creating the
-  migration ledger. They do not move the extension. If it is absent, the
-  baseline installs it.
 - The NixOS module runs `xotero serve`, which requires the current schema
   and a registered administrator. Run `xotero init` to prepare an empty
   database and register the administrator. A missing setup marker keeps the

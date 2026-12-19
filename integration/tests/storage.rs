@@ -1,25 +1,9 @@
-use crate::support::ids::ApiToken;
-use crate::support::server::{KeySpec, Server, ServerConfig};
+use crate::support::server::{Server, ServerConfig};
 use crate::support::services::Services;
-
-fn writer() -> ApiToken {
-    ApiToken::new("StorageWriter23456789AB")
-}
-
-fn reader() -> ApiToken {
-    ApiToken::new("StorageReader23456789AB")
-}
-
-fn config() -> ServerConfig {
-    ServerConfig::owner_keys(
-        KeySpec::read_write(&writer()),
-        vec![KeySpec::read_only(&reader())],
-    )
-}
 
 #[tokio::test]
 async fn the_current_schema_enforces_blob_retirement_and_storage_policy_constraints() {
-    let server = Server::start(Services::shared().await, config())
+    let server = Server::start(Services::shared().await, ServerConfig::new())
         .await
         .expect("server starts");
     for (statement, constraint) in [

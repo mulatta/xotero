@@ -7,27 +7,23 @@ use crate::domain::{Access, AccessToken, TokenKind};
 use crate::http::headers::singleton;
 use crate::store::Holder;
 
+pub(crate) fn presented_bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = singleton(headers, "authorization")?.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim_start_matches(' '))
+}
+
 pub(crate) fn presented_access(headers: &HeaderMap) -> Option<String> {
-    let token = if headers.contains_key("zotero-api-key") {
-        singleton(headers, "zotero-api-key")?
-    } else {
-        let (scheme, token) = singleton(headers, "authorization")?.split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return None;
-        }
-        token.trim_start_matches(' ')
-    };
-    token.starts_with(Access::PREFIX).then(|| token.to_owned())
+    presented_bearer(headers)
+        .filter(|token| token.starts_with(Access::PREFIX))
+        .map(str::to_owned)
 }
 
 pub(crate) fn holder(headers: &HeaderMap) -> Holder {
-    let token = if headers.contains_key("zotero-api-key") {
-        singleton(headers, "zotero-api-key")
-    } else {
-        singleton(headers, "authorization")
-            .and_then(|value| value.split_once(' '))
-            .map(|(_, token)| token.trim_start_matches(' '))
-    };
+    let token = singleton(headers, "authorization")
+        .and_then(|value| value.split_once(' '))
+        .map(|(_, token)| token.trim_start_matches(' '));
     token.map_or(Holder::Anonymous, |token| {
         Holder::credential(token.as_bytes())
     })

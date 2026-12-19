@@ -4,21 +4,15 @@ use serde_json::{json, Map, Value};
 use super::api::{self, HeaderError};
 use super::ids::ApiToken;
 use super::seed::{digest, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
-use super::server::{Keys, Server, ServerConfig, OWNER};
+use super::server::{Server, ServerConfig};
 use super::services::Services;
 
 const GLOBAL_FIXTURES: &str = include_str!("../../fixtures/global.json");
-pub const LISTING_KEY_ID: i64 = 7101;
+pub const LISTING_KEY_ID: &str = "00000000-0000-0000-0000-000000007101";
 
 pub struct Fixture {
     pub contract: String,
-    pub request: Request,
     pub response: Response,
-}
-
-pub struct Request {
-    pub path: String,
-    pub headers: Vec<(String, String)>,
 }
 
 pub struct Response {
@@ -43,13 +37,8 @@ impl Fixture {
             .find(|entry| entry["contract"] == contract.as_str())
             .unwrap_or_else(|| panic!("no fixture {contract}"));
         assert_eq!(field(entry, "scope"), scope, "{contract} scope");
-        let request = field(entry, "request");
         let response = field(entry, "response");
         Fixture {
-            request: Request {
-                path: text(field(request, "path")).to_owned(),
-                headers: strings(object(field(request, "headers"))),
-            },
             response: Response {
                 status: field(response, "status")
                     .as_u64()
@@ -128,7 +117,7 @@ pub struct Listing {
 }
 
 pub async fn listing_server() -> Listing {
-    let server = Server::start(Services::shared().await, ServerConfig::new(Keys::None))
+    let server = Server::start(Services::shared().await, ServerConfig::new())
         .await
         .expect("server starts");
     let key = seed_listing(&server);
@@ -136,47 +125,46 @@ pub async fn listing_server() -> Listing {
 }
 
 pub fn seed_listing(server: &Server) -> ApiToken {
-    let key = ApiToken::new("listing-fixture-key");
+    let key = ApiToken::new("listingfixturekey");
+    let owner = server.owner();
     server.sql(&format!(
-        "update users set username = 'alice', display_name = 'Alice' where id = {OWNER};
-         insert into library (id, kind) values ({GROUP_LIBRARY}, 'group');
+        "update users set username = 'alice', display_name = 'Alice' where id = '{owner}';
+         insert into library (id, kind) values ('{GROUP_LIBRARY}', 'group');
          insert into groups (id, library_id, owner_user_id, name)
-         values ({GROUP}, {GROUP_LIBRARY}, {OWNER}, 'Research group');
-         insert into group_memberships (group_id, user_id, role) values ({GROUP}, {OWNER}, 'owner');
+         values ('{GROUP}', '{GROUP_LIBRARY}', '{owner}', 'Research group');
+         insert into group_memberships (group_id, user_id, role)
+         values ('{GROUP}', '{owner}', 'owner');
          insert into api_keys (id, user_id, name, token_hash)
-         values ({LISTING_KEY_ID}, {OWNER}, 'listing fixture', decode('{hash}', 'hex'));
-         insert into api_key_user_permissions (api_key_id, library, notes, write, files)
-         values ({LISTING_KEY_ID}, true, true, true, true);
-         insert into api_key_group_permissions (api_key_id, user_id, group_id, library, write)
-         values ({LISTING_KEY_ID}, {OWNER}, {GROUP}, true, true)",
+         values ('{LISTING_KEY_ID}', '{owner}', 'listing fixture', decode('{hash}', 'hex'));
+         insert into api_key_libraries (api_key_id, library_id, write, files)
+         select '{LISTING_KEY_ID}', library_id, true, true
+         from personal_libraries where user_id = '{owner}';
+         insert into api_key_libraries (api_key_id, library_id, write, files)
+         values ('{LISTING_KEY_ID}', '{GROUP_LIBRARY}', true, true)",
         hash = digest(&key),
     ));
     key
 }
 
 pub struct BobKey<'a> {
-    pub id: i64,
+    pub id: &'a str,
     pub token: &'a ApiToken,
-    pub notes: bool,
-    pub files: bool,
 }
 
 pub fn bob(server: &Server, keys: &[BobKey]) {
     let mut sql = format!(
-        "insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
-         insert into library (id, version, kind) values ({BOB_LIBRARY}, 3, 'personal');
-         insert into personal_libraries (user_id, library_id) values ({BOB}, {BOB_LIBRARY});"
+        "insert into users (id, username, display_name) values ('{BOB}', 'bob', 'Bob');
+         insert into library (id, kind) values ('{BOB_LIBRARY}', 'personal');
+         insert into personal_libraries (user_id, library_id) values ('{BOB}', '{BOB_LIBRARY}');"
     );
     for key in keys {
         sql.push_str(&format!(
             "insert into api_keys (id, user_id, name, token_hash)
-             values ({id}, {BOB}, 'Bob writer', decode('{hash}', 'hex'));
-             insert into api_key_user_permissions (api_key_id, library, notes, write, files)
-             values ({id}, true, {notes}, true, {files});",
+             values ('{id}', '{BOB}', 'Bob writer', decode('{hash}', 'hex'));
+             insert into api_key_libraries (api_key_id, library_id, write, files)
+             values ('{id}', '{BOB_LIBRARY}', true, true);",
             id = key.id,
             hash = digest(key.token),
-            notes = key.notes,
-            files = key.files,
         ));
     }
     server.sql(&sql);

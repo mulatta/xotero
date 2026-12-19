@@ -47,7 +47,6 @@ in
 
   seedServiceIdentity =
     {
-      userId ? 1,
       username ? "xotero",
       displayName ? "xotero",
       subject ? "owner-subject",
@@ -57,15 +56,20 @@ in
       cfg = config.services.xotero;
       sqlString = value: "'${lib.replaceStrings [ "'" ] [ "''" ] value}'";
       seed = pkgs.writeText "xotero-fixture-identity.sql" ''
-        insert into users (id, username, display_name)
-            values (${toString userId}, ${sqlString username}, ${sqlString displayName});
-        insert into library (kind) values ('personal');
-        insert into personal_libraries (user_id, library_id) values (${toString userId}, 1);
-        insert into external_identities (issuer, subject, user_id)
-            values ('https://id.example.test', ${sqlString subject}, ${toString userId});
-        insert into instance_admins (user_id) values (${toString userId});
+        with account as (
+            insert into users (username, display_name)
+                values (${sqlString username}, ${sqlString displayName}) returning id
+        ), personal as (
+            insert into library (kind) values ('personal') returning id
+        ), owned as (
+            insert into personal_libraries (user_id, library_id)
+                select account.id, personal.id from account, personal
+        ), identity as (
+            insert into external_identities (issuer, subject, user_id)
+                select 'https://id.example.test', ${sqlString subject}, id from account
+        )
+        insert into instance_admins (user_id) select id from account;
         insert into bootstrap_state (name) values ('identity'), ('instance-admin');
-        select setval(pg_get_serial_sequence('users', 'id'), ${toString userId});
       '';
     in
     {

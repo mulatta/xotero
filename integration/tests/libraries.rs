@@ -1,0 +1,226 @@
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+
+use crate::support::api::Api;
+use crate::support::fixtures::Fixture;
+use crate::support::ids::ApiToken;
+use crate::support::seed::{self, personal_library, BOB, BOB_LIBRARY, GROUP, GROUP_LIBRARY};
+use crate::support::server::{Server, OWNER_USERNAME};
+use crate::support::sessions::password_session;
+
+const LIBRARIES: &str = "/v1/libraries";
+
+fn personal(id: &str, write: bool, files: bool, write_files: bool) -> Value {
+    json!({
+        "id": id,
+        "kind": "personal",
+        "group": null,
+        "write": write,
+        "files": files,
+        "write_files": write_files,
+    })
+}
+
+fn group(write: bool, files: bool, write_files: bool) -> Value {
+    json!({
+        "id": GROUP_LIBRARY,
+        "kind": "group",
+        "group": GROUP,
+        "write": write,
+        "files": files,
+        "write_files": write_files,
+    })
+}
+
+fn by_id(mut libraries: Vec<Value>) -> Vec<Value> {
+    libraries.sort_by_key(|library| library["id"].as_str().expect("library id").to_owned());
+    libraries
+}
+
+async fn listed(api: &Api, credential: &ApiToken) -> Vec<Value> {
+    let response = api.get(LIBRARIES).bearer(credential).send().await;
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    response.json()["libraries"]
+        .as_array()
+        .expect("libraries")
+        .clone()
+}
+
+fn group_settings(server: &Server<'_>, library_editing: &str, file_editing: &str) {
+    server.sql(&format!(
+        "update groups set library_editing = '{library_editing}', \
+         file_editing = '{file_editing}' where id = '{GROUP}'"
+    ));
+}
+
+#[tokio::test]
+async fn a_session_lists_its_own_library_and_its_groups_with_what_it_may_do() {
+    let (server, _) = seed::key_auth_server().await;
+    let api = server.api();
+    let alice = password_session(&server, OWNER_USERNAME).await.access;
+    let bob = password_session(&server, "bob").await.access;
+    let own = personal_library(&server, server.owner());
+
+    for (library_editing, file_editing, owner_files, member, member_files) in [
+        ("admins", "admins", true, false, false),
+        ("admins", "members", true, false, false),
+        ("members", "admins", true, true, false),
+        ("members", "members", true, true, true),
+        ("members", "none", false, true, false),
+    ] {
+        group_settings(&server, library_editing, file_editing);
+        assert_eq!(
+            listed(&api, &alice).await,
+            by_id(vec![
+                personal(&own, true, true, true),
+                group(true, true, owner_files)
+            ]),
+            "owner, {library_editing} {file_editing}"
+        );
+        assert_eq!(
+            listed(&api, &bob).await,
+            by_id(vec![
+                personal(BOB_LIBRARY, true, true, true),
+                group(member, true, member_files)
+            ]),
+            "member, {library_editing} {file_editing}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_key_lists_only_the_libraries_it_names_with_the_lower_of_both_flags() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let own = personal_library(&server, server.owner());
+
+    assert_eq!(
+        listed(&api, &keys.owner.token).await,
+        by_id(vec![
+            personal(&own, true, true, true),
+            group(true, true, true)
+        ])
+    );
+    assert_eq!(
+        listed(&api, &keys.bob_full.token).await,
+        by_id(vec![
+            personal(BOB_LIBRARY, true, true, true),
+            group(false, true, false)
+        ])
+    );
+    assert_eq!(
+        listed(&api, &keys.bob_limited.token).await,
+        by_id(vec![
+            personal(BOB_LIBRARY, false, true, false),
+            group(false, false, false)
+        ])
+    );
+
+    group_settings(&server, "members", "members");
+    assert_eq!(
+        listed(&api, &keys.bob_full.token).await,
+        by_id(vec![
+            personal(BOB_LIBRARY, true, true, true),
+            group(true, true, true)
+        ])
+    );
+    assert_eq!(
+        listed(&api, &keys.bob_limited.token).await,
+        by_id(vec![
+            personal(BOB_LIBRARY, false, true, false),
+            group(true, false, false)
+        ])
+    );
+}
+
+async fn group_version(api: &Api, owner: &ApiToken) -> String {
+    let read = api
+        .get(&format!("/xotero/groups/{GROUP}"))
+        .bearer(owner)
+        .send()
+        .await;
+    read.single("ETag").expect("group version").to_owned()
+}
+
+#[tokio::test]
+async fn a_key_reaches_a_group_again_when_its_owner_is_a_member_again() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let alice = password_session(&server, OWNER_USERNAME).await.access;
+    let bob = password_session(&server, "bob").await.access;
+    let member = format!("/xotero/groups/{GROUP}/members/{BOB}");
+    let alone = vec![personal(BOB_LIBRARY, true, true, true)];
+
+    let left = api
+        .delete(&member)
+        .bearer(&alice)
+        .header("If-Match", &group_version(&api, &alice).await)
+        .send()
+        .await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT, "{left:?}");
+    let response = api.get(LIBRARIES).bearer(&bob).send().await;
+    Fixture::global(&server, "libraries.list").assert_answered(&response, &[]);
+    assert_eq!(listed(&api, &bob).await, alone);
+    assert_eq!(listed(&api, &keys.bob_full.token).await, alone);
+
+    let joined = api
+        .request(reqwest::Method::PUT, &member)
+        .bearer(&alice)
+        .header("If-Match", &group_version(&api, &alice).await)
+        .json(&json!({"role": "admin"}))
+        .send()
+        .await;
+    assert_eq!(joined.status, StatusCode::NO_CONTENT, "{joined:?}");
+    let both = by_id(vec![
+        personal(BOB_LIBRARY, true, true, true),
+        group(true, true, true),
+    ]);
+    assert_eq!(listed(&api, &bob).await, both);
+    assert_eq!(listed(&api, &keys.bob_full.token).await, both);
+
+    let deleted = api
+        .delete(&format!("/xotero/groups/{GROUP}"))
+        .bearer(&alice)
+        .header("If-Match", &group_version(&api, &alice).await)
+        .send()
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    assert_eq!(listed(&api, &keys.bob_full.token).await, alone);
+    let rows = api.get("/xotero/me/keys").bearer(&bob).send().await;
+    assert_eq!(rows.status, StatusCode::OK, "{rows:?}");
+    let rows = rows.json();
+    let row = rows
+        .as_array()
+        .expect("key list")
+        .iter()
+        .find(|row| row["id"] == keys.bob_full.id)
+        .unwrap_or_else(|| panic!("key listed in {rows}"));
+    assert_eq!(
+        row["libraries"],
+        json!([{"library": BOB_LIBRARY, "write": true, "files": true}]),
+        "{row}"
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_account_reaches_nothing() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let bob = password_session(&server, "bob").await.access;
+    assert_eq!(listed(&api, &bob).await.len(), 2);
+    assert_eq!(listed(&api, &keys.bob_full.token).await.len(), 2);
+
+    server.sql(&format!(
+        "update users set disabled_at = now() where id = '{BOB}'"
+    ));
+
+    let keyed = api.get(LIBRARIES).bearer(&keys.bob_full.token).send().await;
+    assert_eq!(keyed.status, StatusCode::FORBIDDEN, "{keyed:?}");
+    assert_eq!(keyed.body, b"invalid API key", "{keyed:?}");
+    let session = api.get(LIBRARIES).bearer(&bob).send().await;
+    assert_eq!(session.status, StatusCode::UNAUTHORIZED, "{session:?}");
+    assert_eq!(
+        session.single("WWW-Authenticate"),
+        Ok(r#"Bearer error="invalid_token""#)
+    );
+}

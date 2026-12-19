@@ -8,15 +8,10 @@ use crate::support::server::{Server, OWNER_USERNAME};
 use crate::support::sessions::password_session;
 
 const KEYS: &str = "/xotero/me/keys";
+const LIBRARIES: &str = "/v1/libraries";
 
 fn request(name: &str) -> Value {
-    json!({
-        "name": name,
-        "access": {
-            "user": {"library": true, "notes": false, "write": false, "files": false},
-            "groups": {"all": {"library": false, "write": false}, "individual": []}
-        }
-    })
+    json!({"name": name, "libraries": []})
 }
 
 fn with_expiry(name: &str, expires: Value) -> Value {
@@ -29,12 +24,12 @@ async fn issue(api: &Api, issuer: &ApiToken, body: &Value) -> Response {
     api.post(KEYS).bearer(issuer).json(body).send().await
 }
 
-async fn issued(api: &Api, issuer: &ApiToken, body: &Value) -> (i64, ApiToken, Value) {
+async fn issued(api: &Api, issuer: &ApiToken, body: &Value) -> (String, ApiToken, Value) {
     let response = issue(api, issuer, body).await;
     assert_eq!(response.status, StatusCode::CREATED, "{response:?}");
     let key = response.json();
     let token = ApiToken::new(key["token"].as_str().expect("issued token"));
-    let id = key["id"].as_i64().expect("issued key ID");
+    let id = key["id"].as_str().expect("issued key ID").to_owned();
     (id, token, key["expiresAt"].clone())
 }
 
@@ -82,7 +77,7 @@ async fn issued_keys_report_the_expiry_their_user_chose() {
     ));
 
     for token in [&default, &never, &chosen] {
-        let current = api.get("/keys/current").key(token).send().await;
+        let current = api.get(LIBRARIES).bearer(token).send().await;
         assert_eq!(current.status, StatusCode::OK, "{current:?}");
     }
     let rows = listed(&api, issuer).await;
@@ -93,7 +88,7 @@ async fn issued_keys_report_the_expiry_their_user_chose() {
     ] {
         let row = rows
             .iter()
-            .find(|row| row["id"] == id)
+            .find(|row| row["id"] == id.as_str())
             .unwrap_or_else(|| panic!("key {id} listed in {rows:?}"));
         assert_eq!(&row["expiresAt"], expiry, "{row}");
     }
@@ -137,19 +132,15 @@ async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
     )
     .await;
     let (_, never, _) = issued(&api, issuer, &with_expiry("No expiry", Value::Null)).await;
-    let read = api.get("/keys/current").key(&expired).send().await;
+    let read = api.get(LIBRARIES).bearer(&expired).send().await;
     assert_eq!(read.status, StatusCode::OK, "{read:?}");
 
     server.sql(&format!(
-        "update api_keys set expires_at = now() - interval '1 second' where id = {expired_id}"
+        "update api_keys set expires_at = now() - interval '1 second' where id = '{expired_id}'"
     ));
 
-    let refused = api.get("/keys/current").key(&expired).send().await;
-    let revoked = api
-        .get("/keys/current")
-        .key(&keys.revoked.token)
-        .send()
-        .await;
+    let refused = api.get(LIBRARIES).bearer(&expired).send().await;
+    let revoked = api.get(LIBRARIES).bearer(&keys.revoked.token).send().await;
     assert_eq!(revoked.status, StatusCode::FORBIDDEN, "{revoked:?}");
     assert_eq!(
         (refused.status, refused.body),
@@ -158,13 +149,13 @@ async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
     let rows = listed(&api, issuer).await;
     let row = rows
         .iter()
-        .find(|row| row["id"] == expired_id)
+        .find(|row| row["id"] == expired_id.as_str())
         .unwrap_or_else(|| panic!("expired key listed in {rows:?}"));
     assert!(row["expiresAt"].is_string(), "{row}");
     assert_eq!(row["revokedAt"], Value::Null, "{row}");
 
     for token in [&never, &keys.owner.token] {
-        let read = api.get("/keys/current").key(token).send().await;
+        let read = api.get(LIBRARIES).bearer(token).send().await;
         assert_eq!(read.status, StatusCode::OK, "{read:?}");
     }
 }
