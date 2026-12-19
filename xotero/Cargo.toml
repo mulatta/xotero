@@ -5,13 +5,11 @@ edition = "2021"
 
 [dependencies]
 argon2 = "0.6"
-axum = { version = "0.8", features = ["ws"] }
+axum = "0.8"
 flate2 = "1"
-futures-util = "0.3"
-tokio-util = { version = "0.7", features = ["io", "rt"] }
+getrandom = "0.4"
 hmac = "0.12"
 libc = "0.2"
-md-5 = "0.10"
 quick-xml = "=0.41.0"
 reqwest = { version = "0.12", default-features = false }
 sqlx = { version = "0.8", default-features = false, features = [
@@ -22,9 +20,7 @@ sqlx = { version = "0.8", default-features = false, features = [
   "macros",
 ] }
 time = { version = "0.3.54", features = ["formatting", "macros", "parsing"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "process"] }
-# preserve_order keeps object key order under our control: Zotero's attachment
-# fromJSON processes fields in order and needs linkMode before filename/path.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 sha2 = "0.10"
@@ -35,7 +31,7 @@ rust-s3 = { version = "=0.38.0", default-features = false, features = [
 tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-xotero-model = { path = "../xotero-model" }
 
 [dev-dependencies]
+futures-util = "0.3"
 tower = { version = "0.5", features = ["util"] }

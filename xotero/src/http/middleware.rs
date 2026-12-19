@@ -26,13 +26,8 @@ use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, 
 use crate::handlers::pages::{
     ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
 };
-use crate::http::access::{request_access_scope, request_holder, request_library};
-use crate::http::headers::{if_modified_since, version_headers};
 use crate::http::log::authenticated;
-use crate::http::validation::{
-    is_attachment_permission_path, is_group_discovery_path, is_public_metadata_path,
-    path_group_data_id, path_user_id,
-};
+use crate::http::validation::{path_group_data_id, path_user_id};
 use crate::store::Holder;
 use crate::{store, AppState};
 
@@ -329,8 +324,8 @@ async fn authenticate_request(
                 .run(async |conn| store::authenticate_access_token(conn, &token).await)
                 .await
             {
-                Ok(Some((session, principal))) => Ok(RequestContext {
-                    credential: RequestCredential::Session(session),
+                Ok(Some((_, principal))) => Ok(RequestContext {
+                    credential: RequestCredential::Session,
                     principal,
                     permissions: Permissions::FULL,
                     api_key_id: None,
@@ -412,10 +407,8 @@ async fn library_access(
     path: &str,
     context: &RequestContext,
 ) -> Result<Option<LibraryAccess>, LibraryAccessError> {
-    let is_group_discovery = is_group_discovery_path(path);
     match path_user_id(path) {
         Ok(Some(path_user_id)) if path_user_id == context.principal.user_id.get() => {}
-        Ok(Some(_)) if is_group_discovery => {}
         Ok(Some(_)) => return Err(LibraryAccessError::Denied("user access denied")),
         Err(()) => return Err(LibraryAccessError::Missing),
         Ok(None) => {}
@@ -448,7 +441,7 @@ async fn library_access(
             }
             Err(error) => return Err(LibraryAccessError::Database(error)),
         }
-    } else if path != "/keys/current" && !is_group_discovery {
+    } else if path != "/keys/current" {
         Some(
             personal_library_access(context)
                 .ok_or(LibraryAccessError::Denied("library access denied"))?,
@@ -456,32 +449,7 @@ async fn library_access(
     } else {
         None
     };
-    let is_attachment_path = is_attachment_permission_path(path);
-    if is_attachment_path && access.is_some_and(|access| !access.permissions.files) {
-        return Err(LibraryAccessError::Denied("file access denied"));
-    }
     Ok(access)
-}
-
-pub(crate) async fn not_modified(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let Some(since) = if_modified_since(request.headers()) else {
-        return next.run(request).await;
-    };
-    let db = state.store.on(request_holder());
-    match db
-        .run(async |conn| store::current_version(conn, request_library()).await)
-        .await
-    {
-        Ok(current) if current <= since => {
-            (StatusCode::NOT_MODIFIED, version_headers(current)).into_response()
-        }
-        Ok(_) => next.run(request).await,
-        Err(error) => server_error("library version", error),
-    }
 }
 
 pub(crate) async fn not_found() -> Response {
@@ -515,16 +483,13 @@ pub(crate) async fn log_and_auth(
         return next.run(Request::from_parts(parts, body)).await;
     }
 
-    let mut selected_access = None;
+    let mut writer = None;
     let mut admitted = None;
     let mut work = None;
-    let is_public_metadata = is_public_metadata_path(&path)
-        && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
-    let is_bootstrap = is_public_metadata
-        || (matches!(
-            path.as_str(),
-            LOGIN_PATH | REFRESH_PATH | LOGOUT_PATH | ACCEPT_PATH | AUTHORIZE_PATH | TOKEN_PATH
-        ) && method == axum::http::Method::POST)
+    let is_bootstrap = (matches!(
+        path.as_str(),
+        LOGIN_PATH | REFRESH_PATH | LOGOUT_PATH | ACCEPT_PATH | AUTHORIZE_PATH | TOKEN_PATH
+    ) && method == axum::http::Method::POST)
         || (matches!(
             path.as_str(),
             AUTHORIZE_PATH
@@ -534,7 +499,7 @@ pub(crate) async fn log_and_auth(
                 | ACCOUNT_PATH
                 | ACCOUNT_SCRIPT_PATH
         ) && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD));
-    let context = if !is_bootstrap || is_public_metadata {
+    let context = if !is_bootstrap {
         match request_credential(&parts.headers) {
             Ok(Some(presented)) => match authenticate_request(&state, presented).await {
                 Ok(context) => {
@@ -543,17 +508,15 @@ pub(crate) async fn log_and_auth(
                 }
                 Err(refusal) => return refusal.into_response(),
             },
-            Ok(None) if is_public_metadata => None,
             Ok(None) => return INVALID_API_KEY.into_response(),
             Err(error) => return error.into_response(),
         }
     } else {
         None
     };
-    let session = !is_public_metadata
-        && context
-            .as_ref()
-            .is_some_and(|context| matches!(context.credential, RequestCredential::Session(_)));
+    let session = context
+        .as_ref()
+        .is_some_and(|context| matches!(context.credential, RequestCredential::Session));
     let private = |mut response: Response| {
         if session {
             response
@@ -562,12 +525,11 @@ pub(crate) async fn log_and_auth(
         }
         response
     };
-    if let Some(context) = context.filter(|_| !is_public_metadata) {
+    if let Some(context) = context {
         let access = match library_access(&state, &path, &context).await {
             Ok(access) => access,
             Err(error) => return private(error.into_response()),
         };
-        let is_attachment_path = is_attachment_permission_path(&path);
         let mutating = matches!(
             parts.method,
             axum::http::Method::POST
@@ -575,9 +537,6 @@ pub(crate) async fn log_and_auth(
                 | axum::http::Method::PATCH
                 | axum::http::Method::DELETE
         );
-        if mutating && is_attachment_path && access.is_some_and(|access| !access.file_write) {
-            return private((StatusCode::FORBIDDEN, "file editing denied").into_response());
-        }
         if mutating && access.is_some_and(|access| !access.permissions.write) {
             return private((StatusCode::FORBIDDEN, "Write access denied").into_response());
         }
@@ -600,45 +559,35 @@ pub(crate) async fn log_and_auth(
                 }
             }
         }
-        selected_access = access.map(|access| (access, context.principal.user_id));
+        writer = access.map(|_| context.principal.user_id);
         parts.extensions.insert(context);
     }
 
-    let body = if method == axum::http::Method::PATCH && is_attachment_permission_path(&path) {
-        body
+    let limit = if is_bootstrap {
+        MAX_PUBLIC_BODY
     } else {
-        let limit = if is_bootstrap {
-            MAX_PUBLIC_BODY
-        } else {
-            MAX_BODY
-        };
-        let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, limit).await {
-            Ok(bytes) => bytes,
-            Err(error) => return private(error.into_response()),
-        };
-        if let Some((_, account)) =
-            selected_access.filter(|_| admitted.is_some() && !bytes.is_empty())
-        {
-            let deadline = Instant::now() + state.store.acquire_timeout();
-            let weight = WORK_PER_BODY_BYTE * bytes.len();
-            work = state
-                .write_work
-                .wait_for_weight((), account, weight, deadline)
-                .await;
-            if work.is_none() {
-                tracing::warn!(bytes = bytes.len(), "write work budget exhausted");
-                return private(BodyError::Busy.into_response());
-            }
+        MAX_BODY
+    };
+    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, limit).await {
+        Ok(bytes) => bytes,
+        Err(error) => return private(error.into_response()),
+    };
+    if let Some(account) = writer.filter(|_| admitted.is_some() && !bytes.is_empty()) {
+        let deadline = Instant::now() + state.store.acquire_timeout();
+        let weight = WORK_PER_BODY_BYTE * bytes.len();
+        work = state
+            .write_work
+            .wait_for_weight((), account, weight, deadline)
+            .await;
+        if work.is_none() {
+            tracing::warn!(bytes = bytes.len(), "write work budget exhausted");
+            return private(BodyError::Busy.into_response());
         }
-        parts.headers.remove("content-encoding");
-        parts.headers.remove("content-length");
-        Body::from(bytes)
-    };
-    let request = Request::from_parts(parts, body);
-    let response = match selected_access {
-        Some((access, account)) => request_access_scope(access, account, next.run(request)).await,
-        None => next.run(request).await,
-    };
+    }
+    parts.headers.remove("content-encoding");
+    parts.headers.remove("content-length");
+    let request = Request::from_parts(parts, Body::from(bytes));
+    let response = next.run(request).await;
     drop(work);
     drop(admitted);
     private(response)

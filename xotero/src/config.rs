@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
 
 use hmac::digest::CtOutput;
 use sha2::{Digest, Sha256};
@@ -11,22 +10,11 @@ use crate::s3;
 pub(crate) struct Config {
     pub(crate) recovery_keys: Option<RecoveryKeys>,
     pub(crate) bind: String,
-    /// Client-facing base URL (e.g. the reverse-proxy address). Used for the
-    /// upload URLs handed to the client, which must be reachable by it
-    /// — not the internal bind address. (Downloads use a pre-signed bucket URL.)
-    pub(crate) public_url: String,
-    pub(crate) canonical_public_url: String,
     pub(crate) api_origin: String,
-    pub(crate) web_origin: String,
     pub(crate) ui_origins: Vec<String>,
     pub(crate) database_url: String,
     pub(crate) database_pool: DatabasePool,
     pub(crate) s3: s3::Config,
-    pub(crate) upload_concurrency: usize,
-    pub(crate) translation_addr: Option<SocketAddr>,
-    pub(crate) streaming: bool,
-    pub(crate) upload_parts: usize,
-    pub(crate) upload_max_bytes: u64,
     pub(crate) upload_timeout: std::time::Duration,
     pub(crate) request_body_budget: usize,
     pub(crate) send_stall_timeout: std::time::Duration,
@@ -148,13 +136,6 @@ impl RecoveryKeys {
 }
 
 impl Config {
-    pub(crate) fn link_bases(&self) -> crate::envelope::LinkBases<'_> {
-        crate::envelope::LinkBases {
-            api: &self.public_url,
-            web: &self.web_origin,
-        }
-    }
-
     pub(crate) fn redirect_uri(&self, value: &str) -> Option<RedirectUri> {
         if self.api_origin.starts_with("https://")
             && value.strip_prefix(self.api_origin.as_str())
@@ -196,45 +177,19 @@ impl Config {
             std::env::var("XOTERO_PUBLIC_URL").unwrap_or_else(|_| format!("http://{bind}"));
         let api_origin =
             configured_web_origin(&public_url).unwrap_or_else(|error| panic!("{error}"));
-        let web_origin = match std::env::var("XOTERO_WEB_LIBRARY_ORIGIN") {
-            Ok(value) => {
-                web_library_origin(&value, &api_origin).unwrap_or_else(|error| panic!("{error}"))
-            }
-            Err(std::env::VarError::NotPresent) => api_origin.clone(),
-            Err(_) => panic!("invalid XOTERO_WEB_LIBRARY_ORIGIN"),
-        };
         let ui_origins = match std::env::var("XOTERO_UI_ORIGINS") {
             Ok(value) => ui_origins(&value).unwrap_or_else(|error| panic!("{error}")),
             Err(std::env::VarError::NotPresent) => Vec::new(),
             Err(_) => panic!("invalid XOTERO_UI_ORIGINS"),
         };
-        let translation_addr = match std::env::var("XOTERO_TRANSLATION_ADDR") {
-            Ok(value) => {
-                Some(translation_address(&value).unwrap_or_else(|error| panic!("{error}")))
-            }
-            Err(std::env::VarError::NotPresent) => None,
-            Err(_) => panic!("invalid XOTERO_TRANSLATION_ADDR"),
-        };
         Self {
             recovery_keys,
-            canonical_public_url: public_url.trim_end_matches('/').to_owned(),
-            public_url,
-            translation_addr,
-            streaming: match std::env::var("XOTERO_STREAMING").as_deref() {
-                Ok("true") => true,
-                Ok("false") | Err(std::env::VarError::NotPresent) => false,
-                _ => panic!("XOTERO_STREAMING must be true or false"),
-            },
             api_origin,
-            web_origin,
             ui_origins,
             bind,
             database_url: database_url(),
             database_pool: DatabasePool::from_env(),
             s3: load_s3(),
-            upload_concurrency: positive_env("XOTERO_UPLOAD_CONCURRENCY", 4),
-            upload_parts: positive_env("XOTERO_UPLOAD_PARTS", 2),
-            upload_max_bytes: positive_env("XOTERO_UPLOAD_MAX_BYTES", 256 * 1024 * 1024),
             upload_timeout: std::time::Duration::from_secs(positive_env(
                 "XOTERO_UPLOAD_TIMEOUT",
                 300,
@@ -264,14 +219,6 @@ pub(crate) fn database_url() -> String {
     std::env::var("XOTERO_DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/xotero".into())
 }
 
-fn translation_address(value: &str) -> Result<SocketAddr, &'static str> {
-    value
-        .parse::<SocketAddr>()
-        .ok()
-        .filter(|address| address.ip().is_loopback() && address.port() != 0)
-        .ok_or("XOTERO_TRANSLATION_ADDR must be a loopback socket address")
-}
-
 fn https_origin(value: &str) -> Option<String> {
     let (_, authority) = value.strip_suffix('/').unwrap_or(value).split_once("://")?;
     if authority.contains(['/', '?', '#']) {
@@ -280,14 +227,6 @@ fn https_origin(value: &str) -> Option<String> {
     configured_web_origin(value)
         .ok()
         .filter(|origin| origin.starts_with("https://"))
-}
-
-fn web_library_origin(value: &str, api_origin: &str) -> Result<String, &'static str> {
-    let error = "XOTERO_WEB_LIBRARY_ORIGIN must be an HTTPS origin and public URL must use HTTPS";
-    if !api_origin.starts_with("https://") {
-        return Err(error);
-    }
-    https_origin(value).ok_or(error)
 }
 
 fn redirect_uri(ui_origins: &[String], value: &str) -> Option<RedirectUri> {
@@ -500,10 +439,6 @@ fn load_s3() -> s3::Config {
         path_style: std::env::var("XOTERO_S3_PATH_STYLE")
             .map(|v| v != "false")
             .unwrap_or(true),
-        presign_ttl: std::env::var("XOTERO_S3_PRESIGN_TTL")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(300),
     }
 }
 
@@ -511,27 +446,6 @@ fn load_s3() -> s3::Config {
 mod tests {
     use super::*;
     use std::process::{Command, Output};
-
-    #[test]
-    fn separate_ui_requires_an_https_origin() {
-        let api = "https://api.example.test";
-        assert_eq!(
-            web_library_origin("https://UI.example.test:443/", api).unwrap(),
-            "https://ui.example.test"
-        );
-        for url in [
-            "*",
-            "null",
-            "http://ui.example.test",
-            "https://user@ui.example.test",
-            "https://ui.example.test/path",
-            "https://ui.example.test/?q=1",
-            "https://ui.example.test#fragment",
-        ] {
-            assert!(web_library_origin(url, api).is_err(), "{url}");
-        }
-        assert!(web_library_origin("https://ui.example.test", "http://api.example.test").is_err());
-    }
 
     #[test]
     fn ui_origins_are_https_origins_and_admit_their_redirects() {
@@ -564,22 +478,6 @@ mod tests {
             "/callback",
         ] {
             assert!(redirect_uri(&origins, refused).is_none(), "{refused}");
-        }
-    }
-
-    #[test]
-    fn translation_only_accepts_loopback_socket_addresses() {
-        for value in ["127.0.0.1:1969", "[::1]:1969"] {
-            assert!(translation_address(value).is_ok(), "{value}");
-        }
-        for value in [
-            "127.0.0.1:0",
-            "http://127.0.0.1:1969",
-            "localhost:1969",
-            "192.0.2.1:1969",
-            "0.0.0.0:1969",
-        ] {
-            assert!(translation_address(value).is_err(), "{value}");
         }
     }
 
@@ -667,14 +565,7 @@ mod tests {
         let keys = load_keys();
         DatabasePool::from_env();
         request_body_budget();
-        for name in [
-            "XOTERO_UPLOAD_CONCURRENCY",
-            "XOTERO_UPLOAD_PARTS",
-            "XOTERO_UPLOAD_MAX_BYTES",
-            "XOTERO_UPLOAD_TIMEOUT",
-        ] {
-            positive_env::<usize>(name, 1);
-        }
+        positive_env::<usize>("XOTERO_UPLOAD_TIMEOUT", 1);
         if std::env::var_os("XOTERO_KEYS").is_none() {
             assert!(keys.is_empty());
         }
@@ -708,21 +599,15 @@ mod tests {
     }
 
     #[test]
-    fn upload_bounds_reject_zero_negative_malformed_and_overflow() {
-        for name in [
-            "XOTERO_UPLOAD_CONCURRENCY",
-            "XOTERO_UPLOAD_PARTS",
-            "XOTERO_UPLOAD_MAX_BYTES",
-            "XOTERO_UPLOAD_TIMEOUT",
-        ] {
-            for value in ["0", "-1", "", "invalid", "18446744073709551616"] {
-                let result = key_loader_child(Some((name, value.as_ref())));
-                assert!(!result.status.success(), "{name} accepted {value:?}");
-            }
-            assert!(key_loader_child(Some((name, "1".as_ref())))
-                .status
-                .success());
+    fn upload_timeout_rejects_zero_negative_malformed_and_overflow() {
+        let name = "XOTERO_UPLOAD_TIMEOUT";
+        for value in ["0", "-1", "", "invalid", "18446744073709551616"] {
+            let result = key_loader_child(Some((name, value.as_ref())));
+            assert!(!result.status.success(), "{name} accepted {value:?}");
         }
+        assert!(key_loader_child(Some((name, "1".as_ref())))
+            .status
+            .success());
     }
 
     #[test]

@@ -28,23 +28,6 @@ in
       );
     };
 
-  bucketCors = origins: {
-    CORSRules = [
-      {
-        AllowedOrigins = origins;
-        AllowedMethods = [
-          "GET"
-          "POST"
-        ];
-        AllowedHeaders = [
-          "Range"
-          "Content-Type"
-        ];
-        ExposeHeaders = [ "Content-Range" ];
-      }
-    ];
-  };
-
   awsClient = {
     # Stock CLI uploads otherwise add checksum trailers the tests do not exercise.
     environment.etc."aws-config".text = ''

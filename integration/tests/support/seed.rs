@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 
 use super::ids::{ApiToken, GroupId, LibraryId, UserId};
-use super::server::{KeySpec, Server, ServerConfig, OWNER, OWNER_LIBRARY};
+use super::server::{KeySpec, Server, ServerConfig, OWNER};
 use super::services::Services;
 
 pub const BOB: UserId = UserId::new(202);
@@ -71,24 +71,8 @@ pub fn key_auth(server: &Server) -> KeyAuth {
     };
     let digest = |key: &DbKey| digest(&key.token);
     let owner = OWNER;
-    let owner_library = OWNER_LIBRARY;
     server.sql(&format!(
-        r#"update library set version = 7 where id = {owner_library};
-        insert into object (library_id, kind, key, version, data) values
-        ({owner_library}, 'item', 'CHKATT22', 7,
-         '{{"key":"CHKATT22","version":7,"itemType":"attachment",
-           "linkMode":"imported_file","filename":"fixture.pdf",
-           "contentType":"application/pdf","title":"Alice attachment"}}'),
-        ({owner_library}, 'item', 'GRPBKK22', 7,
-         '{{"key":"GRPBKK22","version":7,"itemType":"book",
-           "title":"Personal collision fixture"}}');
-        insert into file
-        (library_id, item_key, md5, blob_md5, blob_key, filename, filesize, mtime, version)
-        values ({owner_library}, 'CHKATT22', '5d41402abc4b2a76b9719d911017c592',
-                '5d41402abc4b2a76b9719d911017c592',
-                'libraries/{owner_library}/uploads/11111111111111111111111111111111',
-                'fixture.pdf', 5, 1700000000000, 7);
-        insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
+        r#"insert into users (id, username, display_name) values ({BOB}, 'bob', 'Bob');
         insert into users (id, username, display_name, disabled_at)
         values ({DISABLED_MEMBER}, 'disabled-member', 'Disabled Member', now());
         insert into library (id, version, kind)
@@ -104,41 +88,6 @@ pub fn key_auth(server: &Server) -> KeyAuth {
         insert into group_memberships (group_id, user_id, role)
         values ({GROUP}, {owner}, 'owner'), ({GROUP}, {BOB}, 'member'),
                ({GROUP}, {DISABLED_MEMBER}, 'member');
-        insert into setting (library_id, key, version, value)
-        values ({GROUP_LIBRARY}, 'groupSetting', 17, '"shared"');
-        insert into object (library_id, kind, key, version, data) values
-        ({GROUP_LIBRARY}, 'item', 'GRPBKK22', 17,
-         '{{"key":"GRPBKK22","version":17,"itemType":"book","title":"Group fixture item"}}'),
-        ({GROUP_LIBRARY}, 'item', 'GRPTRS22', 17,
-         '{{"key":"GRPTRS22","version":17,"itemType":"book",
-           "title":"Trashed group fixture item","deleted":true}}'),
-        ({BOB_LIBRARY}, 'item', 'CHKATT22', 3,
-         '{{"key":"CHKATT22","version":3,"itemType":"book","title":"Bob private item",
-           "collections":["COLL2222"],
-           "tags":[{{"tag":"shared-tag"}},{{"tag":"book-only"}}]}}'),
-        ({BOB_LIBRARY}, 'item', 'PRIVNTE2', 3,
-         '{{"key":"PRIVNTE2","version":3,"itemType":"note","note":"Bob private note",
-           "collections":["COLL2222"],
-           "tags":[{{"tag":"shared-tag"}},{{"tag":"note-only"}}]}}'),
-        ({BOB_LIBRARY}, 'item', 'PRIVATCH', 3,
-         '{{"key":"PRIVATCH","version":3,"itemType":"attachment",
-           "linkMode":"imported_file","filename":"private.pdf",
-           "contentType":"application/pdf","title":"Bob attachment",
-           "collections":["COLL2222"]}}'),
-        ({BOB_LIBRARY}, 'item', 'PRIVANN2', 3,
-         '{{"key":"PRIVANN2","version":3,"itemType":"annotation",
-           "parentItem":"PRIVATCH","annotationType":"highlight",
-           "annotationText":"Visible annotation","tags":[{{"tag":"annotation-only"}}]}}'),
-        ({BOB_LIBRARY}, 'item', 'TRSHNTE2', 3,
-         '{{"key":"TRSHNTE2","version":3,"itemType":"note",
-           "note":"Trashed private note","deleted":true}}'),
-        ({BOB_LIBRARY}, 'item', 'TRSHANN2', 3,
-         '{{"key":"TRSHANN2","version":3,"itemType":"annotation",
-           "parentItem":"PRIVATCH","annotationType":"highlight",
-           "annotationText":"Trashed annotation","deleted":true}}'),
-        ({BOB_LIBRARY}, 'collection', 'COLL2222', 3,
-         '{{"key":"COLL2222","version":3,"name":"Private collection",
-           "parentCollection":false}}');
         insert into api_keys (id, user_id, name, token_hash) values
         ({owner_id}, {owner}, 'Alice desktop', decode('{owner_hash}', 'hex')),
         ({reader_id}, {BOB}, 'Bob reader', decode('{reader_hash}', 'hex')),
@@ -193,14 +142,4 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-pub fn admission_snapshot(server: &Server) -> String {
-    server.sql(
-        "select json_build_array(
-           (select json_agg(l order by id) from library l),
-           (select json_agg(f order by library_id, item_key) from file f),
-           (select count(*) from object),
-           (select json_agg(p order by token_hash) from pending_uploads p))",
-    )
 }

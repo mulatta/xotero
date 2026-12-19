@@ -29,12 +29,7 @@ testPkgs.testers.runNixOSTest {
     environment.systemPackages = [
       testPkgs.xotero
       testPkgs.postgresql
-      testPkgs.chromium
-      testPkgs.openssl
-      (testPkgs.python3.withPackages (ps: [
-        ps.psycopg
-        ps.playwright
-      ]))
+      (testPkgs.python3.withPackages (ps: [ ps.psycopg ]))
     ];
   };
   testScript = builtins.readFile ./test.py;

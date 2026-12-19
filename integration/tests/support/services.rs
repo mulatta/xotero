@@ -37,12 +37,6 @@ impl Deref for Dedicated {
     }
 }
 
-impl Dedicated {
-    pub fn stop_rustfs(&self) {
-        self.0.rustfs.kill();
-    }
-}
-
 pub struct Tenant {
     pub name: String,
     pub dir: PathBuf,
@@ -119,16 +113,6 @@ impl Services {
         );
         Bucket::new(&self.s3_endpoint, &name).create().await;
         Tenant { name, dir }
-    }
-
-    pub fn sql_errors(&self, database: &str, sqlstate: &str) -> Vec<String> {
-        let prefix = format!("{database}|{sqlstate}|");
-        self.postgres
-            .log()
-            .lines()
-            .filter_map(|line| line.strip_prefix(&prefix)?.strip_prefix("ERROR:  "))
-            .map(str::to_owned)
-            .collect()
     }
 
     pub fn log_statements(&self, database: &str) {

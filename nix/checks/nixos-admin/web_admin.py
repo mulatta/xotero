@@ -11,7 +11,6 @@ import subprocess
 import threading
 import time
 import typing
-import urllib.parse
 
 import psycopg
 
@@ -25,7 +24,6 @@ server_output = bytearray()
 server_log_thread = None
 receipts = {}
 secrets = []
-origin = "https://library.example.test"
 
 
 def connect(**kwargs):
@@ -59,22 +57,6 @@ def wait_edge(blocker, count=1):
               perform pg_stat_clear_snapshot();
             end loop; end$$"""
         )
-
-
-def post_upload(authorization, content):
-    url = urllib.parse.urlsplit(authorization["url"])
-    body = authorization["prefix"].encode() + content + authorization["suffix"].encode()
-    with contextlib.closing(
-        http.client.HTTPConnection(url.hostname, url.port, timeout=25)
-    ) as client:
-        client.request(
-            "POST",
-            url.path or "/",
-            body,
-            {"Content-Type": authorization["contentType"]},
-        )
-        response = client.getresponse()
-        return response.status, response.read()
 
 
 class Session(typing.NamedTuple):
@@ -379,8 +361,6 @@ try:
         session=ordinary,
     ):
         headers = [] if credential is None else [("Zotero-API-Key", credential)]
-        if method == "POST" and path == "/groups/707/items":
-            headers.append(("If-Unmodified-Since-Version", "0"))
         return request(
             method,
             path,
@@ -426,15 +406,8 @@ try:
             hashlib.sha256(managed_key["token"].encode()).hexdigest().encode()
             not in body
         )
-    assert (
-        key_api(
-            "GET", "/users/" + str(target) + "/items", credential=managed_key["token"]
-        )[0]
-        == 200
-    )
-    assert key_api("GET", "/users/101/items", credential=managed_key["token"])[0] == 403
-    assert request("GET", "/users/" + str(target) + "/items", ordinary)[0] == 200
-    assert request("GET", "/users/101/items", ordinary)[0] == 403
+    assert key_api("GET", "/keys/current", credential=managed_key["token"])[0] == 200
+    assert request("GET", "/keys/current", ordinary)[0] == 200
     child = mint(key_scope)
     widened = json.loads(json.dumps(key_scope))
     widened["user"]["write"] = True
@@ -515,27 +488,10 @@ try:
     individual["groups"]["individual"] = [
         {"groupID": 707, "library": True, "write": True}
     ]
-    member_explicit = mint(individual)
-    assert (
-        key_api("POST", "/groups/707/items", [], credential=member_explicit["token"])[0]
-        == 200
-    )
+    mint(individual)
     individual["groups"]["individual"][0]["write"] = False
-    explicit_key = mint(individual)
-    assert (
-        key_api("GET", "/groups/707/items", credential=explicit_key["token"])[0] == 200
-    )
-    assert (
-        key_api("POST", "/groups/707/items", [], credential=all_key["token"])[0] == 200
-    )
+    mint(individual)
     sql("update groups set library_editing='admins' where id=707")
-    assert (
-        key_api("POST", "/groups/707/items", [], credential=all_key["token"])[0] == 403
-    )
-    assert (
-        key_api("POST", "/groups/707/items", [], credential=member_explicit["token"])[0]
-        == 403
-    )
     individual["groups"]["individual"][0]["write"] = True
     assert (
         key_api(
@@ -543,11 +499,7 @@ try:
         )[0]
         == 403
     )
-    explicit_owner = mint(individual, session=operator)
-    assert (
-        key_api("POST", "/groups/707/items", [], credential=explicit_owner["token"])[0]
-        == 200
-    )
+    mint(individual, session=operator)
     with connect() as fixture:
         fixture.execute(
             "update group_memberships set role='member' where group_id=707 and user_id=101"
@@ -556,14 +508,7 @@ try:
             "insert into group_memberships(group_id,user_id,role) values(707,202,'owner')"
         )
         fixture.execute("update groups set owner_user_id=202 where id=707")
-    assert (
-        key_api("POST", "/groups/707/items", [], credential=explicit_owner["token"])[0]
-        == 403
-    )
     sql("delete from group_memberships where group_id=707 and user_id=%s", (target,))
-    assert (
-        key_api("GET", "/groups/707/items", credential=explicit_key["token"])[0] == 403
-    )
     assert (
         key_api("POST", payload={"name": "Removed membership", "access": individual})[0]
         == 403
@@ -962,14 +907,6 @@ try:
     transition("DELETE", "/members/101")
     transition("PUT", "/members/101", {"role": "member"}, operator, administrative=True)
     transition("DELETE", "/members/101", session=operator, administrative=True)
-    assert (
-        request(
-            "GET",
-            "/groups/" + str(transition_gid) + "/items",
-            extra=[("Zotero-API-Key", "fixture-admin-recovery")],
-        )[0]
-        == 403
-    )
 
     before = sql("select version from groups where id=%s", (transition_gid,))
     with connect(autocommit=True) as ddl:
@@ -1138,72 +1075,11 @@ try:
         {"groupID": 707, "library": True, "write": True},
     ]
     explicit18 = mint(mixed18, session=transition_member)
-    owner18 = mint(wildcard, session=group_owner)
     other_grant = sql(
         "select to_jsonb(p) from api_key_group_permissions p where api_key_id=%s and group_id=707",
         (explicit18["id"],),
     )
-
-    def transition_data(
-        method, suffix, body=b"", credential=owner18["token"], headers=None
-    ):
-        fields = {
-            "Zotero-API-Key": credential,
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
-        fields.update(headers or {})
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=25)
-        ) as client:
-            client.request(method, f"/groups/{transition_gid}/" + suffix, body, fields)
-            response = client.getresponse()
-            return response.status, response.read()
-
-    status, body = transition_data(
-        "POST",
-        "items",
-        json.dumps(
-            [{"key": "MEMBER22", "itemType": "attachment", "linkMode": "imported_file"}]
-        ),
-        headers={
-            "Content-Type": "application/json",
-            "If-Unmodified-Since-Version": "0",
-        },
-    )
-    assert status == 200 and not json.loads(body)["failed"], (status, body)
-    content = b"member original authorizer"
-    status, body = transition_data(
-        "POST",
-        "items/MEMBER22/file",
-        urllib.parse.urlencode(
-            {
-                "md5": hashlib.md5(content).hexdigest(),
-                "filename": "member.txt",
-                "filesize": len(content),
-                "mtime": 1,
-            }
-        ),
-        explicit18["token"],
-        {"If-None-Match": "*"},
-    )
-    assert status == 200, (status, body)
-    authorization = json.loads(body)
-    upload18 = authorization["uploadKey"]
-    assert post_upload(authorization, content)[0] == 201
     transition("DELETE", "/members/202")
-    for credential in (explicit18["token"], transition_key["token"]):
-        assert transition_data("GET", "items", credential=credential)[0] == 403
-    before = sql("select version from library where id=%s", (transition_lib,))
-    assert (
-        transition_data(
-            "POST", "items/MEMBER22/file", urllib.parse.urlencode({"upload": upload18})
-        )[0]
-        == 403
-    )
-    assert sql("select version from library where id=%s", (transition_lib,)) == before
-    assert sql("select count(*) from file where library_id=%s", (transition_lib,)) == [
-        (0,)
-    ]
     assert sql(
         "select count(*) from api_key_group_permissions where api_key_id=%s and group_id=%s",
         (explicit18["id"], transition_gid),
@@ -1215,69 +1091,16 @@ try:
         )
         == other_grant
     )
-    assert key_api("GET", "/groups/707/items", credential=explicit18["token"])[0] == 200
-    assert key_api("GET", "/users/202/items", credential=explicit18["token"])[0] == 200
+    assert key_api("GET", "/keys/current", credential=explicit18["token"])[0] == 200
     assert sql(
         "select revoked_at from api_keys where id=any(%s) order by id",
         ([explicit18["id"], transition_key["id"]],),
     ) == [(None,), (None,)]
     transition("PUT", "/members/202", {"role": "member"})
-    assert transition_data("GET", "items", credential=explicit18["token"])[0] == 403
-    assert transition_data("GET", "items", credential=transition_key["token"])[0] == 200
-    assert (
-        transition_data(
-            "POST", "items/MEMBER22/file", urllib.parse.urlencode({"upload": upload18})
-        )[0]
-        == 403
-    )
-    transition_races.append(
-        {
-            "race": "original explicit authorizer removed before alternate registration",
-            "removed_registration": 403,
-            "readded_registration": 403,
-            "wildcard_readded": 200,
-            "explicit_readded": 403,
-            "mixed_other_scope": 200,
-            "file_rows": 0,
-        }
-    )
-
-    payload = b'[{"key":"STALE822","itemType":"book","title":"Must not persist"}]'
-    with socket.create_connection(("127.0.0.1", 8189), timeout=20) as stream:
-        stream.sendall(
-            (
-                f"POST /groups/{transition_gid}/items HTTP/1.1\r\nHost: localhost\r\n"
-                f"Zotero-API-Key: {transition_key['token']}\r\n"
-                f"If-Unmodified-Since-Version: {before[0][0]}\r\n"
-                f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
-                "Expect: 100-continue\r\nConnection: close\r\n\r\n"
-            ).encode()
-        )
-        interim = b""
-        while not interim.endswith(b"\r\n\r\n"):
-            chunk = stream.recv(1)
-            assert chunk, "connection ended before admission"
-            interim += chunk
-        assert interim.startswith(b"HTTP/1.1 100 "), interim
-        transition("DELETE", "/members/202")
-        stream.sendall(payload)
-        response = http.client.HTTPResponse(stream)
-        response.begin()
-        assert response.status == 403, response.status
-        response.read()
-    assert sql("select version from library where id=%s", (transition_lib,)) == before
     assert sql(
-        "select count(*) from object where library_id=%s and key='STALE822'",
-        (transition_lib,),
+        "select count(*) from api_key_group_permissions where api_key_id=%s and group_id=%s",
+        (explicit18["id"], transition_gid),
     ) == [(0,)]
-    transition_races.append(
-        {
-            "race": "ordinary write admission then supported member removal",
-            "admission": 100,
-            "status": 403,
-        }
-    )
-    transition("PUT", "/members/202", {"role": "member"})
 
     race_owner = sign_in(user="provisioned", user_id=target)
     version = sql("select version from groups where id=%s", (transition_gid,))[0][0]
@@ -1600,9 +1423,8 @@ try:
         (77, "Key scope fixture")
     ]
     admin_groups = "/xotero/admin/groups"
-    api_version = [("Zotero-API-Version", "3")]
-    assert request("GET", admin_groups, group_member, extra=api_version)[0] == 403
-    status, body, headers = request("GET", admin_groups, operator, extra=api_version)
+    assert request("GET", admin_groups, group_member)[0] == 403
+    status, body, headers = request("GET", admin_groups, operator)
     assert status == 200 and headers["Content-Type"] == "application/json"
     assert headers["Cache-Control"] == "no-store"
     groups = json.loads(body)
@@ -1625,7 +1447,7 @@ try:
     group_receipts["admin_group_list_metadata"] = True
 
     allocated_path = admin_groups + "/708"
-    status, body, headers = request("GET", allocated_path, operator, extra=api_version)
+    status, body, headers = request("GET", allocated_path, operator)
     assert status == 200 and json.loads(body) == allocated_metadata
     etag = headers["ETag"]
     assert etag == '"1"'
@@ -1643,14 +1465,14 @@ try:
             "PATCH",
             allocated_path,
             session,
-            extra=[*api_version, ("If-Match", condition)],
+            extra=[("If-Match", condition)],
             body=group_patch,
         )
         assert status == expected, (condition, status, body)
         assert headers["Cache-Control"] == "no-store"
         if expected == 204:
             assert body == b""
-    status, body, headers = request("GET", allocated_path, operator, extra=api_version)
+    status, body, headers = request("GET", allocated_path, operator)
     assert status == 200 and headers["ETag"] == '"2"'
     assert json.loads(body) == {**allocated_metadata, **group_patch, "version": 2}
     group_receipts["admin_group_patch_etag"] = True
@@ -1779,8 +1601,6 @@ try:
         )[0]
         == 204
     )
-    owner_key = mint(wildcard, session=group_owner)
-    member_key = mint(wildcard, session=group_member)
     individual_scope = json.loads(json.dumps(empty))
     individual_scope["groups"]["individual"] = [
         {"groupID": gid, "library": True, "write": True}
@@ -1800,164 +1620,6 @@ try:
         (target,),
     )
     mixed_key = mint(mixed, session=group_owner)
-
-    def data_call(method, path, body=b"", headers=None, credential=owner_key["token"]):
-        fields = {
-            "Zotero-API-Key": credential,
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
-        fields.update(headers or {})
-        with contextlib.closing(
-            http.client.HTTPConnection("127.0.0.1", 8189, timeout=25)
-        ) as client:
-            client.request(method, path, body, fields)
-            response = client.getresponse()
-            return response.status, response.read(), dict(response.getheaders())
-
-    # Hyper sends 100 Continue when the server first polls the request body.
-    status, body, _ = group_api("POST", "/xotero/groups", {"name": "Policy race group"})
-    assert status == 201
-    policy_group = json.loads(body)
-    policy_gid = policy_group["groupID"]
-    policy_lib = policy_group["libraryID"]
-    policy_path = "/xotero/groups/" + str(policy_gid)
-    sql(
-        "insert into group_memberships(group_id,user_id,role) values(%s,202,'member')",
-        (policy_gid,),
-    )
-    policy_version = 1
-    policy_races = []
-    for method, suffix, payload in (
-        ("POST", "items", b"[]"),
-        ("POST", "items", b'[{"key":"WAIT2222","itemType":"book","title":"Denied"}]'),
-        ("DELETE", "items", b" "),
-        ("POST", "collections", b'[{"key":"CLLC2222","name":"Denied"}]'),
-        ("POST", "searches", b'[{"key":"SRCH2222","name":"Denied","conditions":[]}]'),
-        ("POST", "fulltext", b"[]"),
-        ("POST", "fulltext", b'[{"key":"TEXT2222","content":"Denied"}]'),
-        ("POST", "settings", b"{}"),
-        ("POST", "settings", b'{"tagColors":{"value":[]}}'),
-        ("DELETE", "settings", b" "),
-        ("DELETE", "tags", b" "),
-        ("DELETE", "tags?tag=Denied", b" "),
-    ):
-        before = sql("select version from library where id=%s", (policy_lib,))
-        with socket.create_connection(("127.0.0.1", 8189), timeout=20) as stream:
-            stream.sendall(
-                (
-                    f"{method} /groups/{policy_gid}/{suffix} HTTP/1.1\r\nHost: localhost\r\n"
-                    f"Zotero-API-Key: {member_key['token']}\r\nIf-Unmodified-Since-Version: 0\r\n"
-                    f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
-                    "Expect: 100-continue\r\nConnection: close\r\n\r\n"
-                ).encode()
-            )
-            interim = b""
-            while not interim.endswith(b"\r\n\r\n"):
-                chunk = stream.recv(1)
-                assert chunk, "connection ended before100"
-                interim += chunk
-            assert interim.startswith(b"HTTP/1.1 100 "), interim
-            assert (
-                group_api(
-                    "PATCH",
-                    policy_path,
-                    {"libraryEditing": "admins"},
-                    version=policy_version,
-                )[0]
-                == 204
-            )
-            policy_version += 1
-            stream.sendall(payload)
-            response = http.client.HTTPResponse(stream)
-            response.begin()
-            status = response.status
-            response.read()
-            assert status == 403, (
-                "checkpoint17 live ordinary policy after body admission",
-                method,
-                suffix,
-                status,
-            )
-        assert sql("select version from library where id=%s", (policy_lib,)) == before
-        assert (
-            group_api(
-                "PATCH",
-                policy_path,
-                {"libraryEditing": "members"},
-                version=policy_version,
-            )[0]
-            == 204
-        )
-        policy_version += 1
-        policy_races.append(
-            {"method": method, "path": suffix, "admission": 100, "status": 403}
-        )
-    for table in ("object", "fulltext", "setting", "deletion", "file"):
-        assert sql(
-            "select count(*) from " + table + " where library_id=%s", (policy_lib,)
-        ) == [(0,)]
-    assert group_api("DELETE", policy_path, version=policy_version)[0] == 204
-    group_receipts["live_ordinary_mutation_body_policy_races"] = policy_races
-
-    def candidate(item, content, credential=owner_key["token"]):
-        status, body, _ = data_call(
-            "POST",
-            f"/groups/{gid}/items/{item}/file",
-            urllib.parse.urlencode(
-                {
-                    "md5": hashlib.md5(content).hexdigest(),
-                    "filename": "group.txt",
-                    "filesize": len(content),
-                    "mtime": 1,
-                }
-            ),
-            {"If-None-Match": "*"},
-            credential,
-        )
-        assert status == 200, (status, body)
-        authorization = json.loads(body)
-        token = authorization["uploadKey"]
-        assert post_upload(authorization, content)[0] == 201
-        blob = sql(
-            "select blob_key from pending_uploads where token_hash=%s",
-            (hashlib.sha256(token.encode()).digest(),),
-        )[0][0]
-        return token, blob
-
-    def download(url):
-        parsed = urllib.parse.urlsplit(url)
-        with contextlib.closing(
-            http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=20)
-        ) as client:
-            client.request("GET", parsed.path + "?" + parsed.query)
-            response = client.getresponse()
-            return response.status, response.read()
-
-    items = [
-        {"key": key, "itemType": "attachment", "linkMode": "imported_file"}
-        for key in ("GRUPPF22", "PENDNG22", "UNCERT22")
-    ]
-    items.append({"key": "WEBREAD2", "itemType": "book", "title": "Group copy"})
-    status, body, _ = data_call(
-        "POST",
-        f"/groups/{gid}/items",
-        json.dumps(items),
-        {"Content-Type": "application/json", "If-Unmodified-Since-Version": "0"},
-    )
-    assert status == 200 and not json.loads(body)["failed"], (status, body)
-    registered, registered_blob = candidate("GRUPPF22", b"registered group bytes")
-    assert (
-        data_call(
-            "POST",
-            f"/groups/{gid}/items/GRUPPF22/file",
-            urllib.parse.urlencode({"upload": registered}),
-        )[0]
-        == 204
-    )
-    status, _, headers = data_call("GET", f"/groups/{gid}/items/GRUPPF22/file")
-    assert status == 302
-    signed_url = headers["location"]
-    assert download(signed_url) == (200, b"registered group bytes")
     web_owner = sign_in()
     web_member = sign_in(user="second", user_id=202)
 
@@ -1982,325 +1644,24 @@ try:
         assert credential.encode() not in body
         assert session.access.encode() not in body
     web_receipts["login_session_current_key_hands_out_no_key"] = True
-    personal_reads = [
-        (101, 1, web_owner, preserved_key),
-        (202, 22, web_member, web_member_key["token"]),
-    ]
-    note_key = "WEBNTE22"
-    for user_id, library, session, credential in personal_reads:
-        for key, data in [
-            ("WEBREAD2", {"itemType": "book", "title": f"Reader {user_id}"}),
-            (note_key, {"itemType": "note", "note": "Private note"}),
-        ]:
-            sql(
-                """insert into object(library_id,kind,key,version,data)
-                values(%s,'item',%s,0,%s::jsonb)""",
-                (library, key, json.dumps({"key": key, "version": 0} | data)),
-            )
-
-    def compare_web_list(path, session, credential, expected_key):
-        status, body, headers = web_read(path, session)
-        direct_status, direct_body, direct_headers = data_call(
-            "GET", path, credential=credential
-        )
-        assert status == direct_status == 200, (status, direct_status, body)
-        for header in (
-            "content-type",
-            "last-modified-version",
-            "total-results",
-            "zotero-schema-version",
-            "link",
-        ):
-            assert headers[header] == direct_headers[header], header
-        assert json.loads(body) == json.loads(direct_body)
-        assert json.loads(body)[0]["key"] == expected_key
-        assert ("<" + origin + path.split("?")[0] + "?") in headers["Link"]
-        assert json.loads(body)[0]["links"]["self"]["href"].startswith(origin + "/")
-
-    for user_id, library, session, credential in personal_reads:
-        path = f"/users/{user_id}/items?limit=1&sort=title&direction=asc"
-        compare_web_list(path, session, credential, note_key)
-        assert refused(web_read(path, FORGED))
-
-        selected = f"/users/{user_id}/items?itemKey=WEBREAD2"
-        status, body, headers = web_read(selected, session)
-        assert status == 200, status
-        assert headers["Content-Type"] == "application/json"
-        assert headers["Total-Results"] == "1" and "Link" not in headers
-        version = sql("select version from library where id=%s", (library,))[0][0]
-        assert headers["Last-Modified-Version"] == str(version)
-        [item] = json.loads(body)
-        name = sql("select display_name from users where id=%s", (user_id,))[0][0]
-        library_url = f"{origin}/library/users/{user_id}"
-        assert item == {
-            "key": "WEBREAD2",
-            "version": 0,
-            "library": {
-                "type": "user",
-                "id": user_id,
-                "name": name,
-                "links": {"alternate": {"href": library_url, "type": "text/html"}},
-            },
-            "links": {
-                "self": {
-                    "href": f"{origin}/users/{user_id}/items/WEBREAD2",
-                    "type": "application/json",
-                },
-                "alternate": {
-                    "href": f"{library_url}/items/WEBREAD2",
-                    "type": "text/html",
-                },
-            },
-            "meta": {"numChildren": 0},
-            "data": {
-                "key": "WEBREAD2",
-                "version": 0,
-                "itemType": "book",
-                "title": f"Reader {user_id}",
-                "tags": [],
-                "relations": {},
-                "collections": [],
-            },
-        }, item
-    web_receipts["login_session_selected_item_envelope"] = True
-    assert web_read("/users/101/items", web_member)[0] == 403
-    assert web_read("/users/202/items", web_owner)[0] == 403
-    assert web_read("/itemTypes", web_member)[0] == 200
-    assert web_read("/items/new?itemType=book", web_member)[0] == 200
-    assert web_read("/users/202/items", web_member, "HEAD")[1] == b""
-
-    def web_edit(method, path, payload, session=web_member, extra=()):
-        return request(method, path, session, extra=extra, body=payload)
-
-    item_path = "/users/202/items/WEBREAD2"
-    read_item_path = "/users/202/items?itemKey=WEBREAD2"
-    item_version = (("If-Unmodified-Since-Version", "0"),)
-    patch = {"title": "Edited by the login session"}
-    for session, check in [
-        (FORGED, refused),
-        (web_owner, lambda response: response[0] == 403),
-    ]:
-        assert check(web_edit("PATCH", item_path, patch, session, item_version))
-        assert check(web_edit("DELETE", item_path, {}, session, item_version))
-    file_status, _, _ = web_edit(
-        "POST", "/users/202/items/WEBREAD2/file", {}, extra=item_version
-    )
-    assert file_status == 415, file_status
-    assert web_edit("DELETE", item_path, {})[0] == 428
-    group_copy = f"/groups/{gid}/items?itemKey=WEBREAD2"
-    status, body, headers = web_read(group_copy)
-    (group_item,) = json.loads(body)
-    assert status == 200 and group_item["data"]["title"] == "Group copy"
-    group_version = headers["Last-Modified-Version"]
-    assert web_edit("DELETE", group_copy, {}, web_owner)[0] == 403
-    assert json.loads(web_read(group_copy)[1]) == [group_item]
-    status, _, headers = web_edit(
-        "DELETE",
-        group_copy,
-        {},
-        extra=(("If-Unmodified-Since-Version", group_version),),
-    )
-    assert (
-        status == 204
-        and int(headers["Last-Modified-Version"]) == int(group_version) + 1
-    )
-    assert json.loads(web_read(group_copy)[1]) == []
-    status, body, _ = web_read(read_item_path)
-    assert status == 200 and json.loads(body)[0]["version"] == 0
-    status, _, headers = web_edit("PATCH", item_path, patch, extra=item_version)
-    assert status == 204
-    status, body, _ = web_read(read_item_path)
-    (updated,) = json.loads(body)
-    assert status == 200 and updated["data"]["title"] == patch["title"]
-    assert updated["version"] == int(headers["Last-Modified-Version"])
-    assert (
-        web_edit("PATCH", item_path, {"title": "Stale"}, extra=item_version)[0] == 412
-    )
-    assert web_edit("DELETE", item_path, {}, extra=item_version)[0] == 412
-    assert json.loads(web_read(read_item_path)[1])[0] == updated
-    assert (
-        json.loads(web_read("/users/101/items?itemKey=WEBREAD2", web_owner)[1])[0][
-            "data"
-        ]["title"]
-        == "Reader 101"
-    )
-    web_receipts["login_session_item_write"] = True
-
-    timed = sign_in(user="second", user_id=202)
-    live_version = (("If-Unmodified-Since-Version", str(updated["version"])),)
-    lib_version = sql("select version from library where id=22")
-    with (
-        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
-        connect() as blocker,
-    ):
-        blocker.execute("select id from library where id=22 for update")
-        future = executor.submit(
-            web_edit,
-            "PATCH",
-            item_path,
-            {"title": "Revoked while waiting"},
-            timed,
-            live_version,
-        )
-        wait_edge(blocker.info.backend_pid)
-        blocker.execute(*end_session(timed))
-        blocker.commit()
-        assert future.result(timeout=25)[0] == 403
-    assert refused(web_edit("PATCH", item_path, patch, timed, live_version))
-    expiring = sign_in(user="second", user_id=202)
-    assert web_read(read_item_path, expiring)[0] == 200
-    sql(*expire_session(expiring))
-    assert refused(web_edit("PATCH", item_path, patch, expiring, live_version))
-    assert sql("select version from library where id=22") == lib_version
-    assert json.loads(web_read(read_item_path)[1]) == [updated]
-    web_receipts["login_session_write_revoked_after_admission"] = True
-
-    requested_group = f"/groups/{gid}/items"
-    compare_web_list(
-        requested_group + "?limit=1&sort=title&direction=asc",
-        web_member,
-        member_key["token"],
-        "PENDNG22",
-    )
-    assert web_read(f"/groups/{gid}", web_owner)[0] == 404
-    assert web_read(f"/groups/{gid}", web_member)[0] == 200
-    assert web_read(requested_group, web_owner)[0] == 403
-    file_path = requested_group + "/GRUPPF22/file"
-    status, _, headers = web_read(file_path)
-    assert status == 302 and download(headers["Location"]) == (
-        200,
-        b"registered group bytes",
-    )
-    sql(
-        "insert into group_memberships(group_id,user_id,role) values(%s,101,'member')",
-        (gid,),
-    )
-    assert web_read(requested_group, web_owner)[0] == 200
-    assert web_read(file_path, web_owner)[0] == 302
-    sql("delete from group_memberships where group_id=%s and user_id=101", (gid,))
-    assert web_read(requested_group, web_owner)[0] == 403
-    assert web_read(file_path, web_owner)[0] == 403
-
-    with (
-        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
-        connect() as blocker,
-    ):
-        blocker.execute(*end_session(web_member))
-        future = executor.submit(web_read, file_path)
-        wait_edge(blocker.info.backend_pid)
-        blocker.commit()
-        status, _, headers = future.result(timeout=25)
-        assert status == 403 and headers["Location"] is None
-    assert refused(web_read(requested_group))
-
     assert sign_out(web_owner) == 204
-    assert refused(web_read("/users/101/items", web_owner))
+    assert refused(web_read("/keys/current", web_owner))
     expired = sign_in(user="second", user_id=202)
     sql(*expire_session(expired))
-    assert refused(web_read(requested_group, expired))
-    web_receipts["login_session_reads"] = True
+    assert refused(web_read("/keys/current", expired))
     print(
         "LOGIN_SESSION_DATA_API " + json.dumps(web_receipts, sort_keys=True),
         flush=True,
     )
 
-    pending, pending_blob = candidate(
-        "PENDNG22", b"pending member bytes", individual_key["token"]
-    )
-    uncertain, uncertain_blob = candidate("UNCERT22", b"uncertain candidate bytes")
+    registered_blob = "registered-group-bytes"
     sql(
-        "update pending_uploads set state='discarded' where token_hash=%s",
-        (hashlib.sha256(uncertain.encode()).digest(),),
-    )
-    before = sql("select version from library where id=%s", (glib,))
-    assert group_api("PATCH", payload={"fileEditing": "admins"}, version=4)[0] == 204
-    assert (
-        data_call(
-            "POST",
-            f"/groups/{gid}/items/PENDNG22/file",
-            urllib.parse.urlencode({"upload": pending}),
-        )[0]
-        == 403
-    )
-    assert sql("select version from library where id=%s", (glib,)) == before
-    assert sql("select item_key from file where library_id=%s", (glib,)) == [
-        ("GRUPPF22",)
-    ]
-    assert group_api("PATCH", payload={"libraryEditing": "admins"}, version=5)[0] == 204
-    for credential in (individual_key["token"], member_key["token"]):
-        assert (
-            data_call(
-                "POST",
-                f"/groups/{gid}/items",
-                b"[]",
-                {
-                    "Content-Type": "application/json",
-                    "If-Unmodified-Since-Version": str(before[0][0]),
-                },
-                credential,
-            )[0]
-            == 403
-        )
-    sql(
-        "update api_key_group_permissions set policy_limited=false where api_key_id=%s",
-        (individual_key["id"],),
-    )
-    assert (
-        data_call(
-            "POST",
-            f"/groups/{gid}/items",
-            b"[]",
-            {
-                "Content-Type": "application/json",
-                "If-Unmodified-Since-Version": str(before[0][0]),
-            },
-            individual_key["token"],
-        )[0]
-        == 200
-    )
-    assert (
-        data_call(
-            "POST",
-            f"/groups/{gid}/items/PENDNG22/file",
-            urllib.parse.urlencode({"upload": pending}),
-        )[0]
-        == 403
-    )
-    group_receipts["live_policy_original_authorizer_and_legacy_explicit_semantics"] = (
-        True
-    )
-    assert (
-        group_api(
-            "PATCH",
-            payload={"libraryEditing": "members", "fileEditing": "members"},
-            version=6,
-        )[0]
-        == 204
-    )
-
-    sql(
-        """insert into object(library_id,kind,key,version,data)
-        select 77,kind,'SHARED22',0,data from object where library_id=%s and key='GRUPPF22'""",
-        (glib,),
-    )
-    sql(
-        """insert into file(library_id,item_key,md5,filename,filesize,mtime,version,blob_key,blob_md5,compressed)
-        select 77,'SHARED22',md5,filename,filesize,mtime,0,blob_key,blob_md5,compressed
-        from file where library_id=%s and item_key='GRUPPF22'""",
-        (glib,),
-    )
-    receipt_fields = """jsonb_build_object('token_hash',token_hash,'library_id',library_id,
-        'group_id',group_id,'authorizer_key_hash',authorizer_key_hash,'item_key',item_key,
-        'blob_key',blob_key,'md5',md5,'upload_md5',upload_md5,'filename',filename,
-        'filesize',filesize,'mtime',mtime,'compressed',compressed,'expires_at',expires_at)"""
-    receipts_before = sql(
-        "select "
-        + receipt_fields
-        + " from pending_uploads where library_id=%s order by token_hash",
-        (glib,),
+        """insert into file(library_id,item_key,md5,filename,filesize,mtime,version,blob_key,blob_md5)
+        values(%s,'GRUPPF22','','group.txt',0,1,0,%s,'')""",
+        (glib, registered_blob),
     )
     with (
-        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
+        concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
         connect() as blocker,
     ):
         blocker.execute(
@@ -2308,59 +1669,19 @@ try:
             (registered_blob,),
         )
         deletion = executor.submit(
-            group_api, "DELETE", group_path, None, group_owner, 7
+            group_api, "DELETE", group_path, None, group_owner, 4
         )
         wait_edge(blocker.info.backend_pid)
-        deleting_pid = sql(
-            "select pid from pg_stat_activity where %s=any(pg_blocking_pids(pid))",
-            (blocker.info.backend_pid,),
-        )[0][0]
-        registration = executor.submit(
-            data_call,
-            "POST",
-            f"/groups/{gid}/items/PENDNG22/file",
-            urllib.parse.urlencode({"upload": pending}),
-        )
-        time.sleep(0.3)
-        assert not registration.done()
-        assert (
-            sql(
-                "select pid from pg_stat_activity where %s=any(pg_blocking_pids(pid))",
-                (deleting_pid,),
-            )
-            == []
-        )
         blocker.commit()
         assert deletion.result(timeout=25)[0] == 204
-        assert registration.result(timeout=25)[0] in (403, 404)
     assert group_api("GET")[0] == 404
     assert sql("select id from library where id=%s", (glib,)) == []
     assert sql("select user_id from group_memberships where group_id=%s", (gid,)) == []
-    assert (
-        sql(
-            "select "
-            + receipt_fields
-            + " from pending_uploads where library_id=%s order by token_hash",
-            (glib,),
-        )
-        == receipts_before
-    )
     assert sql(
         "select group_id from api_key_group_permissions where api_key_id=%s",
         (mixed_key["id"],),
     ) == [(707,)]
-    assert (
-        data_call("GET", "/groups/707/items", credential=mixed_key["token"])[0] == 200
-    )
-    assert (
-        data_call(
-            "POST",
-            f"/groups/{gid}/items/PENDNG22/file",
-            urllib.parse.urlencode({"upload": pending}),
-        )[0]
-        == 404
-    )
-    assert download(signed_url) == (200, b"registered group bytes")
+    assert key_api("GET", "/keys/current", credential=mixed_key["token"])[0] == 200
     assert sql(
         """select not_before>clock_timestamp()+interval '60 seconds' from blob_retirements
         where blob_key=%s""",
@@ -2380,100 +1701,13 @@ try:
         timeout=30,
     )
     assert cleanup.returncode == 0, cleanup.stdout
-    assert download(signed_url) == (200, b"registered group bytes")
-    assert sql(
-        "select state,expires_at>clock_timestamp() from pending_uploads where blob_key=%s",
-        (uncertain_blob,),
-    ) == [("discarded", True)]
-    sql(
-        """update pending_uploads set created_at=clock_timestamp()-interval '2 hours',
-        expires_at=clock_timestamp()-interval '1 hour' where blob_key in (%s,%s)""",
-        (pending_blob, uncertain_blob),
-    )
-    status, body, _ = data_call(
-        "POST",
-        "/groups/707/items/SHARED22/file",
-        urllib.parse.urlencode(
-            {
-                "md5": hashlib.md5(b"cleanup probe").hexdigest(),
-                "filename": "probe.txt",
-                "filesize": 13,
-                "mtime": 1,
-            }
-        ),
-        {"If-Match": hashlib.md5(b"registered group bytes").hexdigest()},
-        member_key["token"],
-    )
-    assert status == 200, (status, body)
-    upload_key = json.loads(body)["uploadKey"]
-    assert isinstance(upload_key, str) and upload_key
-    deadline = time.monotonic() + 90
-    while sql(
-        "select blob_key from pending_uploads where blob_key in (%s,%s)",
-        (pending_blob, uncertain_blob),
-    ):
-        assert time.monotonic() < deadline, "expired pending uploads were not removed"
-        time.sleep(0.25)
-    abandoned = (pending_blob, uncertain_blob)
-    assert sorted(
-        sql(
-            "select blob_key,mark is null from blob_retirements where blob_key in (%s,%s)",
-            abandoned,
-        )
-    ) == sorted((blob, True) for blob in abandoned)
-    sql(
-        "update blob_retirements set not_before=clock_timestamp()-interval '1 second' where blob_key in (%s,%s)",
-        abandoned,
-    )
-    cleanup = subprocess.run(
-        ["xotero", "maintenance", "gc", "--once"],
-        check=False,
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=30,
-    )
-    assert cleanup.returncode == 0, cleanup.stdout
     assert (
         sql(
-            "select blob_key from blob_retirements where blob_key in (%s,%s)", abandoned
+            "select blob_key from blob_retirements where blob_key=%s",
+            (registered_blob,),
         )
         == []
     )
-    staged = (pending_blob + ".post", uncertain_blob + ".post")
-    for blob in (pending_blob, uncertain_blob, *staged):
-        while True:
-            status = subprocess.run(
-                [
-                    "curl",
-                    "--silent",
-                    "--show-error",
-                    "--max-time",
-                    "20",
-                    "--aws-sigv4",
-                    "aws:amz:us-east-1:s3",
-                    "--user",
-                    "rustfsadmin:rustfsadmin",
-                    "--output",
-                    "/dev/null",
-                    "--write-out",
-                    "%{http_code}",
-                    "http://127.0.0.1:9000/zotero/" + blob,
-                ],
-                check=True,
-                stdout=subprocess.PIPE,
-                text=True,
-            ).stdout
-            if status == "404":
-                break
-            assert status == "200" and time.monotonic() < deadline, (blob, status)
-            time.sleep(0.25)
-    assert download(signed_url) == (200, b"registered group bytes")
-    group_receipts[
-        "registered_retirement_shared_grace_pending_receipts_no_collateral"
-    ] = True
-    group_receipts["deletion_registration_observed_overlap"] = True
     print(
         "CHECKPOINT17_GROUPS " + json.dumps(group_receipts, sort_keys=True), flush=True
     )
@@ -2565,15 +1799,7 @@ try:
     assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 200
     issued_key = mint(key_scope, name="Provisioned reader")["token"]
     assert (
-        request("GET", "/users/101/items", extra=[("Zotero-API-Key", issued_key)])[0]
-        == 403
-    )
-    assert (
-        request(
-            "GET",
-            "/users/" + str(target) + "/items",
-            extra=[("Zotero-API-Key", issued_key)],
-        )[0]
+        request("GET", "/keys/current", extra=[("Zotero-API-Key", issued_key)])[0]
         == 200
     )
     assert admin("PUT", target_path + "/instance-admin", {"enabled": False})[0] == 204
@@ -2615,11 +1841,7 @@ try:
     set_password("keyless", database_url)
     assert admin("PATCH", keyless_path, {"disabled": False})[0] == 204
     assert (
-        request(
-            "GET",
-            "/users/" + str(target) + "/items",
-            extra=[("Zotero-API-Key", issued_key)],
-        )[0]
+        request("GET", "/keys/current", extra=[("Zotero-API-Key", issued_key)])[0]
         == 403
     )
     assert sql(

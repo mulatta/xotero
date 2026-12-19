@@ -3,8 +3,8 @@ use serde_json::{json, Value};
 
 use crate::support::api::{Api, Request, Response};
 use crate::support::fixtures::{bob, listing_server, BobKey, LISTING_KEY_ID};
-use crate::support::ids::{ApiToken, Library};
-use crate::support::seed::{BOB, GROUP};
+use crate::support::ids::ApiToken;
+use crate::support::seed::GROUP;
 use crate::support::server::{Server, OWNER};
 use crate::support::sessions::{log_in, log_out, password_session, renew, set_password, PASSWORD};
 
@@ -80,11 +80,7 @@ fn rfc3339(server: &Server<'_>, reported: &Value, column: &str, id: i64) {
 }
 
 async fn reads(api: &Api, token: &ApiToken) -> StatusCode {
-    api.get(&Library::User(OWNER).path("/items?limit=1"))
-        .key(token)
-        .send()
-        .await
-        .status
+    api.get("/keys/current").key(token).send().await.status
 }
 
 fn audited(server: &Server<'_>, action: &str, outcome: &str) -> String {
@@ -263,11 +259,7 @@ async fn a_session_reaches_only_its_own_users_keys() {
         .send()
         .await;
     assert_eq!(refused.status, StatusCode::NOT_FOUND, "{refused:?}");
-    let bob_reads = api
-        .get(&Library::User(BOB).path("/items?limit=1"))
-        .key(&bob_token)
-        .send()
-        .await;
+    let bob_reads = api.get("/keys/current").key(&bob_token).send().await;
     assert_eq!(bob_reads.status, StatusCode::OK, "{bob_reads:?}");
     assert_eq!(reads(&api, &listing.key).await, StatusCode::OK);
 
@@ -277,11 +269,7 @@ async fn a_session_reaches_only_its_own_users_keys() {
         json!([{"groupID": group, "library": true, "write": true}]);
     let (_, group_key, issued_group) = issued(api.post(KEYS).bearer(&alice.access), &grouped).await;
     assert_eq!(issued_group["access"], grouped["access"]);
-    let group_read = api
-        .get(&Library::Group(GROUP).path("/items?limit=1"))
-        .key(&group_key)
-        .send()
-        .await;
+    let group_read = api.get("/keys/current").key(&group_key).send().await;
     assert_eq!(group_read.status, StatusCode::OK, "{group_read:?}");
     let refused = api
         .post(KEYS)

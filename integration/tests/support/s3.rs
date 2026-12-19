@@ -43,45 +43,6 @@ impl Bucket {
         }
     }
 
-    pub async fn keys(&self, prefix: &str) -> Vec<String> {
-        let response = self
-            .send(
-                Method::GET,
-                None,
-                &[("list-type", "2"), ("prefix", prefix)],
-                Vec::new(),
-            )
-            .await;
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "ListObjectsV2 {prefix:?}"
-        );
-        let listing = response.text().await.expect("ListObjectsV2 body");
-        assert!(
-            listing.contains("<IsTruncated>false</IsTruncated>"),
-            "{listing}"
-        );
-        listing
-            .split("<Key>")
-            .skip(1)
-            .map(|rest| {
-                rest.split_once("</Key>")
-                    .unwrap_or_else(|| panic!("{listing}"))
-                    .0
-                    .to_owned()
-            })
-            .collect()
-    }
-
-    pub async fn put(&self, key: &str, body: &[u8]) {
-        let response = self.send(Method::PUT, Some(key), &[], body.to_vec()).await;
-        assert!(
-            response.status().is_success(),
-            "PutObject {key:?}: {response:?}"
-        );
-    }
-
     pub async fn md5(&self, key: &str) -> Option<String> {
         let mut response = self.send(Method::GET, Some(key), &[], Vec::new()).await;
         match response.status() {

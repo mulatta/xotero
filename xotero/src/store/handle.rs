@@ -18,7 +18,6 @@ pub enum Holder {
     Credential(u64),
     Anonymous,
     Health,
-    Stream,
     Collector,
 }
 
@@ -124,10 +123,6 @@ impl<'s> Db<'s> {
         Tx::begin(self.acquire().await?, None, None).await
     }
 
-    pub async fn begin_with(self, statement: &'static str) -> sqlx::Result<Tx> {
-        Tx::begin(self.acquire().await?, Some(Cow::Borrowed(statement)), None).await
-    }
-
     pub async fn run<T>(
         self,
         work: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
@@ -209,10 +204,6 @@ impl Tx {
 
     pub async fn commit(mut self) -> sqlx::Result<()> {
         self.finish(End::Commit).await
-    }
-
-    pub async fn rollback(mut self) -> sqlx::Result<()> {
-        self.finish(End::Rollback).await
     }
 
     async fn finish(&mut self, ending: End) -> sqlx::Result<()> {

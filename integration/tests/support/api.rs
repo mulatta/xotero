@@ -5,7 +5,7 @@ use reqwest::header::{HeaderMap, CONTENT_TYPE};
 use reqwest::{redirect, Client, Method, RequestBuilder, StatusCode};
 use serde_json::Value;
 
-use super::ids::{ApiToken, LibraryVersion};
+use super::ids::ApiToken;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -40,21 +40,12 @@ impl Api {
         self.request(Method::POST, path)
     }
 
-    pub fn patch(&self, path: &str) -> Request {
-        self.request(Method::PATCH, path)
-    }
-
     pub fn delete(&self, path: &str) -> Request {
         self.request(Method::DELETE, path)
     }
 
-    pub fn url(&self, method: Method, url: &str) -> Request {
-        Request(self.http.request(method, url))
-    }
-
     pub fn request(&self, method: Method, path: &str) -> Request {
-        let request = self.http.request(method, format!("{}{path}", self.base));
-        Request(request.header("Zotero-API-Version", "3"))
+        Request(self.http.request(method, format!("{}{path}", self.base)))
     }
 }
 
@@ -76,13 +67,6 @@ impl Request {
         Self(self.0.header(name, value))
     }
 
-    pub fn unmodified_since(self, version: LibraryVersion) -> Self {
-        Self(
-            self.0
-                .header("If-Unmodified-Since-Version", version.to_string()),
-        )
-    }
-
     pub fn json(self, body: &Value) -> Self {
         Self(
             self.0
@@ -97,14 +81,6 @@ impl Request {
 
     pub fn form(self, fields: &[(&str, &str)]) -> Self {
         Self(self.0.form(fields))
-    }
-
-    pub fn body(self, bytes: Vec<u8>) -> Self {
-        Self(self.0.body(bytes))
-    }
-
-    pub fn timeout(self, timeout: Duration) -> Self {
-        Self(self.0.timeout(timeout))
     }
 
     pub async fn send(self) -> Response {
@@ -150,16 +126,6 @@ impl Response {
         value
             .to_str()
             .map_err(|_| HeaderError::Invalid(String::from_utf8_lossy(value.as_bytes()).into()))
-    }
-
-    pub fn version(&self) -> Result<LibraryVersion, HeaderError> {
-        let text = self.single("Last-Modified-Version")?;
-        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(HeaderError::Invalid(text.to_owned()));
-        }
-        text.parse()
-            .map(LibraryVersion::new)
-            .map_err(|_| HeaderError::Invalid(text.to_owned()))
     }
 }
 

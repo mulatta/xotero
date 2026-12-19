@@ -584,19 +584,6 @@ pub async fn authenticate_access_token<'e>(
     })
 }
 
-pub async fn session_principal<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    session: SessionId,
-) -> sqlx::Result<Option<Principal>> {
-    sqlx::query(&format!("{LIVE_SESSION} and s.id = $1"))
-        .bind(session.get())
-        .fetch_optional(executor)
-        .await?
-        .as_ref()
-        .map(|row| session_from_row(row).map(|(_, principal)| principal))
-        .transpose()
-}
-
 const RFC3339_UTC: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
 
 #[derive(serde::Serialize)]

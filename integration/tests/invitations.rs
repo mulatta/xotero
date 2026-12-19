@@ -4,7 +4,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::json;
 
 use crate::support::api::{Api, Request, Response};
-use crate::support::ids::{ApiToken, Library, UserId};
+use crate::support::ids::ApiToken;
 use crate::support::server::{Keys, Server, ServerConfig, Uninitialized, OWNER, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{password_session, set_password, LOGIN, PASSWORD};
@@ -173,7 +173,7 @@ impl Administrator {
 }
 
 #[tokio::test]
-async fn an_invited_user_sets_a_password_logs_in_and_reads_the_new_library() {
+async fn an_invited_user_sets_a_password_and_logs_in() {
     let server = started().await;
     let api = server.api();
     let before = accounts(&server);
@@ -226,26 +226,9 @@ async fn an_invited_user_sets_a_password_logs_in_and_reads_the_new_library() {
         .await;
     assert_eq!(login.status, StatusCode::OK, "{login:?}");
     let access = ApiToken::new(login.json()["accessToken"].as_str().expect("access token"));
-    let library = Library::User(UserId::new(user.parse().expect("user ID")));
-    let items = api
-        .get(&library.path("/items"))
-        .bearer(&access)
-        .send()
-        .await;
-    assert_eq!(items.status, StatusCode::OK, "{items:?}");
-    assert_eq!(items.json(), json!([]));
-    let created = api
-        .post(&library.path("/items"))
-        .bearer(&access)
-        .header("If-Unmodified-Since-Version", "0")
-        .json(&json!([{"itemType": "book", "title": "Through the Looking-Glass"}]))
-        .send()
-        .await;
-    assert_eq!(created.status, StatusCode::OK, "{created:?}");
-    assert!(
-        created.json()["successful"]["0"]["key"].is_string(),
-        "{created:?}"
-    );
+    let current = api.get("/keys/current").bearer(&access).send().await;
+    assert_eq!(current.status, StatusCode::OK, "{current:?}");
+    assert_eq!(current.json()["userID"].to_string(), user);
 
     assert_eq!(
         server.sql(

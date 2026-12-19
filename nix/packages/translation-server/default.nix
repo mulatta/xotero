@@ -6,8 +6,6 @@
 }:
 
 let
-  inventory = (lib.importJSON ../../../contracts/data/web-api.json).sources.EXPORT;
-
   # Upstream translate vendors a nested utilities submodule unused by the server.
   gitlinks = {
     "modules/translate" = fetchFromGitHub {
@@ -39,20 +37,13 @@ let
   rev = "672d4f3b6254c3afd4d62cdeef5aed7602d84078";
   version = "2.0.5";
 
-  sourceChecks = lib.concatStringsSep "\n" (
-    lib.mapAttrsToList (
-      key: sha: "echo '${sha}  ${lib.removePrefix "source-sha256:" key}' | sha256sum -c -"
-    ) (lib.filterAttrs (key: _: lib.hasPrefix "source-sha256:" key) inventory.integrity)
-  );
+  sourceSha256 = {
+    "package-lock.json" = "b0d4bd2627c33c7897cb14b67c4b1660744e298ef871e15dc148b3f72ca7a265";
+    "src/formats.js" = "1c6aef597980b66245c80e3d18209841b66a1fb6e58a4cf620b8b84853bdad14";
+    "package.json" = "49406c6f1942f756621ac9c308f4a3b4d746ddf642dd637ec51812d1bf0ff255";
+    ".gitmodules" = "63afd7af4189bfbfc5366856a05f688b22ca724a54dfc9dcf42d0dfc40da532a";
+  };
 in
-
-assert lib.assertMsg
-  (
-    rev == inventory.revision
-    && version == inventory.version
-    && lib.mapAttrs (_: s: s.rev) gitlinks == inventory.gitlinks
-  )
-  "translation-server pin drifted from contracts/data/web-api.json (revision, version or gitlinks differ)";
 
 buildNpmPackage {
   pname = "translation-server";
@@ -75,8 +66,9 @@ buildNpmPackage {
   dontNpmBuild = true;
 
   postPatch = ''
-    echo '${inventory.lock_sha256}  package-lock.json' | sha256sum -c -
-    ${sourceChecks}
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (path: sha: "echo '${sha}  ${path}' | sha256sum -c -") sourceSha256
+    )}
     substituteInPlace src/server.js --replace-fail "jsonLimit: '5mb'" "jsonLimit: '32mb'"
     ${lib.concatStringsSep "\n" (
       lib.mapAttrsToList (path: src: ''
@@ -102,7 +94,7 @@ buildNpmPackage {
   passthru.gitlinks = gitlinks;
 
   meta = {
-    description = "Zotero translation-server pinned to the revision the contract inventory records";
+    description = "Zotero translation-server at a pinned revision";
     homepage = "https://github.com/zotero/translation-server";
     license = lib.licenses.agpl3Only;
     mainProgram = "translation-server";

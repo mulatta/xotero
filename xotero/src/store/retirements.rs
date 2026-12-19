@@ -176,26 +176,6 @@ pub(super) async fn retire(conn: &mut PgConnection, key: &str) -> sqlx::Result<(
     store(conn, key, Some(next)).await
 }
 
-pub(super) enum Reclaim {
-    Free,
-    RetryAfter(u64),
-}
-
-pub(super) async fn reclaim(conn: &mut PgConnection, key: &str) -> sqlx::Result<Reclaim> {
-    match load(conn, key).await? {
-        None => Ok(Reclaim::Free),
-        Some(Retirement::Queued { .. }) => {
-            store(conn, key, None).await?;
-            Ok(Reclaim::Free)
-        }
-        Some(Retirement::Marked { quiet, .. }) => {
-            let now = clock(conn).await?;
-            let wait = (quiet - now + SECOND - 1).div_euclid(SECOND).max(1);
-            Ok(Reclaim::RetryAfter(wait.unsigned_abs()))
-        }
-    }
-}
-
 async fn referenced(conn: &mut PgConnection, key: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "select exists (select 1 from file where blob_key = $1) \

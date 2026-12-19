@@ -60,7 +60,7 @@ pub(crate) async fn key_current(
     let db = state.store.on(Holder::of(&context));
     let key = match context.credential {
         crate::domain::RequestCredential::ApiKey(token) => Some(token),
-        crate::domain::RequestCredential::Session(_) => None,
+        crate::domain::RequestCredential::Session => None,
     };
     let group_grants = match context.api_key_id {
         Some(api_key_id) => match store::api_key_group_grants(db, api_key_id).await {
@@ -235,12 +235,8 @@ async fn handle(state: &AppState, request: Request, access: bool) -> Response {
                 }
                 Err(error) => return database_failure(&error, failure),
             };
-            use tokio::io::AsyncReadExt;
             let mut random = [0u8; 32];
-            let Ok(mut rng) = tokio::fs::File::open("/dev/urandom").await else {
-                return failure();
-            };
-            if rng.read_exact(&mut random).await.is_err() {
+            if getrandom::fill(&mut random).is_err() {
                 return failure();
             }
             let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();

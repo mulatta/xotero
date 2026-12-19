@@ -2,8 +2,6 @@
   lib,
   rustPlatform,
   cacert,
-  xdelta,
-  zotero-schema,
 }:
 
 rustPlatform.buildRustPackage {
@@ -15,15 +13,10 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../../../Cargo.lock
       ../../../Cargo.toml
-      ../../../contracts/data/write-validation.json
       ../../../integration/Cargo.toml
       ../../../xotero/Cargo.toml
       ../../../xotero/migrations
       ../../../xotero/src
-      ../../../xotero-model/Cargo.toml
-      ../../../xotero-model/build.rs
-      ../../../xotero-model/schema.snapshot
-      ../../../xotero-model/src
     ];
   };
   cargoLock.lockFile = ../../../Cargo.lock;
@@ -33,22 +26,13 @@ rustPlatform.buildRustPackage {
   '';
 
   buildAndTestSubdir = "xotero";
-  cargoTestFlags = [
-    "--package"
-    "xotero"
-    "--package"
-    "xotero-model"
-  ];
-
-  XOTERO_SCHEMA = "${zotero-schema}/schema.json";
-  XOTERO_XDELTA3 = "${xdelta}/bin/xdelta3";
 
   preCheck = ''
     export SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt
   '';
 
   meta = {
-    description = "Self-hosted Zotero Web API v3 sync server";
+    description = "Server of the xotero reference manager";
     mainProgram = "xotero";
     license = lib.licenses.mit;
     platforms = lib.platforms.unix;

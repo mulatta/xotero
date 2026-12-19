@@ -17,10 +17,6 @@ pub enum NotReady {
     TimedOut,
 }
 
-pub struct Exit {
-    pub status: ExitStatus,
-}
-
 pub enum Probe<'a> {
     Log(&'a str),
     HttpAfterLog {
@@ -63,10 +59,6 @@ impl Process {
             let _ = file.read_to_end(&mut bytes);
         }
         bytes
-    }
-
-    pub fn id(&self) -> u32 {
-        self.child.id()
     }
 
     pub fn exited(&mut self) -> Option<ExitStatus> {
@@ -120,20 +112,11 @@ impl Process {
         }
     }
 
-    pub async fn terminate(mut self) -> Exit {
+    pub async fn terminate(mut self) {
         self.signal(libc::SIGTERM);
-        let status = self
-            .wait(Duration::from_secs(30))
-            .await
-            .unwrap_or_else(|| panic!("{} ignored SIGTERM for 30 s", self.log.display()));
-        Exit { status }
-    }
-
-    pub async fn kill_and_wait(mut self) -> ExitStatus {
-        self.signal(libc::SIGKILL);
         self.wait(Duration::from_secs(30))
             .await
-            .unwrap_or_else(|| panic!("{} survived SIGKILL for 30 s", self.log.display()))
+            .unwrap_or_else(|| panic!("{} ignored SIGTERM for 30 s", self.log.display()));
     }
 
     pub fn kill(&self) {

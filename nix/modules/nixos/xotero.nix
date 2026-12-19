@@ -113,17 +113,12 @@ let
 
   unitEnvironment = {
     XOTERO_BIND = cfg.bind;
-    XOTERO_STREAMING = lib.boolToString cfg.streaming.enable;
     XOTERO_PUBLIC_URL = cfg.publicUrl;
     XOTERO_DATABASE_URL = cfg.database;
     XOTERO_S3_ENDPOINT = cfg.s3.endpoint;
     XOTERO_S3_REGION = cfg.s3.region;
     XOTERO_S3_BUCKET = cfg.s3.bucket;
     XOTERO_S3_PATH_STYLE = lib.boolToString cfg.s3.pathStyle;
-    XOTERO_S3_PRESIGN_TTL = toString cfg.s3.presignTtl;
-    XOTERO_UPLOAD_CONCURRENCY = toString cfg.uploadConcurrency;
-    XOTERO_UPLOAD_PARTS = toString cfg.uploadParts;
-    XOTERO_UPLOAD_MAX_BYTES = toString cfg.uploadMaxBytes;
     XOTERO_UPLOAD_TIMEOUT = toString cfg.uploadTimeout;
     XOTERO_SEND_STALL_TIMEOUT_SECONDS = toString cfg.sendStallTimeoutSeconds;
     # %d expands to the systemd credentials directory at runtime.
@@ -146,9 +141,6 @@ let
   // lib.optionalAttrs (cfg.databaseLockTimeoutSeconds != null) {
     XOTERO_DB_LOCK_TIMEOUT_SECONDS = toString cfg.databaseLockTimeoutSeconds;
   }
-  // lib.optionalAttrs (cfg.webLibraryOrigin != null) {
-    XOTERO_WEB_LIBRARY_ORIGIN = cfg.webLibraryOrigin;
-  }
   // lib.optionalAttrs (cfg.uiOrigins != [ ]) {
     XOTERO_UI_ORIGINS = lib.concatStringsSep "," cfg.uiOrigins;
   }
@@ -157,9 +149,6 @@ let
   }
   // lib.optionalAttrs (cfg.recoveryUserId != null) {
     XOTERO_RECOVERY_USER_ID = toString cfg.recoveryUserId;
-  }
-  // lib.optionalAttrs cfg.translationServer.enable {
-    XOTERO_TRANSLATION_ADDR = "127.0.0.1:${toString translationPort}";
   };
 
   unitServiceConfig = {
@@ -183,8 +172,8 @@ let
 in
 {
   options.services.xotero = {
-    enable = lib.mkEnableOption "self-hosted Zotero sync server";
-    translationServer.enable = lib.mkEnableOption "local Zotero item exports";
+    enable = lib.mkEnableOption "the xotero server";
+    translationServer.enable = lib.mkEnableOption "the local translation server";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -211,28 +200,10 @@ in
       type = lib.types.addCheck lib.types.str (value: httpUrlSuffix value != null) // {
         description = "absolute HTTP or HTTPS URL with a valid host and optional port, without credentials";
       };
-      example = "https://zotero.example.org";
+      example = "https://xotero.example.org";
       description = ''
-        Client-facing base URL (the reverse-proxy address). Used for the upload
-        and download URLs handed to the client. No trailing slash.
+        Client-facing base URL (the reverse-proxy address). No trailing slash.
         The Rust server validates the URI and normalizes its origin at startup.
-      '';
-    };
-
-    webLibraryOrigin = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.addCheck lib.types.str httpsOrigin
-        // {
-          description = "HTTPS origin without credentials, path, query or fragment";
-        }
-      );
-      default = null;
-      example = "https://library.example.org";
-      description = ''
-        HTTPS origin of the Web Library UI. xotero accepts session requests
-        from this origin and uses it for HTML links in API responses. Setting
-        this option requires an HTTPS publicUrl. The default is the origin of
-        publicUrl.
       '';
     };
 
@@ -248,9 +219,8 @@ in
       description = ''
         HTTPS origins of the UIs that may receive a session through the login
         page at /xotero/auth/authorize. A UI receives the authorization code
-        only at a redirect URI on one of these origins, and the change stream
-        accepts a socket from them. The default lists none, so no UI receives
-        a session until it is listed.
+        only at a redirect URI on one of these origins. The default lists
+        none, so no UI receives a session until it is listed.
       '';
     };
 
@@ -294,25 +264,10 @@ in
       description = "Maximum seconds a statement from the server pool waits for one lock before PostgreSQL cancels it and the request answers 503. Null uses the server default of 10. Maintenance commands have no limit.";
     };
 
-    uploadConcurrency = lib.mkOption {
-      type = lib.types.ints.positive;
-      default = 4;
-      description = "Maximum concurrent attachment registrations and PDF delta writes.";
-    };
-    uploadParts = lib.mkOption {
-      type = lib.types.ints.positive;
-      default = 2;
-      description = "Maximum concurrent SDK multipart parts per PDF delta write.";
-    };
-    uploadMaxBytes = lib.mkOption {
-      type = lib.types.ints.positive;
-      default = 256 * 1024 * 1024;
-      description = "Maximum authorized attachment size in bytes.";
-    };
     uploadTimeout = lib.mkOption {
       type = lib.types.ints.positive;
       default = 300;
-      description = "Total attachment upload deadline in seconds, including admission.";
+      description = "Seconds the collector waits for the delete of one retired blob.";
     };
     sendStallTimeoutSeconds = lib.mkOption {
       type = lib.types.ints.positive;
@@ -350,15 +305,6 @@ in
             type = lib.types.bool;
             default = true;
             description = "Path-style addressing (required by RustFS/MinIO; R2 accepts it).";
-          };
-          presignTtl = lib.mkOption {
-            type = lib.types.ints.between 1 604800;
-            default = 120;
-            description = ''
-              Lifetime (seconds) of a pre-signed download URL. Kept short: the
-              client follows the redirect immediately, and the URL is an
-              unauthenticated capability.
-            '';
           };
         };
       };
@@ -414,8 +360,6 @@ in
       '';
     };
 
-    streaming.enable = lib.mkEnableOption "personal item notifications over WebSocket";
-
     blobCollection = {
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -448,10 +392,6 @@ in
         assertion = cfg.createLocalDatabase -> lib.elem cfg.user config.services.postgresql.ensureDatabases;
         message = "services.xotero.createLocalDatabase requires a database named ${cfg.user} in services.postgresql.ensureDatabases. Set createLocalDatabase to false for a separately managed database and role.";
       }
-      {
-        assertion = cfg.webLibraryOrigin != null -> isHttpsUrl cfg.publicUrl;
-        message = "services.xotero.webLibraryOrigin requires an HTTPS services.xotero.publicUrl.";
-      }
     ];
 
     services.postgresql = lib.mkIf cfg.createLocalDatabase {
@@ -472,7 +412,7 @@ in
     users.groups.${cfg.user} = { };
 
     systemd.services.xotero = {
-      description = "Self-hosted Zotero sync server";
+      description = "xotero server";
       wantedBy = [ "multi-user.target" ];
       after = [
         "network.target"

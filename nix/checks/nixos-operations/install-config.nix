@@ -2,7 +2,7 @@
 
 let
   inherit (pkgs) lib;
-  inherit (inputs.self.nixosModules) xotero web-library;
+  inherit (inputs.self.nixosModules) xotero;
 
   evaluate =
     modules:
@@ -99,34 +99,10 @@ let
   } { };
   manualPeer = configure (customSettings // { createLocalDatabase = false; }) { };
   apiUrl = "HTTPS://API.example.test:443/%3Cbad";
-  uiOrigin = "https://LIBRARY.example.test:443/";
   split = configure {
     publicUrl = apiUrl;
-    webLibraryOrigin = uiOrigin;
     bind = "[::1]:8189";
-    s3.presignTtl = 604800;
   } { };
-  webLibrary =
-    settings:
-    evaluate [
-      web-library
-      {
-        services.web-library = {
-          enable = true;
-          package = pkgs.hello;
-          hostName = "library.example.test";
-          apiOrigin = "https://api.example.test";
-          storageOrigin = "https://storage.example.test";
-        }
-        // settings;
-      }
-    ];
-  webOnly = webLibrary { };
-  rejectsWebLibrary =
-    settings:
-    !(builtins.tryEval
-      (webLibrary settings).services.nginx.virtualHosts."library.example.test".root.drvPath
-    ).success;
 
   results = {
     disabled =
@@ -188,8 +164,7 @@ let
       && !lib.elem "postgresql-setup.service" (service external).requires
       && !lib.elem "postgresql-setup.service" (service external).after
       && (env external).XOTERO_DATABASE_URL == externalUrl
-      && (env external).XOTERO_PUBLIC_URL == "http://api.example.test/path"
-      && !(env external ? XOTERO_WEB_LIBRARY_ORIGIN);
+      && (env external).XOTERO_PUBLIC_URL == "http://api.example.test/path";
     manualLocalPeer =
       failures manualPeer == [ ]
       && !manualPeer.services.postgresql.enable
@@ -197,25 +172,7 @@ let
     splitHttps =
       failures split == [ ]
       && (env split).XOTERO_PUBLIC_URL == apiUrl
-      && (env split).XOTERO_WEB_LIBRARY_ORIGIN == uiOrigin
-      && (env split).XOTERO_BIND == "[::1]:8189"
-      && (env split).XOTERO_S3_PRESIGN_TTL == "604800";
-    splitHttpApi = rejectsAssertion "webLibraryOrigin" (
-      configure {
-        publicUrl = "http://api.example.test";
-        webLibraryOrigin = uiOrigin;
-      } { }
-    );
-    webLibraryOnly =
-      failures webOnly == [ ]
-      && webOnly.services.nginx.virtualHosts ? "library.example.test"
-      && !(webOnly.systemd.services ? xotero)
-      && !webOnly.services.postgresql.enable;
-    webLibraryApiOriginPath = rejectsWebLibrary { apiOrigin = "https://api.example.test/path"; };
-    webLibraryApiOriginScheme = rejectsWebLibrary { apiOrigin = "http://api.example.test"; };
-    webLibraryUserSlug = rejectsWebLibrary { settings.userSlug = "a/b"; };
-    webLibraryGroupRoute = rejectsWebLibrary { settings.userSlug = "groups"; };
-    webLibraryStaticRoute = rejectsWebLibrary { settings.userSlug = "static"; };
+      && (env split).XOTERO_BIND == "[::1]:8189";
     malformedLoopback = rejectsEnv "XOTERO_BIND" { bind = "127.invalid:8189"; };
     nonLoopback = rejectsEnv "XOTERO_BIND" { bind = "[::]:8189"; };
     publicUrlScheme = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "ftp://api.example.test"; };
@@ -223,11 +180,6 @@ let
       publicUrl = "https://user@api.example.test";
     };
     publicUrlRawPath = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "https://api.example.test/<bad"; };
-    webLibraryOriginPath = rejectsEnv "XOTERO_WEB_LIBRARY_ORIGIN" {
-      webLibraryOrigin = "https://library.example.test/path";
-    };
-    zeroTtl = rejectsEnv "XOTERO_S3_PRESIGN_TTL" { s3.presignTtl = 0; };
-    excessiveTtl = rejectsEnv "XOTERO_S3_PRESIGN_TTL" { s3.presignTtl = 604801; };
   };
   failed = builtins.attrNames (lib.filterAttrs (_: passed: !passed) results);
 in

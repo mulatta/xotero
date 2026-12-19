@@ -1,7 +1,3 @@
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::time::Duration;
-
 use reqwest::{StatusCode, Url};
 use serde_json::json;
 
@@ -272,11 +268,7 @@ fn invalid_grant(fixture: &Fixture, response: &Response) {
 }
 
 async fn reads(api: &Api, access: &ApiToken) -> StatusCode {
-    api.get(&format!("/users/{OWNER}/items"))
-        .bearer(access)
-        .send()
-        .await
-        .status
+    api.get("/keys/current").bearer(access).send().await.status
 }
 
 fn count(server: &Server<'_>, table: &str) -> String {
@@ -734,49 +726,7 @@ async fn an_invited_person_sets_a_password_on_the_accept_page_and_logs_in() {
         .await,
     );
     let (access, _) = pair(&exchanged(&api, &code).await, DAY);
-    let alice = server.sql("select id from users where username = 'alice'");
-    let read = api
-        .get(&format!("/users/{alice}/items"))
-        .bearer(&access)
-        .send()
-        .await;
+    let read = api.get("/keys/current").bearer(&access).send().await;
     assert_eq!(read.status, StatusCode::OK, "{read:?}");
-}
-
-fn upgrade(server: &Server<'_>, origin: &str) -> u16 {
-    let address = server.address();
-    let mut stream = TcpStream::connect(&address).expect("connect to xotero");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("read timeout");
-    let request = format!(
-        "GET /xotero/web/stream HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\n\
-         Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\n\r\n"
-    );
-    stream
-        .write_all(request.as_bytes())
-        .expect("send handshake");
-    let mut head = [0u8; 12];
-    stream.read_exact(&mut head).expect("status line");
-    std::str::from_utf8(&head[9..12])
-        .expect("ASCII status")
-        .parse()
-        .expect("numeric status")
-}
-
-#[tokio::test]
-async fn the_stream_admits_its_own_and_listed_origins() {
-    let config = ServerConfig {
-        streaming: true,
-        ui_origins: Some(UI.to_owned()),
-        ..ServerConfig::new(Keys::None)
-    };
-    let server = Server::start(Services::shared().await, config)
-        .await
-        .expect("server starts");
-
-    assert_eq!(upgrade(&server, UI), 101);
-    assert_eq!(upgrade(&server, OTHER_UI), 403);
-    assert_eq!(upgrade(&server, &server.public_url()), 101);
+    assert_eq!(read.json()["username"], "alice");
 }

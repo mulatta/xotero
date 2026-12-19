@@ -1,51 +1,27 @@
-use serde_json::Value;
 use sqlx::migrate::{Migrate, MigrateError, Migrator};
-use sqlx::{Connection, PgConnection, Row};
-
-use crate::domain::LibraryId;
+use sqlx::{Connection, PgConnection};
 
 mod admin;
 mod audit;
 mod auth;
 mod caller;
 mod files;
-mod fulltext;
 mod group_management;
 mod groups;
 mod handle;
 mod identity;
 mod invitations;
 mod keys;
-mod mutation_authority;
-mod objects;
 mod retirements;
-mod settings;
-mod tags;
-mod versions;
-mod writer;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
     authenticate_access_token, authorize_login, change_password, exchange_code, live_sessions,
-    logout_session, password_login, refresh_session, revoke_own_session, session_principal,
-    CodeGrant, Device, Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification,
-    DEVICE_SECONDS,
+    logout_session, password_login, refresh_session, revoke_own_session, CodeGrant, Device,
+    Lifetimes, Pair, PasswordChange, Renewal, Revocation, Verification, DEVICE_SECONDS,
 };
 pub use caller::AdminDenial;
-pub use files::{
-    authorize_upload, claim_pending_upload, file_for_signing, file_meta,
-    mark_pending_upload_uploaded, pending_upload, record_presign_ttl, register_file,
-    stored_file_attachment_exists, upload_authorized, FileMeta, FileRegistration,
-    FileRegistrationOutcome, FileSigningOutcome, PendingUpload, PendingUploadState,
-    UploadAuthorization, UploadAuthorizer,
-};
-pub use fulltext::{
-    fulltext_item, fulltext_versions, write_fulltext, write_fulltext_item, FulltextItemWrite,
-};
 pub use group_management::{deny_group, group_guard, GroupDenial};
-pub use groups::{
-    active_user_exists, api_key_group_grants, group_for_user, groups_for_user,
-    resolve_group_library, GroupGrant, GroupLibraryResolution, GroupMetadata,
-};
+pub use groups::{api_key_group_grants, resolve_group_library, GroupGrant, GroupLibraryResolution};
 pub use handle::{Db, Holder, Store, Tx};
 pub use identity::{
     administrator_initialized, authenticate_api_key, initialize_administrator, recovery_principal,
@@ -53,81 +29,7 @@ pub use identity::{
 };
 pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard};
-pub use mutation_authority::MutationProof;
-pub use objects::{
-    child_metadata, collection_counts, delete, key_strings, library_envelope, listing_snapshot,
-    objects, query_items, query_named, write, write_one, BatchFailure, BatchMetadata, BatchObject,
-    BatchOutcome, ListedObject, ObjectMutation, SingleObjectMutation, SingleObjectWrite,
-};
 pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
-pub use settings::{delete_settings, settings, write_settings, SettingsRefusal};
-pub(crate) use settings::{edit_setting, setting, SettingEdit, SettingEditResult};
-pub use tags::{collection_exists, delete_tags, tags};
-pub(super) use versions::version_map;
-pub use versions::{current_version, deleted};
-
-pub enum Outcome<T> {
-    Done(T),
-    Conflict(i64),
-    Denied,
-}
-
-pub struct TooMany(pub &'static str);
-
-pub fn child_types(data: &Value) -> Option<&'static [&'static str]> {
-    match data["itemType"].as_str() {
-        Some("attachment") => {
-            if data["linkMode"] == "linked_url"
-                || !matches!(
-                    data["contentType"].as_str(),
-                    Some("application/pdf" | "application/epub+zip" | "text/html")
-                )
-            {
-                return None;
-            }
-            Some(&["annotation"])
-        }
-        Some("note") => Some(&["attachment"]),
-        Some("annotation") => Some(&[]),
-        _ => Some(&["note", "attachment"]),
-    }
-}
-
-fn is_stored_file_attachment(value: &Value) -> bool {
-    value.get("itemType").and_then(Value::as_str) == Some("attachment")
-        && matches!(
-            value.get("linkMode").and_then(Value::as_str),
-            Some("imported_file" | "imported_url" | "embedded_image")
-        )
-}
-
-/// Caller holds the live mutation guard's exclusive library lock. Reserve a
-/// version only after authority validation, without taking earlier locks again.
-pub(super) async fn guarded_version(
-    conn: &mut sqlx::PgConnection,
-    library_id: LibraryId,
-    expected: Option<i64>,
-) -> sqlx::Result<Outcome<i64>> {
-    let current: i64 = sqlx::query("select version from library where id = $1")
-        .bind(library_id.get())
-        .fetch_one(&mut *conn)
-        .await?
-        .get("version");
-    if matches!(expected, Some(v) if v != current) {
-        return Ok(Outcome::Conflict(current));
-    }
-    Ok(Outcome::Done(advance_version(conn, library_id).await?))
-}
-
-async fn advance_version(
-    conn: &mut sqlx::PgConnection,
-    library_id: LibraryId,
-) -> sqlx::Result<i64> {
-    sqlx::query_scalar("update library set version = version + 1 where id = $1 returning version")
-        .bind(library_id.get())
-        .fetch_one(conn)
-        .await
-}
 
 pub(crate) async fn lock_startup(url: &str) -> sqlx::Result<Option<PgConnection>> {
     let mut connection = PgConnection::connect(url).await?;
@@ -233,19 +135,4 @@ pub(crate) async fn migrate(connection: &mut PgConnection) -> Result<(), SchemaE
         MIGRATOR.run(connection).await?;
     }
     Ok(())
-}
-
-pub(super) async fn no_change(
-    conn: &mut sqlx::PgConnection,
-    library_id: LibraryId,
-    expected: Option<i64>,
-) -> sqlx::Result<Outcome<i64>> {
-    let current: i64 = sqlx::query_scalar("select version from library where id=$1")
-        .bind(library_id.get())
-        .fetch_one(conn)
-        .await?;
-    Ok(match expected {
-        Some(v) if v != current => Outcome::Conflict(current),
-        _ => Outcome::Done(current),
-    })
 }

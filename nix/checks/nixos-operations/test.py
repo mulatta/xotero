@@ -1,19 +1,13 @@
-import base64
 import hashlib
-import io
 import json
 import math
 import re
 import shlex
-import zipfile
 from datetime import timedelta
 from time import perf_counter
-from urllib.parse import urlencode, urlsplit
 
 base = "http://localhost:8189"
 recovery = "recoverytoken"
-fixture_key = "RestoreOps23456789Ab"
-restore_read_key = "RestoreRead23456789Ab"
 migration_version = 1
 legacy_initial_checksum = (
     "0b2cb5a424dbba7403dc07cfc8a0a181472aea304bb87a496681b4589ee50f81ad"
@@ -38,46 +32,8 @@ init_args = (
     "--oidc-subject",
     "alice-subject",
 )
-
-
-def restored_pdf_fixture() -> bytes:
-    stream = b"BT /F1 16 Tf 30 100 Td (Restored fixture attachment) Tj ET\n"
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 160] "
-        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"endstream",
-    ]
-    pdf = bytearray(b"%PDF-1.4\n")
-    offsets = []
-    for number, contents in enumerate(objects, 1):
-        offsets.append(len(pdf))
-        pdf.extend(f"{number} 0 obj\n".encode() + contents + b"\nendobj\n")
-    xref = len(pdf)
-    size = len(objects) + 1
-    pdf.extend(f"xref\n0 {size}\n0000000000 65535 f \n".encode())
-    for offset in offsets:
-        pdf.extend(f"{offset:010d} 00000 n \n".encode())
-    pdf.extend(
-        f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-    )
-    return bytes(pdf)
-
-
-attachment = restored_pdf_fixture()
-before_replacement = b"%PDF-1.4\nBefore replacement\n"
-replacement = b"%PDF-1.4\nReplacement attachment\n"
-archive_content = b"Preserved compressed attachment\n"
-archive_stream = io.BytesIO()
-with zipfile.ZipFile(archive_stream, "w") as archive:
-    archive.writestr(zipfile.ZipInfo("preserved.txt"), archive_content)
-archive_bytes = archive_stream.getvalue()
-api_headers = "-H 'Zotero-API-Version: 3' -H 'Zotero-Schema-Version: 42'"
 passwords = {
     "alice": "alice restores the operations check",
-    "restore-outsider": "the outsider restores the operations check",
 }
 identity_tables = [
     "users",
@@ -226,68 +182,18 @@ def assert_port_closed():
 
 def http_code(path, token):
     return machine.succeed(
-        f"curl -s -o /dev/null -w '%{{http_code}}' {api_headers} "
+        f"curl -s -o /dev/null -w '%{{http_code}}' "
         f"-H 'Zotero-API-Key: {token}' {base}{path}"
     ).strip()
 
 
 def get_json(path, token):
     raw = machine.succeed(
-        f"curl -s -w '\\n%{{http_code}}' {api_headers} "
-        f"-H 'Zotero-API-Key: {token}' '{base}{path}'"
+        f"curl -s -w '\\n%{{http_code}}' -H 'Zotero-API-Key: {token}' '{base}{path}'"
     )
     body, _, status = raw.rpartition("\n")
     assert status == "200", f"GET {path} must return 200, got {status}: {body}"
     return json.loads(body)
-
-
-def signed_attachment(
-    bucket,
-    headers,
-    prefix="/users/101",
-    item="ATTACH22",
-    content=attachment,
-    *,
-    database=None,
-):
-    url = machine.succeed(
-        f"curl -fsS --max-time 10 {api_headers} {headers} "
-        f"{base}{prefix}/items/{item}/file/view/url"
-    ).strip()
-    target = urlsplit(url)
-    endpoint = "127.0.0.1:9000" if bucket == "zotero" else "restore:9000"
-    assert target.netloc == endpoint, target.netloc
-    blob_key = target.path.removeprefix(f"/{bucket}/")
-    assert re.fullmatch(r"[0-9a-f]{32}", blob_key), target.path
-    if database is None:
-        database = "restored_library" if bucket == "restored-library" else "xotero"
-    assert blob_key == psql(
-        f"select blob_key from file where item_key='{item}'", database
-    )
-    digest = machine.succeed(
-        f"curl -fsS --max-time 10 {shlex.quote(url)} -o /tmp/restored-attachment "
-        "&& sha256sum /tmp/restored-attachment"
-    ).split()[0]
-    assert digest == hashlib.sha256(content).hexdigest(), digest
-
-
-def set_password(username):
-    path = f"/tmp/{username}-password"
-    machine.succeed(
-        f"printf %s {shlex.quote(passwords[username])} > {path} "
-        f"&& chown xotero {path} && chmod 400 {path}"
-    )
-    status, output = run_with_database_env(
-        "XOTERO_DATABASE_URL",
-        "user",
-        "set-password",
-        "--username",
-        username,
-        "--password-file",
-        path,
-    )
-    assert status == 0, output
-    machine.succeed(f"rm {path}")
 
 
 def auth_post(path, body):
@@ -312,65 +218,6 @@ def log_in(username):
 
 def bearer(session):
     return f"-H 'Authorization: Bearer {session['accessToken']}'"
-
-
-def assert_token_refused(session, path):
-    head = machine.succeed(
-        f"curl -sS --max-time 10 -o /dev/null -D - {api_headers} {bearer(session)} "
-        f"{base}{path}"
-    ).lower()
-    assert head.startswith("http/1.1 401"), head
-    assert 'www-authenticate: bearer error="invalid_token"' in head, head
-    assert "location:" not in head, head
-
-
-def verify_restored_session(backed_up):
-    prefix = "/users/101"
-    for item, content in (
-        ("ATTACH22", attachment),
-        ("RSTZIP22", archive_bytes),
-        ("RSTRPL22", replacement),
-    ):
-        signed_attachment("restored-library", bearer(backed_up), prefix, item, content)
-        if item == "RSTZIP22":
-            digest = machine.succeed(
-                "unzip -p /tmp/restored-attachment preserved.txt "
-                "> /tmp/expanded-attachment && sha256sum /tmp/expanded-attachment"
-            ).split()[0]
-            assert digest == hashlib.sha256(archive_content).hexdigest(), digest
-    status, body = auth_post(
-        "/xotero/auth/refresh", {"refreshToken": backed_up["refreshToken"]}
-    )
-    assert status == "200", (status, body)
-    renewed = json.loads(body)
-    assert renewed["accessToken"] != backed_up["accessToken"], renewed
-    signed_attachment("restored-library", bearer(renewed), prefix)
-    fresh = log_in("alice")
-    for item, content in (
-        ("ATTACH22", attachment),
-        ("RSTZIP22", archive_bytes),
-        ("RSTRPL22", replacement),
-    ):
-        redirect = machine.succeed(
-            f"curl -sS --max-time 10 -o /dev/null -w '%{{http_code}}|%{{redirect_url}}' "
-            f"{api_headers} {bearer(fresh)} {base}{prefix}/items/{item}/file"
-        )
-        status, _, url = redirect.partition("|")
-        target = urlsplit(url)
-        assert status == "302", redirect
-        assert target.netloc == "restore:9000", target.netloc
-        assert target.path.startswith("/restored-library/"), target.path
-        digest = machine.succeed(
-            f"curl -fsS --max-time 10 {shlex.quote(url)} | sha256sum"
-        ).split()[0]
-        assert digest == hashlib.sha256(content).hexdigest(), item
-    forged = {"accessToken": "xoa" + "0" * 64}
-    assert_token_refused(forged, f"{prefix}/items/ATTACH22/file/view/url")
-    status, body = auth_post(
-        "/xotero/auth/logout", {"refreshToken": fresh["refreshToken"]}
-    )
-    assert status == "204", (status, body)
-    assert_token_refused(fresh, f"{prefix}/items/ATTACH22/file/view/url")
 
 
 def journal_cursor():
@@ -967,7 +814,7 @@ for outcome in ("completed", "expired"):
         )
         wait_for_user_lock("AccessExclusiveLock", "true")
         pending_request = (
-            f"curl -fsS --max-time 30 {api_headers} -H 'Zotero-API-Key: {recovery}' "
+            f"curl -fsS --max-time 30 -H 'Zotero-API-Key: {recovery}' "
             f"{base}/keys/current > {response}"
         )
         machine.succeed(
@@ -1032,7 +879,6 @@ with subtest("ordinary authenticated reads record serial and concurrent latency"
             str(concurrency),
             "--write-out",
             "%{filename_effective} %{http_code} %{time_total}\n",
-            *shlex.split(api_headers),
             "-H",
             f"Zotero-API-Key: {recovery}",
         ]
@@ -1119,7 +965,6 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
         "curl",
         "--silent",
         "--show-error",
-        *shlex.split(api_headers),
         "-H",
         f"Zotero-API-Key: {recovery}",
     ]
@@ -1332,7 +1177,7 @@ with subtest("a request behind a held lock answers 503 at the database deadline"
         cursor = journal_cursor()
         try:
             status, elapsed, size, retry_after = machine.succeed(
-                f"curl -sS --max-time 25 -o /dev/null {api_headers} "
+                f"curl -sS --max-time 25 -o /dev/null "
                 f"-H 'Zotero-API-Key: {recovery}' -w "
                 "'%{http_code} %{time_total} %{size_download} %header{retry-after}' "
                 f"{base}/keys/current"
@@ -1381,477 +1226,6 @@ with subtest("liveness stays up while readiness tracks dependencies"):
     expect_probes("204")
 
 
-def post_upload(authorization, content):
-    body = (
-        authorization["prefix"].encode() + content + authorization["suffix"].encode()
-    )
-    encoded = base64.b64encode(body).decode()
-    content_type = f"Content-Type: {authorization['contentType']}"
-    return machine.succeed(
-        f"printf %s {shlex.quote(encoded)} | base64 -d | "
-        f"curl -s -o /dev/null -w '%{{http_code}}' -H {shlex.quote(content_type)} "
-        f"--data-binary @- {shlex.quote(authorization['url'])}"
-    ).strip()
-
-
-def register_attachment(
-    item, filename, content, blob, *, compressed=False, replaces=None, stored=False
-):
-    path = f"{base}/users/101/items/{item}/file"
-    precondition = (
-        "If-None-Match: *"
-        if replaces is None
-        else f"If-Match: {hashlib.md5(replaces).hexdigest()}"
-    )
-    headers = f"{api_headers} -H 'Zotero-API-Key: {fixture_key}' -H {shlex.quote(precondition)}"
-    parameters = {
-        "md5": hashlib.md5(content).hexdigest(),
-        "filename": filename,
-        "filesize": len(blob),
-        "mtime": 1700000000000,
-    }
-    if compressed:
-        parameters.update(
-            zipMD5=hashlib.md5(blob).hexdigest(), zipFilename=f"{item}.zip"
-        )
-    authorization = json.loads(
-        machine.succeed(
-            f"curl -fsS {headers} -d {shlex.quote(urlencode(parameters))} {path}"
-        )
-    )
-    if stored:
-        assert authorization == {"exists": 1}, authorization
-        return
-    assert post_upload(authorization, blob) == "201", authorization
-    token = authorization["uploadKey"]
-    machine.succeed(f"curl -fsS {headers} -d {shlex.quote(f'upload={token}')} {path}")
-
-
-restore_outsider = "RestoreOutsider23456789"
-with subtest("the current schema stores sortable items and registered attachments"):
-    outsider_hash = hashlib.sha256(restore_outsider.encode()).hexdigest()
-    psql(
-        f"""insert into users (id, username, display_name)
-            values (4242, 'restore-outsider', 'Restore outsider');
-            insert into library (id, kind) values (4242, 'personal');
-            insert into personal_libraries (user_id, library_id) values (4242, 4242);
-            insert into external_identities (issuer, subject, user_id)
-            values ('https://id.example.test', 'restore-outsider-subject', 4242);
-            with inserted as (
-                insert into api_keys (token_hash, user_id, name)
-                values (decode('{outsider_hash}', 'hex'), 4242, 'restore outsider') returning id)
-            insert into api_key_user_permissions (api_key_id, library, notes, write, files)
-            select id, true, true, false, true from inserted"""
-    )
-    for token, write in ((fixture_key, True), (restore_read_key, False)):
-        token_hash = hashlib.sha256(token.encode()).hexdigest()
-        psql(
-            f"""with inserted as (
-                  insert into api_keys (token_hash, user_id, name)
-                  values (decode('{token_hash}', 'hex'), 101, 'restore fixture') returning id)
-                insert into api_key_user_permissions (api_key_id, library, notes, write, files)
-                select id, true, true, {write}, true from inserted"""
-        )
-    psql("update library set version = 12 where id = 1")
-    psql(
-        """insert into object (library_id, kind, key, version, data)
-           values (1, 'item', 'QPSITEM2', 11,
-                   '{"key":"QPSITEM2","version":11,"itemType":"book","title":"Preserved book",
-                     "creators":[{"creatorType":"editor","lastName":"Zulu"},{"creatorType":"author","name":"Able"}]}'),
-                  (1, 'item', 'BKSECND2', 11,
-                   '{"key":"BKSECND2","version":11,"itemType":"book","creators":[{"creatorType":"editor","lastName":"Moss"}]}'),
-                  (1, 'item', 'ATTACH22', 11,
-                   '{"key":"ATTACH22","version":11,"itemType":"attachment","linkMode":"imported_file","filename":"preserved.pdf"}');
-           insert into setting (library_id, key, version, value)
-           values (1, 'tagColors', 12, '[{"name":"kept","color":"#ff0000"}]');
-           insert into fulltext
-           (library_id, item_key, content, indexed_chars, total_chars,
-            indexed_pages, total_pages, version)
-           values (1, 'ATTACH22', 'preserved fulltext', 18, 18, 1, 1, 11);"""
-    )
-    register_attachment("ATTACH22", "preserved.pdf", attachment, attachment)
-    items = get_json("/users/101/items?itemKey=QPSITEM2", fixture_key)
-    assert [i["data"]["title"] for i in items] == ["Preserved book"], items
-    settings = get_json("/users/101/settings", recovery)
-    assert settings["tagColors"]["value"] == [{"name": "kept", "color": "#ff0000"}], (
-        settings
-    )
-    signed_attachment("zotero", f"-H 'Zotero-API-Key: {fixture_key}'")
-    assert (
-        get_json("/users/101/items/ATTACH22/fulltext", fixture_key)["content"]
-        == "preserved fulltext"
-    )
-
-with subtest("a signed attachment URL survives a temporary storage stall"):
-    blob_query = "select blob_key from file where item_key = 'ATTACH22'"
-    blob_before = psql(blob_query)
-    expect_probes("204")
-    machine.succeed("systemctl freeze rustfs.service")
-    try:
-        expect_probes("503")
-        url = machine.succeed(
-            f"curl -fsS --max-time 5 {api_headers} -H 'Zotero-API-Key: {fixture_key}' "
-            f"{base}/users/101/items/ATTACH22/file/view/url"
-        ).strip()
-        target = urlsplit(url)
-        assert target.netloc == "127.0.0.1:9000", target.netloc
-        assert target.path == f"/zotero/{blob_before}", target.path
-        status, _ = machine.execute(
-            f"curl -fsS --max-time 2 -o /dev/null {shlex.quote(url)}"
-        )
-        assert status == 28, status
-    finally:
-        machine.succeed("systemctl thaw rustfs.service")
-    expect_probes("204")
-    digest = machine.succeed(
-        f"curl -fsS --max-time 10 {shlex.quote(url)} -o /tmp/resumed-attachment "
-        "&& sha256sum /tmp/resumed-attachment"
-    ).split()[0]
-    assert digest == hashlib.sha256(attachment).hexdigest(), digest
-    assert psql(blob_query) == blob_before
-
-
-with subtest("creator sorting pages current items"):
-    keys = ["QPSITEM2", "BKSECND2", "ATTACH22"]
-    for direction, order in (("asc", keys), ("desc", keys[::-1])):
-        for start in (0, 2):
-            page = get_json(
-                f"/users/101/items?sort=creator&direction={direction}&limit=2&start={start}",
-                fixture_key,
-            )
-            assert [item["key"] for item in page] == order[start : start + 2], page
-
-
-with subtest("restored database and bucket serve registered attachment bytes"):
-    restore.start()
-    manifest_paths = (
-        "/users/101/items?sort=creator&direction=asc",
-        "/users/101/settings",
-        "/users/101/items/ATTACH22/fulltext",
-    )
-    psql(
-        """insert into object (library_id, kind, key, version, data)
-           values (1, 'item', 'RSTZIP22', 12, '{"key":"RSTZIP22","version":12,
-           "itemType":"attachment","linkMode":"imported_file","filename":"preserved.txt"}'),
-                  (1, 'item', 'RSTRPL22', 12, '{"key":"RSTRPL22","version":12,
-           "itemType":"attachment","linkMode":"imported_file","filename":"replacement.pdf"}'),
-                  (1, 'item', 'RSTRPDF2', 12, '{"key":"RSTRPDF2","version":12,
-           "itemType":"attachment","linkMode":"imported_file","title":"Restore viewer PDF",
-           "contentType":"application/pdf","filename":"viewer.pdf"}');"""
-    )
-    register_attachment("RSTRPDF2", "viewer.pdf", attachment, attachment, stored=True)
-    register_attachment(
-        "RSTZIP22", "preserved.txt", archive_content, archive_bytes, compressed=True
-    )
-    register_attachment(
-        "RSTRPL22", "replacement.pdf", before_replacement, before_replacement
-    )
-    register_attachment(
-        "RSTRPL22", "replacement.pdf", replacement, replacement, replaces=before_replacement
-    )
-    signed_attachment(
-        "zotero",
-        f"-H 'Zotero-API-Key: {fixture_key}'",
-        item="RSTRPL22",
-        content=replacement,
-    )
-    for username in passwords:
-        set_password(username)
-    backed_up = log_in("alice")
-    manifest = {path: get_json(path, fixture_key) for path in manifest_paths}
-    machine.succeed("systemctl stop xotero.service")
-    restore.wait_for_unit("rustfs.service")
-    machine.wait_until_succeeds("curl -s --max-time 2 -o /dev/null http://restore:9000")
-    restore_started = perf_counter()
-    recreate_database("restored_library")
-    machine.succeed("sudo -u xotero pg_dump -Fc xotero > /tmp/library.dump")
-    machine.succeed(
-        "sudo -u xotero pg_restore --exit-on-error -d restored_library /tmp/library.dump"
-    )
-    machine.succeed("aws s3 sync s3://zotero /tmp/library-blobs")
-    machine.fail("aws --endpoint-url http://restore:9000 s3 ls")
-    restore_aws = "env AWS_CONFIG_FILE=/etc/xotero-test/restore-aws-config aws"
-    machine.succeed(f"{restore_aws} s3 mb s3://restored-library")
-    web_origin = "https://localhost:8190"
-    api_origin = "https://localhost:8191"
-    reader_cors = {
-        "CORSRules": [
-            {
-                "AllowedOrigins": [web_origin],
-                "AllowedMethods": ["GET"],
-                "AllowedHeaders": ["Range"],
-                "ExposeHeaders": ["Content-Range"],
-            }
-        ]
-    }
-    machine.succeed(
-        f"{restore_aws} s3api put-bucket-cors --bucket restored-library "
-        f"--cors-configuration {shlex.quote(json.dumps(reader_cors))}"
-    )
-    machine.succeed(f"{restore_aws} s3 sync /tmp/library-blobs s3://restored-library")
-    original_tables, original_sequences = database_manifest("xotero")
-    restored_tables, restored_sequences = database_manifest("restored_library")
-    assert restored_tables == original_tables, (
-        set(original_tables) ^ set(restored_tables),
-        [
-            name
-            for name in original_tables
-            if original_tables[name] != restored_tables.get(name)
-        ],
-    )
-    assert restored_sequences == original_sequences
-
-    drop_in = "/run/systemd/system/xotero.service.d/restore.conf"
-    machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
-    restored_environment = (
-        "[Service]\n"
-        "Environment=XOTERO_DATABASE_URL=postgresql://xotero@localhost/restored_library"
-        "?host=/run/postgresql\n"
-        "Environment=XOTERO_S3_BUCKET=restored-library\n"
-        "Environment=XOTERO_S3_ENDPOINT=http://restore:9000\n"
-        "LoadCredential=restore-s3-access:/etc/xotero-test/restore-s3-access\n"
-        "LoadCredential=restore-s3-secret:/etc/xotero-test/restore-s3-secret\n"
-        "Environment=XOTERO_S3_ACCESS_KEY_FILE=%d/restore-s3-access\n"
-        "Environment=XOTERO_S3_SECRET_KEY_FILE=%d/restore-s3-secret\n"
-    )
-    machine.succeed(f"printf %s {shlex.quote(restored_environment)} > {drop_in}")
-    machine.succeed("systemctl daemon-reload")
-    start_xotero()
-    ready_seconds = perf_counter() - restore_started
-    assert migration_state("restored_library") == expected_state
-    assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
-    verify_restored_session(backed_up)
-    verified_seconds = perf_counter() - restore_started
-    for key, filename in (("RSTZIP22", "preserved.txt"), ("RSTRPL22", "replacement.pdf")):
-        data = get_json(f"/users/101/items/{key}", fixture_key)["data"]
-        assert (data["key"], data["filename"]) == (key, filename)
-    browser_files = [
-        (item, hashlib.sha256(content).hexdigest())
-        for item, content in (
-            ("ATTACH22", attachment),
-            ("RSTZIP22", archive_bytes),
-            ("RSTRPL22", replacement),
-        )
-    ]
-    assert get_json("/users/4242/items", restore_outsider) == []
-    for item in ("ATTACH22", "RSTZIP22"):
-        path = f"{base}/users/101/items/{item}/file/view/url"
-        denied = machine.succeed(
-            "curl -sS --max-time 10 -o /dev/null -w '%{http_code}|%{redirect_url}' "
-            f"{api_headers} -H 'Zotero-API-Key: {restore_outsider}' {path}"
-        )
-        assert denied == "403|", (item, denied)
-    assert {
-        path: get_json(path, restore_read_key) for path in manifest_paths
-    } == manifest
-    for token, expected in ((restore_read_key, "403"), (fixture_key, "200")):
-        status = machine.succeed(
-            f"curl -s -o /dev/null -w '%{{http_code}}' {api_headers} "
-            f"-H 'Zotero-API-Key: {token}' -X POST -d '[]' {base}/users/101/items"
-        ).strip()
-        assert status == expected, status
-
-    before = identity_snapshot("restored_library")
-    machine.succeed("systemctl restart xotero.service")
-    machine.wait_for_open_port(8189)
-    assert identity_snapshot("restored_library") == before
-    assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
-    signed_attachment("restored-library", f"-H 'Zotero-API-Key: {fixture_key}'")
-    backup_object_sizes = [
-        int(size)
-        for size in machine.succeed(
-            "find /tmp/library-blobs -type f -printf '%s\\n'"
-        ).split()
-    ]
-    dataset = {
-        "dump_bytes": int(machine.succeed("stat -c %s /tmp/library.dump")),
-        "object_count": len(backup_object_sizes),
-        "bucket_bytes": sum(backup_object_sizes),
-    }
-    print(
-        "O06_RESTORE "
-        + json.dumps(
-            {
-                "ready_seconds": round(ready_seconds, 6),
-                "verified_seconds": round(verified_seconds, 6),
-                "attachment_bytes": len(attachment),
-                "compressed_bytes": len(archive_bytes),
-                "replacement_bytes": len(replacement),
-                "dataset": dataset,
-            },
-            sort_keys=True,
-        ),
-        flush=True,
-    )
-    machine.succeed("systemctl stop xotero.service")
-    web_environment = shlex.quote(f"Environment=XOTERO_PUBLIC_URL={api_origin}\n")
-    machine.succeed(f"printf %s {web_environment} >> {drop_in}")
-    machine.succeed("systemctl daemon-reload")
-    start_xotero()
-    machine.succeed(
-        "install -d -m 750 -g nginx /run/operations-tls",
-        "openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=localhost "
-        "-addext subjectAltName=DNS:localhost "
-        "-keyout /run/operations-tls/key.pem -out /run/operations-tls/cert.pem",
-        "chgrp nginx /run/operations-tls/key.pem",
-        "chmod 640 /run/operations-tls/key.pem",
-    )
-    machine.succeed("systemctl start nginx.service")
-    machine.wait_for_open_port(8190)
-    machine.wait_for_open_port(8191)
-    browser_started = perf_counter()
-    machine.succeed(
-        shlex.join(
-            [
-                "python3",
-                "/etc/xotero-test/restored_library.py",
-                web_origin,
-                api_origin,
-                json.dumps(browser_files),
-                json.dumps(passwords),
-            ]
-        )
-    )
-    browser_finished = perf_counter()
-    journey_seconds = browser_finished - browser_started
-    object_sizes = json.loads(
-        machine.succeed(
-            f"{restore_aws} s3api list-objects-v2 --bucket restored-library "
-            "--query 'Contents[].Size' --output json"
-        )
-    )
-    machine.succeed(
-        f"{restore_aws} s3 sync s3://restored-library /tmp/restored-library-objects"
-    )
-    machine.succeed("diff -r -- /tmp/library-blobs /tmp/restored-library-objects")
-    print(
-        "O06_RESTORE_BROWSER "
-        + json.dumps(
-            {
-                "browser_verified_seconds": round(
-                    browser_finished - restore_started, 6
-                ),
-                "browser_journey_seconds": round(journey_seconds, 6),
-                "object_sizes_bytes": sorted(object_sizes),
-                "verified_object_copy": True,
-            },
-            sort_keys=True,
-        ),
-        flush=True,
-    )
-    ready_limit = 15
-    assert ready_seconds <= ready_limit, (
-        f"restore ready in {ready_seconds:.2f} s exceeds {ready_limit} s for {dataset}"
-    )
-    journey_limit = 25
-    assert journey_seconds <= journey_limit, (
-        f"restored browser journey in {journey_seconds:.2f} s exceeds "
-        f"{journey_limit} s for {dataset}"
-    )
-    machine.succeed("systemctl stop nginx.service xotero.service")
-    machine.succeed(f"rm {drop_in}")
-    machine.succeed("systemctl daemon-reload")
-
-
-with subtest("a newer backup leaves the original database and blobs intact"):
-    original_digest = machine.succeed("sha256sum /tmp/library.dump")
-    psql(
-        """with bumped as (update library set version = version + 1 where id = 1
-                            returning id, version)
-           insert into setting (library_id, key, version, value)
-           select id, 'restoreGeneration', version, '2'::jsonb from bumped""",
-        "restored_library",
-    )
-    machine.succeed("sudo -u xotero pg_dump -Fc restored_library > /tmp/library-next.dump")
-    recreate_database("newer_restore")
-    machine.succeed(
-        "sudo -u xotero pg_restore --exit-on-error -d newer_restore /tmp/library-next.dump"
-    )
-    witness = "select value from setting where library_id = 1 and key = 'restoreGeneration'"
-    assert psql(witness, "newer_restore") == "2"
-    assert psql(witness, "xotero") == ""
-    assert machine.succeed("sha256sum /tmp/library.dump") == original_digest
-
-    def backed_up_digest(directory, blob_key):
-        path = shlex.quote(f"{directory}/{blob_key}")
-        return machine.succeed(f"sha256sum {path}").split()[0]
-
-    preserved = {}
-    later_files = {}
-    for item, content in (
-        ("ATTACH22", attachment),
-        ("RSTRPDF2", attachment),
-        ("RSTZIP22", archive_bytes),
-        ("RSTRPL22", replacement),
-    ):
-        blob_key = psql(
-            f"select blob_key from file where item_key = '{item}'", "newer_restore"
-        )
-        digest = hashlib.sha256(content).hexdigest()
-        assert backed_up_digest("/tmp/library-blobs", blob_key) == digest
-        preserved[blob_key] = digest
-        later_files[item] = content
-    machine.succeed(
-        f"{restore_aws} s3 sync s3://restored-library /tmp/library-next-blobs"
-    )
-    for blob_key, digest in preserved.items():
-        assert backed_up_digest("/tmp/library-next-blobs", blob_key) == digest
-        assert backed_up_digest("/tmp/library-blobs", blob_key) == digest
-
-with subtest("the later backup boots with a separate bucket"):
-    later_bucket = "restored-library-next"
-    machine.succeed(f"{restore_aws} s3 mb s3://{later_bucket}")
-    machine.succeed(f"{restore_aws} s3 sync /tmp/library-next-blobs s3://{later_bucket}")
-    later_environment = restored_environment.replace(
-        "localhost/restored_library", "localhost/newer_restore"
-    ).replace("XOTERO_S3_BUCKET=restored-library", f"XOTERO_S3_BUCKET={later_bucket}")
-    machine.succeed(f"printf %s {shlex.quote(later_environment)} > {drop_in}")
-    machine.succeed("systemctl daemon-reload")
-    try:
-        start_xotero()
-        settings = get_json("/users/101/settings", fixture_key)
-        assert settings["restoreGeneration"]["value"] == 2
-        for item, content in later_files.items():
-            signed_attachment(
-                later_bucket,
-                f"-H 'Zotero-API-Key: {fixture_key}'",
-                item=item,
-                content=content,
-                database="newer_restore",
-            )
-    finally:
-        machine.succeed("systemctl stop xotero.service")
-        machine.succeed(f"rm {drop_in}")
-        machine.succeed("systemctl daemon-reload")
-    assert machine.succeed("sha256sum /tmp/library.dump") == original_digest
-
-with subtest("the earlier backup still boots after the later generation"):
-    recreate_database("earlier_restore")
-    machine.succeed(
-        "sudo -u xotero pg_restore --exit-on-error -d earlier_restore /tmp/library.dump"
-    )
-    earlier_environment = restored_environment.replace(
-        "localhost/restored_library", "localhost/earlier_restore"
-    )
-    machine.succeed(f"printf %s {shlex.quote(earlier_environment)} > {drop_in}")
-    machine.succeed("systemctl daemon-reload")
-    try:
-        start_xotero()
-        assert {path: get_json(path, fixture_key) for path in manifest_paths} == manifest
-        for item, content in later_files.items():
-            signed_attachment(
-                "restored-library",
-                f"-H 'Zotero-API-Key: {fixture_key}'",
-                item=item,
-                content=content,
-                database="earlier_restore",
-            )
-    finally:
-        machine.succeed("systemctl stop xotero.service")
-        machine.succeed(f"rm {drop_in}")
-        machine.succeed("systemctl daemon-reload")
-
-
 readonly_recovery = "recoveryreadonly"
 
 
@@ -1876,103 +1250,20 @@ def issue_database_key(session):
     return json.loads(created)["token"]
 
 
-def post_items(token, items):
-    version = psql("select version from library where id = 1")
-    result = json.loads(
-        machine.succeed(
-            f"curl -fsS {api_headers} -H 'Zotero-API-Key: {token}' "
-            f"-H 'Content-Type: application/json' "
-            f"-H 'If-Unmodified-Since-Version: {version}' "
-            f"--data {shlex.quote(json.dumps(items))} {base}/users/101/items"
-        )
-    )
-    assert set(result["successful"]) == {str(i) for i in range(len(items))}, result
-
-
-def create_attachment(token, item, filename):
-    post_items(
-        token,
-        [
-            {
-                "key": item,
-                "itemType": "attachment",
-                "linkMode": "imported_file",
-                "filename": filename,
-            }
-        ],
-    )
-
-
-def authorize_upload(token, item, filename, content):
-    parameters = {
-        "md5": hashlib.md5(content).hexdigest(),
-        "filename": filename,
-        "filesize": len(content),
-        "mtime": 1700000000000,
-    }
-    return json.loads(
-        machine.succeed(
-            f"curl -fsS {api_headers} -H 'Zotero-API-Key: {token}' "
-            f"-H 'If-None-Match: *' -d {shlex.quote(urlencode(parameters))} "
-            f"{base}/users/101/items/{item}/file"
-        )
-    )
-
-
-def register_status(token, item, upload):
-    return machine.succeed(
-        f"curl -s -o /dev/null -w '%{{http_code}}' {api_headers} "
-        f"-H 'Zotero-API-Key: {token}' -d 'upload={upload}' "
-        f"{base}/users/101/items/{item}/file"
-    ).strip()
-
-
-def body_admission_snapshot():
-    return psql(
-        """select json_build_array(
-               (select json_agg(l order by id) from library l),
-               (select json_agg(f order by library_id, item_key) from file f),
-               (select count(*) from object),
-               (select json_agg(p order by token_hash) from pending_uploads p)
-           )"""
-    )
-
-
 with subtest("module-configured keys carry their configured permissions"):
     start_xotero()
-    for token, write, status in (
-        (recovery, True, "200"),
-        (readonly_recovery, False, "403"),
-    ):
+    for token, write in ((recovery, True), (readonly_recovery, False)):
         access = get_json("/keys/current", token)["access"]
         assert access["groups"] == {"all": {"library": True, "write": write}}, access
         assert access["user"].get("write", False) == write, access
-        assert (
-            machine.succeed(
-                f"curl -s -o /dev/null -w '%{{http_code}}' {api_headers} "
-                f"-H 'Zotero-API-Key: {token}' -X POST -d '[]' {base}/users/101/items"
-            ).strip()
-            == status
-        )
 
 
 with subtest("unit journal keeps routing evidence without secrets or content"):
-    upload_marker = "XOTERO_JOURNAL_UPLOAD_SECRET_7F3C9A"
-    json_marker = "XOTERO_JOURNAL_JSON_SECRET_4D8E2B"
     cursor = journal_cursor()
 
     session = log_in("alice")
     database_key = issue_database_key(session)
-
-    create_attachment(database_key, "JRNLSEC2", "journal.bin")
-    authorization = authorize_upload(
-        database_key, "JRNLSEC2", "journal.bin", upload_marker.encode()
-    )
-    upload_token = authorization["uploadKey"]
-    assert post_upload(authorization, upload_marker.encode()) == "201"
-    post_items(
-        database_key, [{"key": "LGSEC223", "itemType": "book", "title": json_marker}]
-    )
+    assert http_code("/keys/current", database_key) == "200"
 
     machine.succeed("journalctl --sync")
     journal = machine.succeed("journalctl -u xotero.service -o cat --no-pager")
@@ -1981,10 +1272,7 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
         for label, secret in (
             ("access token", session["accessToken"]),
             ("refresh token", session["refreshToken"]),
-            ("upload token", upload_token),
             ("password", passwords["alice"]),
-            ("attachment body", upload_marker),
-            ("JSON body", json_marker),
             ("recovery key", recovery),
             ("read-only key", readonly_recovery),
             ("database API key", database_key),
@@ -1992,12 +1280,9 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
         if secret in journal
     ]
     assert not leaked, leaked
-    assert not [field for field in ("want_md5", "got_md5") if field in journal]
     routed = re.sub(r"\x1b\[[0-9;]*m", "", unit_journal(cursor)).splitlines()
     assert any(
-        "request" in line
-        and "method=POST" in line
-        and "path=/users/101/items/JRNLSEC2/file" in line
+        "request" in line and "method=POST" in line and "path=/xotero/me/keys" in line
         for line in routed
     ), routed
 
@@ -2009,10 +1294,6 @@ with subtest("drop-in key changes reach the deployed unit on restart"):
            insert into personal_libraries (user_id, library_id) select 202, id from created"""
     )
     database_key = issue_database_key(log_in("alice"))
-    create_attachment(recovery, "RCVR2222", "recovery.txt")
-    authorization = authorize_upload(recovery, "RCVR2222", "recovery.txt", b"hello")
-    pending = authorization["uploadKey"]
-    assert post_upload(authorization, b"hello") == "201"
     override = "/run/systemd/system/xotero.service.d/test-recovery.conf"
     machine.succeed("mkdir -p /run/systemd/system/xotero.service.d")
     try:
@@ -2026,9 +1307,6 @@ with subtest("drop-in key changes reach the deployed unit on restart"):
                 "systemctl daemon-reload"
             )
             restart_xotero()
-            before = body_admission_snapshot()
-            assert register_status(recovery, "RCVR2222", pending) == "403", mode
-            assert body_admission_snapshot() == before, mode
             if owner is None:
                 assert http_code("/keys/current", recovery) == "403", mode
             else:
@@ -2040,14 +1318,7 @@ with subtest("drop-in key changes reach the deployed unit on restart"):
     finally:
         machine.succeed(f"rm -f {override} && systemctl daemon-reload")
         restart_xotero()
-    assert register_status(recovery, "RCVR2222", pending) == "204"
-    assert (
-        machine.succeed(
-            f"curl -fsSL {api_headers} -H 'Zotero-API-Key: {recovery}' "
-            f"{base}/users/101/items/RCVR2222/file"
-        )
-        == "hello"
-    )
+    assert http_code("/keys/current", recovery) == "200"
 
 
 with subtest("failed migrations retry up to the start limit without listening"):

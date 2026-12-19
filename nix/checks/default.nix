@@ -5,18 +5,6 @@
   formatting,
 }:
 
-let
-  contractProofs = [
-    ../../contracts
-    ../../integration/tests
-    ../../xotero-model/schema.snapshot
-    ../../xotero-model/src/property.rs
-    ../../xotero-model/src/validation.rs
-    ./nixos-admin/web_admin.py
-    ./nixos-exports/driver.py
-    ./nixos-web-library/test.py
-  ];
-in
 {
   inherit formatting;
 
@@ -25,40 +13,12 @@ in
       closure = pkgs.closureInfo { rootPaths = [ xotero ]; };
     in
     pkgs.runCommand "xotero-backend-only-closure" { } ''
-      if grep -E '^/nix/store/[0-9a-z]{32}-(web-library|chromium|redis|valkey|xotero-stream-relay|stream-relay)(-|$)' \
+      if grep -E '^/nix/store/[0-9a-z]{32}-(chromium|redis|valkey|xotero-stream-relay|stream-relay)(-|$)' \
         ${closure}/store-paths; then
         exit 1
       fi
       cp ${closure}/store-paths "$out"
     '';
-
-  api-contracts =
-    pkgs.runCommand "xotero-api-contracts"
-      {
-        nativeBuildInputs = [
-          (pkgs.python3.withPackages (p: [
-            p.mypy
-            p.pydantic
-            p.pytest
-            p.typer
-          ]))
-        ];
-        src = pkgs.lib.fileset.toSource {
-          root = ../..;
-          fileset = pkgs.lib.fileset.unions contractProofs;
-        };
-      }
-      ''
-        cp -r "$src" source
-        chmod -R u+w source
-        cd source
-        export PYTHONDONTWRITEBYTECODE=1
-        python contracts/validate.py
-        mypy contracts/models.py contracts/wire.py contracts/fixtures.py contracts/validate.py
-        pytest -p no:cacheprovider contracts/test_validator.py contracts/test_wire.py -q
-        mkdir -p "$out"
-        cp contracts/data/*.json "$out/"
-      '';
 
   quint = pkgs.runCommand "xotero-quint" { nativeBuildInputs = [ pkgs.quint ]; } ''
     cp -r ${../../spec} spec
@@ -69,29 +29,6 @@ in
     echo '{"workers":4,"maxHeap":"-Xmx1G"}' > "$TMPDIR/tlc.json"
     for model in *.qnt; do
       quint typecheck "$model"
-    done
-    witnesses="readHappened libraryWriteCommitted objectWriteCommitted unchangedWrite staleView versionBound"
-    quint test versions_test.qnt --main versionsTestFixed --seed=1 --max-samples=100
-    quint run versions.qnt --main versionsFixed --invariant=noLostUpdate \
-      --witnesses $witnesses --seed=1 --max-steps=20 --max-samples=10000 > "$out/fixed-run.log" 2>&1 \
-      || { cat "$out/fixed-run.log"; exit 1; }
-    set -- $witnesses
-    test "$(grep -c 'was witnessed in [1-9]' "$out/fixed-run.log")" -eq $# \
-      || { grep -F 'was witnessed' "$out/fixed-run.log"; exit 1; }
-    quint verify versions.qnt --main versionsFixed --invariant=noLostUpdate \
-      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/fixed-tlc.log" 2>&1 \
-      || { cat "$out/fixed-tlc.log"; exit 1; }
-    # quint exits 1 for a parse error too, so match the failure itself.
-    for variant in NoPrecondition NoStamp; do
-      quint run versions.qnt --main "versions$variant" --invariant=noLostUpdate \
-        --seed=1 --max-steps=20 --max-samples=10000 > "$out/$variant-run.log" 2>&1 || true
-      grep -qF '[violation]' "$out/$variant-run.log"
-      quint verify versions.qnt --main "versions$variant" --invariant=noLostUpdate \
-        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$variant-tlc.log" 2>&1 || true
-      grep -qF 'found a counterexample' "$out/$variant-tlc.log"
-      quint test versions_test.qnt --main "versionsTest$variant" \
-        --seed=1 --max-samples=100 > "$out/$variant-test.log" 2>&1 || true
-      grep -qF 'versions_test::staleObjectTest failed' "$out/$variant-test.log"
     done
     quint test uploads_test.qnt --main uploads_test --seed=1 --max-samples=100
     quint test uploads_test.qnt --main attach_test --seed=1 --max-samples=100
@@ -124,6 +61,7 @@ in
     quint verify uploads.qnt --main uploadsAttachRestore --invariants $invariants \
       --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/AttachRestore-tlc.log" 2>&1 \
       || { cat "$out/AttachRestore-tlc.log"; exit 1; }
+    # quint exits 1 for a parse error too, so match the failure itself.
     while read -r variant invariant; do
       instance uploads "uploads$variant"
       quint verify uploads.qnt --main "uploads$variant" --invariant="$invariant" \
@@ -351,80 +289,36 @@ in
   nixos-install-config =
     assert import ./nixos-operations/install-config.nix { inherit inputs pkgs; };
     pkgs.runCommand "xotero-nixos-install-config" { } "touch $out";
-  integration = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
+  integration = pkgs.rustPlatform.buildRustPackage {
     pname = "xotero-integration";
     version = "0.0.0";
     src = pkgs.lib.fileset.toSource {
       root = ../..;
-      fileset = pkgs.lib.fileset.unions (
-        contractProofs
-        ++ [
-          ../../Cargo.lock
-          ../../Cargo.toml
-          ../../integration
-          ../../xotero/Cargo.toml
-          ../../xotero/src
-          ../../xotero-model/Cargo.toml
-          ../../xotero-model/build.rs
-          ../../xotero-model/schema.snapshot
-          ../../xotero-model/src
-        ]
-      );
+      fileset = pkgs.lib.fileset.unions [
+        ../../Cargo.lock
+        ../../Cargo.toml
+        ../../integration
+        ../../xotero/Cargo.toml
+        ../../xotero/src
+      ];
     };
     cargoLock.lockFile = ../../Cargo.lock;
     buildAndTestSubdir = "integration";
     nativeCheckInputs = [
       inputs.rustfs.packages.${pkgs.stdenv.hostPlatform.system}.rustfs
       pkgs.postgresql
-      (pkgs.python3.withPackages (p: [
-        p.pydantic
-        p.typer
-      ]))
     ];
     XOTERO_BIN = pkgs.lib.getExe xotero;
-    inherit (xotero) XOTERO_SCHEMA;
     checkPhase = ''
       cargoCheckHook 2>&1 | tee test.log
       sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' test.log | LC_ALL=C sort > passed.txt
-      python contracts/validate.py --passed passed.txt
     '';
     installPhase = ''
       mkdir -p "$out"
       cp passed.txt "$out/"
     '';
-    passthru.perf = finalAttrs.finalPackage.overrideAttrs {
-      pname = "xotero-integration-perf";
-      checkFlags = [
-        "--ignored"
-        "--test-threads=1"
-        "--nocapture"
-        "perf::"
-      ];
-      checkPhase = ''
-        cargoCheckHook 2>&1 | tee test.log
-      '';
-      installPhase = ''
-        mkdir -p "$out"
-        cp test.log "$out/"
-      '';
-    };
-  });
+  };
   nixos-admin = import ./nixos-admin { inherit inputs pkgs; };
   nixos-backend-boot = import ./nixos-backend-boot.nix { inherit inputs pkgs; };
-  nixos-exports = import ./nixos-exports { inherit inputs pkgs; };
   nixos-operations = import ./nixos-operations { inherit inputs pkgs; };
-  nixos-web-library =
-    let
-      test = import ./nixos-web-library { inherit inputs pkgs; };
-    in
-    test
-    // {
-      uploadTiming = import ./nixos-web-library/upload-timing.nix {
-        inherit (pkgs) lib;
-        inherit test;
-      };
-    };
-}
-// pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-  demo = inputs.self.nixosConfigurations.demo.config.system.build.toplevel;
 }

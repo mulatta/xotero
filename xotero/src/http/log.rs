@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 use axum::{
     body::HttpBody,
     extract::{MatchedPath, Request},
-    http::{HeaderValue, Method, StatusCode},
+    http::{Method, StatusCode},
     middleware::Next,
     response::Response,
 };
-use tracing::field::{display, DisplayValue};
+use tracing::field::display;
 
 use crate::domain::UserId;
 
@@ -31,8 +31,6 @@ struct RequestLine {
     method: Method,
     path: String,
     route: Option<MatchedPath>,
-    api_version: Option<HeaderValue>,
-    if_unmod: Option<HeaderValue>,
     started: Instant,
     pool_wait: Arc<AtomicU64>,
     account: Arc<OnceLock<UserId>>,
@@ -41,10 +39,6 @@ struct RequestLine {
 
 fn milliseconds(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 10_000.0).round() / 10.0
-}
-
-fn shown(value: Option<&HeaderValue>) -> Option<DisplayValue<&str>> {
-    value.and_then(|value| value.to_str().ok()).map(display)
 }
 
 impl Drop for RequestLine {
@@ -60,8 +54,6 @@ impl Drop for RequestLine {
             .account
             .get()
             .map_or_else(|| "none".to_owned(), |user| user.get().to_string());
-        let api_version = shown(self.api_version.as_ref());
-        let if_unmod = shown(self.if_unmod.as_ref());
         match &self.answered {
             Some((status, bytes)) => {
                 macro_rules! answered {
@@ -76,8 +68,6 @@ impl Drop for RequestLine {
                             bytes,
                             pool_wait_ms,
                             %account,
-                            api_version,
-                            if_unmod,
                             "request"
                         )
                     };
@@ -95,8 +85,6 @@ impl Drop for RequestLine {
                 duration_ms,
                 pool_wait_ms,
                 %account,
-                api_version,
-                if_unmod,
                 "request canceled"
             ),
         }
@@ -108,13 +96,10 @@ impl Drop for RequestLine {
 pub(crate) async fn request_log(request: Request, next: Next) -> Response {
     let pool_wait = Arc::new(AtomicU64::new(0));
     let account = Arc::new(OnceLock::new());
-    let headers = request.headers();
     let mut line = RequestLine {
         method: request.method().clone(),
         path: request.uri().path().to_owned(),
         route: request.extensions().get::<MatchedPath>().cloned(),
-        api_version: headers.get("zotero-api-version").cloned(),
-        if_unmod: headers.get("if-unmodified-since-version").cloned(),
         started: Instant::now(),
         pool_wait: Arc::clone(&pool_wait),
         account: Arc::clone(&account),

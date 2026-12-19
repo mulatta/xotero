@@ -2,9 +2,9 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
-use crate::support::ids::{ApiToken, Library};
+use crate::support::ids::ApiToken;
 use crate::support::seed;
-use crate::support::server::{Server, OWNER, OWNER_USERNAME};
+use crate::support::server::{Server, OWNER_USERNAME};
 use crate::support::sessions::password_session;
 
 const KEYS: &str = "/xotero/me/keys";
@@ -137,24 +137,24 @@ async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
     )
     .await;
     let (_, never, _) = issued(&api, issuer, &with_expiry("No expiry", Value::Null)).await;
-    let items = Library::User(OWNER).path("/items?format=versions&since=0");
-    let read = api.get(&items).key(&expired).send().await;
+    let read = api.get("/keys/current").key(&expired).send().await;
     assert_eq!(read.status, StatusCode::OK, "{read:?}");
 
     server.sql(&format!(
         "update api_keys set expires_at = now() - interval '1 second' where id = {expired_id}"
     ));
 
-    for path in [items.as_str(), "/keys/current"] {
-        let refused = api.get(path).key(&expired).send().await;
-        let revoked = api.get(path).key(&keys.revoked.token).send().await;
-        assert_eq!(revoked.status, StatusCode::FORBIDDEN, "{path}: {revoked:?}");
-        assert_eq!(
-            (refused.status, refused.body),
-            (revoked.status, revoked.body),
-            "{path}"
-        );
-    }
+    let refused = api.get("/keys/current").key(&expired).send().await;
+    let revoked = api
+        .get("/keys/current")
+        .key(&keys.revoked.token)
+        .send()
+        .await;
+    assert_eq!(revoked.status, StatusCode::FORBIDDEN, "{revoked:?}");
+    assert_eq!(
+        (refused.status, refused.body),
+        (revoked.status, revoked.body)
+    );
     let rows = listed(&api, issuer).await;
     let row = rows
         .iter()
@@ -164,7 +164,7 @@ async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
     assert_eq!(row["revokedAt"], Value::Null, "{row}");
 
     for token in [&never, &keys.owner.token] {
-        let read = api.get(&items).key(token).send().await;
+        let read = api.get("/keys/current").key(token).send().await;
         assert_eq!(read.status, StatusCode::OK, "{read:?}");
     }
 }

@@ -65,31 +65,10 @@
 
       overlays.default = import ./nix/packages;
 
-      nixosModules.web-library = ./nix/modules/nixos/web-library;
       nixosModules.xotero = ./nix/modules/nixos/xotero.nix;
       nixosModules.default = ./nix/modules/nixos/xotero.nix;
 
-      nixosConfigurations.demo = nixpkgs.lib.nixosSystem {
-        specialArgs = { inherit inputs; };
-        modules = [
-          ./nix/demo
-          { nixpkgs.hostPlatform = "x86_64-linux"; }
-        ];
-      };
-
-      packages = eachSystem (
-        { system, pkgs }:
-        lib.fix (final: self.overlays.default final pkgs)
-        // {
-          synthetic-library = pkgs.callPackage ./tools/synthetic-library {
-            inherit (self.packages.${system}) xotero;
-            inherit (inputs.rustfs.packages.${system}) rustfs;
-          };
-        }
-        // lib.optionalAttrs (system == "x86_64-linux") {
-          demo = self.nixosConfigurations.demo.config.system.build.vm;
-        }
-      );
+      packages = eachSystem ({ pkgs, ... }: lib.fix (final: self.overlays.default final pkgs));
 
       checks = eachSystem (
         { system, pkgs, ... }:
@@ -104,7 +83,6 @@
         { system, pkgs }: {
           default = import ./devshell.nix {
             inherit pkgs;
-            inherit (self.packages.${system}) zotero-schema;
             formatter = formatter.${system};
           };
         }

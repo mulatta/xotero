@@ -1,15 +1,12 @@
 mod app;
 mod config;
 mod domain;
-mod envelope;
 mod error;
 mod handlers;
 mod http;
 mod password;
-mod query;
 mod s3;
 mod store;
-mod stream;
 mod turns;
 
 use crate::app::{router, AppState};
@@ -18,17 +15,6 @@ use sqlx::Connection;
 use std::path::{Path, PathBuf};
 use std::{ffi::OsString, future::IntoFuture, sync::Arc, time::Duration};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer as _};
-
-use crate::handlers::files::{abandoned_upload_loop, queue_abandoned_uploads};
-
-pub(crate) fn upload_token() -> Option<String> {
-    use std::io::Read;
-    let mut buf = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .ok()?;
-    Some(buf.iter().map(|b| format!("{b:02x}")).collect())
-}
 
 #[derive(Debug, PartialEq)]
 struct OidcIdentity {
@@ -400,7 +386,6 @@ async fn run(command: Command) {
         std::process::exit(78);
     }
     let config = Arc::new(Config::from_env());
-    std::sync::LazyLock::force(&xotero_model::metadata::SCHEMA);
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
     let pool = config
         .database_pool
@@ -419,20 +404,9 @@ async fn run(command: Command) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
-    let stream = config.streaming.then(|| {
-        let stream = Arc::new(stream::Stream::new());
-        stream.start(config.database_url.clone());
-        stream
-    });
     let state = AppState {
-        stream: stream.clone(),
-        uploads: turns::Turns::new(config.upload_concurrency),
         request_bodies: Arc::new(tokio::sync::Semaphore::new(config.request_body_budget)),
         write_work: turns::Turns::new(http::middleware::WRITE_WORK_BUDGET),
-        exporter: config
-            .translation_addr
-            .map(crate::handlers::exports::Exporter::new)
-            .map(Arc::new),
         config,
         admission: Arc::new(http::admission::Admission::new(
             pool.options().get_acquire_timeout(),
@@ -477,13 +451,7 @@ async fn run(command: Command) {
         result = &mut server => result.expect("server run"),
         () = shutdown => {
             let _ = drain.send(());
-            let drain_stream = async {
-                if let Some(stream) = stream {
-                    stream.shutdown().await;
-                }
-            };
-            let drain_all = async { tokio::join!(server, drain_stream).0 };
-            match tokio::time::timeout(Duration::from_secs(20), drain_all).await {
+            match tokio::time::timeout(Duration::from_secs(20), server).await {
                 Ok(result) => result.expect("server run"),
                 Err(_) => {
                     tracing::error!("shutdown timed out while draining HTTP connections");
@@ -491,6 +459,19 @@ async fn run(command: Command) {
                 }
             }
         }
+    }
+}
+
+async fn queue_abandoned_uploads(store: &store::Store) {
+    if let Err(error) = store::queue_abandoned_uploads(store.on(store::Holder::Collector)).await {
+        tracing::warn!(%error, "queue abandoned uploads");
+    }
+}
+
+async fn abandoned_upload_loop(store: store::Store) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        queue_abandoned_uploads(&store).await;
     }
 }
 
@@ -725,69 +706,19 @@ mod command_tests {
 
 #[cfg(test)]
 mod middleware_tests {
-    use crate::http::validation::{
-        is_attachment_permission_path, is_group_discovery_path, path_group_data_id,
-    };
-
-    #[test]
-    fn attachment_permission_paths_match_exact_personal_and_group_routes() {
-        for path in [
-            "/users/101/items/ABCDEFGH/file",
-            "/users/101/items/ABCDEFGH/file/view/url",
-            "/groups/303/items/ABCDEFGH/file",
-            "/groups/303/items/ABCDEFGH/file/view/url",
-            "/groups/303/items/ABCDEFGI/file",
-            "/users/101/items/ATTACH22/file",
-            "/users/101/items/%41TTACH22/file",
-            "/groups/303/items/ABCDEFGO/file",
-            "/groups/303/items/ABCDEFG0/file",
-            "/groups/303/items/ABCDEFG1/file",
-            "/groups/303/items/ABC/file",
-            "/groups/303/items/abcdefgH/file",
-            "/users/101/items/bad!/file",
-        ] {
-            assert!(is_attachment_permission_path(path), "{path}");
-        }
-
-        for path in [
-            "/users/101/items/ABCDEFGH/filesuffix",
-            "/users/101/items/ABCDEFGH/file/view",
-            "/users/101/items/ABCDEFGH/file/view/url/extra",
-            "/users/101/items/ABCDEFGH/file/",
-            "/users/101/items/ABCDEFGH/file//view/url",
-            "/users/101/items/ABCDEFGH//file",
-            "/users/101/items//file",
-            "/users/101//items/ABCDEFGH/file",
-            "/users//items/ABCDEFGH/file",
-            "//users/101/items/ABCDEFGH/file",
-            "/users/0/items/ABCDEFGH/file",
-            "/groups/-303/items/ABCDEFGH/file",
-            "/groups/9223372036854775808/items/ABCDEFGH/file",
-            "groups/303/items/ABCDEFGH/file",
-        ] {
-            assert!(!is_attachment_permission_path(path), "{path}");
-        }
-    }
-
-    #[test]
-    fn group_permission_bypass_is_limited_to_discovery_routes() {
-        assert!(is_group_discovery_path("/groups/303"));
-        assert!(is_group_discovery_path("/users/101/groups"));
-        assert!(!is_group_discovery_path("/groups/303/items"));
-        assert!(!is_group_discovery_path("/admin/users/101/groups"));
-    }
+    use crate::http::validation::path_group_data_id;
 
     #[test]
     fn group_data_paths_resolve_only_nested_positive_ids() {
         assert_eq!(
-            path_group_data_id("/groups/303/items")
+            path_group_data_id("/groups/303/members")
                 .unwrap()
                 .map(|id| id.get()),
             Some(303)
         );
         assert_eq!(path_group_data_id("/groups/303").unwrap(), None);
-        assert_eq!(path_group_data_id("/users/303/items").unwrap(), None);
-        assert!(path_group_data_id("/groups/not-an-id/items").is_err());
-        assert!(path_group_data_id("/groups/0/items").is_err());
+        assert_eq!(path_group_data_id("/users/303/members").unwrap(), None);
+        assert!(path_group_data_id("/groups/not-an-id/members").is_err());
+        assert!(path_group_data_id("/groups/0/members").is_err());
     }
 }

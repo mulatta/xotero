@@ -1,10 +1,8 @@
-use sqlx::postgres::PgRow;
 use sqlx::Row;
 
 use super::Db;
 
 use crate::domain::{ApiKeyId, GroupId, LibraryAccess, LibraryId, Permissions, UserId};
-use crate::query::{Listing, Sort};
 
 pub struct GroupGrant {
     pub group_id: Option<GroupId>,
@@ -43,139 +41,6 @@ pub async fn api_key_group_grants(
             })
         })
         .collect::<sqlx::Result<Vec<_>>>()
-}
-
-pub struct GroupMetadata {
-    pub id: GroupId,
-    pub version: i64,
-    pub name: String,
-    pub description: String,
-    pub url: String,
-    pub group_type: String,
-    pub library_reading: String,
-    pub library_editing: String,
-    pub file_editing: String,
-    pub owner: i64,
-    pub role: String,
-    pub admins: Vec<i64>,
-    pub members: Vec<i64>,
-    pub created: String,
-    pub last_modified: String,
-    pub num_items: i64,
-}
-
-fn group_metadata_from_row(row: &PgRow) -> sqlx::Result<GroupMetadata> {
-    let raw_group_id = row.get::<i64, _>("id");
-    let id = GroupId::new(raw_group_id)
-        .ok_or_else(|| sqlx::Error::Protocol(format!("invalid group ID {raw_group_id}")))?;
-    Ok(GroupMetadata {
-        id,
-        version: row.get("version"),
-        name: row.get("name"),
-        description: row.get("description"),
-        url: row.get("url"),
-        group_type: row.get("type"),
-        library_reading: row.get("library_reading"),
-        library_editing: row.get("library_editing"),
-        file_editing: row.get("file_editing"),
-        owner: row.get("owner"),
-        role: row.get("role"),
-        admins: row.get("admins"),
-        members: row.get("members"),
-        created: row.get("created"),
-        last_modified: row.get("last_modified"),
-        num_items: row.get("num_items"),
-    })
-}
-
-const GROUP_METADATA_COLUMNS: &str = "\
-           g.id, g.version, g.name, g.description, g.url, g.type, \
-           g.library_reading, g.library_editing, g.file_editing, \
-           g.owner_user_id as owner, \
-           coalesce((select array_agg(gm.user_id order by gm.user_id) \
-                     from group_memberships gm \
-                     join users gu on gu.id = gm.user_id and gu.disabled_at is null \
-                     where gm.group_id = g.id and gm.role = 'admin'), '{}') as admins, \
-           coalesce((select array_agg(gm.user_id order by gm.user_id) \
-                     from group_memberships gm \
-                     join users gu on gu.id = gm.user_id and gu.disabled_at is null \
-                     where gm.group_id = g.id and gm.role = 'member'), '{}') as members, \
-           to_char(g.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created, \
-           to_char(g.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as last_modified, \
-           (select count(*) from object o \
-            where o.library_id = g.library_id and o.kind = 'item') as num_items";
-
-const VISIBLE_GROUPS: &str = "\
-    from groups g \
-    join group_memberships target_membership \
-      on target_membership.group_id = g.id and target_membership.user_id = $1 \
-    join users target_user \
-      on target_user.id = target_membership.user_id and target_user.disabled_at is null \
-    join group_memberships membership \
-      on membership.group_id = g.id and membership.user_id = $2 \
-    join users member_user \
-      on member_user.id = membership.user_id and member_user.disabled_at is null \
-    join users owner_user \
-      on owner_user.id = g.owner_user_id and owner_user.disabled_at is null \
-    where ( \
-        $3::boolean \
-        or exists (select 1 from api_key_all_groups_permissions ag \
-                   where ag.api_key_id = $4 and ag.library) \
-        or exists (select 1 from api_key_group_permissions eg \
-                   where eg.api_key_id = $4 and eg.group_id = g.id and eg.library) \
-    )";
-
-pub async fn groups_for_user(
-    db: Db<'_>,
-    target_user_id: UserId,
-    requesting_user_id: UserId,
-    api_key_id: Option<ApiKeyId>,
-    static_library_access: bool,
-    listing: &Listing,
-) -> sqlx::Result<(i64, Vec<GroupMetadata>)> {
-    let sort = match listing.sort {
-        Sort::DateAdded => "g.created_at",
-        Sort::Title => "lower(g.name)",
-        _ => "g.updated_at",
-    };
-    let direction = listing.direction.sql();
-    let order = format!("{sort} {direction}, g.id {direction}");
-    let query = format!(
-        "with visible as (\
-             select g.id, g.created_at, g.updated_at, g.name, membership.role {VISIBLE_GROUPS}\
-         ), page as (\
-             select g.id, g.role from visible g \
-             order by {order} limit nullif($5::bigint, 0) offset $6\
-         ) \
-         select totals.total, page.role, {GROUP_METADATA_COLUMNS} \
-         from (select count(*) as total from visible) totals \
-         left join page on true \
-         left join groups g on g.id = page.id \
-         order by {order}"
-    );
-    let rows = sqlx::query(&query)
-        .bind(target_user_id.get())
-        .bind(requesting_user_id.get())
-        .bind(static_library_access)
-        .bind(api_key_id.map(ApiKeyId::get))
-        .bind(listing.limit)
-        .bind(listing.start)
-        .fetch_all(&mut *db.acquire().await?)
-        .await?;
-    let total = rows[0].get("total");
-    let groups = rows
-        .iter()
-        .filter(|row| row.get::<Option<i64>, _>("id").is_some())
-        .map(group_metadata_from_row)
-        .collect::<sqlx::Result<_>>()?;
-    Ok((total, groups))
-}
-
-pub async fn active_user_exists(db: Db<'_>, user_id: UserId) -> sqlx::Result<bool> {
-    sqlx::query_scalar("select exists(select 1 from users where id = $1 and disabled_at is null)")
-        .bind(user_id.get())
-        .fetch_one(&mut *db.acquire().await?)
-        .await
 }
 
 pub enum GroupLibraryResolution {
@@ -279,24 +144,4 @@ pub(super) async fn resolve_group_library_with_grants<'e>(
         is_admin,
         file_write,
     }))
-}
-
-pub async fn group_for_user(
-    db: Db<'_>,
-    group_id: GroupId,
-    user_id: UserId,
-    api_key_id: Option<ApiKeyId>,
-    static_library_access: bool,
-) -> sqlx::Result<Option<GroupMetadata>> {
-    let query =
-        format!("select membership.role, {GROUP_METADATA_COLUMNS} {VISIBLE_GROUPS} and g.id = $5");
-    let row = sqlx::query(&query)
-        .bind(user_id.get())
-        .bind(user_id.get())
-        .bind(static_library_access)
-        .bind(api_key_id.map(ApiKeyId::get))
-        .bind(group_id.get())
-        .fetch_optional(&mut *db.acquire().await?)
-        .await?;
-    row.as_ref().map(group_metadata_from_row).transpose()
 }

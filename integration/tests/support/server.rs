@@ -8,9 +8,8 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::api::Api;
-use super::ids::{ApiToken, LibraryId, LibraryVersion, UserId};
+use super::ids::{ApiToken, LibraryId, UserId};
 use super::process::{NotReady, Probe, Process};
-use super::s3::Bucket;
 use super::services::{
     free_port, Services, Session, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY,
 };
@@ -26,16 +25,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ServerConfig {
     pub keys: Keys,
-    pub presign_ttl: Option<u32>,
     pub s3_endpoint: Option<String>,
     pub database_socket_dir: Option<PathBuf>,
     pub database_pool_limits: Option<DatabasePoolLimits>,
     pub database_timeouts: Option<DatabaseTimeouts>,
     pub upload_timeout: Option<u32>,
-    pub upload_concurrency: Option<u32>,
     pub request_body_budget_bytes: Option<usize>,
     pub send_stall_seconds: Option<u32>,
-    pub streaming: bool,
     pub ui_origins: Option<String>,
     pub public_url: Option<String>,
     pub one_cpu: bool,
@@ -80,16 +76,13 @@ impl ServerConfig {
     pub fn new(keys: Keys) -> Self {
         Self {
             keys,
-            presign_ttl: None,
             s3_endpoint: None,
             database_socket_dir: None,
             database_pool_limits: None,
             database_timeouts: None,
             upload_timeout: None,
-            upload_concurrency: None,
             request_body_budget_bytes: None,
             send_stall_seconds: None,
-            streaming: false,
             ui_origins: None,
             public_url: None,
             one_cpu: false,
@@ -134,23 +127,14 @@ impl ServerConfig {
             ("XOTERO_S3_SECRET_KEY", S3_SECRET_KEY.to_owned()),
             ("XOTERO_S3_PATH_STYLE", "true".to_owned()),
         ];
-        if let Some(ttl) = self.presign_ttl {
-            env.push(("XOTERO_S3_PRESIGN_TTL", ttl.to_string()));
-        }
         if let Some(seconds) = self.upload_timeout {
             env.push(("XOTERO_UPLOAD_TIMEOUT", seconds.to_string()));
-        }
-        if let Some(permits) = self.upload_concurrency {
-            env.push(("XOTERO_UPLOAD_CONCURRENCY", permits.to_string()));
         }
         if let Some(bytes) = self.request_body_budget_bytes {
             env.push(("XOTERO_REQUEST_BODY_BUDGET_BYTES", bytes.to_string()));
         }
         if let Some(seconds) = self.send_stall_seconds {
             env.push(("XOTERO_SEND_STALL_TIMEOUT_SECONDS", seconds.to_string()));
-        }
-        if self.streaming {
-            env.push(("XOTERO_STREAMING", "true".to_owned()));
         }
         if let Some(origins) = &self.ui_origins {
             env.push(("XOTERO_UI_ORIGINS", origins.clone()));
@@ -296,16 +280,8 @@ impl<'s> Server<'s> {
         }
     }
 
-    pub async fn terminate(self) -> ExitStatus {
-        self.process.terminate().await.status
-    }
-
     pub fn api(&self) -> Api {
         Api::new(self.public_url())
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.process.id()
     }
 
     pub fn public_url(&self) -> String {
@@ -336,34 +312,6 @@ impl<'s> Server<'s> {
 
     pub fn log(&self) -> String {
         self.process.log()
-    }
-
-    pub fn bucket_name(&self) -> &str {
-        &self.tenant.name
-    }
-
-    pub fn bucket(&self) -> Bucket {
-        Bucket::new(self.services.s3_endpoint(), &self.tenant.name)
-    }
-
-    pub fn collect_garbage(&self, config: &ServerConfig) -> Process {
-        Process::spawn(
-            xotero(self.services, &self.tenant, config, self.port).args([
-                "maintenance",
-                "gc",
-                "--once",
-            ]),
-            &self.tenant.dir.join("gc.log"),
-        )
-    }
-
-    pub fn sql_errors(&self, sqlstate: &str) -> Vec<String> {
-        self.services.sql_errors(&self.tenant.name, sqlstate)
-    }
-
-    pub fn library_version(&self, id: LibraryId) -> LibraryVersion {
-        let version = self.sql(&format!("select version from library where id = {id}"));
-        LibraryVersion::new(version.parse().expect("library version is an integer"))
     }
 
     async fn serve(
