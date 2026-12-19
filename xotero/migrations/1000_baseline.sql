@@ -377,7 +377,8 @@ CREATE TABLE public.cells (
     CONSTRAINT cells_field_nonempty CHECK ((field <> ''::text)),
     CONSTRAINT cells_kind_valid CHECK (((kind >= 0) AND (kind <= 5))),
     CONSTRAINT cells_number_positive CHECK ((number > 0))
-);
+)
+WITH (autovacuum_vacuum_scale_factor='0.02');
 
 CREATE TABLE public.outcomes (
     decided_ms bigint NOT NULL,
@@ -394,7 +395,8 @@ CREATE TABLE public.outcomes (
     CONSTRAINT outcomes_fingerprint_length CHECK ((octet_length(fingerprint) = 16)),
     CONSTRAINT outcomes_invalid_has_rule CHECK (((result = 4) = (rule IS NOT NULL))),
     CONSTRAINT outcomes_result_valid CHECK (((result >= 0) AND (result <= 5)))
-);
+)
+WITH (autovacuum_vacuum_scale_factor='0.02');
 
 CREATE TABLE public.pending_uploads (
     token_hash bytea NOT NULL,
