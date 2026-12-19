@@ -18,6 +18,21 @@ Run before every code commit:
 - treefmt/flake formatting check
 - shellcheck for changed scripts
 
+`checks.x86_64-linux.rust-dependencies` runs `cargo deny check advisories
+licenses` on the crates that the workspace builds, with [deny.toml](../deny.toml).
+It fails on a crate with an advisory in the pinned RustSec database, and on a
+license that `deny.toml` does not accept. The same check runs both parts on
+`nix/checks/rust-dependencies/refused`, which locks `smallvec` 1.6.0 and is
+under the GPL, and fails unless each part reports it.
+
+The build has no network, so the database is the flake input `advisory-db`.
+The check knows no advisory that is newer than this pin, and it cannot see a
+yanked version. `nix flake update advisory-db` moves the pin, and nothing in
+the repository runs it on a schedule. A license that only one crate needs is
+an exception for that crate in `deny.toml`.
+
+The client has no lock file yet. Task 1201 adds the check for it.
+
 For a documentation change, check changed paths, links and flake output names
 against source. Cite the check results for the revision
 that supports each runtime claim.
@@ -167,6 +182,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.quint`
+- `checks.x86_64-linux.rust-dependencies`
 
 Structure status:
 
