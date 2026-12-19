@@ -10,8 +10,8 @@ xotero is a self-hosted, multi-user reference manager. Task 1110 deleted the
 first generation, which served the public Zotero Web API. This file describes
 what is left: accounts, sessions, API keys, groups, the pool, the queues and the
 collector of the bucket. It also describes the first routes of the second
-generation, which store and read [library content](#library-content). No route
-stores or reads a file.
+generation, which store and read [library content](#library-content) and use
+the [translation server](#translation). No route stores or reads a file.
 
 ## Deployment model
 
@@ -26,6 +26,7 @@ browser or API client
     -> xotero on a loopback address
     -> PostgreSQL (metadata and state)
     -> S3-compatible object store (attachment bytes)
+    -> two translation processes on Unix sockets (optional)
 ```
 
 xotero owns accounts and login. The reverse proxy ends TLS and passes every
@@ -44,6 +45,7 @@ has signed in from the login lock.
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
 | `xotero/src/sync/`    | commands, their decision and the page of changes         |
+| `xotero/src/translation/` | the checked identifier, the mapping from Zotero's names and the client of the translation processes |
 | `xotero/migrations/`  | ordered SQL migrations                                   |
 | `nix/`                | package, NixOS module, checks and VM test scripts        |
 
@@ -370,6 +372,123 @@ rate the table took 115 MB for 500,000 rows with 0.02 and 128 MB with the
 default. The TOAST table of `cells`, which holds the long texts, keeps the
 default. Its size did not differ between the settings.
 
+## Translation
+
+Lookup, conversion and export use Zotero's translation server, which
+`pkgs.translation-server` builds at a pinned revision and which xotero
+treats as hostile. [API.md](API.md#lookup-conversion-and-export)
+holds the wire contract. A deployer may leave the translation server out,
+and the three routes then answer 503.
+
+### Two processes
+
+The NixOS option `services.xotero.translationServer.enable` starts the same
+program twice. One switch starts both.
+
+| | `xotero-translation-lookup` | `xotero-translation-files` |
+| --- | --- | --- |
+| Gets from xotero | One checked identifier | A file to convert, or the chosen fields of items |
+| Network | The internet. `IPAddressDeny` covers loopback, link-local and multicast addresses | None: `PrivateNetwork`, `IPAddressDeny=any` and `RestrictAddressFamilies=AF_UNIX` |
+| Database of xotero | Not on loopback, and `InaccessiblePaths` hides `/run/postgresql` | No network, and the same path rule |
+| Bucket of xotero | Not on loopback. No credential | No network. No credential |
+
+Both run as a `DynamicUser` with `ProtectSystem=strict`, `ProtectHome`,
+`PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`, no capabilities and no
+credential of xotero.
+
+Each process listens on a Unix socket that a systemd socket unit owns:
+`/run/xotero-translation/lookup.sock` and
+`/run/xotero-translation/files.sock`. The socket belongs to the user of
+xotero with mode 0600, so no other user and neither translation process can
+connect to it. systemd passes the socket as file descriptor 3, and the
+translation server takes it from `NODE_CONFIG` as `{"port": {"fd": 3}}`. A
+process starts at the first connection. A Unix socket is the transport
+because the process for files has no network at all, loopback included.
+
+xotero reads the two paths from `XOTERO_TRANSLATION_LOOKUP_SOCKET` and
+`XOTERO_TRANSLATION_FILES_SOCKET`. A route whose variable is not set answers
+503 with `translation_missing`.
+
+The process for lookups can still reach private address ranges such as
+`10.0.0.0/8`. A database or a bucket on another host of the local network
+is protected from it by its credential and the operator's firewall only.
+No memory limit is set on the two processes.
+
+### What crosses the boundary
+
+| Path | Contents | Reaches |
+| --- | --- | --- |
+| `xotero/src/translation/identifier.rs` | `Identifier`, the checked text of a DOI, ISBN, PMID or arXiv id | Nothing |
+| `xotero/src/translation/zotero.rs` | The mapping from Zotero's names, the parser of an answer, the items of an export | Nothing |
+| `xotero/src/translation/client.rs` | The two processes, their slots, the limits of size and time | The two sockets |
+| `xotero/src/handlers/translation.rs` | The statuses and the bodies | HTTP |
+| `read_items` in `xotero/src/store/sync.rs` | The cells of the items of an export | PostgreSQL |
+
+- **To the process for lookups.** `Identifier::parse` is the only way to
+  make an `Identifier`, and the function that sends a lookup takes an
+  `Identifier`. No form of an identifier can spell a URL, a host name or an
+  IP address, so the translation server never gets an address from a
+  client. The forms are also the ones in which the pinned translation
+  server reads the same identifier out of the text.
+- **To the process for files.** A conversion sends the bytes of the file.
+  An export sends the item type, the fields, the creators and the present
+  tags of each item, in Zotero's names.
+- **From either process.** xotero reads at most the limit of bytes and
+  waits at most the time limit. It follows no redirect and takes status 200
+  only. `zotero::parse` reads the answer into typed structs with a limit on
+  the number of entries, and builds no general JSON tree. It then maps each
+  name through the tables and checks each value with the rules of
+  `item.create` in `sync/schema.rs`. One name that the tables lack, or one
+  value above a limit, refuses the whole answer.
+
+A request carries `Content-Type` and the body and no credential. xotero
+opens a new connection for each request to a translation process.
+
+### The mapping from Zotero's names
+
+[ADR 1003](adr/1003-own-item-schema.md) keeps xotero's list of types and
+fields apart from Zotero's and asks for a mapping. `zotero.rs` holds it as
+four tables, written by hand.
+
+- `ITEM_TYPES` maps each of Zotero's item types to one of the 14 types.
+- `FIELDS` maps a Zotero field to a field of xotero, and `DROPPED` lists the
+  Zotero fields that have none.
+- `ROLES` maps each creator type to one of the four roles.
+- `SHAPES` gives, for each of the 14 types, the Zotero type that an export
+  sends, the creator type of an author, and the Zotero name of each field
+  that this Zotero type has.
+
+The tables cover version 44 of Zotero's schema, which the pinned
+translation server brings. Nothing in the repository compares the tables
+with that schema. When the pin moves, a new name of the schema refuses the
+answers that hold it until the tables follow.
+
+An export needs the name of the type, because the pinned RIS translator
+ignores a base name such as `publisher` on a thesis. A field that the Zotero
+type lacks is left out, which is how an export leaves out a field that the
+type of the item does not use.
+
+### Slots
+
+`Translation` in `client.rs` holds one set of turns with two slots for each
+process. `lookup_slot` and `files_slot` wait for a slot and return a
+`LookupSlot` or a `FilesSlot`. Only these types have the methods that send
+a request, so no request leaves without a slot, and an identifier cannot go
+to the process for files.
+
+A request takes its slot after its credential is checked and its body is
+read, and before it reads the database. Waiting requests take turns by
+account, in the order of arrival within an account, as writes of a library
+do. A request that waits holds its body and nothing else. After the acquire
+timeout it gets 503 with `Retry-After: 1`. The slot goes back when the
+answer is read or refused, and when the time limit ends the request. The
+translation server may still work on a request whose time is up. The number
+of waiting requests has no limit.
+
+An export is a `POST` under a library and is still no write. The
+middleware does not admit it to the write queue, so an export does not hold
+up the commands of its account.
+
 ## Attachments
 
 Bytes live in object storage. No route stores or serves a file since the Zotero
@@ -464,6 +583,9 @@ NixOS module option.
 | A connection whose socket accepts no response bytes, then closed with a warning | 300 s | `XOTERO_SEND_STALL_TIMEOUT_SECONDS` (`sendStallTimeoutSeconds`) |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
 | Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
+| Requests that one translation process serves at once | 2 for the process for lookups and 2 for the process for files | Fixed |
+| A lookup, a conversion or an export waits for a slot of its translation process | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
+| A translation process answers in full | 30 s, then 504 | `XOTERO_TRANSLATION_TIMEOUT_SECONDS` (`translationServer.timeoutSeconds`) |
 | Working memory of data API writes, taken as four times the decoded body once the body is complete and given back when the handler returns | 1 GiB, four times the 256 MiB body limit. A write waits for the acquire timeout, then 503 with `Retry-After: 1` | Fixed |
 
 On Linux with glibc the server fixes malloc's mmap threshold at 128 KiB when

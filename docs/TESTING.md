@@ -92,6 +92,8 @@ The test files under `integration/tests/` cover these API areas:
   not go back across a restart of the server
 - `traces.rs` and `rules.rs`: the traces and the rules of the
   [sync model](#the-sync-model-against-the-server)
+- `translation.rs`: lookup, conversion and export against a
+  [fake translation server](#the-fake-translation-server)
 - `sessions.rs`, `session_credential.rs`, `session_keys.rs`,
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
   logout and the login lock, every way a session ends, and the key, group,
@@ -190,6 +192,50 @@ of the clock is also what the server sees after its clock went back, which
 `the_time_of_the_server_never_goes_back_across_a_restart` and the trace
 `clockBackTest` use.
 
+##### The fake translation server
+
+The sandbox has no network, and no test may ask a real lookup service. So
+`translation.rs` runs xotero against a fake translation server that the
+test controls. `Fake` in `support/translator.rs` listens on a Unix socket,
+records each request and writes the bytes that the test chose: a whole
+answer, an answer after a delay, an answer that waits until the test
+releases it, or a head followed by pieces without end. The test passes the
+path of the socket to xotero in `XOTERO_TRANSLATION_LOOKUP_SOCKET` or
+`XOTERO_TRANSLATION_FILES_SOCKET`.
+
+The tests cover these cases.
+
+- What leaves xotero. A lookup sends the identifier, a conversion the file
+  and an export the fields of the items, each with `Content-Type` and no
+  other header of its own. A lookup never reaches the process for files,
+  and a conversion or an export never reaches the process for lookups. The
+  values of a lookup are sent back as an `item.create`, which is `applied`.
+- Identifiers that are addresses: a URL, an IP address, a host, a host with
+  a port and a DOI that hides a URL. Each gets `400`, and the fake got no
+  request.
+- Hostile answers: too large by its declared length, too large as it is
+  read, without end, too slow, no JSON, another shape, an unknown field, an
+  unknown item type or creator type, a value over a limit, a redirect,
+  another status, an answer that breaks off and one that is not HTTP. The
+  test of the redirect checks that the fake got no second request.
+- Slots. Two lookups that the fake holds take both slots. A third lookup
+  does not reach the fake until one of them ends. With an acquire timeout
+  of one second it gets `503` with `Retry-After`. A conversion is served
+  while both slots for lookups are taken.
+- An export: a record of another library, a note, a purged item and an
+  unknown ID are left out, a library out of reach is `404`, more than 500
+  records and more than 4 MiB of values are `413`, and two exports in
+  flight do not hold up a command of the same account.
+- A route without its translation process, with no socket set and with a
+  socket that nothing listens on.
+
+`xotero/src/translation/` has unit tests for the forms of an identifier
+and for the mapping from Zotero's names, which `cargo test` runs. One of
+them checks that every name of xotero in the mapping is a name of
+`sync/schema.rs`. Nothing in the repository compares the mapping with
+Zotero's schema, and nothing removes a rule of the boundary to prove that
+its test fails.
+
 #### NixOS VM checks
 
 A VM check covers behavior that only a deployment shows:
@@ -211,6 +257,21 @@ The server VMs check:
     without a manual service start
   - readiness returns `204` with local PostgreSQL and a provisioned RustFS
     bucket; this check does not cover TLS or login
+- `checks.x86_64-linux.nixos-translation`
+  - xotero converts a RIS file and exports the item as RIS and as BibTeX
+    through the real translation processes, which the module starts from
+    their sockets
+  - the sockets belong to the user of xotero with mode 0600, and another
+    user cannot connect
+  - a probe that runs with the service settings of the process for files
+    opens no connection to a second machine, to PostgreSQL by socket or by
+    TCP, or to the bucket
+  - a probe with the settings of the process for lookups reaches the second
+    machine and neither PostgreSQL nor the bucket
+  - the same probe without the settings reaches all four, so a closed
+    result comes from the settings
+  - the check sends no lookup. A lookup of the real translation server
+    asks services on the internet
 - `checks.x86_64-linux.nixos-operations`
   - `xotero migrate` installs the current schema without opening a listener
     or creating identity rows. It supports reruns and exits 2 for unknown arguments.
@@ -283,6 +344,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-backend-boot`
 - `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-operations`
+- `checks.x86_64-linux.nixos-translation`
 - `checks.x86_64-linux.quint`
 - `checks.x86_64-linux.rust-dependencies`
 

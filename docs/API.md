@@ -4,8 +4,9 @@ This reference describes the HTTP API that is left after task 1110 deleted
 the Zotero Web API: authentication, login sessions, the account routes, group
 management and instance administration. [API-NEXT.md](API-NEXT.md) drafts the
 API of the second generation. Of its routes the server has
-[`GET /v1/libraries`](#libraries-of-a-credential) and the three routes for
-the [records of a library](#records-of-a-library) so far.
+[`GET /v1/libraries`](#libraries-of-a-credential), the three routes for
+the [records of a library](#records-of-a-library) and the three routes for
+[lookup, conversion and export](#lookup-conversion-and-export) so far.
 
 Every ID of a user, a library, a group, an API key and a session is a random
 UUID. JSON carries it as a string and a path as one segment, in lowercase
@@ -33,7 +34,7 @@ removal of recovery keys is an
 
 | Routes | Access token | API key |
 | --- | --- | --- |
-| `/v1/libraries` and below | Accepted. | Accepted. |
+| `/v1` and below | Accepted. | Accepted. |
 | `/xotero/me/keys` except `current`, `/xotero/groups` and `/xotero/admin` | Accepted. `/xotero/admin` also requires an instance administrator. | Refused. |
 | `/xotero/me/sessions` and `/xotero/me/password` | Accepted. | Refused. |
 | `DELETE /xotero/me/keys/current` | Refused. | Accepted. The key revokes itself. |
@@ -44,7 +45,7 @@ issue one that does not.
 Matched routes refuse a credential as follows. Unmatched paths return `404`
 whatever the credential.
 
-| Case | `/v1/libraries` and below | `/xotero/me/keys` except `current` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
+| Case | `/v1` and below | `/xotero/me/keys` except `current` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
 | --- | --- | --- | --- | --- |
 | No credential | `403` with the body `invalid API key` | `401` | `401` | `401` with `WWW-Authenticate: Bearer` |
 | An API key | Accepted | `403` | `401` | `403` |
@@ -59,7 +60,7 @@ change. A client that receives the `invalid_token` challenge refreshes the
 session and repeats the request. A session that was ended with an
 [order to delete the copy](#sessions-and-password) gets a `401` with a code.
 
-On `/v1/libraries` and below a Bearer credential must be one or more ASCII
+On `/v1` and below a Bearer credential must be one or more ASCII
 letters and digits. Another value returns `400` with the body
 `Invalid Authorization header format`. An `Authorization` header with
 another scheme counts as no credential.
@@ -540,11 +541,195 @@ These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
   account routes under `/v1`.
 - `xotero restored`, which writes a new epoch after a restore. Nothing in
   the server writes a new epoch until task 1119.
-- Lookup, conversion and export, which are task 1115.
 - A settled list of item types and fields. The
   [lists above](#fields-and-values) are a first list.
 - The time of the library in `Date` on an answer other than `200`.
   API-NEXT.md lets a client take the time from any answer.
+
+## Lookup, conversion and export
+
+Three routes use the translation server, which a deployment may leave out.
+A client never reaches the translation server itself.
+
+| Request | Response |
+| --- | --- |
+| `POST /v1/lookup` | `200` with the [items](#items-of-an-answer) that an identifier names. |
+| `POST /v1/convert` | `200` with the [items](#items-of-an-answer) of a RIS or BibTeX file. |
+| `POST /v1/libraries/<library>/export` | `200` with a RIS or BibTeX file of items of the library. |
+
+Two translation processes serve the routes. The process for lookups gets
+the identifier and nothing else. It asks services on the internet, so these
+services learn the identifier and the address of the server. The process for
+files gets the file to convert, or the fields of the items to export, and
+has no network. Neither process gets a credential. xotero stores nothing of
+a lookup or a conversion.
+
+A lookup and a conversion need a credential and no library. Any access
+token or API key is accepted. An export needs a credential that reaches the
+library, with or without `write`.
+
+### Lookup
+
+`POST /v1/lookup` takes a JSON object with `identifier` and no other key.
+
+```json
+{"identifier": "10.1234/example.5678"}
+```
+
+The server accepts a text in one of four forms. It refuses every other text
+with `400` and `{"code":"identifier"}` before it asks the translation
+process.
+
+| Form | Rule |
+| --- | --- |
+| DOI | `10.`, then 4 to 9 digits, then `/`, then a suffix of at most 200 bytes. The suffix takes ASCII letters, digits and `-._;()/:<>[]+`. No part between two slashes is empty, `.` or `..`. The suffix has no `:/` and does not end in `.`. |
+| ISBN | 10 characters with a valid check digit, or 13 digits that start with `978` or `979` with a valid check digit. No hyphens. |
+| PMID | 1 to 9 digits. The first digit is not `0`. |
+| arXiv id | `YYMM.NNNN` or `YYMM.NNNNN` with a month from `01` to `12`, and optionally `v` with 1 to 3 digits. |
+
+A URL, a host name and an IP address have none of these forms. Neither has
+a DOI with a prefix such as `doi:`, a DOI address such as
+`https://doi.org/10.1234/example.5678`, a DOI whose prefix has a second dot,
+or an arXiv id from before April 2007 such as `hep-th/9901001`. The client
+removes hyphens and prefixes before it sends the text.
+
+The server passes the text on as it is. When the translation process finds
+nothing, the answer is `200` with an empty list.
+
+### Items of an answer
+
+A lookup and a conversion answer with the same body.
+
+```json
+{
+  "items": [
+    {
+      "values": {
+        "type": "article",
+        "title": "A made-up title",
+        "publication": "Journal of Examples",
+        "creators": [{"role": "author", "family": "Doe", "given": "Jane"}]
+      },
+      "tags": ["first tag"],
+      "notes": ["<p>A note of the entry</p>"]
+    }
+  ]
+}
+```
+
+- `values` holds the [fields and values](#fields-and-values) of an item. A
+  client can send it as the `values` of `item.create`. Every value is within
+  the [limits](#limits) of a command.
+- `tags` holds the names of tags, each once. A client sends one `item.tag`
+  for each.
+- `notes` holds the texts of notes as HTML. A client sends one
+  `note.create` for each, with the item as `parent`, and sanitizes the text
+  as it does for any note.
+
+The translation server answers in Zotero's names. xotero maps each item
+type to one of its own types, each creator type to one of its four roles,
+and each field to one of its own fields. The mapping loses detail. A Zotero
+type without a counterpart becomes `document`, `report`, `chapter`,
+`article` or `webpage`. A creator type without a counterpart becomes
+`author` when it is the first creator type of its item type, and
+`contributor` otherwise. A field without a counterpart, such as
+`libraryCatalog`, is dropped, and so are files that the translation server
+names.
+
+xotero refuses an answer as a whole when one part of it breaks a rule. The
+[answers to a whole request](#answers-of-the-three-routes) list the rules.
+
+### Conversion
+
+`POST /v1/convert` takes the file as its body, in UTF-8 and at most 1 MiB
+after decoding when it is sent with gzip. xotero ignores `Content-Type`. A
+body that is empty or is not UTF-8 gets `400` with `{"code":"malformed"}`,
+and a larger body gets `413`.
+
+xotero passes the file on as it is and does not check that it is RIS or
+BibTeX. The translation server answers its status `500` both for a file
+that it cannot read and for a fault of its own, so both get `502` with the
+rule `status`. A file with one value above a limit is refused as a whole,
+with the rule `limit`.
+
+### Export
+
+`POST /v1/libraries/<library>/export` takes a JSON object with `records`
+and `format` and no other key.
+
+```json
+{
+  "records": ["01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03"],
+  "format": "ris"
+}
+```
+
+- `records` holds at most 500 record IDs. A repeated ID counts once.
+- `format` is `ris` or `bibtex`.
+
+The answer is the file, as `text/plain; charset=utf-8`. The items appear in
+the order of `records`. The server reads the items in one snapshot of the
+library. It leaves out an ID that names no item of this library: a note, a
+collection, a purged item, an unknown ID, or a record of another library.
+An item in the trash is exported. When no ID names an item, the answer is
+`200` with an empty body, and the translation process is not asked.
+
+The translation process gets these parts of each item and nothing else: the
+item type, the fields that the item type has in Zotero, the creators, and
+the tags that are present. A field that the Zotero type lacks, such as
+`institution` on an article, is left out. Notes, files, links, collections,
+the trash state, record IDs and account IDs are not sent.
+
+### Limits of the three routes
+
+| Limit | Value | Past the limit |
+| --- | --- | --- |
+| Body of a lookup | 1 KiB | `413` |
+| File to convert | 1 MiB | `413` |
+| Body of an export | 64 KiB | `413` |
+| Records of an export | 500 | `413` |
+| Stored values of the items of an export, in their JSON form | 4 MiB | `413` |
+| Answer of the translation process to a lookup | 1 MiB | `502` with the rule `size` |
+| Answer of the translation process to a conversion or an export | 16 MiB | `502` with the rule `size` |
+| Items, notes, fields, creators and tags in an answer, counted together | 200,000 | `502` with the rule `size` |
+| A value in an answer | The [limits](#limits) of a command | `502` with the rule `limit` |
+| Time for the translation process to answer in full | 30 s | `504` |
+| Requests that a translation process serves at once | 2 | The request waits |
+| Wait for a translation process | 30 s | `503` with `Retry-After: 1` |
+
+Each translation process serves two requests at once. A third request
+waits. Waiting requests take turns by account, in the order of their
+arrival within an account. xotero sets no limit on the requests or the bytes
+of an account.
+
+### Answers of the three routes
+
+| Status | Body | Cause |
+| --- | --- | --- |
+| `400` | `{"code":"malformed"}` | The body of a lookup or an export is not JSON, lacks a key or has another key. A record ID is no UUID, or `format` is neither `ris` nor `bibtex`. The file to convert is empty or is not UTF-8. |
+| `400` | `{"code":"identifier"}` | The text has none of the four [forms](#lookup). |
+| `404` | Empty | The library of an export is unknown, or the credential does not reach it. |
+| `413` | Empty | The request is over one of the first five [limits](#limits-of-the-three-routes). |
+| `502` | `{"code":"translation_refused","rule":"<rule>"}` | xotero refused the answer of the translation process. The table below lists the rules. |
+| `503` | `{"code":"translation_missing"}` | The deployment has no translation process for this route, or the process does not accept connections. The answer has no `Retry-After`. |
+| `503` | `{"code":"translation_busy"}` | The request waited 30 seconds for the translation process, with `Retry-After: 1`. |
+| `504` | `{"code":"translation_slow"}` | The translation process did not answer in full within 30 seconds. |
+
+The refusals of a credential are those of
+[authentication](#authentication), and the
+[common cases](#responses-common-to-every-request) apply too. A deployer
+can change the 30 seconds for an answer.
+
+| Rule | The answer of the translation process |
+| --- | --- |
+| `status` | Has another status than `200`. A redirect is one, and xotero does not follow it. A lookup takes `501` as "nothing found". |
+| `broken` | Breaks off, or is not HTTP. |
+| `size` | Is larger than its limit, or holds more entries than the limit. |
+| `json` | Is not JSON. |
+| `shape` | Is JSON of another shape: no list, an item without a type, a value that is no text, a creator or a tag with another key, a note without its item, two fields that map to one field. An exported file that is not UTF-8 has this rule too. |
+| `field` | Names a field that the mapping does not know. |
+| `type` | Names an item type or a creator type that the mapping does not know. |
+| `limit` | Holds a value above a [limit](#limits) of a command. |
 
 ## Login sessions
 
@@ -925,7 +1110,7 @@ missing credential or role.
 ## Browser clients
 
 A page on any origin can call xotero with a header credential.
-`/v1/libraries` and below, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
+`/v1` and below, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
 and the refresh, logout and token routes answer CORS preflights and send
 these headers.
 
@@ -950,7 +1135,7 @@ the account page send no CORS headers. A page on another origin cannot call
 them.
 
 A response to a request that a login session authenticated carries
-`Cache-Control: no-store` on `/v1/libraries` and below, for successes and
+`Cache-Control: no-store` on `/v1` and below, for successes and
 refusals. Every response of `/xotero/me`, `/xotero/groups` and
 `/xotero/admin` carries it.
 

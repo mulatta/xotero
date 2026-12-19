@@ -42,7 +42,7 @@ The [API contract](docs/API.md) describes current behavior.
 | --- | --- |
 | `packages.<system>.xotero` | Server binary |
 | `nixosModules.xotero` | systemd service, local PostgreSQL, and credentials |
-| `packages.<system>.translation-server` | Zotero's translation server at pinned revisions. The server does not call it yet |
+| `packages.<system>.translation-server` | Zotero's translation server at pinned revisions. The server reaches it through two processes, one for lookups and one for files |
 | `overlays.default` | Adds `pkgs.xotero` and `pkgs.translation-server` |
 
 ## Deployment
