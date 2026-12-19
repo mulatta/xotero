@@ -284,6 +284,8 @@
     doCheck = false;
     installPhase = "touch $out";
   });
+
+  rust-dependencies = import ./rust-dependencies { inherit inputs pkgs xotero; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   nixos-install-config =

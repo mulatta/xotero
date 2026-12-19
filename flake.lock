@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "advisory-db": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797634349,
+        "narHash": "sha256-RogVTNZcNDf4F1pFyAxjpIiNLREC48uMjicPaVRBf+A=",
+        "owner": "rustsec",
+        "repo": "advisory-db",
+        "rev": "5d94d31d658764648610f41b095c1408ac29fa34",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rustsec",
+        "repo": "advisory-db",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1793110635,
@@ -18,6 +34,7 @@
     },
     "root": {
       "inputs": {
+        "advisory-db": "advisory-db",
         "nixpkgs": "nixpkgs",
         "rustfs": "rustfs",
         "treefmt-nix": "treefmt-nix"

@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "refused"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+smallvec = "=1.6.0"
