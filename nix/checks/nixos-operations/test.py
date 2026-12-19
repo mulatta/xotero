@@ -13,10 +13,10 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "786427c5b31b27b941c8821da80a19fab1e5f9fae2745588afd18a88404bc7b635"
-    "dbe511693bffcd9df1589c71594c0d"
+    "02a0bcfa7b9045abac6c5d348e21c78ca5ad479b63acb2e15041feeae85f160772"
+    "4ed343e0c777215d688fdf10dc5102"
 )
-catalog_checksum = "f7500484c6b908ce0295e552c1526d90e7aa32dfe7e247c46dc930e7a8842aa7"
+catalog_checksum = "8f053fe640d064fc7853fb6ca66fe1cd820db0bff062122599f083cdf69bbe9e"
 first_generation_checksum = (
     "037c294575e16df8ee0c07e3aff5b996d5912ab48c898f3cffc0411811a7e9c51f"
     "4f004ac0e6f3fecdd583045f0f827b"
@@ -637,6 +637,7 @@ with subtest("first administrator is registered separately before serving"):
                 "id": alice_library,
                 "kind": "personal",
                 "group": None,
+                "head": 0,
                 "write": True,
                 "files": True,
                 "write_files": True,
@@ -651,7 +652,11 @@ with subtest("first administrator is registered separately before serving"):
         "systemctl show -p ExecStartPre --value xotero.service"
     ).strip()
     credential = issue_key(log_in("alice"), alice_library)
-    assert get_json("/v1/libraries", credential) == alice_libraries
+    listed = get_json("/v1/libraries", credential)
+    epoch = listed["epoch"]
+    assert re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", epoch), epoch
+    alice_libraries["epoch"] = epoch
+    assert listed == alice_libraries
 
 
 with subtest("the scheduled collector deletes a due retired blob beside the server"):

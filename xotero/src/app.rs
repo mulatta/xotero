@@ -7,7 +7,7 @@ use axum::{
     http::{header, HeaderName, Method, StatusCode},
     middleware,
     response::IntoResponse,
-    routing::{delete as route_delete, get, patch, post, put},
+    routing::{delete as route_delete, get, patch, post, put, MethodRouter},
     Router,
 };
 use tower_http::cors::{Any, CorsLayer};
@@ -48,8 +48,14 @@ fn data_api_cors() -> CorsLayer {
         ])
         .allow_headers(DATA_API_HEADERS.map(HeaderName::from_static))
         .expose_headers(
-            ["etag", "retry-after", "total-results", "www-authenticate"]
-                .map(HeaderName::from_static),
+            [
+                "date",
+                "etag",
+                "retry-after",
+                "total-results",
+                "www-authenticate",
+            ]
+            .map(HeaderName::from_static),
         )
         .max_age(Duration::from_secs(86400))
 }
@@ -87,6 +93,11 @@ pub(crate) fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .options(|| async { StatusCode::METHOD_NOT_ALLOWED })
         .layer(data_api_cors().allow_methods([Method::GET, Method::HEAD]));
+    let records = |route: MethodRouter<AppState>, methods: &[Method]| {
+        route
+            .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
+            .layer(cors(methods))
+    };
     let sessions = Router::new()
         .route(LOGIN_PATH, post(auth::login))
         .route(ACCEPT_PATH, get(pages::accept).post(auth::accept))
@@ -207,6 +218,18 @@ pub(crate) fn router(state: AppState) -> Router {
         // key, and only matched routes reach the auth layer.
         .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
         .route("/v1/libraries", libraries)
+        .route(
+            "/v1/libraries/{library}/commands",
+            records(post(crate::handlers::sync::commands), &[Method::POST]),
+        )
+        .route(
+            "/v1/libraries/{library}/changes",
+            records(get(crate::handlers::sync::changes), &[Method::GET]),
+        )
+        .route(
+            "/v1/libraries/{library}/notes/{note}/text",
+            records(get(crate::handlers::sync::note_text), &[Method::GET]),
+        )
         .merge(sessions)
         .route(
             "/health/live",

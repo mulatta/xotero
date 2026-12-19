@@ -10,9 +10,29 @@ pub(crate) fn server_error(context: &str, error: sqlx::Error) -> Response {
     })
 }
 
+pub(crate) fn repeatable_error(context: &str, error: sqlx::Error) -> Response {
+    let unreachable = match &error {
+        sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(database) => database
+            .code()
+            .is_some_and(|code| UNREACHABLE.iter().any(|class| code.starts_with(class))),
+        _ => false,
+    };
+    if unreachable {
+        tracing::warn!(%error, context, "database unreachable");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "1")],
+        )
+            .into_response();
+    }
+    server_error(context, error)
+}
+
 const QUERY_CANCELED: &str = "57014";
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 const DEADLOCK_DETECTED: &str = "40P01";
+const UNREACHABLE: [&str; 3] = ["08", "53", "57P"];
 
 pub(crate) fn database_failure(
     error: &sqlx::Error,

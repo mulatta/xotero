@@ -21,7 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use crate::domain::{Access, AccessToken, LibraryAccess, RequestContext, TokenKind, DELETE_COPY};
-use crate::error::server_error;
+use crate::error::repeatable_error;
 use crate::handlers::account::{PASSWORD_PATH, SESSIONS_PATH};
 use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
 use crate::handlers::caller::presented_access;
@@ -287,7 +287,7 @@ impl IntoResponse for Refusal {
                 "invalid access token",
             )
                 .into_response(),
-            Self::Database(operation, error) => server_error(operation, error),
+            Self::Database(operation, error) => repeatable_error(operation, error),
         }
     }
 }
@@ -339,7 +339,7 @@ impl IntoResponse for LibraryAccessError {
     fn into_response(self) -> Response {
         match self {
             Self::Missing => StatusCode::NOT_FOUND.into_response(),
-            Self::Database(error) => server_error("resolve library", error),
+            Self::Database(error) => repeatable_error("resolve library", error),
         }
     }
 }
@@ -515,6 +515,8 @@ pub(crate) async fn log_and_auth(
 
     let limit = if is_bootstrap {
         MAX_PUBLIC_BODY
+    } else if writer.is_some() && path.ends_with("/commands") {
+        crate::sync::model::MAX_BODY
     } else {
         MAX_BODY
     };

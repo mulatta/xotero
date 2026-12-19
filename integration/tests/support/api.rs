@@ -71,6 +71,10 @@ impl Request {
         )
     }
 
+    pub fn raw(self, body: String) -> Self {
+        Self(self.0.header(CONTENT_TYPE, "application/json").body(body))
+    }
+
     pub fn query(self, fields: &[(&str, &str)]) -> Self {
         Self(self.0.query(fields))
     }

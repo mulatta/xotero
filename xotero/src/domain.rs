@@ -22,6 +22,10 @@ impl Uuid {
         }
         parts.next().is_none().then_some(Self(bytes))
     }
+
+    pub fn bytes(self) -> [u8; 16] {
+        self.0
+    }
 }
 
 impl std::fmt::Display for Uuid {
@@ -123,6 +127,25 @@ id!(UserId);
 id!(ApiKeyId);
 id!(GroupId);
 id!(SessionId);
+id!(RecordId);
+id!(CommandId);
+id!(Epoch);
+
+impl RecordId {
+    pub fn of_library(library: LibraryId) -> Self {
+        Self(library.0)
+    }
+
+    pub fn uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl CommandId {
+    pub fn uuid(self) -> Uuid {
+        self.0
+    }
+}
 
 pub const DELETE_COPY: &str = "delete_copy";
 
@@ -256,6 +279,7 @@ pub struct Principal {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LibraryAccess {
     pub library_id: LibraryId,
+    pub head: i64,
     pub group_id: Option<GroupId>,
     pub write: bool,
     pub files: bool,

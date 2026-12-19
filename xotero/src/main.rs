@@ -7,6 +7,7 @@ mod http;
 mod password;
 mod s3;
 mod store;
+mod sync;
 mod turns;
 
 use crate::app::{router, AppState};

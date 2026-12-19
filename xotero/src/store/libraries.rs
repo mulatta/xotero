@@ -9,7 +9,7 @@ pub async fn library_access<'e>(
     library: Option<LibraryId>,
 ) -> sqlx::Result<Vec<LibraryAccess>> {
     let rows = sqlx::query(
-        "select l.id as library_id, g.id as group_id, m.role, \
+        "select l.id as library_id, l.head, g.id as group_id, m.role, \
                 g.library_editing, g.file_editing, k.write as key_write, k.files as key_files \
          from library l \
          left join personal_libraries p on p.library_id = l.id and p.user_id = $1 \
@@ -47,6 +47,7 @@ pub async fn library_access<'e>(
             let key_files = row.try_get::<Option<bool>, _>("key_files")?.unwrap_or(true);
             Ok(LibraryAccess {
                 library_id: row.try_get("library_id")?,
+                head: row.try_get("head")?,
                 group_id: row.try_get("group_id")?,
                 write: write && key_write,
                 files: key_files,

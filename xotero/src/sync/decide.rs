@@ -1,0 +1,986 @@
+use std::collections::{HashMap, HashSet};
+
+use sha2::{Digest, Sha256};
+
+use super::model::{
+    stamp, Body, Creation, Decision, Field, Final, Home, Kind, Millis, Needs, Number, Rule, Sent,
+    Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, VALID,
+};
+use crate::domain::{CommandId, RecordId, UserId};
+
+pub struct Cell {
+    pub home: Home,
+    pub version: CommandId,
+    pub number: Number,
+    pub value: Option<Stored>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Remembered {
+    pub account: UserId,
+    pub fingerprint: [u8; 16],
+    pub decided: Millis,
+    pub result: Final,
+}
+
+pub struct Moment {
+    pub now: Millis,
+    pub account: UserId,
+    pub may_write: bool,
+    pub library: RecordId,
+}
+
+pub struct WantedCell {
+    pub record: RecordId,
+    pub field: Field,
+    pub base: Option<CommandId>,
+    pub always: bool,
+}
+
+#[derive(Default)]
+pub struct Wanted {
+    pub commands: Vec<CommandId>,
+    pub cells: Vec<WantedCell>,
+    pub above: Vec<RecordId>,
+    pub whole: Vec<RecordId>,
+}
+
+impl Wanted {
+    fn life(&mut self, record: RecordId) {
+        self.cells.push(WantedCell {
+            record,
+            field: Field::listed(PURGED),
+            base: None,
+            always: true,
+        });
+    }
+}
+
+pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
+    let mut wanted = Wanted::default();
+    for command in sent {
+        wanted.commands.extend(CommandId::parse(&command.id));
+        match &command.body {
+            Err(_) => {}
+            Ok(Body::Create(creation)) => {
+                wanted.life(creation.record);
+                if let Some(parent) = creation.parent {
+                    wanted.life(parent);
+                }
+            }
+            Ok(Body::Write(write)) => {
+                let record = match write.target {
+                    Target::Library => library,
+                    Target::Record { id, .. } => {
+                        wanted.life(id);
+                        id
+                    }
+                };
+                wanted.cells.push(WantedCell {
+                    record,
+                    field: write.field.clone(),
+                    base: write.base,
+                    always: write.field.as_str() == PARENT,
+                });
+                match write.needs {
+                    Some(Needs::Parent(parent)) => {
+                        wanted.life(parent);
+                        wanted.above.push(parent);
+                    }
+                    Some(Needs::Collection(other) | Needs::Item(other)) => wanted.life(other),
+                    None => {}
+                }
+            }
+            Ok(Body::Purge { record, .. }) => wanted.whole.push(*record),
+        }
+    }
+    wanted
+}
+
+pub fn digest<'a>(cells: impl Iterator<Item = (&'a str, CommandId)>) -> [u8; 32] {
+    let mut cells: Vec<_> = cells.collect();
+    cells.sort();
+    let mut hash = Sha256::new();
+    for (name, version) in cells {
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        hash.update(version.uuid().bytes());
+    }
+    hash.finalize().into()
+}
+
+pub struct Put {
+    pub record: RecordId,
+    pub field: Field,
+    pub home: Home,
+    pub version: CommandId,
+    pub number: Number,
+    pub value: Stored,
+}
+
+pub struct Writes {
+    pub head: Number,
+    pub puts: Vec<Put>,
+    pub erased: Vec<RecordId>,
+    pub outcomes: Vec<(CommandId, Remembered)>,
+}
+
+enum Life {
+    Absent,
+    Purged,
+    Live(Kind),
+}
+
+pub struct Seen {
+    head: Number,
+    cells: HashMap<(RecordId, Field), Cell>,
+    outcomes: HashMap<CommandId, Remembered>,
+    written: HashSet<(RecordId, Field)>,
+    erased: Vec<RecordId>,
+    fresh: Vec<CommandId>,
+}
+
+impl Seen {
+    pub fn at(head: Number) -> Self {
+        Self {
+            head,
+            cells: HashMap::new(),
+            outcomes: HashMap::new(),
+            written: HashSet::new(),
+            erased: Vec::new(),
+            fresh: Vec::new(),
+        }
+    }
+
+    pub fn hold(&mut self, record: RecordId, field: Field, cell: Cell) {
+        match self.cells.entry((record, field)) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(cell);
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if slot.get().value.is_none() {
+                    slot.get_mut().value = cell.value;
+                }
+            }
+        }
+    }
+
+    pub fn remember(&mut self, id: CommandId, known: Remembered) {
+        self.outcomes.insert(id, known);
+    }
+
+    pub fn into_writes(mut self) -> Writes {
+        let mut puts = Vec::with_capacity(self.written.len());
+        for (record, field) in self.written {
+            if let Some(cell) = self.cells.remove(&(record, field.clone())) {
+                if let Some(value) = cell.value {
+                    puts.push(Put {
+                        record,
+                        field,
+                        home: cell.home,
+                        version: cell.version,
+                        number: cell.number,
+                        value,
+                    });
+                }
+            }
+        }
+        let outcomes = self
+            .fresh
+            .iter()
+            .filter_map(|id| self.outcomes.get(id).map(|known| (*id, *known)))
+            .collect();
+        Writes {
+            head: self.head,
+            puts,
+            erased: self.erased,
+            outcomes,
+        }
+    }
+
+    fn life(&self, record: RecordId) -> Life {
+        match self.cells.get(&(record, Field::listed(PURGED))) {
+            None => Life::Absent,
+            Some(Cell {
+                home: Home::Record(kind),
+                value: Some(value),
+                ..
+            }) if *value == Stored::flag(false) => Life::Live(*kind),
+            Some(_) => Life::Purged,
+        }
+    }
+
+    fn next(&mut self) -> Number {
+        self.head = Number(self.head.0 + 1);
+        self.head
+    }
+
+    fn put(&mut self, record: RecordId, field: Field, home: Home, value: Stored, by: CommandId) {
+        let key = (record, field);
+        self.cells.insert(
+            key.clone(),
+            Cell {
+                home,
+                version: by,
+                number: self.head,
+                value: Some(value),
+            },
+        );
+        self.written.insert(key);
+    }
+
+    fn inside(&self, mut at: RecordId, record: RecordId) -> bool {
+        for _ in 0..=self.cells.len() {
+            if at == record {
+                return true;
+            }
+            let above = self
+                .cells
+                .get(&(at, Field::listed(PARENT)))
+                .and_then(|cell| cell.value.as_ref())
+                .and_then(Stored::as_parent);
+            match above {
+                Some(above) => at = above,
+                None => return false,
+            }
+        }
+        true
+    }
+
+    fn create(&mut self, id: CommandId, creation: &Creation) -> Final {
+        match self.life(creation.record) {
+            Life::Live(_) => return Final::Conflict,
+            Life::Purged => return Final::Gone,
+            Life::Absent => {}
+        }
+        if let Some(parent) = creation.parent {
+            match self.life(parent) {
+                Life::Absent | Life::Purged => return Final::Gone,
+                Life::Live(kind) if creation.kind.parent() != Some(kind) => {
+                    return Final::Invalid(Rule::Parent)
+                }
+                Life::Live(_) => {}
+            }
+        }
+        let number = self.next();
+        let home = Home::Record(creation.kind);
+        let record = creation.record;
+        self.put(record, Field::listed(PURGED), home, Stored::flag(false), id);
+        if creation.kind.parent().is_some() {
+            let parent = Stored::parent(creation.parent);
+            self.put(record, Field::listed(PARENT), home, parent, id);
+        }
+        for (field, value) in &creation.cells {
+            self.put(record, field.clone(), home, value.clone(), id);
+        }
+        Final::Applied {
+            number,
+            version: id,
+        }
+    }
+
+    fn write(&mut self, id: CommandId, write: &Write, library: RecordId) -> Final {
+        let (record, home) = match write.target {
+            Target::Library => (library, Home::Library),
+            Target::Record { id, kinds } => match self.life(id) {
+                Life::Absent | Life::Purged => return Final::Gone,
+                Life::Live(kind) if !kinds.contains(&kind) => return Final::Invalid(Rule::Kind),
+                Life::Live(kind) => (id, Home::Record(kind)),
+            },
+        };
+        let (other, wanted) = match write.needs {
+            Some(Needs::Parent(parent)) => match home {
+                Home::Record(kind) => (Some(parent), kind.parent()),
+                Home::Library => (Some(parent), None),
+            },
+            Some(Needs::Collection(other)) => (Some(other), Some(Kind::Collection)),
+            Some(Needs::Item(other)) => (Some(other), Some(Kind::Item)),
+            None => (None, None),
+        };
+        if let Some(other) = other {
+            let parent = matches!(write.needs, Some(Needs::Parent(_)));
+            match self.life(other) {
+                Life::Absent | Life::Purged => return Final::Gone,
+                Life::Live(kind) if Some(kind) != wanted => {
+                    return Final::Invalid(if parent { Rule::Parent } else { Rule::Kind })
+                }
+                Life::Live(_) if parent && self.inside(other, record) => {
+                    return Final::Invalid(Rule::Cycle)
+                }
+                Life::Live(_) => {}
+            }
+        }
+        match self.cells.get(&(record, write.field.clone())) {
+            Some(cell) if Some(cell.version) != write.base => {
+                if cell.value.as_ref() == Some(&write.value) {
+                    Final::Applied {
+                        number: cell.number,
+                        version: cell.version,
+                    }
+                } else {
+                    Final::Conflict
+                }
+            }
+            None if write.base.is_some() => Final::Conflict,
+            _ => {
+                let number = self.next();
+                self.put(record, write.field.clone(), home, write.value.clone(), id);
+                Final::Applied {
+                    number,
+                    version: id,
+                }
+            }
+        }
+    }
+
+    fn purge(&mut self, id: CommandId, record: RecordId, sent: &[u8; 32]) -> Final {
+        let Life::Live(kind) = self.life(record) else {
+            return Final::Gone;
+        };
+        let inside = Stored::parent(Some(record));
+        let has_child = self.cells.iter().any(|((_, field), cell)| {
+            field.as_str() == PARENT && cell.value.as_ref() == Some(&inside)
+        });
+        let held = digest(
+            self.cells
+                .iter()
+                .filter(|((of, _), _)| *of == record)
+                .map(|((_, field), cell)| (field.as_str(), cell.version)),
+        );
+        if has_child || held != *sent {
+            return Final::Conflict;
+        }
+        let number = self.next();
+        self.cells.retain(|(of, _), _| *of != record);
+        self.written.retain(|(of, _)| *of != record);
+        self.erased.push(record);
+        self.put(
+            record,
+            Field::listed(PURGED),
+            Home::Record(kind),
+            Stored::flag(true),
+            id,
+        );
+        Final::Applied {
+            number,
+            version: id,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Chain {
+    early: HashSet<CommandId>,
+    unborn: HashSet<RecordId>,
+    touched: HashSet<RecordId>,
+}
+
+impl Chain {
+    fn leans(&self, body: &Body) -> bool {
+        match body {
+            Body::Create(creation) => creation
+                .parent
+                .is_some_and(|parent| self.unborn.contains(&parent)),
+            Body::Write(write) => {
+                let on_early = write.base.is_some_and(|base| self.early.contains(&base));
+                let in_unborn =
+                    matches!(write.target, Target::Record { id, .. } if self.unborn.contains(&id));
+                let names_unborn = match write.needs {
+                    Some(Needs::Parent(other) | Needs::Collection(other) | Needs::Item(other)) => {
+                        self.unborn.contains(&other)
+                    }
+                    None => false,
+                };
+                on_early || in_unborn || names_unborn
+            }
+            Body::Purge { record, .. } => self.touched.contains(record),
+        }
+    }
+
+    fn note(&mut self, id: CommandId, body: &Result<Body, Rule>) {
+        self.early.insert(id);
+        match body {
+            Ok(Body::Create(creation)) => {
+                self.unborn.insert(creation.record);
+                self.touched.insert(creation.record);
+            }
+            Ok(Body::Write(Write {
+                target: Target::Record { id, .. },
+                ..
+            })) => {
+                self.touched.insert(*id);
+            }
+            Ok(Body::Purge { record, .. }) => {
+                self.touched.insert(*record);
+            }
+            Ok(Body::Write(_)) | Err(_) => {}
+        }
+    }
+}
+
+pub fn decide(seen: &mut Seen, sent: &[Sent], moment: &Moment) -> Vec<Decision> {
+    let now = moment.now.0;
+    let mut chain = Chain::default();
+    let mut decisions = Vec::with_capacity(sent.len());
+    for command in sent {
+        let Some(id) = CommandId::parse(&command.id) else {
+            decisions.push(Decision::Unread(Rule::Id));
+            continue;
+        };
+        let known = seen
+            .outcomes
+            .get(&id)
+            .filter(|known| known.decided.0 + KEPT > now);
+        if let Some(known) = known {
+            let same = known.account == moment.account && known.fingerprint == command.fingerprint;
+            decisions.push(if same {
+                Decision::Final(known.result)
+            } else {
+                Decision::Unread(Rule::Reused)
+            });
+            continue;
+        }
+        let Some(Millis(made)) = stamp(id) else {
+            decisions.push(Decision::Unread(Rule::Id));
+            continue;
+        };
+        if made > now + AHEAD || command.body.as_ref().is_ok_and(|body| chain.leans(body)) {
+            chain.note(id, &command.body);
+            decisions.push(Decision::Early);
+            continue;
+        }
+        if made + VALID <= now {
+            decisions.push(Decision::Expired);
+            continue;
+        }
+        let result = match &command.body {
+            Err(rule) => Final::Invalid(*rule),
+            Ok(_) if !moment.may_write => Final::Denied,
+            Ok(Body::Create(creation)) if creation.record == moment.library => {
+                Final::Invalid(Rule::Record)
+            }
+            Ok(Body::Create(creation)) => seen.create(id, creation),
+            Ok(Body::Write(write)) => seen.write(id, write, moment.library),
+            Ok(Body::Purge { record, digest }) => seen.purge(id, *record, digest),
+        };
+        seen.outcomes.insert(
+            id,
+            Remembered {
+                account: moment.account,
+                fingerprint: command.fingerprint,
+                decided: moment.now,
+                result,
+            },
+        );
+        seen.fresh.push(id);
+        decisions.push(Decision::Final(result));
+    }
+    decisions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::model::DAY;
+    use crate::sync::parse::tests::one;
+    use serde_json::{json, Value};
+
+    const T: i64 = 1_800_000_000_000;
+    const LIBRARY: &str = "00000000-0000-4000-8000-00000000001b";
+    const ALICE: &str = "00000000-0000-4000-8000-0000000000a1";
+    const BOB: &str = "00000000-0000-4000-8000-0000000000b0";
+
+    fn v7(made: i64, n: u16) -> String {
+        format!(
+            "{:08x}-{:04x}-7{:03x}-8000-{:012x}",
+            made >> 16,
+            made & 0xffff,
+            n & 0xfff,
+            n
+        )
+    }
+
+    fn record(n: u16) -> String {
+        v7(T - 1000, 0x800 | n)
+    }
+
+    struct Library {
+        seen: Seen,
+        now: i64,
+        account: &'static str,
+        may_write: bool,
+    }
+
+    impl Library {
+        fn new() -> Self {
+            Self {
+                seen: Seen::at(Number(0)),
+                now: T,
+                account: ALICE,
+                may_write: true,
+            }
+        }
+
+        fn send(&mut self, commands: &[Value]) -> Vec<Decision> {
+            let sent: Vec<Sent> = commands
+                .iter()
+                .map(|command| one(command.clone()).expect("the command is read"))
+                .collect();
+            let moment = Moment {
+                now: Millis(self.now),
+                account: UserId::parse(self.account).unwrap(),
+                may_write: self.may_write,
+                library: RecordId::parse(LIBRARY).unwrap(),
+            };
+            decide(&mut self.seen, &sent, &moment)
+        }
+
+        fn one(&mut self, command: Value) -> Decision {
+            self.send(&[command]).remove(0)
+        }
+
+        fn version(&self, record: &str, field: &str) -> Option<String> {
+            self.seen
+                .cells
+                .get(&(RecordId::parse(record).unwrap(), Field::listed(field)))
+                .map(|cell| cell.version.to_string())
+        }
+
+        fn digest(&self, record: &str) -> String {
+            let record = RecordId::parse(record).unwrap();
+            digest(
+                self.seen
+                    .cells
+                    .iter()
+                    .filter(|((of, _), _)| *of == record)
+                    .map(|((_, field), cell)| (field.as_str(), cell.version)),
+            )
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+        }
+    }
+
+    fn applied(number: i64, version: &str) -> Decision {
+        Decision::Final(Final::Applied {
+            number: Number(number),
+            version: CommandId::parse(version).unwrap(),
+        })
+    }
+
+    fn create(id: &str, kind: &str, record: &str, parent: Option<&str>, values: Value) -> Value {
+        let mut command = json!({"id": id, "type": format!("{kind}.create"), "values": values});
+        command[kind] = json!(record);
+        if kind != "item" {
+            command["parent"] = json!(parent);
+        }
+        command
+    }
+
+    fn set(id: &str, item: &str, value: &str, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "item.set", "item": item, "field": "title", "value": value, "base": base})
+    }
+
+    fn purge(id: &str, record: &str, digest: &str) -> Value {
+        json!({"id": id, "type": "record.purge", "record": record, "base": digest})
+    }
+
+    fn moved(id: &str, record: &str, parent: Option<&str>, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "record.move", "record": record, "parent": parent, "base": base})
+    }
+
+    fn with_item() -> (Library, String, String) {
+        let mut library = Library::new();
+        let (item, made) = (record(1), v7(T, 1));
+        assert_eq!(
+            library.one(create(&made, "item", &item, None, json!({"title": "x"}))),
+            applied(1, &made)
+        );
+        (library, item, made)
+    }
+
+    #[test]
+    fn a_creation_writes_all_its_cells_under_one_number() {
+        let (library, item, made) = with_item();
+        assert_eq!(library.seen.head, Number(1));
+        for field in ["purged", "title"] {
+            assert_eq!(library.version(&item, field), Some(made.clone()), "{field}");
+        }
+        assert_eq!(library.version(&item, "parent"), None);
+    }
+
+    #[test]
+    fn a_base_that_is_the_version_of_the_cell_writes_under_the_next_number() {
+        let (mut library, item, made) = with_item();
+        let edit = v7(T, 2);
+        assert_eq!(
+            library.one(set(&edit, &item, "y", Some(&made))),
+            applied(2, &edit)
+        );
+        assert_eq!(library.version(&item, "title"), Some(edit));
+        let first = v7(T, 3);
+        let never_set = json!({"id": first, "type": "item.set", "item": item, "field": "date", "value": "2020", "base": null});
+        assert_eq!(library.one(never_set), applied(3, &first));
+    }
+
+    #[test]
+    fn a_stale_base_with_another_value_is_a_conflict() {
+        let (mut library, item, made) = with_item();
+        let (theirs, mine) = (v7(T, 2), v7(T, 3));
+        library.one(set(&theirs, &item, "y", Some(&made)));
+        assert_eq!(
+            library.one(set(&mine, &item, "z", Some(&made))),
+            Decision::Final(Final::Conflict)
+        );
+        assert_eq!(library.version(&item, "title"), Some(theirs));
+        assert_eq!(library.seen.head, Number(2));
+        let unset = json!({"id": v7(T, 4), "type": "item.set", "item": item, "field": "date", "value": "2020", "base": made});
+        assert_eq!(library.one(unset), Decision::Final(Final::Conflict));
+    }
+
+    #[test]
+    fn a_stale_base_with_an_equal_value_is_applied_with_the_version_of_the_cell() {
+        let (mut library, item, made) = with_item();
+        let (theirs, mine, next) = (v7(T, 2), v7(T, 3), v7(T, 4));
+        library.one(set(&theirs, &item, "y", Some(&made)));
+        assert_eq!(
+            library.one(set(&mine, &item, "y", Some(&made))),
+            applied(2, &theirs)
+        );
+        assert_eq!(library.version(&item, "title"), Some(theirs.clone()));
+        assert_eq!(library.seen.head, Number(2));
+        assert_eq!(
+            library.one(set(&next, &item, "z", Some(&theirs))),
+            applied(3, &next)
+        );
+    }
+
+    #[test]
+    fn a_remembered_command_gets_its_first_answer_and_changes_nothing() {
+        let (mut library, item, made) = with_item();
+        let (edit, later) = (v7(T, 2), v7(T, 3));
+        let first = set(&edit, &item, "y", Some(&made));
+        assert_eq!(library.one(first.clone()), applied(2, &edit));
+        library.one(set(&later, &item, "z", Some(&edit)));
+        assert_eq!(library.one(first.clone()), applied(2, &edit));
+        assert_eq!(library.version(&item, "title"), Some(later));
+        assert_eq!(library.seen.head, Number(3));
+        assert_eq!(
+            library.send(&[first.clone(), first]),
+            [applied(2, &edit); 2]
+        );
+    }
+
+    #[test]
+    fn an_id_of_another_account_or_for_another_cell_or_value_is_invalid() {
+        let (mut library, item, made) = with_item();
+        let edit = v7(T, 2);
+        library.one(set(&edit, &item, "y", Some(&made)));
+        assert_eq!(
+            library.one(set(&edit, &item, "z", Some(&made))),
+            Decision::Unread(Rule::Reused)
+        );
+        let other_cell = json!({"id": edit, "type": "item.set", "item": item, "field": "date", "value": "y", "base": null});
+        assert_eq!(library.one(other_cell), Decision::Unread(Rule::Reused));
+        library.account = BOB;
+        assert_eq!(
+            library.one(set(&edit, &item, "y", Some(&made))),
+            Decision::Unread(Rule::Reused)
+        );
+        library.account = ALICE;
+        assert_eq!(
+            library.one(set(&edit, &item, "y", Some(&made))),
+            applied(2, &edit)
+        );
+    }
+
+    #[test]
+    fn an_id_that_is_no_uuidv7_is_invalid_and_nothing_is_kept() {
+        let (mut library, item, made) = with_item();
+        for id in ["one", "00000000-0000-4000-8000-000000000001"] {
+            assert_eq!(
+                library.one(set(id, &item, "y", Some(&made))),
+                Decision::Unread(Rule::Id)
+            );
+        }
+        assert_eq!(library.seen.fresh.len(), 1);
+        assert_eq!(library.version(&item, "title"), Some(made));
+    }
+
+    #[test]
+    fn a_command_just_under_90_days_old_is_decided_and_one_of_90_days_is_expired() {
+        let (mut library, item, made) = with_item();
+        let (young, old) = (v7(T - 90 * DAY + 1, 2), v7(T - 90 * DAY, 3));
+        assert_eq!(
+            library.one(set(&old, &item, "y", Some(&made))),
+            Decision::Expired
+        );
+        assert_eq!(library.seen.fresh.len(), 1);
+        assert_eq!(
+            library.one(set(&young, &item, "y", Some(&made))),
+            applied(2, &young)
+        );
+    }
+
+    #[test]
+    fn a_command_a_day_ahead_is_decided_and_one_further_ahead_is_early() {
+        let (mut library, item, made) = with_item();
+        let (ahead, early) = (v7(T + DAY, 2), v7(T + DAY + 1, 3));
+        let later = set(&early, &item, "z", Some(&ahead));
+        assert_eq!(library.one(later.clone()), Decision::Early);
+        assert_eq!(library.seen.fresh.len(), 1);
+        assert_eq!(
+            library.one(set(&ahead, &item, "y", Some(&made))),
+            applied(2, &ahead)
+        );
+        library.now = T + 1;
+        assert_eq!(library.one(later), applied(3, &early));
+    }
+
+    #[test]
+    fn a_command_that_builds_on_an_early_one_is_early_too() {
+        let (mut library, item, made) = with_item();
+        let early = v7(T + 2 * DAY, 2);
+        let (back, born, child, gone) = (v7(T, 3), v7(T + 2 * DAY, 4), v7(T, 5), v7(T, 6));
+        let note = record(2);
+        let commands = [
+            set(&early, &item, "y", Some(&made)),
+            set(&back, &item, "x", Some(&early)),
+            create(&born, "note", &note, Some(&item), json!({})),
+            json!({"id": child, "type": "note.set_text", "note": note, "text": "t", "base": null}),
+            purge(&gone, &item, &"0".repeat(64)),
+        ];
+        assert_eq!(library.send(&commands), [Decision::Early; 5]);
+        assert_eq!(library.seen.head, Number(1));
+        library.now = T + 2 * DAY;
+        let digest = library.digest(&item);
+        let decided = library.send(&commands[..4]);
+        assert_eq!(
+            decided,
+            [
+                applied(2, &early),
+                applied(3, &back),
+                applied(4, &born),
+                applied(5, &child)
+            ]
+        );
+        assert_ne!(library.digest(&item), digest);
+    }
+
+    #[test]
+    fn an_outcome_is_remembered_for_91_days_and_looked_up_before_the_expiry() {
+        let (mut library, item, made) = with_item();
+        let edit = v7(T, 2);
+        let command = set(&edit, &item, "y", Some(&made));
+        library.one(command.clone());
+        library.now = T + 91 * DAY - 1;
+        assert_eq!(library.one(command.clone()), applied(2, &edit));
+        library.now = T + 91 * DAY;
+        assert_eq!(library.one(command), Decision::Expired);
+        assert_eq!(library.seen.head, Number(2));
+    }
+
+    #[test]
+    fn a_command_dated_a_day_ahead_is_not_decided_again_on_its_last_day() {
+        let (mut library, item, made) = with_item();
+        let (theirs, mine) = (v7(T, 2), v7(T + DAY, 3));
+        library.one(set(&theirs, &item, "y", Some(&made)));
+        let command = set(&mine, &item, "z", Some(&made));
+        assert_eq!(
+            library.one(command.clone()),
+            Decision::Final(Final::Conflict)
+        );
+        library.now = T + 90 * DAY;
+        let same = v7(library.now, 4);
+        assert_eq!(
+            library.one(set(&same, &item, "z", Some(&theirs))),
+            applied(3, &same)
+        );
+        assert_eq!(library.one(command), Decision::Final(Final::Conflict));
+    }
+
+    #[test]
+    fn an_account_that_may_not_write_is_denied_for_good() {
+        let (mut library, item, made) = with_item();
+        let edit = v7(T, 2);
+        let command = set(&edit, &item, "y", Some(&made));
+        library.may_write = false;
+        assert_eq!(library.one(command.clone()), Decision::Final(Final::Denied));
+        library.may_write = true;
+        assert_eq!(library.one(command), Decision::Final(Final::Denied));
+        assert_eq!(library.version(&item, "title"), Some(made));
+    }
+
+    #[test]
+    fn a_record_cannot_take_the_id_of_the_library() {
+        let mut library = Library::new();
+        assert_eq!(
+            library.one(create(&v7(T, 1), "item", LIBRARY, None, json!({}))),
+            Decision::Final(Final::Invalid(Rule::Record))
+        );
+        assert_eq!(library.version(LIBRARY, PURGED), None);
+    }
+
+    #[test]
+    fn a_record_is_created_once() {
+        let (mut library, item, _) = with_item();
+        let again = create(&v7(T, 2), "item", &item, None, json!({"title": "x"}));
+        assert_eq!(library.one(again), Decision::Final(Final::Conflict));
+        let digest = library.digest(&item);
+        let gone = v7(T, 3);
+        assert_eq!(library.one(purge(&gone, &item, &digest)), applied(2, &gone));
+        let after = create(&v7(T, 4), "item", &item, None, json!({}));
+        assert_eq!(library.one(after), Decision::Final(Final::Gone));
+    }
+
+    #[test]
+    fn a_purge_needs_the_digest_of_all_cells_and_leaves_the_tombstone() {
+        let (mut library, item, made) = with_item();
+        let seen = library.digest(&item);
+        let theirs = v7(T, 2);
+        library.one(json!({"id": theirs, "type": "item.tag", "item": item, "tag": "a", "present": true, "base": null}));
+        assert_eq!(
+            library.one(purge(&v7(T, 3), &item, &seen)),
+            Decision::Final(Final::Conflict)
+        );
+        let (gone, late) = (v7(T, 4), v7(T, 5));
+        let digest = library.digest(&item);
+        assert_eq!(library.one(purge(&gone, &item, &digest)), applied(3, &gone));
+        assert_eq!(library.version(&item, "purged"), Some(gone));
+        assert_eq!(library.version(&item, "title"), None);
+        assert_eq!(
+            library.one(set(&late, &item, "y", Some(&made))),
+            Decision::Final(Final::Gone)
+        );
+    }
+
+    #[test]
+    fn a_child_and_a_purge_refuse_each_other() {
+        let (mut library, item, _) = with_item();
+        let note = record(2);
+        let digest = library.digest(&item);
+        let born = create(&v7(T, 2), "note", &note, Some(&item), json!({"text": "t"}));
+        assert!(matches!(
+            library.one(born),
+            Decision::Final(Final::Applied { .. })
+        ));
+        assert_eq!(
+            library.one(purge(&v7(T, 3), &item, &digest)),
+            Decision::Final(Final::Conflict)
+        );
+        let away = v7(T, 4);
+        assert_eq!(
+            library.one(moved(&away, &note, None, Some(&v7(T, 2)))),
+            applied(3, &away)
+        );
+        let gone = v7(T, 5);
+        assert_eq!(library.one(purge(&gone, &item, &digest)), applied(4, &gone));
+        assert_eq!(
+            library.one(moved(&v7(T, 6), &note, Some(&item), Some(&away))),
+            Decision::Final(Final::Gone)
+        );
+        let late = create(&v7(T, 7), "note", &record(3), Some(&item), json!({}));
+        assert_eq!(library.one(late), Decision::Final(Final::Gone));
+        let lost = create(&v7(T, 8), "note", &record(4), Some(&record(9)), json!({}));
+        assert_eq!(library.one(lost), Decision::Final(Final::Gone));
+    }
+
+    #[test]
+    fn a_move_follows_the_base_and_refuses_a_cycle_and_a_parent_of_another_kind() {
+        let mut library = Library::new();
+        let (a, b, c, item) = (record(1), record(2), record(3), record(4));
+        let (made_a, made_b, made_c) = (v7(T, 1), v7(T, 2), v7(T, 3));
+        library.send(&[
+            create(&made_a, "collection", &a, None, json!({"name": "a"})),
+            create(&made_b, "collection", &b, Some(&a), json!({"name": "b"})),
+            create(&made_c, "collection", &c, Some(&b), json!({"name": "c"})),
+            create(&v7(T, 4), "item", &item, None, json!({})),
+        ]);
+        for (n, parent) in [(5, &c), (6, &a)] {
+            assert_eq!(
+                library.one(moved(&v7(T, n), &a, Some(parent), Some(&made_a))),
+                Decision::Final(Final::Invalid(Rule::Cycle))
+            );
+        }
+        assert_eq!(
+            library.one(moved(&v7(T, 7), &c, Some(&item), Some(&made_c))),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 8), &item, None, None)),
+            Decision::Final(Final::Invalid(Rule::Kind))
+        );
+        let first = v7(T, 9);
+        assert_eq!(
+            library.one(moved(&first, &c, Some(&a), Some(&made_c))),
+            applied(5, &first)
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 10), &c, Some(&b), Some(&made_c))),
+            Decision::Final(Final::Conflict)
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 11), &c, Some(&a), Some(&made_c))),
+            applied(5, &first)
+        );
+        let under = v7(T, 12);
+        assert_eq!(
+            library.one(moved(&under, &b, Some(&c), Some(&made_b))),
+            applied(6, &under)
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 13), &c, Some(&b), Some(&first))),
+            Decision::Final(Final::Invalid(Rule::Cycle))
+        );
+    }
+
+    #[test]
+    fn the_trash_follows_the_base() {
+        let (mut library, item, _) = with_item();
+        let trash = |id: &str, trashed: bool, base: Option<&str>| json!({"id": id, "type": "record.trash", "record": item, "trashed": trashed, "base": base});
+        let first = v7(T, 2);
+        assert_eq!(library.one(trash(&first, true, None)), applied(2, &first));
+        assert_eq!(
+            library.one(trash(&v7(T, 3), false, None)),
+            Decision::Final(Final::Conflict)
+        );
+        assert_eq!(
+            library.one(trash(&v7(T, 4), true, None)),
+            applied(2, &first)
+        );
+        let out = v7(T, 5);
+        assert_eq!(
+            library.one(trash(&out, false, Some(&first))),
+            applied(3, &out)
+        );
+    }
+
+    #[test]
+    fn a_membership_needs_its_other_end_and_a_colour_is_a_cell_of_the_library() {
+        let (mut library, item, _) = with_item();
+        let (other, shelf) = (record(2), record(3));
+        library.send(&[
+            create(&v7(T, 2), "item", &other, None, json!({})),
+            create(&v7(T, 3), "collection", &shelf, None, json!({"name": "s"})),
+        ]);
+        let collect = |id: &str, collection: &str| json!({"id": id, "type": "item.collect", "item": item, "collection": collection, "present": true, "base": null});
+        assert_eq!(
+            library.one(collect(&v7(T, 4), &record(9))),
+            Decision::Final(Final::Gone)
+        );
+        assert_eq!(
+            library.one(collect(&v7(T, 5), &other)),
+            Decision::Final(Final::Invalid(Rule::Kind))
+        );
+        let put = v7(T, 6);
+        assert_eq!(library.one(collect(&put, &shelf)), applied(4, &put));
+        let link = v7(T, 7);
+        let linked = json!({"id": link, "type": "item.link", "item": other, "other": item, "present": true, "base": null});
+        assert_eq!(library.one(linked), applied(5, &link));
+        assert_eq!(library.version(&item, &format!("link:{other}")), Some(link));
+        let colour = v7(T, 8);
+        let coloured = json!({"id": colour, "type": "tag.color", "tag": "to read", "color": "#ff8800", "base": null});
+        assert_eq!(library.one(coloured), applied(6, &colour));
+        assert_eq!(library.version(LIBRARY, "color:to read"), Some(colour));
+    }
+}

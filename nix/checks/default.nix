@@ -300,6 +300,8 @@
         ../../Cargo.lock
         ../../Cargo.toml
         ../../integration
+        ../../spec/sync.qnt
+        ../../spec/sync_test.qnt
         ../../xotero/Cargo.toml
         ../../xotero/src
       ];

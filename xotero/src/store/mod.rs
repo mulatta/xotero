@@ -13,6 +13,7 @@ mod invitations;
 mod keys;
 mod libraries;
 mod retirements;
+mod sync;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
     authenticate_access_token, authorize_login, change_password, deliver_copy_order, exchange_code,
@@ -30,6 +31,7 @@ pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard};
 pub use libraries::library_access;
 pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
+pub use sync::{decide_commands, epoch, read_note_text, read_page, Answer};
 
 pub(crate) async fn lock_startup(url: &str) -> sqlx::Result<Option<PgConnection>> {
     let mut connection = PgConnection::connect(url).await?;

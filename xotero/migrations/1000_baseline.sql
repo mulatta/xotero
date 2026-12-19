@@ -351,7 +351,49 @@ CREATE TABLE public.invitations (
 CREATE TABLE public.library (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     kind text NOT NULL,
-    CONSTRAINT library_kind_valid CHECK ((kind = ANY (ARRAY['personal'::text, 'group'::text])))
+    head bigint DEFAULT 0 NOT NULL,
+    time_ms bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT library_head_nonnegative CHECK ((head >= 0)),
+    CONSTRAINT library_kind_valid CHECK ((kind = ANY (ARRAY['personal'::text, 'group'::text]))),
+    CONSTRAINT library_time_ms_nonnegative CHECK ((time_ms >= 0))
+);
+
+CREATE TABLE public.instance (
+    singleton boolean DEFAULT true NOT NULL,
+    epoch uuid DEFAULT gen_random_uuid() NOT NULL,
+    CONSTRAINT instance_singleton_check CHECK (singleton)
+);
+
+CREATE TABLE public.cells (
+    number bigint NOT NULL,
+    changed_ms bigint NOT NULL,
+    library_id uuid NOT NULL,
+    record_id uuid NOT NULL,
+    command_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    kind smallint NOT NULL,
+    field text NOT NULL,
+    value text NOT NULL,
+    CONSTRAINT cells_field_nonempty CHECK ((field <> ''::text)),
+    CONSTRAINT cells_kind_valid CHECK (((kind >= 0) AND (kind <= 5))),
+    CONSTRAINT cells_number_positive CHECK ((number > 0))
+);
+
+CREATE TABLE public.outcomes (
+    decided_ms bigint NOT NULL,
+    number bigint,
+    library_id uuid NOT NULL,
+    command_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    version uuid,
+    result smallint NOT NULL,
+    rule smallint,
+    fingerprint bytea NOT NULL,
+    CONSTRAINT outcomes_applied_has_number CHECK (((result = 0) = (number IS NOT NULL))),
+    CONSTRAINT outcomes_applied_has_version CHECK (((result = 0) = (version IS NOT NULL))),
+    CONSTRAINT outcomes_fingerprint_length CHECK ((octet_length(fingerprint) = 16)),
+    CONSTRAINT outcomes_invalid_has_rule CHECK (((result = 4) = (rule IS NOT NULL))),
+    CONSTRAINT outcomes_result_valid CHECK (((result >= 0) AND (result <= 5)))
 );
 
 CREATE TABLE public.pending_uploads (
@@ -500,6 +542,15 @@ ALTER TABLE ONLY public.invitations
 ALTER TABLE ONLY public.invitations
     ADD CONSTRAINT invitations_token_hash_key UNIQUE (token_hash);
 
+ALTER TABLE ONLY public.cells
+    ADD CONSTRAINT cells_pkey PRIMARY KEY (library_id, record_id, field);
+
+ALTER TABLE ONLY public.instance
+    ADD CONSTRAINT instance_pkey PRIMARY KEY (singleton);
+
+ALTER TABLE ONLY public.outcomes
+    ADD CONSTRAINT outcomes_pkey PRIMARY KEY (library_id, command_id);
+
 ALTER TABLE ONLY public.library
     ADD CONSTRAINT library_id_kind_key UNIQUE (id, kind);
 
@@ -544,6 +595,12 @@ CREATE INDEX audit_events_request_id_idx ON public.audit_events USING btree (req
 
 CREATE INDEX blob_retirements_due_idx ON public.blob_retirements USING btree (COALESCE(not_before, quiet_until), blob_key);
 
+CREATE INDEX cells_children_idx ON public.cells USING btree (library_id, value) WHERE (field = 'parent'::text);
+
+CREATE INDEX cells_feed_idx ON public.cells USING btree (library_id, number);
+
+CREATE INDEX outcomes_decided_idx ON public.outcomes USING btree (library_id, decided_ms);
+
 CREATE INDEX external_identities_user_id_idx ON public.external_identities USING btree (user_id);
 
 CREATE INDEX file_blob_key_idx ON public.file USING btree (blob_key);
@@ -579,6 +636,12 @@ ALTER TABLE ONLY public.api_key_libraries
 
 ALTER TABLE ONLY public.api_key_libraries
     ADD CONSTRAINT api_key_libraries_library_id_fkey FOREIGN KEY (library_id) REFERENCES public.library(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.cells
+    ADD CONSTRAINT cells_library_id_fkey FOREIGN KEY (library_id) REFERENCES public.library(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.outcomes
+    ADD CONSTRAINT outcomes_library_id_fkey FOREIGN KEY (library_id) REFERENCES public.library(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.api_keys
     ADD CONSTRAINT api_keys_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
@@ -632,3 +695,5 @@ ALTER TABLE ONLY public.trusted_devices
     ADD CONSTRAINT trusted_devices_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 INSERT INTO public.storage_policy (singleton, max_issued_presign_ttl) VALUES (TRUE, 0);
+
+INSERT INTO public.instance (singleton) VALUES (TRUE);
