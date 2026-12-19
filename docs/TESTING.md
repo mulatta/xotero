@@ -80,7 +80,7 @@ The test files under `integration/tests/` cover these API areas:
 - `storage.rs`: the constraints of the retirement queue and the storage
   policy in the schema
 - `bucket_contract.rs`: what the pinned RustFS does with a signed form that
-  names a SHA-256
+  names a SHA-256, and the code and text of its answer to a refused form
 - `harness.rs`: the health probes, a database owner without superuser, and
   a saturated pool
 
