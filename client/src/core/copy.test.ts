@@ -586,6 +586,40 @@ describe("a copy is shown", () => {
     ]);
   });
 
+  test("beside an older one and not at the end of a page from before it began", () => {
+    const at = opened();
+    const server = feed();
+    server.write(1, { purged: false, title: "Theirs" });
+    const late = server.page(0);
+    server.write(2, { purged: false, title: "Other" });
+    follow(at, server);
+    at.db.change((tx) => begin(tx, at.home, rankOf(tx, first)));
+    take(at, late);
+    expect(now(at)).toMatchObject({ cursor: 1, shown: false });
+    expect(shownTitles(at.db)).toEqual(["Theirs", "Other"]);
+    take(at, server.page(1));
+    expect(now(at)).toMatchObject({ cursor: 2, shown: true });
+    expect(shownTitles(at.db)).toEqual(["Theirs", "Other"]);
+  });
+
+  test("beside an older one and not below the head of an earlier page", () => {
+    const at = opened();
+    const server = feed();
+    server.write(1, { purged: false, title: "Theirs" });
+    server.write(2, { purged: false, title: "Other" });
+    const late = server.page(1);
+    follow(at, server);
+    at.db.change((tx) => begin(tx, at.home, rankOf(tx, first)));
+    server.write(1, { title: "Theirs again" });
+    take(at, server.page(0, 1));
+    take(at, late);
+    expect(shownTitles(at.db)).toEqual(["Theirs", "Other"]);
+    expect(now(at)).toMatchObject({ cursor: 2, shown: false });
+    take(at, server.page(2));
+    expect(now(at)).toMatchObject({ cursor: 3, shown: true });
+    expect(shownTitles(at.db)).toEqual(["Theirs again", "Other"]);
+  });
+
   test("with the applied values that a later page holds back", () => {
     const at = opened();
     const server = feed();

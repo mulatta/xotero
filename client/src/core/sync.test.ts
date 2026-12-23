@@ -1,0 +1,866 @@
+import { describe, expect, test } from "vitest";
+import { testDriver } from "../../test/driver.ts";
+import {
+  commandId,
+  copy,
+  epochs,
+  homeId,
+  known,
+  library,
+  record,
+  recordId,
+  step,
+} from "../../test/rows.ts";
+import type {
+  AccessToken,
+  ChangeNumber,
+  Command,
+  CommandId,
+  Epoch,
+  Page,
+  Problem,
+  RefreshToken,
+  Sha256,
+  UserId,
+} from "../api/generated.ts";
+import { type Db, openDb } from "./db.ts";
+import { bytes, type LocalLibrary, type LocalUpload, type Seq } from "./ids.ts";
+import { keepSession, type Session } from "./session.ts";
+import {
+  type Call,
+  type Exchange,
+  fresh,
+  type Lane,
+  lanes,
+  learn,
+  type Memory,
+  next,
+  type ReplyTo,
+  type Step,
+} from "./sync.ts";
+import type { DeviceMs, Moment, SteadyMs } from "./time.ts";
+import { project } from "./view.ts";
+
+const T = 1_800_000_000_000;
+const DAY = 86_400_000;
+const live: Session = {
+  state: "live",
+  access: `xoa${"0".repeat(64)}` as AccessToken,
+  refresh: `xor${"0".repeat(64)}` as RefreshToken,
+  until: (T + DAY) as DeviceMs,
+};
+
+const at = (steady: number, chance = 0, device = T + steady): Moment => ({
+  device: device as DeviceMs,
+  steady: steady as SteadyMs,
+  chance,
+});
+
+function open(session: Session = live) {
+  const db = openDb(testDriver(), project);
+  const home = db.change((tx) => {
+    keepSession(tx, session);
+    const made = library(tx);
+    copy(tx, made);
+    return made;
+  }).value;
+  return { db, home };
+}
+
+const lane = (of: "commands" | "aside" | "changes" | "text", home: LocalLibrary): Lane => ({
+  of,
+  library: home,
+});
+
+const command = (n: number): Command => ({
+  id: commandId(n),
+  type: "item.set",
+  item: recordId(n),
+  field: "title",
+  value: "A title",
+  base: null,
+});
+
+function waitingEdit(db: Db, home: LocalLibrary, n: number, { time = T, sent = 1 } = {}): Seq {
+  return db.change((tx) => {
+    const at = record(tx, home, n);
+    tx.run(
+      "insert into edit(id, library, time, command, record, cell, state) values(?, ?, ?, ?, ?, 'title', 'waiting')",
+      bytes(commandId(n)),
+      home,
+      time,
+      JSON.stringify(command(n)),
+      at,
+    );
+    const { seq } = known(tx.one<{ seq: Seq }>("select max(seq) as seq from edit"));
+    tx.run(
+      "insert into write(edit, record, cell, value) values(?, ?, 'title', '\"A title\"')",
+      seq,
+      at,
+    );
+    tx.run("update edit set sent = ? where seq = ?", sent, seq);
+    return seq;
+  }).value;
+}
+
+const account = "2f6b1d8c-5a3e-4907-b1c4-8d0e7a9f3b61" as UserId;
+const params = { library: homeId };
+const times = { sent: T as DeviceMs, received: T as DeviceMs };
+
+type Refused = Extract<ReplyTo<"commands">, { kind: "refused" }>;
+const refused = (
+  status: number,
+  { problem = null, retryAfter = null }: Partial<Refused> = {},
+): Refused => ({ kind: "refused", status, problem, retryAfter });
+const unanswered = { kind: "unanswered" } as const;
+
+const commands = (
+  home: LocalLibrary,
+  ns: readonly number[],
+  reply: ReplyTo<"commands">,
+  of: "commands" | "aside" = "commands",
+): Exchange => ({
+  ...times,
+  to: "commands",
+  call: {
+    route: "commands",
+    lane: lane(of, home),
+    request: { params, body: { epoch: epochs[0], commands: ns.map((n) => command(n)) } },
+  },
+  reply,
+});
+
+const answer = (
+  outcomes: { id: CommandId; result: "applied"; number: ChangeNumber; version: CommandId }[],
+  epoch: Epoch = epochs[0],
+): ReplyTo<"commands"> => ({
+  kind: "answer",
+  answer: { epoch, outcomes },
+  date: new Date(T).toUTCString(),
+});
+const applied = (n: number, number = n) => ({
+  id: commandId(n),
+  result: "applied" as const,
+  number: number as ChangeNumber,
+  version: commandId(n),
+});
+
+const page = (
+  after: number,
+  through: number,
+  head: number,
+  { epoch = epochs[0], changes = [] }: { epoch?: Epoch; changes?: Page["changes"] } = {},
+): Page => ({
+  epoch,
+  after: after as ChangeNumber,
+  through: through as ChangeNumber,
+  head: head as ChangeNumber,
+  changes,
+});
+
+const changes = (home: LocalLibrary, reply: ReplyTo<"changes"> | Page): Exchange => ({
+  ...times,
+  to: "changes",
+  call: {
+    route: "changes",
+    lane: lane("changes", home),
+    request: { params, query: { epoch: epochs[0], after: 0 as ChangeNumber } },
+  },
+  reply:
+    "kind" in reply ? reply : { kind: "answer", answer: reply, date: new Date(T).toUTCString() },
+});
+
+type ListCall = Extract<Call, { route: "libraries" }>;
+
+const askList = (db: Db): ListCall => {
+  const step = asked(db, { of: "libraries" });
+  if (!("call" in step) || step.call.route !== "libraries") {
+    throw new Error("the list is not asked for");
+  }
+  return step.call;
+};
+const listed = (call: ListCall, reply: ReplyTo<"libraries">): Exchange => ({
+  ...times,
+  to: "libraries",
+  call,
+  reply,
+});
+const list = (head: number, epoch: Epoch = epochs[0]): ReplyTo<"libraries"> => ({
+  kind: "answer",
+  answer: {
+    epoch,
+    libraries: [
+      {
+        id: homeId,
+        kind: "personal",
+        group: null,
+        head: head as ChangeNumber,
+        write: true,
+        files: true,
+        write_files: true,
+      },
+    ],
+  },
+  date: new Date(T + 3 * DAY).toUTCString(),
+});
+
+const noteText = (home: LocalLibrary, reply: ReplyTo<"noteText">): Exchange => ({
+  ...times,
+  to: "noteText",
+  call: {
+    route: "noteText",
+    lane: lane("text", home),
+    request: { params: { library: homeId, note: recordId(1) } },
+  },
+  reply,
+});
+
+const heard = (db: Db, exchange: Exchange, memory: Memory = fresh, now = at(0)) =>
+  learn(db, exchange, memory, now).value;
+const asked = (db: Db, lane: Lane, memory: Memory = fresh, now = at(0)): Step =>
+  next(db, lane, memory, now).value;
+const waitOf = (step: Step) => ("wait" in step ? step.wait : "a call");
+const callOf = (step: Step) => ("call" in step ? step.call : step.wait);
+const stateOf = (db: Db, n: number) =>
+  known(
+    db.look((look) =>
+      look.one<{ state: string; sent: number; cause: string | null }>(
+        "select state, sent, cause from edit where id = ?",
+        bytes(commandId(n)),
+      ),
+    ),
+  );
+const homeOf = (db: Db) =>
+  known(
+    db.look((look) =>
+      look.one<{ state: string; head: number; skew: number; shown: number | null }>(
+        "select state, head, skew, shown from library",
+      ),
+    ),
+  );
+
+describe("a request that failed", () => {
+  const together = { mode: "together", fails: 0 } as const;
+
+  test.each([400, 413])("a %i sends the commands of the batch one at a time", (status) => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    const last = waitingEdit(db, home, 2);
+    const { memory, signal } = heard(db, commands(home, [1, 2], refused(status)));
+    expect(memory.sending).toEqual({ mode: "alone", until: last, fails: 0 });
+    expect(memory.until).toBeLessThanOrEqual(0);
+    expect(signal).toBeNull();
+    expect([1, 2].map((n) => stateOf(db, n).state)).toEqual(["waiting", "waiting"]);
+  });
+
+  test("the third 500 in a row sends one at a time", () => {
+    const { db, home } = open();
+    const last = waitingEdit(db, home, 1);
+    const seen = [];
+    let memory = fresh;
+    for (let round = 0; round < 3; round++) {
+      memory = heard(db, commands(home, [1], refused(500)), memory).memory;
+      seen.push(memory.sending);
+    }
+    expect(seen).toEqual([
+      { mode: "together", fails: 1 },
+      { mode: "together", fails: 2 },
+      { mode: "alone", until: last, fails: 0 },
+    ]);
+    expect(stateOf(db, 1).state).toBe("waiting");
+  });
+
+  test.each([400, 413])("a %i to one command alone puts it aside", (status) => {
+    const { db, home } = open();
+    const [first, last] = [waitingEdit(db, home, 1), waitingEdit(db, home, 2)];
+    expect(first).toBeLessThan(last);
+    const alone: Memory = { ...fresh, sending: { mode: "alone", until: last, fails: 0 } };
+    const once = heard(db, commands(home, [1], refused(status)), alone).memory;
+    expect(once.sending).toEqual(alone.sending);
+    expect(stateOf(db, 1)).toMatchObject({ state: "aside", cause: String(status) });
+    expect(stateOf(db, 2).state).toBe("waiting");
+    const twice = heard(db, commands(home, [2], refused(status)), once).memory;
+    expect(twice.sending).toEqual(together);
+    expect(stateOf(db, 2).state).toBe("aside");
+  });
+
+  test("one command alone goes aside after three more 500", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    let memory = fresh;
+    const states = [];
+    for (let round = 0; round < 6; round++) {
+      memory = heard(db, commands(home, [1], refused(500)), memory).memory;
+      states.push(stateOf(db, 1).state);
+    }
+    expect(states).toEqual(["waiting", "waiting", "waiting", "waiting", "waiting", "aside"]);
+    expect(memory.sending).toEqual(together);
+  });
+
+  test.each([
+    ["502", refused(502)],
+    ["503", refused(503)],
+    ["504", refused(504)],
+    ["no answer", unanswered],
+  ])("%s repeats the same batch after a wait", (_, reply) => {
+    const { db, home } = open();
+    const until = waitingEdit(db, home, 1);
+    for (const sending of [
+      { mode: "together", fails: 2 },
+      { mode: "alone", until, fails: 2 },
+    ] as const) {
+      const { memory, signal } = heard(db, commands(home, [1], reply), { ...fresh, sending });
+      expect(memory.sending).toEqual(sending);
+      expect(signal).toBeNull();
+      expect(waitOf(asked(db, lane("commands", home), memory))).toBeGreaterThanOrEqual(1000);
+    }
+    expect(stateOf(db, 1).state).toBe("waiting");
+  });
+
+  test("a wait doubles to a minute, with a part of chance", () => {
+    const { db, home } = open();
+    const waits = [0, 1].map((chance) => {
+      let memory = fresh;
+      return Array.from({ length: 8 }, () => {
+        memory = heard(db, commands(home, [], unanswered), memory, at(0, chance)).memory;
+        return waitOf(asked(db, lane("commands", home), memory));
+      });
+    });
+    expect(waits).toEqual([
+      [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000],
+      [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000, 60_000],
+    ]);
+  });
+
+  test("a wait is at least what the server names, and runs on the steady clock", () => {
+    const { db, home } = open();
+    const reply = refused(503, { retryAfter: 51 });
+    const { memory } = heard(db, commands(home, [], reply), fresh, at(7000));
+    expect(waitOf(asked(db, lane("commands", home), memory, at(8000, 0, T + 9 * DAY)))).toBe(
+      50_000,
+    );
+  });
+
+  test("a changed epoch asks for the libraries and keeps the edit", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    const problem: Problem = { code: "epoch_changed" };
+    const { memory, signal } = heard(db, commands(home, [1], refused(409, { problem })));
+    expect(signal).toBe("ask libraries");
+    expect(memory.sending).toEqual(together);
+    expect(waitOf(asked(db, lane("commands", home), memory))).toBeGreaterThan(0);
+    expect(stateOf(db, 1).state).toBe("waiting");
+  });
+
+  test("an old client is told, and keeps the edit", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    const problem: Problem = { code: "client_too_old", lowest: 2 };
+    expect(heard(db, commands(home, [1], refused(426, { problem })))).toEqual({
+      memory: fresh,
+      signal: "too old",
+    });
+    expect(stateOf(db, 1).state).toBe("waiting");
+  });
+});
+
+describe("a lost right", () => {
+  const order: Problem = { code: "delete_copy" };
+  const cases = [
+    ["a session that is not live", live, refused(401), "refresh"],
+    ["an ended session", { state: "ended" }, refused(401), "login"],
+    ["an order to delete", live, refused(401, { problem: order }), "erase"],
+    ["a missing right", live, refused(403, { problem: { code: "denied" } }), "ask libraries"],
+  ] as const;
+
+  const withFile = (session: Session = live) => {
+    const { db, home } = open(session);
+    waitingEdit(db, home, 1);
+    db.change((tx) => {
+      const sha256 = bytes("ab".repeat(32));
+      tx.run("insert into file(sha256, size) values(?, 1)", sha256);
+      tx.run(
+        "insert into upload(library, attachment, sha256, filename, content_type, state) values(?, ?, ?, 'a', 'b', 'waiting')",
+        home,
+        record(tx, home, 2, "attachment"),
+        sha256,
+      );
+    });
+    return { db, home };
+  };
+  const filesOf = (db: Db) => db.look((look) => look.all("select state from upload"));
+
+  test.each(cases)("%s keeps the library, its edit and its file", (_, session, reply, signal) => {
+    const { db, home } = withFile(session);
+    for (const exchange of [
+      commands(home, [1], reply),
+      changes(home, reply),
+      noteText(home, reply),
+    ]) {
+      expect(heard(db, exchange).signal).toBe(signal);
+    }
+    expect(homeOf(db).state).toBe("open");
+    expect(stateOf(db, 1).state).toBe("waiting");
+    expect(filesOf(db)).toEqual([{ state: "waiting" }]);
+  });
+
+  test("a missing right waits for a minute", () => {
+    const { db, home } = open();
+    const { memory } = heard(db, commands(home, [], refused(403)));
+    expect(waitOf(asked(db, lane("commands", home), memory))).toBe(60_000);
+  });
+
+  test("a library out of reach is hidden, and none of its lanes asks", () => {
+    for (const exchange of [
+      (home: LocalLibrary) => commands(home, [1], refused(404)),
+      (home: LocalLibrary) => changes(home, refused(404)),
+    ]) {
+      const { db, home } = withFile();
+      const committed = learn(db, exchange(home), fresh, at(0));
+      expect(committed.value.signal).toBe("ask libraries");
+      expect(committed.notice.state).toBe(true);
+      expect(homeOf(db).state).toBe("hidden");
+      expect(stateOf(db, 1).state).toBe("waiting");
+      expect(filesOf(db)).toEqual([{ state: "waiting" }]);
+      expect(lanes(db)).toEqual([{ of: "libraries" }, { of: "upload" }]);
+      for (const of of ["commands", "aside", "changes", "text"] as const) {
+        expect(asked(db, lane(of, home))).toEqual({ wait: null });
+      }
+    }
+  });
+
+  test("a missing text hides nothing", () => {
+    const { db, home } = open();
+    const { memory, signal } = heard(db, noteText(home, refused(404)));
+    expect(signal).toBe("ask libraries");
+    expect(homeOf(db).state).toBe("open");
+    expect(waitOf(asked(db, lane("text", home), memory))).toBeGreaterThan(0);
+  });
+
+  test.each(["hidden", "lost", "halted"])("a library that is %s sends nothing", (state) => {
+    const { db, home } = open();
+    const seq = waitingEdit(db, home, 2);
+    waitingEdit(db, home, 1, { sent: 0 });
+    db.change((tx) => {
+      step(tx, seq, "aside");
+      return tx.run("update library set state = ?", state);
+    });
+    expect(lanes(db)).toEqual([{ of: "libraries" }, { of: "upload" }]);
+    for (const of of ["commands", "aside", "changes", "text"] as const) {
+      expect(asked(db, lane(of, home))).toEqual({ wait: null });
+    }
+    expect(stateOf(db, 1)).toMatchObject({ state: "waiting", sent: 0 });
+  });
+
+  test("a library that is lost or halted does not become hidden", () => {
+    for (const state of ["lost", "halted"]) {
+      const { db, home } = open();
+      db.change((tx) => tx.run("update library set state = ?", state));
+      heard(db, commands(home, [], refused(404)));
+      expect(homeOf(db).state).toBe(state);
+    }
+  });
+
+  test.each([{ state: "ended" }, { state: "none" }] as const)(
+    "nothing is asked without a live session",
+    (session) => {
+      const { db } = open(session);
+      for (const each of lanes(db)) {
+        expect(asked(db, each)).toEqual({ wait: null });
+      }
+    },
+  );
+});
+
+describe("the list of the libraries", () => {
+  test("is asked at the start and every half minute", () => {
+    const { db } = open();
+    expect(callOf(asked(db, { of: "libraries" }))).toEqual({
+      route: "libraries",
+      lane: { of: "libraries" },
+      request: {},
+    });
+    const { memory } = heard(db, listed(askList(db), list(0)), fresh, at(5000));
+    expect(asked(db, { of: "libraries" }, memory, at(6000))).toEqual({ wait: 29_000 });
+    expect(callOf(asked(db, { of: "libraries" }, memory, at(35_000)))).toMatchObject({
+      route: "libraries",
+    });
+  });
+
+  test("does not ask for itself when it is refused", () => {
+    const { db } = open();
+    for (const status of [403, 404, 409]) {
+      const { memory, signal } = heard(db, listed(askList(db), refused(status)));
+      expect(signal).toBeNull();
+      expect(waitOf(asked(db, { of: "libraries" }, memory))).toBeGreaterThan(0);
+    }
+  });
+
+  test("is learned once, and only from the last request of this owner", () => {
+    const driver = testDriver();
+    const before = openDb(driver, project);
+    before.change((tx) => keepSession(tx, live));
+    const epochOf = (db: Db) =>
+      db.look((look) => look.all("select e.uid from copy c join epoch e on e.rank = c.epoch"));
+    const earlier = askList(before);
+    const db = openDb(driver.reopen(), project);
+    const givenUp = askList(db);
+    const last = askList(db);
+    for (const call of [earlier, givenUp]) {
+      expect(heard(db, listed(call, list(0, epochs[1])))).toEqual({ memory: fresh, signal: null });
+    }
+    expect(epochOf(db)).toEqual([]);
+    heard(db, listed(last, list(0)));
+    heard(db, listed(last, list(0, epochs[1])));
+    expect(epochOf(db)).toEqual([{ uid: bytes(epochs[0]) }]);
+  });
+
+  test("says nothing about the time of a library", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), list(0)));
+    expect(homeOf(db).skew).toBe(0);
+  });
+});
+
+describe("the lane of the commands", () => {
+  test("sends what waits and records that it was sent", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1, { sent: 0 });
+    expect(stateOf(db, 1).sent).toBe(0);
+    expect(callOf(asked(db, lane("commands", home)))).toMatchObject({
+      route: "commands",
+      lane: lane("commands", home),
+      request: { params, body: { epoch: epochs[0], commands: [command(1)] } },
+    });
+    expect(stateOf(db, 1).sent).toBe(1);
+    db.change((tx) => tx.run("update edit set state = 'refused', cause = 'conflict'"));
+    expect(asked(db, lane("commands", home))).toEqual({ wait: null });
+  });
+
+  test("an answer ends its edits, raises the head and gives the time of the server", () => {
+    const { db, home } = open();
+    const last = waitingEdit(db, home, 1);
+    const sending = { mode: "alone", until: last, fails: 2 } as const;
+    const exchange = commands(home, [1], answer([applied(1, 7)]));
+    const behind = { sent: (T + 3 * DAY) as DeviceMs, received: (T + 3 * DAY) as DeviceMs };
+    const before: Memory = { ...fresh, sending, misses: 3 };
+    const { memory, signal } = heard(db, { ...exchange, ...behind }, before);
+    expect(memory).toEqual(fresh);
+    expect(signal).toBeNull();
+    expect(stateOf(db, 1).state).toBe("applied");
+    expect(homeOf(db).head).toBe(7);
+    expect(Math.abs(homeOf(db).skew + 3 * DAY)).toBeLessThanOrEqual(1000);
+  });
+
+  test("an answer that the copy already holds drops the text at once", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    const theirs = {
+      number: 7 as ChangeNumber,
+      command: commandId(9),
+      record: recordId(1),
+      kind: "item",
+      account,
+      cells: { title: "A title" },
+    } as const;
+    heard(db, changes(home, page(0, 7, 7, { changes: [theirs] })));
+    const equal = { ...applied(1, 7), version: commandId(9) };
+    heard(db, commands(home, [1], answer([equal])));
+    const text = db.look((look) => look.one("select state, command from edit"));
+    expect(text).toEqual({ state: "applied", command: null });
+  });
+
+  test("goes on alone up to the last command of the failed batch", () => {
+    const { db, home } = open();
+    const [, until] = [waitingEdit(db, home, 1), waitingEdit(db, home, 2)];
+    const alone: Memory = { ...fresh, sending: { mode: "alone", until, fails: 1 } };
+    const { memory } = heard(db, commands(home, [1], answer([applied(1)])), alone);
+    expect(memory.sending).toEqual({ mode: "alone", until, fails: 0 });
+    expect(heard(db, commands(home, [2], answer([applied(2)])), memory).memory.sending).toEqual({
+      mode: "together",
+      fails: 0,
+    });
+  });
+
+  test("an answer of another epoch changes nothing", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    db.change((tx) => copy(tx, home, epochs[1]));
+    const before: Memory = { ...fresh, sending: { mode: "together", fails: 2 } };
+    expect(heard(db, commands(home, [1], answer([applied(1)])), before)).toEqual({
+      memory: before,
+      signal: null,
+    });
+    expect(stateOf(db, 1).state).toBe("waiting");
+    expect(homeOf(db).head).toBe(0);
+  });
+
+  test("a failure of an edit that the feed proved in the meantime changes nothing", () => {
+    const { db, home } = open();
+    const seq = waitingEdit(db, home, 1);
+    db.change((tx) => step(tx, seq, "applied"));
+    const alone: Memory = { ...fresh, sending: { mode: "alone", until: seq, fails: 2 } };
+    heard(db, commands(home, [1], refused(500)), alone);
+    expect(stateOf(db, 1)).toMatchObject({ state: "applied", cause: null });
+  });
+
+  test("looks again when an early edit may go, and at least every hour", () => {
+    const { db, home } = open();
+    const seq = waitingEdit(db, home, 1);
+    const due = (ms: number) => db.change((tx) => tx.run("update edit set due = ?", T + ms));
+    expect(seq).toBe(1);
+    due(5000);
+    expect(asked(db, lane("commands", home))).toEqual({ wait: 5000 });
+    due(400 * DAY);
+    expect(asked(db, lane("commands", home))).toEqual({ wait: 3_600_000 });
+  });
+});
+
+describe("the lane of the edits put aside", () => {
+  const putAside = (db: Db, home: LocalLibrary, n: number, due: number, time = T) => {
+    const seq = waitingEdit(db, home, n, { time });
+    db.change((tx) => {
+      step(tx, seq, "aside");
+      tx.run("update edit set due = ? where seq = ?", due, seq);
+    });
+  };
+
+  test("sends one alone when its time has come", () => {
+    const { db, home } = open();
+    putAside(db, home, 1, T + 60_000);
+    putAside(db, home, 2, T + 60_000);
+    expect(asked(db, lane("aside", home))).toEqual({ wait: 60_000 });
+    const call = callOf(asked(db, lane("aside", home), fresh, at(60_000)));
+    expect(call).toMatchObject({
+      route: "commands",
+      lane: lane("aside", home),
+      request: { params, body: { epoch: epochs[0], commands: [command(1)] } },
+    });
+  });
+
+  test("looks again every hour while one cannot go yet", () => {
+    const { db, home } = open();
+    putAside(db, home, 1, T - 1, T + 3 * DAY);
+    expect(asked(db, lane("aside", home))).toEqual({ wait: 3_600_000 });
+  });
+
+  test("a failure of any kind puts it aside for longer", () => {
+    for (const status of [400, 413, 500]) {
+      const { db, home } = open();
+      putAside(db, home, 1, T);
+      const { memory } = heard(db, commands(home, [1], refused(status), "aside"));
+      expect(memory).toEqual(fresh);
+      expect(stateOf(db, 1)).toMatchObject({ state: "aside", cause: String(status) });
+      expect(waitOf(asked(db, lane("aside", home)))).toBeGreaterThanOrEqual(60_000);
+    }
+  });
+
+  test("an outcome ends it", () => {
+    const { db, home } = open();
+    putAside(db, home, 1, T);
+    heard(db, commands(home, [1], answer([applied(1)]), "aside"));
+    expect(stateOf(db, 1).state).toBe("applied");
+  });
+});
+
+describe("the lane of the changes", () => {
+  const query = (step: Step) => {
+    const call = callOf(step);
+    return typeof call === "object" && call?.route === "changes" ? call.request.query : call;
+  };
+  const load = (db: Db, home: LocalLibrary, cursor: number, head = cursor) =>
+    db.change((tx) => {
+      tx.run("update copy set goal = ?, cursor = ?", cursor, cursor);
+      tx.run("update library set head = ?, shown = (select max(id) from copy)", head);
+      return home;
+    });
+
+  test("an empty library gets one page and is shown", () => {
+    const { db, home } = open();
+    expect(query(asked(db, lane("changes", home)))).toEqual({ epoch: epochs[0], after: 0 });
+    const { memory } = heard(db, changes(home, page(0, 0, 0)));
+    expect(homeOf(db).shown).not.toBeNull();
+    expect(asked(db, lane("changes", home), memory)).toEqual({ wait: null });
+  });
+
+  test("asks while the head differs from the cursor", () => {
+    const { db, home } = open();
+    load(db, home, 90);
+    expect(asked(db, lane("changes", home))).toEqual({ wait: null });
+    for (const head of [60, 95]) {
+      db.change((tx) => tx.run("update library set head = ?", head));
+      expect(query(asked(db, lane("changes", home)))).toEqual({ epoch: epochs[0], after: 90 });
+    }
+  });
+
+  test("a server that fell behind stops the library", () => {
+    const { db, home } = open();
+    load(db, home, 90);
+    heard(db, listed(askList(db), list(60)));
+    expect(homeOf(db)).toMatchObject({ state: "open", head: 60 });
+    expect(query(asked(db, lane("changes", home)))).toMatchObject({ after: 90 });
+    heard(db, changes(home, page(90, 60, 60)));
+    expect(homeOf(db).state).toBe("halted");
+    for (const of of ["commands", "aside", "changes", "text"] as const) {
+      expect(asked(db, lane(of, home))).toEqual({ wait: null });
+    }
+  });
+
+  test("a list that was overtaken stops nothing", () => {
+    const { db, home } = open();
+    load(db, home, 90);
+    heard(db, listed(askList(db), list(60)));
+    heard(db, changes(home, page(90, 95, 95)));
+    expect(homeOf(db)).toMatchObject({ state: "open", head: 95 });
+    expect(asked(db, lane("changes", home))).toEqual({ wait: null });
+  });
+
+  const cursorOf = (db: Db) =>
+    db.look((look) =>
+      look.all<{ cursor: number }>("select cursor from copy order by id").map((row) => row.cursor),
+    );
+  const bulk = () => {
+    const db = openDb(testDriver(), project);
+    const home = db.change((tx) => {
+      keepSession(tx, live);
+      const made = library(tx);
+      copy(tx, made, epochs[0], 1);
+      return made;
+    }).value;
+    return { db, home };
+  };
+
+  test("the first load commits eight pages at once", () => {
+    const { db, home } = bulk();
+    let memory = fresh;
+    for (let at = 0; at < 80; at += 10) {
+      expect(query(asked(db, lane("changes", home), memory))).toMatchObject({ after: at });
+      expect(cursorOf(db)).toEqual([0]);
+      memory = heard(db, changes(home, page(at, at + 10, 95)), memory).memory;
+    }
+    expect(cursorOf(db)).toEqual([80]);
+    memory = heard(db, changes(home, page(80, 90, 95)), memory).memory;
+    expect(cursorOf(db)).toEqual([80]);
+    expect(homeOf(db).shown).toBeNull();
+    memory = heard(db, changes(home, page(90, 95, 95)), memory).memory;
+    expect(cursorOf(db)).toEqual([95]);
+    expect(homeOf(db).shown).not.toBeNull();
+    expect(asked(db, lane("changes", home), memory)).toEqual({ wait: null });
+  });
+
+  test("pages that wait for a commit do not reach another epoch", () => {
+    const { db, home } = bulk();
+    const { memory } = heard(db, changes(home, page(0, 10, 95)));
+    db.change((tx) => copy(tx, home, epochs[1], 1));
+    expect(query(asked(db, lane("changes", home), memory))).toEqual({
+      epoch: epochs[1],
+      after: 0,
+    });
+    const late = heard(db, changes(home, page(0, 95, 95)), memory).memory;
+    heard(db, changes(home, page(0, 5, 5, { epoch: epochs[1] })), late);
+    expect(cursorOf(db)).toEqual([0, 5]);
+  });
+
+  test("a page gives the time of the server", () => {
+    const { db, home } = open();
+    const behind = { sent: (T - 3 * DAY) as DeviceMs, received: (T - 3 * DAY) as DeviceMs };
+    heard(db, { ...changes(home, page(0, 0, 0)), ...behind });
+    expect(Math.abs(homeOf(db).skew - 3 * DAY)).toBeLessThanOrEqual(1000);
+  });
+});
+
+describe("the lane of the large notes", () => {
+  const withNote = () => {
+    const { db, home } = open();
+    const entry = {
+      number: 1 as ChangeNumber,
+      command: commandId(9),
+      record: recordId(1),
+      kind: "note",
+      account,
+      cells: { purged: false, parent: null },
+      large: ["text"],
+    } as const;
+    const read = page(0, 1, 1, { changes: [{ ...entry, large: ["text"] }] });
+    heard(db, changes(home, read));
+    return { db, home };
+  };
+  const text = (version: CommandId, epoch: Epoch = epochs[0]): ReplyTo<"noteText"> => ({
+    kind: "answer",
+    answer: { epoch, version, number: 1 as ChangeNumber, text: "A text" },
+    date: new Date(T).toUTCString(),
+  });
+
+  test("asks for a missing text until it is there", () => {
+    const { db, home } = withNote();
+    expect(callOf(asked(db, lane("text", home)))).toEqual({
+      route: "noteText",
+      lane: lane("text", home),
+      request: { params: { library: homeId, note: recordId(1) } },
+    });
+    const learnt = heard(db, noteText(home, text(commandId(9))));
+    expect(learnt).toEqual({ memory: fresh, signal: null });
+    expect(asked(db, lane("text", home))).toEqual({ wait: null });
+  });
+
+  test("the tabs hear of another time of the server", () => {
+    const { db, home } = withNote();
+    const answered = noteText(home, text(commandId(9)));
+    const off = { sent: (T + DAY) as DeviceMs, received: (T + DAY) as DeviceMs };
+    expect(learn(db, { ...answered, ...off }, fresh, at(0)).notice.state).toBe(true);
+    expect(learn(db, { ...answered, ...off }, fresh, at(0)).notice.state).toBe(false);
+  });
+
+  test("a text that does not fit the copy waits for the changes", () => {
+    for (const reply of [text(commandId(8)), text(commandId(9), epochs[1])]) {
+      const { db, home } = withNote();
+      const { memory, signal } = heard(db, noteText(home, reply));
+      expect(signal).toBe("ask libraries");
+      expect(waitOf(asked(db, lane("text", home), memory))).toBeGreaterThan(0);
+      expect(callOf(asked(db, lane("text", home), memory, at(2000)))).toMatchObject({
+        route: "noteText",
+      });
+    }
+  });
+});
+
+describe("the lane of the uploads", () => {
+  const upload = (reply: ReplyTo<"askUpload">): Exchange => ({
+    ...times,
+    to: "upload",
+    call: {
+      route: "askUpload",
+      lane: { of: "upload" },
+      upload: 1 as LocalUpload,
+      request: { params, body: { sha256: "ab".repeat(32) as Sha256, size: 1 } },
+    },
+    reply,
+  });
+
+  test("a server that is ill or away is asked again", () => {
+    const { db } = open();
+    for (const reply of [refused(500), refused(503), unanswered] as const) {
+      const { memory, signal } = heard(db, upload(reply));
+      expect(signal).toBeNull();
+      expect(waitOf(asked(db, { of: "upload" }, memory))).toBeGreaterThan(0);
+    }
+  });
+
+  test("a session that ended is told apart from an upload that failed", () => {
+    const { db } = open();
+    expect(heard(db, upload(refused(401))).signal).toBe("refresh");
+    expect(heard(db, upload(refused(426))).signal).toBe("too old");
+  });
+});
+
+test("each open library has four lanes", () => {
+  const { db, home } = open();
+  expect(lanes(db)).toEqual([
+    { of: "libraries" },
+    { of: "upload" },
+    lane("commands", home),
+    lane("aside", home),
+    lane("changes", home),
+    lane("text", home),
+  ]);
+});

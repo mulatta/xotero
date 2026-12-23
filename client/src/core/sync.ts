@@ -1,14 +1,27 @@
-import type { Calls, Page, Problem } from "../api/generated.ts";
-import type { Committed, Db } from "./db.ts";
-import type { LocalLibrary } from "./ids.ts";
-import { later } from "./later.ts";
-import type { Sending } from "./log.ts";
-import type { DeviceMs, Moment, SteadyMs } from "./time.ts";
-import type { UploadCall, UploadReply } from "./upload.ts";
+import type { Calls, Command, LibraryId, Outcomes, Page, Problem } from "../api/generated.ts";
+import type { Many } from "./command.ts";
+import { type Copy, learnLibraries, missingText, syncing, takePages, takeText } from "./copy.ts";
+import type { Committed, Db, Look, Tx } from "./db.ts";
+import { bytes, type LocalLibrary, localLibrary, type Seq, uuid } from "./ids.ts";
+import { type Aside, batch, hear, prune, putAside, readyAside, type Sending } from "./log.ts";
+import { after401, session } from "./session.ts";
+import {
+  type DeviceMs,
+  type Moment,
+  type ServerMs,
+  type Skew,
+  type SteadyMs,
+  serverTime,
+  skewFrom,
+} from "./time.ts";
+import { endedFile, learnUpload, nextUpload, type UploadCall, type UploadReply } from "./upload.ts";
 
-export type Lane =
-  | { readonly of: "commands" | "aside" | "changes" | "text"; readonly library: LocalLibrary }
-  | { readonly of: "libraries" | "upload" };
+type LibraryLane = {
+  readonly of: "commands" | "aside" | "changes" | "text";
+  readonly library: LocalLibrary;
+};
+
+export type Lane = LibraryLane | { readonly of: "libraries" | "upload" };
 
 type Asked = "commands" | "changes" | "noteText" | "libraries";
 
@@ -62,10 +75,297 @@ export interface Learnt {
   readonly signal: Signal | null;
 }
 
-export const lanes: (db: Db) => Lane[] = later("sync.lanes");
+type Refused = Extract<ReplyTo<Asked>, { kind: "refused" }>;
 
-export const next: (db: Db, lane: Lane, memory: Memory, now: Moment) => Committed<Step> =
-  later("sync.next");
+const LISTS_EVERY = 30_000;
+const LONGEST_PAUSE = 60_000;
+const LONGEST_WAIT = 3_600_000;
+const PAGES_AT_ONCE = 8;
 
-export const learn: (db: Db, exchange: Exchange, memory: Memory, now: Moment) => Committed<Learnt> =
-  later("sync.learn");
+const asides: Partial<Record<number, Aside>> = { 400: "400", 413: "413", 500: "500" };
+
+const listUnderWay = new WeakMap<Db, Call>();
+
+export function lanes(db: Db): Lane[] {
+  const open = db.look((look) =>
+    look.all<{ library: LocalLibrary }>(
+      "select id as library from library where state = 'open' order by id",
+    ),
+  );
+  const kinds = ["commands", "aside", "changes", "text"] as const;
+  return [
+    { of: "libraries" },
+    { of: "upload" },
+    ...open.flatMap(({ library }) => kinds.map((of) => ({ of, library }))),
+  ];
+}
+
+function serverNow(look: Look, library: LocalLibrary | null, { device }: Moment): ServerMs {
+  const row = look.one<{ skew: Skew }>(
+    "select skew from library where id = coalesce(?, (select min(id) from library where state = 'open'))",
+    library,
+  );
+  return serverTime(device, row?.skew ?? (0 as Skew));
+}
+
+export function next(db: Db, lane: Lane, memory: Memory, now: Moment): Committed<Step> {
+  return db.change((tx): Step => {
+    if (session(tx).state !== "live") {
+      return { wait: null };
+    }
+    if (memory.until > now.steady) {
+      return { wait: memory.until - now.steady };
+    }
+    if ("library" in lane) {
+      return nextOf(tx, lane, memory, now);
+    }
+    if (lane.of === "libraries") {
+      const call: Call = { route: "libraries", lane, request: {} };
+      listUnderWay.set(db, call);
+      return { call };
+    }
+    const upload = nextUpload(tx, serverNow(tx, null, now));
+    return upload === null ? { wait: null } : { call: { ...upload, lane } };
+  });
+}
+
+function nextOf(tx: Tx, lane: LibraryLane, memory: Memory, now: Moment): Step {
+  const { library } = lane;
+  const row = tx.one<{ uid: Uint8Array; head: number }>(
+    "select uid, head from library where id = ? and state = 'open'",
+    library,
+  );
+  if (row === undefined) {
+    return { wait: null };
+  }
+  const params = { library: uuid<LibraryId>(row.uid) };
+  switch (lane.of) {
+    case "commands":
+    case "aside": {
+      const time = serverNow(tx, library, now);
+      const going =
+        lane.of === "aside"
+          ? readyAside(tx, library, time)
+          : batch(tx, library, memory.sending, time);
+      if (going === null) {
+        return { wait: untilDue(tx, lane, time) };
+      }
+      const { epoch, commands } = going;
+      return { call: { route: "commands", lane, request: { params, body: { epoch, commands } } } };
+    }
+    case "changes": {
+      const copy = syncing(tx, library);
+      const held = copy && heldFor(copy, memory).at(-1);
+      if (copy === null || (!held && copy.goal !== null && copy.cursor === row.head)) {
+        return { wait: null };
+      }
+      const query = { epoch: copy.epoch, after: held?.through ?? copy.cursor };
+      return { call: { route: "changes", lane, request: { params, query } } };
+    }
+    case "text": {
+      const missing = missingText(tx, library);
+      if (missing === null) {
+        return { wait: null };
+      }
+      const request = { params: { ...params, note: missing.note } };
+      return { call: { route: "noteText", lane, request } };
+    }
+  }
+}
+
+function untilDue(look: Look, { of, library }: LibraryLane, now: ServerMs): number | null {
+  const row = look.one<{ wait: number | null }>(
+    "select min(iif(due > ?3, min(due - ?3, ?4), ?4)) as wait from edit where library = ?1 and state = ?2 and due is not null",
+    library,
+    of === "aside" ? "aside" : "waiting",
+    now,
+    LONGEST_WAIT,
+  );
+  return row?.wait ?? null;
+}
+
+function heldFor(copy: Copy, { pages }: Memory): readonly Page[] {
+  return copy.bulk ? pages.filter(({ epoch }) => epoch === copy.epoch) : [];
+}
+
+export function learn(db: Db, exchange: Exchange, memory: Memory, now: Moment): Committed<Learnt> {
+  return db.change((tx): Learnt => {
+    if (exchange.to === "libraries") {
+      if (listUnderWay.get(db) !== exchange.call) {
+        return { memory, signal: null };
+      }
+      listUnderWay.delete(db);
+    }
+    if (exchange.reply.kind === "unanswered") {
+      return missed(memory, now);
+    }
+    if (exchange.reply.kind === "refused") {
+      return refused(tx, exchange, exchange.reply, memory, now);
+    }
+    if (exchange.to === "libraries") {
+      learnLibraries(tx, exchange.reply.answer);
+      return done({ until: (now.steady + LISTS_EVERY) as SteadyMs });
+    }
+    if (exchange.to === "upload") {
+      learnUpload(tx, exchange.call, exchange.reply, serverNow(tx, null, now));
+      return done();
+    }
+    const library = localLibrary(tx, exchange.call.request.params.library);
+    if (library === undefined) {
+      return { memory, signal: null };
+    }
+    keepTime(tx, library, exchange, exchange.reply.date);
+    switch (exchange.to) {
+      case "commands":
+        return decided(tx, library, exchange.call, exchange.reply.answer, memory, now);
+      case "changes":
+        return read(tx, library, exchange.reply.answer, memory);
+      case "noteText":
+        return takeText(tx, library, exchange.call.request.params.note, exchange.reply.answer)
+          ? done()
+          : missed(memory, now, { signal: "ask libraries" });
+    }
+  });
+}
+
+function done(memory: Partial<Memory> = {}): Learnt {
+  return { memory: { ...fresh, ...memory }, signal: null };
+}
+
+function missed(
+  memory: Memory,
+  { steady, chance }: Moment,
+  { atLeast = 0, signal = null }: { atLeast?: number; signal?: Signal | null } = {},
+): Learnt {
+  const longest = Math.min(LONGEST_PAUSE, 2000 * 2 ** memory.misses);
+  const pause = Math.max(atLeast, (longest * (1 + chance)) / 2);
+  const until = (steady + pause) as SteadyMs;
+  return { memory: { ...memory, misses: memory.misses + 1, until }, signal };
+}
+
+function refused(
+  tx: Tx,
+  exchange: Exchange,
+  { status, problem, retryAfter }: Refused,
+  memory: Memory,
+  now: Moment,
+): Learnt {
+  if (status === 401) {
+    return { memory, signal: after401(problem, session(tx)) };
+  }
+  if (status === 426) {
+    return { memory, signal: "too old" };
+  }
+  if (exchange.to === "upload" && status < 500) {
+    learnUpload(tx, exchange.call, exchange.reply, serverNow(tx, null, now));
+    return done();
+  }
+  const cause = asides[status];
+  if (exchange.to === "commands" && cause !== undefined) {
+    return failed(tx, exchange.call, cause, memory, now);
+  }
+  const signal = exchange.to === "libraries" ? null : "ask libraries";
+  switch (status) {
+    case 403:
+      return missed(memory, now, { atLeast: LONGEST_PAUSE, signal });
+    case 404:
+      if (exchange.to === "commands" || exchange.to === "changes") {
+        hide(tx, exchange.call.request.params.library);
+      }
+      return missed(memory, now, { signal });
+    case 409:
+      return missed(memory, now, { signal });
+    default:
+      return missed(memory, now, { atLeast: (retryAfter ?? 0) * 1000 });
+  }
+}
+
+function hide(tx: Tx, library: LibraryId): void {
+  const hidden = "update library set state = 'hidden' where uid = ? and state = 'open'";
+  if (tx.run(hidden, bytes(library)) > 0) {
+    tx.tell();
+  }
+}
+
+function failed(
+  tx: Tx,
+  { lane, request }: Ask<"commands">,
+  cause: Aside,
+  memory: Memory,
+  now: Moment,
+): Learnt {
+  const { sending } = memory;
+  const { commands } = request.body;
+  const aside = lane.of === "aside";
+  if (cause === "500" && !aside && sending.fails < 2) {
+    const fails = sending.fails === 0 ? 1 : 2;
+    return missed({ ...memory, sending: { ...sending, fails } }, now);
+  }
+  const last = lastOf(tx, commands);
+  if (!aside && sending.mode === "together") {
+    return done({ sending: { mode: "alone", until: last, fails: 0 } });
+  }
+  const time = serverNow(tx, localLibrary(tx, request.params.library) ?? null, now);
+  for (const { id } of commands) {
+    putAside(tx, id, cause, time);
+  }
+  return done({ sending: past(sending, last) });
+}
+
+function lastOf(look: Look, commands: readonly Command[]): Seq {
+  const sent = look.numbers(
+    "select seq from edit where id in (select unhex(value, '-') from json_each(?))",
+    JSON.stringify(commands.map(({ id }) => id)),
+  );
+  return Math.max(0, ...sent) as Seq;
+}
+
+function past(sending: Sending, last: Seq): Sending {
+  return sending.mode === "alone" && last < sending.until
+    ? { ...sending, fails: 0 }
+    : { mode: "together", fails: 0 };
+}
+
+function keepTime(
+  tx: Tx,
+  library: LocalLibrary,
+  { sent, received }: Exchange,
+  date: string | null,
+): void {
+  const skew = date === null ? null : skewFrom(date, sent, received);
+  const kept = "update library set skew = ?1 where id = ?2 and skew <> ?1";
+  if (skew !== null && tx.run(kept, skew, library) > 0) {
+    tx.tell();
+  }
+}
+
+function decided(
+  tx: Tx,
+  library: LocalLibrary,
+  { request }: Ask<"commands">,
+  { epoch, outcomes }: Outcomes,
+  memory: Memory,
+  now: Moment,
+): Learnt {
+  const copy = syncing(tx, library);
+  if (copy?.epoch !== epoch) {
+    return { memory, signal: null };
+  }
+  const numbers = outcomes.map((one) => (one.result === "applied" ? one.number : 0));
+  const head = Math.max(0, ...numbers);
+  tx.run("update library set head = max(head, ?) where id = ?", head, library);
+  endedFile(tx, hear(tx, library, copy.rank, outcomes), serverNow(tx, library, now));
+  prune(tx, library);
+  return done({ sending: past(memory.sending, lastOf(tx, request.body.commands)) });
+}
+
+function read(tx: Tx, library: LocalLibrary, page: Page, memory: Memory): Learnt {
+  const copy = syncing(tx, library);
+  const [first, ...rest] = copy === null ? [] : heldFor(copy, memory);
+  const pages: Many<Page> = first === undefined ? [page] : [first, ...rest, page];
+  if (copy?.bulk && pages.length < PAGES_AT_ONCE && page.through !== page.head) {
+    return done({ pages });
+  }
+  takePages(tx, library, pages);
+  return done();
+}

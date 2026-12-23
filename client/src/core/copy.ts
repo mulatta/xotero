@@ -278,7 +278,13 @@ export function takePages(
   if (copy === null) {
     return "ignored";
   }
-  const older = tx.one("select 1 from library where id = ? and shown <> ?", library, copy.id);
+  const older = tx.one<{ cursor: ChangeNumber }>(
+    `select iif(c.epoch = ?, c.cursor, 0) as cursor from library l join copy c on c.id = l.shown
+     where l.id = ? and l.shown <> ?`,
+    copy.rank,
+    library,
+    copy.id,
+  );
   let { cursor, goal } = copy;
   let result: "taken" | "ignored" | "halted" = "ignored";
   const records = new Set<LocalRecord>();
@@ -294,7 +300,10 @@ export function takePages(
     }
     result = "taken";
     cursor = page.through;
-    goal = older === undefined ? (goal ?? page.head) : page.head;
+    goal =
+      older === undefined
+        ? (goal ?? page.head)
+        : (Math.max(goal ?? 0, page.head, older.cursor) as ChangeNumber);
     tx.run("update copy set cursor = ?, goal = ? where id = ?", cursor, goal, copy.id);
     tx.run("update library set head = ? where id = ?", page.head, library);
     for (const record of store(tx, library, copy, page)) {
