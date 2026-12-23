@@ -1,5 +1,7 @@
 SET LOCAL check_function_bodies = false;
 
+CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA public;
+
 CREATE TYPE public.audit_action AS ENUM (
     'bootstrap.identity',
     'bootstrap.instance-admin',
@@ -578,7 +580,7 @@ CREATE INDEX external_identities_user_id_idx ON public.external_identities USING
 
 CREATE INDEX files_sha256_idx ON public.files USING btree (sha256);
 
-CREATE INDEX file_text_words_idx ON public.file_text USING gin (words);
+CREATE INDEX file_text_library_id_words_idx ON public.file_text USING gin (library_id, words);
 
 CREATE INDEX uploads_expires_at_idx ON public.uploads USING btree (expires_at);
 

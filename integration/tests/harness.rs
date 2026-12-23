@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::support::fixtures::seed_listing;
 use crate::support::locks::{blocked_by, Holder};
 use crate::support::process::{NotReady, Probe, Process};
-use crate::support::server::{DatabasePoolLimits, Server, ServerConfig};
+use crate::support::server::{DatabasePoolLimits, Server, ServerConfig, Uninitialized};
 use crate::support::services::Services;
 
 const GLOBAL_FIXTURES: &str = include_str!("../fixtures/global.json");
@@ -162,5 +162,74 @@ async fn server_connects_as_a_database_owner_without_superuser() {
              and pid <> pg_backend_pid()"
         ),
         "t"
+    );
+    assert_eq!(
+        server.sql(
+            "select pg_get_userbyid(extowner) = current_user \
+             from pg_extension where extname = 'btree_gin'"
+        ),
+        "t"
+    );
+}
+
+fn without_its_database(services: &Services, fresh: &Uninitialized<'_>) -> String {
+    let role = fresh.sql("select current_user");
+    services.psql(
+        "postgres",
+        "postgres",
+        &format!("alter database {role} owner to postgres"),
+    );
+    services.psql(
+        "postgres",
+        &role,
+        &format!("grant all on schema public to {role}"),
+    );
+    role
+}
+
+#[tokio::test]
+async fn a_role_that_may_not_create_btree_gin_is_told_so_before_any_table() {
+    let services = Services::shared().await;
+    let fresh = Uninitialized::new(services).await;
+    let role = without_its_database(services, &fresh);
+
+    let migrate = fresh.run(["migrate"]).await;
+
+    assert_eq!(migrate.status.code(), Some(1), "{}", migrate.log);
+    assert!(
+        migrate.log.contains(&format!(
+            "the database needs the PostgreSQL extension btree_gin, \
+             which the role {role} may not create"
+        )),
+        "{}",
+        migrate.log
+    );
+    assert!(
+        !migrate.log.contains("permission denied"),
+        "{}",
+        migrate.log
+    );
+    assert_eq!(
+        fresh.sql("select count(*) from pg_tables where schemaname = 'public'"),
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn the_baseline_takes_btree_gin_that_a_superuser_created() {
+    let services = Services::shared().await;
+    let fresh = Uninitialized::new(services).await;
+    let role = without_its_database(services, &fresh);
+    services.psql("postgres", &role, "create extension btree_gin");
+
+    let migrate = fresh.run(["migrate"]).await;
+
+    assert!(migrate.status.success(), "{}", migrate.log);
+    assert_eq!(
+        fresh.sql(
+            "select count(*) from pg_indexes \
+             where tablename = 'file_text' and indexdef like '%gin (library_id, words)'"
+        ),
+        "1"
     );
 }

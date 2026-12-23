@@ -120,6 +120,9 @@ pub(crate) async fn database_schema(
              and relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'c') \
              and not (nspname = 'public' and relname = '_sqlx_migrations') \
              union all select 1 from pg_catalog.pg_proc where pronamespace = 'public'::regnamespace \
+             and not exists (select 1 from pg_catalog.pg_depend \
+                 where classid = 'pg_catalog.pg_proc'::regclass and objid = pg_proc.oid \
+                 and deptype = 'e') \
              union all select 1 from pg_catalog.pg_type \
              where typnamespace = 'public'::regnamespace and typtype in ('d', 'e', 'm', 'r') \
              union all select 1 from pg_catalog.pg_collation where collnamespace = 'public'::regnamespace \
@@ -134,8 +137,41 @@ pub(crate) async fn database_schema(
     Ok(DatabaseSchema::Empty)
 }
 
+async fn index_extension(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let (role, created, shipped, permitted): (String, bool, bool, bool) = sqlx::query_as(
+        "select current_user::text, \
+         exists (select 1 from pg_catalog.pg_extension where extname = 'btree_gin'), \
+         exists (select 1 from pg_catalog.pg_available_extensions where name = 'btree_gin'), \
+         (select rolsuper from pg_catalog.pg_roles where rolname = current_user) \
+         or (has_database_privilege(current_database(), 'CREATE') and exists (\
+             select 1 from pg_catalog.pg_available_extension_versions v \
+             join pg_catalog.pg_available_extensions e \
+             on e.name = v.name and e.default_version = v.version \
+             where v.name = 'btree_gin' and v.trusted))",
+    )
+    .fetch_one(connection)
+    .await?;
+    if created || (shipped && permitted) {
+        return Ok(());
+    }
+    let needs = "the database needs the PostgreSQL extension btree_gin";
+    if !shipped {
+        return Err(format!(
+            "{needs}, which this PostgreSQL server does not have; it ships with PostgreSQL, \
+             in some distributions as the contrib package"
+        )
+        .into());
+    }
+    Err(format!(
+        "{needs}, which the role {role} may not create; make the role the owner of the \
+         database, or run CREATE EXTENSION btree_gin in the database as a superuser"
+    )
+    .into())
+}
+
 pub(crate) async fn migrate(connection: &mut PgConnection) -> Result<(), SchemaError> {
     if database_schema(connection).await? == DatabaseSchema::Empty {
+        index_extension(connection).await?;
         MIGRATOR.run(connection).await?;
     }
     Ok(())
