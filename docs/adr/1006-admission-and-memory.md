@@ -60,34 +60,48 @@ Changed:
 
 ## Consequences
 
-- The total is a hard bound only for work that takes a reserve. Responses that wait
-  for a slow client are the proxy's, as today.
-- The two translation processes are outside the total and have no memory limit. Task
-  1118 can set one from a measurement.
+- The total is a hard bound only for work that takes a reserve. A response keeps the
+  reserve of its request until the client has taken it. A slow client loses its
+  connection when another request waits for the memory.
+- The two translation processes are outside the total. The one for files has a limit of
+  its own, 1 GiB, and the one for lookups has none.
 - A client that sends many small requests uses more of the server than its bytes
   say. The turns by account bound the harm to others and not the cost.
 - The worst request has to be found again when a command or a limit changes. The
   test names the limits it covers.
 
-## Open
+## Settled by task 1118
 
-The [prototype of the gate](../GATE.md#1107-the-server) kept the proposed limits and found
-what the total still needs:
+The [prototype of the gate](../GATE.md#1107-the-server) used another database driver and
+left four points open. Task 1118 [measured them](../GATE.md#1118-the-memory-of-the-server)
+on the server. [DESIGN.md](../DESIGN.md#memory) has the numbers in force.
 
-- The allocator has to return freed memory, or resident memory passes the total while the
-  reserves stay within it. Proposed: the allocator of the C library with its threshold
-  for large blocks fixed at 128 KiB, set by the server when it starts. jemalloc and
-  mimalloc kept more memory in the prototype, or did less work when they kept less.
-- A large value must not travel in the message that binds a statement, because the
-  driver holds that message twice and its connection keeps the buffers. Proposed: values
-  of 256 KiB and more go to the database by `COPY` in slices. A connection then keeps
-  1.5 MiB and no longer 44 MiB, and a request of commands needs 24 MiB and no longer 64 MiB.
-- The total then has to cover the reserves, 8 MiB for the idle server and 1.5 MiB for each
-  connection of the pool.
-- The reserve for each kind of work. The prototype used 24 MiB for a request of commands,
-  24 MiB for a page, 1 MiB for a search and 24 MiB for the text of a file of at most 4 MiB.
-  Task 1114 set the limit for that text to 1 MiB.
+- **A reserve belongs to the kind of work and not to the size of the body.** The kind is a
+  part of each row in the table of routes. A small request for commands therefore takes as
+  much of the total as the worst one. With the default total six of them work at once, and
+  the others wait for their turn. A reserve that follows the body would need
+  a bound for what the server reads from its database, which the body does not tell.
+- **The total covers more than the reserves.** It holds 48 MiB for the idle server with a
+  thousand open requests, and 2 MiB for each connection of the pool. An open request that
+  waits takes 36 KiB, also on a connection that carried a large body before. The number of open requests is bound by the limit on open files of
+  the service.
+- **Connections give their buffers back.** The prototype proposed to send values of 256 KiB
+  and more by `COPY`, because a connection kept up to 44 MiB. sqlx can drop its buffers when
+  a connection goes back into the pool. A connection then keeps under 1 MiB, and the server
+  needs no second way to write a value. The price is the reserve of a request for commands,
+  64 MiB, where the prototype reached 24 MiB with `COPY`.
+- **The allocator needs both settings.** The fixed threshold for large blocks is not enough.
+  A conversion builds its answer from small blocks, and without `malloc_trim` after each
+  large request the server passed its total within a minute.
+- **A slow client gives way.** An answer holds its reserve until the socket took it, so one
+  account that did not read its answers could stop every other account. Answers outside the
+  total would break the bound. The server closes such a connection after a third of
+  the acquire timeout, and only while a request waits for memory. Behind a proxy that
+  buffers responses no client is slow.
+- **What a request reads is limited too.** A small request could make the server read a
+  hundred notes of 12 MiB, or a record with any number of cells. The server compares the
+  length of an old value before it reads it. The cells that a purge reads and the parents
+  that a move reads end at 10,000 each, and a list ends at 4 MiB.
 
-The prototype used another database driver than the server will. The figures for a
-connection have to be measured again there. Task 1118 does that under more accounts than
-fit the total.
+Not covered by the total: the head of a request, which the proxy limits, and memory that a
+kernel holds for a socket.

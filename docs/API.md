@@ -131,14 +131,14 @@ and the tests read that list, and a test compares it with the rows below.
 | --- | --- | --- | --- | --- |
 | `GET /health/live` | None |  | 0 | No |
 | `GET /health/ready` | None |  | 0 | No |
-| `POST /v1/auth/login` | None |  | 1 MiB | Yes |
-| `POST /v1/auth/refresh` | None |  | 1 MiB | Yes |
-| `POST /v1/auth/logout` | None |  | 1 MiB | Yes |
-| `POST /v1/auth/token` | None |  | 1 MiB | Yes |
+| `POST /v1/auth/login` | None |  | 64 KiB | Yes |
+| `POST /v1/auth/refresh` | None |  | 64 KiB | Yes |
+| `POST /v1/auth/logout` | None |  | 64 KiB | Yes |
+| `POST /v1/auth/token` | None |  | 64 KiB | Yes |
 | `GET /v1/auth/accept` | None |  | 0 | No |
-| `POST /v1/auth/accept` | None |  | 1 MiB | Yes |
+| `POST /v1/auth/accept` | None |  | 64 KiB | Yes |
 | `GET /v1/auth/authorize` | None |  | 0 | No |
-| `POST /v1/auth/authorize` | None |  | 1 MiB | No |
+| `POST /v1/auth/authorize` | None |  | 64 KiB | No |
 | `GET /v1/auth/style.css` | None |  | 0 | No |
 | `GET /v1/auth/accept.js` | None |  | 0 | No |
 | `GET /v1/auth/account.js` | None |  | 0 | No |
@@ -161,30 +161,30 @@ and the tests read that list, and a test compares it with the rows below.
 | `GET /v1/me/password` | Session |  | 0 | Yes |
 | `POST /v1/me/password` | Session |  | 16 KiB | Yes |
 | `GET /v1/me/keys` | Session |  | 0 | Yes |
-| `POST /v1/me/keys` | Session |  | 1 MiB | Yes |
+| `POST /v1/me/keys` | Session |  | 64 KiB | Yes |
 | `DELETE /v1/me/keys/current` | The key itself |  | 0 | Yes |
 | `DELETE /v1/me/keys/<id>` | Session |  | 0 | Yes |
 | `GET /v1/groups` | Session |  | 0 | Yes |
-| `POST /v1/groups` | Session |  | 1 MiB | Yes |
+| `POST /v1/groups` | Session |  | 64 KiB | Yes |
 | `GET /v1/groups/<id>` | Session | Member | 0 | Yes |
-| `PATCH /v1/groups/<id>` | Session | Owner or admin | 1 MiB | Yes |
+| `PATCH /v1/groups/<id>` | Session | Owner or admin | 64 KiB | Yes |
 | `DELETE /v1/groups/<id>` | Session | Owner | 0 | Yes |
-| `PUT /v1/groups/<id>/members/<userId>` | Session | Owner | 1 MiB | Yes |
+| `PUT /v1/groups/<id>/members/<userId>` | Session | Owner | 64 KiB | Yes |
 | `DELETE /v1/groups/<id>/members/<userId>` | Session | Owner | 0 | Yes |
-| `POST /v1/groups/<id>/owner` | Session | Owner | 1 MiB | Yes |
+| `POST /v1/groups/<id>/owner` | Session | Owner | 64 KiB | Yes |
 | `GET /v1/admin/groups` | Administrator |  | 0 | Yes |
-| `POST /v1/admin/groups` | Administrator |  | 1 MiB | Yes |
+| `POST /v1/admin/groups` | Administrator |  | 64 KiB | Yes |
 | `GET /v1/admin/groups/<id>` | Administrator |  | 0 | Yes |
-| `PATCH /v1/admin/groups/<id>` | Administrator |  | 1 MiB | Yes |
+| `PATCH /v1/admin/groups/<id>` | Administrator |  | 64 KiB | Yes |
 | `DELETE /v1/admin/groups/<id>` | Administrator |  | 0 | Yes |
-| `PUT /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 1 MiB | Yes |
+| `PUT /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 64 KiB | Yes |
 | `DELETE /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 0 | Yes |
-| `POST /v1/admin/groups/<id>/owner` | Administrator |  | 1 MiB | Yes |
+| `POST /v1/admin/groups/<id>/owner` | Administrator |  | 64 KiB | Yes |
 | `GET /v1/admin/users` | Administrator |  | 0 | Yes |
-| `PATCH /v1/admin/users/<id>` | Administrator |  | 1 MiB | Yes |
-| `PUT /v1/admin/users/<id>/instance-admin` | Administrator |  | 1 MiB | Yes |
-| `POST /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | Yes |
-| `DELETE /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | Yes |
+| `PATCH /v1/admin/users/<id>` | Administrator |  | 64 KiB | Yes |
+| `PUT /v1/admin/users/<id>/instance-admin` | Administrator |  | 64 KiB | Yes |
+| `POST /v1/admin/users/<id>/identities` | Administrator |  | 64 KiB | Yes |
+| `DELETE /v1/admin/users/<id>/identities` | Administrator |  | 64 KiB | Yes |
 | `GET /v1/admin/users/<id>/keys` | Administrator |  | 0 | Yes |
 | `DELETE /v1/admin/users/<id>/keys/<keyId>` | Administrator |  | 0 | Yes |
 
@@ -209,14 +209,28 @@ and the tests read that list, and a test compares it with the rows below.
 
 A route for a session or a key answers in this order: `426` for a client
 that is too old, the refusal of the credential, `404` for a library out of
-reach, `403` with `{"code":"denied"}` for a missing right, `503` when
-writes of the account wait too long, and `413` for a body over the limit.
+reach, `403` with `{"code":"denied"}` for a missing right, `503` when the
+request waits too long, and `413` for a body over the limit. A request
+waits for the earlier writes of its account, for a translation process and
+for memory, as far as its route needs them.
 Every answer before the `413` comes before the server reads the body. A
 method that the table does not list for a path gets `405`, and a path that
 it does not list gets `404`. Every other route that takes a credential also
 answers `426` first and refuses the credential next.
 
 xotero sets no limit on the requests or the bytes of an account.
+
+### Lists that are too long
+
+| Limit | Value | Past the limit |
+| --- | --- | --- |
+| A list of libraries, groups, sessions, keys or users, in its JSON form | 4 MiB | `507` |
+| Groups in a list of groups | 10,000 | `507` |
+| Files with different bytes in a group that is deleted | 20,000 | `507` |
+
+The `507` has no body and means that the server refused the whole request.
+A list is never cut short. To delete a group with more files, purge some of
+its attachments first.
 
 ## Protocol number of a client
 
@@ -582,6 +596,8 @@ child is a record whose cell `parent` holds the ID of the record.
 | Request body, after decoding when it is sent with gzip | 16 MiB | `413` |
 | Commands in a request | 100 | `413` |
 | Commands, entries of `values` and creators in a request, counted together | 20,000 | `413` |
+| Cells of the records that the commands of a request purge | 10,000 | `413` |
+| Records above the records that the commands of a request move or create | 10,000 | `413` |
 | A text value | 64 KiB | `invalid` with the rule `limit` |
 | The text of a note | 2 MiB | `invalid` with the rule `limit` |
 | `creators` | 5,000 creators, and 512 KiB for their roles and names together | `invalid` with the rule `limit` |
@@ -604,7 +620,7 @@ after `409` with the new epoch, after `413` in smaller requests and after
 | `400` | `{"code":"malformed"}` | The body is not JSON, lacks `epoch` or `commands`, or has another key. The epoch is not a UUID in lowercase. A command lacks `id`, `type` or a key of its type, has a key that its type does not take, has a value of a JSON type that the key never takes, such as a number in `value`, or has a type that the table above does not list. |
 | `404` | Empty | The library is unknown, or the credential does not reach it. The server decides this before it reads the body. |
 | `409` | `{"code":"epoch_changed"}` | The request names another epoch than the server has. |
-| `413` | Empty | The request is over one of the first three [limits](#limits). |
+| `413` | Empty | The request is over one of the first five [limits](#limits). |
 | `503` | Empty | The server could not reach its database, with `Retry-After: 1`. The [common cases](#responses-common-to-every-request) apply too. |
 
 The refusals of a credential are those of
@@ -1088,7 +1104,8 @@ the trash state, record IDs and account IDs are not sent.
 | File to convert | 1 MiB | `413` |
 | Body of an export | 64 KiB | `413` |
 | Records of an export | 500 | `413` |
-| Stored values of the items of an export, in their JSON form | 4 MiB | `413` |
+| Cells of the items of an export | 50,000 | `413` |
+| Names and values of these cells, the values in their JSON form | 4 MiB | `413` |
 | Answer of the translation process to a lookup | 1 MiB | `502` with the rule `size` |
 | Answer of the translation process to a conversion or an export | 16 MiB | `502` with the rule `size` |
 | Items, notes, fields, creators and tags in an answer, counted together | 200,000 | `502` with the rule `size` |
@@ -1109,7 +1126,7 @@ of an account.
 | `400` | `{"code":"malformed"}` | The body of a lookup or an export is not JSON, lacks a key or has another key. A record ID is no UUID, or `format` is neither `ris` nor `bibtex`. The file to convert is empty or is not UTF-8. |
 | `400` | `{"code":"identifier"}` | The text has none of the four [forms](#lookup). |
 | `404` | Empty | The library of an export is unknown, or the credential does not reach it. |
-| `413` | Empty | The request is over one of the first five [limits](#limits-of-the-three-routes). |
+| `413` | Empty | The request is over one of the first six [limits](#limits-of-the-three-routes). |
 | `502` | `{"code":"translation_refused","rule":"<rule>"}` | xotero refused the answer of the translation process. The table below lists the rules. |
 | `503` | `{"code":"translation_missing"}` | The deployment has no translation process for this route, or the process does not accept connections. The answer has no `Retry-After`. |
 | `503` | `{"code":"translation_busy"}` | The request waited 30 seconds for the translation process, with `Retry-After: 1`. |
@@ -1501,7 +1518,7 @@ the version. Read the group again to get the new value.
 | Status | Cause |
 | --- | --- |
 | `400` | A malformed ID, body or `If-Match` value, such as a bare `4`. |
-| `413` | A body over 1 MiB, or any body on a `DELETE`. |
+| `413` | A body over 64 KiB, or any body on a `DELETE`. |
 | `403` | `{"code":"denied"}` in the body. The user is not a member, or the role does not allow the request. On the admin routes, the user is not an instance administrator. |
 | `404` | An unknown group, or an unknown user in the path or in `ownerUserID`. |
 | `409` | The request names the owner as the member to change or remove, a disabled user as a member or owner, or a new owner who is not a member. |
@@ -1586,9 +1603,14 @@ documented response. Both have an empty body.
 | Status | When | `Retry-After` | Safe to retry |
 | --- | --- | --- | --- |
 | `503` | The server could not get a database connection in time: every connection stayed in use, or PostgreSQL did not accept a new one. Requests that wait for a connection take turns by account. Or PostgreSQL canceled a database statement, because it passed the statement or lock timeout, an operator canceled it, or it ended a deadlock between concurrent requests. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. |
-| `503` | Request bodies already held the server's buffering budget for two seconds. | Yes, in whole seconds. | Yes, after the `Retry-After` delay. The request did not apply. |
+| `503` | The memory that the server may use stayed taken by other requests for 30 seconds. Requests that wait for memory take turns by account, and the server has not read the body. An operator can change the time. | Yes, `1`. | Yes, after the `Retry-After` delay. The request did not apply. |
 | `503` | A login, a login page submission, a password change or an invitation acceptance waited two seconds for a password verifier. The attempt was not checked and does not count as a failed login. The login page comes back with its form. | Yes, `2`. | Yes, after the `Retry-After` delay. The request did not apply. |
 | `503` | The connection to PostgreSQL was lost, or PostgreSQL was shutting down or out of a resource, during the check of a credential, the lookup of a library or a request to one of the three routes for the [records of a library](#records-of-a-library). | Yes, `1`. | Yes, after the `Retry-After` delay. A request for commands can have applied, and the server then repeats the stored outcomes. |
 | `500` | Any other internal error, such as a failed database query. | No. | Repeat a read. |
 
 A write that returns `500` can have applied.
+
+The server closes the connection before the end of a response when the client
+takes longer than 10 seconds to read it and another request waits for memory. An
+operator can change the time. A request for commands can have applied, and the
+server repeats the stored outcomes when the client sends it again.

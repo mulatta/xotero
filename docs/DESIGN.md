@@ -41,6 +41,8 @@ has signed in from the login lock.
 | --------------------- | -------------------------------------------------------- |
 | `xotero/src/main.rs`  | process bootstrap                                        |
 | `xotero/src/app.rs`   | router assembly                                          |
+| `xotero/src/limits.rs` | every limit on a request, an answer and the memory     |
+| `xotero/src/memory.rs` | the memory that requests take from one total           |
 | `xotero/src/http/`    | the table of routes, middleware, the write queue, headers, path checks |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
@@ -308,8 +310,9 @@ earlier one. `into_writes` returns the rows to write.
 ### The transaction of a request for commands
 
 1. The middleware checks the credential, resolves the library and answers
-   404 when the credential does not reach it. It admits the write and then
-   reads the body, which is at most 16 MiB for this route.
+   404 when the credential does not reach it. It admits the write, takes
+   the [memory](#memory) of the request and then reads the body, which is at
+   most 16 MiB for this route.
 2. The handler parses the body. A request that is not of this API ends with
    400. More than 100 commands, or more than 20,000 commands, entries and
    creators together, end the parse with 413. A command that can be read and
@@ -332,8 +335,10 @@ earlier one. `into_writes` returns the rows to write.
    name with the cell `purged` of every record they name, the parents above
    each new parent, and for a purge all cells of the record and its
    children. A value comes back only where the decision compares it. That
-   is when the cell has another version than the base, and always for
-   `purged` and `parent`.
+   is when the cell has another version than the base and as many bytes as
+   the value of the command, and always for `purged` and `parent`. A request
+   that would read more than 10,000 parents, or more than 10,000 cells of
+   purged records, ends with 413 and writes nothing.
 9. `decide` runs in memory. Each command that writes takes the next number
    above `head`, under the lock.
 10. The transaction writes the file rows, deletes the cells of purged
@@ -376,8 +381,10 @@ the client would skip them.
 The transaction reads `head`, `time_ms`, the epoch and the permission. It
 then declares a cursor over the cells of the library above `after` in the
 order of their numbers, which `cells_feed_idx` gives, and fetches 512 rows
-at a time. The builder in `feed.rs` groups the rows of one number into an
-entry and says when the page is full, at 1,000 entries or 4 MiB. The
+at a time. The builder in `feed.rs` writes each row into the answer when it
+arrives, so the server holds one row beside the answer. It groups the rows
+of one number into an entry and says when the page is full, at 1,000
+entries or 4 MiB. It then drops the rows that are left of the 512, and the
 transaction fetches no further. A page holds whole numbers only, and at
 least one.
 
@@ -479,7 +486,12 @@ nscd the process asks the resolver itself and resolves nothing in either
 case. Code in the process that sends DNS packets itself, such as Node's
 `dns.resolve`, is refused in the same way.
 
-No memory limit is set on the two processes.
+The two processes are outside the [total of the server](#memory). systemd
+ends the process for files when it passes 1 GiB, and starts it again. The
+request that it served then gets `502`. The worst files that were
+[measured](GATE.md#the-translation-process-for-files) took 715 MiB. The
+process for lookups has no limit, because its memory depends on the answers of
+the internet and was not measured.
 
 ### What crosses the boundary
 
@@ -503,7 +515,7 @@ No memory limit is set on the two processes.
 - **From either process.** xotero reads at most the limit of bytes and
   waits at most the time limit. It follows no redirect and takes status 200
   only. `zotero::parse` reads the answer into typed structs with a limit on
-  the number of entries, and builds no general JSON tree. It then maps each
+  the number of entries, and builds no general JSON tree. It maps each
   name through the tables and checks each value with the rules of
   `item.create` in `sync/schema.rs`. One name that the tables lack, or one
   value above a limit, refuses the whole answer.
@@ -538,16 +550,18 @@ type of the item does not use.
 ### Slots
 
 `Translation` in `client.rs` holds one set of turns with two slots for each
-process. `lookup_slot` and `files_slot` wait for a slot and return a
-`LookupSlot` or a `FilesSlot`. Only these types have the methods that send
-a request, so no request leaves without a slot, and an identifier cannot go
-to the process for files.
+process. `admit` waits for the slot that the kind of work needs and hands
+the handler a `LookupSlot` or a `FilesSlot`. Only these types have the
+methods that send a request, so no request leaves without a slot, and an
+identifier cannot go to the process for files.
 
-A request takes its slot after its credential is checked and its body is
-read, and before it reads the database. Waiting requests take turns by
+A request takes its slot after its credential is checked, and before it
+takes [memory](#memory) and its body is read. Waiting requests take turns by
 account, in the order of arrival within an account, as writes of a library
-do. A request that waits holds its body and nothing else. After the acquire
-timeout it gets 503 with `Retry-After: 1`. The slot goes back when the
+do. A request that waits holds neither its body nor memory. After the acquire
+timeout it gets 503 with `Retry-After: 1`. Without a translation process
+there is no slot to wait for, and the handler answers 503 after it has read
+the request. The slot goes back when the
 answer is read or refused, and when the time limit ends the request. The
 translation server may still work on a request whose time is up. The number
 of waiting requests has no limit.
@@ -1011,22 +1025,19 @@ NixOS module option.
 | Password hashing and verification at once | One for each available CPU, waited for 2 s, then 503 with `Retry-After: 2` | Fixed |
 | Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
 | A connection whose socket accepts no response bytes, then closed with a warning | 300 s | `XOTERO_SEND_STALL_TIMEOUT_SECONDS` (`sendStallTimeoutSeconds`) |
+| A connection that has not taken its whole response while a request waits for [memory](#memory), then closed with a warning | A third of the acquire timeout | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
-| Request body bytes buffered at once, decoded gzip included; a request waits up to 2 s for more, then gets 503 | 1 GiB, at least twice the 256 MiB body limit | `XOTERO_REQUEST_BODY_BUDGET_BYTES` (`requestBodyBudgetBytes`) |
+| A request waits for its [memory](#memory) | The acquire timeout, then 503 with `Retry-After: 1`. A wait for a translation slot before it counts too | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | Requests that one translation process serves at once | 2 for the process for lookups and 2 for the process for files | Fixed |
 | A lookup, a conversion or an export waits for a slot of its translation process | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | A translation process answers in full | 30 s, then 504 | `XOTERO_TRANSLATION_TIMEOUT_SECONDS` (`translationServer.timeoutSeconds`) |
-| Working memory of data API writes, taken as four times the decoded body once the body is complete and given back when the handler returns | 1 GiB, four times the 256 MiB body limit. A write waits for the acquire timeout, then 503 with `Retry-After: 1` | Fixed |
 
-On Linux with glibc the server fixes malloc's mmap threshold at 128 KiB when
-it starts. glibc otherwise raises the threshold up to 32 MiB after large
-blocks are freed and keeps later buffers in its arenas, so resident memory
-stayed high after a burst of large writes.
-
-A response has a deadline on progress and none on its total time. The clock
+A response has a deadline on progress. The clock
 runs only while a write to the socket is pending, so a client that keeps
 reading slowly and a connection idle between requests are not closed. With a
 4 MiB send buffer the bound cuts a reader slower than about 5 KiB a second.
+A response has a deadline on its total time only while another request waits for
+[memory](#memory).
 Behind a proxy that buffers responses the wait never starts, because the
 proxy takes the whole response.
 
@@ -1039,9 +1050,8 @@ pool and hands connections out in turns by holder: an account, a presented
 credential before it is authenticated, or a class for anonymous pages,
 readiness and the collector. At most as many checkouts as the
 pool has connections are out, and a place is given back once its connection
-is back in the pool. The working memory of writes uses the same rotation, where each waiter asks for an amount and
-the one at the head is not skipped when it does not fit. All four queues live in the
-serving process. [ADR 0009](adr/0009-writes-wait-before-they-hold.md),
+is back in the pool. The memory of requests goes round in the same way. All
+these queues live in the serving process. [ADR 0009](adr/0009-writes-wait-before-they-hold.md),
 [ADR 0010](adr/0010-pool-connections-by-account.md) and
 [ADR 0011](adr/0011-write-work-in-turns.md) give the reasons. PostgreSQL enforces the
 statement and lock timeouts on server pool connections. It cancels the
@@ -1053,3 +1063,88 @@ Pending upload cleanup also runs on the server pool. xotero sets no deadline on 
 on the startup connection, or in `init`,
 `migrate`, and `maintenance gc`. `maintenance gc` connects with the sqlx
 pool defaults, not the server pool settings.
+
+A request can be cancelled while its transaction opens, before PostgreSQL has
+answered `BEGIN`. xotero closes that connection and does not put it back into
+the pool, because the [driver](UPSTREAM.md#upstream-bugs) would leave the
+transaction open for the next request.
+
+## Memory
+
+One number bounds the resident memory of the server: `XOTERO_MEMORY_BYTES`
+(`memoryBytes`), 512 MiB by default. PostgreSQL, the bucket and the two
+translation processes are not part of it. The server divides the total:
+
+| Part | Size |
+| --- | --- |
+| The idle server and a thousand open connections, each with a request that waits | 48 MiB |
+| Each connection of the database pool | 2 MiB |
+| The requests that are at work, together | What is left |
+
+The server does not start when the rest is smaller than the largest request
+below. It names the numbers and exits with status 78, and the unit is not
+restarted. With the pool of 10 connections the least total is 140 MiB.
+
+Every row of the table of routes names its kind of work, and a row without one
+does not compile. `Work::reserve` in `routes.rs` gives each kind a fixed
+reserve. It is the memory of the worst request of that kind that was found,
+[measured](GATE.md#1118-the-memory-of-the-server) and rounded up:
+
+| Kind | Requests | Reserve |
+| --- | --- | --- |
+| `Nothing` | The health probes, the static files and the pages without a query | 0 |
+| `Search` | The search in the text of files | 1 MiB |
+| `Small` | The other requests of an account, a group or an administrator, an upload, a download | 2 MiB |
+| `Text` | The text of a file | 4 MiB |
+| `List` | The lists of libraries, groups, sessions, keys and users, and the deletion of a group | 6 MiB |
+| `Password` | What checks or stores a password | 20 MiB |
+| `Lookup` | A lookup | 20 MiB |
+| `Page` | A page of changes | 24 MiB |
+| `Export` | An export | 28 MiB |
+| `Note` | The text of a note | 38 MiB |
+| `Commands` | A request for commands | 64 MiB |
+| `Convert` | A conversion | 72 MiB |
+
+A request takes its reserve after its credential, its right, its admission as a
+write and its translation slot, and before the server reads its body. On the
+routes of accounts, groups and administrators the handler refuses a request, because
+it also writes the refusal to the audit log. The middleware asks the database for the
+right first, and a request without it goes to the handler with no reserve and no
+wait. While a request waits, it holds a connection to the client and no
+body, database connection or memory. Waiting requests take turns by account. The one whose
+turn it is waits until its reserve fits, and a smaller one does not go first.
+Whoever has a reserve waits for no other reserve, so two requests cannot wait
+for each other.
+
+Four holders keep a reserve, and it goes back when the last of them ends:
+
+- The request itself.
+- A database connection that the request used, until it is back in the pool. A
+  request that the client cancelled can leave a statement that still runs.
+- The thread that decodes a gzip body or hashes a password. It works to its end
+  after the client cancelled the request.
+- The answer, until the socket has taken its last byte.
+
+An answer that the client reads slowly would keep other accounts waiting. While a
+request waits for memory, the server therefore closes each connection that has not
+taken its whole answer within a third of the acquire timeout, 10 seconds by default.
+Without a waiting request a slow client keeps its answer.
+
+Freed memory has to go back to the system before the next request takes the
+reserve. Four rules see to that:
+
+- glibc takes blocks from 128 KiB on straight from the system and gives them
+  back when they are freed. The server fixes that threshold when it starts,
+  because glibc otherwise raises it up to 32 MiB.
+- A request with a reserve above 8 MiB calls `malloc_trim` when it ends. Small
+  blocks otherwise stay in the arenas of the threads.
+- A database connection gives up its buffers when it goes back into the pool.
+  sqlx otherwise keeps the size of the largest message.
+- A connection to a client reads at most 4 KiB at once. hyper otherwise raises
+  its read buffer up to 408 KiB for a large body, and an idle connection keeps it.
+
+The total does not cover the head of a request. The server reads several hundred
+KiB of it, so the [proxy](../README.md#deployment) has to limit it.
+The unit sets `LimitNOFILE` to 1,024, because the first part of the total holds
+about a thousand connections. The server reads a body without a deadline while the request
+holds its reserve, so the [proxy](../README.md#deployment) has to send whole bodies.

@@ -346,7 +346,7 @@ new ids.
 
 ### Limits
 
-| Limit | Proposed |
+| Limit | Value |
 | --- | --- |
 | Commands in a request | 100 |
 | Request body | 16 MiB |
@@ -359,6 +359,8 @@ new ids.
 | `filename` of a file | 1,024 bytes |
 | `content_type` of a file | 255 bytes |
 | Names and cells in a request | 20,000 |
+| Cells of the records that a request purges | 10,000 |
+| Records above the records that a request moves or creates | 10,000 |
 
 Limits on values count decoded bytes. One byte can take six in JSON, so a
 command within its limit always fits a request. The name of a tag is not empty and has
@@ -369,7 +371,8 @@ The parser reads into the types of the commands and stops at a limit. It builds
 no general JSON tree. The limits on counts matter as much as the
 limits on bytes, because a short name costs several times its bytes in memory.
 [ADR 1006](adr/1006-admission-and-memory.md) derives the reserve of a request from
-the worst one that the limits allow.
+the worst one that the limits allow. The last two rows bound what the server reads
+from its database for a small request.
 
 ## Changes
 

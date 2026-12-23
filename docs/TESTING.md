@@ -198,6 +198,9 @@ The test files under `integration/tests/` cover these API areas:
   login page with the authorization code and PKCE, the UI origin list, and
   the account page
 - `lock_order.rs`: the order of the locks that a key revocation takes
+- `memory.rs`: the [worst request of each kind of work](#the-memory-of-the-server)
+  against its reserve, how requests wait for memory, and more accounts than
+  fit the total
 - `storage.rs`: the constraints of the retirement queue and the storage
   policy in the schema
 - `bucket_contract.rs`: what the pinned RustFS does with a signed form that
@@ -280,6 +283,45 @@ the access, the permission of a command, the stored outcome of a denied
 command, or an entry of `CELLS`. A script applies each to a copy of the tree
 and expects the tests of that rule to fail. It ran once for task 1117 and is
 not part of the check.
+
+##### The memory of the server
+
+`support/worst.rs` holds the worst requests that were found for each kind of
+work in the table of routes. Each one runs alone against a new server, and the
+test fails when the resident memory grows by more than the
+[reserve](DESIGN.md#memory) of the kind. The shapes are built from the limits
+in `xotero/src/limits.rs`, so a raised limit makes a larger request. A test in
+`routes.rs` compares every limit with `docs/API.md` and fails for a raised
+limit that costs no memory. A kind of work without a worst request fails a
+test too, and so does a route above `Small` that no worst request of its kind calls.
+
+The server of these tests runs on one processor. The kernel counts resident
+pages for each processor and adds them up later, so the peak that it reports is
+several MiB off when many processors take part.
+
+Four tests let accounts send their worst requests at once. 24 accounts share
+256 MiB, and 8 share the least total. 16 accounts send only what fills the
+memory with small blocks. 8 accounts send the requests for commands and read
+the pages of the [gate](GATE.md#1107-the-server) under the default total. The first
+three pass their total when the server takes no reserve. The fourth does not,
+because one test client cannot fill 512 MiB. Each reads the
+resident memory every 2 ms and fails when it passes the total, when an account
+gets no answer of some kind, or when the memory does not come back after the
+load. They run for 5 seconds. For a run of another length, set the seconds:
+
+```sh
+XOTERO_MEMORY_SECONDS=3600 cargo test -p xotero-integration -- \
+  more_accounts the_smallest_total small_blocks --nocapture
+```
+
+`--nocapture` prints the figures. A run needs `XOTERO_BIN`, PostgreSQL and
+RustFS as the other tests do. Build the server with `--release`, as the check
+does. The pages of a debug binary take about 11 MiB more, and the test of a thousand
+connections then fails.
+
+Other tests of `memory.rs` cover who waits for memory and who gives it back: the right
+before the wait, a client that reads slowly, a password check that the client gave
+up, and a thousand connections that each carried a large body before.
 
 ##### The sync model against the server
 

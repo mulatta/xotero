@@ -3,7 +3,8 @@
 This file records what the tasks of the [gate](ROADMAP.md#gate-prototype) measured. The
 prototypes ran on generated data and are not in the repository. A figure with a range comes
 from three runs unless the text says otherwise. Task 1113 ran two rows again on the code of
-the server, and [its section](#1113-the-code-of-the-server) holds those results.
+the server, and [its section](#1113-the-code-of-the-server) holds those results. Task 1118
+measured the [memory](#1118-the-memory-of-the-server) again on that code.
 
 Two kinds of device were used. The workstation is a Linux machine with many cores, and its
 browsers ran without a window. The laptop has an Apple Silicon processor and 16 GB of memory.
@@ -175,8 +176,9 @@ Each figure is the median of five runs of 30 seconds. With 32 accounts the serve
 reserve, and the request of 100 commands took as long as before. jemalloc peaked at
 1,366 MiB and mimalloc at 1,742 MiB. With a total set to the reserves and 32 MiB more, 32
 accounts peaked at 536 MiB under a total of 800 MiB in five runs.
-[ADR 1006](adr/1006-admission-and-memory.md#open) proposes the rule. Runs of hours and the
-driver of the real server were not measured.
+Runs of hours and the driver of the real server were not measured here.
+[Task 1118](#1118-the-memory-of-the-server) did that, and
+[ADR 1006](adr/1006-admission-and-memory.md#settled-by-task-1118) has the rule.
 
 What the documents do not limit yet, with the values that the prototype used: the text of
 a file (4 MiB, because the database needs about 21 times the text to index it), the
@@ -784,3 +786,172 @@ library cost, so a phrase in a library of 100,000 texts reads 100,000 values.
 - Separators beyond the 427 patterns, which use one or two of 31 characters.
 - The callers in the profiles. The machine allows a profile by function only, so each
   share names the function that ran or that first wrote a page.
+
+## 1118: the memory of the server
+
+Task 1118 gave the server one total for its memory and measured what each kind of work
+takes from it. [DESIGN.md](DESIGN.md#memory) says how the total works. The figures come from
+the [tests of the server](TESTING.md#the-memory-of-the-server) with a release build, PostgreSQL
+16.15 and RustFS on a shared machine with 48 processors. Sizes are binary in this section.
+
+### The worst request of each kind
+
+Each request ran alone against a new server on one processor. The figure is the peak of the
+resident memory above its size just before the request, in MiB. It is the median of five
+runs with its range. The column "Before" is one run of the same request against the server
+as it was before this task.
+
+| Kind | Worst shape found | Before | Now | Reserve |
+| --- | --- | --- | --- | --- |
+| Commands | Notes that fill 16 MiB, 20,000 names, and as many rows to read as a request may | 76.9 | 59.5, 59.3 to 59.7 | 64 |
+| Commands | 100 edits of one letter, with a stale base, of notes that take 12 MiB each | 3,111 | 0.1, 0.1 to 0.2 | 64 |
+| A page | One creation of 12 MiB with a list of creators after a full page | 41.4 | 21.7, 20.8 to 22.1 | 24 |
+| A page | 512 entries of 3 MiB each | 2,248 | 17.8, 14.9 to 17.9 | 24 |
+| The text of a note | 2 MiB of control characters, which take 12 MiB | 47.8 | 35.5, 35.3 to 35.6 | 38 |
+| A conversion | An answer of 16 MiB with 195,000 creators, and notes of up to 2 MiB in the rest | 307 | 57.8, 57.7 to 57.8 | 72 |
+| A lookup | An answer of 1 MiB full of items with a title of one letter | 72.6 | 7.4, 7.3 to 7.6 | 20 |
+| An export | 500 items with 50,000 cells of 4 MiB together, and an answer of 16 MiB | 42.8 | 24.9, 24.7 to 25.1 | 28 |
+| A password | A login on the page. The hash takes 19 MiB | 18.9 | 19.1, 18.8 to 19.1 | 20 |
+| A list | The deletion of a group with 20,000 files | 4.9 | 4.9, 4.6 to 4.9 | 6 |
+| A list | The deletion of a group that 83,886 keys name | 11.6 | 0.1 in each run | 6 |
+| The text of a file | 1 MiB in a body of stored gzip | Not measured | 3.2, 2.9 to 3.2 | 4 |
+| A small request | A key for 728 libraries | Not measured | 0.8 in each run | 2 |
+| A search | 1,000 results | Not measured | 0.1, 0.1 to 0.2 | 1 |
+
+64 shapes were tried in all. Copies of the values bound the figures. In the first row the server
+holds the values of the request, the arguments of the statement and the message to PostgreSQL,
+which are 48 MiB together. The rest is the 20,000 names and the 29,000 rows that it reads.
+
+The reserves of a lookup and of a conversion leave more room than the others. They come from a
+parser that held each answer twice. An answer full of bare items and long notes then took 91.9
+MiB, more than its 72. The parser now turns each item into its final form when it reads it, and
+the reserves stayed. Two such conversions at once with 900 waiting requests peaked at 144 to 145 MiB
+under a total of 212 in three runs.
+
+Every limit was doubled alone, one after the other. For 14 of the 34 limits the request then
+passed its reserve and the test of its kind failed. The other 20 cost little memory or stay within the
+room of their reserve. For those the test failed that compares the limits with [API.md](API.md).
+
+### More accounts than fit
+
+Accounts sent their worst requests at once and each sent the next one when it had its answer.
+The mix is a request for commands, a page, a note, an export, a conversion, a lookup, a login, the
+list of libraries and a request for commands that the client gives up after 0 to 300 ms. The
+server ran on all processors. The resident memory was read every 2 ms.
+
+| Accounts and requests | Total | Run | Peak | Answers | Longest wait and work |
+| --- | --- | --- | --- | --- | --- |
+| 24, the mix | 256 MiB | An hour | 213 MiB | 17,731 | 31.8 seconds |
+| 8, the mix | 140 MiB, the least total | An hour | 130 MiB | 5,127 | 30.4 seconds |
+| 16, conversions, lookups and lists of libraries | 140 MiB | An hour | 124 MiB | 17,900 | 17.4 seconds |
+| 24, the mix | 512 MiB, the default | An hour | 298 MiB | 53,643 | 24.1 seconds |
+| 24, the mix | 512 MiB | Five runs of 30 seconds | 298 MiB, 289 to 307 | 592 to 689 in a run | 4.8 to 5.7 seconds |
+| 8, the work of the gate: commands and pages | 512 MiB | Five runs of 30 seconds | 263 MiB, 253 to 270 | 449 to 520 in a run | 0.9 to 1.5 seconds |
+
+Four requests in the first three rows got `503`, three with 256 MiB and one with the least total. Each
+waited its full 30 seconds, and the account sent the next one. Every other request got its
+answer. The peak of each tenth of an hour did
+not grow: with the least total it stayed between 102 and 130 MiB. The server held 16 to 21
+MiB a second after each hour. The last three rows are older. They used a server whose conversions
+took more memory and which did not close the connection of a slow client.
+
+The reserves bound the peak of the first three rows. The first row stays far below its total,
+since the worst moments of the requests rarely meet. One client process made all the
+requests, and in the last three rows it bound how many arrived at once. Other work used
+the machine during the hours, with a load of 15 to 136 on 48 processors, so the waits are longer and
+the answers fewer than on a quiet one.
+
+The same tests ran once for 5 seconds without reserves. The three totals were passed: 189 MiB of
+140, 242 MiB of 140 and 292 MiB of 256. The work of the gate stayed at 281 MiB without
+reserves, so that row shows that the accounts finish and not that the reserves hold them.
+
+Without `malloc_trim` the accounts that send conversions and lookups peaked at 166, 171 and 175 MiB
+of 140 in three short runs, and the server still held 132 to 141 MiB after the load.
+
+### A client that reads slowly
+
+One account opened 12 connections, asked for a note of 12 MiB on each and read nothing. Before the
+rule for slow clients a request of another account got `503` after 30 seconds, with the default
+total and also with two such connections and the least total. Now the other account got its answer. With
+the least total it waited 7.9 seconds in one run. The server closed the connections that held the memory
+10 seconds after their answers began.
+
+### Passwords that the client gave up
+
+64 clients sent logins and gave each up after 10 to 160 ms, under the least total of 140 MiB. The
+server peaked at 81 to 82 MiB in three runs. Without a reserve that the hash keeps to its end it
+peaked at 175 MiB in one run.
+
+### What a connection keeps
+
+A server with one connection in its pool answered a large request and then rested for 0.3
+seconds. The figure is its resident memory above the size before the first request, in
+MiB, in five runs for each side, which took turns.
+
+| After | Before this task | Now |
+| --- | --- | --- |
+| A request for commands with 16 MiB of notes | 16.2 in each run | 0.1, 0.1 to 0.6 |
+| Then a note of 12 MiB | 28.2 in each run | 0.1, 0.1 to 0.6 |
+| Then an export | 30.9, 28.6 to 30.9 | 0.2, 0.1 to 0.6 |
+
+The driver keeps one buffer for what it writes and one for what it reads, each as large as the
+largest message. The server now drops both when the connection goes back into the pool.
+
+A thousand connections that had each sent a body of 1 MiB took the server from 12 to 30.4 MiB, 30.3 to
+30.7 in five runs. With a request that waited for memory on each of them it was 46.8 MiB, 46.7
+to 47.1, which is 36 KiB for each. The head of each request had a few hundred bytes. Before the
+server read at most 4 KiB at once, the same connections held 293 MiB in one run,
+because the HTTP library keeps the largest read buffer of a connection.
+
+### The time of a request
+
+The tool and the library of [task 1113](#time-of-a-request-and-of-a-page) measured both sides
+in turn on one database. In a run each client sends 300 requests of 100 commands, one after
+the other. A figure is the median of the runs with their range, in milliseconds.
+
+| Figure | Runs for each side | Before this task | Now |
+| --- | --- | --- | --- |
+| 95th percentile, one client | 13 in two sessions | 12.1, 7.5 to 21.4 | 10.4, 7.9 to 24.5 |
+| 95th percentile, four clients on one library | 13 in two sessions | 38.4, 30.1 to 77.8 | 42.5, 31.8 to 81.6 |
+| The same with one client, without waiting for the disk | 8 | 5.9, 4.7 to 6.7 | 6.2, 5.0 to 39.5 |
+| The same with four clients, without waiting for the disk | 8 | 21.9, 20.9 to 23.3 | 21.6, 20.7 to 52.5 |
+| 95th percentile of a page of changes, all pages of the library | 5 | 13.4, 11.2 to 18.4 | 12.8, 9.2 to 31.4 |
+
+Task 1113 measured 8.0 and 31 ms for the first two rows. The server as it was before this
+task no longer reaches them, because other work used the disk and the processors during
+these runs. In the third and fourth row PostgreSQL ran with `synchronous_commit` and
+`full_page_writes` off, and both sides ran again with the server as it is now. The other rows
+come from the server before it read its bodies in parts of 4 KiB. Other work arrived in some of
+the eight rounds and made the longest times. The medians of the 95th percentile are equal within their
+ranges. The median of a request with four clients is 18.2, 16.9 to 20.0 ms before and
+19.3, 17.4 to 37.4 ms now. PostgreSQL still bounds the time.
+
+The server uses more processor time for a request. With one client it is 1.3, 1.2 to 1.4 ms before and
+1.4, 1.3 to 3.7 ms now. `malloc_trim` after each request and the smaller reads take it.
+
+### The translation process for files
+
+The packaged translation server converted files of 1 MiB and exported items of up to 7.9 MiB,
+one and two at once. Each figure is the peak of its resident memory in one run.
+
+| Input | Peak | Slowest answer |
+| --- | --- | --- |
+| Nothing, after the start | 204 MiB | |
+| RIS with 58,000 empty items | 603 MiB, 686 MiB for two at once | 40 seconds |
+| RIS with 131,000 keywords in one item | 603 MiB, 601 MiB for two at once | 74 seconds |
+| BibTeX with 55,000 small items | 665 MiB, 715 MiB for two and 692 MiB for six at once | 196 seconds for six at once |
+| CSL JSON with 65,000 bare items | 582 MiB, 591 MiB for two at once | 82 seconds |
+| Export to BibTeX with titles of 64 KiB | 264 MiB, 308 MiB for two at once | 1.1 seconds |
+
+The process works on one request at a time, so more requests take longer and hardly more
+memory. The module ends the process at 1 GiB. The first four inputs take longer than the 30
+seconds that the server waits, so a client gets `504` for them. A lookup was not measured, because
+its answers come from the internet.
+
+### What was not measured in this section
+
+- Connections with a long head under load. 500 of them with 380 KB of an unfinished head took 200
+  to 201 MiB in three runs, which the total does not cover. The proxy has to refuse them.
+- Clients on another machine. A client that read slowly was measured alone and with twelve
+  connections of one account.
+- Another allocator, and a system other than Linux with glibc.

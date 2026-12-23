@@ -59,7 +59,9 @@ xotero's listener has no header read timeout or idle timeout, and it reads most
 request bodies without a deadline, so the proxy must cut slow clients. xotero
 itself closes a connection that accepts no response bytes for
 `sendStallTimeoutSeconds`, 300 by default, which matters behind a proxy that
-does not buffer responses. It must
+does not buffer responses. While other requests wait for
+[memory](docs/DESIGN.md#memory), xotero closes a connection that has not taken
+its whole response within 10 seconds. The proxy must
 close a connection whose request header does not finish, whose request body
 stops arriving, or that sits idle between requests. It must also read the whole
 request body before it sends the request to xotero. Nginx does this by
@@ -75,12 +77,16 @@ default. The NixOS nginx module keeps these defaults, except that
   complete.
 
 Keep `proxy_request_buffering` on for every location that forwards to xotero.
+Without it, about twenty clients that begin a login and never finish it take
+all the memory of the default configuration, and every other request gets
+`503`.
 Nginx 1.30 keeps up to 32 idle connections per worker to each `upstream` block
 by default and closes each after the block's `keepalive_timeout`, 60 s by
 default. A `proxy_pass` to a literal address opens a new connection for each
 request. The NixOS nginx module sets `client_max_body_size 10m`, and xotero
-accepts request bodies up to 256 MiB. With another proxy, set its header, body, and idle
-timeouts and make it buffer request bodies.
+accepts request bodies up to 16 MiB. Nginx takes at most 32 KiB of request
+headers by default. With another proxy, set its header, body, and idle
+timeouts, limit the size of the headers and make it buffer request bodies.
 
 The service reads these secrets from files. Store them with sops-nix, clan
 vars, or another secret manager.
@@ -193,10 +199,14 @@ write a new password to a file and run
 `xotero user set-password --username bob --password-file <path>`. The
 command also ends the account's sessions and forgets its devices.
 
-`requestBodyBudgetBytes` bounds the memory all buffered request bodies share,
-1 GiB by default. A request that cannot get its bytes within two seconds gets
-`503` with `Retry-After`. The budget does not count a response that is still
-being sent. `uploadTimeout` bounds the collector's delete of one retired blob.
+`memoryBytes` is the resident memory that the server stays below, 512 MiB by
+default. Requests wait for each other when it is taken, and one that waits
+for 30 seconds gets `503` with `Retry-After`. A larger total lets more
+requests work at once. The server does not start with a total that is too
+small, and its message names the least one. PostgreSQL and the translation
+processes need memory of their own.
+[DESIGN.md](docs/DESIGN.md#memory) explains the total. `uploadTimeout`
+bounds the collector's delete of one retired blob.
 
 Use the backend listener for the health probes. `GET /health/live` returns
 `204` while the HTTP listener responds. `GET /health/ready` also runs a
