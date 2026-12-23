@@ -182,7 +182,8 @@ What the documents do not limit yet, with the values that the prototype used: th
 a file (4 MiB, because the database needs about 21 times the text to index it), the
 results of a search (1,000), and the length of a field or tag name (1,024 bytes, because
 the index refuses names near 2.7 KiB). PostgreSQL also refuses the index of a text with
-more than about 1 MiB of distinct words.
+more than about 1 MiB of distinct words. Task 1114 measured the index again and set the
+text to 1 MiB, see [below](#1114-the-index-of-the-text-of-a-file).
 
 After 600,000 more commands and a vacuum, the cells with their indexes took 4.5 times the
 values they then held. The row above is measured after the load. The table of outcomes
@@ -408,3 +409,307 @@ holds, not the pace.
 Not covered: files, which task 1114 adds, more than one library in the database, a run in
 real time or over hours, another disk or a database on another machine, and rebuilding the
 indexes. A flush of the log takes 1.3 ms on the disk of the workstation.
+
+## 1114: the index of the text of a file
+
+Task 1114 measured the statement that indexes the text of a file and the statement that
+searches it, so that the limit of the text can be set. A tool sent both statements to
+PostgreSQL 16.15 through sqlx 0.8.6, the driver of the server, with the text as a bound
+parameter and a statement timeout of 30 seconds on the connection. No server was in the
+path. The table was `file_text` with its primary key and its GIN index, without the check
+on the digest and without the foreign key to `files`. PostgreSQL had 2 GB of shared buffers
+and its defaults otherwise, in a cluster with the encoding UTF8 and the locale `C.UTF-8`.
+The client and the database shared the workstation. Builds of other users and tests of this
+project ran there during the first session, and almost nothing else during the second. The
+measuring tool is not in the repository. Sizes are binary in this section, so a KiB is
+1,024 bytes.
+
+Every text is generated from a seed:
+
+- Prose draws words of 2 to 10 letters from a vocabulary of 4,096 words by rank, with
+  commas, periods and line ends. Hangul prose does the same with words of 1 to 4 syllables.
+- `a b c` is one letter and a space. `ab-cd-ef`, `a-b-c` and `a~b~c` have no space.
+- "No spaces" is letters and digits and nothing else.
+- "Most distinct words that fit" is 126,968 distinct words of 4 letters, repeated in the
+  same order. By the rule under "What PostgreSQL refuses" the index takes 8 more for such
+  a text.
+- The two shapes of distinct words never repeat a word.
+
+### Time and memory of an insert
+
+The time of the insert as the client sees it, in milliseconds:
+
+| Shape | 64 KiB | 256 KiB | 1 MiB | 2 MiB | 4 MiB | 8 MiB | 16 MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Prose | 9, 9 to 11 | 24, 22 to 30 | 89, 80 to 120 | 171, 153 to 183 | 346, 310 to 484 | 691, 655 to 944 | 1,476, 1,387 to 1,730 |
+| Hangul prose | 8, 7 to 9 | 21, 18 to 30 | 65, 57 to 69 | 120, 109 to 133 | 228, 215 to 265 | 496, 453 to 559 | 1,065, 985 to 1,525 |
+| No spaces | 4, 4 to 12 | 11, 8 to 14 | 36, 33 to 46 | 68, 63 to 75 | 127, 121 to 139 | 252, 240 to 269 | 509, 489 to 536 |
+| `a b c` | 16, 14 to 19 | 49, 43 to 52 | 182, 164 to 212 | 369, 330 to 852 | 752, 715 to 898 | 1,571, 1,520 to 2,864 | 3,249, 3,068 to 3,586 |
+| `ab-cd-ef` | 17, 14 to 24 | 51, 47 to 56 | 185, 178 to 219 | 376, 353 to 436 | 786, 746 to 997 | 1,727, 1,603 to 2,491 | 3,534, 3,390 to 4,334 |
+| `a-b-c` | 20, 18 to 25 | 63, 57 to 79 | 213, 206 to 256 | 427, 411 to 505 | 904, 871 to 1,078 | 1,883, 1,824 to 2,107 | 3,840, 3,717 to 4,403 |
+| `a~b~c` | 18, 16 to 20 | 55, 45 to 65 | 220, 201 to 271 | 423, 397 to 507 | 857, 820 to 1,470 | 1,759, 1,697 to 2,018 | 3,571, 3,415 to 3,963 |
+| Most distinct words that fit | 14, 11 to 17 | 51, 44 to 72 | 161, 139 to 184 | 289, 276 to 334 | 557, 508 to 968 | 1,182, 1,077 to 1,601 | 2,409, 2,268 to 3,606 |
+| Distinct words of 5 letters | 11, 10 to 12 | 39, 32 to 52 | Refused in 106, 95 to 137 | Refused in 219, 195 to 250 | Refused in 463, 435 to 570 | Refused in 1,009, 950 to 1,261 | Refused in 2,245, 1,954 to 2,542 |
+| Distinct words of 32 letters | 5, 4 to 8 | 17, 14 to 20 | Refused in 43, 37 to 59 | Refused in 85, 80 to 89 | Refused in 163, 146 to 187 | Refused in 332, 314 to 381 | Refused in 712, 651 to 817 |
+
+The peak of the resident memory of the backend above its idle size, in MiB:
+
+| Shape | 64 KiB | 256 KiB | 1 MiB | 2 MiB | 4 MiB | 8 MiB | 16 MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Prose | 2.7 | 5.3 | 18.8 | 37.7 | 75.5 | 151.0 | 302.0 |
+| Hangul prose | 2.6 | 4.1 | 12.1 | 24.3 | 48.6 | 97.1 | 194.2 |
+| No spaces | 1.1 | 2.6 | 8.0 | 16.0 | 32.0 | 64.0 | 128.0 |
+| `a b c` | 3.2 | 8.7 | 35.0 | 70.0 | 139.9 | 279.9 | 560.0 |
+| `ab-cd-ef` | 4.9 | 13.1 | 52.3 | 104.7 | 209.4 | 418.7 | 837.4 |
+| `a-b-c` | 5.7 | 17.8 | 71.0 | 142.1 | 284.1 | 568.0 | 1,136 |
+| `a~b~c` | 5.9 | 18.8 | 75.0 | 150.0 | 300.1 | 600.0 | 1,200 |
+| Most distinct words that fit | 4.9 | 10.0 | 22.9 | 45.9 | 92.0 | 183.9 | 367.9 |
+| Distinct words of 5 letters | 4.3 | 9.8 | 20.2 | 40.6 | 81.3 | 162.6 | 325.3 |
+| Distinct words of 32 letters | 3.2 | 7.8 | 16.2 | 32.4 | 64.7 | 129.6 | 259.3 |
+
+Each figure is the median of ten runs, five in each of the two sessions, and a time has
+its range after it. From 1 MiB up the ten runs of a memory figure agree within 0.3 MiB,
+and below 1 MiB within 2.1 MiB. A run opens a connection, runs the statement once with a
+text of four words, and then times one execution with the generated text. The pending
+list of the index is empty when the run starts. Every stored run left a row with the
+digest that the run sent, and every refused run left no row. An idle backend held 21.8
+MiB, 21.5 to 32.9 over the 1,400 runs.
+
+One processor bounds the time. At 4 MiB the backend was on a processor for 96.7 to 99.1
+percent of the insert in each of the ten shapes, and it waited for a processor for 0.05 ms
+at the median and 6.6 ms at the most. An insert of prose wrote 167 KiB of write-ahead log.
+In a profiled insert of 4 MiB of prose, the sort of the words took 44 percent of the
+processor time, the parser 29 percent, the dictionary with its change of case 11 percent
+and the allocator 6 percent. With the most distinct words the sort took 64 percent. For
+prose, `a~b~c` and the most distinct words, the second session was 10 to 20 percent faster
+than the first at 1, 4 and 16 MiB, so the load of the machine is in the ranges.
+
+The memory grows in proportion to the text. A MiB of text costs 18.9 MiB for prose, 12.1
+for Hangul prose, 8.0 without spaces, 35.0 for `a b c`, 52.3 for `ab-cd-ef`, 71.0 for
+`a-b-c` and 75.0 for `a~b~c`. The parser bounds it. In a profile of the page faults of 4
+MiB of prose, 27 percent of the new pages were first written by the list of words of the
+parser, 25 percent by copies, 21 percent by the allocation of each word, and 26 percent by
+the conversion of the text to wide characters and back. For `a-b-c` the parser itself
+wrote 27 percent, because it keeps a position for each hyphen. Of the 427 patterns of separators
+in the screen below, `a~b~c` and its forms with digits used the most memory at 64 KiB
+among those whose time grows in proportion. `1-2-3` and `1~2~3` reached the same 75.0 MiB
+at 1 MiB and 300 MiB at 4 MiB in five runs each.
+
+A refused text costs what an indexed one costs, because PostgreSQL counts the words after
+it has parsed and sorted them. After a refusal the backend kept its memory until its next
+statement: 298 MiB, 292 to 302, after 16 MiB of distinct words of 5 letters, and 0.7 MiB
+after one more statement, in five runs. After a stored text of 16 MiB of prose it kept
+26.7 MiB, 26.6 to 26.9, and kept them after the next statement.
+
+In a table of 100,000 texts the insert was no slower than in the table of 1,000: 1 MiB of
+prose took 79 ms, 78 to 85, and 4 MiB took 319 ms, 317 to 329, in five runs each, against
+83 and 320 ms in the second session.
+
+In a cluster of the locale `C`, as the integration tests make it, 4 MiB of prose took 254
+ms, 249 to 258, and 60.0 MiB, and `a~b~c` took 284 MiB. In `en_US.UTF-8` the figures were
+those of `C.UTF-8`: 333 ms, 323 to 334, and 75.4 MiB. Each is five runs.
+
+### Words joined by underscores
+
+For one family of texts the time grows with the square of the size. `a_b_c` is one letter
+and an underscore, with no space:
+
+| Size | `a_b_c` | `a-b.c-d.` |
+| --- | --- | --- |
+| 4 KiB | 100 ms, 98 to 109 | 53 ms, 47 to 57 |
+| 8 KiB | 367 ms, 357 to 402 | 187 ms, 179 to 196 |
+| 16 KiB | 1,458 ms, 1,403 to 1,474 | 716 ms, 659 to 735 |
+| 32 KiB | 5,668 ms, 5,545 to 5,888 | 2,746 ms, 2,718 to 2,800 |
+| 64 KiB | 22,524 ms, 22,413 to 23,689 | 11,040 ms, 10,828 to 11,601 |
+| 128 KiB | Cancelled after 30,002 ms | Cancelled after 30,002 ms |
+
+Each figure is five runs. Up to 64 KiB every run stored its row. At 128 KiB every run
+ended with SQLSTATE `57014`, `canceling statement due to statement timeout`, 1 to 2 ms
+after the 30 seconds, and stored nothing. The parser bounds the time: in a profiled insert
+of 32 KiB it and its tests of a character took 86 percent of the processor time and the
+allocator the rest. The memory stayed under 7 MiB.
+
+The time follows the length of a run of joined words, not the size of the text. A text of
+1 MiB made of such runs with a space between them took 270 ms, 267 to 317, with runs of 15
+bytes, 554 ms, 539 to 571, with 63 bytes, 1,681 ms, 1,604 to 1,707, with 255 bytes and
+5,925 ms, 5,731 to 6,125, with 1,023 bytes, in five runs each. The same text with spaces
+for the underscores took 182 ms.
+
+A screen ran 427 patterns of one or two separators once at 16 KiB and once at 64 KiB.
+Eight of them took 15.1 to 16.7 times as long for four times the text: a letter or a digit
+with an underscore, and a hyphen that alternates with an underscore, with a period or
+with digits. Every other pattern took at most 5.1 times as long and at most 31 ms at 64
+KiB. The quadratic shapes cost the same in the locales `C` and `en_US.UTF-8`: 1,429 and
+1,378 ms at 16 KiB.
+
+### The limit and the deadline
+
+The text of a file is at most 1 MiB, and the statement that indexes it gets 5 seconds.
+
+- Memory sets the limit. The worst shape found stays under 128 MiB above the idle size at
+  1 MiB, with 75.0 MiB, and passes it at 2 MiB, with 150.0 MiB. 128 MiB is the figure of
+  the row for the worst request of the server, taken here for a backend of PostgreSQL too.
+  Prose alone would stay under it at 4 MiB, with 75.5 MiB, and pass it at 8 MiB.
+- Time does not set the limit for the shapes whose time grows in proportion to the size.
+  The slowest take 220 ms at 1 MiB and 3,840 ms at 16 MiB.
+- No limit on the size bounds the time of words joined by underscores. They stay under 3
+  seconds at 16 KiB and pass 5 seconds at 32 KiB. With the timeout of the pool alone, the
+  statement would end from about 74 KiB on, after 30 seconds on one processor, and the
+  server would answer `503`, which asks the client to send the text again.
+- So the route sets a timeout of its own for this statement and answers `422` with
+  `text_too_slow` when it ends the statement. 5 seconds is seven times the slowest insert
+  of 1 MiB whose time grows in proportion, the 0.7 seconds of an insert that merges the
+  pending list. It lets a text of 1 MiB with runs of 255 bytes pass, and refuses one with
+  runs of 1,023 bytes. A machine that is three times as slow refuses the first too.
+
+### Through the server
+
+The route was then measured once, with the limit and the deadline in the code. A test
+client sent a text of 1,048,576 bytes to `PUT …/text` of a debug build of the server, five
+times for each shape, in the PostgreSQL of the integration tests, which has the locale `C`
+and its default settings. The machine had a load average of 3 to 7.
+
+| Shape | Answer | Time of the request |
+| --- | --- | --- |
+| Prose | `204` | 73 ms, 70 to 78 |
+| `a b c` | `204` | 132 ms, 131 to 135 |
+| `a-b-c` | `204` | 168 ms, 166 to 182 |
+| `a~b~c` | `204` | 161 ms, 156 to 173 |
+| Most distinct words that fit | `204` | 110 ms, 106 to 414 |
+| Distinct words of 4 letters | `422`, `too_many_words` | 91 ms, 89 to 93 |
+| Runs of 255 bytes of `a_a_a` | `204` | 1,476 ms, 1,474 to 1,485 |
+
+The two runs of 404 and 414 ms merged the pending list. The server held 22.6 MiB of
+resident memory before the first request and 24.8 MiB at its peak over the 35 requests, so
+the text adds 2.2 MiB to the server and PostgreSQL bounds the request. A test of the
+repository sends 1 MiB of `a_a_a` in one run and gets `422` with `text_too_slow` after 5
+seconds, with the earlier text of the attachment still found.
+
+### What PostgreSQL refuses
+
+PostgreSQL refuses a text when its distinct words, each rounded up to an even number of
+bytes with 4 bytes added, pass 1,048,575 bytes:
+
+| Bytes of a word | Largest number of distinct words stored | Smallest number refused | Bytes of the refused text |
+| --- | --- | --- | --- |
+| 4 | 131,071 | 131,072 | 655,359 |
+| 8 | 87,381 | 87,382 | 786,437 |
+| 16 | 52,428 | 52,429 | 891,292 |
+
+A search by halves found each pair, and five more runs at each side of it gave the same
+outcome. The refusal is SQLSTATE `54000` with the message
+`string is too long for tsvector (1048576 bytes, max 1048575 bytes)`, where the first
+number is the count for the text. No row was stored after a refusal. A row that held a
+text before kept its digest and its words, in five runs for each length, and the
+connection ran its next statement. The largest value stored takes 1,572,860 bytes.
+
+A word of 2,046 bytes is indexed. A word of 2,047 bytes or more is left out with the
+notice `word is too long to be indexed`, and the other words of the text are stored. The
+count is in bytes: 682 Hangul syllables are indexed and 683 are not. A text without
+spaces is therefore stored with no word at all, and no search finds it.
+
+PostgreSQL keeps a position up to 16,383. A phrase whose second word is the 16,384th
+word of the text or a later one is not found, and each of its words alone is. That is
+about 100 KiB of prose.
+
+### Size of the row and of the index
+
+| Text | Distinct words | Bytes of the value | Growth of the index | Merge of the pending list |
+| --- | --- | --- | --- | --- |
+| 64 KiB of prose | 1,947 | 40,225 | 0 | 12.4 ms, 10.2 to 13.4 |
+| 1 MiB of prose | 4,085 | 86,264 | 0 | 20.8 ms, 17.5 to 23.9 |
+| 16 MiB of prose | 4,097 | 86,489 | 0 | 21.5 ms, 17.0 to 24.6 |
+| 1 MiB of Hangul prose | 4,070 | 91,972 | 0 | 6.4 ms, 5.2 to 7.9 |
+| 256 KiB of distinct words of 5 letters | 43,691 | 611,680 | 1,304 KiB, 0 to 1,608 | 72.9 ms, 52.5 to 86.4 |
+| 256 KiB of distinct words of 32 letters | 7,944 | 317,762 | 272 KiB, 112 to 448 | 21.1 ms, 15.0 to 29.5 |
+| 1 MiB of the most distinct words that fit | 126,968 | 1,556,386 | 1,804 KiB, 1,608 to 5,696 | 216 ms, 172 to 236 |
+| `a~b~c`, any size | 27 | 13,486 | 0 | 0.2 ms |
+
+Each row is ten runs. The value of prose stops growing near 2 MiB, when every word of
+the vocabulary has occurred and the positions have reached 16,383. The row stores the
+value as it is. With the most distinct words at 1 MiB and more it stored the value
+compressed to 1.00 to 1.05 MiB in 46 of 100 runs. The files of the table grew by at most
+96 KiB for prose and 1,584 KiB for the most distinct words, and by less when a run used
+the space of an earlier row. The index grows with the words that it does not hold yet, so
+prose added no page.
+
+The load for the search brought the table from 1,000 to 100,000 texts of 48 KiB of prose,
+4.6 GiB of text in all, through 8 connections in 100 seconds. The table then took 3,343
+MiB, of which 3,329 MiB are the values, the GIN index 373 MiB and the primary key 8 MiB.
+That is one run.
+
+### The pending list of the index
+
+An insert appends its words to the pending list of the GIN index, and the figures above
+leave the merge of that list out. The merge is the last column of the table above. One
+processor bounds it, with the backend on a processor for 99 percent of the merge, and it
+wrote 2.2 MiB of write-ahead log for prose and 12.0 MiB for the most distinct words at the
+median of the second session.
+
+When the list passes 4 MB, the insert that passes it merges the list itself. In 200
+inserts of 64 KiB of prose with nothing else emptying the list, 198 took 8.3 ms, 6.5 to
+21.1, and the two that merged a list of 510 pages took 68 and 85 ms. In 20 inserts of 1
+MiB of the most distinct words every second one merged: 635 ms, 608 to 703, against 180
+ms, 146 to 198, ten runs each.
+
+### An insert over a row that holds a text
+
+The statement is an upsert. Writing a second text of the same shape and size to the same
+key took the same time and the same memory within the range of the runs: 1 MiB of prose
+86 ms, 78 to 118, against 89 ms, and 16 MiB 1,491 ms, 1,385 to 1,683, against 1,476 ms,
+with 302.0 MiB in both. Each is ten runs, and every run replaced the digest. The old row
+stays in the table until a vacuum.
+
+### Search
+
+| Query | 1,000 texts | 100,000 texts | The library alone, 10,000 texts |
+| --- | --- | --- | --- |
+| A word that every text has | 0.22 ms, 0.12 to 1.96 | 99 ms, 90 to 119 | 10.2 ms, 6.8 to 14.6 |
+| A word that one text has | 0.07 ms, 0.04 to 0.99 | 0.56 ms, 0.48 to 0.83 | 0.11 ms, 0.09 to 0.23 |
+| A word that one text of another library has | 0.08 ms, 0.04 to 0.28 | 0.49 ms, 0.45 to 0.93 | 0.09 ms, 0.06 to 0.21 |
+| A word that no text has | 0.09 ms, 0.05 to 0.17 | 0.10 ms, 0.09 to 0.19 | 0.10 ms, 0.09 to 0.23 |
+| A phrase that every text has | 1.19 ms, 0.57 to 3.46 | 103 ms, 93 to 119 | 10.4 ms, 7.3 to 15.5 |
+| A phrase that one text has | 0.11 ms, 0.05 to 2.09 | 0.55 ms, 0.44 to 0.76 | 0.09 ms, 0.07 to 0.40 |
+| A phrase of the two most frequent words | 0.91 ms, 0.64 to 2.35 | 103 ms, 94 to 116 | 9.7 ms, 7.1 to 15.6 |
+| A phrase of two rare words | 0.19 ms, 0.08 to 0.94 | 60.7 ms, 51.6 to 70.6 | 3.8 ms, 2.5 to 8.2 |
+| A phrase that no text has, of two words that every text has | 0.86 ms, 0.56 to 2.10 | 1,428 ms, 1,334 to 1,555 | 102 ms, 94 to 120 |
+
+The texts are 48 KiB of prose in 10 libraries of equal size. A figure is the median of 55
+executions: the second to the twelfth on each of five connections. No query failed, and
+each returned the rows it should: 1,001 where the library has more matches, else 100, 1
+or 0. The last column is a table that holds only the searched library, with the same
+indexes. Its runs alternated with runs on the whole table, which gave 105 ms, 0.56 ms and
+1,414 ms for the first, second and last row.
+
+The reading of the stored values bounds the search. With 100,000 texts and a word that
+PostgreSQL knows to be frequent, the plan is a scan of the table that tests the words of
+each row before its library. It read the values of 10,007 rows of all libraries, 80,559
+pages, to find 1,001 rows. The phrase that no text has read all 100,000 values, 804,311
+pages. The phrase of two rare words got 4,805 candidates of all libraries from the GIN
+index and read each value before it looked at the library. A word that one text has went
+through the GIN index and the primary key and read one row.
+
+So the filter on the library after the index matters by the number of libraries. With 10
+libraries every query that reads values took 10 to 17 times as long as in a table of the
+library alone, and a query for one text took 0.56 ms against 0.11 ms.
+
+The first execution on a connection took 134 ms, 132 to 150, for the word that every text
+has and 240 ms, 238 to 251, for the phrase of the two most frequent words, in five
+connections each. The values of the table take more than the shared buffers, and that
+execution read half of its pages from the cache of the kernel. With 1,000 texts a first
+execution took 2 to 7 ms. A pending list of 70 pages after the load made no measurable
+difference: 104 ms, 95 to 137, against 99 ms.
+
+### What was not measured
+
+- Several inserts or searches at once, through the server or without it. The pool of the
+  server bounds how many backends parse a text at once, and each can take the 75 MiB.
+- A release build of the server, and the route under the 128 MiB of the row.
+- A search with a cold cache. Every search found its pages in the shared buffers or in
+  the cache of the kernel.
+- Real documents. The vocabulary of the prose has 4,096 words, so the index of a real
+  library holds many more words than the one measured.
+- The table after months of upserts and vacuums.
+- Separators beyond the 427 patterns, which use one or two of 31 characters.
+- The callers in the profiles. The machine allows a profile by function only, so each
+  share names the function that ran or that first wrote a page.

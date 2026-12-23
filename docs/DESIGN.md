@@ -138,8 +138,8 @@ Every authenticated request resolves to one `RequestContext` before a handler
 runs. The context holds the principal and, for an API key, the ID of the key.
 The middleware resolves a library from a path under `/v1/libraries/<id>`,
 answers 404 when the credential does not reach the library and admits a write
-to the queue. The three routes of [library content](#library-content) have such
-a path.
+to the queue. The routes of [library content](#library-content) and of
+[files](#attachments) have such a path.
 
 One query decides what a credential may do in a library. A session gets what
 its user may do. A key gets the lower of its own flags and of what its owner
@@ -157,9 +157,9 @@ ownership transitions live under `/xotero/...`.
 
 ## Data model
 
-The tables `object`, `deletion`, `setting` and `fulltext` of the Zotero API
-are gone. `file` and `pending_uploads` keep their first shape until task
-1114, and no code writes them. Deleting a group removes its rows from `file`.
+The tables `object`, `deletion`, `setting`, `fulltext`, `file` and
+`pending_uploads` of the Zotero API are gone. Deleting a group removes its
+rows from `files` and queues their keys for the collector.
 
 Every ID of an account, a library, a group, a key, a session, a remembered
 device, an invitation and an audit event is a random UUID.
@@ -176,6 +176,8 @@ enforce it:
 - audit: `audit_events`
 - content: `instance`, `cells`, `outcomes`, which
   [Library content](#library-content) describes
+- files: `uploads`, `files`, `file_text`, `blob_retirements`, which
+  [Attachments](#attachments) describes
 
 A row of `api_key_libraries` names one library that a key reaches, with
 `write` and `files`. `sessions.delete_copy` marks an ended session whose
@@ -189,7 +191,7 @@ clears `delete_copy`. The cleanup at login keeps a session with an order.
 Commands, the change feed and the text of a note are the first routes of the
 second generation. [ADR 1002](adr/1002-commands-and-change-feed.md) gives the
 reasons, and [API.md](API.md#records-of-a-library) holds the wire contract.
-Files, the whole permission table and `xotero restored` are later tasks.
+The whole permission table and `xotero restored` are later tasks.
 
 ### Tables
 
@@ -273,24 +275,28 @@ earlier one. `into_writes` returns the rows to write.
    Another epoch than the request named is 409. Both leave the transaction
    without a write.
 6. It takes the time as the later of `time_ms` and the clock.
-7. It reads all rows that the commands need, in at most five statements.
+7. When a command sets a file or purges a record, it reads what
+   [a file command](#a-file-command-in-the-request-for-commands) needs and
+   locks the keys of the objects.
+8. It reads all rows that the commands need, in at most five statements.
    These are the outcomes of the command IDs, the cells that the commands
    name with the cell `purged` of every record they name, the parents above
    each new parent, and for a purge all cells of the record and its
    children. A value comes back only where the decision compares it. That
    is when the cell has another version than the base, and always for
    `purged` and `parent`.
-8. `decide` runs in memory. Each command that writes takes the next number
+9. `decide` runs in memory. Each command that writes takes the next number
    above `head`, under the lock.
-9. The transaction deletes the cells of purged records except `purged`,
-   upserts the written cells, upserts the outcomes, writes `head` and
-   `time_ms` to the library row, runs the cleanup of outcomes and commits.
-10. The handler answers with the epoch and the outcomes in the order of the
+10. The transaction writes the file rows, deletes the cells of purged
+    records except `purged`, upserts the written cells, upserts the
+    outcomes, writes `head` and `time_ms` to the library row, runs the
+    cleanup of outcomes and commits.
+11. The handler answers with the epoch and the outcomes in the order of the
     commands.
 
 One command decides in this order: a remembered outcome, the kind of ID,
 `early`, `expired`, the form and the limits, the permission, the state of
-the records and then the base.
+the records, the base and, for a file, whether the file is stored.
 
 ### Time of a library
 
@@ -503,36 +509,227 @@ up the commands of its account.
 
 ## Attachments
 
-Bytes live in object storage. No route stores or serves a file since the Zotero
-API was deleted. What is left is the deletion of objects, with the waits of the
-upload it was built for.
+Bytes live in the bucket. The client sends them there with a signed form and
+reads them from there with a signed URL, so no file passes through xotero.
+[ADR 1004](adr/1004-files-in-the-bucket.md) gives the reasons,
+[API.md](API.md#files-of-a-library) holds the wire contract, and
+[the model](../spec/uploads.qnt) holds the rules that keep an object alive
+while something names it.
 
-Every object is deleted through `blob_retirements`. A key that no file row and
-no pending upload names is queued there, also the key of an upload that was
-never registered. The holder of an upload policy can start a POST to the key
-until the policy expires, 300 seconds after the authorization, and the body
-may take up to 3,300 seconds more. A queued key therefore waits for the longer
-of the longest download URL lifetime issued and those 3,600 seconds, plus 60
-seconds. A POST still on its way then lands before the deletion and not after
-it, and storage is freed about an hour after the last reference goes.
+### Tables
 
-The collector takes a queued key whose wait has passed. In one transaction it
-checks again that no file row and no pending upload names the key, signs a
-`DELETE` URL that the bucket refuses after 10 seconds, and commits a mark on
-the row with a token from a sequence and a quiet time 50 seconds after the
-signing: the 10 seconds, 5 for a lock wait in the bucket, 30 for a drive
-operation and 5 for a difference between the clocks. A key that is referenced
-loses its queue row instead. Only after the commit does the collector send the
-delete, holding no lock. An answer changes the row only while the row carries
-the token of that send. `deleted` or `no such key` removes the row, a refusal
-queues the key again for 60 seconds later, and no answer or any other answer
-leaves the mark. A marked key is taken again once its quiet time has passed,
-and the new mark's quiet time is never earlier than the old one. Several runs
-can overlap.
+| Table | Key | Other columns |
+| --- | --- | --- |
+| `uploads` | `id` | `expires_at`, `size`, `account_id`, `library_id`, `finished`, `sha256` |
+| `files` | `library_id`, `attachment_id` | `size`, `missing`, `sha256`, `content_type` |
+| `file_text` | `library_id`, `attachment_id` | `sha256`, `words` |
+| `blob_retirements` | `blob_key` | `not_before`, or `mark` and `quiet_until` |
 
-Cleanup removes the pending row of an unregistered upload 60 seconds
-after the row expires and queues its key. It runs at startup and every 60
-seconds and deletes no object itself.
+- `sha256` is the SHA-256 of the bytes as 64 lowercase hexadecimal digits.
+  It is the key of the object in the bucket and the `blob_key` of the queue.
+  No library is part of it, so every library of the deployment that holds
+  the same bytes names the same object.
+- A row of `uploads` is one signed form. `finished` is false from the
+  request for the form and true once `finish` has compared the object.
+  `expires_at` is the end of the form before that and the end of the 7 days
+  after it. The row belongs to an account and a library and has no foreign
+  key, so writing it locks no other row. When its library is deleted, no
+  command can use it, and the cleanup removes it when it expires.
+- A row of `files` is the file of one attachment. The command
+  `attachment.set_file` writes it together with the cell `file`, which
+  holds the filename for the feed. `content_type` is what the command
+  named, and the download chooses the type it serves from it.
+- `missing` marks a file whose object a restore lost. A marked row is no
+  reference to the object and makes no file present. Nothing sets it until
+  task 1119, and a command that sets the file of that attachment clears it.
+- `files` references `library` without a cascade, so a library with file
+  rows cannot be deleted before its rows are removed and their keys queued.
+  `file_text` references `files` with a cascade.
+- `file_text.words` is the `tsvector` of the text that a client extracted.
+  The text itself is not stored.
+- `uploads_sha256_idx` and `files_sha256_idx` find the rows that name a
+  key. `uploads_expires_at_idx` serves the cleanup, and `file_text_words_idx`
+  is the GIN index of the search.
+
+### Times
+
+| Time | Value |
+| --- | --- |
+| A form can start a POST | 300 seconds |
+| The body of a POST may take | 3,300 seconds more |
+| Margin for clocks | 60 seconds |
+| A finished upload is kept | 7 days |
+| A queued key waits | 3,660 seconds: form, body and margin |
+| A download URL | 300 seconds |
+| A signed delete, and the quiet time of its mark | 10 seconds, 50 seconds |
+
+All of them use the clock of the database. Task 1207 measures the first
+three with the client and sets them anew. `storage_policy.max_issued_presign_ttl`
+can lengthen the wait of a queued key and stays 0, because a download URL
+lives 300 seconds.
+
+### Life of an upload
+
+1. `POST …/uploads` signs the form first, for 300 seconds from the clock of
+   the server. Then one transaction reads the permission, locks the key and
+   decides. If a file row that is not marked missing names the key, the
+   answer is `present` and nothing is written. If the queue holds the key
+   with a mark, the answer is 503. Otherwise the transaction removes a
+   queued row of the key and inserts the upload row with the expiry of the
+   form. The bucket is not asked.
+2. The client posts to the bucket. The form fixes the key, the exact size
+   and `x-amz-checksum-sha256`.
+3. `POST …/uploads/<upload>/finish` reads the row of this account and
+   library. With no transaction open it sends one `HEAD` and compares the
+   size and the SHA-256. Then one statement sets `finished` and moves
+   `expires_at` to the later of the old cutoff and 7 days from now, if the
+   row is still unfinished and within its body time. The row is a reference
+   from before the `HEAD` until after the write, so the collector cannot
+   have deleted the object in between.
+4. The command arrives in a request for commands.
+
+An unfinished row can be finished until 3,300 seconds after its form
+expired. The cleanup removes it 60 seconds later, and a finished row when
+its 7 days are over. The cleanup runs at startup and every 60 seconds. It
+deletes no object. It queues the key of each row it removes.
+
+### A file command in the request for commands
+
+Under the lock of the library row, and only when a command of the request
+sets a file or purges a record:
+
+1. The transaction reads the file rows of the attachments that those
+   commands name. Nobody else changes them while the library is locked.
+2. It locks the keys that the commands name and the keys of those rows, in
+   the order of their lock IDs.
+3. It reads which of the named keys a file row of any other attachment
+   holds, in any library and not marked missing, and the finished uploads
+   of this account and this library for those keys that have not expired.
+
+`decide` then applies `attachment.set_file` when the key is held by a file
+row, or by a ready upload, which it uses up. A later command of the request
+sees the row that an earlier one wrote. With neither, the result is
+`file_missing`. A stale base is decided before that, so of two commands
+that set different files on one attachment with the same base the second
+is `conflict` and keeps its upload. An equal value under another version is
+`applied` as for every cell, unless the row is marked missing.
+
+The writes go with the cells: the file rows, the removal of a text whose
+file changed, the removal of the used uploads and of the file rows of
+purged attachments, and a queue row for each key that lost a file row.
+
+An upload of another account or of another library is in neither read, and
+`finish` answers 404 for it. No path writes a file row from it.
+
+### Locks
+
+A transaction takes the library row first, then keys, then rows of uploads
+and of the queue.
+
+| Transaction | Locks, in order |
+| --- | --- |
+| Request for commands | The library row, the keys, the rows it writes |
+| `POST …/uploads` | The key, the queue row |
+| `finish` | The upload row |
+| Cleanup of uploads | The keys, the upload rows it deletes, the queue rows |
+| Collector | The key, the queue row |
+| Deleting a group | The library row, the keys of its file rows |
+| `PUT …/text` | The file row, shared |
+
+The key lock is a PostgreSQL advisory lock on a hash of the key. Every
+transaction that adds or removes a reference to a key, or changes its queue
+row, holds it. The cleanup reads its candidates without a lock, locks their
+keys and then deletes the rows that are still past their cutoff, so no
+transaction holds an upload row while it waits for a key.
+
+### The collector
+
+Every object is deleted through `blob_retirements`. A key is queued when a
+file row that named it is removed, also while another row still names it,
+and when the cleanup removes an upload row. A queued key waits 3,660
+seconds. A POST that is still on its way then lands before the deletion and
+not after it, and storage is freed about an hour after the last reference
+goes.
+
+The collector takes a queued key whose wait has passed. In one transaction
+it locks the key and checks again whether a file row that is not marked
+missing, or any upload row, names it. A key that is named loses its queue
+row. This is how one object serves several libraries: it goes only when no
+library and no upload names it. Otherwise the collector signs a `DELETE`
+URL that the bucket refuses after 10 seconds, and commits a mark on the row
+with a token from a sequence and a quiet time 50 seconds after the signing:
+the 10 seconds, 5 for a lock wait in the bucket, 30 for a drive operation
+and 5 for a difference between the clocks. Only after the commit does the
+collector send the delete, holding no lock. An answer changes the row only
+while the row carries the token of that send. `deleted` or `no such key`
+removes the row, a refusal queues the key again for 60 seconds later, and
+no answer or any other answer leaves the mark. A marked key is taken again
+once its quiet time has passed, and the new mark's quiet time is never
+earlier than the old one. Several runs can overlap.
+
+### Download
+
+`GET …/files/<attachment>` reads the file row and signs a `GET` for 300
+seconds with three response parameters: `response-content-disposition` is
+`attachment`, `response-cache-control` is `no-store`, and
+`response-content-type` is the type of the row if a fixed list holds it and
+`application/octet-stream` if not. The server keeps no signed URL. The
+wait of a queued key is longer than the life of a URL, so a URL never
+outlives its object.
+
+### Text and search
+
+`PUT …/text` reads the file row with a shared lock, refuses another digest
+than the request names, and stores `to_tsvector('simple', text)`. A command
+that changes the file waits for that lock and deletes the text afterwards.
+Three bounds end a request, and
+[GATE.md](GATE.md#1114-the-index-of-the-text-of-a-file) holds the
+measurement behind each:
+
+| Bound | Answer | What sets it |
+| --- | --- | --- |
+| A body of 1 MiB | `413` | The memory of the PostgreSQL backend that parses the text. The worst shape found takes 75 MiB for 1 MiB of text and 150 MiB for 2 MiB. The bound is 128 MiB, the figure that the gate allows the worst request of the server, taken here for a backend too |
+| About 1 MiB of distinct words | `422` with `too_many_words` | PostgreSQL refuses a larger `tsvector` with SQLSTATE 54000 |
+| 5 seconds for the statement | `422` with `text_too_slow` | The parser of PostgreSQL takes the square of the length of a run of words that `_` joins. No limit on the size bounds that, so the transaction sets `statement_timeout` for this statement, never above the one of the pool, and reads SQLSTATE 57014 as the refusal |
+
+The slowest text of 1 MiB whose time grows in proportion took 0.7 seconds,
+with the merge of the pending list of the index, so 5 seconds is seven
+times that. The route holds the shared lock on the file row while
+PostgreSQL parses. A command that changes this file therefore waits up to
+5 seconds, and it holds the lock of its library while it waits.
+
+The search runs `websearch_to_tsquery('simple', q)`. `simple` splits
+words, folds ASCII case and stems nothing. Where a word ends depends on the
+locale of the database: with the locale `C` every character above ASCII
+counts as a letter, so a no-break space or a full-width comma joins two
+words. The GIN index holds the words and not the library. PostgreSQL
+therefore reads the stored words of rows of every library before it tests
+the library, for a frequent word and for a phrase. With 100,000 texts in 10
+libraries such a search took 10 to 17 times as long as in a table of one
+library. A search for a rare word reads one row.
+
+### What xotero asks of a bucket
+
+Only the pinned RustFS is tested. Another S3 server can hold the files if
+it does all of this:
+
+| xotero does | The bucket must |
+| --- | --- |
+| Signs a POST policy with `key`, `content-length-range` with one value for both ends, `x-amz-checksum-sha256` and `success_action_status` | Refuse a form whose key, size or checksum field differs from the policy, and a form without the checksum field |
+| Lets the client post the bytes | Compute the SHA-256 of the bytes, refuse bytes that differ from the field, and store nothing when it refuses |
+| Lets a post begin until the policy expires | Refuse a post that begins later, and finish one that began in time |
+| Sends `HEAD` with `x-amz-checksum-mode: ENABLED` | Answer with `Content-Length` and `x-amz-checksum-sha256` of the stored object |
+| Signs a `GET` URL with `response-content-disposition`, `response-content-type` and `response-cache-control` | Send these three headers as signed, and serve ranges |
+| Signs a `DELETE` URL for 10 seconds | Refuse it after that, finish an accepted delete within 35 seconds, and answer `NoSuchKey` or success for a key that is gone |
+| Lists and aborts multipart uploads of a key before a delete | Support `ListMultipartUploads` with a prefix |
+
+A bucket that stores an object under a form whose checksum it did not check
+breaks the first promise of [ADR 1004](adr/1004-files-in-the-bucket.md):
+then `finish` still refuses the upload, because the `HEAD` returns no
+matching checksum, but a wrong object lies under the key of another file.
+The pinned RustFS refuses an empty file in a form, which is why a file has
+at least one byte. [TESTING.md](TESTING.md#testing-another-bucket) says how
+an operator runs the bucket tests against another server.
 
 ## Migrations
 

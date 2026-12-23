@@ -92,6 +92,22 @@ The test files under `integration/tests/` cover these API areas:
   not go back across a restart of the server
 - `traces.rs` and `rules.rs`: the traces and the rules of the
   [sync model](#the-sync-model-against-the-server)
+- `uploads.rs`: a signed form with its upload row, `finish` before and after
+  the bytes are in the bucket and a second time, bytes that the bucket
+  refuses under the form, an upload of another account or of another
+  library at `finish`, a credential that may not change files, a request
+  that names no digest or a size outside one form, and `finish` after the
+  form has expired and after the body time
+- `files.rs`: the command `attachment.set_file` with its file row and its
+  cell in the feed, `file_missing` that stays final, two files that race for
+  one attachment, an upload of another account or library that attaches
+  nothing, one object under two libraries, the key that another file and a
+  purge queue, a file row marked missing, the signed download with its
+  headers, the text of a file with the digest it belongs to, a text with
+  more distinct words than the index takes, a text of 1 MiB that the index
+  does not take within 5 seconds, and the search with its limits
+- `upload_traces.rs` and `upload_rules.rs`: the traces and the rules of the
+  [upload model](#the-upload-model-against-the-server)
 - `translation.rs`: lookup, conversion and export against a
   [fake translation server](#the-fake-translation-server)
 - `sessions.rs`, `session_credential.rs`, `session_keys.rs`,
@@ -113,13 +129,16 @@ The test files under `integration/tests/` cover these API areas:
 - `storage.rs`: the constraints of the retirement queue and the storage
   policy in the schema
 - `bucket_contract.rs`: what the pinned RustFS does with a signed form that
-  names a SHA-256, and the code and text of its answer to a refused form
+  names a SHA-256, the code and text of its answer to a refused form, and
+  its refusal of an empty file
 - `harness.rs`: the health probes, a database owner without superuser, and
   a saturated pool
 
 A change to a file in `integration/tests/` rebuilds this check. So does a
 change of `spec/sync.qnt` or `spec/sync_test.qnt`, which `rules.rs` reads when
-it is compiled. The server package and the VM checks keep their derivations.
+it is compiled, and of `spec/uploads.qnt` or `spec/uploads_test.qnt`, which
+`upload_rules.rs` reads. The server package and the VM checks keep their
+derivations.
 
 ##### The sync model against the server
 
@@ -238,6 +257,140 @@ compares the mapping in `xotero/src/translation/zotero.rs` with the schema
 that the new pin brings. Until the mapping follows, xotero refuses an answer
 with a new name. Nothing removes a rule of the boundary to prove that its
 test fails.
+
+##### The upload model against the server
+
+[`spec/uploads.qnt`](../spec/uploads.qnt) models the upload row, the file
+row, the retirement queue and the collector with the bucket. Its module
+`uploads` has one constant for each rule of the first generation, and its
+type `Next` has one field for each rule that
+[ADR 1004](adr/1004-files-in-the-bucket.md) and
+[ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) add.
+`upload_rules.rs` holds a table with every one. A rule of the server names
+the tests that are there to fail when the server drops the rule. The five
+rules of a restore wait for `xotero restored` in task 1119. The table has
+12 rules of the server.
+
+| Rule | What the server does | Test |
+| --- | --- | --- |
+| `EXISTS_BY_HEAD` is false | `present` comes from file rows and never from the bucket | `queued_reupload` |
+| `PENDING_IS_REFERENCE` | An upload row keeps the object | `recheck` |
+| `CLEANUP_THROUGH_QUEUE` | The cleanup of uploads queues the key and deletes nothing | `queued_absent` |
+| `RETIREMENT_WAIT` | A queued key waits longer than a form and its body | `a_queued_key_waits_longer_than_a_form_and_its_body` |
+| `MARK` | The mark is committed before the delete is sent | `sending` |
+| `RECHECK` | The collector looks again under the lock of the key | `recheck` |
+| `WAIT_FOR_SENT` | A mark stays while an earlier delete can still land | `early_answer` |
+| `REFUSE_DELETING` | `503` while the mark stands | `sending`, `lost_answer` |
+| `QUEUED_EXISTS` is false | A queued key is not `present` | `queued_reupload` |
+| `TOKEN` | Only the answer to the last mark counts | `stale_answer` |
+| `finishedCounts` | A finished upload is a reference | `a_finished_upload_keeps_its_object_from_the_collector` |
+| `looksAtAttach` | The command looks for the file itself and trusts no `present` | `present_reserves_nothing` |
+
+A test in `upload_rules.rs` reads the constants of type `bool`, the constant
+`RETIREMENT_WAIT` and the fields of `Next` from the spec. It fails when the
+spec and the table differ and when a rule of the server names no test.
+Nothing in the repository removes a rule from the server to prove that the
+named tests fail.
+
+`upload_traces.rs` replays the traces of
+[`spec/uploads_test.qnt`](../spec/uploads_test.qnt) against the server, the
+real collector and RustFS. Each test is one trace, translated by hand. A
+second table in `upload_rules.rs` lists every `run` of that file with its
+test and fails when the spec gains a trace that the table lacks.
+`restoreMarksMissingTest` has a restore and is left to task 1119. The table
+checks that it is the only trace with a restore.
+
+The module `uploads_test` of the spec runs the model with the registration
+of the first generation. The steps map onto the routes of today:
+
+| Step of the model | In the test |
+| --- | --- |
+| `authorize` | `POST …/uploads` |
+| `startPost`, `land` | The POST of the form to the bucket |
+| `checkHead`, `register`, or `finish` and `attach` | `finish` and the command `attachment.set_file` |
+| `removeFile` | A purge of the attachment |
+| `tick` | A row moved back in SQL: `expires_at` of an upload, `not_before` or `quiet_until` of a queue row |
+| `cleanupPending` | A restart of the server, which runs the cleanup at its start |
+| `collect` | `xotero maintenance gc --once` |
+| `deleted`, `refused`, `lost` | What a relay between the collector and RustFS does with the delete |
+| `stray` | A delete that the test sends to the bucket itself |
+
+The relay in `support/relay.rs` forwards every request but the delete of an
+object. For each such delete of a key it takes the next act of a plan: pass
+it on, refuse it with `403 AccessDenied`, or close the connection without an
+answer and without a delete. A test can hold the first or the second delete
+of a key until it has looked at the server.
+
+Three traces differ from the model where the real collector is stricter.
+
+- The collector takes a marked key again only after its quiet time. In
+  `earlyAnswerTest` the model takes it earlier and gets a refusal. The test
+  runs the collector a second time with a refusal planned and asserts what
+  the trace asserts: the mark stays and an upload gets `503`. It passes
+  whether or not the second run sends a delete.
+- In `staleAnswerTest` the second run can start only after the quiet time of
+  the first mark, so the test moves that time back. The answer to the second
+  delete then clears the mark at once, where the model waits two more
+  ticks and collects a third time.
+- In `overlapTest` the second upload stays finished and unused after both
+  attachments have the file, because the second command finds the file
+  stored. The first generation used up one upload for each registration.
+
+The model has one account and one library. `files.rs` and
+`upload_traces.rs` cover what it leaves out: an upload of another account
+or library, one object under two libraries that goes only when the last row
+is gone, and a file row marked missing, which is no reference.
+
+##### Testing another bucket
+
+Only the pinned RustFS is tested by the checks.
+[DESIGN.md](DESIGN.md#what-xotero-asks-of-a-bucket) lists what xotero asks
+of a bucket. To test another S3 server, run the integration tests against
+it. The tests then start PostgreSQL and the server as usual, start no
+RustFS and use your server as the bucket.
+
+1. Use a server or an account that you can wipe afterwards. Each test
+   creates a bucket whose name begins with `xotero-test-`, about 50 with
+   the command below, and none is removed. The credentials must be allowed
+   to create buckets, and the server must accept path-style addresses.
+2. Enter the development shell and build the server:
+
+   ```sh
+   nix develop
+   cargo build -p xotero
+   ```
+
+3. Name the bucket server and run the tests that touch the bucket:
+
+   ```sh
+   export XOTERO_BIN=$PWD/target/debug/xotero
+   export XOTERO_TEST_S3_ENDPOINT=https://s3.example.org
+   export XOTERO_TEST_S3_REGION=us-east-1
+   export XOTERO_TEST_S3_ACCESS_KEY=…
+   export XOTERO_TEST_S3_SECRET_KEY=…
+   cargo test -p xotero-integration -- bucket_contract:: uploads:: files:: \
+     upload_traces:: --skip is_answered_as --skip md5
+   ```
+
+4. Read the line `test result`. Every test has to pass.
+
+`--skip is_answered_as` leaves out the tests that pin the wording of
+RustFS's refusals, which another server may word differently. `--skip md5`
+leaves out the tests of a form with `Content-MD5`, which the first
+generation signed and xotero no longer does.
+
+| Tests | What they show about the bucket |
+| --- | --- |
+| `bucket_contract::` with `sha256` in the name | It checks the SHA-256 of a form against the policy and against the bytes, and stores nothing when it refuses |
+| `bucket_contract::post_started_…`, `connection_closed_mid_body_…`, `same_policy_…` | It refuses a POST that begins after the policy expired, finishes one that began in time, leaves no object after a broken POST, and takes a second POST under one form |
+| `uploads::` | `HEAD` returns the size and the SHA-256 that `finish` compares |
+| `files::a_download_is_signed_…` | A signed `GET` returns the bytes with the three response headers |
+| `upload_traces::` | A signed `DELETE` deletes, the listing of multipart uploads works, and a delete of a key that is gone counts as deleted |
+
+The tests do not show that a signed `DELETE` is refused after its 10
+seconds, nor how long an accepted delete can take. Check both in the
+documentation of the server, because the quiet time of the collector rests
+on them.
 
 #### NixOS VM checks
 

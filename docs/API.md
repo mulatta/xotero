@@ -5,7 +5,8 @@ the Zotero Web API: authentication, login sessions, the account routes, group
 management and instance administration. [API-NEXT.md](API-NEXT.md) drafts the
 API of the second generation. Of its routes the server has
 [`GET /v1/libraries`](#libraries-of-a-credential), the three routes for
-the [records of a library](#records-of-a-library) and the three routes for
+the [records of a library](#records-of-a-library), the five routes for the
+[files of a library](#files-of-a-library) and the three routes for
 [lookup, conversion and export](#lookup-conversion-and-export) so far.
 
 Every ID of a user, a library, a group, an API key and a session is a random
@@ -191,6 +192,7 @@ outcome repeats the `id` as the request wrote it.
 | `annotation.create` | `annotation`, `parent`, `values` | Creates the annotation under the attachment `parent`. |
 | `item.set`, `attachment.set`, `annotation.set`, `collection.set` | `item`, `attachment`, `annotation` or `collection`, then `field`, `value` and `base` | Sets the cell that `field` names. |
 | `note.set_text` | `note`, `text`, `base` | Sets the cell `text` of the note. |
+| `attachment.set_file` | `attachment`, `sha256`, `size`, `filename`, `content_type`, `base` | Sets the cell `file` of the attachment to a [stored file](#the-command-that-attaches-a-file). |
 | `item.tag` | `item`, `tag`, `present`, `base` | Sets the cell `tag:<tag>` of the item to `present`. |
 | `item.collect` | `item`, `collection`, `present`, `base` | Sets the cell `collection:<collection>` of the item to `present`. |
 | `item.link` | `item`, `other`, `present`, `base` | Sets the link between the two items to `present`. |
@@ -216,6 +218,10 @@ outcome repeats the `id` as the request wrote it.
   control characters. A tag is its name, so two clients that add the same
   tag set the same cell.
 - `color` is `#` and six lowercase hexadecimal digits, or `null`.
+- `sha256` is the SHA-256 of the bytes of a file as 64 lowercase
+  hexadecimal digits, and `size` is their number, from 1 to 4,294,967,295.
+  `filename` is text of 1 to 1,024 bytes without control characters.
+  `content_type` is 1 to 255 printable ASCII characters without a space.
 - `base` is the version of the cell that the user saw. It is the ID of the
   command that wrote the cell, or `null` when the user saw no such cell. A
   command that takes `base` must send the key, also for `null`. The `base`
@@ -267,7 +273,8 @@ Every outcome has `id` and `result`.
 | `applied` | The cell holds the value of the command. The outcome also has `number` and `version`. |
 | `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a creation, the record exists. For a purge, the digest differs or the record has a child. |
 | `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. |
-| `denied` | The credential may not write to the library. |
+| `denied` | The credential may not write to the library, or the command is `attachment.set_file` and the credential may not change the files of the library. |
+| `file_missing` | The command is `attachment.set_file`, and the server holds neither a file with that SHA-256 nor a finished upload of it by this account in this library. |
 | `invalid` | The command breaks a rule. The outcome also has `rule`. |
 | `early` | The time in the `id` is more than a day ahead of the time of the library. The server decided nothing, and the client sends the command again later. |
 | `expired` | The command is 90 days old or older, and the server holds no outcome for it. |
@@ -287,7 +294,7 @@ An `invalid` outcome names one of these rules in `rule`.
 | `reused` | The server holds an outcome for this `id` from another account, or for another type, record, field or value. |
 | `record` | A key that holds the ID of a record holds another text, `item.link` names one item twice, or a creation names the ID of the library. |
 | `field` | The kind of the record has no such field, `values` names a field twice, or the name of a tag is empty or has a control character. |
-| `value` | The value has the wrong form: an array for a text or a text for `creators`, an unknown item type, a creator outside the rules above, or a colour that is not `#` and six lowercase hexadecimal digits. |
+| `value` | The value has the wrong form: an array for a text or a text for `creators`, an unknown item type, a creator outside the rules above, or a colour that is not `#` and six lowercase hexadecimal digits. For `attachment.set_file`, `sha256`, `filename` or `content_type` has another form than the one above, or the stored file or the upload has another size than `size`. |
 | `base` | `base` is neither `null` nor a UUID in lowercase, or the digest of a purge is not 64 lowercase hexadecimal digits. |
 | `limit` | A value is over one of the [limits](#limits). |
 | `kind` | The record has another kind than the command takes. `record.move` takes no item and no annotation. The collection of `item.collect` is no collection, or the other record of `item.link` is no item. |
@@ -311,17 +318,22 @@ that gives a result.
 5. A command that is too old is `expired`.
 6. A command that breaks a rule of its form is `invalid` with the rule
    `record`, `field`, `value`, `base`, `limit` or `parent`.
-7. A credential without `write` gets `denied`.
+7. A credential without `write` gets `denied`, and so does one without
+   `write_files` for `attachment.set_file`.
 8. The records that the command names decide next: `gone`, or `invalid`
    with the rule `kind`, `parent` or `cycle`.
-9. The `base` decides last, with `applied` or `conflict`.
+9. The `base` decides next. A cell with another version than `base` gives
+   `applied` when it holds the same value and `conflict` when it does not.
+10. `attachment.set_file` then needs its file, and is `file_missing` or
+    `invalid` with the rule `value` without it. Every other command is
+    `applied`.
 
 A creation is `conflict` when the record exists, and the server checks
 that before the parent. A later command of a request sees what the earlier
 commands of the request wrote. After a command that fails, the server
 decides the next one as usual.
 
-The server stores the outcomes of steps 6 to 9 with the cells and repeats
+The server stores the outcomes of steps 6 to 10 with the cells and repeats
 them for 91 days. Such an outcome is final. A `denied` stays a denial when
 the account can write again, and a repeated command never writes twice.
 The server stores nothing for `early`, for `expired` and for the rules `id`
@@ -390,6 +402,8 @@ child is a record whose cell `parent` holds the ID of the record.
 | `creators` | 5,000 creators, and 512 KiB for their roles and names together | `invalid` with the rule `limit` |
 | `values` of one creation | 200 entries and 2 MiB | `invalid` with the rule `limit` |
 | The name of a tag | 1,024 bytes | `invalid` with the rule `limit` |
+| `size` of `attachment.set_file` | 1 to 4,294,967,295 | `invalid` with the rule `limit` |
+| `filename` and `content_type` | 1,024 bytes and 255 bytes | `invalid` with the rule `limit` |
 
 The limits on values count the bytes of the decoded text in UTF-8, not the
 bytes of its JSON form.
@@ -528,10 +542,8 @@ the note was created without a text, or the note was purged.
 
 These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
 
-- Files. The server has no `attachment.set_file`, and a request that holds
-  one is `400` with `malformed`. No route uploads, signs, serves or
-  searches a file, and no command gets the result `file_missing`. Task
-  1114 adds them.
+- A file that a restore lost. The server reads the mark of such a file, and
+  nothing sets the mark until `xotero restored` of task 1119.
 - The `Xotero-Client` header and the `426` answer. The server reads no
   such header. Task 1117 settles and builds them.
 - The whole permission table of
@@ -543,6 +555,219 @@ These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
   the server writes a new epoch until task 1119.
 - A settled list of item types and fields. The
   [lists above](#fields-and-values) are a first list.
+
+## Files of a library
+
+File bytes go from the client to the bucket and back. They never pass
+through xotero. Five routes sign the two ways and keep the text of a file.
+
+| Request | Response |
+| --- | --- |
+| `POST /v1/libraries/<library>/uploads` | `200` with a [signed form](#asking-for-an-upload), or with `{"present": true}`. |
+| `POST /v1/libraries/<library>/uploads/<upload>/finish` | `200` when the bucket [holds the bytes](#finishing-an-upload). |
+| `GET /v1/libraries/<library>/files/<attachment>` | `200` with a [signed URL](#download). |
+| `PUT /v1/libraries/<library>/files/<attachment>/text` | `204` when the [text of the file](#text-of-a-file) is stored. |
+| `GET /v1/libraries/<library>/search` | `200` with the attachments whose text [matches](#search). |
+
+A file is named by the SHA-256 of its bytes, as 64 lowercase hexadecimal
+digits. That digest is the key of the object in the bucket. All libraries of
+a deployment share the objects, so the bytes of a file are stored once
+however many attachments hold them. An account that knows the SHA-256 of a
+stored file can attach it and then read it.
+[ADR 1004](adr/1004-files-in-the-bucket.md#security) says what follows from
+that.
+
+A client adds a file in three steps. It asks for an upload, posts the bytes
+to the bucket and finishes the upload. Then it sends the command
+`attachment.set_file`, at once or days later.
+
+The routes that read need `files` and the routes that write need
+`write_files`, which [`GET /v1/libraries`](#libraries-of-a-credential)
+reports. A credential that reaches the library without the flag gets `403`
+with `{"code":"denied"}`.
+
+### Asking for an upload
+
+```http
+POST /v1/libraries/<library>/uploads
+```
+
+```json
+{"sha256": "9f2c…64 digits", "size": 482113}
+```
+
+`size` is the number of bytes, from 1 to 4,294,967,295. The body has no
+other key.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `{"present": true}` | A file of some library has this SHA-256. The client sends the command without an upload. The answer reserves nothing, so the command can still be `file_missing` when the last such file goes first. |
+| `200` | `{"upload", "form", "expires"}` | The server made an upload. |
+| `400` | `{"code":"malformed"}` | The body has another form, or `size` is 0. |
+| `403` | `{"code":"denied"}` | The credential may not change files. |
+| `413` | `{"code":"file_too_large"}` | `size` is above 4,294,967,295. |
+| `503` | Empty | The bucket is deleting an object with this key. `Retry-After` holds the seconds until the deletion can no longer take effect, at most 51. |
+
+```json
+{
+  "upload": "6f1d2c3b-4a59-4e78-9c0d-1b2a3c4d5e6f",
+  "form": {
+    "url": "https://files.example.org/xotero",
+    "fields": {
+      "key": "9f2c…",
+      "x-amz-checksum-sha256": "nyw…=",
+      "success_action_status": "201",
+      "policy": "eyJ…",
+      "x-amz-signature": "5b0e…"
+    }
+  },
+  "expires": "2027-01-07T09:35:00Z"
+}
+```
+
+The client posts `multipart/form-data` to `url` with every entry of
+`fields` as a field and the bytes as the last field, named `file`. The
+example leaves some fields out. The bucket answers `201` and refuses bytes
+of another size or another SHA-256. A post can start until `expires`, 300
+seconds after the request, and a post that started in time can end later.
+
+### Finishing an upload
+
+```http
+POST /v1/libraries/<library>/uploads/<upload>/finish
+```
+
+The request has no body. The server asks the bucket once for the size and
+the SHA-256 of the object.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `{"finished": true, "expires": "2027-01-14T09:31:10Z"}` | The upload is finished. The command can use it until `expires`, 7 days later. Repeating the request gives the same answer. |
+| `403` | `{"code":"denied"}` | The credential may not change files. |
+| `404` | Empty | No such upload. It is unknown, belongs to another account or to another library, or it was not finished within 3,300 seconds after the form expired. |
+| `409` | `{"code":"not_uploaded"}` | The bucket has no object with this key, or one of another size or SHA-256. The client posts again, with the same form while it is valid. |
+| `503` | Empty | The bucket did not answer. The client repeats the request after `Retry-After`. |
+
+### The command that attaches a file
+
+`attachment.set_file` is a [command](#command-types) and goes through the
+same route, the same steps and the same outbox as every other command. It
+sets the cell `file` of the attachment, which the feed delivers as an
+object:
+
+```json
+{"content_type": "application/pdf", "filename": "Paper.pdf",
+ "sha256": "9f2c…", "size": 482113}
+```
+
+The command applies when a file of any library has this SHA-256, or when
+the account has a finished upload of it in this library. The second case
+uses the upload up. Otherwise the result is `file_missing`. The client then
+uploads again and sends a new command with the same `base`.
+
+Two commands that set different files on one attachment with the same
+`base` get `applied` and `conflict`, as two edits of any cell do. The
+upload of the refused one stays, and a later command can use it.
+
+A purge of the attachment removes its file. The bucket keeps the object
+while another attachment or an upload names it, and for about an hour after
+the last one is gone.
+
+### Download
+
+```http
+GET /v1/libraries/<library>/files/<attachment>
+```
+
+```json
+{"url": "https://files.example.org/xotero/9f2c…?X-Amz-…",
+ "expires": "2027-01-07T09:36:10Z"}
+```
+
+The URL works for anyone who has it for 300 seconds, for the whole file or
+for a range. The server signs a new one for each request, and the answer
+has `Cache-Control: no-store`. The bucket sends the bytes with
+`Content-Disposition: attachment`, `Cache-Control: no-store` and one of
+these content types: `application/epub+zip`, `application/pdf`,
+`image/gif`, `image/jpeg`, `image/png`, `image/webp` or `text/plain`. A
+file whose `content_type` is not in this list is sent as
+`application/octet-stream`.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `403` | `{"code":"denied"}` | The credential may not read files. |
+| `404` | Empty | The library has no attachment with this ID that has a file. |
+| `404` | `{"code":"file_missing"}` | The attachment has a file, and a restore lost its bytes. |
+
+### Text of a file
+
+```http
+PUT /v1/libraries/<library>/files/<attachment>/text?sha256=9f2c…
+```
+
+The body is the text that the client took from the file, in UTF-8. The
+server never reads a file. It keeps the words of the text for the
+[search](#search) and returns the text on no route. A second request
+replaces the first. The text goes when the attachment gets a file with
+another SHA-256 and when the attachment is purged.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `204` | Empty | The text is stored. |
+| `400` | `{"code":"malformed"}` | `sha256` is missing or not 64 lowercase hexadecimal digits, or the body is not UTF-8 or holds a zero byte. |
+| `403` | `{"code":"denied"}` | The credential may not change files. |
+| `404` | Empty | The attachment has no file. |
+| `409` | `{"code":"file_changed"}` | The attachment has a file with another SHA-256 by now. |
+| `413` | Empty | The body is above 1 MiB, which is 1,048,576 bytes. |
+| `422` | `{"code":"too_many_words"}` | The text has more distinct words than the index takes. Nothing changed, and an earlier text stays. |
+| `422` | `{"code":"text_too_slow"}` | The database did not index the text within 5 seconds. Nothing changed, and an earlier text stays. |
+
+The index takes about 1 MiB of distinct words. Each distinct word counts
+with its bytes, rounded up to an even number, and 4 more, and the sum stays
+below 1,048,576. That is 131,071 distinct words of 4 bytes, or 52,428 of 16
+bytes. A word that occurs twice counts once. A word of 2,047 bytes or more
+is left out, and the other words of the text are stored.
+
+The time is bound because one kind of text takes the square of its length:
+a long run of words that `_` joins, or `-` and `.` in turn, without a
+space. 16 KiB in one such run took 1.5 seconds in the
+[measurement](GATE.md#words-joined-by-underscores) and 32 KiB took 5.7. A
+text of 1 MiB whose runs are 255 bytes long took 1.7 seconds, and 5.9 with
+runs of 1,023 bytes. A text of 1 MiB without such runs took under a second
+in every shape that was tried.
+
+A client does not send a text again that got either `422`.
+
+### Search
+
+```http
+GET /v1/libraries/<library>/search?q=citation+graph
+```
+
+```json
+{"attachments": ["01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03"], "more": false}
+```
+
+`q` is 1 to 256 bytes. Words separated by spaces must all be in the text.
+`or` between two words asks for either, `-` before a word excludes it, and
+words in double quotes must follow each other. The search compares whole
+words without regard to case and knows no language, so `graph` does not
+find `graphs`. The answer holds at most 1,000 attachments of this library
+in no order, and `more` says whether more match. Neither the texts nor the
+results are part of the feed.
+
+A single word is found wherever it is in a text. Words in double quotes are
+found near the start only: PostgreSQL keeps the place of a word up to the
+16,383rd word of a text, and at most 256 places of one word.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `400` | `{"code":"malformed"}` | `q` is missing, blank or above 256 bytes. |
+| `403` | `{"code":"denied"}` | The credential may not read files. |
+
+Every route of this section answers `404` for a library that the
+credential does not reach, and the [common cases](#responses-common-to-every-request)
+apply.
 
 ## Lookup, conversion and export
 
