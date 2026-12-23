@@ -1,0 +1,774 @@
+import { expect, test } from "vitest";
+import type {
+  ChangeNumber,
+  Command,
+  CommandId,
+  Epoch,
+  LibraryId,
+  Outcome,
+  RecordId,
+} from "../src/api/generated.ts";
+import type { Base, Draft, Seen } from "../src/core/command.ts";
+import { openDb } from "../src/core/db.ts";
+import { bytes } from "../src/core/ids.ts";
+import { testDriver } from "../test/driver.ts";
+import { copy, edit, epochs, homeId, library, record, recordId, send, step } from "../test/rows.ts";
+import { check, type Dump, dumpOf, type EditRow, type End, type Logged } from "./check.ts";
+
+const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
+const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as Epoch;
+const item = "01a28dbe-7900-7c1a-9e44-000000000001" as RecordId;
+const note = "01a28dbe-7900-7c1a-9e44-000000000002" as RecordId;
+const other = "01a28dbe-7900-7c1a-9e44-000000000003" as RecordId;
+const ann = "account of ann";
+const bob = "account of bob";
+const id = (name: string) => name as CommandId;
+const on = (name: string | null) => ({ version: name }) as Base;
+
+const drafts: Record<string, Draft> = {
+  second: { type: "item.set", item, field: "title", value: "Second", base: on("seed") },
+  third: { type: "item.set", item, field: "title", value: "Third", base: on("second") },
+  fourth: { type: "item.set", item, field: "title", value: "Fourth", base: on("third") },
+  stale: { type: "item.set", item, field: "title", value: "Stale", base: on("seed") },
+  late: { type: "item.set", item, field: "title", value: "Late", base: on("seed") },
+  equal: { type: "item.set", item, field: "title", value: "Fourth", base: on("seed") },
+  write: { type: "note.create", note, parent: item, values: { text: "A text" } },
+  purge: {
+    type: "record.purge",
+    record: note,
+    seen: ["parent", "purged", "text"].map((cell) => [cell, id("write")]) as unknown as Seen,
+  },
+  tag: { type: "item.tag", item, tag: "red", present: true, base: on(null) },
+  date: { type: "item.set", item, field: "date", value: "2020", base: on(null) },
+  given: { type: "item.set", item, field: "title", value: "Given up", base: on("seed") },
+};
+
+function row(name: string, state: string, more: Partial<EditRow> = {}): EditRow {
+  const { type } = drafts[name] ?? {};
+  const kept = state !== "replaced" && state !== "dismissed";
+  return {
+    id: id(name),
+    library: home,
+    record: type === "note.create" || type === "record.purge" ? note : item,
+    cell: { write: null, purge: null, tag: "tag:red", date: "date" }[name] ?? null,
+    base: null,
+    state,
+    cause: null,
+    successor: null,
+    epoch: state === "applied" ? epoch : null,
+    number: null,
+    version: state === "applied" ? id(name) : null,
+    command: kept ? JSON.stringify({ id: name, ...drafts[name] }) : null,
+    ...more,
+  };
+}
+
+const title = { cell: "title" };
+
+function write(
+  command: string,
+  number: number,
+  at: RecordId,
+  field: string,
+  value: unknown,
+  before: string | null = null,
+): Logged {
+  return {
+    what: "write",
+    library: home,
+    record: at,
+    field,
+    value: JSON.stringify(value),
+    command: id(command),
+    number,
+    before: before as CommandId | null,
+    version: null,
+    result: null,
+  };
+}
+
+function erase(version: string, field: string): Logged {
+  return { ...write(version, 4, note, field, null, version), what: "erase", value: null };
+}
+
+function outcome(command: string, result: string, number?: number, version = command): Logged {
+  return {
+    what: "outcome",
+    library: home,
+    record: null,
+    field: null,
+    value: null,
+    command: id(command),
+    number: number ?? null,
+    before: null,
+    version: number === undefined ? null : id(version),
+    result,
+  };
+}
+
+const command = (name: string) => ({ ...drafts[name], id: name }) as Command;
+
+function answered(device: string, ...outcomes: Logged[]) {
+  return {
+    device,
+    epoch,
+    commands: outcomes.map((row) => command(row.command)),
+    outcomes: outcomes.map(
+      ({ command, result, number, version }) =>
+        ({
+          id: command,
+          result,
+          ...(number === null ? {} : { number: number as ChangeNumber, version }),
+        }) as Outcome,
+    ),
+  };
+}
+
+const cells: [RecordId, string, unknown, string, number, string][] = [
+  [item, "purged", false, "seed", 1, ann],
+  [item, "type", "book", "seed", 1, ann],
+  [item, "title", "Fourth", "fourth", 3, ann],
+  [item, "tag:red", true, "tag", 6, bob],
+  [note, "purged", true, "purge", 5, ann],
+];
+
+function dump(edits: EditRow[]): Dump {
+  return {
+    integrity: "ok",
+    term: 1,
+    copies: [{ library: home, epoch, cursor: 6, skew: 0 }],
+    edits,
+    cells: cells.map(([record, name, value, version, number, account]) => ({
+      library: home,
+      record,
+      name,
+      value: JSON.stringify(value),
+      version: id(version),
+      number,
+      account,
+    })),
+    entries: [
+      {
+        library: home,
+        record: item,
+        kind: "item",
+        parent: null,
+        trashed: 0,
+        type: "book",
+        title: "Fourth",
+        listed: 1,
+      },
+    ],
+    members: [{ library: home, name: "tag:red", record: item }],
+  };
+}
+
+function sound(): End {
+  const decided = {
+    second: outcome("second", "applied", 2),
+    fourth: outcome("fourth", "applied", 3),
+    write: outcome("write", "applied", 4),
+    purge: outcome("purge", "applied", 5),
+    tag: outcome("tag", "applied", 6),
+    late: outcome("late", "conflict"),
+    equal: outcome("equal", "applied", 3, "fourth"),
+    given: outcome("given", "conflict"),
+    date: outcome("date", "gone"),
+  };
+  const of: Record<string, string[]> = {
+    ann: ["second", "third", "fourth", "stale", "write", "purge"],
+    bob: ["late", "equal", "tag", "date", "given"],
+  };
+  return {
+    epoch,
+    heads: [{ library: home, head: 6 }],
+    kinds: [
+      { record: item, kind: "item" },
+      { record: note, kind: "note" },
+    ],
+    cells: cells.map(([record, field, value, command, number, account]) => ({
+      library: home,
+      record,
+      field,
+      value: JSON.stringify(value),
+      command: id(command),
+      number,
+      account,
+    })),
+    log: [
+      write("seed", 1, item, "purged", false),
+      write("seed", 1, item, "type", "book"),
+      write("seed", 1, item, "title", "First"),
+      outcome("seed", "applied", 1),
+      write("second", 2, item, "title", "Second", "seed"),
+      decided.second,
+      write("fourth", 3, item, "title", "Fourth", "second"),
+      decided.fourth,
+      write("write", 4, note, "purged", false),
+      write("write", 4, note, "parent", item),
+      write("write", 4, note, "text", "A text"),
+      decided.write,
+      erase("write", "parent"),
+      erase("write", "text"),
+      write("purge", 5, note, "purged", true, "write"),
+      decided.purge,
+      write("tag", 6, item, "tag:red", true),
+      decided.tag,
+      decided.late,
+      decided.equal,
+      decided.given,
+      decided.date,
+    ],
+    seeded: [id("seed")],
+    wire: [
+      answered("ann", decided.second),
+      answered("ann", decided.second, decided.fourth, decided.write, decided.purge),
+      answered("bob", decided.tag, decided.late, decided.equal, decided.given),
+      { ...answered("bob"), commands: [command("date")], outcomes: null },
+    ],
+    told: Object.entries(of).flatMap(([device, names]) =>
+      names.map((name) => ({
+        device,
+        library: home,
+        id: id(name),
+        fate: name === "stale" ? ("refused" as const) : ("saved" as const),
+        draft: drafts[name] as Draft,
+      })),
+    ),
+    settled: [id("given")],
+    devices: [
+      {
+        device: "ann",
+        libraries: [home],
+        dump: dump([
+          row("second", "applied", { ...title, base: id("seed"), number: 2 }),
+          row("third", "replaced", { ...title, base: id("second"), successor: id("fourth") }),
+          row("fourth", "applied", { ...title, base: id("second"), number: 3 }),
+          row("stale", "refused", { ...title, base: id("seed"), cause: "device" }),
+          row("write", "applied"),
+          row("purge", "applied", { number: 5 }),
+        ]),
+      },
+      {
+        device: "bob",
+        libraries: [home],
+        dump: dump([
+          row("late", "refused", { ...title, base: id("seed"), cause: "conflict" }),
+          row("equal", "applied", {
+            ...title,
+            base: id("seed"),
+            number: 3,
+            version: id("fourth"),
+          }),
+          row("tag", "applied", { number: 6 }),
+          row("date", "refused", { cause: "gone" }),
+          row("given", "dismissed", { ...title, base: id("seed"), cause: "conflict" }),
+        ]),
+      },
+    ],
+  };
+}
+
+function found<T>(value: T | null | undefined): T {
+  if (value === null || value === undefined) {
+    throw new Error("the end state lacks a row");
+  }
+  return value;
+}
+
+const editOf = (end: End, name: string) =>
+  found(end.devices.flatMap(({ dump }) => dump?.edits ?? []).find((edit) => edit.id === name));
+const annOf = (end: End) => found(end.devices[0]?.dump);
+const writeOf = (end: End, name: string) =>
+  found(end.log.find(({ what, command }) => what === "write" && command === name));
+const drop = <T>(rows: T[], gone: (row: T) => boolean) => {
+  rows.splice(rows.findIndex(gone), 1);
+};
+
+test("a sound end has no fault", () => {
+  expect(check(sound())).toEqual([]);
+});
+
+const broken: [string, string, (end: End) => void][] = [
+  [
+    "an edit that the user saw as saved is gone",
+    "no edit is lost",
+    (end) => drop(found(end.devices[1]?.dump).edits, ({ id }) => id === "late"),
+  ],
+  [
+    "a refused edit has another text",
+    "no edit is lost",
+    (end) => {
+      editOf(end, "late").command = JSON.stringify({ ...drafts["late"], value: "Lat" });
+    },
+  ],
+  [
+    "a refused edit has no text",
+    "no edit is lost",
+    (end) => {
+      editOf(end, "late").command = null;
+    },
+  ],
+  [
+    "an edit is still put aside",
+    "every edit is decided at the end",
+    (end) => {
+      Object.assign(editOf(end, "date"), { state: "aside", cause: "500" });
+    },
+  ],
+  [
+    "the server holds another text than the user typed",
+    "no edit is lost",
+    (end) => {
+      const tell = found(end.told.find(({ id }) => id === "tag"));
+      tell.draft = { ...tell.draft, present: false } as Draft;
+    },
+  ],
+  [
+    "a creation lost one of its values",
+    "no edit is lost",
+    (end) => {
+      const tell = found(end.told.find(({ id }) => id === "write"));
+      tell.draft = { type: "note.create", note, parent: item, values: {} };
+    },
+  ],
+  [
+    "an equal value was not equal",
+    "no edit is lost",
+    (end) => {
+      const tell = found(end.told.find(({ id }) => id === "equal"));
+      tell.draft = { ...tell.draft, value: "Fifth" } as Draft;
+    },
+  ],
+  [
+    "two replaced edits stand for each other",
+    "no edit is lost",
+    (end) => {
+      editOf(end, "third").successor = id("third");
+    },
+  ],
+  [
+    "an edit was replaced by one of another cell",
+    "no edit is lost",
+    (end) => {
+      editOf(end, "third").successor = id("write");
+    },
+  ],
+  [
+    "an edit was replaced by one whose user had not seen it",
+    "no edit is lost",
+    (end) => {
+      const tell = found(end.told.find(({ id }) => id === "fourth"));
+      tell.draft = { ...tell.draft, base: on("second") } as Draft;
+    },
+  ],
+  [
+    "an edit was replaced by one of another field",
+    "no edit is lost",
+    (end) => {
+      editOf(end, "third").cell = "date";
+    },
+  ],
+  [
+    "a replaced edit was built on itself",
+    "no write replaces an unseen value",
+    (end) => {
+      const tell = found(end.told.find(({ id }) => id === "third"));
+      tell.draft = { ...tell.draft, base: on("third") } as Draft;
+    },
+  ],
+  [
+    "an edit was saved in the database of another device",
+    "no edit is lost",
+    (end) => {
+      found(end.told.find(({ id }) => id === "late")).device = "ann";
+    },
+  ],
+  [
+    "a conflict on the device was reported as saved",
+    "the user was told the fate",
+    (end) => {
+      found(end.told.find(({ id }) => id === "stale")).fate = "saved";
+    },
+  ],
+  [
+    "a saved edit was reported as a conflict",
+    "the user was told the fate",
+    (end) => {
+      found(end.told.find(({ id }) => id === "tag")).fate = "refused";
+    },
+  ],
+  [
+    "an edit still waits",
+    "every edit is decided at the end",
+    (end) => {
+      Object.assign(editOf(end, "date"), { state: "waiting", cause: null });
+    },
+  ],
+  [
+    "an edit expired",
+    "every edit is decided at the end",
+    (end) => {
+      Object.assign(editOf(end, "date"), { state: "expired", cause: null });
+    },
+  ],
+  [
+    "an edit was dismissed without the user",
+    "only the user dismisses an edit",
+    (end) => {
+      end.settled = [];
+    },
+  ],
+  [
+    "a replaced edit was sent",
+    "an edit ended on the device is not sent",
+    (end) => {
+      end.wire.push({
+        ...answered("ann"),
+        commands: [command("third")],
+        outcomes: null,
+      });
+    },
+  ],
+  [
+    "a refused edit was applied",
+    "device and server agree on the outcome",
+    (end) => {
+      Object.assign(editOf(end, "tag"), {
+        state: "refused",
+        cause: "conflict",
+        epoch: null,
+        number: null,
+        version: null,
+      });
+    },
+  ],
+  [
+    "an applied edit has an invented number",
+    "device and server agree on the outcome",
+    (end) => {
+      editOf(end, "write").number = 3;
+    },
+  ],
+  [
+    "an equal value took the id of its command as version",
+    "device and server agree on the outcome",
+    (end) => {
+      editOf(end, "equal").version = id("equal");
+    },
+  ],
+  [
+    "an outcome came from another epoch",
+    "device and server agree on the outcome",
+    (end) => {
+      editOf(end, "tag").epoch = "b7a2d9e4-1c63-4f85-8d0a-6e3b5c7f9a21" as Epoch;
+    },
+  ],
+  [
+    "the server decided a refused command twice, and only the answers show it",
+    "a command is decided once",
+    (end) => {
+      end.wire.push(answered("bob", outcome("late", "applied", 3, "fourth")));
+    },
+  ],
+  [
+    "the server stored two outcomes of a command",
+    "a command is decided once",
+    (end) => {
+      end.log.push(outcome("late", "conflict"));
+    },
+  ],
+  [
+    "the server wrote a command under two numbers",
+    "a command is decided once",
+    (end) => {
+      end.log.push(write("tag", 7, item, "tag:red", true));
+      found(end.heads[0]).head = 7;
+      for (const { dump } of end.devices) {
+        found(dump?.copies[0]).cursor = 7;
+      }
+    },
+  ],
+  [
+    "a request named another epoch",
+    "a request names the epoch",
+    (end) => {
+      found(end.wire[0]).epoch = "b7a2d9e4-1c63-4f85-8d0a-6e3b5c7f9a21" as Epoch;
+    },
+  ],
+  [
+    "a write replaced a value that its user had not seen",
+    "no write replaces an unseen value",
+    (end) => {
+      writeOf(end, "second").before = id("tag");
+    },
+  ],
+  [
+    "an unreported edit replaced a value that its user had not seen",
+    "no write replaces an unseen value",
+    (end) => {
+      drop(end.told, ({ id }) => id === "tag");
+      writeOf(end, "tag").before = id("second");
+    },
+  ],
+  [
+    "a creation wrote over a record",
+    "no write replaces an unseen value",
+    (end) => {
+      writeOf(end, "write").before = id("second");
+    },
+  ],
+  [
+    "a purge took a value that its user had not seen",
+    "no write replaces an unseen value",
+    (end) => {
+      found(end.log.find(({ what }) => what === "erase")).before = id("second");
+    },
+  ],
+  [
+    "the server holds a command that no device has",
+    "a device knows each command it sent",
+    (end) => {
+      end.seeded = [];
+    },
+  ],
+  [
+    "a number was skipped",
+    "a number belongs to one command",
+    (end) => {
+      found(end.heads[0]).head = 7;
+      for (const { dump } of end.devices) {
+        found(dump?.copies[0]).cursor = 7;
+      }
+    },
+  ],
+  [
+    "a write has no outcome",
+    "a write has its outcome",
+    (end) => drop(end.log, ({ what, command }) => what === "outcome" && command === "seed"),
+  ],
+  [
+    "a cell changed behind the log",
+    "the log holds every change",
+    (end) => {
+      drop(end.log, ({ command, field }) => command === "seed" && field === "type");
+    },
+  ],
+  [
+    "a cell disappeared behind the log",
+    "the log holds every change",
+    (end) => {
+      end.log.unshift(write("seed", 1, item, "date", "2019"));
+    },
+  ],
+  [
+    "a database is broken",
+    "the database is sound",
+    (end) => {
+      annOf(end).integrity = "row 3 missing from index entry_title";
+    },
+  ],
+  [
+    "a database could not be read",
+    "a device has its database",
+    (end) => {
+      end.devices.push({ device: "cid", libraries: [home], dump: null });
+    },
+  ],
+  [
+    "a copy stopped before the head",
+    "a copy ends at the head",
+    (end) => {
+      found(annOf(end).copies[0]).cursor = 5;
+    },
+  ],
+  [
+    "a library has no copy",
+    "a copy ends at the head",
+    (end) => {
+      annOf(end).copies = [];
+    },
+  ],
+  [
+    "a copy lacks a cell",
+    "a copy equals the server",
+    (end) => drop(annOf(end).cells, ({ name }) => name === "type"),
+  ],
+  [
+    "a copy lacks the text of a note",
+    "a copy equals the server",
+    (end) => {
+      found(annOf(end).cells.find(({ name }) => name === "title")).value = null;
+    },
+  ],
+  [
+    "a copy keeps a value of a purged record",
+    "a copy equals the server",
+    (end) => {
+      const cell = found(annOf(end).cells.find(({ record }) => record === note));
+      annOf(end).cells.push({ ...cell, name: "text", value: '"A text"' });
+    },
+  ],
+  [
+    "a list shows an old title",
+    "entry equals the server",
+    (end) => {
+      found(annOf(end).entries[0]).title = "Second";
+    },
+  ],
+  [
+    "a list shows a purged record",
+    "entry equals the server",
+    (end) => {
+      annOf(end).entries.push({ ...found(annOf(end).entries[0]), record: note, kind: "note" });
+    },
+  ],
+  [
+    "a tag lacks its item",
+    "member equals the server",
+    (end) => {
+      annOf(end).members = [];
+    },
+  ],
+];
+
+test.each(broken)("%s", (_, rule, breaks) => {
+  const end = sound();
+  breaks(end);
+  expect([...new Set(check(end).map((fault) => fault.rule))]).toEqual([rule]);
+});
+
+test("an edit that reached another record is lost", () => {
+  const end = sound();
+  writeOf(end, "tag").record = note;
+  expect(check(end).map(({ rule }) => rule)).toContain("no edit is lost");
+});
+
+test("the edit behind a replaced one may write over the value that was seen first", () => {
+  const end = sound();
+  writeOf(end, "fourth").before = id("third");
+  expect(check(end)).toEqual([]);
+  writeOf(end, "fourth").before = id("seed");
+  expect(check(end).map(({ rule }) => rule)).toEqual(["no write replaces an unseen value"]);
+});
+
+function coveredInOneRequest(): End {
+  const end = sound();
+  const written = (name: string, field: string) => (row: Logged) =>
+    row.what !== "outcome" && row.command === name && row.field === field;
+  drop(end.log, written("second", "title"));
+  writeOf(end, "fourth").before = id("seed");
+  for (const field of ["purged", "parent", "text"]) {
+    drop(end.log, written("write", field));
+  }
+  drop(end.log, written("write", "parent"));
+  drop(end.log, written("write", "text"));
+  writeOf(end, "purge").before = null;
+  return end;
+}
+
+test("a write that the same request covers is not in the log and no fault", () => {
+  expect(check(coveredInOneRequest())).toEqual([]);
+});
+
+test("a covered write does not hide a value that was not seen", () => {
+  const end = coveredInOneRequest();
+  writeOf(end, "fourth").before = id("tag");
+  expect(check(end).map(({ rule }) => rule)).toEqual(["no write replaces an unseen value"]);
+});
+
+test("a covered write is compared with the text that was sent", () => {
+  const end = coveredInOneRequest();
+  const tell = found(end.told.find(({ id }) => id === "second"));
+  tell.draft = { ...tell.draft, value: "Secund" } as Draft;
+  expect(check(end).map(({ rule }) => rule)).toEqual(["no edit is lost"]);
+});
+
+test("the database of a device is read with its ids as text", () => {
+  const driver = testDriver();
+  openDb(driver, () => {}).change((tx) => {
+    const at = library(tx);
+    const book = record(tx, at);
+    const inside = record(tx, at, 2, "note");
+    const shown = copy(tx, at);
+    tx.run("insert into account(uid) values(?)", bytes(other));
+    tx.run(
+      "insert into cell values(?, ?, 'title', '\"First\"', ?, 3, 1, null)",
+      shown,
+      book,
+      bytes(item),
+    );
+    tx.run(
+      "insert into entry(copy, record, kind, parent, trashed, listed) values(?, ?, 'note', ?, 0, 1)",
+      shown,
+      inside,
+      book,
+    );
+    tx.run("insert into member values(?, 'tag:red', ?)", shown, book);
+    tx.run("update copy set cursor = 3, goal = 3");
+    tx.run("update library set shown = ?, skew = 250", shown);
+    tx.run("insert into meta(key, value) values('term', 4)");
+    const seq = edit(tx, at, 5);
+    send(tx, seq);
+    step(tx, seq, "applied");
+    edit(tx, at, 6, { cell: null });
+  });
+  const commandId = (n: number) => `01a28dbf-63a8-74d9-8f1b-${String(n).padStart(12, "0")}`;
+  const edited = {
+    library: homeId,
+    record: recordId(1),
+    base: null,
+    cause: null,
+    successor: null,
+    command: "{}",
+  };
+  expect(dumpOf(driver)).toEqual({
+    integrity: "ok",
+    term: 4,
+    copies: [{ library: homeId, epoch: epochs[0], cursor: 3, skew: 250 }],
+    edits: [
+      {
+        ...edited,
+        id: commandId(5),
+        cell: "title",
+        state: "applied",
+        epoch: epochs[0],
+        number: 7,
+        version: commandId(5),
+      },
+      {
+        ...edited,
+        id: commandId(6),
+        cell: null,
+        state: "waiting",
+        epoch: null,
+        number: null,
+        version: null,
+      },
+    ],
+    cells: [
+      {
+        library: homeId,
+        record: recordId(1),
+        name: "title",
+        value: '"First"',
+        version: item,
+        number: 3,
+        account: other,
+      },
+    ],
+    entries: [
+      {
+        library: homeId,
+        record: recordId(2),
+        kind: "note",
+        parent: recordId(1),
+        trashed: 0,
+        type: null,
+        title: null,
+        listed: 1,
+      },
+    ],
+    members: [{ library: homeId, name: "tag:red", record: recordId(1) }],
+  });
+});

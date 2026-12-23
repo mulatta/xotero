@@ -346,3 +346,6 @@
   nixos-operations = import ./nixos-operations { inherit inputs pkgs; };
   nixos-translation = import ./nixos-translation { inherit inputs pkgs; };
 }
+// pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+  import ./client-faults.nix { inherit pkgs xotero xotero-client; }
+)

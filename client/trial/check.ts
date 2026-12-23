@@ -1,0 +1,555 @@
+import type {
+  Command,
+  CommandId,
+  Epoch,
+  LibraryId,
+  Outcome,
+  RecordId,
+} from "../src/api/generated.ts";
+import type { Draft } from "../src/core/command.ts";
+import type { Driver } from "../src/core/db.ts";
+import { uuid } from "../src/core/ids.ts";
+
+export interface Told {
+  device: string;
+  library: LibraryId;
+  id: CommandId;
+  fate: "saved" | "refused";
+  draft: Draft;
+}
+
+export interface Logged {
+  what: "write" | "erase" | "outcome";
+  library: LibraryId;
+  record: RecordId | null;
+  field: string | null;
+  value: string | null;
+  command: CommandId;
+  number: number | null;
+  before: CommandId | null;
+  version: CommandId | null;
+  result: string | null;
+}
+
+export interface ServerCell {
+  library: LibraryId;
+  record: RecordId;
+  field: string;
+  value: string;
+  command: CommandId;
+  number: number;
+  account: string;
+}
+
+export interface Exchanged {
+  device: string;
+  epoch: Epoch;
+  commands: readonly Command[];
+  outcomes: readonly Outcome[] | null;
+}
+
+export interface EditRow {
+  id: CommandId;
+  library: LibraryId;
+  record: RecordId;
+  cell: string | null;
+  base: CommandId | null;
+  state: string;
+  cause: string | null;
+  successor: CommandId | null;
+  epoch: Epoch | null;
+  number: number | null;
+  version: CommandId | null;
+  command: string | null;
+}
+
+export interface CopyCell {
+  library: LibraryId;
+  record: RecordId;
+  name: string;
+  value: string | null;
+  version: CommandId;
+  number: number;
+  account: string;
+}
+
+export interface EntryRow {
+  library: LibraryId;
+  record: RecordId;
+  kind: string;
+  parent: RecordId | null;
+  trashed: number;
+  type: string | null;
+  title: string | null;
+  listed: number;
+}
+
+export interface Dump {
+  integrity: string;
+  term: number;
+  copies: { library: LibraryId; epoch: Epoch; cursor: number; skew: number }[];
+  edits: EditRow[];
+  cells: CopyCell[];
+  entries: EntryRow[];
+  members: { library: LibraryId; name: string; record: RecordId }[];
+}
+
+export interface End {
+  epoch: Epoch;
+  heads: { library: LibraryId; head: number }[];
+  kinds: { record: RecordId; kind: string }[];
+  cells: ServerCell[];
+  log: Logged[];
+  seeded: CommandId[];
+  wire: Exchanged[];
+  told: Told[];
+  settled: CommandId[];
+  devices: { device: string; libraries: LibraryId[]; dump: Dump | null }[];
+}
+
+export interface Fault {
+  rule: string;
+  about: string;
+  detail?: unknown;
+}
+
+export function writesOf(draft: Draft | Command): {
+  record: RecordId;
+  cells: Record<string, unknown>;
+} {
+  switch (draft.type) {
+    case "item.create":
+      return { record: draft.item, cells: { purged: false, ...draft.values } };
+    case "note.create":
+      return {
+        record: draft.note,
+        cells: { purged: false, parent: draft.parent, ...draft.values },
+      };
+    case "item.set":
+      return { record: draft.item, cells: { [draft.field]: draft.value } };
+    case "item.tag":
+      return { record: draft.item, cells: { [`tag:${draft.tag}`]: draft.present } };
+    case "note.set_text":
+      return { record: draft.note, cells: { text: draft.text } };
+    case "record.trash":
+      return { record: draft.record, cells: { trashed: draft.trashed } };
+    case "record.purge":
+      return { record: draft.record, cells: { purged: true } };
+    default:
+      throw new Error(`the trial sends no ${draft.type}`);
+  }
+}
+
+const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
+const sorted = (cells: Record<string, unknown>) =>
+  Object.entries(cells).sort(([one], [other]) => (one < other ? -1 : 1));
+
+function grouped<K, V>(rows: Iterable<V>, key: (row: V) => K): Map<K, V[]> {
+  const groups = new Map<K, V[]>();
+  for (const row of rows) {
+    const group = groups.get(key(row));
+    if (group === undefined) {
+      groups.set(key(row), [row]);
+    } else {
+      group.push(row);
+    }
+  }
+  return groups;
+}
+
+export function check(end: End): Fault[] {
+  const faults: Fault[] = [];
+  const fault = (rule: string, about: string, detail?: unknown) =>
+    faults.push({ rule, about, detail });
+
+  const rows = new Map(
+    end.devices.flatMap(({ device, dump }) =>
+      (dump?.edits ?? []).map((edit) => [edit.id, { ...edit, device }] as const),
+    ),
+  );
+  const told = new Map(end.told.map((tell) => [tell.id, tell]));
+  const settled = new Set(end.settled);
+  const sent = new Map(
+    end.wire.flatMap(({ commands }) => commands.map((command) => [command.id, command] as const)),
+  );
+  const written = end.log.filter(({ what }) => what === "write");
+  const writes = grouped(written, ({ command }) => command);
+  const outcomes = grouped(
+    end.log.filter(({ what }) => what === "outcome"),
+    ({ command }) => command,
+  );
+  const wrote = ({ command, version }: Logged) => version === command;
+  const cellOf = ({ library, record, field }: Logged | ServerCell) =>
+    `${library} ${record} ${field}`;
+
+  function theServer() {
+    const numbered = end.log.filter((row) => row.what === "write" || wrote(row));
+    const takers = grouped(numbered, ({ library, number }) => `${library} ${number}`);
+    for (const { library, head } of end.heads) {
+      for (let number = 1; number <= head; number += 1) {
+        const commands = new Set(takers.get(`${library} ${number}`)?.map(({ command }) => command));
+        if (commands.size !== 1) {
+          fault("a number belongs to one command", `${library} ${number}`, [...commands]);
+        }
+      }
+    }
+    for (const [command, group] of writes) {
+      const [outcome] = outcomes.get(command) ?? [];
+      if (outcome?.result !== "applied" || outcome.number !== group[0]?.number) {
+        fault("a write has its outcome", command, outcome);
+      }
+    }
+    const last = new Map<string, Logged>();
+    for (const row of end.log) {
+      if (row.what === "write") {
+        last.set(cellOf(row), row);
+      } else if (row.what === "erase") {
+        last.delete(cellOf(row));
+      }
+    }
+    for (const cell of end.cells) {
+      const row = last.get(cellOf(cell));
+      if (row?.command !== cell.command || row.value !== cell.value) {
+        fault("the log holds every change", cellOf(cell));
+      }
+      last.delete(cellOf(cell));
+    }
+    for (const cell of last.keys()) {
+      fault("the log holds every change", cell);
+    }
+  }
+
+  function onceOnly() {
+    for (const [command, group] of outcomes) {
+      if (group.length > 1) {
+        fault("a command is decided once", command, group);
+      }
+    }
+    for (const [command, group] of writes) {
+      if (new Set(group.map(({ number }) => number)).size > 1) {
+        fault("a command is decided once", command, group);
+      }
+    }
+    const answers = end.wire.flatMap(({ outcomes }) => outcomes ?? []);
+    const final = answers.filter(({ result }) => result !== "early" && result !== "expired");
+    for (const [command, group] of grouped(final, ({ id }) => id)) {
+      const different = new Set(group.map((outcome) => JSON.stringify(outcome)));
+      if (different.size > 1) {
+        fault("a command is decided once", command, [...different]);
+      }
+    }
+    for (const { device, epoch } of end.wire) {
+      if (epoch !== end.epoch) {
+        fault("a request names the epoch", device, epoch);
+      }
+    }
+  }
+
+  // The server stores only the last of the writes that one request makes to a cell.
+  const writtenOver = (command: CommandId, field: string | null) =>
+    (outcomes.get(command) ?? []).some(wrote) &&
+    !writes.get(command)?.some((row) => row.field === field);
+
+  function saw(base: CommandId | null, { field, before }: Pick<Logged, "field" | "before">) {
+    let at = base;
+    const passed = new Set<CommandId>();
+    while (at !== before) {
+      if (at === null || passed.has(at)) {
+        return false;
+      }
+      if (rows.get(at)?.state !== "replaced" && !writtenOver(at, field)) {
+        return false;
+      }
+      passed.add(at);
+      at = baseOf(at);
+    }
+    return true;
+  }
+
+  function baseOf(id: CommandId): CommandId | null {
+    const draft = told.get(id)?.draft;
+    return draft !== undefined && "base" in draft
+      ? draft.base.version
+      : (rows.get(id)?.base ?? null);
+  }
+
+  function nothingUnseen() {
+    const seeded = new Set(end.seeded);
+    for (const [command, group] of writes) {
+      const edit = rows.get(command);
+      if (edit === undefined) {
+        if (!seeded.has(command)) {
+          fault("a device knows each command it sent", command);
+        }
+        continue;
+      }
+      const purge = group.some(({ field, value }) => field === "purged" && value === "true");
+      if (purge) {
+        const draft = told.get(command)?.draft;
+        const erased = end.log.filter(
+          ({ what, record }) => what === "erase" && record === group[0]?.record,
+        );
+        const held = new Map([...erased, ...group].map(({ field, before }) => [field, before]));
+        const seen = draft?.type === "record.purge" ? new Map(draft.seen) : null;
+        const fields = [...held.keys(), ...(seen?.keys() ?? [])] as string[];
+        const right = fields.every((field) =>
+          saw(seen?.get(field) ?? null, { field, before: held.get(field) ?? null }),
+        );
+        if (seen !== null && !right) {
+          fault("no write replaces an unseen value", command, { held: [...held], seen: [...seen] });
+        }
+        continue;
+      }
+      for (const row of group) {
+        if (!saw(edit.cell === null ? null : baseOf(command), row)) {
+          fault("no write replaces an unseen value", command, row);
+        }
+      }
+    }
+  }
+
+  function everyEdit() {
+    for (const edit of rows.values()) {
+      const [outcome] = outcomes.get(edit.id) ?? [];
+      const local = edit.state === "replaced" || edit.cause === "device";
+      if (local && (outcome !== undefined || sent.has(edit.id))) {
+        fault("an edit ended on the device is not sent", edit.id, edit.state);
+      }
+      if (edit.state === "applied") {
+        const right =
+          outcome?.result === "applied" &&
+          outcome.version === edit.version &&
+          (edit.number === null || outcome.number === edit.number) &&
+          edit.epoch === end.epoch;
+        if (!right) {
+          fault("device and server agree on the outcome", edit.id, { edit, outcome });
+        }
+      } else if (edit.state === "refused" && !local) {
+        if (outcome === undefined || outcome.result !== edit.cause?.split(":")[0]) {
+          fault("device and server agree on the outcome", edit.id, { edit, outcome });
+        }
+      } else if (edit.state === "dismissed") {
+        if (!settled.has(edit.id)) {
+          fault("only the user dismisses an edit", edit.id);
+        }
+      } else if (edit.state !== "replaced" && edit.state !== "refused") {
+        fault("every edit is decided at the end", edit.id, edit.state);
+      }
+    }
+  }
+
+  function everyText() {
+    for (const { device, library, id, fate, draft } of end.told) {
+      const edit = rows.get(id);
+      const { record, cells } = writesOf(draft);
+      if (edit?.device !== device || edit.library !== library || edit.record !== record) {
+        fault("no edit is lost", id, { device, draft });
+        continue;
+      }
+      if ((fate === "refused") !== (edit.cause === "device")) {
+        fault("the user was told the fate", id, { fate, edit });
+      }
+      if (!kept(edit, record, cells)) {
+        fault("no edit is lost", id, { edit, draft });
+      }
+    }
+  }
+
+  function kept(edit: EditRow, record: RecordId, cells: Record<string, unknown>): boolean {
+    switch (edit.state) {
+      case "dismissed":
+        return true;
+      case "replaced":
+        return standsFor(edit);
+      case "applied": {
+        const { version } = outcomes.get(edit.id)?.[0] ?? {};
+        return (
+          (writes.get(edit.id) ?? []).every(({ field }) => field !== null && field in cells) &&
+          Object.entries(cells).every(([field, value]) =>
+            same(valueOf(version, record, field), value),
+          )
+        );
+      }
+      default: {
+        const text = edit.command === null ? null : writesOf(JSON.parse(edit.command));
+        return text?.record === record && same(sorted(text.cells), sorted(cells));
+      }
+    }
+  }
+
+  function valueOf(command: CommandId | null | undefined, record: RecordId, field: string) {
+    const row = writes.get(command as CommandId)?.find((row) => row.field === field);
+    if (row !== undefined) {
+      return row.record === record ? JSON.parse(row.value ?? "null") : undefined;
+    }
+    const text = sent.get(command as CommandId);
+    const writing = text && writesOf(text);
+    return writing?.record === record ? writing.cells[field] : undefined;
+  }
+
+  function standsFor(edit: EditRow): boolean {
+    const passed = new Set<CommandId>();
+    let at: EditRow | undefined = edit;
+    while (at?.state === "replaced" && at.successor !== null && !passed.has(at.id)) {
+      passed.add(at.id);
+      if (told.has(at.successor) && baseOf(at.successor) !== at.id) {
+        return false;
+      }
+      at = rows.get(at.successor);
+    }
+    return (
+      at !== undefined &&
+      at.state !== "replaced" &&
+      at.library === edit.library &&
+      at.record === edit.record &&
+      at.cell === edit.cell
+    );
+  }
+
+  function everyCopy() {
+    const kinds = new Map(end.kinds.map(({ record, kind }) => [record, kind]));
+    for (const { device, libraries, dump } of end.devices) {
+      if (dump === null) {
+        fault("a device has its database", device);
+        continue;
+      }
+      if (dump.integrity !== "ok") {
+        fault("the database is sound", device, dump.integrity);
+      }
+      for (const library of libraries) {
+        const copy = dump.copies.find((row) => row.library === library);
+        const head = end.heads.find((row) => row.library === library)?.head;
+        if (copy?.epoch !== end.epoch || copy.cursor !== head) {
+          fault("a copy ends at the head", device, { library, copy, head });
+        }
+        const of = <R extends { library: LibraryId }>(table: R[]) =>
+          table.filter((row) => row.library === library);
+        const cells = of(end.cells);
+        const differ = (table: string, wanted: [string, unknown][], found: [string, unknown][]) => {
+          const other = new Map(found);
+          const wrong = wanted.filter(([key, value]) => !same(other.get(key), value));
+          const more = found.length - (wanted.length - wrong.length);
+          if (wrong.length > 0 || more > 0) {
+            const some = wrong.slice(0, 3).map(([key, value]) => [key, value, other.get(key)]);
+            fault(`${table} equals the server`, device, { library, more, some });
+          }
+        };
+        differ(
+          "a copy",
+          cells.map((cell) => [
+            `${cell.record} ${cell.field}`,
+            [JSON.parse(cell.value), cell.command, cell.number, cell.account],
+          ]),
+          of(dump.cells).map((cell) => [
+            `${cell.record} ${cell.name}`,
+            [
+              cell.value === null ? undefined : JSON.parse(cell.value),
+              cell.version,
+              cell.number,
+              cell.account,
+            ],
+          ]),
+        );
+        const live = [...grouped(cells, ({ record }) => record)]
+          .map(([record, group]) => ({
+            record,
+            kind: kinds.get(record),
+            cells: Object.fromEntries(group.map(({ field, value }) => [field, JSON.parse(value)])),
+          }))
+          .filter(({ cells }) => cells["purged"] === false);
+        const titled = (kind: unknown, title: unknown) => (kind === "item" ? (title ?? "") : null);
+        differ(
+          "entry",
+          live.map(({ record, kind, cells }) => [
+            record,
+            [
+              kind,
+              cells["parent"] ?? null,
+              cells["trashed"] === true ? 1 : 0,
+              kind === "item" ? (cells["type"] ?? null) : null,
+              titled(kind, cells["title"]),
+              1,
+            ],
+          ]),
+          of(dump.entries).map((row) => [
+            row.record,
+            [
+              row.kind,
+              row.parent,
+              row.trashed,
+              row.kind === "item" ? row.type : null,
+              titled(row.kind, row.title),
+              row.listed,
+            ],
+          ]),
+        );
+        differ(
+          "member",
+          live.flatMap(({ record, cells }) =>
+            Object.entries(cells)
+              .filter(([name, value]) => /^(tag|collection|link):/.test(name) && value === true)
+              .map(([name]): [string, unknown] => [`${name} ${record}`, true]),
+          ),
+          of(dump.members).map(({ name, record }) => [`${name} ${record}`, true]),
+        );
+      }
+    }
+  }
+
+  theServer();
+  onceOnly();
+  nothingUnseen();
+  everyEdit();
+  everyText();
+  everyCopy();
+  return faults;
+}
+
+export function dumpOf(driver: Driver): Dump {
+  const all = <R>(sql: string) =>
+    driver
+      .prepare(sql)
+      .all([])
+      .map((row) =>
+        Object.fromEntries(
+          Object.entries(row).map(([name, value]) => [
+            name,
+            value instanceof Uint8Array ? uuid(value) : value,
+          ]),
+        ),
+      ) as R[];
+  const shown = "library l join copy c on c.id = l.shown";
+  return {
+    integrity: all<{ integrity_check: string }>("pragma integrity_check")
+      .map(({ integrity_check }) => integrity_check)
+      .join("; "),
+    term: all<{ term: number }>("select value as term from meta where key = 'term'")[0]?.term ?? 0,
+    copies: all(
+      `select l.uid as library, e.uid as epoch, c.cursor, l.skew
+       from ${shown} join epoch e on e.rank = c.epoch`,
+    ),
+    edits: all(
+      `select d.id, l.uid as library, r.uid as record, d.cell, d.base, d.state, d.cause,
+         d.successor, e.uid as epoch, d.number, d.version, d.command
+       from edit d join library l on l.id = d.library join record r on r.id = d.record
+         left join epoch e on e.rank = d.epoch
+       order by d.seq`,
+    ),
+    cells: all(
+      `select l.uid as library, r.uid as record, x.name, x.value, x.version, x.number,
+         a.uid as account
+       from ${shown} join cell x on x.copy = c.id join record r on r.id = x.record
+         join account a on a.id = x.account`,
+    ),
+    entries: all(
+      `select l.uid as library, r.uid as record, n.kind, p.uid as parent, n.trashed, n.type,
+         n.title, n.listed
+       from ${shown} join entry n on n.copy = c.id join record r on r.id = n.record
+         left join record p on p.id = n.parent`,
+    ),
+    members: all(
+      `select l.uid as library, m.name, r.uid as record
+       from ${shown} join member m on m.copy = c.id join record r on r.id = m.record`,
+    ),
+  };
+}

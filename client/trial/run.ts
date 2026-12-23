@@ -1,0 +1,991 @@
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs, promisify } from "node:util";
+import { build } from "vite";
+import type {
+  Command,
+  CommandBatch,
+  CommandId,
+  LibraryId,
+  Outcomes,
+  RecordId,
+  Tokens,
+} from "../src/api/generated.ts";
+import type { Draft, Many } from "../src/core/command.ts";
+import { check, type End, type Fault } from "./check.ts";
+import type { AccountDir } from "../src/host/disk.ts";
+import type { Trial } from "./page.ts";
+import { type Chance, chances, openFiles, openProxy } from "./proxy.ts";
+
+interface Tab {
+  goto(url: string): Promise<unknown>;
+  evaluate<R, A>(work: (given: A) => R, given: A): Promise<Awaited<R>>;
+  waitForFunction(work: () => boolean): Promise<unknown>;
+  on(event: "pageerror", heard: (error: Error) => void): void;
+  on(event: "console", heard: (said: { type(): string; text(): string }) => void): void;
+  close(): Promise<void>;
+}
+interface Context {
+  newPage(): Promise<Tab>;
+  close(): Promise<void>;
+}
+interface Launcher {
+  launchPersistentContext(profile: string, options: object): Promise<Context>;
+}
+type Playwright = Record<"chromium" | "firefox", Launcher>;
+
+const { values: given } = parseArgs({
+  options: {
+    browser: { type: "string", default: "chromium" },
+    seed: { type: "string", multiple: true, default: ["1"] },
+    variant: { type: "string", default: "none" },
+    seconds: { type: "string", default: "60" },
+    out: { type: "string" },
+  },
+});
+const browser = given.browser === "firefox" ? "firefox" : "chromium";
+const seconds = Number(given.seconds);
+const quietSeconds = 150;
+const variants: Record<string, string | null> = {
+  none: null,
+  "forgets outcomes": "a command is decided once",
+  "checks no base": "no write replaces an unseen value",
+};
+const expected = variants[given.variant];
+if (expected === undefined) {
+  throw new Error(`the variants are ${Object.keys(variants).join(", ")}`);
+}
+
+function needed(name: string): string {
+  const value = process.env[name];
+  if (value === undefined) {
+    throw new Error(`${name} is not set`);
+  }
+  return value;
+}
+const playwright = (await import(join(needed("PLAYWRIGHT_DRIVER"), "index.mjs")))
+  .default as Playwright;
+
+const run = promisify(execFile);
+const password = "correct horse battery";
+const work = mkdtempSync(join(tmpdir(), "trial-"));
+const pages = join(work, "pages");
+await build({
+  root: import.meta.dirname,
+  configFile: false,
+  logLevel: "warn",
+  build: {
+    outDir: pages,
+    emptyOutDir: true,
+    target: "esnext",
+    modulePreload: false,
+    rollupOptions: {
+      input: join(import.meta.dirname, "page.ts"),
+      output: { entryFileNames: "page.js" },
+    },
+  },
+  base: "./",
+  worker: { format: "es" },
+});
+writeFileSync(
+  join(pages, "index.html"),
+  '<!doctype html><title>trial</title><script type="module" src="page.js"></script>',
+);
+
+function childrenOf(parent: number): number[] {
+  return readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .filter((pid) => {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]) === parent;
+      } catch {
+        return false;
+      }
+    })
+    .map(Number);
+}
+
+function killTree(pid: number): void {
+  const children = childrenOf(pid);
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+  children.forEach(killTree);
+}
+
+process.once("exit", () => childrenOf(process.pid).forEach(killTree));
+
+// A service that ends by itself starts again, as under systemd. The server ends when it loses PostgreSQL.
+class Service {
+  #child: ChildProcess | null = null;
+  readonly #spawn: () => ChildProcess;
+  readonly #ready: () => Promise<unknown>;
+
+  constructor(spawn: () => ChildProcess, ready: () => Promise<unknown>) {
+    this.#spawn = spawn;
+    this.#ready = ready;
+  }
+
+  #run(): void {
+    const child = this.#spawn();
+    this.#child = child;
+    child.once("exit", async () => {
+      await sleep(100);
+      if (this.#child === child) {
+        this.#run();
+      }
+    });
+  }
+
+  async start(): Promise<void> {
+    this.#run();
+    await patient(this.#ready);
+  }
+
+  async kill(): Promise<void> {
+    const child = this.#child;
+    this.#child = null;
+    if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      const gone = new Promise((done) => child.once("exit", done));
+      killTree(child.pid);
+      await gone;
+    }
+  }
+}
+
+async function patient<T>(work: () => Promise<T>): Promise<T> {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return await work();
+    } catch (failure) {
+      if (tries === 300) {
+        throw failure;
+      }
+      await sleep(100);
+    }
+  }
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer().listen(0, "127.0.0.1");
+  await new Promise((ready) => server.once("listening", ready));
+  const address = server.address();
+  await new Promise((done) => server.close(done));
+  return typeof address === "object" && address !== null ? address.port : 0;
+}
+
+const auditSql = `
+create table trial_log(
+  seq bigserial primary key, what text not null, library uuid not null, record uuid, field text,
+  value text, command uuid not null, number bigint, before uuid, version uuid, result text
+);
+create function trial_cell() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    insert into trial_log(what, library, record, field, command, number, before)
+    values('erase', old.library_id, old.record_id, old.field, old.command_id, old.number,
+      old.command_id);
+  else
+    insert into trial_log(what, library, record, field, value, command, number, before)
+    values('write', new.library_id, new.record_id, new.field, new.value, new.command_id,
+      new.number, case when tg_op = 'UPDATE' then old.command_id end);
+  end if;
+  return null;
+end $$;
+create trigger trial_cell after insert or update or delete on cells
+  for each row execute function trial_cell();
+create function trial_outcome() returns trigger language plpgsql as $$
+begin
+  insert into trial_log(what, library, command, number, version, result)
+  values('outcome', new.library_id, new.command_id, new.number, new.version,
+    (array['applied', 'conflict', 'gone', 'denied', 'invalid', 'file_missing'])[new.result + 1]);
+  return null;
+end $$;
+create trigger trial_outcome after insert or update on outcomes
+  for each row execute function trial_outcome();
+`;
+const forgetSql = `
+create function trial_forget() returns trigger language plpgsql as $$ begin return null; end $$;
+create trigger trial_forget before insert on outcomes
+  for each row execute function trial_forget();
+`;
+const endSql = `
+select json_build_object(
+  'epoch', (select epoch from instance),
+  'heads', (select json_agg(json_build_object('library', id, 'head', head)) from library),
+  'kinds', (select json_agg(json_build_object('record', record_id, 'kind',
+      (array['item', 'note', 'attachment', 'annotation', 'collection'])[kind + 1]))
+    from cells where field = 'purged'),
+  'cells', (select json_agg(json_build_object('library', library_id, 'record', record_id,
+    'field', field, 'value', value, 'command', command_id, 'number', number,
+    'account', account_id)) from cells),
+  'log', (select json_agg(to_json(l) order by seq) from trial_log l))
+`;
+
+const devices = ["d1", "d2", "d3"] as const;
+const unremembered = "d4";
+type DeviceName = (typeof devices)[number] | typeof unremembered;
+const userOf = (device: DeviceName) => (device === "d3" ? "bob" : "ann");
+const aheadDevice: DeviceName = "d2";
+const day = 86_400_000;
+
+interface Device {
+  name: DeviceName;
+  profile: string;
+  context: Context | null;
+  tabs: (Tab | null)[];
+  shown: number;
+  known: boolean;
+  told: (() => void) | null;
+}
+
+const itemId = (n: number) => `01a28dbe-7900-7c1a-9e44-00000000000${n}` as RecordId;
+function mint(): CommandId {
+  const time = Date.now().toString(16).padStart(12, "0");
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${crypto.randomUUID().slice(15)}` as CommandId;
+}
+const beacon = itemId(9);
+const seeds = (): Command[] => [
+  ...[1, 2, 3, 9].map(
+    (n): Command => ({
+      id: mint(),
+      type: "item.create",
+      item: itemId(n),
+      values: { type: "book", title: `Seed ${n}` },
+    }),
+  ),
+  { id: mint(), type: "note.create", note: itemId(4), parent: itemId(1), values: { text: "" } },
+];
+const cells: [RecordId, string][] = [
+  [itemId(1), "title"],
+  [itemId(2), "title"],
+  [itemId(3), "title"],
+  [itemId(1), "date"],
+  [itemId(4), "text"],
+  [itemId(1), "tag:red"],
+  [itemId(1), "tag:blue"],
+  [itemId(2), "tag:red"],
+  [itemId(2), "trashed"],
+];
+
+interface Result {
+  seed: number;
+  faults: Fault[];
+  counts: Record<string, number>;
+}
+
+async function trial(seed: number): Promise<Result> {
+  const home = join(work, String(seed));
+  const out = join(given.out ?? work, `${browser}-${given.variant.replaceAll(" ", "-")}-${seed}`);
+  mkdirSync(home);
+  mkdirSync(out, { recursive: true });
+  const began = Date.now();
+  const counts: Record<string, number> = {};
+  const count = (what: string) => {
+    counts[what] = (counts[what] ?? 0) + 1;
+  };
+  const events: string[] = [];
+  const note = (what: string) => {
+    events.push(`${((Date.now() - began) / 1000).toFixed(1)} ${what}`);
+  };
+
+  const port = await freePort();
+  const upstream = `http://127.0.0.1:${port}`;
+  const env = {
+    PATH: process.env["PATH"],
+    NO_COLOR: "1",
+    XOTERO_BIND: `127.0.0.1:${port}`,
+    XOTERO_PUBLIC_URL: upstream,
+    XOTERO_DATABASE_URL: `postgres:///xotero?host=${home}&user=postgres`,
+    XOTERO_S3_ENDPOINT: "http://127.0.0.1:9",
+    XOTERO_S3_REGION: "us-east-1",
+    XOTERO_S3_BUCKET: "unused",
+    XOTERO_S3_ACCESS_KEY: "unused",
+    XOTERO_S3_SECRET_KEY: "unused",
+  };
+  const start = (name: string, command: string, args: string[]) => {
+    const log = openSync(join(out, `${name}.log`), "a");
+    return spawn(command, args, { env, stdio: ["ignore", log, log] });
+  };
+  const sql = async (text: string, database = "xotero") => {
+    const args = ["--host", home, "--username=postgres", "--dbname", database, "--no-psqlrc"];
+    const options = { maxBuffer: 2 ** 30 };
+    const psql = [...args, "--set=ON_ERROR_STOP=1", "-A", "-t", "-c", text];
+    return (await run("psql", psql, options)).stdout.trim();
+  };
+  const postgres = new Service(
+    () =>
+      start("postgres", "postgres", [
+        ...["-D", join(home, "data"), "-k", home],
+        ...["-c", "listen_addresses=", "-c", "fsync=off"],
+      ]),
+    () => sql("select 1", "postgres"),
+  );
+  const server = new Service(
+    () => start("xotero", "xotero", ["serve"]),
+    async () => {
+      const response = await fetch(`${upstream}/health/live`);
+      if (!response.ok) {
+        throw new Error("the server is not ready");
+      }
+    },
+  );
+
+  async function ask<T>(method: string, path: string, body: unknown, token?: string): Promise<T> {
+    const response = await fetch(upstream + path, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        "Xotero-Client": "1",
+        ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
+    }
+    return (response.status === 204 ? null : await response.json()) as T;
+  }
+  const login = (username: string, remember = true) =>
+    ask<Tokens>("POST", "/v1/auth/login", { username, password, remember });
+
+  await run("initdb", ["--pgdata", join(home, "data"), "--username=postgres", "--auth=trust"]);
+  await postgres.start();
+  await sql("create database xotero", "postgres");
+  writeFileSync(join(home, "password"), password);
+  const xotero = (...args: string[]) => run("xotero", args, { env });
+  const secret = ["--password-file", join(home, "password")];
+  await xotero("migrate");
+  await xotero("init", "--username", "ann", "--display-name", "Ann", ...secret);
+  const bob = await sql(`
+    with someone as (insert into users(username, display_name) values('bob', 'Bob') returning id),
+      home as (insert into library(kind) values('personal') returning id),
+      link as (insert into personal_libraries(user_id, library_id)
+        select someone.id, home.id from someone, home)
+    select id from someone`).then((text) => text.split("\n")[0] ?? "");
+  await xotero("user", "set-password", "--username", "bob", ...secret);
+  await sql(auditSql);
+  if (given.variant === "forgets outcomes") {
+    await sql(forgetSql);
+  }
+  await server.start();
+
+  const { accessToken: own } = await login("ann");
+  const homeOf = async (username: string) =>
+    (await sql(
+      `select library_id from personal_libraries p join users u on u.id = p.user_id
+       where u.username = '${username}'`,
+    )) as LibraryId;
+  const homes: Record<string, LibraryId> = { ann: await homeOf("ann"), bob: await homeOf("bob") };
+  const group = await ask<{ groupID: string; libraryID: LibraryId }>(
+    "POST",
+    "/v1/groups",
+    { name: "Trial" },
+    own,
+  );
+  const library = group.libraryID;
+  const version = await sql(`select version from groups where id = '${group.groupID}'`);
+  await fetch(`${upstream}/v1/groups/${group.groupID}/members/${bob}`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      "Xotero-Client": "1",
+      Authorization: `Bearer ${own}`,
+      "If-Match": `"${version}"`,
+    },
+    body: JSON.stringify({ role: "member" }),
+  });
+  const epoch = (await sql("select epoch from instance")) as End["epoch"];
+  const seeded: CommandId[] = [];
+  async function send(commands: Command[]): Promise<Outcomes> {
+    const batch: CommandBatch = { epoch, commands };
+    seeded.push(...commands.map(({ id }) => id));
+    return patient(() => ask("POST", `/v1/libraries/${library}/commands`, batch, own));
+  }
+  const { outcomes } = await send(seeds());
+  if (!outcomes.every(({ result }) => result === "applied")) {
+    throw new Error(`the first records were refused: ${JSON.stringify(outcomes)}`);
+  }
+
+  note("the server is ready");
+  const proxy = await openProxy({
+    devices: [...devices, unremembered],
+    upstream,
+    chance: chances(seed, 1),
+    rebase:
+      given.variant === "checks no base"
+        ? async (home, commands) => {
+            const rows = await sql(
+              `select json_object_agg(record_id || ' ' || field, command_id) from cells
+               where library_id = '${home}'`,
+            );
+            const present = JSON.parse(rows || "{}") as Record<string, CommandId>;
+            return commands.map((command) => rebased(command, present));
+          }
+        : null,
+  });
+  const files = await openFiles(pages);
+  const told: End["told"] = [];
+  const settled: CommandId[] = [];
+  const pool: RecordId[] = [];
+  const errors: string[] = [];
+  const found: Fault[] = [];
+  let faulty = false;
+
+  function open(name: DeviceName): Device {
+    const profile = join(home, name);
+    const tabs = [null, null];
+    return { name, profile, context: null, tabs, shown: 0, known: false, told: null };
+  }
+  const all = devices.map(open);
+
+  async function within<T>(ms: number, what: string, answer: Promise<T>): Promise<T> {
+    const stop = new AbortController();
+    const late = sleep(ms, null, { signal: stop.signal }).then(() => {
+      throw new Error(`${what} took more than ${ms} ms`);
+    });
+    try {
+      return await Promise.race([answer, late]);
+    } finally {
+      stop.abort();
+      late.catch(() => {});
+    }
+  }
+  function use<K extends keyof Trial>(
+    tab: Tab,
+    name: K,
+    ...args: Parameters<Trial[K]>
+  ): Promise<Awaited<ReturnType<Trial[K]>>> {
+    const answer = tab.evaluate(
+      ([name, args]) =>
+        (window.trial[name] as (...args: unknown[]) => ReturnType<Trial[K]>)(...args),
+      [name, args] as [K, unknown[]],
+    );
+    return within(30_000, name, answer);
+  }
+
+  const accountOf = (name: DeviceName) => homes[userOf(name)] as string as AccountDir;
+  async function blankTab(context: Context, name: DeviceName): Promise<Tab> {
+    const tab = await context.newPage();
+    tab.on("pageerror", (error) => errors.push(`${name}: ${error}`));
+    tab.on("console", (said) => {
+      if (said.type() === "error" && !/^Failed to load resource/.test(said.text())) {
+        errors.push(`${name}: ${said.text()}`);
+      }
+    });
+    await tab.goto(`${files.origin}${name === aheadDevice ? "/ahead/" : "/"}`);
+    await tab.waitForFunction(() => window.trial !== undefined);
+    return tab;
+  }
+
+  async function openTab(device: Device, at: number): Promise<void> {
+    const { context, name } = device;
+    if (context === null) {
+      return;
+    }
+    const tab = await blankTab(context, name);
+    const who = device.known
+      ? { account: accountOf(name) }
+      : { tokens: await patient(() => login(userOf(name), name !== unremembered)) };
+    await use(tab, "open", who, proxy.origin(name));
+    device.known = name !== unremembered;
+    device.tabs[at] = tab;
+    await show(device, at);
+  }
+  const launchBrowser = ({ profile }: Device) =>
+    playwright[browser].launchPersistentContext(profile, {
+      headless: true,
+      args: browser === "chromium" ? ["--no-sandbox"] : [],
+    });
+  async function launch(device: Device): Promise<void> {
+    device.context = await launchBrowser(device);
+    await openTab(device, 0);
+    await openTab(device, 1);
+  }
+  function killBrowser(device: Device): void {
+    const own = childrenOf(process.pid).filter((pid) =>
+      readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(device.profile),
+    );
+    if (own.length !== 1) {
+      throw new Error(`${device.name} has ${own.length} browsers`);
+    }
+    device.context = null;
+    device.tabs = [null, null];
+    own.forEach(killTree);
+  }
+  async function closeTab(device: Device, at: number): Promise<void> {
+    const tab = device.tabs[at];
+    device.tabs[at] = null;
+    await tab?.close();
+    await show(device, 1 - at);
+  }
+  async function show(device: Device, at: number): Promise<void> {
+    device.shown = at;
+    for (const [other, tab] of device.tabs.entries()) {
+      if (tab !== null) {
+        await use(tab, "show", other === at);
+      }
+    }
+  }
+
+  async function killOnceTold(device: Device, down: () => Promise<unknown>): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    device.told = () => {
+      device.told = null;
+      count("a browser died right after a report");
+      killBrowser(device);
+      resolve();
+    };
+    await Promise.race([promise, sleep(10_000)]);
+    if (device.told !== null) {
+      device.told = null;
+      killBrowser(device);
+    }
+    await down();
+    await launch(device);
+  }
+
+  async function illServer({ name, tabs, shown }: Device): Promise<void> {
+    const what = "the server is ill until an edit goes aside";
+    note(what);
+    count(what);
+    const tab = tabs[shown] as Tab;
+    for (let tries = 0; (await use(tab, "aside")) === 0; tries += 1) {
+      if (tries === 120) {
+        found.push({ rule: "the trial did its work", about: "no edit was put aside" });
+        break;
+      }
+      proxy.ill(name, 30_000);
+      await sleep(500);
+    }
+    proxy.ill(name, 0);
+  }
+
+  async function tooOld(device: Device): Promise<void> {
+    const { name, tabs, shown } = device;
+    proxy.tooOld(name, true);
+    const isTold = async () => {
+      const tab = tabs[shown];
+      return tab && (await use(tab, "state")).tooOld;
+    };
+    for (let tries = 0; !(await isTold()); tries += 1) {
+      if (tries === 700) {
+        found.push({ rule: "426 stops the sync", about: `${name} was not told` });
+        break;
+      }
+      await sleep(100);
+    }
+    proxy.tooOld(name, false);
+    const before = proxy.arrived(name);
+    await sleep(2000);
+    const more = proxy.arrived(name) - before;
+    if (more > 0) {
+      found.push({ rule: "426 stops the sync", about: `${name} sent ${more} requests` });
+    }
+    for (const at of [0, 1]) {
+      await closeTab(device, at);
+      await openTab(device, at);
+    }
+  }
+
+  async function withoutBox(): Promise<void> {
+    const { name, ...rest } = open(unremembered);
+    const device = { name, ...rest };
+    device.context = await launchBrowser(device);
+    try {
+      await openTab(device, 0);
+      const tab = device.tabs[0] as Tab;
+      const wrong = (about: string, detail?: unknown) =>
+        found.push({ rule: "without the box nothing is written", about, detail });
+      await patient(async () => {
+        if (!(await use(tab, "lists", library))) {
+          throw new Error("the device without the box lists no library");
+        }
+      });
+      const item = await use(tab, "newRecord", library);
+      const title = "Without the box";
+      proxy.offline(name, 2000);
+      const answer = await use(
+        tab,
+        "edit",
+        library,
+        [{ type: "item.create", item, values: { type: "book", title } }],
+        [],
+      );
+      seeded.push(...(answer.saved ? answer.fates.map(({ id }) => id) : []));
+      const { stored, saved } = await use(tab, "state");
+      if (stored || saved) {
+        wrong("an edit counts as saved before the server has it", { stored, saved });
+      }
+      await patient(async () => {
+        if (!(await use(tab, "state")).saved) {
+          throw new Error("the edit without the box was not sent");
+        }
+      });
+      const held = await sql(
+        `select value from cells where record_id = '${item}' and field = 'title'`,
+      );
+      if (held !== JSON.stringify(title)) {
+        wrong("the server lacks an edit that counts as saved", held);
+      }
+      const names = await use(tab, "stored");
+      if (names.length > 0) {
+        wrong("the storage of the browser", names);
+      }
+    } finally {
+      await device.context.close();
+    }
+  }
+
+  async function editor(device: Device, at: number, chance: Chance): Promise<void> {
+    const pick = <T>(from: readonly T[]) => from[Math.floor(chance() * from.length)] as T;
+    let n = 0;
+    const text = () => `${device.name} ${at} ${(n += 1)} ${Math.floor(chance() * 1e6)}`;
+    const save = async (tab: Tab, draft: Draft, settles: CommandId[] = []) => {
+      settled.push(...settles);
+      const answer = await use(tab, "edit", library, [draft] as Many<Draft>, settles);
+      if (!answer.saved) {
+        count(`not saved: ${answer.why}`);
+        return null;
+      }
+      for (const { id, fate } of answer.fates) {
+        told.push({ device: device.name, library, id, fate, draft });
+      }
+      device.told?.();
+      return answer.fates[0] ?? null;
+    };
+    const valueOf = (name: string, now: unknown): unknown => {
+      if (name.startsWith("tag:") || name === "trashed") {
+        return chance() < 0.7 ? now !== true : now === true;
+      }
+      if (name === "date") {
+        return pick(["2019", "2020", "2021"]);
+      }
+      if (name === "text") {
+        return text() + " lorem ipsum".repeat(chance() < 0.1 ? 6000 : Math.floor(chance() * 50));
+      }
+      return chance() < 0.3 ? pick(["A title", "Another title"]) : text();
+    };
+    const draftOf = (item: RecordId, name: string, value: unknown, base: unknown): Draft => {
+      const kind = name === "text" ? "note.set_text" : name === "trashed" ? "record.trash" : null;
+      const shape =
+        kind === "note.set_text"
+          ? { type: kind, note: item, text: value }
+          : kind === "record.trash"
+            ? { type: kind, record: item, trashed: value }
+            : name.startsWith("tag:")
+              ? { type: "item.tag", item, tag: name.slice(4), present: value }
+              : { type: "item.set", item, field: name, value };
+      return { ...shape, base } as Draft;
+    };
+    const think = () => {
+      const long = chance();
+      return sleep(long < 0.6 ? 30 + chance() * 220 : long < 0.9 ? 1000 : 2000 + chance() * 3000);
+    };
+
+    async function round(tab: Tab): Promise<void> {
+      if (!(await use(tab, "lists", library))) {
+        await sleep(100);
+        return;
+      }
+      const what = chance();
+      if (what < 0.08) {
+        const record = await use(tab, "newRecord", library);
+        await save(
+          tab,
+          chance() < 0.5
+            ? { type: "item.create", item: record, values: { type: "book", title: text() } }
+            : { type: "note.create", note: record, parent: itemId(1), values: { text: text() } },
+        );
+        pool.push(record);
+        return;
+      }
+      const made = what < 0.25 && pool.length > 0;
+      const [record, wanted] = made ? [pick(pool), null] : pick(cells);
+      const read = await use(tab, "read", library, record);
+      if (read === null) {
+        await sleep(100);
+        return;
+      }
+      if (made && what < 0.12) {
+        await think();
+        await save(tab, { type: "record.purge", record, seen: read.seen });
+        return;
+      }
+      const name = wanted ?? (read.cells.some(([name]) => name === "text") ? "text" : "title");
+      const cell = read.cells.find(([other]) => other === name)?.[1];
+      if (cell?.text === "on its way") {
+        count("a text on its way");
+        return;
+      }
+      let base = cell?.base ?? read.unset;
+      let now = cell?.value;
+      let settles = chance() < 0.5 ? (cell?.kept.slice(0, 1) ?? []) : [];
+      do {
+        await think();
+        now = valueOf(name, now);
+        const fate = await save(tab, draftOf(record, name, now, base), settles);
+        if (fate?.fate !== "saved") {
+          return;
+        }
+        ({ base } = fate);
+        settles = [];
+      } while (faulty && chance() < 0.4);
+    }
+
+    while (faulty) {
+      const tab = device.tabs[at];
+      if (tab === null || tab === undefined) {
+        await sleep(100);
+        continue;
+      }
+      await round(tab).catch((failure: unknown) => {
+        count("a call without an answer");
+        if (device.tabs[at] === tab) {
+          errors.push(`${device.name}/${at}: ${failure}`);
+        }
+      });
+    }
+  }
+
+  function planned(): (() => Promise<void>)[] {
+    const chance = chances(seed, 2);
+    const down = () => sleep(300 + chance() * 2700);
+    const until = Date.now();
+    const chain = (steps: [what: string, happens: () => Promise<void>][]) => {
+      const times = steps
+        .map(() => 3000 + chance() * (seconds * 1000 - 8000))
+        .sort((one, other) => one - other);
+      return async () => {
+        for (const [index, [what, happens]] of steps.entries()) {
+          await sleep(Math.max(0, until + (times[index] ?? 0) - Date.now()));
+          note(what);
+          count(what);
+          await happens();
+        }
+      };
+    };
+    const times = <T>(n: number, step: T): T[] => Array.from({ length: n }, () => step);
+    const restarts = (service: Service) => async () => {
+      await service.kill();
+      await down();
+      await service.start();
+    };
+    return [
+      chain(times(4, ["kill the server", restarts(server)])),
+      chain(times(3, ["kill PostgreSQL", restarts(postgres)])),
+      ...all.map((device, d) => {
+        const { name } = device;
+        const either = () => (chance() < 0.5 ? 0 : 1);
+        const happens: [number, string, () => Promise<void>][] = [
+          [2, "a device goes offline", async () => proxy.offline(name, 3000 + chance() * 5000)],
+          [2, "kill a browser after a report", () => killOnceTold(device, down)],
+          [
+            3,
+            "close a tab",
+            async () => {
+              const at = either();
+              await closeTab(device, at);
+              await down();
+              await openTab(device, at);
+            },
+          ],
+          [4, "show the other tab", () => show(device, device.shown === 0 ? 1 : 0)],
+          [1, "a client is too old", () => tooOld(device)],
+        ];
+        const others = chain(
+          happens.flatMap(([n, what, work]) =>
+            times(n, [what, work] as [string, () => Promise<void>]),
+          ),
+        );
+        return async () => {
+          if (d === seed % all.length) {
+            await illServer(device);
+          }
+          await others();
+        };
+      }),
+    ];
+  }
+
+  async function quiet(): Promise<boolean> {
+    const ends = Date.now() + quietSeconds * 1000;
+    const tabs = all.flatMap((device) => device.tabs.flatMap((tab) => (tab === null ? [] : [tab])));
+    const soon = async (all: (tab: Tab) => Promise<boolean>) => {
+      while (Date.now() < ends) {
+        if ((await Promise.all(tabs.map(all))).every((yes) => yes)) {
+          return true;
+        }
+        await sleep(200);
+      }
+      return false;
+    };
+    const notes = [itemId(4), ...pool];
+    while (Date.now() < ends) {
+      const sent = await soon(async (tab) => {
+        const { waiting } = await use(tab, "state");
+        return waiting + (await use(tab, "aside")) === 0;
+      });
+      if (!sent) {
+        return false;
+      }
+      const id = mint();
+      const value = `Light ${id}`;
+      const before = await sql(
+        `select command_id from cells where record_id = '${beacon}' and field = 'title'`,
+      );
+      const { outcomes } = await send([
+        { id, type: "item.set", item: beacon, field: "title", value, base: before as CommandId },
+      ]);
+      const number = outcomes[0]?.result === "applied" ? outcomes[0].number : null;
+      const seen = await soon(async (tab) => {
+        const light = (await use(tab, "read", library, beacon))?.cells.find(
+          ([name]) => name === "title",
+        )?.[1];
+        const texts = await Promise.all(notes.map((note) => use(tab, "read", library, note)));
+        const complete = texts.every(
+          (read) => read?.cells.every(([, cell]) => cell.text === "here") ?? true,
+        );
+        return light?.text === "here" && light.value === value && complete;
+      });
+      if (
+        seen &&
+        Number(await sql(`select head from library where id = '${library}'`)) === number
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  try {
+    proxy.slow(aheadDevice, 2);
+    faulty = true;
+    const editors = all.flatMap((device, d) =>
+      device.tabs.flatMap((_, at) =>
+        [1, 2, 3].map((k) => editor(device, at, chances(seed, 3 + d, at, k))),
+      ),
+    );
+    await Promise.all([withoutBox(), ...all.map(launch)]);
+    note("the devices are open");
+    proxy.faults = true;
+    const chains = planned().map((chain) => chain());
+    await sleep(seconds * 1000);
+    note(`the faults end after ${told.length} edits`);
+    faulty = false;
+    proxy.faults = false;
+    await Promise.all([...chains, ...editors]);
+    const stopped = Date.now();
+    const equal = await quiet();
+    counts["milliseconds until the copies are equal"] = Date.now() - stopped;
+    const ends: End["devices"] = [];
+    for (const { name, context, tabs } of all) {
+      const reader = await blankTab(context as Context, name);
+      await Promise.all(tabs.map((tab) => tab?.close()));
+      const dump = await use(reader, "dump", accountOf(name));
+      ends.push({ device: name, libraries: [library, homes[userOf(name)] as LibraryId], dump });
+      counts[`owners of ${name}`] = dump?.term ?? 0;
+      const skew = dump?.copies.find((copy) => copy.library === library)?.skew ?? 0;
+      if (Math.abs(skew + (name === aheadDevice ? 3 * day : 0)) > day / 24) {
+        found.push({ rule: "the trial did its work", about: `the clock of ${name}`, detail: skew });
+      }
+    }
+    const end: End = {
+      ...JSON.parse(await sql(endSql)),
+      seeded,
+      wire: proxy.wire,
+      told,
+      settled,
+      devices: ends,
+    };
+    writeFileSync(join(out, "end.json"), JSON.stringify(end));
+    const faults = [...check(end), ...found];
+    if (!equal) {
+      const about = `${quietSeconds} seconds`;
+      faults.unshift({ rule: "the copies become equal in time", about });
+    }
+    if (told.length < seconds) {
+      faults.push({ rule: "the trial did its work", about: `${told.length} edits` });
+    }
+    faults.push(...errors.map((about) => ({ rule: "a page has no error", about })));
+    for (const edit of ends.flatMap(({ dump }) => dump?.edits ?? [])) {
+      count(`edits ${edit.state}${edit.cause === null ? "" : ` ${edit.cause}`}`);
+    }
+    counts["edits told"] = told.length;
+    counts["requests of commands"] = proxy.wire.length;
+    Object.assign(counts, proxy.counts);
+    return { seed, faults, counts };
+  } finally {
+    writeFileSync(join(out, "events.txt"), events.join("\n"));
+    writeFileSync(join(out, "errors.txt"), errors.join("\n"));
+    proxy.close();
+    files.close();
+    await Promise.all(all.map(({ context }) => context?.close().catch(() => {})));
+    await server.kill();
+    await postgres.kill();
+  }
+}
+
+function rebased(command: Command, present: Record<string, CommandId>): Command {
+  if (!("base" in command) || command.type === "record.purge") {
+    return command;
+  }
+  const [record, name] =
+    command.type === "item.set"
+      ? [command.item, command.field]
+      : command.type === "item.tag"
+        ? [command.item, `tag:${command.tag}`]
+        : command.type === "note.set_text"
+          ? [command.note, "text"]
+          : command.type === "record.trash"
+            ? [command.record, "trashed"]
+            : [null, null];
+  if (record === null) {
+    return command;
+  }
+  const base = present[`${record} ${name}`] ?? null;
+  present[`${record} ${name}`] = command.id;
+  return { ...command, base };
+}
+
+const broken = (seed: number) => (failure: unknown) => ({
+  seed,
+  faults: [{ rule: "the trial did its work", about: String(Object(failure).stack ?? failure) }],
+  counts: {},
+});
+const results: Result[] = await Promise.all(
+  given.seed.map(Number).map((seed) => trial(seed).catch(broken(seed))),
+);
+childrenOf(process.pid).forEach(killTree);
+await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+let failed = false;
+for (const { seed, faults, counts } of results) {
+  const rules: Record<string, number> = {};
+  for (const { rule } of faults) {
+    rules[rule] = (rules[rule] ?? 0) + 1;
+  }
+  const right = expected === null ? faults.length === 0 : (rules[expected] ?? 0) > 0;
+  failed ||= !right;
+  const head = `${browser}, seed ${seed}, variant ${given.variant}: ${right ? "right" : "WRONG"}`;
+  console.log(head, JSON.stringify({ rules, counts }, null, 1));
+  if (!right) {
+    const samples = Object.keys(rules).flatMap((rule) =>
+      faults.filter((fault) => fault.rule === rule).slice(0, 2),
+    );
+    console.log(JSON.stringify(samples, null, 1).slice(0, 20_000));
+  }
+}
+process.exit(failed ? 1 : 0);
