@@ -27,5 +27,25 @@
         "noTsIgnore": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["src/core/**", "!**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Date": "The caller of the core gives it the time."
+                }
+              }
+            }
+          }
+        }
+      },
+      "plugins": ["./src/core/pure.grit"]
+    }
+  ]
 }

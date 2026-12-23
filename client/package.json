@@ -5,9 +5,13 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "tsc && vite build",
+    "build": "tsc && tsc -p src/core && vite build",
     "lint": "biome lint --error-on-warnings",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1",
+    "@sqlite.org/sqlite-wasm": "3.55.0-build1"
   },
   "devDependencies": {
     "typescript": "7.1.2",

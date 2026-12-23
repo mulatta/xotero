@@ -26,6 +26,7 @@ buildNpmPackage {
       (root + "/package.json")
       (root + "/package-lock.json")
       (root + "/src")
+      (root + "/test")
       (root + "/tsconfig.json")
     ];
   };

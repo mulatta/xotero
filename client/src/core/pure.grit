@@ -1,0 +1,5 @@
+language js
+
+`Math.random` as $chance where {
+  register_diagnostic(span=$chance, message="The caller of the core gives it chance.", severity="error")
+}

@@ -1,0 +1,126 @@
+/// <reference types="vite/client" />
+import { expect, test } from "vitest";
+
+const sources = import.meta.glob<string>(["./**/*.ts", "!./**/*.test.ts"], {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+const allowed: Record<string, readonly string[]> = {
+  "api/brand": [],
+  "api/generated": [],
+  "api/call": ["api/generated"],
+  "core/later": [],
+  "core/ids": [],
+  "core/schema": [],
+  "core/db": ["core/ids", "core/schema"],
+  "core/time": ["api/generated", "core/ids"],
+  "core/command": ["api/generated", "core/ids", "@noble/hashes"],
+  "core/log": ["api/generated", "core/command", "core/ids", "core/time"],
+  "core/view": ["core/command", "core/ids", "core/time"],
+  "core/copy": ["core/command", "core/ids", "core/log", "core/view"],
+  "core/read": ["api/generated", "core/command", "core/ids", "core/time", "core/view"],
+  "core/session": ["core/ids"],
+  "core/upload": ["api/generated", "core/command", "core/ids", "core/log", "core/time"],
+  "core/sync": ["core/copy", "core/ids", "core/log", "core/session", "core/time", "core/upload"],
+  "host/sqlite": [],
+  "host/disk": ["core/ids", "host/sqlite", "@noble/hashes", "@sqlite.org/sqlite-wasm"],
+  "host/owner": [
+    "api/call",
+    "core/copy",
+    "core/db",
+    "core/log",
+    "core/read",
+    "core/session",
+    "core/sync",
+    "core/time",
+    "core/view",
+    "host/disk",
+  ],
+  "host/tab": ["core/ids", "core/time"],
+};
+const screens = ["api/generated", "host/tab"];
+
+interface Import {
+  readonly from: string;
+  readonly code: boolean;
+}
+
+function importsOf(module: string, source: string): Import[] {
+  const folder = module.split("/").slice(0, -1);
+  const resolved = (from: string) => {
+    if (!from.startsWith(".")) {
+      return from
+        .split("/")
+        .slice(0, from.startsWith("@") ? 2 : 1)
+        .join("/");
+    }
+    const path = [...folder];
+    for (const part of from.replace(/\.ts$/, "").split("/")) {
+      if (part === "..") {
+        path.pop();
+      } else if (part !== ".") {
+        path.push(part);
+      }
+    }
+    return path.join("/");
+  };
+  const named = [...source.matchAll(/^(?:import|export)\s+(type\s)?([^;"']*?)\s*from\s+"(.+?)"/gm)];
+  const bare = [...source.matchAll(/^import\s+"(.+?)"|\bimport\(\s*"(.+?)"/gm)];
+  return [
+    ...named.map(([, type, names = "", from = ""]) => ({
+      from: resolved(from),
+      code: type === undefined && !/^\{(\s*type\s[^,}]+,?)+\s*\}$/.test(names),
+    })),
+    ...bare.map(([, whole, late]) => ({ from: resolved(whole ?? late ?? ""), code: true })),
+  ];
+}
+
+const layer = (module: string) => (module.includes("/") ? module.split("/")[0] : "screen");
+const below: Record<string, readonly string[]> = {
+  api: ["api"],
+  core: ["api", "core"],
+  host: ["api", "core", "host"],
+};
+
+function wrong(module: string, source: string): string[] {
+  return importsOf(module, source)
+    .filter(({ from, code }) => {
+      if (code) {
+        return !(allowed[module] ?? screens).includes(from) && from !== "core/later";
+      }
+      const types = below[layer(module) ?? ""] ?? ["api", "core", "host"];
+      return !from.startsWith("@") && !types.includes(layer(from) ?? "");
+    })
+    .map(({ from, code }) => `${module} imports ${code ? "code" : "a type"} of ${from}`);
+}
+
+const modules = Object.entries(sources).map(
+  ([path, source]) => [path.slice(2, -3), source] as const,
+);
+
+test.each(modules)("%s imports what its row allows", (module, source) => {
+  expect(layer(module) === "screen" || module in allowed).toBe(true);
+  expect(wrong(module, source)).toEqual([]);
+});
+
+test("a wrong import is found", () => {
+  const found = [
+    'import { open } from "../host/tab.ts";',
+    'import type { Client } from "../host/tab.ts";',
+    'import { type Copy, begin } from "./copy.ts";',
+    'import { type Copy, type Many } from "./copy.ts";',
+    'import {\n  begin,\n} from "./copy.ts";',
+    'export { begin } from "./copy.ts";',
+    'import * as copy from "./copy.ts";',
+    'import "./copy.ts";',
+    'const copy = await import("./copy.ts");',
+    'import { sha256 } from "@noble/hashes/sha2.js";',
+    'import type { Copy } from "./copy.ts";',
+    'import { bytes } from "./ids.ts";',
+  ].map((source) => wrong("core/log", source).length);
+  expect(found).toEqual([1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0]);
+  expect(wrong("main", 'import { add } from "./core/log.ts";')).toHaveLength(1);
+  expect(wrong("api/call", 'import type { Db } from "../core/db.ts";')).toHaveLength(1);
+});

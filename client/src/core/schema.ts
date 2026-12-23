@@ -1,0 +1,289 @@
+import type { Driver } from "./db.ts";
+
+const kept = `
+create table meta(
+  key text primary key,
+  value any not null
+) strict, without rowid;
+
+create table epoch(
+  rank integer primary key,
+  uid blob not null unique check(length(uid) = 16)
+) strict;
+
+create table library(
+  id integer primary key,
+  uid blob not null unique check(length(uid) = 16),
+  kind text not null check(kind in ('personal', 'group')),
+  team blob check(length(team) = 16),
+  state text not null default 'open' check(state in ('open', 'hidden', 'lost', 'halted')),
+  can_write int not null check(can_write in (0, 1)),
+  can_read_files int not null check(can_read_files in (0, 1)),
+  can_write_files int not null check(can_write_files in (0, 1)),
+  head int not null default 0 check(head >= 0),
+  skew int not null default 0,
+  shown int references copy(id),
+  check((kind = 'group') = (team is not null)),
+  check(state <> 'lost' or shown is null)
+) strict;
+
+create table record(
+  id integer primary key,
+  library int not null references library(id),
+  uid blob not null check(length(uid) = 16),
+  kind text,
+  unique(library, uid)
+) strict;
+
+create table edit(
+  seq integer primary key,
+  id blob not null unique check(length(id) = 16),
+  library int not null references library(id),
+  time int not null,
+  command text,
+  record int not null references record(id),
+  cell text,
+  base blob check(length(base) = 16),
+  state text not null,
+  sent int not null default 0 check(sent in (0, 1)),
+  due int,
+  tries int not null default 0,
+  cause text,
+  successor blob references edit(id) deferrable initially deferred,
+  epoch int references epoch(rank),
+  number int check(number > 0),
+  version blob check(length(version) = 16),
+  check(case state
+    when 'replaced' then command is null
+    when 'dismissed' then command is null
+    when 'applied' then 1
+    else command is not null end),
+  check(case state
+    when 'aside' then cause is not null and cause in ('400', '413', '500', 'behind')
+    when 'refused' then cause is not null and
+      (cause in ('conflict', 'gone', 'denied', 'file_missing', 'device') or cause glob 'invalid:?*')
+    when 'dismissed' then 1
+    else cause is null end),
+  check(case state
+    when 'waiting' then due is null or sent = 1
+    when 'aside' then (due is null) = (cause = 'behind')
+    else due is null end),
+  check((state = 'replaced') = (successor is not null)),
+  check((state = 'applied') = (epoch is not null)),
+  check((epoch is null) = (version is null)),
+  check(number is null or epoch is not null),
+  check(state <> 'applied' or number is not null or version = id)
+) strict;
+create unique index edit_unsent on edit(record, cell)
+  where state = 'waiting' and sent = 0 and cell is not null;
+create index edit_state on edit(library, state, seq);
+
+create table write(
+  edit int not null references edit(seq),
+  record int not null references record(id),
+  cell text not null,
+  value text not null,
+  primary key(record, cell, edit)
+) strict, without rowid;
+create index write_edit on write(edit);
+
+create table need(
+  edit int not null references edit(seq),
+  on_edit int not null references edit(seq),
+  primary key(edit, on_edit),
+  check(on_edit < edit)
+) strict, without rowid;
+create index need_on on need(on_edit);
+
+create table file(
+  sha256 blob primary key check(length(sha256) = 32),
+  size int not null check(size > 0)
+) strict, without rowid;
+
+create table file_use(
+  library int not null references library(id),
+  attachment int not null references record(id),
+  sha256 blob not null references file(sha256),
+  pinned int not null default 0 check(pinned in (0, 1)),
+  opened int not null,
+  primary key(library, attachment)
+) strict, without rowid;
+create index file_use_of on file_use(sha256);
+
+create table upload(
+  id integer primary key,
+  library int not null references library(id),
+  attachment int not null references record(id),
+  base blob check(length(base) = 16),
+  sha256 blob not null references file(sha256),
+  filename text not null,
+  content_type text not null,
+  state text not null check(state in ('waiting', 'posting', 'commanded', 'text', 'stopped')),
+  ticket text,
+  edit blob references edit(id),
+  first int,
+  cause text,
+  check((state = 'posting') = (ticket is not null)),
+  check((state in ('commanded', 'text')) = (edit is not null)),
+  check(edit is null or first is not null),
+  check((state = 'stopped') = (cause is not null))
+) strict;
+create unique index upload_one on upload(library, attachment) where state in ('waiting', 'posting');
+create index upload_of on upload(sha256);
+
+create trigger library_shown before update of shown on library
+  when new.shown is not null and not exists(
+    select 1 from copy
+    where id = new.shown and library = new.id and cursor >= goal and bulk = 0)
+  begin select raise(abort, 'a copy is shown once it is complete'); end;
+
+create trigger edit_new before insert on edit
+  when not (new.sent = 0 and (new.state = 'waiting'
+    or (new.state = 'aside' and new.cause = 'behind')
+    or (new.state = 'refused' and new.cause = 'device')))
+  begin select raise(abort, 'an edit begins on this device'); end;
+create trigger edit_home before insert on edit
+  when (select library from record where id = new.record) is not new.library
+  begin select raise(abort, 'an edit and its record have one library'); end;
+create trigger edit_closed before insert on edit
+  when exists(select 1 from meta where key = 'erase')
+  begin select raise(abort, 'the copy is being deleted'); end;
+create trigger edit_fixed before update of seq, id, library, time, record, cell, base on edit
+  begin select raise(abort, 'an edit does not change'); end;
+create trigger edit_text before update of command on edit
+  when new.command is not null and new.command is not old.command
+  begin select raise(abort, 'an edit does not change'); end;
+create trigger edit_sent before update of sent on edit
+  when old.sent > new.sent
+  begin select raise(abort, 'a sent edit stays sent'); end;
+create trigger edit_result before update of epoch, number, version on edit
+  when old.state = 'applied' and (new.epoch is not old.epoch or new.version is not old.version
+    or (old.number is not null and new.number is not old.number))
+  begin select raise(abort, 'a result does not change'); end;
+create trigger edit_step before update of state on edit
+  when old.state <> new.state and not case old.state
+    when 'waiting' then new.state in ('aside', 'applied', 'expired', 'refused')
+      or (new.state = 'replaced' and old.sent = 0)
+      or (new.state = 'dismissed'
+        and (select state from library where id = old.library) = 'lost')
+    when 'aside' then new.state in ('applied', 'expired', 'refused', 'dismissed')
+    when 'expired' then new.state in ('applied', 'refused', 'dismissed')
+    when 'refused' then new.state = 'dismissed'
+    else 0 end
+  begin select raise(abort, 'no such step of an edit'); end;
+create trigger edit_stays before delete on edit
+  begin select raise(abort, 'the id of an edit stays known'); end;
+create trigger write_fixed before update on write
+  begin select raise(abort, 'an edit does not change'); end;
+create trigger write_stays before delete on write
+  when (select command from edit where seq = old.edit) is not null
+  begin select raise(abort, 'an edit keeps its text'); end;
+create trigger upload_closed before insert on upload
+  when exists(select 1 from meta where key = 'erase')
+  begin select raise(abort, 'the copy is being deleted'); end;
+
+insert into meta(key, value) values('life', lower(hex(randomblob(16))));
+`;
+
+const loaded = `
+create table copy(
+  id integer primary key autoincrement,
+  library int not null references library(id),
+  epoch int not null references epoch(rank),
+  reads int not null,
+  unread int not null default 0 check(unread in (0, 1)),
+  cursor int not null default 0 check(cursor >= 0),
+  goal int check(goal >= 0),
+  bulk int not null check(bulk in (0, 1)),
+  check(cursor = 0 or goal is not null)
+) strict;
+create index copy_library on copy(library, id);
+create trigger copy_new before insert on copy
+  when new.epoch < (select max(epoch) from copy where library = new.library)
+  begin select raise(abort, 'an old epoch does not return'); end;
+create trigger copy_fixed before update of id, library, epoch, reads on copy
+  begin select raise(abort, 'a copy keeps its epoch'); end;
+create trigger copy_cursor before update of cursor on copy
+  when new.cursor < old.cursor
+  begin select raise(abort, 'a cursor does not go back'); end;
+
+create table account(
+  id integer primary key,
+  uid blob not null unique check(length(uid) = 16)
+) strict;
+
+create table cell(
+  copy int not null,
+  record int not null,
+  name text not null,
+  value text,
+  version blob not null,
+  number int not null,
+  account int not null,
+  time text,
+  primary key(copy, record, name)
+) strict, without rowid;
+create index cell_missing on cell(copy, record) where value is null;
+
+create table entry(
+  copy int not null,
+  record int not null,
+  kind text not null,
+  parent int,
+  trashed int not null,
+  type text,
+  title text,
+  creators text,
+  year int,
+  title_key text,
+  creators_key text,
+  added text,
+  account int,
+  listed int not null check(listed in (0, 1)),
+  primary key(copy, record)
+) strict, without rowid;
+create index entry_title on entry(copy, kind, trashed, title_key, record) where listed = 1;
+create index entry_parent on entry(copy, parent) where parent is not null;
+
+create table member(
+  copy int not null,
+  name text not null,
+  record int not null,
+  primary key(copy, name, record)
+) strict, without rowid;
+
+create table search(
+  copy int not null,
+  record int not null,
+  text text not null,
+  primary key(copy, record)
+) strict, without rowid;
+`;
+
+const steps: readonly string[] = [kept + loaded];
+
+export const VERSION = steps.length;
+
+export class NewerSchema extends Error {
+  override name = "NewerSchema";
+}
+
+export function migrate(driver: Driver): void {
+  driver.exec("begin immediate");
+  try {
+    const at = Number(driver.prepare("pragma user_version").all([])[0]?.["user_version"]);
+    if (at > VERSION) {
+      throw new NewerSchema(`the database has schema ${at}, and this client knows ${VERSION}`);
+    }
+    for (const step of steps.slice(at)) {
+      driver.exec(step);
+    }
+    driver.exec(`pragma user_version = ${VERSION}`);
+    driver.exec("commit");
+  } catch (failure) {
+    if (driver.transacting()) {
+      driver.exec("rollback");
+    }
+    throw failure;
+  }
+}
