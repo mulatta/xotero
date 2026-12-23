@@ -3,12 +3,39 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-use serde_json::json;
 
-use crate::domain::RequestContext;
+use crate::domain::{Epoch, GroupId, LibraryId, RequestContext};
 use crate::error::server_error;
 use crate::store::{self, Holder};
+use crate::sync::model::Number;
 use crate::AppState;
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Libraries {
+    epoch: Epoch,
+    libraries: Vec<Library>,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Library {
+    id: LibraryId,
+    kind: LibraryKind,
+    group: Option<GroupId>,
+    head: Number,
+    write: bool,
+    files: bool,
+    write_files: bool,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LibraryKind {
+    Personal,
+    Group,
+}
 
 pub(crate) async fn list(
     State(state): State<AppState>,
@@ -26,21 +53,22 @@ pub(crate) async fn list(
         .await;
     match found {
         Ok((epoch, libraries)) => {
-            let libraries: Vec<_> = libraries
+            let libraries = libraries
                 .iter()
-                .map(|access| {
-                    json!({
-                        "id": access.library_id,
-                        "kind": if access.group_id.is_some() { "group" } else { "personal" },
-                        "group": access.group_id,
-                        "head": access.head,
-                        "write": access.write,
-                        "files": access.files,
-                        "write_files": access.file_write,
-                    })
+                .map(|access| Library {
+                    id: access.library_id,
+                    kind: match access.group_id {
+                        Some(_) => LibraryKind::Group,
+                        None => LibraryKind::Personal,
+                    },
+                    group: access.group_id,
+                    head: Number(access.head),
+                    write: access.write,
+                    files: access.files,
+                    write_files: access.file_write,
                 })
                 .collect();
-            Json(json!({ "epoch": epoch, "libraries": libraries })).into_response()
+            Json(Libraries { epoch, libraries }).into_response()
         }
         Err(error) => server_error("list libraries", error),
     }

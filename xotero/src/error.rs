@@ -1,7 +1,38 @@
 use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
+    Json,
 };
+
+use crate::translation::zotero::Refusal;
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub(crate) enum Problem {
+    Malformed,
+    EpochChanged,
+    Denied,
+    ClientTooOld { lowest: u32 },
+    DeleteCopy,
+    FileTooLarge,
+    NotUploaded,
+    FileMissing,
+    FileChanged,
+    TooManyWords,
+    TextTooSlow,
+    Identifier,
+    TranslationMissing,
+    TranslationBusy,
+    TranslationSlow,
+    TranslationRefused { rule: Refusal },
+}
+
+impl Problem {
+    pub(crate) fn at(self, status: StatusCode) -> Response {
+        (status, Json(self)).into_response()
+    }
+}
 
 pub(crate) fn server_error(context: &str, error: sqlx::Error) -> Response {
     database_failure(&error, || {

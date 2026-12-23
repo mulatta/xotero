@@ -76,6 +76,10 @@ fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 
+pub fn note_text(epoch: Epoch, version: CommandId, number: i64, text: &str) -> String {
+    format!(r#"{{"epoch":"{epoch}","version":"{version}","number":{number},"text":{text}}}"#)
+}
+
 pub fn rfc3339(time: Millis) -> String {
     time.moment()
         .format(&time::format_description::well_known::Rfc3339)

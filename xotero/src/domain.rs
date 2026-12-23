@@ -104,6 +104,7 @@ macro_rules! id {
             serde::Deserialize,
             sqlx::Type,
         )]
+        #[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
         #[serde(transparent)]
         #[sqlx(transparent)]
         pub struct $name(Uuid);
@@ -196,8 +197,6 @@ impl CommandId {
         self.0
     }
 }
-
-pub const DELETE_COPY: &str = "delete_copy";
 
 pub trait TokenKind {
     const PREFIX: &'static str;
@@ -374,6 +373,7 @@ impl KeyAction {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct KeyLibrary {
     pub library: LibraryId,
@@ -382,12 +382,14 @@ pub struct KeyLibrary {
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct CreateKey {
     #[serde(deserialize_with = "admin_text")]
     pub name: String,
     pub libraries: Vec<KeyLibrary>,
     #[serde(default, rename = "expiresAt")]
+    #[cfg_attr(test, ts(as = "Option<String>", optional = nullable))]
     pub expiry: KeyExpiry,
 }
 

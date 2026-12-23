@@ -356,8 +356,34 @@ fn flag(slot: &mut Option<bool>, print: &mut Print) -> Result<bool, Unread> {
     Ok(flag)
 }
 
+pub const COMMANDS: [(&str, &str); 18] = [
+    ("item", "create"),
+    ("item", "set"),
+    ("item", "tag"),
+    ("item", "collect"),
+    ("item", "link"),
+    ("note", "create"),
+    ("note", "set_text"),
+    ("attachment", "create"),
+    ("attachment", "set"),
+    ("attachment", "set_file"),
+    ("annotation", "create"),
+    ("annotation", "set"),
+    ("collection", "create"),
+    ("collection", "set"),
+    ("record", "trash"),
+    ("record", "move"),
+    ("record", "purge"),
+    ("tag", "color"),
+];
+
+fn listed(kind: &str) -> Option<(&'static str, &'static str)> {
+    let named = kind.split_once('.')?;
+    COMMANDS.into_iter().find(|command| *command == named)
+}
+
 fn shape(kind: &str, raw: &mut Raw, print: &mut Print) -> Result<Result<Body, Rule>, Unread> {
-    let (subject, verb) = kind.split_once('.').ok_or(Unread::Malformed)?;
+    let (subject, verb) = listed(kind).ok_or(Unread::Malformed)?;
     match (kind_of(subject), subject, verb) {
         (Some(kind), _, "create") => {
             let id = text(named_record(raw, kind), print)?;
@@ -694,6 +720,14 @@ pub(crate) mod tests {
     pub(crate) fn one(command: serde_json::Value) -> Result<Sent, Unread> {
         let body = json!({"epoch": EPOCH, "commands": [command]}).to_string();
         batch(body.as_bytes()).map(|mut batch| batch.commands.remove(0))
+    }
+
+    pub(crate) fn known_keys() -> Vec<String> {
+        crate::contract::keys_of::<Raw>()
+    }
+
+    pub(crate) fn batch_keys() -> Vec<String> {
+        crate::contract::keys_of::<RawBatch>()
     }
 
     fn rule(command: serde_json::Value) -> Option<Rule> {

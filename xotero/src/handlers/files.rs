@@ -5,11 +5,11 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use super::sync::malformed;
 use crate::domain::{Digest, LibraryId, RecordId, RequestContext, UploadId};
-use crate::error::repeatable_error;
+use crate::error::{repeatable_error, Problem};
 use crate::http::middleware::denied;
 use crate::http::routes::Route;
 use crate::s3::{DOWNLOAD_URL_SECONDS, UPLOAD_POLICY_SECONDS};
@@ -17,12 +17,8 @@ use crate::store::{self, Asked, Found, Held, Holder, Pending, Texted};
 use crate::sync::model::Millis;
 use crate::AppState;
 
-const MAX_QUERY: usize = 256;
-const MAX_RESULTS: usize = 1_000;
-
-fn coded(status: StatusCode, code: &str) -> Response {
-    (status, Json(json!({ "code": code }))).into_response()
-}
+pub(crate) const MAX_QUERY: usize = 256;
+pub(crate) const MAX_RESULTS: usize = 1_000;
 
 fn later(seconds: i64) -> Response {
     (
@@ -39,10 +35,36 @@ fn instant(at: Millis) -> String {
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UploadRequest"))]
 #[serde(deny_unknown_fields)]
-struct Ask {
+pub(crate) struct Ask {
+    #[cfg_attr(test, ts(type = "Sha256"))]
     sha256: String,
     size: u64,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(untagged)]
+pub(crate) enum Upload {
+    Present {
+        #[cfg_attr(test, ts(type = "true"))]
+        present: bool,
+    },
+    Issued {
+        upload: UploadId,
+        form: SignedForm,
+        #[cfg_attr(test, ts(type = "Timestamp"))]
+        expires: String,
+    },
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SignedForm {
+    url: String,
+    #[cfg_attr(test, ts(type = "Record<string, string>"))]
+    fields: Map<String, Value>,
 }
 
 pub(crate) async fn ask_upload(
@@ -65,7 +87,7 @@ pub(crate) async fn ask_upload(
         return malformed();
     }
     let Ok(size) = u32::try_from(ask.size) else {
-        return coded(StatusCode::PAYLOAD_TOO_LARGE, "file_too_large");
+        return Problem::FileTooLarge.at(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let expires = Millis(Millis::clock().0 + i64::from(UPLOAD_POLICY_SECONDS) * 1000);
     let form = match state
@@ -83,27 +105,43 @@ pub(crate) async fn ask_upload(
     match store::ask_upload(db, library, &context, route.needs, &digest, size, expires).await {
         Ok(Asked::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Asked::Denied) => denied(),
-        Ok(Asked::Present) => Json(json!({ "present": true })).into_response(),
+        Ok(Asked::Present) => Json(Upload::Present { present: true }).into_response(),
         Ok(Asked::Deleting { seconds }) => later(seconds),
         Ok(Asked::Issued(upload)) => {
-            let fields: Map<String, Value> = form
+            let fields = form
                 .fields
                 .into_iter()
                 .map(|(name, value)| (name, Value::String(value)))
                 .collect();
-            Json(json!({
-                "upload": upload,
-                "form": {"url": form.url, "fields": fields},
-                "expires": instant(expires),
-            }))
+            Json(Upload::Issued {
+                upload,
+                form: SignedForm {
+                    url: form.url,
+                    fields,
+                },
+                expires: instant(expires),
+            })
             .into_response()
         }
         Err(error) => repeatable_error("ask for an upload", error),
     }
 }
 
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FinishedUpload {
+    #[cfg_attr(test, ts(type = "true"))]
+    finished: bool,
+    #[cfg_attr(test, ts(type = "Timestamp"))]
+    expires: String,
+}
+
 fn finished(expires: Millis) -> Response {
-    Json(json!({"finished": true, "expires": instant(expires)})).into_response()
+    Json(FinishedUpload {
+        finished: true,
+        expires: instant(expires),
+    })
+    .into_response()
 }
 
 pub(crate) async fn finish_upload(
@@ -132,7 +170,7 @@ pub(crate) async fn finish_upload(
     .await;
     match held {
         Ok(Ok(true)) => {}
-        Ok(Ok(false)) => return coded(StatusCode::CONFLICT, "not_uploaded"),
+        Ok(Ok(false)) => return Problem::NotUploaded.at(StatusCode::CONFLICT),
         Ok(Err(error)) => {
             tracing::warn!(%error, "head of an upload");
             return later(1);
@@ -147,6 +185,14 @@ pub(crate) async fn finish_upload(
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => repeatable_error("finish an upload", error),
     }
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Download {
+    url: String,
+    #[cfg_attr(test, ts(type = "Timestamp"))]
+    expires: String,
 }
 
 const SERVED: [&str; 7] = [
@@ -175,7 +221,7 @@ pub(crate) async fn download(
         match store::held_file(db, library, &context, route.needs, attachment).await {
             Ok(Held::Missing) => return StatusCode::NOT_FOUND.into_response(),
             Ok(Held::Denied) => return denied(),
-            Ok(Held::Lost) => return coded(StatusCode::NOT_FOUND, "file_missing"),
+            Ok(Held::Lost) => return Problem::FileMissing.at(StatusCode::NOT_FOUND),
             Ok(Held::File {
                 digest,
                 content_type,
@@ -191,7 +237,10 @@ pub(crate) async fn download(
     match state.storage.sign_download(&digest, served).await {
         Ok(url) => (
             [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({"url": url, "expires": instant(expires)})),
+            Json(Download {
+                url,
+                expires: instant(expires),
+            }),
         )
             .into_response(),
         Err(error) => {
@@ -202,8 +251,10 @@ pub(crate) async fn download(
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TextOf {
+    #[cfg_attr(test, ts(type = "Sha256"))]
     sha256: String,
 }
 
@@ -243,18 +294,26 @@ pub(crate) async fn put_text(
     {
         Ok(Texted::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Texted::Denied) => denied(),
-        Ok(Texted::Changed) => coded(StatusCode::CONFLICT, "file_changed"),
-        Ok(Texted::TooManyWords) => coded(StatusCode::UNPROCESSABLE_ENTITY, "too_many_words"),
-        Ok(Texted::TooSlow) => coded(StatusCode::UNPROCESSABLE_ENTITY, "text_too_slow"),
+        Ok(Texted::Changed) => Problem::FileChanged.at(StatusCode::CONFLICT),
+        Ok(Texted::TooManyWords) => Problem::TooManyWords.at(StatusCode::UNPROCESSABLE_ENTITY),
+        Ok(Texted::TooSlow) => Problem::TextTooSlow.at(StatusCode::UNPROCESSABLE_ENTITY),
         Ok(Texted::Stored) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => repeatable_error("store the text of a file", error),
     }
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Search {
     q: String,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Matches {
+    attachments: Vec<RecordId>,
+    more: bool,
 }
 
 pub(crate) async fn search(
@@ -277,9 +336,11 @@ pub(crate) async fn search(
     match store::search_text(db, library, &context, route.needs, &q, MAX_RESULTS).await {
         Ok(Found::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Found::Denied) => denied(),
-        Ok(Found::Attachments { ids, more }) => {
-            Json(json!({"attachments": ids, "more": more})).into_response()
-        }
+        Ok(Found::Attachments { ids, more }) => Json(Matches {
+            attachments: ids,
+            more,
+        })
+        .into_response(),
         Err(error) => repeatable_error("search the texts of files", error),
     }
 }

@@ -21,6 +21,8 @@ pub use auth::{
     withdraw_copy_order, CodeGrant, Device, Lifetimes, Pair, PasswordChange, Renewal, Revocation,
     Verification, Withdrawal, DEVICE_SECONDS,
 };
+#[cfg(test)]
+pub use auth::{CopyOrder, ListedSession};
 pub use caller::AdminDenial;
 pub use files::{
     ask_upload, finish_upload, held_file, pending_upload, put_text, search_text, Asked, Found,
@@ -32,7 +34,7 @@ pub use identity::{
     administrator_initialized, authenticate_api_key, initialize_administrator, set_password,
 };
 pub use invitations::{accept_invitation, invitation_open, invite};
-pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard};
+pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard, KeyRecord};
 pub use libraries::library_access;
 pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
 pub use sync::{decide_commands, epoch, read_items, read_note_text, read_page, Answer, Items};

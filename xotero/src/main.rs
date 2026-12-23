@@ -1,5 +1,7 @@
 mod app;
 mod config;
+#[cfg(test)]
+mod contract;
 mod domain;
 mod error;
 mod handlers;

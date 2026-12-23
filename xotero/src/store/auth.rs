@@ -591,16 +591,28 @@ pub async fn authenticate_access_token<'e>(
 const RFC3339_UTC: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
 
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ListedSession {
     pub id: SessionId,
+    #[cfg_attr(test, ts(type = "Timestamp"))]
     pub created_at: String,
+    #[cfg_attr(test, ts(type = "Timestamp"))]
     pub expires_at: String,
     pub remember: bool,
     pub method: String,
     pub current: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub copy_order: Option<String>,
+    #[cfg_attr(test, ts(optional))]
+    pub copy_order: Option<CopyOrder>,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum CopyOrder {
+    Pending,
+    Delivered,
 }
 
 pub async fn listed_sessions(
@@ -616,9 +628,8 @@ pub async fn listed_sessions(
         "select id, remember, method, \
                 to_char(created_at at time zone 'UTC', {RFC3339_UTC}) as created_at, \
                 to_char(expires_at at time zone 'UTC', {RFC3339_UTC}) as expires_at, \
-                case when not delete_copy then null \
-                     when delete_copy_delivered_at is null then 'pending' \
-                     else 'delivered' end as copy_order \
+                case when delete_copy \
+                     then delete_copy_delivered_at is not null end as delivered \
          from sessions where user_id = $1 \
            and (delete_copy or (revoked_at is null and expires_at > clock_timestamp())) \
          order by sessions.created_at, id"
@@ -637,7 +648,13 @@ pub async fn listed_sessions(
                     remember: row.get("remember"),
                     method: row.get("method"),
                     current: id == caller,
-                    copy_order: row.get("copy_order"),
+                    copy_order: row.get::<Option<bool>, _>("delivered").map(|delivered| {
+                        if delivered {
+                            CopyOrder::Delivered
+                        } else {
+                            CopyOrder::Pending
+                        }
+                    }),
                 }
             })
             .collect(),

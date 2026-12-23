@@ -1,5 +1,4 @@
-use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{types::Json, Row};
 
 use super::{Db, Tx};
 
@@ -7,7 +6,7 @@ use super::admin::admin_guard_with_key;
 use super::audit::{append_key, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
 use crate::domain::{
-    AccessToken, AdminAudit, ApiKeyId, CreateKey, GroupId, KeyAction, LibraryId, UserId,
+    AccessToken, AdminAudit, ApiKeyId, CreateKey, GroupId, KeyAction, KeyLibrary, LibraryId, UserId,
 };
 
 pub async fn deny_key(
@@ -231,12 +230,27 @@ fn rfc3339(micros: i64) -> sqlx::Result<String> {
         .ok_or_else(|| sqlx::Error::Protocol("unformattable key time".into()))
 }
 
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct KeyRecord {
+    id: ApiKeyId,
+    name: String,
+    #[cfg_attr(test, ts(type = "Timestamp"))]
+    created_at: String,
+    #[cfg_attr(test, ts(type = "Timestamp | null"))]
+    revoked_at: Option<String>,
+    #[cfg_attr(test, ts(type = "Timestamp | null"))]
+    expires_at: Option<String>,
+    libraries: Vec<KeyLibrary>,
+}
+
 impl KeyGuard {
     pub async fn admit(self) -> sqlx::Result<()> {
         self.tx.commit().await
     }
 
-    async fn metadata(&mut self, key: Option<ApiKeyId>) -> sqlx::Result<Vec<Value>> {
+    async fn metadata(&mut self, key: Option<ApiKeyId>) -> sqlx::Result<Vec<KeyRecord>> {
         let rows = sqlx::query(
             "select k.id,k.name,(extract(epoch from k.created_at)*1000000)::bigint as created_at, \
              (extract(epoch from k.revoked_at)*1000000)::bigint as revoked_at, \
@@ -253,24 +267,31 @@ impl KeyGuard {
         .await?;
         rows.iter()
             .map(|row| {
-                Ok(json!({
-                    "id":row.get::<ApiKeyId,_>("id"),"name":row.get::<String,_>("name"),
-                    "createdAt":rfc3339(row.get("created_at"))?,
-                    "revokedAt":row.get::<Option<i64>,_>("revoked_at").map(rfc3339).transpose()?,
-                    "expiresAt":row.get::<Option<i64>,_>("expires_at").map(rfc3339).transpose()?,
-                    "libraries":row.get::<Value,_>("libraries"),
-                }))
+                Ok(KeyRecord {
+                    id: row.get("id"),
+                    name: row.get("name"),
+                    created_at: rfc3339(row.get("created_at"))?,
+                    revoked_at: row
+                        .get::<Option<i64>, _>("revoked_at")
+                        .map(rfc3339)
+                        .transpose()?,
+                    expires_at: row
+                        .get::<Option<i64>, _>("expires_at")
+                        .map(rfc3339)
+                        .transpose()?,
+                    libraries: row.get::<Json<_>, _>("libraries").0,
+                })
             })
             .collect()
     }
 
-    pub async fn list(mut self) -> sqlx::Result<Option<Value>> {
+    pub async fn list(mut self) -> sqlx::Result<Option<Vec<KeyRecord>>> {
         let exists: bool = sqlx::query_scalar("select exists(select 1 from users where id=$1)")
             .bind(self.user)
             .fetch_one(&mut *self.tx)
             .await?;
         let metadata = if exists {
-            Some(json!(self.metadata(None).await?))
+            Some(self.metadata(None).await?)
         } else {
             None
         };
@@ -284,7 +305,7 @@ impl KeyGuard {
         Ok(metadata)
     }
 
-    pub async fn issue(mut self, hash: &[u8; 32]) -> sqlx::Result<Value> {
+    pub async fn issue(mut self, hash: &[u8; 32]) -> sqlx::Result<KeyRecord> {
         let input = self
             .creation
             .take()

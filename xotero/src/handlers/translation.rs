@@ -5,44 +5,35 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-use serde_json::json;
 use tokio::time::Instant;
 
 use crate::domain::{LibraryId, RecordId, RequestContext};
-use crate::error::repeatable_error;
+use crate::error::{repeatable_error, Problem};
 use crate::store::{self, Holder, Items};
 use crate::translation::client::{Failure, Format, EXPORT_RECORDS, EXPORT_VALUES};
 use crate::translation::identifier::Identifier;
 use crate::translation::zotero::{self, Item};
 use crate::AppState;
 
-fn coded(status: StatusCode, code: &str) -> Response {
-    (status, Json(json!({ "code": code }))).into_response()
-}
-
 fn failed(failure: Failure) -> Response {
     match failure {
-        Failure::Missing => coded(StatusCode::SERVICE_UNAVAILABLE, "translation_missing"),
+        Failure::Missing => Problem::TranslationMissing.at(StatusCode::SERVICE_UNAVAILABLE),
         Failure::Busy => (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::RETRY_AFTER, "1")],
-            Json(json!({ "code": "translation_busy" })),
+            Json(Problem::TranslationBusy),
         )
             .into_response(),
         Failure::Slow => {
             tracing::warn!("a translation process did not answer in time");
-            coded(StatusCode::GATEWAY_TIMEOUT, "translation_slow")
+            Problem::TranslationSlow.at(StatusCode::GATEWAY_TIMEOUT)
         }
         Failure::Refused(refusal) => {
             tracing::warn!(
                 rule = refusal.name(),
                 "the answer of a translation process was refused"
             );
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"code": "translation_refused", "rule": refusal.name()})),
-            )
-                .into_response()
+            Problem::TranslationRefused { rule: refusal }.at(StatusCode::BAD_GATEWAY)
         }
     }
 }
@@ -59,8 +50,9 @@ fn found(items: Result<Vec<Item>, Failure>) -> Response {
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
-struct Lookup {
+pub(crate) struct Lookup {
     identifier: String,
 }
 
@@ -70,10 +62,10 @@ pub(crate) async fn lookup(
     body: Bytes,
 ) -> Response {
     let Ok(Lookup { identifier }) = serde_json::from_slice(&body) else {
-        return coded(StatusCode::BAD_REQUEST, "malformed");
+        return Problem::Malformed.at(StatusCode::BAD_REQUEST);
     };
     let Some(identifier) = Identifier::parse(&identifier) else {
-        return coded(StatusCode::BAD_REQUEST, "identifier");
+        return Problem::Identifier.at(StatusCode::BAD_REQUEST);
     };
     let deadline = Instant::now() + state.store.acquire_timeout();
     let account = context.principal.user_id;
@@ -89,7 +81,7 @@ pub(crate) async fn convert(
     file: Bytes,
 ) -> Response {
     if file.is_empty() || std::str::from_utf8(&file).is_err() {
-        return coded(StatusCode::BAD_REQUEST, "malformed");
+        return Problem::Malformed.at(StatusCode::BAD_REQUEST);
     }
     let deadline = Instant::now() + state.store.acquire_timeout();
     let account = context.principal.user_id;
@@ -100,8 +92,9 @@ pub(crate) async fn convert(
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
-struct Export {
+pub(crate) struct Export {
     records: Vec<RecordId>,
     format: Format,
 }
@@ -116,7 +109,7 @@ pub(crate) async fn export(
         return StatusCode::NOT_FOUND.into_response();
     };
     let Ok(Export { records, format }) = serde_json::from_slice(&body) else {
-        return coded(StatusCode::BAD_REQUEST, "malformed");
+        return Problem::Malformed.at(StatusCode::BAD_REQUEST);
     };
     if records.len() > EXPORT_RECORDS {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();

@@ -35,3 +35,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dev-dependencies]
 futures-util = "0.3"
 tower = { version = "0.5", features = ["util"] }
+ts-rs = { version = "12", features = ["no-serde-warnings"] }

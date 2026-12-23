@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::domain::{Access, AccessToken, LibraryAccess, RequestContext, TokenKind, DELETE_COPY};
-use crate::error::repeatable_error;
+use crate::domain::{Access, AccessToken, LibraryAccess, RequestContext, TokenKind};
+use crate::error::{repeatable_error, Problem};
 use crate::handlers::caller::{presented_access, refused};
 use crate::http::headers::singleton;
 use crate::http::log::authenticated;
@@ -361,11 +361,7 @@ async fn library_access(
 }
 
 pub(crate) fn denied() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        axum::Json(serde_json::json!({ "code": "denied" })),
-    )
-        .into_response()
+    Problem::Denied.at(StatusCode::FORBIDDEN)
 }
 
 fn speaks_an_accepted_protocol(headers: &HeaderMap) -> bool {
@@ -379,7 +375,9 @@ fn too_old() -> Response {
     (
         StatusCode::UPGRADE_REQUIRED,
         [(UPGRADE, format!("xotero/{OLDEST_CLIENT}"))],
-        axum::Json(serde_json::json!({ "code": "client_too_old", "lowest": OLDEST_CLIENT })),
+        axum::Json(Problem::ClientTooOld {
+            lowest: OLDEST_CLIENT,
+        }),
     )
         .into_response()
 }
@@ -423,7 +421,7 @@ pub(crate) async fn copy_order(
                 WWW_AUTHENTICATE,
                 HeaderValue::from_static(r#"Bearer error="invalid_token""#),
             );
-            let body = serde_json::json!({ "code": DELETE_COPY }).to_string();
+            let body = serde_json::json!(Problem::DeleteCopy).to_string();
             Response::from_parts(parts, Body::from(body))
         }
         Ok(false) => response,

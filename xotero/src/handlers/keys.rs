@@ -4,7 +4,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::caller::{caller, holder, presented_access, presented_bearer, refused, sealed};
@@ -13,7 +12,7 @@ use crate::domain::{
 };
 use crate::error::database_failure;
 use crate::http::middleware::{buffered_body, row, BodyError};
-use crate::store::Db;
+use crate::store::{Db, KeyRecord};
 use crate::{store, AppState};
 
 fn digest(value: &str) -> [u8; 32] {
@@ -36,6 +35,15 @@ async fn denied(
         Ok(()) => status.into_response(),
         Err(error) => database_failure(&error, failure),
     }
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct NewKey {
+    #[serde(flatten)]
+    record: KeyRecord,
+    #[cfg_attr(test, ts(type = "ApiKey"))]
+    token: String,
 }
 
 enum Proof {
@@ -166,10 +174,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
             }
             let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
             match guard.issue(&digest(&token)).await {
-                Ok(mut metadata) => {
-                    metadata["token"] = Value::String(token);
-                    (StatusCode::CREATED, Json(metadata)).into_response()
-                }
+                Ok(record) => (StatusCode::CREATED, Json(NewKey { record, token })).into_response(),
                 Err(error) => database_failure(&error, failure),
             }
         }

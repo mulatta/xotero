@@ -3,31 +3,23 @@ use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    Extension, Json,
+    Extension,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 
-use crate::domain::{Epoch, LibraryId, RecordId, RequestContext};
-use crate::error::repeatable_error;
+use crate::domain::{CommandId, Epoch, LibraryId, RecordId, RequestContext};
+use crate::error::{repeatable_error, Problem};
 use crate::store::{self, Answer, Holder};
-use crate::sync::model::{Decision, Final, Millis};
+use crate::sync::model::{Decision, Final, Millis, Number, Rule};
 use crate::sync::parse::{self, Unread};
 use crate::AppState;
 
 pub(crate) fn malformed() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "code": "malformed" })),
-    )
-        .into_response()
+    Problem::Malformed.at(StatusCode::BAD_REQUEST)
 }
 
 fn epoch_changed() -> Response {
-    (
-        StatusCode::CONFLICT,
-        Json(json!({ "code": "epoch_changed" })),
-    )
-        .into_response()
+    Problem::EpochChanged.at(StatusCode::CONFLICT)
 }
 
 fn http_date(now: Millis) -> String {
@@ -48,17 +40,52 @@ fn dated(now: Millis, body: String) -> Response {
         .into_response()
 }
 
-fn outcome(id: &str, decision: Decision) -> Value {
-    match decision {
-        Decision::Final(Final::Applied { number, version }) => {
-            json!({"id": id, "result": "applied", "number": number.0, "version": version})
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Outcomes<'a> {
+    epoch: Epoch,
+    outcomes: Vec<Outcome<'a>>,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Outcome<'a> {
+    #[cfg_attr(test, ts(type = "CommandId"))]
+    id: &'a str,
+    #[serde(flatten)]
+    result: Decided,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub(crate) enum Decided {
+    Applied { number: Number, version: CommandId },
+    Conflict,
+    Gone,
+    Denied,
+    FileMissing,
+    Invalid { rule: Rule },
+    Early,
+    Expired,
+}
+
+impl From<Decision> for Decided {
+    fn from(decision: Decision) -> Self {
+        match decision {
+            Decision::Final(Final::Applied { number, version }) => {
+                Self::Applied { number, version }
+            }
+            Decision::Final(Final::Conflict) => Self::Conflict,
+            Decision::Final(Final::Gone) => Self::Gone,
+            Decision::Final(Final::Denied) => Self::Denied,
+            Decision::Final(Final::FileMissing) => Self::FileMissing,
+            Decision::Final(Final::Invalid(rule)) | Decision::Unread(rule) => {
+                Self::Invalid { rule }
+            }
+            Decision::Early => Self::Early,
+            Decision::Expired => Self::Expired,
         }
-        Decision::Final(Final::Invalid(rule)) | Decision::Unread(rule) => {
-            json!({"id": id, "result": "invalid", "rule": rule.name()})
-        }
-        Decision::Final(result) => json!({"id": id, "result": result.name()}),
-        Decision::Early => json!({"id": id, "result": "early"}),
-        Decision::Expired => json!({"id": id, "result": "expired"}),
     }
 }
 
@@ -97,13 +124,19 @@ pub(crate) async fn commands(
     answered(
         decided.map(|answer| match answer {
             Answer::Found(decided) => {
-                let outcomes: Vec<Value> = batch
+                let outcomes = batch
                     .commands
                     .iter()
                     .zip(decided.decisions)
-                    .map(|(sent, decision)| outcome(&sent.id, decision))
+                    .map(|(sent, decision)| Outcome {
+                        id: &sent.id,
+                        result: decision.into(),
+                    })
                     .collect();
-                let body = json!({"epoch": decided.epoch, "outcomes": outcomes});
+                let body = json!(Outcomes {
+                    epoch: decided.epoch,
+                    outcomes,
+                });
                 Answer::Found((decided.now, body.to_string()))
             }
             Answer::EpochChanged => Answer::EpochChanged,
@@ -114,9 +147,12 @@ pub(crate) async fn commands(
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cursor {
+    #[cfg_attr(test, ts(type = "Epoch"))]
     epoch: String,
+    #[cfg_attr(test, ts(type = "ChangeNumber"))]
     after: i64,
 }
 

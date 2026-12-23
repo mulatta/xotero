@@ -10,7 +10,9 @@ use crate::sync::schema::{self, Form};
 
 pub const ANSWER_ENTRIES: usize = 200_000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TranslationRule"))]
+#[serde(rename_all = "snake_case")]
 pub enum Refusal {
     Status,
     Broken,

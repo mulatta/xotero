@@ -39,7 +39,8 @@ impl Millis {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "number", rename = "ChangeNumber"))]
 pub struct Number(pub i64);
 
 pub fn stamp(id: CommandId) -> Option<Millis> {
@@ -208,7 +209,9 @@ pub enum Value {
     Creators(Vec<Creator>),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum Rule {
     Id,
     Reused,
@@ -245,21 +248,6 @@ impl Rule {
             .ok()
             .and_then(|index| Self::ALL.get(index))
             .copied()
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Id => "id",
-            Self::Reused => "reused",
-            Self::Record => "record",
-            Self::Field => "field",
-            Self::Value => "value",
-            Self::Base => "base",
-            Self::Limit => "limit",
-            Self::Kind => "kind",
-            Self::Parent => "parent",
-            Self::Cycle => "cycle",
-        }
     }
 }
 
@@ -299,17 +287,6 @@ impl Final {
             (4, None, None, Some(rule)) => Some(Self::Invalid(rule)),
             (5, None, None, None) => Some(Self::FileMissing),
             _ => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Applied { .. } => "applied",
-            Self::Conflict => "conflict",
-            Self::Gone => "gone",
-            Self::Denied => "denied",
-            Self::Invalid(_) => "invalid",
-            Self::FileMissing => "file_missing",
         }
     }
 }

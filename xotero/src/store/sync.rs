@@ -614,10 +614,7 @@ pub async fn read_note_text(
     let now = Millis::clock().never_before(state.time);
     Ok(Answer::Found((
         now,
-        format!(
-            r#"{{"epoch":"{}","version":"{version}","number":{number},"text":{text}}}"#,
-            state.epoch
-        ),
+        feed::note_text(state.epoch, version, number, &text),
     )))
 }
 

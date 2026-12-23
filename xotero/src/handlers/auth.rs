@@ -15,9 +15,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::domain::{
     AccessToken, AuthorizationCode, CodeVerifier, DeviceToken, InvitationToken, RefreshToken,
-    DELETE_COPY,
 };
-use crate::error::database_failure;
+use crate::error::{database_failure, Problem};
 use crate::http::routes::{self, Id};
 use crate::store::{self, Holder, Pair, Renewal};
 use crate::{password, AppState};
@@ -32,18 +31,35 @@ static VERIFIERS: LazyLock<Semaphore> = LazyLock::new(|| {
 pub(crate) const VERIFIER_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LoginRequest {
     username: String,
     password: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     remember: bool,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct RefreshRequest {
+    #[cfg_attr(test, ts(type = "RefreshToken"))]
     refresh_token: String,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Tokens<'a> {
+    #[cfg_attr(test, ts(type = "AccessToken"))]
+    access_token: &'a str,
+    access_token_expires_in: i64,
+    #[cfg_attr(test, ts(type = "RefreshToken"))]
+    refresh_token: &'a str,
+    refresh_token_expires_in: i64,
+    remember: bool,
 }
 
 #[derive(Deserialize)]
@@ -106,13 +122,13 @@ fn new_pair() -> std::io::Result<Pair> {
 }
 
 fn issued(pair: &Pair, lifetimes: &store::Lifetimes) -> Response {
-    Json(json!({
-        "accessToken": pair.access.as_str(),
-        "accessTokenExpiresIn": lifetimes.access,
-        "refreshToken": pair.refresh.as_str(),
-        "refreshTokenExpiresIn": lifetimes.refresh,
-        "remember": lifetimes.remember,
-    }))
+    Json(Tokens {
+        access_token: pair.access.as_str(),
+        access_token_expires_in: lifetimes.access,
+        refresh_token: pair.refresh.as_str(),
+        refresh_token_expires_in: lifetimes.refresh,
+        remember: lifetimes.remember,
+    })
     .into_response()
 }
 
@@ -224,11 +240,11 @@ pub(crate) async fn refresh(
         Ok(Renewal::Renewed(lifetimes)) => issued(&pair, &lifetimes),
         Ok(Renewal::Racing) => error(StatusCode::CONFLICT, "Refresh token already used"),
         Ok(Renewal::Refused) => refresh_refused(),
-        Ok(Renewal::DeleteCopy) => (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Invalid refresh token", "code": DELETE_COPY })),
-        )
-            .into_response(),
+        Ok(Renewal::DeleteCopy) => {
+            let mut body = json!(Problem::DeleteCopy);
+            body["error"] = json!("Invalid refresh token");
+            (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+        }
         Err(error) => failure("refresh session", &error),
     }
 }
@@ -285,20 +301,19 @@ fn grant_error(code: &str) -> Response {
     error(StatusCode::BAD_REQUEST, code)
 }
 
+pub(crate) const GRANT: [&str; 4] = ["grant_type", "code", "code_verifier", "redirect_uri"];
+
 pub(crate) async fn token(State(state): State<AppState>, body: Bytes) -> Response {
     let Some(fields) = form_fields(&body) else {
         return grant_error("invalid_request");
     };
-    match fields.get("grant_type").map(String::as_str) {
+    let [grant_type, code, verifier, redirect_uri] = GRANT.map(|name| fields.get(name));
+    match grant_type.map(String::as_str) {
         Some("authorization_code") => {}
         Some(_) => return grant_error("unsupported_grant_type"),
         None => return grant_error("invalid_request"),
     }
-    let (Some(code), Some(verifier), Some(redirect_uri)) = (
-        fields.get("code"),
-        fields.get("code_verifier"),
-        fields.get("redirect_uri"),
-    ) else {
+    let (Some(code), Some(verifier), Some(redirect_uri)) = (code, verifier, redirect_uri) else {
         return grant_error("invalid_request");
     };
     let (Some(code), Some(verifier)) = (

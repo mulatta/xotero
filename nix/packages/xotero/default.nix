@@ -13,6 +13,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../../../Cargo.lock
       ../../../Cargo.toml
+      ../../../client/src/api/generated.ts
       ../../../integration/Cargo.toml
       ../../../xotero/Cargo.toml
       ../../../xotero/migrations

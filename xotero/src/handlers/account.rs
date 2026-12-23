@@ -18,20 +18,24 @@ use crate::store::{self, Holder, PasswordChange, Revocation, Verification, Withd
 use crate::AppState;
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
-enum Copy {
+pub(crate) enum Copy {
     Delete,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ending {
+    #[cfg_attr(test, ts(optional))]
     copy: Option<Copy>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ChangeRequest {
+pub(crate) struct ChangeRequest {
     current_password: String,
     new_password: String,
 }

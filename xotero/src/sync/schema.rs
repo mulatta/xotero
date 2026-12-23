@@ -1,5 +1,5 @@
 use super::model::{
-    Creator, Kind, Rule, Value, MAX_CREATORS, MAX_CREATORS_BYTES, MAX_NOTE, MAX_VALUE,
+    Creator, Kind, Rule, Value, MAX_CREATORS, MAX_CREATORS_BYTES, MAX_NOTE, MAX_VALUE, TEXT,
 };
 
 pub const ITEM_TYPES: [&str; 14] = [
@@ -58,7 +58,7 @@ const ANNOTATION_TEXT: [&str; 7] = [
 
 const COLLECTION_TEXT: [&str; 1] = ["name"];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Form {
     Text,
     ItemType,
@@ -66,19 +66,23 @@ pub enum Form {
     NoteText,
 }
 
+pub fn fields(kind: Kind) -> impl Iterator<Item = (&'static str, Form)> {
+    let (formed, text): (&[(&str, Form)], &[&str]) = match kind {
+        Kind::Item => (
+            &[("type", Form::ItemType), ("creators", Form::Creators)],
+            &ITEM_TEXT,
+        ),
+        Kind::Note => (&[(TEXT, Form::NoteText)], &[]),
+        Kind::Attachment => (&[], &ATTACHMENT_TEXT),
+        Kind::Annotation => (&[], &ANNOTATION_TEXT),
+        Kind::Collection => (&[], &COLLECTION_TEXT),
+    };
+    let text = text.iter().map(|name| (*name, Form::Text));
+    formed.iter().copied().chain(text)
+}
+
 pub fn form(kind: Kind, field: &str) -> Option<Form> {
-    let text = |fields: &[&str]| fields.contains(&field).then_some(Form::Text);
-    match kind {
-        Kind::Item => match field {
-            "type" => Some(Form::ItemType),
-            "creators" => Some(Form::Creators),
-            _ => text(&ITEM_TEXT),
-        },
-        Kind::Note => (field == super::model::TEXT).then_some(Form::NoteText),
-        Kind::Attachment => text(&ATTACHMENT_TEXT),
-        Kind::Annotation => text(&ANNOTATION_TEXT),
-        Kind::Collection => text(&COLLECTION_TEXT),
-    }
+    fields(kind).find_map(|(name, form)| (name == field).then_some(form))
 }
 
 pub fn bytes(form: Form, value: &Value) -> Result<usize, Rule> {
