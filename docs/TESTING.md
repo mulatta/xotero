@@ -295,7 +295,7 @@ together. Its type `Rules` has one field for each rule, so that a variant of
 the model can switch one rule off. `rules.rs` holds a table with every field.
 A rule of the server names the integration tests that are there to fail when
 the server drops the rule. A rule of the client is marked as such and waits
-for task 1202. The table has 21 rules of the server and 28 of the client.
+for task 1202. The table has 21 rules of the server and 31 of the client.
 
 A test in `rules.rs` reads the type `Rules` from the spec. It fails when the
 spec has a rule that the table lacks, when the table has a rule that the spec

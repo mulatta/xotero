@@ -147,7 +147,8 @@ and a note whose text the feed leaves out. It states thirteen properties.
 - A copy is complete up to its number.
 - A client never shows less than a saved change of its own, unless a restore or a purge
   undid that change.
-- A copy holds the text of a large note that its own client wrote.
+- A copy holds the text of a large note that its own client wrote, as long as the client
+  has kept that text.
 - A client that knows of a purge shows nothing else of the record, and no waiting edit
   of it.
 - No live record is inside a purged one.
@@ -182,6 +183,7 @@ these twenty-three and finds no violation.
 | `syncFamily` | a child created against the purge of its parent | 139,524 |
 | `syncFamilyMoved` | a child moved against the purge | 131,332 |
 | `syncFamilyCreation` | a child created in a record whose creation was put aside | 184,362 |
+| `syncMoveReplaced` | a move that another one replaces, with a creation put aside | 623,510 |
 | `syncNote` | the text of a large note after an edit | 98,308 |
 | `syncNotePurge` | the text after a purge | 173,764 |
 | `syncNoteRestore` | the text after a restore | 22,390 |
@@ -194,10 +196,10 @@ With repeats the model can deliver the answer to an old request for ever in plac
 one that the client waits for. That comes from the one place that the model has for an
 answer, not from a rule.
 
-Nine larger instances are sampled and not searched: `syncTwoEdits`,
+Ten larger instances are sampled and not searched: `syncTwoEdits`,
 `syncTwoEditsPages`, `syncRecordsTwoFields`, `syncCreationTwo`, `syncEqualTexts`,
-`syncReplace`, `syncParts`, `syncAsideTwo`, and `syncEverything`, which allows every
-case at once. A sample is 5,000 runs of 40 steps, and 10,000 for the last one.
+`syncReplace`, `syncParts`, `syncAsideTwo`, `syncRestorePages`, and `syncEverything`,
+which allows every case at once. A sample is 5,000 runs of 40 steps, and 10,000 for the last one.
 TLC searched five of them in full by hand, which takes four to seven minutes each:
 `syncTwoEdits` and `syncParts` with 2,194,982 states, `syncReplace` with 1,913,564,
 `syncCreationTwo` with 1,301,882 and `syncAsideTwo` with 5,106,698. A part that begins
@@ -231,13 +233,16 @@ command that builds on one put aside has to go with it. An edit of a text that t
 server never received is a conflict on the device. An answer that arrives after the
 purge of its record must not bring a value back.
 
-Extending the model found five rules that the API had left open and now states. The
+Extending the model found eight rules that the API had left open and now states. The
 model holds each one, and the instance without it breaks a property. A command also builds on the one
 that creates its record or the parent that it names. Commands that were put aside go
 out oldest first, and one that builds on another waits for its outcome. A client that
 learns of a purge shows no waiting edit of the record. A client keeps the text of a
 large note of its own when the feed delivers the entry without it. A creation or a move
-into a purged record is refused, and so is the purge of a record that has a child.
+into a purged record is refused, and so is the purge of a record that has a child. After
+a restore the first copy is shown until a page of the second ends at the `head` that it
+names. An edit that replaces another waits for what it builds on itself, and not for what
+the replaced one built on. A command put aside waits also for one in the outbox.
 
 The model forgets an outcome at any time after 91 days. The server forgets it at 91
 days exactly, which is one of the times that the model allows.

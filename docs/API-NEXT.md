@@ -311,8 +311,9 @@ know, and shows the text as expired.
   others go on. It may still have been applied, or the server may only have been ill.
   So the client sends a command that it put aside after `500` again alone at an interval.
   It sends every command that it put aside again after an update of either side, and
-  stores the outcome when it comes. It sends a command that builds on another one put
-  aside only after that one has its outcome.
+  stores the outcome when it comes. It sends such a command only after every command
+  that it builds on has its outcome or has expired, whether that one was put aside or is
+  in the outbox.
 - The client makes the id of a command from its clock, corrected by the difference to
   the server's clock that it saw at its last contact. It shows the age of the oldest edit
   that has no outcome yet, sent or not, and warns the user before one expires. It takes
@@ -418,8 +419,8 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   of any size with its version, its number and the epoch. The request names no epoch.
   The client stores the text only if the copy still holds that version of the cell
   in that epoch, and asks again otherwise. The note cannot be edited until its text has
-  arrived. When the entry names a command of this client as the version, the client
-  stores the text of that command and does not ask for it.
+  arrived. When the entry names a command of this client as the version and the client
+  still has its text, it stores that text and does not ask for it.
 - A client that meets a kind of record or cell it does not know keeps it
   unread. After an update of the client it loads the library again.
 - A first load reads from `after=0`. The client shows the library when it has
@@ -444,7 +445,9 @@ reads it from `GET /v1/libraries`. A client does this:
 1. It keeps its outbox as it is. The ids and the bases stay valid, because a
    version is never given twice.
 2. It loads the library from 0 into a second copy. It shows the first copy with
-   its own edits until the second has reached the `head` of its first page.
+   its own edits until a page of the second ends at the `head` that the page names.
+   A page leaves out a cell that changed again later, so a second copy that ends below
+   that `head` can lack a value that the first copy shows.
 3. It sends its outbox. The user can edit during all of this.
 
 A client whose cursor is above `head` in the same epoch has met a restore
