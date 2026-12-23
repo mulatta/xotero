@@ -1,0 +1,943 @@
+import { call, type Result, type Server } from "../api/call.ts";
+import {
+  type AccessToken,
+  type Calls,
+  type CommandId,
+  type LibraryId,
+  limits,
+  type RecordId,
+  type RefreshToken,
+  type Rule,
+  type Tokens,
+} from "../api/generated.ts";
+import type { Base, Drafted, Many } from "../core/command.ts";
+import { sweep } from "../core/copy.ts";
+import { type Committed, type Life, type Look, type Notice, openDb } from "../core/db.ts";
+import { type LocalLibrary, localLibrary } from "../core/ids.ts";
+import { later } from "../core/later.ts";
+import { add, BrokenDraft, dismiss, type Fate, retryAside } from "../core/log.ts";
+import { type Answer, answer, concerns, type Orders, type Question } from "../core/read.ts";
+import { NewerSchema } from "../core/schema.ts";
+import {
+  after401,
+  keepSession,
+  type Losses,
+  leave,
+  losses,
+  type Session,
+  session,
+} from "../core/session.ts";
+import {
+  type Call,
+  type Exchange,
+  fresh,
+  type Lane,
+  lanes,
+  learn,
+  type Memory,
+  next,
+  type Signal,
+  type Step,
+} from "../core/sync.ts";
+import type { DeviceMs, Moment, SteadyMs } from "../core/time.ts";
+import { choose } from "../core/upload.ts";
+import { project } from "../core/view.ts";
+import { type AccountDir, type Bytes, erase, isFull, type Place, take } from "./disk.ts";
+
+export interface Build {
+  readonly name: string;
+  readonly began: number;
+}
+
+export interface At {
+  readonly term: number;
+  readonly count: number;
+}
+
+export type Unsaved =
+  | {
+      readonly saved: false;
+      readonly why: "disk full" | "signing out" | "another copy" | "another build";
+    }
+  | { readonly saved: false; readonly why: "broken"; readonly id: CommandId; readonly rule: Rule };
+
+export type Saved = { readonly saved: true; readonly fates: readonly Fate[] } | Unsaved;
+
+export type Attached =
+  | { readonly saved: true }
+  | Exclude<Unsaved, { why: "broken" }>
+  | { readonly saved: false; readonly why: "empty" | "too large" };
+
+export interface Asks {
+  ask: { question: Question; after: number | null };
+  edit: { library: LibraryId; drafts: Many<Drafted>; settles: readonly CommandId[] };
+  attach: { library: LibraryId; attachment: RecordId; base: Base; file: File };
+  dismiss: { kept: Losses };
+  losses: Record<never, never>;
+  leave: { accepted: Losses };
+  login: { tokens: Tokens; at: DeviceMs };
+}
+
+export interface Replies {
+  ask: { readonly answer: Answer<Question> } | "same";
+  edit: Saved;
+  attach: Attached;
+  dismiss: null;
+  losses: Losses;
+  leave: Losses;
+  login: null;
+}
+
+export type Ask = { [D in keyof Asks]: { do: D } & Asks[D] }[keyof Asks];
+
+export type Refused = "another copy" | "another build" | "signing out";
+
+export type Message = { readonly tab: string; readonly build: Build } & (
+  | { readonly is: "asked"; readonly id: string; readonly life: Life | null; readonly ask: Ask }
+  | {
+      readonly is: "answered";
+      readonly id: string;
+      readonly life: Life;
+      readonly reply: Replies[Ask["do"]];
+    }
+  | { readonly is: "refused"; readonly id: string; readonly why: Refused }
+  | { readonly is: "failed"; readonly id: string; readonly why: string }
+  | { readonly is: "owner"; readonly at: At }
+  | { readonly is: "wanted" }
+  | { readonly is: "gone"; readonly life: Life; readonly everywhere: boolean }
+);
+
+type Body = Message extends infer M
+  ? M extends Message
+    ? Omit<M, "tab" | "build">
+    : never
+  : never;
+type Post = (body: Body) => void;
+
+export interface Around {
+  readonly visible: boolean;
+  readonly online: boolean;
+  readonly phone: boolean;
+}
+
+export interface Start {
+  readonly who: { readonly account: AccountDir } | { readonly tokens: Tokens };
+  readonly origin: string;
+  readonly tab: string;
+  readonly build: Build;
+}
+
+export type Order =
+  | { readonly do: "start"; readonly start: Start; readonly around: Around }
+  | { readonly do: "look"; readonly around: Around }
+  | { readonly do: "close" };
+
+export type Word =
+  | { readonly is: "ready"; readonly channel: string; readonly stored: boolean }
+  | { readonly is: "failed"; readonly why: string }
+  | { readonly is: "old" }
+  | { readonly is: "gone" };
+
+export interface Port {
+  onmessage: ((event: MessageEvent<Order>) => unknown) | null;
+  postMessage(word: Word): void;
+  close(): void;
+}
+
+const BEAT = 5_000;
+const ORDER_AGAIN = 500;
+const LISTS = 4;
+const SLICE = 100;
+const RETRY = 60_000;
+const LOGOUT = 5_000;
+const ANSWER = 300_000;
+const LONGEST = 2_147_483_647;
+const none: Session = { state: "none" };
+
+const dismissFiles = later("upload.dismiss");
+
+const text = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
+
+const moment = (): Moment => ({
+  device: Date.now() as DeviceMs,
+  steady: performance.now() as SteadyMs,
+  chance: Math.random(),
+});
+
+const sessionOf = (tokens: Tokens, at: number) =>
+  ({
+    state: "live",
+    access: tokens.accessToken,
+    refresh: tokens.refreshToken,
+    until: (at + tokens.accessTokenExpiresIn * 1000) as DeviceMs,
+  }) satisfies Session;
+
+function localOf(look: Look, library: LibraryId): LocalLibrary {
+  const local = localLibrary(look, library);
+  if (local === undefined) {
+    throw new Error(`the library ${library} is not on this device`);
+  }
+  return local;
+}
+
+export function saved(outcome: Committed<readonly Fate[]> | Unsaved): Saved {
+  return "saved" in outcome ? outcome : { saved: true, fates: outcome.value };
+}
+
+async function post(
+  { form, sha256 }: Extract<Call, { route: "bucket" }>,
+  bytes: Bytes,
+  signal: AbortSignal,
+): Promise<Extract<Exchange, { to: "upload" }>["reply"]> {
+  const file = await bytes.get(sha256);
+  if (file === null) {
+    throw new Error(`the bytes of ${sha256} are not on this device`);
+  }
+  const body = new FormData();
+  for (const [name, value] of Object.entries(form.fields)) {
+    body.append(name, value);
+  }
+  body.append("file", file);
+  try {
+    const { ok, status } = await fetch(form.url, {
+      method: "POST",
+      body,
+      signal,
+      credentials: "omit",
+      redirect: "error",
+    });
+    return ok ? { kind: "posted" } : { kind: "refused", status, problem: null, retryAfter: null };
+  } catch {
+    return { kind: "unanswered" };
+  }
+}
+
+function replyOf<A>(result: Result<A>) {
+  if (result.ok) {
+    return { kind: "answer", answer: result.answer, date: result.headers.get("Date") } as const;
+  }
+  if (result.failure.kind === "refused") {
+    const { status, problem, retryAfter } = result.failure;
+    return { kind: "refused", status, problem, retryAfter } as const;
+  }
+  return { kind: "unanswered" } as const;
+}
+
+export interface Line {
+  readonly origin: string;
+  readonly bytes: Bytes;
+  readonly signal: AbortSignal;
+  token(): AccessToken | null;
+}
+
+export function send(
+  step: Committed<Step>,
+  line: Line,
+): Promise<Exchange> | { wait: number | null } {
+  if ("wait" in step.value) {
+    return step.value;
+  }
+  const { call: asked } = step.value;
+  let sent = Date.now();
+  const exchange = (to: string, reply: unknown) =>
+    ({ to, call: asked, reply, sent, received: Date.now() }) as Exchange;
+  if (asked.route === "bucket") {
+    return post(asked, line.bytes, line.signal).then((reply) => exchange("upload", reply));
+  }
+  const signal = AbortSignal.any([line.signal, AbortSignal.timeout(ANSWER)]);
+  const to = "upload" in asked ? "upload" : asked.route;
+  const ask = async (): Promise<Exchange> => {
+    const token = line.token();
+    sent = Date.now();
+    const server: Server = { origin: line.origin, token };
+    const request = asked.request as Calls[typeof asked.route]["request"];
+    const reply = replyOf(await call(server, asked.route, request, signal));
+    const newer = line.token() !== null && line.token() !== token;
+    if (reply.kind === "refused" && reply.status === 401 && reply.problem === null && newer) {
+      return ask();
+    }
+    return exchange(to, reply);
+  };
+  return ask();
+}
+
+interface Setting {
+  readonly origin: string;
+  readonly build: Build;
+  readonly account: AccountDir | null;
+  readonly post: Post;
+  around(): Around;
+}
+
+export interface Owner {
+  readonly resumes: boolean;
+  readonly ended: Promise<"released" | "erased">;
+  hear(message: Extract<Message, { is: "asked" }>): void;
+  look(): void;
+  release(): void;
+  drop(): void;
+}
+
+interface Track {
+  readonly lane: Lane;
+  memory: Memory;
+  busy: boolean;
+  again: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+function own(place: Place, { origin, build, account, post, around }: Setting): Owner {
+  const db = openDb(place.driver, project);
+  const stop = new AbortController();
+  const ended = Promise.withResolvers<"released" | "erased">();
+  const isDone = () => stop.signal.aborted;
+  let leaving = false;
+  let released = false;
+
+  const { value: term } = db.change((tx) => {
+    const known = (key: string) =>
+      tx.one<{ value: unknown }>("select value from meta where key = ?", key)?.value;
+    const keep = (key: string, value: string | number) =>
+      tx.run(
+        "insert into meta(key, value) values(?, ?) on conflict do update set value = excluded.value",
+        key,
+        value,
+      );
+    const mine = Number(known("term") ?? 0) + 1;
+    keep("term", mine);
+    if (known("build") !== build.name) {
+      keep("build", build.name);
+      retryAside(tx);
+    }
+    return mine;
+  });
+
+  let count = 0;
+  let last: Notice | null = null;
+  const orders: Orders = new Map();
+  let ordered = Number.NEGATIVE_INFINITY;
+  let ordering = false;
+  const announce = () => post({ is: "owner", at: { term, count } });
+  const tell = (notice: Notice | null) => {
+    if (notice !== null && !notice.state && notice.changes.size === 0) {
+      return;
+    }
+    if (notice !== null && notice.changes.size > 0 && !ordering) {
+      const wait = ordered + ORDER_AGAIN - performance.now();
+      if (wait <= 0) {
+        forgetOrders();
+      } else {
+        ordering = true;
+        setTimeout(() => {
+          ordering = false;
+          if (!isDone()) {
+            forgetOrders();
+            tell(null);
+          }
+        }, wait);
+      }
+    }
+    count += 1;
+    last = notice;
+    announce();
+  };
+  const forgetOrders = () => {
+    orders.clear();
+    ordered = performance.now();
+  };
+
+  let persistent = false;
+  let online = around().online;
+  let tooOld = false;
+  let diskFull = false;
+  const tellState = () => tell({ commit: db.commits, changes: new Map(), state: true });
+  const beat = async () => {
+    announce();
+    const now = (await navigator.storage?.persisted?.()) ?? false;
+    if (now !== persistent && !isDone()) {
+      persistent = now;
+      tellState();
+    }
+  };
+  const beats = setInterval(() => void beat(), BEAT);
+  void beat();
+
+  const kept = <T>(committed: Committed<T>): Committed<T> => {
+    tell(committed.notice);
+    if (diskFull) {
+      diskFull = false;
+      tellState();
+    }
+    wake();
+    return committed;
+  };
+  const noteFull = (failure: unknown) => {
+    if (!isFull(failure)) {
+      return false;
+    }
+    if (!diskFull) {
+      diskFull = true;
+      tellState();
+    }
+    return true;
+  };
+
+  const complain = (failure: unknown) => {
+    if (!noteFull(failure)) {
+      console.error(failure);
+    }
+  };
+
+  const tracks = new Map<string, Track>();
+  const live = () => {
+    const held = db.look(session);
+    return held.state === "live" ? held : null;
+  };
+  const line: Line = {
+    origin,
+    bytes: place.bytes,
+    signal: stop.signal,
+    token: () => (isDone() ? null : (live()?.access ?? null)),
+  };
+  const wake = () => {
+    waking ??= setTimeout(runAll, 0);
+  };
+  let waking: ReturnType<typeof setTimeout> | undefined;
+  const runAll = () => {
+    waking = undefined;
+    if (isDone() || tooOld) {
+      return;
+    }
+    const held = live();
+    if (held === null || held.refresh === refreshing) {
+      return;
+    }
+    let due: Lane[] = [];
+    try {
+      due = lanes(db);
+    } catch (failure) {
+      complain(failure);
+    }
+    for (const lane of due) {
+      const key = "library" in lane ? `${lane.of} ${lane.library}` : lane.of;
+      const track = tracks.get(key) ?? { lane, memory: fresh, busy: false, again: false };
+      tracks.set(key, track);
+      if (!track.busy) {
+        void run(track);
+      }
+    }
+    sweepAll();
+  };
+  const run = async (track: Track) => {
+    const wakeAfter = (wait: number) => {
+      track.timer = setTimeout(runAll, Math.min(wait, LONGEST));
+    };
+    clearTimeout(track.timer);
+    track.busy = true;
+    try {
+      const step = next(db, track.lane, track.memory, moment());
+      tell(step.notice);
+      const sent = send(step, line);
+      if (!(sent instanceof Promise)) {
+        track.busy = false;
+        if (sent.wait !== null) {
+          wakeAfter(sent.wait);
+        }
+        return;
+      }
+      const exchange = await sent;
+      if (isDone()) {
+        return;
+      }
+      const learnt = learn(db, exchange, track.memory, moment());
+      const { memory, signal } = learnt.value;
+      track.memory = track.again ? fresh : memory;
+      track.again = false;
+      track.busy = false;
+      heed(signal);
+      kept(learnt);
+    } catch (failure) {
+      track.busy = false;
+      if (isDone()) {
+        return;
+      }
+      complain(failure);
+      wakeAfter(RETRY);
+    }
+  };
+  const stopTooOld = () => {
+    tooOld = true;
+    tellState();
+  };
+  const heed = (signal: Signal | null) => {
+    if (signal === "refresh") {
+      void refresh();
+    } else if (signal === "erase") {
+      expel();
+    } else if (signal === "too old") {
+      stopTooOld();
+    } else if (signal === "ask libraries") {
+      const track = tracks.get("libraries");
+      if (track?.busy) {
+        track.again = true;
+      } else if (track !== undefined) {
+        track.memory = fresh;
+      }
+    }
+  };
+
+  let refreshing: RefreshToken | null = null;
+  let hurry = () => {};
+  const keep = (now: Session) => kept(db.change((tx) => keepSession(tx, now)));
+  const pause = (wait: number) =>
+    new Promise<void>((resolve) => {
+      hurry = resolve;
+      setTimeout(resolve, wait);
+    });
+  const refresh = async () => {
+    const token = live()?.refresh ?? null;
+    if (token === null || token === refreshing) {
+      return;
+    }
+    refreshing = token;
+    const isCurrent = () => !isDone() && !tooOld && live()?.refresh === token;
+    const body = { refreshToken: token };
+    let result: Result<Tokens> | null = null;
+    for (let misses = 0; isCurrent(); misses += 1) {
+      result ??= await call({ origin, token: null }, "refresh", { body }, stop.signal);
+      if (!isCurrent()) {
+        break;
+      }
+      const refusal = !result.ok && result.failure.kind === "refused" ? result.failure : null;
+      try {
+        if (result.ok) {
+          keep(sessionOf(result.answer, Date.now()));
+        } else if (refusal?.status === 401 && after401(refusal.problem, none) === "erase") {
+          expel();
+        } else if (refusal?.status === 401 || refusal?.status === 409) {
+          keep({ state: "ended" });
+        } else if (refusal?.status === 426) {
+          stopTooOld();
+        } else {
+          result = null;
+          await pause(Math.min(1_000 * 2 ** misses, RETRY) * (1 + Math.random()));
+        }
+      } catch (failure) {
+        complain(failure);
+        await pause(BEAT);
+      }
+    }
+    if (refreshing === token) {
+      refreshing = null;
+    }
+  };
+
+  let slice = SLICE;
+  let sweeping = false;
+  const sweepAll = (rest = 0) => {
+    if (sweeping) {
+      return;
+    }
+    sweeping = true;
+    setTimeout(() => {
+      sweeping = false;
+      if (isDone()) {
+        return;
+      }
+      try {
+        const from = performance.now();
+        const { value: isMore, notice } = db.change((tx) => sweep(tx, slice));
+        const took = performance.now() - from;
+        if (took > 100) {
+          slice = Math.max(1, Math.floor(slice / 2));
+        }
+        tell(notice);
+        if (isMore) {
+          sweepAll(took);
+        }
+      } catch (failure) {
+        complain(failure);
+      }
+    }, rest);
+  };
+
+  const release = () => {
+    if (leaving || released) {
+      return;
+    }
+    end();
+    ended.resolve("released");
+  };
+  const end = () => {
+    released = true;
+    stop.abort();
+    clearInterval(beats);
+    place.release();
+  };
+  const depart = async (everywhere: boolean) => {
+    if (leaving || released) {
+      return;
+    }
+    leaving = true;
+    tell(null);
+    stop.abort();
+    const held = live();
+    if (held !== null) {
+      const body = { refreshToken: held.refresh };
+      await call({ origin, token: null }, "logout", { body }, AbortSignal.timeout(LOGOUT));
+    }
+    end();
+    try {
+      if (account !== null) {
+        await erase(account);
+      }
+    } catch (failure) {
+      console.error(failure);
+      ended.resolve("released");
+      return;
+    }
+    post({ is: "gone", life: db.life, everywhere });
+    ended.resolve("erased");
+  };
+  const expel = () => {
+    db.change((tx) => leave(tx, "all"));
+    void depart(false);
+  };
+
+  const answered = async (ask: Ask): Promise<Replies[Ask["do"]] | undefined> => {
+    switch (ask.do) {
+      case "ask": {
+        if (last !== null && ask.after === count && !concerns(ask.question, last)) {
+          return "same";
+        }
+        const stored = account !== null;
+        const now = Date.now() as DeviceMs;
+        const found = { now, stored, persistent, online, tooOld, diskFull };
+        const value: Answer<Question> = db.look((look) =>
+          answer(look, ask.question, orders, found),
+        );
+        for (const list of [...orders.keys()].slice(0, -LISTS)) {
+          orders.delete(list);
+        }
+        return { answer: value };
+      }
+      case "edit":
+        return saved(edited(ask));
+      case "attach":
+        return attached(ask);
+      case "dismiss":
+        kept(
+          db.change((tx) => {
+            dismiss(tx, ask.kept.edits);
+            if (ask.kept.files.length > 0) {
+              dismissFiles(tx, ask.kept.files);
+            }
+          }),
+        );
+        return null;
+      case "losses":
+        return db.look(losses);
+      case "leave": {
+        const { value } = db.change((tx) => leave(tx, ask.accepted));
+        if (value !== "leaving") {
+          return value;
+        }
+        void depart(true);
+        return undefined;
+      }
+      case "login": {
+        const held = live();
+        const given = sessionOf(ask.tokens, ask.at);
+        if (held === null || held.until < given.until) {
+          keep(given);
+        }
+        return null;
+      }
+    }
+  };
+  const edited = (ask: Extract<Ask, { do: "edit" }>): Committed<Fate[]> | Unsaved => {
+    try {
+      return kept(
+        db.change((tx) => add(tx, localOf(tx, ask.library), ask.drafts, [...ask.settles])),
+      );
+    } catch (failure) {
+      if (failure instanceof BrokenDraft) {
+        return { saved: false, why: "broken", id: failure.id, rule: failure.rule };
+      }
+      if (noteFull(failure)) {
+        return { saved: false, why: "disk full" };
+      }
+      throw failure;
+    }
+  };
+  const attached = async (ask: Extract<Ask, { do: "attach" }>): Promise<Attached | undefined> => {
+    const { library, attachment, base, file } = ask;
+    if (file.size === 0) {
+      return { saved: false, why: "empty" };
+    }
+    if (file.size > limits.fileBytes) {
+      return { saved: false, why: "too large" };
+    }
+    try {
+      const stored = await place.bytes.put(file);
+      if (leaving) {
+        return { saved: false, why: "signing out" };
+      }
+      if (released) {
+        return undefined;
+      }
+      const { name: filename, type: contentType } = file;
+      kept(
+        db.change((tx) =>
+          choose(tx, {
+            library: localOf(tx, library),
+            attachment,
+            base,
+            file: stored,
+            filename,
+            contentType,
+          }),
+        ),
+      );
+      return { saved: true };
+    } catch (failure) {
+      if (noteFull(failure)) {
+        return { saved: false, why: "disk full" };
+      }
+      throw failure;
+    }
+  };
+
+  const busy = new Set<string>();
+  const hear = async ({ id, life, ask }: Extract<Message, { is: "asked" }>) => {
+    if (released && !leaving) {
+      return;
+    }
+    if (life === null ? ask.do !== "ask" && ask.do !== "login" : life !== db.life) {
+      post({ is: "refused", id, why: "another copy" });
+      return;
+    }
+    if (leaving) {
+      if (ask.do !== "leave" && life !== null) {
+        post({ is: "refused", id, why: "signing out" });
+      }
+      return;
+    }
+    if (busy.has(id)) {
+      return;
+    }
+    busy.add(id);
+    try {
+      const reply = await answered(ask);
+      if (reply !== undefined) {
+        post({ is: "answered", id, life: db.life, reply });
+      }
+    } catch (failure) {
+      if (!released) {
+        post({ is: "failed", id, why: text(failure) });
+      }
+    } finally {
+      busy.delete(id);
+    }
+  };
+
+  const resumes =
+    db.look((look) => look.one("select 1 from meta where key = 'erase'")) !== undefined;
+  if (resumes) {
+    void depart(false);
+  } else {
+    wake();
+  }
+  return {
+    resumes,
+    ended: ended.promise,
+    hear: (message) => void hear(message),
+    look: () => {
+      if (isDone() || online === around().online) {
+        return;
+      }
+      online = around().online;
+      if (online) {
+        for (const track of tracks.values()) {
+          track.memory = { ...track.memory, until: 0 as SteadyMs };
+        }
+        heed("ask libraries");
+        hurry();
+        wake();
+      }
+      tellState();
+    },
+    release,
+    drop: () => void depart(false),
+  };
+}
+
+async function accountOf(origin: string, { accessToken }: Tokens): Promise<AccountDir> {
+  const result = await call({ origin, token: accessToken }, "libraries", {});
+  if (!result.ok) {
+    throw new Error("the server did not list the libraries", { cause: result.failure });
+  }
+  const home = result.answer.libraries.find(({ kind }) => kind === "personal");
+  if (home === undefined) {
+    throw new Error("the account has no library of its own");
+  }
+  return home.id as string as AccountDir;
+}
+
+export function start(port: Port): void {
+  let isClosed = false;
+  let isStored = true;
+  let around: Around = { visible: false, online: true, phone: false };
+  let owner: Owner | null = null;
+  let queued: AbortController | null = null;
+  let looked = () => {};
+  let want = () => {};
+  const isAway = () => isStored && around.phone && !around.visible;
+  const leaveQueue = () => {
+    queued?.abort();
+    queued = null;
+  };
+  const close = () => {
+    isClosed = true;
+    owner?.release();
+    leaveQueue();
+    looked();
+  };
+
+  const begin = async ({ who, origin, tab, build }: Start) => {
+    const account = "account" in who ? who.account : await accountOf(origin, who.tokens);
+    isStored = "account" in who || who.tokens.remember;
+    const shared = new BroadcastChannel(`xotero:${account}`);
+    const channel = isStored ? shared : new BroadcastChannel(`xotero:${account}:${tab}`);
+    const post: Post = (body) => {
+      const message = { ...body, tab, build } as Message;
+      channel.postMessage(message);
+      if (channel !== shared && message.is === "gone" && message.everywhere) {
+        shared.postMessage(message);
+      }
+    };
+    const setting = {
+      origin,
+      build,
+      account: isStored ? account : null,
+      post,
+      around: () => around,
+    };
+    const hear = ({ data: message }: MessageEvent<Message>) => {
+      if (message.build.name !== build.name) {
+        if (message.build.began > build.began) {
+          port.postMessage({ is: "old" });
+          close();
+        } else if (message.is === "asked" && owner !== null) {
+          post({ is: "refused", id: message.id, why: "another build" });
+        }
+      } else if (message.is === "asked") {
+        owner?.hear(message);
+      } else if (message.is === "wanted" && !around.visible) {
+        owner?.release();
+        leaveQueue();
+      } else if (message.is === "owner" && message.at.count === 0) {
+        want();
+      }
+    };
+    const hold = async () => {
+      const place = isStored ? await take(account, makes) : await take(null);
+      if (place === null) {
+        isClosed = true;
+        port.postMessage({ is: "gone" });
+        return;
+      }
+      try {
+        owner = own(place, setting);
+      } catch (failure) {
+        place.release();
+        if (failure instanceof NewerSchema) {
+          isClosed = true;
+          port.postMessage({ is: "old" });
+          return;
+        }
+        throw failure;
+      }
+      makes &&= owner.resumes;
+      if (isClosed || isAway()) {
+        owner.release();
+      }
+      const how = await owner.ended;
+      owner = null;
+      if (how === "erased" && !makes) {
+        isClosed = true;
+        port.postMessage({ is: "gone" });
+      }
+    };
+    let makes = "tokens" in who;
+
+    channel.onmessage = hear;
+    if (!isStored) {
+      shared.onmessage = ({ data: message }: MessageEvent<Message>) => {
+        if (message.is === "gone" && message.everywhere) {
+          owner?.drop();
+        }
+      };
+    }
+    port.postMessage({ is: "ready", channel: channel.name, stored: isStored });
+    want = () => {
+      if (around.visible && owner === null && !isClosed) {
+        post({ is: "wanted" });
+      }
+    };
+    want();
+    while (!isClosed) {
+      if (isAway()) {
+        await new Promise<void>((resolve) => {
+          looked = resolve;
+        });
+        continue;
+      }
+      const queue = new AbortController();
+      queued = queue;
+      try {
+        const { signal } = queue;
+        if (!isStored) {
+          await hold();
+          break;
+        }
+        await navigator.locks.request(`xotero:${account}`, { signal }, async () => {
+          queued = null;
+          await hold();
+        });
+      } catch (failure) {
+        if (!queue.signal.aborted) {
+          console.error(failure);
+          port.postMessage({ is: "failed", why: text(failure) });
+          await new Promise((resolve) => setTimeout(resolve, BEAT));
+        }
+      }
+    }
+    channel.close();
+    shared.close();
+    port.close();
+  };
+
+  port.onmessage = ({ data: order }) => {
+    if (order.do === "close") {
+      close();
+      return;
+    }
+    around = order.around;
+    if (order.do === "start") {
+      begin(order.start).catch((failure) => port.postMessage({ is: "failed", why: text(failure) }));
+      return;
+    }
+    if (isAway()) {
+      owner?.release();
+      leaveQueue();
+    }
+    looked();
+    want();
+    owner?.look();
+  };
+}
+
+if ("importScripts" in globalThis) {
+  start(globalThis as unknown as Port);
+}

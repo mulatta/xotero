@@ -1,0 +1,342 @@
+import { vi } from "vitest";
+import type { AccessToken, RefreshToken, Tokens } from "../src/api/generated.ts";
+import type { Driver } from "../src/core/db.ts";
+import type { AccountDir, Bytes, Place } from "../src/host/disk.ts";
+import type { Build, Message, Order, Port, Word } from "../src/host/owner.ts";
+import type { Client } from "../src/host/tab.ts";
+import { epoch, home, settings } from "./canned.ts";
+import { type TestDriver, testDriver } from "./driver.ts";
+
+export const account = home as string as AccountDir;
+export const origin = "https://api.example";
+
+const { setImmediate: turn } = globalThis as unknown as {
+  setImmediate(work: (nothing: void) => void): void;
+};
+
+export async function settled(turns = 30): Promise<void> {
+  for (let left = turns; left > 0; left -= 1) {
+    if (vi.isFakeTimers()) {
+      vi.advanceTimersByTime(0);
+    }
+    await new Promise((resolve) => turn(resolve));
+  }
+}
+
+export async function pass(ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= 250) {
+    await vi.advanceTimersByTimeAsync(Math.min(left, 250));
+    await settled(5);
+  }
+  await settled();
+}
+
+export async function until(holds: () => boolean, ms = 10_000): Promise<void> {
+  await settled();
+  for (let left = ms; !holds(); left -= 250) {
+    if (left <= 0) {
+      throw new Error(`it did not come true: ${holds}`);
+    }
+    await pass(250);
+  }
+}
+
+const accounts = new Map<AccountDir, { driver: TestDriver; held: boolean }>();
+let inMemory = 0;
+
+export const disk = {
+  accounts,
+  erased: [] as AccountDir[],
+  full: false,
+  newer: false,
+  locked: 0,
+  get inMemory() {
+    return inMemory;
+  },
+  module: {
+    isFull: (failure: unknown) => failure instanceof Error && failure.message === "disk full",
+    take: async (name: AccountDir | null, make = false): Promise<Place | null> => {
+      if (disk.locked > 0) {
+        disk.locked -= 1;
+        throw new Error("a file is locked");
+      }
+      if (name === null) {
+        inMemory += 1;
+        const driver = testDriver();
+        return { driver, bytes, release: () => driver.close() };
+      }
+      const known = accounts.get(name);
+      if (known?.held) {
+        throw new Error("two owners hold one database");
+      }
+      if (known === undefined && !make) {
+        return null;
+      }
+      const kept = { driver: known?.driver.reopen() ?? testDriver(), held: true };
+      accounts.set(name, kept);
+      return {
+        driver: filling(kept.driver),
+        bytes,
+        release: () => {
+          kept.held = false;
+        },
+      };
+    },
+    erase: async (name: AccountDir) => {
+      if (accounts.get(name)?.held) {
+        throw new Error("an owner holds the database");
+      }
+      accounts.delete(name);
+      disk.erased.push(name);
+    },
+  },
+};
+
+const bytes: Bytes = {
+  put: async () => {
+    throw new Error("disk full");
+  },
+  get: async () => new Blob(["%PDF"]),
+  drop: async () => {},
+};
+
+function filling(driver: Driver): Driver {
+  if (disk.newer) {
+    driver.exec("pragma user_version = 99");
+  }
+  return {
+    ...driver,
+    transacting: () => driver.transacting(),
+    exec: (sql) => {
+      if (disk.full && sql === "commit") {
+        throw new Error("disk full");
+      }
+      driver.exec(sql);
+    },
+  };
+}
+
+export function rowsOf<R>(sql: string, name = account): R[] {
+  return (accounts.get(name)?.driver.prepare(sql).all([]) ?? []) as R[];
+}
+
+export const tokens = (n: number, remember = true): Tokens => ({
+  accessToken: `xoa${String(n).padStart(64, "0")}` as AccessToken,
+  accessTokenExpiresIn: 600,
+  refreshToken: `xor${String(n).padStart(64, "0")}` as RefreshToken,
+  refreshTokenExpiresIn: 86_400,
+  remember,
+});
+
+export interface Asked {
+  readonly path: string;
+  readonly token: string | null;
+  readonly body: unknown;
+  readonly signal: AbortSignal | null;
+}
+
+type Respond = (asked: Asked) => Response | Promise<Response>;
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+export const refusal = (status: number, code?: string) => json(code ? { code } : {}, status);
+export const never = ({ signal }: Asked) =>
+  new Promise<Response>((_, reject) => {
+    signal?.addEventListener("abort", () => reject(new Error("aborted")));
+  });
+
+export const server = {
+  asked: [] as Asked[],
+  answers: {} as Record<string, Respond>,
+  of: (path: string) => server.asked.filter((asked) => asked.path.endsWith(path)),
+};
+
+const plain: Record<string, Respond> = {
+  libraries: () =>
+    json({
+      epoch,
+      libraries: [
+        {
+          id: home,
+          kind: "personal",
+          group: null,
+          head: 0,
+          write: true,
+          files: true,
+          write_files: true,
+        },
+      ],
+    }),
+  commands: ({ body }) =>
+    json({
+      epoch,
+      outcomes: (body as { commands: { id: string }[] }).commands.map(({ id }, at) => ({
+        id,
+        result: "applied",
+        number: at + 1,
+        version: id,
+      })),
+    }),
+  refresh: () => json(tokens(server.of("refresh").length + 1)),
+  logout: () => new Response(null, { status: 204 }),
+};
+
+async function answerOf(address: string | URL, init: RequestInit): Promise<Response> {
+  const path = new URL(address).pathname;
+  const { body } = init;
+  const asked = {
+    path,
+    token: new Headers(init.headers).get("Authorization"),
+    body: typeof body === "string" ? JSON.parse(body) : body,
+    signal: init.signal ?? null,
+  };
+  server.asked.push(asked);
+  const name = path.split("/").at(-1) ?? "";
+  const respond = server.answers[name] ?? plain[name];
+  if (respond === undefined) {
+    throw new Error(`nothing answers ${path}`);
+  }
+  return respond(asked);
+}
+
+export const air = { drops: (_: Message): boolean => false, heard: [] as Message[] };
+
+export interface Tab {
+  readonly client: Client;
+  readonly words: Word[];
+  show(visible: boolean): void;
+  connect(online: boolean): void;
+  send(order: Order): void;
+}
+
+interface Page {
+  document: EventTarget & { visibilityState: string };
+  window: EventTarget;
+  online: boolean;
+  phone: boolean;
+}
+
+function at<T>(page: Page, work: () => T): T {
+  vi.stubGlobal("document", page.document);
+  vi.stubGlobal("window", page.window);
+  vi.stubGlobal("matchMedia", () => ({ matches: page.phone }));
+  vi.stubGlobal("navigator", { locks: navigator.locks, onLine: page.online, storage });
+  return work();
+}
+
+const storage = { persisted: async () => true, persist: async () => true };
+
+export interface Setup {
+  who?: { account: AccountDir } | { tokens: Tokens };
+  visible?: boolean;
+  phone?: boolean;
+  build?: Build;
+}
+
+export async function openTab({
+  who = { tokens: tokens(1) },
+  visible = true,
+  phone = false,
+  build,
+}: Setup = {}): Promise<Tab> {
+  const { start } = await import("../src/host/owner.ts");
+  const { open } = await import("../src/host/tab.ts");
+  const words: Word[] = [];
+  let send: (order: Order) => void = () => {};
+  class FakeWorker {
+    onmessage: ((event: { data: Word }) => void) | null = null;
+    onerror = null;
+    readonly #port: Port;
+    constructor() {
+      this.#port = {
+        onmessage: null,
+        postMessage: (word) =>
+          turn(() => {
+            words.push(word);
+            this.onmessage?.({ data: word });
+          }),
+        close: () => {},
+      };
+      start(this.#port);
+      send = (order) => this.postMessage(order);
+    }
+    postMessage(order: Order) {
+      if (order.do === "start" && build !== undefined) {
+        builds.set(order.start.tab, build);
+      }
+      const given =
+        order.do === "start" && build !== undefined
+          ? { ...order, start: { ...order.start, build } }
+          : order;
+      const data = structuredClone(given);
+      turn(() => this.#port.onmessage?.({ data } as MessageEvent<Order>));
+    }
+  }
+  const page: Page = {
+    document: Object.assign(new EventTarget(), {
+      visibilityState: visible ? "visible" : "hidden",
+    }),
+    window: new EventTarget(),
+    online: true,
+    phone,
+  };
+  vi.stubGlobal("Worker", FakeWorker);
+  let client: Client | undefined;
+  let failure: unknown;
+  at(page, () => open(who, origin)).then(
+    (opened) => {
+      client = opened;
+    },
+    (reason) => {
+      failure = reason;
+    },
+  );
+  await until(() => client !== undefined || failure !== undefined);
+  if (client === undefined) {
+    throw failure;
+  }
+  await settled();
+  return {
+    client,
+    words,
+    send,
+    show: (now) => {
+      page.document.visibilityState = now ? "visible" : "hidden";
+      at(page, () => page.document.dispatchEvent(new Event("visibilitychange")));
+    },
+    connect: (now) => {
+      page.online = now;
+      at(page, () => page.window.dispatchEvent(new Event(now ? "online" : "offline")));
+    },
+  };
+}
+
+const builds = new Map<string, Build>();
+const { BroadcastChannel: Channel } = globalThis;
+
+export function reset(): void {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "Date", "performance"],
+    now: 1_000_000,
+  });
+  accounts.clear();
+  builds.clear();
+  inMemory = 0;
+  Object.assign(disk, { full: false, newer: false, locked: 0, erased: [] });
+  Object.assign(server, { asked: [], answers: {} });
+  Object.assign(air, { drops: () => false, heard: [] });
+  Object.assign(settings, { retried: 0, sweeps: 0, slices: [], sorted: 0, slow: () => {} });
+  vi.stubGlobal("fetch", answerOf);
+  vi.stubGlobal(
+    "BroadcastChannel",
+    class extends Channel {
+      override postMessage(given: Message) {
+        const message = { ...given, build: builds.get(given.tab) ?? given.build };
+        air.heard.push(message);
+        if (!air.drops(message)) {
+          super.postMessage(message);
+        }
+      }
+    },
+  );
+}
