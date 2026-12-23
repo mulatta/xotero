@@ -46,7 +46,8 @@ const named = (failure: unknown, name: string) =>
 
 export function isFull(failure: unknown): boolean {
   const code = Number(Object(failure).resultCode) & 0xff;
-  return named(failure, "QuotaExceededError") || code === 10 || code === 13;
+  const names = ["QuotaExceededError", "UnknownError"];
+  return names.some((name) => named(failure, name)) || code === 10 || code === 13;
 }
 
 async function unlessMissing<T>(work: Promise<T>): Promise<T | null> {

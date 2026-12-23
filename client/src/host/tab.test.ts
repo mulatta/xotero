@@ -70,7 +70,7 @@ afterEach(async () => {
     client.close();
   }
   tabs = [];
-  await settled();
+  await pass(5_000);
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -91,7 +91,7 @@ describe("a save", () => {
     expect(values()).toEqual(["A title"]);
     await until(() => edits()[0]?.state === "applied");
     expect(server.of("commands")).toHaveLength(1);
-  });
+  }, 60_000);
 
   test("is not reported when the commit fails, and the state says why", async () => {
     const one = await tab();
@@ -208,6 +208,18 @@ describe("a save", () => {
       "select substr(lower(hex(id)), 1, 12) as time from edit",
     ).map(({ time }) => Number.parseInt(time, 16) - skew);
     expect(made.every((time) => Math.abs(time - Date.now()) < 3_000)).toBe(true);
+  });
+
+  test("is the draft of the moment at which it was called", async () => {
+    settings.timed = false;
+    const one = await tab();
+    const draft = { type: "item.set", item, field: "title", value: "Called", base: null };
+    const saving = one.client.edit(home, [draft] as unknown as Many<Draft>);
+    draft.value = "Typed later";
+    settings.timed = true;
+    one.connect(false);
+    expect(await saving).toMatchObject({ saved: true });
+    expect(values()).toEqual(["Called"]);
   });
 
   test("that waits for the time of the server fails when its tab closes", async () => {
@@ -369,6 +381,47 @@ describe("one owner among the tabs", () => {
     expect(await one.client.edit(home, title("A title"))).toMatchObject({ saved: true });
   });
 
+  test("a save that was called before a phone is put away is stored first", async () => {
+    const one = await tab({ phone: true });
+    quiet();
+    const isHeld = () => disk.accounts.get(account)?.held;
+    const comesLate = () => {
+      let isFirst = true;
+      air.drops = (message) => {
+        const isLate = isFirst && message.is === "asked" && message.ask.do === "edit";
+        isFirst &&= !isLate;
+        return isLate;
+      };
+    };
+    comesLate();
+    const saving = one.client.edit(home, title("Typed on the way"));
+    one.show(false);
+    await pass(1_500);
+    expect(values()).toEqual(["Typed on the way"]);
+    expect(await saving).toMatchObject({ saved: true });
+    expect(isHeld()).toBe(false);
+    one.show(true);
+    await until(() => terms() === 2);
+    comesLate();
+    const onHide = () => void one.client.edit(home, title("Typed at the end", other));
+    one.document.addEventListener("visibilitychange", onHide, { once: true });
+    one.show(false);
+    await pass(1_500);
+    expect(values()).toEqual(["Typed on the way", "Typed at the end"]);
+    expect(isHeld()).toBe(false);
+  });
+
+  test("a save that cannot be stored holds a phone for five seconds", async () => {
+    settings.timed = false;
+    const one = await tab({ phone: true });
+    void one.client.edit(home, title("A title")).catch(() => {});
+    one.show(false);
+    await pass(4_500);
+    expect(disk.accounts.get(account)?.held).toBe(true);
+    await pass(1_000);
+    expect(disk.accounts.get(account)?.held).toBe(false);
+  });
+
   test("the next tab takes over from one that closes", async () => {
     const one = await tab();
     const two = await tab({ who: { account }, visible: false });
@@ -388,6 +441,115 @@ describe("one owner among the tabs", () => {
     await pass(5_000);
     expect(terms()).toBe(2);
     expect(await two.client.edit(home, title("A title"))).toMatchObject({ saved: true });
+  });
+});
+
+describe("a full disk", () => {
+  const open = async () => {
+    await tab();
+    quiet();
+    await tabs[0]?.client.edit(home, title("A title"));
+    tabs[0]?.client.close();
+    await settled();
+    disk.full = true;
+    return tab({ who: { account } });
+  };
+  const full = { saved: false, why: "disk full" };
+
+  test("leaves a database that opens for reading", async () => {
+    const one = await open();
+    const shown = watching(one, { ask: "record", library: home, record: item });
+    const about = state(one);
+    await until(() => shown.get() === "A title" && about.get()?.["diskFull"] === true);
+    expect(await one.client.edit(home, title("Another title"))).toEqual(full);
+    const two = await tab({ who: { account } });
+    expect(await two.client.edit(home, title("Another title"))).toEqual(full);
+  });
+
+  test("is written again when it has room", async () => {
+    const one = await open();
+    const about = state(one);
+    const { length } = server.of("commands");
+    await pass(6_000);
+    expect(terms()).toBe(1);
+    expect(server.of("commands")).toHaveLength(length);
+    expect(settings.retried).toBe(1);
+    delete server.answers["commands"];
+    disk.full = false;
+    await until(() => about.get()?.["diskFull"] === false, 6_000);
+    expect(terms()).toBe(2);
+    await until(() => edits()[0]?.state === "applied", 1_000);
+  });
+
+  test("lets no two owners announce the same", async () => {
+    await open();
+    tabs[1]?.client.close();
+    await settled();
+    await tab({ who: { account } });
+    await pass(6_000);
+    disk.full = false;
+    await pass(6_000);
+    const owners = air.heard.flatMap((message) =>
+      message.is === "owner" ? [[message.tab, message.at.term] as const] : [],
+    );
+    const whose = new Map(owners.map(([from, term]) => [term, from]));
+    expect(new Set(owners.map(([from]) => from)).size).toBe(3);
+    expect(owners.every(([from, term]) => whose.get(term) === from)).toBe(true);
+  });
+
+  test("does not keep an owner with a lower term from being heard", async () => {
+    await open();
+    const two = await tab({ who: { account }, visible: false });
+    const three = await tab({ who: { account }, visible: false });
+    const about = state(three);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.9);
+    tabs[1]?.client.close();
+    await settled();
+    two.connect(false);
+    await until(() => about.get()?.["online"] === false);
+    random.mockReturnValue(0.1);
+    two.client.close();
+    await until(() => about.get()["online"] === true);
+  });
+
+  test("stays with an owner that has the database open", async () => {
+    const one = await tab();
+    disk.full = true;
+    expect(await one.client.edit(home, title("A title"))).toEqual(full);
+    disk.shut = true;
+    one.show(false);
+    const two = await tab({ who: { account } });
+    const shown = watching(two, { ask: "record", library: home, record: item });
+    await until(() => shown.get() === null);
+    expect(await two.client.edit(home, title("A title"))).toEqual(full);
+    expect(await one.client.edit(home, title("A title"))).toEqual(full);
+    disk.shut = false;
+  });
+
+  test("that keeps the database shut is the answer to each save until it has room", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account }, visible: false });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    disk.shut = true;
+    one.client.close();
+    await settled();
+    const saving = two.client.edit(home, title("A title"));
+    await pass(2_000);
+    expect(await saving).toEqual(full);
+    await expect(tab({ who: { account } })).rejects.toThrow("disk full");
+    disk.shut = false;
+    await pass(6_000);
+    expect(await two.client.edit(home, title("A title"))).toMatchObject({ saved: true });
+    expect(terms()).toBe(2);
+  });
+
+  test("does not keep a login from the records", async () => {
+    await open();
+    const three = await tab({ who: { tokens: tokens(3) } });
+    const shown = watching(three, { ask: "record", library: home, record: item });
+    await until(() => shown.get() === "A title");
+    await pass(1_000);
+    expect(await three.client.login(tokens(4))).toBe("disk full");
   });
 });
 
@@ -502,6 +664,134 @@ describe("a session", () => {
     await tab({ who: { tokens: tokens(4) } });
     const [row] = rowsOf<{ value: string }>("select value from meta where key = 'session'");
     expect(JSON.parse(row?.value ?? "").access).toBe(tokens(5).accessToken);
+  });
+});
+
+describe("a login in an open client", () => {
+  test.each([true, false])("sends what waited, with the box %s", async (remember) => {
+    server.answers["commands"] = ({ token }) =>
+      token === bearer(7) ? fetch(`${origin}/applied`) : refusal(401);
+    server.answers["applied"] = () => refusal(503);
+    server.answers["refresh"] = () => refusal(401);
+    const one = await tab({ who: { tokens: tokens(1, remember) } });
+    const shown = state(one);
+    await one.client.edit(home, title("A title"));
+    await until(() => shown.get()?.["session"] === "ended");
+    expect(shown.get()?.["waiting"]).toBe(1);
+    expect(await one.client.login(tokens(7, remember))).toBe("done");
+    await until(() => server.of("commands").at(-1)?.token === bearer(7));
+    expect(shown.get()).toMatchObject({ session: "live", waiting: 1 });
+    delete server.answers["commands"];
+    await until(() => shown.get()?.["waiting"] === 0, 20_000);
+    expect(shown.get()?.["saved"]).toBe(true);
+  });
+
+  test("of another account is refused", async () => {
+    server.answers["refresh"] = () => refusal(401);
+    server.answers["commands"] = () => refusal(401);
+    const one = await tab();
+    const shown = state(one);
+    await one.client.edit(home, title("A title"));
+    await until(() => shown.get()?.["session"] === "ended");
+    server.answers["libraries"] = () =>
+      Response.json({
+        libraries: [{ id: "0d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b99", kind: "personal" }],
+      });
+    expect(await one.client.login(tokens(7))).toBe("another account");
+    server.answers["libraries"] = () => refusal(503);
+    await expect(one.client.login(tokens(7))).rejects.toThrow(/list/);
+    await pass(2_000);
+    expect(shown.get()).toMatchObject({ session: "ended", waiting: 1 });
+    expect(server.of("commands").every(({ token }) => token === bearer(1))).toBe(true);
+  });
+});
+
+describe("a refresh", () => {
+  const refreshing = async (setup = {}) => {
+    server.answers["commands"] = ({ token }) =>
+      token === bearer(1) ? refusal(401) : never({} as never);
+    const answer = Promise.withResolvers<Response>();
+    server.answers["refresh"] = () => answer.promise;
+    const one = await tab(setup);
+    const two = await tab({ who: { account }, ...setup, visible: false });
+    server.answers["libraries"] = never;
+    one.connect(false);
+    one.connect(true);
+    await one.client.edit(home, title("A title"));
+    await until(() => server.of("refresh").length === 1);
+    return { one, two, answer };
+  };
+  const held = () => disk.accounts.get(account)?.held;
+
+  test.each([false, true])(
+    "that is on its way when the database is given up is stored first, on a phone %s",
+    async (phone) => {
+      const { one, two, answer } = await refreshing({ phone });
+      const { length } = server.asked;
+      const [list] = server.of("libraries").slice(-1);
+      expect(list?.signal?.aborted).toBe(false);
+      one.show(false);
+      if (!phone) {
+        two.show(true);
+      }
+      await settled();
+      expect(list?.signal?.aborted).toBe(true);
+      one.connect(false);
+      one.connect(true);
+      await pass(4_000);
+      expect(terms()).toBe(1);
+      expect(held()).toBe(true);
+      expect(server.asked).toHaveLength(length);
+      answer.resolve(Response.json(tokens(2)));
+      await settled();
+      two.show(true);
+      await until(() => terms() === 2);
+      await until(() => server.of("commands").at(-1)?.token === bearer(2));
+      expect(server.of("refresh")).toHaveLength(1);
+    },
+  );
+
+  test("without an answer holds the database for five seconds", async () => {
+    const { one, two } = await refreshing();
+    one.show(false);
+    two.show(true);
+    await pass(4_500);
+    expect(terms()).toBe(1);
+    await pass(1_000);
+    expect(terms()).toBe(2);
+  });
+
+  test("that fails while the database is given up is not repeated", async () => {
+    const { one, two, answer } = await refreshing();
+    one.show(false);
+    two.show(true);
+    answer.resolve(refusal(503));
+    await until(() => terms() === 2, 1_000);
+  });
+
+  test("without an answer is repeated after 30 seconds", async () => {
+    server.answers["commands"] = ({ token }) =>
+      token === bearer(1) ? refusal(401) : never({} as never);
+    server.answers["refresh"] = (asked) =>
+      server.of("refresh").length === 1 ? never(asked) : Response.json(tokens(2));
+    const one = await tab();
+    await one.client.edit(home, title("A title"));
+    await pass(29_000);
+    expect(server.of("refresh")).toHaveLength(1);
+    await until(() => server.of("commands").at(-1)?.token === bearer(2), 5_000);
+  });
+
+  test("and a login do not wait for a first list without an end", async () => {
+    server.answers["libraries"] = never;
+    const from = Date.now();
+    await expect(
+      (async () => {
+        const opening = tab().catch((failure) => failure);
+        await pass(31_000);
+        throw await opening;
+      })(),
+    ).rejects.toThrow(/list/);
+    expect(Date.now() - from).toBeLessThan(45_000);
   });
 });
 
@@ -662,6 +952,42 @@ describe("without the box", () => {
     expect(disk.inMemory).toBe(1);
   });
 
+  test("the state is not saved from the call of a save on", async () => {
+    const one = await tab({ who });
+    quiet();
+    const shown = watching(one, { ask: "state" }) as {
+      get(): Record<string, unknown>;
+      seen: unknown[];
+    };
+    await until(() => shown.get()?.["saved"] === true);
+    const saving = one.client.edit(home, title("A title"));
+    expect(shown.get()["saved"]).toBe(false);
+    await saving;
+    expect(shown.get()["saved"]).toBe(false);
+    await settled();
+    expect(shown.get()).toMatchObject({ saved: false, waiting: 1 });
+    const { length } = shown.seen;
+    delete server.answers["commands"];
+    one.connect(false);
+    one.connect(true);
+    await pass(2_000);
+    expect(shown.seen.length).toBeGreaterThan(length);
+  });
+
+  test("the state is saved again after a save that the owner refused", async () => {
+    const one = await tab({ who });
+    const shown = state(one);
+    await until(() => shown.get()?.["saved"] === true);
+    const saving = one.client.edit(home, title(""));
+    expect(shown.get()["saved"]).toBe(false);
+    expect(await saving).toMatchObject({ saved: false, why: "broken" });
+    await until(() => shown.get()["saved"] === true, 500);
+    const attaching = one.client.attach(home, item, { version: null } as never, new File([], "a"));
+    expect(shown.get()["saved"]).toBe(false);
+    expect(await attaching).toEqual({ saved: false, why: "empty" });
+    await until(() => shown.get()["saved"] === true, 500);
+  });
+
   test("a hidden tab on a phone keeps its database", async () => {
     const one = await tab({ who, phone: true });
     quiet();
@@ -705,6 +1031,40 @@ describe("two builds", () => {
       saved: false,
       why: "another build",
     });
+  });
+
+  test("a save that the older one stored is never answered as not saved", async () => {
+    const one = await tab({ build: { name: "old", began: 1 } });
+    quiet();
+    air.drops = (message) => message.is === "answered" && Object(message.reply).saved === true;
+    const stored = one.client.edit(home, title("A title"));
+    await until(() => values().length === 1);
+    await tab({ who: { account } });
+    expect(one.words).toContainEqual({ is: "old" });
+    air.drops = () => false;
+    await pass(2_000);
+    expect(await stored).toMatchObject({ saved: true, fates: [{ fate: "saved" }] });
+    expect(await one.client.edit(home, title("Late"))).toEqual({
+      saved: false,
+      why: "another build",
+    });
+    expect(values()).toEqual(["A title"]);
+  });
+
+  test("a save of the older one that nobody stored is answered as not saved", async () => {
+    const one = await tab({ build: { name: "old", began: 1 } });
+    air.drops = (message) => message.is === "asked" && message.ask.do === "edit";
+    const lost = one.client.edit(home, title("A title"));
+    await settled();
+    await tab({ who: { account } });
+    air.drops = () => false;
+    await pass(2_000);
+    expect(await lost).toEqual({ saved: false, why: "another build" });
+    expect(values()).toEqual([]);
+    const { length } = air.heard;
+    await expect(one.client.losses()).rejects.toThrow("another build");
+    await pass(2_000);
+    expect(air.heard.slice(length).filter(({ is }) => is === "asked")).toEqual([]);
   });
 
   test("an older tab gets no answer from a newer owner, and does not take over", async () => {

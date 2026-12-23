@@ -13,7 +13,7 @@ import {
 import type { Base, Drafted, Many } from "../core/command.ts";
 import { sweep } from "../core/copy.ts";
 import { type Committed, type Life, type Look, type Notice, openDb } from "../core/db.ts";
-import { type LocalLibrary, localLibrary } from "../core/ids.ts";
+import { bytes, type LocalLibrary, localLibrary } from "../core/ids.ts";
 import { later } from "../core/later.ts";
 import { add, BrokenDraft, dismiss, type Fate, retryAside } from "../core/log.ts";
 import { type Answer, answer, concerns, type Orders, type Question } from "../core/read.ts";
@@ -75,7 +75,7 @@ export interface Asks {
   dismiss: { kept: Losses };
   losses: Record<never, never>;
   leave: { accepted: Losses };
-  login: { tokens: Tokens; at: DeviceMs };
+  login: { tokens: Tokens; at: DeviceMs; isChecked: boolean };
 }
 
 export interface Replies {
@@ -85,7 +85,7 @@ export interface Replies {
   dismiss: null;
   losses: Losses;
   leave: Losses;
-  login: null;
+  login: "done" | "another account" | "disk full";
 }
 
 export type Ask = { [D in keyof Asks]: { do: D } & Asks[D] }[keyof Asks];
@@ -151,6 +151,8 @@ const SLICE = 100;
 const RETRY = 60_000;
 const LOGOUT = 5_000;
 const ANSWER = 300_000;
+const SOON = 30_000;
+const PARTING = 5_000;
 const LONGEST = 2_147_483_647;
 const none: Session = { state: "none" };
 
@@ -163,6 +165,8 @@ const moment = (): Moment => ({
   steady: performance.now() as SteadyMs,
   chance: Math.random(),
 });
+
+const soon = (stop: AbortSignal) => AbortSignal.any([stop, AbortSignal.timeout(SOON)]);
 
 const sessionOf = (tokens: Tokens, at: number) =>
   ({
@@ -238,9 +242,12 @@ export function send(
     return step.value;
   }
   const { call: asked } = step.value;
-  let sent = Date.now();
-  const exchange = (to: string, reply: unknown) =>
-    ({ to, call: asked, reply, sent, received: Date.now() }) as Exchange;
+  let from = performance.now();
+  const exchange = (to: string, reply: unknown) => {
+    const received = Date.now();
+    const sent = received - (performance.now() - from);
+    return { to, call: asked, reply, sent, received } as Exchange;
+  };
   if (asked.route === "bucket") {
     return post(asked, line.bytes, line.signal).then((reply) => exchange("upload", reply));
   }
@@ -248,7 +255,7 @@ export function send(
   const to = "upload" in asked ? "upload" : asked.route;
   const ask = async (): Promise<Exchange> => {
     const token = line.token();
-    sent = Date.now();
+    from = performance.now();
     const server: Server = { origin: line.origin, token };
     const request = asked.request as Calls[typeof asked.route]["request"];
     const reply = replyOf(await call(server, asked.route, request, signal));
@@ -264,13 +271,15 @@ export function send(
 interface Setting {
   readonly origin: string;
   readonly build: Build;
-  readonly account: AccountDir | null;
+  readonly account: AccountDir;
+  readonly isStored: boolean;
   readonly post: Post;
   around(): Around;
 }
 
 export interface Owner {
   readonly resumes: boolean;
+  readonly isFull: boolean;
   readonly ended: Promise<"released" | "erased">;
   hear(message: Extract<Message, { is: "asked" }>): void;
   look(): void;
@@ -286,31 +295,44 @@ interface Track {
   timer?: ReturnType<typeof setTimeout>;
 }
 
-function own(place: Place, { origin, build, account, post, around }: Setting): Owner {
+function own(place: Place, { origin, build, account, isStored, post, around }: Setting): Owner {
   const db = openDb(place.driver, project);
   const stop = new AbortController();
+  const quit = new AbortController();
   const ended = Promise.withResolvers<"released" | "erased">();
   const isDone = () => stop.signal.aborted;
   let leaving = false;
   let released = false;
 
-  const { value: term } = db.change((tx) => {
-    const known = (key: string) =>
-      tx.one<{ value: unknown }>("select value from meta where key = ?", key)?.value;
-    const keep = (key: string, value: string | number) =>
-      tx.run(
-        "insert into meta(key, value) values(?, ?) on conflict do update set value = excluded.value",
-        key,
-        value,
-      );
-    const mine = Number(known("term") ?? 0) + 1;
-    keep("term", mine);
-    if (known("build") !== build.name) {
-      keep("build", build.name);
-      retryAside(tx);
+  const known = (look: Look, key: string) =>
+    look.one<{ value: unknown }>("select value from meta where key = ?", key)?.value;
+  const lastTerm = (look: Look) => Number(known(look, "term") ?? 0);
+  const enrol = () =>
+    db.change((tx) => {
+      const keep = (key: string, value: string | number) =>
+        tx.run(
+          "insert into meta(key, value) values(?, ?) on conflict do update set value = excluded.value",
+          key,
+          value,
+        );
+      const mine = lastTerm(tx) + 1;
+      keep("term", mine);
+      if (known(tx, "build") !== build.name) {
+        keep("build", build.name);
+        retryAside(tx);
+      }
+      return mine;
+    });
+  let term = db.look(lastTerm) + Math.random();
+  let isEnrolled = false;
+  try {
+    term = enrol().value;
+    isEnrolled = true;
+  } catch (failure) {
+    if (!isFull(failure)) {
+      throw failure;
     }
-    return mine;
-  });
+  }
 
   let count = 0;
   let last: Notice | null = null;
@@ -350,18 +372,36 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
   let online = around().online;
   let tooOld = false;
   let diskFull = false;
+  let daysLeft: number | undefined;
+  const answerTo = <Q extends Question>(question: Q): Answer<Q> => {
+    const now = Date.now() as DeviceMs;
+    const found = { now, stored: isStored, persistent, online, tooOld, diskFull };
+    return db.look((look) => answer<Question>(look, question, orders, found)) as Answer<Q>;
+  };
   const tellState = () => tell({ commit: db.commits, changes: new Map(), state: true });
   const beat = async () => {
     announce();
     const now = (await navigator.storage?.persisted?.()) ?? false;
-    if (now !== persistent && !isDone()) {
+    if (isDone()) {
+      return;
+    }
+    try {
+      if (!isEnrolled) {
+        const enrolled = enrol();
+        term = enrolled.value;
+        isEnrolled = true;
+        kept(enrolled);
+      }
+    } catch (failure) {
+      complain(failure);
+    }
+    const left = answerTo({ ask: "state" }).oldest?.daysLeft;
+    if (now !== persistent || left !== daysLeft) {
       persistent = now;
+      daysLeft = left;
       tellState();
     }
   };
-  const beats = setInterval(() => void beat(), BEAT);
-  void beat();
-
   const kept = <T>(committed: Committed<T>): Committed<T> => {
     tell(committed.notice);
     if (diskFull) {
@@ -387,6 +427,9 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
       console.error(failure);
     }
   };
+
+  const beats = setInterval(() => void beat(), BEAT);
+  void beat();
 
   const tracks = new Map<string, Track>();
   const live = () => {
@@ -471,7 +514,7 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
   };
   const heed = (signal: Signal | null) => {
     if (signal === "refresh") {
-      void refresh();
+      refresh();
     } else if (signal === "erase") {
       expel();
     } else if (signal === "too old") {
@@ -494,17 +537,20 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
       hurry = resolve;
       setTimeout(resolve, wait);
     });
-  const refresh = async () => {
+  let refreshed: Promise<void> | null = null;
+  const refresh = () => {
     const token = live()?.refresh ?? null;
-    if (token === null || token === refreshing) {
-      return;
+    if (token !== null && token !== refreshing) {
+      refreshing = token;
+      refreshed = renew(token);
     }
-    refreshing = token;
-    const isCurrent = () => !isDone() && !tooOld && live()?.refresh === token;
+  };
+  const renew = async (token: RefreshToken) => {
+    const isCurrent = () => !quit.signal.aborted && !tooOld && live()?.refresh === token;
     const body = { refreshToken: token };
     let result: Result<Tokens> | null = null;
-    for (let misses = 0; isCurrent(); misses += 1) {
-      result ??= await call({ origin, token: null }, "refresh", { body }, stop.signal);
+    for (let misses = 0; !isDone() && isCurrent(); misses += 1) {
+      result ??= await call({ origin, token: null }, "refresh", { body }, soon(quit.signal));
       if (!isCurrent()) {
         break;
       }
@@ -529,6 +575,7 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
     }
     if (refreshing === token) {
       refreshing = null;
+      refreshed = null;
     }
   };
 
@@ -562,15 +609,28 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
   };
 
   const release = () => {
-    if (leaving || released) {
+    if (isDone()) {
       return;
     }
-    end();
-    ended.resolve("released");
+    stop.abort();
+    hurry();
+    const part = () => {
+      if (!leaving) {
+        end();
+        ended.resolve("released");
+      }
+    };
+    if (refreshed === null) {
+      part();
+    } else {
+      const late = new Promise((resolve) => setTimeout(resolve, PARTING));
+      void Promise.race([refreshed, late]).then(part);
+    }
   };
   const end = () => {
     released = true;
     stop.abort();
+    quit.abort();
     clearInterval(beats);
     place.release();
   };
@@ -581,6 +641,7 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
     leaving = true;
     tell(null);
     stop.abort();
+    quit.abort();
     const held = live();
     if (held !== null) {
       const body = { refreshToken: held.refresh };
@@ -588,7 +649,7 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
     }
     end();
     try {
-      if (account !== null) {
+      if (isStored) {
         await erase(account);
       }
     } catch (failure) {
@@ -610,12 +671,7 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
         if (last !== null && ask.after === count && !concerns(ask.question, last)) {
           return "same";
         }
-        const stored = account !== null;
-        const now = Date.now() as DeviceMs;
-        const found = { now, stored, persistent, online, tooOld, diskFull };
-        const value: Answer<Question> = db.look((look) =>
-          answer(look, ask.question, orders, found),
-        );
+        const value = answerTo(ask.question);
         for (const list of [...orders.keys()].slice(0, -LISTS)) {
           orders.delete(list);
         }
@@ -645,14 +701,37 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
         void depart(true);
         return undefined;
       }
-      case "login": {
-        const held = live();
-        const given = sessionOf(ask.tokens, ask.at);
-        if (held === null || held.until < given.until) {
-          keep(given);
-        }
-        return null;
+      case "login":
+        return loggedIn(ask);
+    }
+  };
+  const loggedIn = async ({ tokens, at, isChecked }: Extract<Ask, { do: "login" }>) => {
+    const whose = isChecked
+      ? account
+      : await accountOf(origin, tokens, stop.signal).catch((failure) => {
+          if (isDone()) {
+            return null;
+          }
+          throw failure;
+        });
+    if (isDone()) {
+      return undefined;
+    }
+    if (whose !== account) {
+      return "another account";
+    }
+    const held = live();
+    const given = sessionOf(tokens, at);
+    try {
+      if (held === null || held.until < given.until) {
+        keep(given);
       }
+      return "done";
+    } catch (failure) {
+      if (noteFull(failure)) {
+        return "disk full";
+      }
+      throw failure;
     }
   };
   const edited = (ask: Extract<Ask, { do: "edit" }>): Committed<Fate[]> | Unsaved => {
@@ -709,8 +788,19 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
   };
 
   const busy = new Set<string>();
-  const hear = async ({ id, life, ask }: Extract<Message, { is: "asked" }>) => {
+  const isKnown = (ask: Ask) =>
+    ask.do === "edit" &&
+    db.look((look) =>
+      ask.drafts.every(
+        (draft) => look.one("select 1 from edit where id = ?", bytes(draft.id)) !== undefined,
+      ),
+    );
+  const hear = async ({ id, life, ask, build: from }: Extract<Message, { is: "asked" }>) => {
     if (released && !leaving) {
+      return;
+    }
+    if (from.name !== build.name && (leaving || !isKnown(ask))) {
+      post({ is: "refused", id, why: "another build" });
       return;
     }
     if (life === null ? ask.do !== "ask" && ask.do !== "login" : life !== db.life) {
@@ -750,6 +840,9 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
   }
   return {
     resumes,
+    get isFull() {
+      return diskFull;
+    },
     ended: ended.promise,
     hear: (message) => void hear(message),
     look: () => {
@@ -772,8 +865,33 @@ function own(place: Place, { origin, build, account, post, around }: Setting): O
   };
 }
 
-async function accountOf(origin: string, { accessToken }: Tokens): Promise<AccountDir> {
-  const result = await call({ origin, token: accessToken }, "libraries", {});
+function standIn(post: Post): Owner {
+  const ended = Promise.withResolvers<"released">();
+  const release = () => ended.resolve("released");
+  setTimeout(release, BEAT);
+  return {
+    resumes: false,
+    isFull: false,
+    ended: ended.promise,
+    hear: ({ id, life, ask }) => {
+      if (life !== null && (ask.do === "edit" || ask.do === "attach")) {
+        post({ is: "answered", id, life, reply: { saved: false, why: "disk full" } });
+      } else {
+        post({ is: "failed", id, why: "disk full" });
+      }
+    },
+    look: () => {},
+    release,
+    drop: release,
+  };
+}
+
+async function accountOf(
+  origin: string,
+  { accessToken }: Tokens,
+  stop: AbortSignal,
+): Promise<AccountDir> {
+  const result = await call({ origin, token: accessToken }, "libraries", {}, soon(stop));
   if (!result.ok) {
     throw new Error("the server did not list the libraries", { cause: result.failure });
   }
@@ -792,6 +910,7 @@ export function start(port: Port): void {
   let queued: AbortController | null = null;
   let looked = () => {};
   let want = () => {};
+  const closing = new AbortController();
   const isAway = () => isStored && around.phone && !around.visible;
   const leaveQueue = () => {
     queued?.abort();
@@ -799,13 +918,15 @@ export function start(port: Port): void {
   };
   const close = () => {
     isClosed = true;
+    closing.abort();
     owner?.release();
     leaveQueue();
     looked();
   };
 
   const begin = async ({ who, origin, tab, build }: Start) => {
-    const account = "account" in who ? who.account : await accountOf(origin, who.tokens);
+    const account =
+      "account" in who ? who.account : await accountOf(origin, who.tokens, closing.signal);
     isStored = "account" in who || who.tokens.remember;
     const shared = new BroadcastChannel(`xotero:${account}`);
     const channel = isStored ? shared : new BroadcastChannel(`xotero:${account}:${tab}`);
@@ -819,7 +940,8 @@ export function start(port: Port): void {
     const setting = {
       origin,
       build,
-      account: isStored ? account : null,
+      account,
+      isStored,
       post,
       around: () => around,
     };
@@ -828,12 +950,12 @@ export function start(port: Port): void {
         if (message.build.began > build.began) {
           port.postMessage({ is: "old" });
           close();
-        } else if (message.is === "asked" && owner !== null) {
-          post({ is: "refused", id: message.id, why: "another build" });
+        } else if (message.is === "asked") {
+          owner?.hear(message);
         }
       } else if (message.is === "asked") {
         owner?.hear(message);
-      } else if (message.is === "wanted" && !around.visible) {
+      } else if (message.is === "wanted" && !around.visible && !owner?.isFull) {
         owner?.release();
         leaveQueue();
       } else if (message.is === "owner" && message.at.count === 0) {
@@ -841,6 +963,23 @@ export function start(port: Port): void {
       }
     };
     const hold = async () => {
+      try {
+        await holdOpen();
+      } catch (failure) {
+        if (!isFull(failure)) {
+          throw failure;
+        }
+        console.error(failure);
+        port.postMessage({ is: "failed", why: text(failure) });
+        owner = standIn(post);
+        if (isClosed || isAway()) {
+          owner.release();
+        }
+        await owner.ended;
+        owner = null;
+      }
+    };
+    const holdOpen = async () => {
       const place = isStored ? await take(account, makes) : await take(null);
       if (place === null) {
         isClosed = true;

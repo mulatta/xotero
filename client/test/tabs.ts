@@ -48,6 +48,7 @@ export const disk = {
   accounts,
   erased: [] as AccountDir[],
   full: false,
+  shut: false,
   newer: false,
   locked: 0,
   get inMemory() {
@@ -59,6 +60,9 @@ export const disk = {
       if (disk.locked > 0) {
         disk.locked -= 1;
         throw new Error("a file is locked");
+      }
+      if (disk.shut) {
+        throw new Error("disk full");
       }
       if (name === null) {
         inMemory += 1;
@@ -204,6 +208,7 @@ export const air = { drops: (_: Message): boolean => false, heard: [] as Message
 export interface Tab {
   readonly client: Client;
   readonly words: Word[];
+  readonly document: EventTarget;
   show(visible: boolean): void;
   connect(online: boolean): void;
   send(order: Order): void;
@@ -224,7 +229,7 @@ function at<T>(page: Page, work: () => T): T {
   return work();
 }
 
-const storage = { persisted: async () => true, persist: async () => true };
+export const storage = { persisted: async () => true, persist: async () => true };
 
 export interface Setup {
   who?: { account: AccountDir } | { tokens: Tokens };
@@ -299,10 +304,14 @@ export async function openTab({
   return {
     client,
     words,
+    document: page.document,
     send,
     show: (now) => {
       page.document.visibilityState = now ? "visible" : "hidden";
-      at(page, () => page.document.dispatchEvent(new Event("visibilitychange")));
+      at(page, () => {
+        page.document.dispatchEvent(new Event("visibilitychange"));
+        page.window.dispatchEvent(new Event("visibilitychange"));
+      });
     },
     connect: (now) => {
       page.online = now;
@@ -322,7 +331,7 @@ export function reset(): void {
   accounts.clear();
   builds.clear();
   inMemory = 0;
-  Object.assign(disk, { full: false, newer: false, locked: 0, erased: [] });
+  Object.assign(disk, { full: false, shut: false, newer: false, locked: 0, erased: [] });
   Object.assign(server, { asked: [], answers: {} });
   Object.assign(air, { drops: () => false, heard: [] });
   Object.assign(settings, {
@@ -332,6 +341,11 @@ export function reset(): void {
     sorted: 0,
     timed: true,
     slow: () => {},
+  });
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const late = new AbortController();
+    setTimeout(() => late.abort(new DOMException("", "TimeoutError")), ms);
+    return late.signal;
   });
   vi.stubGlobal("fetch", answerOf);
   vi.stubGlobal(

@@ -94,3 +94,20 @@ test("an answer carries the time of the server, and an unreadable one is no answ
   });
   fetched.mockRestore();
 });
+
+test("a clock that is corrected on the way does not change when a request left", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"], now: 1_000_000 });
+  const fetched = vi.spyOn(globalThis, "fetch");
+  const step = committed<Step>({ call: { route: "libraries", lane, request: {} } });
+  fetched.mockImplementationOnce(async () => {
+    vi.advanceTimersByTime(300);
+    vi.setSystemTime(90_000_000_000);
+    return new Response('{"libraries":[]}');
+  });
+  expect(await send(step, line())).toMatchObject({
+    sent: 90_000_000_000 - 300,
+    received: 90_000_000_000,
+  });
+  fetched.mockRestore();
+  vi.useRealTimers();
+});

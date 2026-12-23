@@ -24,6 +24,8 @@ test("two databases in memory know nothing of each other", async () => {
 
 test.each([
   ["a quota that is used up", new DOMException("", "QuotaExceededError"), true],
+  ["a file that Firefox cannot open", new DOMException("", "UnknownError"), true],
+  ["a file that another worker holds", new DOMException("", "NoModificationAllowedError"), false],
   ["a failed write of the database", { resultCode: 778 }, true],
   ["a full database", { resultCode: 13 }, true],
   ["a constraint", { resultCode: 19 }, false],

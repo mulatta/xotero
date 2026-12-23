@@ -31,6 +31,7 @@ export interface Client {
   newRecord(library: LibraryId): RecordId;
   edit(library: LibraryId, drafts: Many<Draft>, settles?: readonly CommandId[]): Promise<Saved>;
   attach(library: LibraryId, attachment: RecordId, base: Base, file: File): Promise<Attached>;
+  login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Losses): Promise<void>;
   losses(): Promise<Losses>;
   signOut(accepted: Losses): Promise<"done" | Losses>;
@@ -38,6 +39,7 @@ export interface Client {
 }
 
 const AGAIN = 1_000;
+const PATIENCE = 5_000;
 
 class Over extends Error {
   override name = "Over";
@@ -53,6 +55,7 @@ interface Watched {
   readonly question: Question;
   readonly changed: Set<() => void>;
   answer: Answer<Question> | undefined;
+  asOf: number | null;
   asking: boolean;
   missed: boolean;
 }
@@ -91,6 +94,9 @@ export async function open(
   let life: Life | null = null;
   let heard: At = { term: 0, count: 0 };
   let over: Over | null = null;
+  let stored = true;
+  const saves = new Set<Promise<unknown>>();
+  let calls = 0;
 
   const failAll = (failure: Error, but?: Ask["do"]) => {
     for (const { what, fail } of [...pending.values()]) {
@@ -104,7 +110,7 @@ export async function open(
     ended.resolve();
     failAll(failure);
     clearInterval(repeats);
-    document.removeEventListener("visibilitychange", look);
+    window.removeEventListener("visibilitychange", look);
     window.removeEventListener("online", look);
     window.removeEventListener("offline", look);
     channel?.close();
@@ -124,6 +130,8 @@ export async function open(
     ended.resolve();
     if (why === "signing out") {
       failAll(over, "leave");
+    } else if (why === "another build") {
+      failAll(over, "edit");
     } else {
       close(over);
     }
@@ -164,10 +172,31 @@ export async function open(
   const repeats = setInterval(sendAgain, AGAIN);
 
   const show = (one: Watched, answer: Answer<Question>) => {
-    one.answer = answer;
+    const isKnown = one.question.ask !== "state" || stored || one.asOf === calls;
+    one.answer = isKnown ? answer : ({ ...answer, saved: false } as Answer<Question>);
     for (const each of one.changed) {
       each();
     }
+  };
+  const statesShown = () => [...watched].filter(({ question }) => question.ask === "state");
+  const counted = <T>(saving: Promise<T>): Promise<T> => {
+    const settled = () => {
+      saves.delete(saving);
+      if (!stored && saves.size === 0) {
+        for (const one of statesShown()) {
+          void refresh(one, null);
+        }
+      }
+    };
+    saves.add(saving);
+    calls += 1;
+    for (const one of statesShown()) {
+      if (!stored && one.answer !== undefined) {
+        show(one, one.answer);
+      }
+    }
+    saving.then(settled, settled);
+    return saving;
   };
   const refresh = async (one: Watched, after: number | null): Promise<void> => {
     if (one.asking) {
@@ -175,11 +204,13 @@ export async function open(
       return;
     }
     const since = one.missed ? null : after;
+    const asOf = saves.size === 0 ? calls : null;
     one.asking = true;
     one.missed = false;
     try {
       const reply = await request("ask", { question: one.question, after: since });
       if (reply !== "same") {
+        one.asOf = asOf;
         show(one, reply.answer);
       }
     } catch (failure) {
@@ -200,7 +231,12 @@ export async function open(
       void refresh(one, after);
     }
   };
-  const look = () => {
+  const look = async () => {
+    const { phone, visible } = lookAround();
+    if (phone && !visible && saves.size > 0) {
+      const late = new Promise((resolve) => setTimeout(resolve, PATIENCE));
+      await Promise.race([Promise.allSettled(saves), late]);
+    }
     const around = lookAround();
     order({ do: "look", around });
     if (around.visible) {
@@ -211,7 +247,7 @@ export async function open(
   const hear = ({ data: message }: MessageEvent<Message>) => {
     if (message.is === "owner") {
       const { term, count } = message.at;
-      const isNew = term > heard.term;
+      const isNew = term !== heard.term;
       if (isNew) {
         sendAgain();
       }
@@ -237,6 +273,7 @@ export async function open(
         asked.fail(new Error(message.why));
       } else {
         finish(message.why);
+        asked.fail(new Over(message.why));
       }
     }
   };
@@ -261,22 +298,31 @@ export async function open(
       close(over ?? undefined);
     }
   };
-  document.addEventListener("visibilitychange", look);
+  window.addEventListener("visibilitychange", look);
   window.addEventListener("online", look);
   window.addEventListener("offline", look);
   order({ do: "start", start: { who, origin, tab, build }, around: lookAround() });
 
-  const { channel: name, stored } = await ready.promise;
-  channel = new BroadcastChannel(name);
+  const found = await ready.promise;
+  stored = found.stored;
+  channel = new BroadcastChannel(found.channel);
   channel.onmessage = hear;
-  if ("tokens" in who) {
-    await request("login", { tokens: who.tokens, at: Date.now() as DeviceMs });
-  }
+  const login = (tokens: Tokens, isChecked: boolean) =>
+    request("login", { tokens, at: Date.now() as DeviceMs, isChecked });
   const askLibraries = async () => {
     const reply = await request("ask", { question: { ask: "libraries" }, after: null });
     return (reply === "same" ? [] : reply.answer) as readonly LibraryRow[];
   };
-  let rows = await askLibraries();
+  let rows: readonly LibraryRow[];
+  try {
+    if ("tokens" in who) {
+      await login(who.tokens, true);
+    }
+    rows = await askLibraries();
+  } catch (failure) {
+    close();
+    throw failure;
+  }
   if (stored) {
     void navigator.storage.persist();
   }
@@ -286,6 +332,7 @@ export async function open(
       question,
       changed: new Set(),
       answer: undefined,
+      asOf: null,
       asking: false,
       missed: false,
     };
@@ -306,7 +353,7 @@ export async function open(
       },
     };
   };
-  let lastEdit: Promise<unknown> = Promise.resolve();
+  const lastEdits = new Map<LibraryId, Promise<unknown>>();
   const libraries = watch({ ask: "libraries" });
   libraries.subscribe(() => {
     rows = libraries.get() ?? rows;
@@ -343,16 +390,25 @@ export async function open(
     watch,
     newRecord: (library) => mintFor<RecordId>(library),
     edit: (library, drafts, settles = []) => {
-      const saving = lastEdit.then(async () => {
+      const given = structuredClone({ drafts, settles });
+      const saving = (lastEdits.get(library) ?? Promise.resolve()).then(async () => {
         await untilTimed(library);
-        const named = drafts.map((draft) => ({ ...draft, id: mintFor<CommandId>(library) }));
-        return request("edit", { library, drafts: named as Many<Drafted>, settles });
+        const named = given.drafts.map((draft) => ({ ...draft, id: mintFor<CommandId>(library) }));
+        return request("edit", {
+          library,
+          drafts: named as Many<Drafted>,
+          settles: given.settles,
+        });
       });
-      lastEdit = saving.catch(() => {});
-      return saving.catch(whyOver);
+      lastEdits.set(
+        library,
+        saving.catch(() => {}),
+      );
+      return counted(saving.catch(whyOver));
     },
     attach: (library, attachment, base, file) =>
-      request("attach", { library, attachment, base, file }).catch(whyOver),
+      counted(request("attach", { library, attachment, base, file }).catch(whyOver)),
+    login: (tokens) => login(tokens, false),
     dismiss: async (kept) => {
       await request("dismiss", { kept });
     },
