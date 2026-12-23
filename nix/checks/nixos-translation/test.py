@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import shlex
@@ -9,6 +10,10 @@ password_file = "/tmp/xotero-init-password"
 database = "postgres:///xotero?host=/run/postgresql"
 lookup_socket = "/run/xotero-translation/lookup.sock"
 files_socket = "/run/xotero-translation/files.sock"
+public = {"outside": "open", "outside-v6": "open"}
+private = ("private-10", "private-172", "private-192", "shared-100", "unique-local")
+local = ("database-tcp", "database-socket", "bucket")
+resolved_name = {"name": "203.0.113.1"}
 ris = """TY  - JOUR
 AU  - Doe, Jane
 TI  - A made-up title
@@ -39,13 +44,22 @@ def command_id():
     return str(uuid.UUID(bytes=milliseconds.to_bytes(6, "big") + bytes(rest)))
 
 
-def reached(unit=None):
+def reached(node, unit=None):
     if unit is None:
-        lines = machine.succeed("xotero-reach")
+        lines = node.succeed("xotero-reach")
     else:
-        machine.succeed(f"systemctl start {unit}.service")
-        lines = machine.succeed(f"journalctl -u {unit}.service -o cat --no-pager")
+        node.succeed(f"systemctl start {unit}.service")
+        lines = node.succeed(f"journalctl -u {unit}.service -o cat --no-pager")
     return dict(line.split("=", 1) for line in lines.splitlines() if "=" in line)
+
+
+def resolvers(node):
+    lines = node.succeed("cat /etc/resolv.conf").splitlines()
+    return [line.split()[1] for line in lines if line.startswith("nameserver")]
+
+
+def every(names, state):
+    return dict.fromkeys(names, state)
 
 
 def through_socket(socket, user):
@@ -59,6 +73,9 @@ def through_socket(socket, user):
 
 start_all()
 outside.wait_for_open_port(8080)
+outside.wait_for_open_port(53)
+stub.wait_for_unit("systemd-resolved.service")
+stub.wait_for_unit("nscd.service")
 machine.wait_for_unit("postgresql.service")
 machine.wait_for_unit("rustfs.service")
 machine.wait_for_unit("sockets.target")
@@ -98,32 +115,38 @@ with subtest("the settings of the two processes are in force"):
     assert "PrivateNetwork=no" in shown and "DynamicUser=yes" in shown, shown
     assert "127.0.0.0/8" in shown and "ActiveState=active" in shown, shown
 
+with subtest("the resolver of each machine is one that the process for lookups may not reach"):
+    named = resolvers(machine)
+    assert named and all(ipaddress.ip_address(address).is_private for address in named), named
+    assert not any(ipaddress.ip_address(address).is_loopback for address in named), named
+    assert resolvers(stub) == ["127.0.0.53"], resolvers(stub)
+
 with subtest("a probe without the settings reaches everything"):
-    free = reached()
-    assert free == {
-        "outside": "open",
-        "database-tcp": "open",
-        "database-socket": "open",
-        "bucket": "open",
-    }, free
+    free = reached(machine)
+    assert free == public | every(private, "open") | every(local, "open") | resolved_name, free
+    free = reached(stub)
+    assert free == public | every(private, "open") | resolved_name, free
 
 with subtest("the process for files opens no connection"):
-    files = reached("reach-as-files")
-    assert files == {
-        "outside": "closed",
-        "database-tcp": "closed",
-        "database-socket": "closed",
-        "bucket": "closed",
-    }, files
+    unresolved = {"name": "unresolved"}
+    files = reached(machine, "reach-as-files")
+    closed = every(public, "closed") | every(private, "closed")
+    assert files == closed | every(local, "closed") | unresolved, files
+    files = reached(stub, "reach-as-files")
+    assert files == closed | unresolved, files
 
-with subtest("the process for lookups reaches outside and not the database or the bucket"):
-    lookup = reached("reach-as-lookup")
-    assert lookup == {
-        "outside": "open",
-        "database-tcp": "closed",
-        "database-socket": "closed",
-        "bucket": "closed",
-    }, lookup
+with subtest("the process for lookups reaches a public address and no private one"):
+    lookup = reached(machine, "reach-as-lookup")
+    assert lookup == public | every(private, "closed") | every(local, "closed") | resolved_name, lookup
+
+with subtest("the process for lookups resolves a name through a stub on loopback"):
+    lookup = reached(stub, "reach-as-lookup")
+    assert lookup == public | every(private, "closed") | resolved_name, lookup
+
+with subtest("the process for lookups resolves no name without the socket of nscd"):
+    for node in (machine, stub):
+        lookup = reached(node, "reach-as-lookup-without-nscd")
+        assert lookup["name"] == "unresolved" and lookup["outside"] == "open", lookup
 
 with subtest("xotero converts and exports through the process for files"):
     status, body = request(

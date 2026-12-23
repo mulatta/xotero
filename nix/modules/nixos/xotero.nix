@@ -467,6 +467,11 @@ in
           "localhost"
           "link-local"
           "multicast"
+          "10.0.0.0/8"
+          "172.16.0.0/12"
+          "192.168.0.0/16"
+          "100.64.0.0/10"
+          "fc00::/7"
         ];
         RestrictAddressFamilies = [
           "AF_INET"
@@ -492,6 +497,10 @@ in
       serviceConfig = translationServiceConfig // {
         PrivateNetwork = true;
         IPAddressDeny = "any";
+        InaccessiblePaths = translationServiceConfig.InaccessiblePaths ++ [
+          "-/run/nscd"
+          "-/run/systemd/resolve"
+        ];
         RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
