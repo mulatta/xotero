@@ -115,13 +115,17 @@
     NoTolerance accepted
     EOF
     cd "$specs"
-    for main in sync_test record_test creation_test familyTestCreated familyTestMoved ticket_test note_test equalTestKept; do
+    for main in sync_test rebuildTestMoves record_test creation_test move_test familyTestCreated familyTestMoved ticket_test note_test equalTestKept; do
       quint test sync_test.qnt --main "$main" --seed=1 --max-samples=100
     done
-    for main in equalTestWritten equalTestOwnId; do
+    while read -r main trace; do
       quint test sync_test.qnt --main "$main" --seed=1 --max-samples=100 > "$out/$main.log" 2>&1 || true
-      grep -qF 'editOnEqualTest failed' "$out/$main.log" || { cat "$out/$main.log"; exit 1; }
-    done
+      grep -qF "$trace failed" "$out/$main.log" || { cat "$out/$main.log"; exit 1; }
+    done <<EOF
+    equalTestWritten editOnEqualTest
+    equalTestOwnId editOnEqualTest
+    rebuildTestStays secondCopyLosesNothingTest
+    EOF
     invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays"
     # quint reads every module of a file, and Apalache refuses a spec over 20 MB of JSON. So each
     # instance runs alone: "whole" with the witnesses and its own traces, "alone" without both, for TLC.
@@ -163,6 +167,7 @@
     Family 2000 childInside purgeRefusedForChild childRefusedForPurge
     FamilyMoved 2000 childInside purgeRefusedForChild childRefusedForPurge
     FamilyCreation 2000 childPutAside childInside
+    MoveReplaced 2000 editReplaced chainPutAside childInside
     TwoEdits 5000 conflictKnown repeatedRequest writeAwaitsFeed secondEditApplied staleEditor
     TwoEditsPages 5000 partialPage
     RecordsTwoFields 5000 purgeApplied purgeRefused waitingHidden
@@ -171,6 +176,7 @@
     Replace 5000 editReplaced refusedOnDevice
     Parts 5000 secondEditApplied
     AsideTwo 5000 putAsideYetApplied chainPutAside refusedOnDevice
+    RestorePages 5000 partialPage editWhileRebuilding headMovesOn
     Everything 10000 purgeApplied equalApplied editReplaced putAsideYetApplied replyOvertook pageOvertook expiredKnown childInside
     EOF
     while read -r size temporal; do
@@ -199,6 +205,7 @@
     Family
     FamilyMoved
     FamilyCreation
+    MoveReplaced
     Note
     NotePurge
     NoteRestore
@@ -231,6 +238,7 @@
     MoveIntoPurged noOrphan
     ReplaceOther nothingDropped
     ReplaceSent nothingDropped
+    ReplaceOldNeeds inOrder
     AnyPart inOrder
     AsideIsRefused nothingDropped
     AsideAlone inOrder
@@ -271,6 +279,7 @@
     NoFloor exactlyOnce
     LateAnswerLost knowsApplied
     AsideHeadOnly converges
+    AsideBeforeOutbox inOrder
     EOF
   '';
 

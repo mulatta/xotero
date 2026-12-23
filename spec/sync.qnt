@@ -33,7 +33,8 @@
 //
 // The log of a client holds every command with its text and a state. A command
 // waits as new or sent, or as aside or held once the client has put it aside,
-// alone or behind the one that it builds on. It ends as applied, refused,
+// alone or behind the one that it builds on. It is sent again once no command that
+// it builds on waits, aside or in the outbox. It ends as applied, refused,
 // expired, replaced by a later edit, or local when the device itself refused it.
 // An expired command becomes applied when the feed delivers its id as the version
 // of its cell, when a later command that names it as its base has written, or
@@ -46,8 +47,9 @@
 //
 // A restore takes the server back in time and starts a new epoch. A client that
 // meets it keeps its log unchanged, reads the feed from the start into a second
-// copy, and shows the first copy until the second is complete. The side that
-// receives a request, a page or an answer of another epoch ignores it.
+// copy, and shows the first copy until a page of the second ends at the head that
+// the page names. The side that receives a request, a page or an answer of another
+// epoch ignores it.
 //
 // Invariants:
 // - exactlyOnce: no command is decided twice in one history of the server.
@@ -87,8 +89,8 @@
 // They are here for the modules that drop a rule. RULES holds the design choices
 // and USES what an instance lets happen. spec/sync_instances.qnt has the
 // instances with every rule, and spec/sync_variants.qnt has one module for each
-// rule that it drops, which breaks an invariant. equal_test in
-// spec/sync_test.qnt does the same for keepEqual.
+// rule that it drops, which breaks an invariant. equal_test and rebuild_test in
+// spec/sync_test.qnt do the same for keepEqual and goalMoves.
 //
 // TLC needs the model as one module, and Apalache, which translates it,
 // refuses more than 20 MB. A module is the model with one instance, so the
@@ -100,8 +102,9 @@
 //
 // Not covered: permissions, limits, a command on several cells except a
 // creation and a purge, more than two records, a purge of the child, the trash,
-// an id that is used for two commands, files, and time together with the
-// convergence. uploads.qnt covers the command that attaches a file.
+// an id that is used for two commands, files, a client that drops the text of an
+// applied command, and time together with the convergence. uploads.qnt covers the
+// command that attaches a file.
 //
 // Update this model, and run checks.<system>.quint, before changing how
 // clients send, how the server decides, or how the feed is read.
@@ -138,13 +141,16 @@ module rules {
     answerEpoch: bool,
     epochIsNew: bool,
     secondCopy: bool,
+    goalMoves: bool,
     replaceOwnBase: bool,
     replaceUnsent: bool,
+    replaceOwnNeeds: bool,
     fromOldest: bool,
     asideIsOpen: bool,
     asideTakesChain: bool,
     asideWholeChain: bool,
     asideInOrder: bool,
+    asideAfterOutbox: bool,
     recordChain: bool,
     baseIsKnown: bool,
     keepsRefused: bool,
@@ -209,13 +215,16 @@ module rules {
     answerEpoch: true,
     epochIsNew: true,
     secondCopy: true,
+    goalMoves: true,
     replaceOwnBase: true,
     replaceUnsent: true,
+    replaceOwnNeeds: true,
     fromOldest: true,
     asideIsOpen: true,
     asideTakesChain: true,
     asideWholeChain: true,
     asideInOrder: true,
+    asideAfterOutbox: true,
     recordChain: true,
     baseIsKnown: true,
     keepsRefused: true,
@@ -290,7 +299,7 @@ module sync {
   }
   type Request = { from: str, epoch: int, commands: List[Command], number: int }
   type Reply = { to: str, epoch: int, outcomes: Set[Outcome], old: bool }
-  type Page = { to: str, epoch: int, after: int, through: int, changes: Set[Shown], old: bool }
+  type Page = { to: str, epoch: int, after: int, through: int, head: int, changes: Set[Shown], old: bool }
   type Text = { to: str, epoch: int, cell: str, version: int, text: str }
   type Decision = { id: int, epoch: int, applied: bool }
   type Ghost = {
@@ -366,8 +375,16 @@ module sync {
 
   pure def ids(l: List[Command]): Set[int] = l.foldl(Set(), (s, x) => s.union(Set(x.id)))
 
-  pure def waiting(log: List[Command]): Set[Mark] =
-    log.select(x => open(x)).foldl(Set(), (s, x) => s.union(Set({ id: x.id, at: x.stamp })))
+  pure def needs(log: List[Command], x: Command): List[Command] = log.select(y => and {
+    open(y),
+    y.id != x.id,
+    or {
+      y.id == x.base,
+      x.kind == "purge" and x.saw.exists(d => d.version == y.id),
+      y.kind == "create" and y.cell == home(x.cell),
+      y.kind == "create" and y.cell == LIFE and (x.cell == PLACE or x.cell == KID) and x.text == "in",
+    },
+  })
 
   pure def writes(x: Command, f: str): bool = x.cell == f or (x.kind == "create" and x.cell == KID and f == PLACE)
 
@@ -436,7 +453,7 @@ module sync {
     (c.cell == PLACE or c.cell == KID) and c.text == "in" and w.unborn.contains(LIFE),
   }
 
-  pure def decideNow(w: Work, c: Command, at: int, now: int, pending: Set[Mark]): Work = {
+  pure def decideNow(w: Work, c: Command, at: int, now: int, log: List[Command]): Work = {
     val s = w.server
     val cell = s.cells.get(c.cell)
     val v = verdict(s, c)
@@ -452,11 +469,10 @@ module sync {
       ...w.ghost,
       twice: w.ghost.twice or s.decided.contains(c.id),
       decisions: w.ghost.decisions.union(Set({ id: c.id, epoch: s.epoch, applied: v.applied })),
-      order: w.ghost.order or pending.exists(p => and {
-        c.after.contains(p.id),
-        not(s.decided.contains(p.id)),
-        p.at + W > now or not(RULES.expires),
-      }),
+      order: w.ghost.order or needs(log, c).select(y => and {
+        not(s.decided.contains(y.id)),
+        y.stamp + W > now or not(RULES.expires),
+      }).length() > 0,
     }
     val noted = {
       ...s,
@@ -497,7 +513,7 @@ module sync {
     }
   }
 
-  pure def decide(w: Work, c: Command, at: int, now: int, pending: Set[Mark]): Work = {
+  pure def decide(w: Work, c: Command, at: int, now: int, log: List[Command]): Work = {
     val known = w.server.outcomes.filter(o => o.id == c.id)
     val remembered = RULES.remember and known != Set()
     val narrow = if (RULES.fullWindow) 0 else S
@@ -523,12 +539,12 @@ module sync {
       results: w.results.union(Set(said(c, "expired"))),
       ghost: { ...w.ghost, shut: w.ghost.shut or valid },
     }
-    else decideNow(w, c, at, now, pending)
+    else decideNow(w, c, at, now, log)
   }
 
-  pure def handle(s: Server, g: Ghost, q: Request, now: int, pending: Set[Mark]): Work =
+  pure def handle(s: Server, g: Ghost, q: Request, now: int, log: List[Command]): Work =
     q.commands.foldl({ server: s, ghost: g, results: Set(), early: Set(), unborn: Set() }, (done, c) =>
-      decide(done, c, done.server.head + 1, now, pending)
+      decide(done, c, done.server.head + 1, now, log)
     )
 
   pure def told(x: Command, o: Outcome, epoch: int): Command =
@@ -602,6 +618,7 @@ module sync {
       through:
         if (changed.size() > first.size() and RULES.pageEndsAtLast) first.fold(0, (_, f) => s.cells.get(f).at)
         else s.head,
+      head: s.head,
       changes: first.map(f => { cell: f, known: masked(f, s.cells.get(f)) }),
       old: false,
     }
@@ -616,6 +633,7 @@ module sync {
     val moved = {
       ...c,
       cursor: p.through,
+      rebuildTo: if (RULES.goalMoves and rebuilding(c)) p.head else c.rebuildTo,
       shadow: CELLS.mapBy(f => if (f != home(f) and purged(read, home(f))) NOTHING else read.get(f)),
       highest: CELLS.mapBy(f => if (f != home(f) and purged(read, home(f))) UNMARKED else c.highest.get(f)),
       written:
@@ -648,7 +666,7 @@ module sync {
     cursor: 0,
     shadow: FIRST,
     frozen: CELLS.mapBy(f => saved(c, f)),
-    rebuildTo: s.head,
+    rebuildTo: larger(s.head, 1),
     written: Set(),
     highest: CELLS.mapBy(f => if (s.applied.contains(c.highest.get(f).id)) c.highest.get(f) else UNMARKED),
   }
@@ -713,34 +731,31 @@ module sync {
       val own = last.id == x.base
       if (not(own) and RULES.replaceOwnBase) log.append({ ...x, state: "local" })
       else if (last.kind != "set" or (last.state == "sent" and RULES.replaceUnsent)) log.append(x)
-      else
+      else {
+        val heir = { ...x, base: last.base, baseAt: last.baseAt, saw: last.saw, sawText: last.sawText }
         log.foldl([], (l, y) => l.append(if (y.id == last.id) { ...y, state: if (own) "replaced" else "displaced" } else y))
-          .append({ ...x, base: last.base, baseAt: last.baseAt, saw: last.saw, sawText: last.sawText, after: last.after })
+          .append({ ...heir, after: if (RULES.replaceOwnNeeds) ids(needs(log, heir)) else last.after })
+      }
     }
   }
 
   pure def draft(who: str, log: List[Command], kind: str, cell: str, text: str, base: Known, saw: Set[Seen], sawText: str, stamp: int): Command = {
-    id: idOf(who, log.length() + 1),
-    stamp: stamp,
-    kind: kind,
-    cell: cell,
-    text: text,
-    base: base.version,
-    baseAt: base.at,
-    saw: saw,
-    sawText: sawText,
-    after: ids(log.select(y => and {
-      open(y),
-      or {
-        y.id == base.version,
-        kind == "purge" and saw.exists(x => x.version == y.id),
-        y.kind == "create" and y.cell == home(cell),
-        y.kind == "create" and y.cell == LIFE and (cell == PLACE or cell == KID) and text == "in",
-      },
-    })),
-    state: "new",
-    epoch: -1,
-    version: 0,
+    val x = {
+      id: idOf(who, log.length() + 1),
+      stamp: stamp,
+      kind: kind,
+      cell: cell,
+      text: text,
+      base: base.version,
+      baseAt: base.at,
+      saw: saw,
+      sawText: sawText,
+      after: Set(),
+      state: "new",
+      epoch: -1,
+      version: 0,
+    }
+    { ...x, after: ids(needs(log, x)) }
   }
 
   action issue(who: str, x: Command): bool = all {
@@ -843,11 +858,13 @@ module sync {
   }
 
   action askAside(who: str, n: int): bool = {
-    val away = asides(logs.get(who))
+    val log = logs.get(who)
+    val away = asides(log)
     val ready = if (RULES.asideWholeChain) away else away.select(x => x.state == "aside")
     all {
       n < ready.length(),
       n == 0 or not(RULES.asideInOrder),
+      not(RULES.asideAfterOutbox) or outbox(needs(log, ready.nth(n))).length() == 0,
       post(who, ready.slice(n, n + 1)),
     }
   }
@@ -895,7 +912,7 @@ module sync {
       ghost' = ghost,
       replies' = replies,
     } else {
-      val done = handle(server, ghost, q, now, waiting(logs.get(q.from)))
+      val done = handle(server, ghost, q, now, logs.get(q.from))
       all {
         server' = { ...done.server, time: now },
         ghost' = done.ghost,
@@ -927,7 +944,7 @@ module sync {
   }
 
   action commitNumber(q: Request): bool = {
-    val done = decide({ server: server, ghost: ghost, results: Set(), early: Set(), unborn: Set() }, q.commands.head(), q.number, now, waiting(logs.get(q.from)))
+    val done = decide({ server: server, ghost: ghost, results: Set(), early: Set(), unborn: Set() }, q.commands.head(), q.number, now, logs.get(q.from))
     all {
       q.number > 0,
       server' = { ...done.server, time: now },
@@ -1286,6 +1303,10 @@ module sync {
   val secondEditApplied = CLIENTS.exists(who => logs.get(who).select(x => x.id == idOf(who, 2) and x.state == "applied").length() > 0)
   val staleEditor = CLIENTS.exists(who => outbox(logs.get(who)).select(x => x.base != server.cells.get(x.cell).version).length() > 0)
   val lateRequestAfterRestore = requests.exists(q => q.epoch < server.epoch)
+  val headMovesOn = pages.exists(p => {
+    val c = copies.get(p.to)
+    rebuilding(c) and p.epoch == c.epoch and p.after == c.cursor and c.rebuildTo <= p.through and p.through < p.head
+  })
   val editWhileRebuilding = CLIENTS.exists(who => rebuilding(copies.get(who)) and outbox(logs.get(who)).length() > 0)
   val finished = settled and server.head > 1
   val purgeApplied = purged(server.cells, LIFE)

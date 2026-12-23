@@ -148,13 +148,16 @@ pub const RULES: &[(&str, Side)] = &[
         Side::Server(&[commands::two_databases_never_share_an_epoch]),
     ),
     ("secondCopy", Side::Client),
+    ("goalMoves", Side::Client),
     ("replaceOwnBase", Side::Client),
     ("replaceUnsent", Side::Client),
+    ("replaceOwnNeeds", Side::Client),
     ("fromOldest", Side::Client),
     ("asideIsOpen", Side::Client),
     ("asideTakesChain", Side::Client),
     ("asideWholeChain", Side::Client),
     ("asideInOrder", Side::Client),
+    ("asideAfterOutbox", Side::Client),
     ("recordChain", Side::Client),
     ("baseIsKnown", Side::Client),
     ("keepsRefused", Side::Client),
@@ -210,6 +213,10 @@ pub const TRACES: &[(&str, Replay)] = &[
         Replay::Server(&[traces::first_copy_stays_while_rebuilding]),
     ),
     (
+        "secondCopyLosesNothingTest",
+        Replay::Server(&[traces::second_copy_loses_nothing]),
+    ),
+    (
         "editBetweenRestoresTest",
         Replay::Server(&[traces::edit_between_restores]),
     ),
@@ -239,6 +246,18 @@ pub const TRACES: &[(&str, Replay)] = &[
     (
         "creationPutAsideTest",
         Replay::Server(&[traces::creation_put_aside]),
+    ),
+    (
+        "replacedMoveWaitsTest",
+        Replay::Server(&[traces::replaced_move_waits]),
+    ),
+    (
+        "replacedMoveGoesOnTest",
+        Replay::Server(&[traces::replaced_move_goes_on]),
+    ),
+    (
+        "heldWaitsForOutboxTest",
+        Replay::Server(&[traces::held_waits_for_outbox]),
     ),
     (
         "purgeThenChildTest",
@@ -340,7 +359,7 @@ fn every_rule_of_the_model_has_a_side_and_every_rule_of_the_server_a_test() {
     let client = RULES
         .iter()
         .filter(|(_, side)| matches!(side, Side::Client));
-    assert_eq!((server.count(), client.count()), (21, 28));
+    assert_eq!((server.count(), client.count()), (21, 31));
 }
 
 #[test]

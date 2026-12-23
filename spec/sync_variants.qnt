@@ -253,6 +253,16 @@ module syncReplaceSent {
   ).* from "./sync"
 }
 
+module syncReplaceOldNeeds {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 3, "b" -> 0),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, kid: "born", replace: true, aside: true, alone: true, repeat: false },
+    RULES = { ...ALL, replaceOwnNeeds: false },
+  ).* from "./sync"
+}
+
 module syncAnyPart {
   import rules.* from "./sync"
   import sync(
@@ -290,6 +300,16 @@ module syncAsideAnyOrder {
     FIELDS = Set("f"),
     USES = { ...PLAIN, aside: true },
     RULES = { ...ALL, asideInOrder: false },
+  ).* from "./sync"
+}
+
+module syncAsideBeforeOutbox {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 3, "b" -> 0),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, kid: "born", aside: true, alone: true, repeat: false },
+    RULES = { ...ALL, asideAfterOutbox: false },
   ).* from "./sync"
 }
 

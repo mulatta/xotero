@@ -214,6 +214,57 @@ module equalTestOwnId {
   import equal_test(KEEP_EQUAL = true, OUTCOME_VERSION = false).*
 }
 
+// The second copy of a client reads the feed after a restore while another client
+// writes. A page ends at the head that the server had when the client met the epoch.
+// It leaves out a cell that has changed again, so the copy lacks a value that the first
+// copy shows. The client shows the second copy one page later.
+module rebuild_test {
+  import rules.* from "./sync"
+  const GOAL_MOVES: bool
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 2),
+    FIELDS = Set("f", "g"),
+    USES = { ...PLAIN, restores: 1 },
+    RULES = { ...ALL, goalMoves: GOAL_MOVES },
+  ).* from "./sync"
+
+  action deliver(who: str): bool =
+    send(who).then(receiveAny(who, false, true)).then(hearAny(who, false))
+
+  action pullAll(who: str): bool =
+    readFeed(who).then(takeAnyPage(who, false))
+
+  run secondCopyLosesNothingTest =
+    init
+      .then(edit("a", "f", NOTHING, "", 0))
+      .then(deliver("a"))
+      .then(pullAll("b"))
+      .then(save)
+      .then(restore(false))
+      .then(reset("a"))
+      .then(reset("b"))
+      .then(edit("b", "g", NOTHING, "", 0))
+      .then(edit("b", "f", { version: 11, text: "", at: 1 }, "", 0))
+      .then(deliver("b"))
+      .then(pullAll("a"))
+      .expect(and {
+        copies.get("a").cursor == 2,
+        copies.get("a").shadow.get("f") == NOTHING,
+        view(copies.get("a"), logs.get("a"), "f").version == 11,
+        ownWritesStay,
+      })
+      .then(pullAll("a"))
+      .expect(not(rebuilding(copies.get("a"))) and view(copies.get("a"), logs.get("a"), "f").version == 22 and ownWritesStay)
+}
+
+module rebuildTestMoves {
+  import rebuild_test(GOAL_MOVES = true).*
+}
+
+module rebuildTestStays {
+  import rebuild_test(GOAL_MOVES = false).*
+}
+
 module record_test {
   import rules.* from "./sync"
   import sync(
@@ -353,6 +404,75 @@ module creation_test {
         inOrder,
         exactlyOnce,
       })
+}
+
+// A child moves while the creation of its new parent waits.
+module move_test {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 3, "b" -> 0),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, kid: "born", replace: true, aside: true },
+    RULES = ALL,
+  ).* from "./sync"
+
+  def stateOf(who: str, id: int): str = logs.get(who).select(x => x.id == id).head().state
+
+  action move(base: Known, place: str): bool = edit("a", "place", base, place, 0)
+
+  action receiveAlone(heard: bool): bool =
+    nondet q = requests.filter(q => q.commands.length() == 1).oneOf()
+    receive(q, false, heard)
+
+  action answerAside: bool =
+    askAside("a", 0).then(receiveAlone(true)).then(hearAny("a", false))
+
+  // An edit that takes the place of another one waits for the parent that it names.
+  run replacedMoveWaitsTest =
+    init
+      .then(create("a", 0))
+      .then(move(FIRST.get("place"), "top"))
+      .then(move({ version: 12, text: "top", at: 0 }, "in"))
+      .expect(stateOf("a", 12) == "replaced" and logs.get("a").nth(2).base == 1)
+      .then(send("a"))
+      .then(putAside("a"))
+      .expect(stateOf("a", 11) == "aside" and stateOf("a", 13) == "held")
+      .then(answerAside)
+      .then(answerAside)
+      .expect(stateOf("a", 13) == "applied" and childInside and inOrder)
+
+  // It does not wait for a parent that only the replaced one named.
+  run replacedMoveGoesOnTest =
+    init
+      .then(create("a", 0))
+      .then(move(FIRST.get("place"), "in"))
+      .then(move({ version: 12, text: "in", at: 0 }, "top"))
+      .then(send("a"))
+      .then(putAside("a"))
+      .expect(stateOf("a", 11) == "aside" and stateOf("a", 13) == "sent")
+      .then(send("a"))
+      .then(receiveAlone(true))
+      .then(hearAny("a", false))
+      .expect(stateOf("a", 13) == "applied" and server.decided == Set(13) and inOrder)
+
+  // A move builds on the creation put aside and on an earlier move in the outbox. It
+  // goes out after both have their outcome.
+  run heldWaitsForOutboxTest =
+    init
+      .then(create("a", 0))
+      .then(send("a"))
+      .then(move(FIRST.get("place"), "top"))
+      .then(send("a"))
+      .then(move({ version: 12, text: "top", at: 0 }, "in"))
+      .then(putAside("a"))
+      .expect(stateOf("a", 11) == "aside" and stateOf("a", 12) == "sent" and stateOf("a", 13) == "held")
+      .then(answerAside)
+      .expect(stateOf("a", 11) == "applied" and outbox(needs(logs.get("a"), logs.get("a").nth(2))).length() == 1)
+      .then(any { askAside("a", 0), send("a") })
+      .then(nondet q = requests.filter(q => q.commands.length() == 1 and q.commands.head().id == 12).oneOf() receive(q, false, true))
+      .then(hearAny("a", false))
+      .then(answerAside)
+      .expect(stateOf("a", 12) == "applied" and stateOf("a", 13) == "applied" and childInside and inOrder)
 }
 
 module family_test {

@@ -171,6 +171,43 @@ pub async fn first_copy_stays_while_rebuilding() {
 }
 
 #[tokio::test]
+pub async fn second_copy_loses_nothing() {
+    let (mut play, item) = with_item().await;
+    let a1 = play.edit(A, &item, F, None, "a1");
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 2)]);
+    play.pull(B).await;
+    play.save();
+    play.restore();
+    play.reset(A).await;
+    play.reset(B).await;
+    let head_at_reset = play.head().await;
+    play.add_tags(B, &item, "s", 10).await;
+    let b1 = play.edit(B, &item, F, Some(&a1), "b1");
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 1_003)]);
+
+    let first = play.pull(A).await;
+    assert_eq!(
+        (head_at_reset, &first["through"], &first["head"]),
+        (2, &json!(1_001), &json!(1_003))
+    );
+    assert_eq!(play.copy(A, &item, F), None);
+
+    play.add_tags(B, &item, "t", 10).await;
+    let b2 = play.edit(B, &item, F, Some(&b1), "b2");
+    assert_eq!(play.deliver(B).await, [wrote(&b2, 2_004)]);
+    let second = play.pull(A).await;
+    assert_eq!(
+        (&second["through"], &second["head"]),
+        (&json!(2_002), &json!(2_004))
+    );
+    assert_eq!(play.copy(A, &item, F), None);
+
+    let third = play.pull(A).await;
+    assert_eq!(third["through"], third["head"]);
+    assert_eq!(play.copy(A, &item, F), Some((b2, json!("b2"))));
+}
+
+#[tokio::test]
 pub async fn edit_between_restores() {
     let (mut play, item) = with_item().await;
     let first = play.epoch(A);
@@ -339,6 +376,71 @@ pub async fn creation_put_aside() {
     );
     assert_eq!(version(&play, &item, F).await, Some(a2));
     assert_eq!(play.head().await, 2);
+}
+
+async fn with_child() -> (Play, String, String) {
+    let mut play = Play::new().await;
+    let (note, top) = play.born("note", None, json!({})).await;
+    (play, note, top)
+}
+
+#[tokio::test]
+pub async fn replaced_move_waits() {
+    let (mut play, note, top) = with_child().await;
+    let (item, made) = play.create(A, "item", None);
+    let a2 = play.move_to(A, &note, None, Some(&top));
+    let a3 = play.replace_move(A, &a2, &note, Some(&item));
+    play.send(A);
+    play.lose_request(A);
+    play.put_aside(A);
+    assert_eq!(
+        (play.state(A, &made), play.state(A, &a3)),
+        (State::Aside, State::Held)
+    );
+    play.answer_aside(A).await;
+    play.answer_aside(A).await;
+    assert_eq!(play.state(A, &a3), State::Applied);
+    assert_eq!(play.held(&note, "parent").await.unwrap().value, json!(item));
+}
+
+#[tokio::test]
+pub async fn replaced_move_goes_on() {
+    let (mut play, note, top) = with_child().await;
+    let (item, made) = play.create(A, "item", None);
+    let a2 = play.move_to(A, &note, Some(&item), Some(&top));
+    let a3 = play.replace_move(A, &a2, &note, None);
+    play.send(A);
+    play.lose_request(A);
+    play.put_aside(A);
+    assert_eq!(play.state(A, &made), State::Aside);
+    assert_eq!(play.outbox(A), std::slice::from_ref(&a3));
+    assert_eq!(play.deliver(A).await[0]["result"], json!("applied"));
+    assert_eq!(play.state(A, &a3), State::Applied);
+    assert_eq!(play.held(&item, "purged").await, None);
+}
+
+#[tokio::test]
+pub async fn held_waits_for_outbox() {
+    let (mut play, note, top) = with_child().await;
+    let (item, made) = play.create(A, "item", None);
+    play.send(A);
+    play.lose_request(A);
+    let a2 = play.move_to(A, &note, None, Some(&top));
+    play.send(A);
+    play.lose_request(A);
+    let a3 = play.move_to(A, &note, Some(&item), Some(&a2));
+    play.put_aside(A);
+    assert_eq!(
+        [&made, &a2, &a3].map(|id| play.state(A, id)),
+        [State::Aside, State::Sent, State::Held]
+    );
+    play.answer_aside(A).await;
+    assert_eq!(play.state(A, &made), State::Applied);
+    play.deliver(A).await;
+    assert_eq!(play.state(A, &a2), State::Applied);
+    play.answer_aside(A).await;
+    assert_eq!(play.state(A, &a3), State::Applied);
+    assert_eq!(play.held(&note, "parent").await.unwrap().value, json!(item));
 }
 
 async fn family(moved: bool, child_first: bool) {

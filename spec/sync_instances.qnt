@@ -1,8 +1,8 @@
 // -*- mode: Bluespec; -*-
 // The instances of spec/sync.qnt that keep every rule. The check searches every state of
 // the modules before syncTwoEdits with TLC, and samples the others. An instance with a
-// restore or with answers that overtake is small enough to search, except syncEverything,
-// which turns every use on and is a sample.
+// restore or with answers that overtake is small enough to search, except syncRestorePages
+// and syncEverything, which turns every use on.
 module syncPages {
   import rules.* from "./sync"
   import sync(
@@ -349,6 +349,16 @@ module syncFamilyCreation {
   ).* from "./sync"
 }
 
+module syncMoveReplaced {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 3, "b" -> 0),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, kid: "born", replace: true, aside: true, alone: true, repeat: false },
+    RULES = ALL,
+  ).* from "./sync"
+}
+
 module syncNote {
   import rules.* from "./sync"
   import sync(
@@ -512,6 +522,16 @@ module syncAsideTwo {
     EDITS = Map("a" -> 2, "b" -> 1),
     FIELDS = Set("f"),
     USES = { ...PLAIN, replace: true, aside: true },
+    RULES = ALL,
+  ).* from "./sync"
+}
+
+module syncRestorePages {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 2),
+    FIELDS = Set("f", "g"),
+    USES = { ...PLAIN, repeat: false, restores: 1 },
     RULES = ALL,
   ).* from "./sync"
 }

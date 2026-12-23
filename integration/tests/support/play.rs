@@ -6,7 +6,9 @@ use sha2::{Digest, Sha256};
 
 use super::ids::ApiToken;
 use super::server::Server;
-use super::sync::{clock, create, id_at, moved, number, pin, purge, set, shared, text, Desk, Held};
+use super::sync::{
+    clock, create, id_at, moved, number, pin, purge, set, shared, tag, text, Desk, Held,
+};
 
 pub const A: usize = 0;
 pub const B: usize = 1;
@@ -219,16 +221,40 @@ impl Play {
     }
 
     pub fn enter(&mut self, who: usize, record: &str, parent: &str, base: Option<&str>) -> String {
+        self.move_to(who, record, Some(parent), base)
+    }
+
+    pub fn move_to(
+        &mut self,
+        who: usize,
+        record: &str,
+        parent: Option<&str>,
+        base: Option<&str>,
+    ) -> String {
         let id = self.fresh();
-        let command = moved(&id, record, Some(parent), base);
-        self.issue(
-            who,
-            id,
-            command,
-            &[(record, "parent")],
-            None,
-            &[record, parent],
-        )
+        let command = moved(&id, record, parent, base);
+        let names: Vec<&str> = [record].into_iter().chain(parent).collect();
+        self.issue(who, id, command, &[(record, "parent")], None, &names)
+    }
+
+    pub async fn add_tags(&self, who: usize, item: &str, name: &str, hundreds: usize) {
+        for request in 0..hundreds {
+            let commands: Vec<Value> = (0..100)
+                .map(|n| {
+                    tag(
+                        &id_at(self.time()),
+                        item,
+                        &format!("{name}{request}-{n}"),
+                        true,
+                        None,
+                    )
+                })
+                .collect();
+            let outcomes = self.clients[who].desk.send(&commands).await;
+            assert!(outcomes
+                .iter()
+                .all(|outcome| outcome["result"] == "applied"));
+        }
     }
 
     pub fn purge(&mut self, who: usize, record: &str) -> String {
@@ -278,14 +304,29 @@ impl Play {
         field: &str,
         value: &str,
     ) -> String {
+        let base = self.take_back(who, old);
+        self.edit(who, item, field, base.as_deref(), value)
+    }
+
+    pub fn replace_move(
+        &mut self,
+        who: usize,
+        old: &str,
+        record: &str,
+        parent: Option<&str>,
+    ) -> String {
+        let base = self.take_back(who, old);
+        self.move_to(who, record, parent, base.as_deref())
+    }
+
+    fn take_back(&mut self, who: usize, old: &str) -> Option<String> {
         let replaced = self.clients[who]
             .log
             .iter_mut()
             .find(|edit| edit.id == old && edit.state == State::New)
             .expect("an edit that was never sent");
         replaced.state = State::Replaced;
-        let base = replaced.base().map(str::to_owned);
-        self.edit(who, item, field, base.as_deref(), value)
+        replaced.base().map(str::to_owned)
     }
 
     pub fn send(&mut self, who: usize) {
@@ -301,6 +342,11 @@ impl Play {
             epoch: client.desk.epoch.clone(),
             commands,
         });
+    }
+
+    pub fn lose_request(&mut self, who: usize) {
+        let index = self.requests.iter().position(|request| request.from == who);
+        self.requests.remove(index.expect("a request in flight"));
     }
 
     pub async fn receive(&mut self, who: usize, again: bool, heard: bool) -> Vec<Value> {
