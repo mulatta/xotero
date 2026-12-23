@@ -126,12 +126,15 @@ pub async fn set_password(
 pub(super) const LIVE_KEY: &str =
     "k.revoked_at is null and (k.expires_at is null or k.expires_at>clock_timestamp())";
 
-pub async fn authenticate_api_key<'e>(
+const KEY_USE_SECONDS: i64 = 10 * 60;
+
+async fn live_key<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     token_hash: &[u8],
-) -> sqlx::Result<Option<(ApiKeyId, Principal)>> {
-    let row = sqlx::query(&format!(
-        "select k.id as api_key_id, u.id as user_id, u.username, u.display_name, pl.library_id \
+) -> sqlx::Result<Option<PgRow>> {
+    sqlx::query(&format!(
+        "select k.id as api_key_id, u.id as user_id, u.username, u.display_name, pl.library_id, \
+                k.last_used_at > clock_timestamp() - $2 * interval '1 second' as noted \
          from api_keys k \
          join users u on u.id = k.user_id \
          join personal_libraries pl on pl.user_id = u.id \
@@ -140,9 +143,45 @@ pub async fn authenticate_api_key<'e>(
            and u.disabled_at is null and l.kind = 'personal'",
     ))
     .bind(token_hash)
+    .bind(KEY_USE_SECONDS)
     .fetch_optional(executor)
-    .await?;
-    row.as_ref()
-        .map(|row| Ok((row.try_get("api_key_id")?, principal_from_row(row)?)))
+    .await
+}
+
+fn key_from_row(row: &PgRow) -> sqlx::Result<(ApiKeyId, Principal)> {
+    Ok((row.try_get("api_key_id")?, principal_from_row(row)?))
+}
+
+pub async fn authenticate_api_key<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    token_hash: &[u8],
+) -> sqlx::Result<Option<(ApiKeyId, Principal)>> {
+    live_key(executor, token_hash)
+        .await?
+        .as_ref()
+        .map(key_from_row)
         .transpose()
+}
+
+pub async fn use_api_key(
+    conn: &mut sqlx::PgConnection,
+    token_hash: &[u8],
+) -> sqlx::Result<Option<(ApiKeyId, Principal)>> {
+    let Some(row) = live_key(&mut *conn, token_hash).await? else {
+        return Ok(None);
+    };
+    let (key, principal) = key_from_row(&row)?;
+    if row.try_get::<Option<bool>, _>("noted")? != Some(true) {
+        let noted = sqlx::query(
+            "update api_keys set last_used_at = clock_timestamp() where id = \
+             (select id from api_keys where id = $1 for no key update skip locked)",
+        )
+        .bind(key)
+        .execute(conn)
+        .await;
+        if let Err(error) = noted {
+            tracing::warn!(%error, "note the use of an API key");
+        }
+    }
+    Ok(Some((key, principal)))
 }

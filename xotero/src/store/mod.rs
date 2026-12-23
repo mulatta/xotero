@@ -17,9 +17,9 @@ mod sync;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
     authenticate_access_token, authorize_login, change_password, deliver_copy_order, exchange_code,
-    listed_sessions, logout_session, password_login, refresh_session, revoke_own_session,
-    withdraw_copy_order, CodeGrant, Device, Lifetimes, Pair, PasswordChange, Renewal, Revocation,
-    Verification, Withdrawal, DEVICE_SECONDS,
+    listed_sessions, logout_session, password_changed_at, password_login, refresh_session,
+    revoke_own_session, withdraw_copy_order, CodeGrant, Device, Lifetimes, Pair, PasswordChange,
+    Renewal, Revocation, Verification, Withdrawal, DEVICE_SECONDS,
 };
 #[cfg(test)]
 pub use auth::{CopyOrder, ListedSession};
@@ -32,6 +32,7 @@ pub use group_management::{deny_group, group_guard, GroupDenial};
 pub use handle::{Db, Holder, Store, Tx};
 pub use identity::{
     administrator_initialized, authenticate_api_key, initialize_administrator, set_password,
+    use_api_key,
 };
 pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard, KeyRecord};

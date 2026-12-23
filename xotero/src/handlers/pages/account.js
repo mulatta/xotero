@@ -4,11 +4,11 @@ const redirectUri = location.origin + "/v1/account";
 const refreshKey = "xotero.account.refreshToken";
 const signInKey = "xotero.account.signIn";
 const notices = {
-  start: "Sign in to see your sessions and API keys.",
+  start: "Sign in to see your devices and API keys.",
   "signed-out": "You are signed out.",
   ended: "Your session has ended. Sign in again to continue.",
   refused: "The sign-in did not complete. Sign in again.",
-  revoked: "You revoked the session of this page. You are signed out.",
+  revoked: "You ended the session of this page. You are signed out.",
   password: "Your password is changed and every session has ended, this one too. " +
     "Sign in with the new password.",
 };
@@ -37,9 +37,15 @@ const createForm = element("create-key");
 const dateField = element("key-date-field");
 const passwordForm = element("change-password");
 const passwordMessage = element("password-message");
+const passwordChanged = element("password-changed");
+const orderDialog = element("order");
+const orderForm = element("order-form");
+const orderGive = element("order-give");
 
 let session = null;
 let renewal = null;
+let ordering = null;
+const ended = new Map();
 
 function say(target, text, error = false) {
   target.textContent = text;
@@ -81,12 +87,15 @@ function end(kind) {
   session = null;
   sessionStorage.removeItem(refreshKey);
   forgetNewKey();
+  orderDialog.close();
+  ended.clear();
   sessionRows.replaceChildren();
   keyRows.replaceChildren();
   for (const form of [createForm, passwordForm]) {
     form.reset();
   }
   dateField.hidden = true;
+  passwordChanged.hidden = true;
   signedIn.hidden = true;
   signedOut.hidden = false;
   say(notice, notices[kind]);
@@ -141,11 +150,14 @@ function authorized(init) {
 async function call(path, init = {}) {
   const used = session?.access;
   const response = await send(path, authorized(init));
-  const challenge = response.headers.get("WWW-Authenticate") ?? "";
-  if (response.status !== 401 || !challenge.includes("invalid_token") || !(await renew(used))) {
+  if (response.status !== 401 || !(await renew(used))) {
     return response;
   }
-  return send(path, authorized(init));
+  const repeated = await send(path, authorized(init));
+  if (repeated.status === 401) {
+    end("ended");
+  }
+  return repeated;
 }
 
 async function reason(response, fallback) {
@@ -168,69 +180,153 @@ async function guarded(target, action) {
   }
 }
 
-function cell(text) {
-  const td = document.createElement("td");
-  td.textContent = text;
-  return td;
+function make(tag, properties = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
 }
 
-function revokeButton(label, action) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Revoke";
-  button.setAttribute("aria-label", label);
-  button.addEventListener("click", action);
+function facts(pairs) {
+  const rows = pairs.map(([name, value]) =>
+    make("div", {}, make("dt", {}, name), make("dd", {}, value)));
+  return make("dl", {}, ...rows);
+}
+
+function action(label, about, run, className = "") {
+  const button = make("button", { type: "button", className }, label);
+  button.setAttribute("aria-label", `${label}: ${about}`);
+  button.addEventListener("click", run);
   return button;
 }
 
-function sessionRow(entry) {
-  const signed = when(entry.createdAt);
-  const control = document.createElement("td");
+function focusEntry(id, message) {
+  (element("entry-" + id) ?? message).focus();
+}
+
+function deviceName(entry) {
+  return entry.device ?? "Unknown device";
+}
+
+const states = {
+  ended: "The session is ended. A copy can still be on the device. " +
+    "You can order it deleted until you leave this page or sign in again on any device.",
+  pending: "The session is ended. The order to delete the copy waits until the device connects. " +
+    "Reload this page to see whether it has.",
+  delivered: "The session is ended. The device has received the order to delete its copy.",
+};
+
+function sessionEntry(entry) {
+  const about = `${deviceName(entry)}, signed in ${when(entry.createdAt)}`;
+  const state = entry.copyOrder ?? (ended.has(entry.id) ? "ended" : "live");
+  const name = make("h3", {}, deviceName(entry));
   if (entry.current) {
-    const mark = document.createElement("strong");
-    mark.textContent = "This page";
-    control.append(mark, " ");
+    name.append(" ", make("span", { className: "mark" }, "This page"));
   }
-  const label = entry.current
-    ? `Revoke the session of this page, signed in ${signed}`
-    : `Revoke the session signed in ${signed}`;
-  control.append(revokeButton(label, () => guarded(sessionsMessage, () => revokeSession(entry))));
-  const row = document.createElement("tr");
-  row.append(cell(signed), cell(when(entry.expiresAt)), cell(entry.remember ? "Yes" : "No"), control);
-  return row;
+  const shown = [
+    ["Signed in", when(entry.createdAt)],
+    ["Last used", when(entry.lastUsedAt)],
+  ];
+  const actions = make("div", { className: "actions" });
+  const act = (run) => () => guarded(sessionsMessage, () => run(entry));
+  if (state === "live") {
+    shown.push(
+      ["Session ends", when(entry.expiresAt)],
+      ["Copy on the device", entry.remember ? "Possible" : "None"],
+    );
+    actions.append(action("End session", about, act(endSession)));
+  }
+  if (state === "ended" || (state === "live" && entry.remember && !entry.current)) {
+    actions.append(action("Delete copy\u2026", about, () => askOrder(entry), "danger"));
+  }
+  if (state === "pending") {
+    actions.append(action("Withdraw the order", about, act(withdrawOrder)));
+  }
+  const item = make("li", { id: "entry-" + entry.id, tabIndex: -1 }, name, facts(shown));
+  if (states[state]) {
+    item.append(make("p", {}, states[state]));
+  }
+  if (actions.hasChildNodes()) {
+    item.append(actions);
+  }
+  return item;
 }
 
 async function loadSessions() {
   const response = await call("/v1/me/sessions");
   if (!session) {
-    return;
+    return false;
   }
   if (!response.ok) {
     say(sessionsMessage, await reason(response, "xotero could not list the sessions."), true);
-    return;
+    return false;
   }
-  sessionRows.replaceChildren(
-    ...(await response.json()).filter((entry) => !entry.copyOrder).map(sessionRow),
-  );
+  const listed = await response.json();
+  for (const entry of listed) {
+    ended.delete(entry.id);
+  }
+  const entries = [...listed, ...ended.values()].sort((one, other) =>
+    other.current - one.current || Date.parse(other.lastUsedAt) - Date.parse(one.lastUsedAt));
+  sessionRows.replaceChildren(...entries.map(sessionEntry));
+  return true;
 }
 
-async function revokeSession(entry) {
-  const response = await call("/v1/me/sessions/" + encodeURIComponent(entry.id), {
-    method: "DELETE",
-  });
+async function settled(response, entry, done, failed, accepted = [204]) {
   if (!session) {
     return;
   }
-  if (response.status !== 204 && response.status !== 404) {
-    say(sessionsMessage, await reason(response, "xotero could not revoke the session."), true);
-    return;
+  const succeeded = accepted.includes(response.status);
+  const gone = !succeeded && response.status === 404;
+  const text = succeeded ? done
+    : gone ? "xotero no longer has this session, so nothing was changed."
+    : await reason(response, failed);
+  if (gone) {
+    ended.delete(entry.id);
   }
-  if (entry.current) {
+  if (await loadSessions()) {
+    say(sessionsMessage, text, !succeeded);
+    focusEntry(entry.id, sessionsMessage);
+  }
+}
+
+const sessionPath = (entry) => "/v1/me/sessions/" + encodeURIComponent(entry.id);
+
+async function endSession(entry) {
+  const response = await call(sessionPath(entry), { method: "DELETE" });
+  if (response.status === 204 && entry.current) {
     end("revoked");
     return;
   }
-  say(sessionsMessage, `The session signed in ${when(entry.createdAt)} is revoked.`);
-  await loadSessions();
+  if (response.status === 204 && entry.remember) {
+    ended.set(entry.id, entry);
+  }
+  await settled(response, entry, `The session of ${deviceName(entry)} is ended.`,
+    "xotero could not end the session.");
+}
+
+function askOrder(entry) {
+  ordering = entry;
+  orderForm.reset();
+  orderGive.disabled = true;
+  element("order-heading").textContent = `Delete the copy on ${deviceName(entry)}?`;
+  element("order-device").textContent =
+    `This device signed in on ${when(entry.createdAt)} and was last used on ${when(entry.lastUsedAt)}.`;
+  orderDialog.showModal();
+}
+
+async function giveOrder(entry) {
+  const response = await call(sessionPath(entry) + "?copy=delete", { method: "DELETE" });
+  await settled(response, entry, `The order to delete the copy on ${deviceName(entry)} is given.`,
+    "xotero could not give the order.");
+}
+
+async function withdrawOrder(entry) {
+  const response = await call(sessionPath(entry) + "/copy-order", { method: "DELETE" });
+  const withdrawn = [204, 404];
+  if (withdrawn.includes(response.status)) {
+    ended.set(entry.id, { ...entry, copyOrder: undefined });
+  }
+  await settled(response, entry, `The order for ${deviceName(entry)} is withdrawn. The copy stays.`,
+    "xotero could not withdraw the order.", withdrawn);
 }
 
 async function reachable() {
@@ -248,41 +344,38 @@ function describe(scopes, known) {
   return lines.length ? lines.join(". ") : "No access";
 }
 
-function keyRow(key, known) {
-  const control = document.createElement("td");
-  if (key.revokedAt) {
-    control.textContent = "Revoked " + when(key.revokedAt);
-  } else if (key.expiresAt && Date.parse(key.expiresAt) <= Date.now()) {
-    control.textContent = "Expired";
-  } else {
-    control.append(
-      revokeButton(`Revoke the key ${key.name}`, () => guarded(keysMessage, () => revokeKey(key))),
-    );
+function keyEntry(key, known) {
+  const shown = [
+    ["Access", describe(key.libraries, known)],
+    ["Created", when(key.createdAt)],
+    ["Last used", when(key.lastUsedAt)],
+  ];
+  const expired = key.expiresAt && Date.parse(key.expiresAt) <= Date.now();
+  shown.push(key.revokedAt ? ["Revoked", when(key.revokedAt)]
+    : [expired ? "Expired" : "Expires", when(key.expiresAt)]);
+  const item = make("li", { id: "entry-" + key.id, tabIndex: -1 },
+    make("h3", {}, key.name), facts(shown));
+  if (!key.revokedAt && !expired) {
+    const revoke = () => guarded(keysMessage, () => revokeKey(key));
+    item.append(make("div", { className: "actions" }, action("Revoke", key.name, revoke)));
   }
-  const row = document.createElement("tr");
-  row.append(
-    cell(key.name),
-    cell(describe(key.libraries, known)),
-    cell(when(key.createdAt)),
-    cell(when(key.expiresAt)),
-    control,
-  );
-  return row;
+  return item;
 }
 
 async function loadKeys() {
   const response = await call("/v1/me/keys");
   if (!session) {
-    return;
+    return false;
   }
   if (!response.ok) {
     say(keysMessage, await reason(response, "xotero could not list the API keys."), true);
-    return;
+    return false;
   }
   const keys = await response.json();
   const known = (await reachable()) ?? [];
-  keyRows.replaceChildren(...keys.map((key) => keyRow(key, known)));
+  keyRows.replaceChildren(...keys.map((key) => keyEntry(key, known)));
   noKeys.hidden = keys.length > 0;
+  return true;
 }
 
 async function revokeKey(key) {
@@ -296,8 +389,10 @@ async function revokeKey(key) {
     say(keysMessage, await reason(response, "xotero could not revoke the key."), true);
     return;
   }
-  say(keysMessage, `The key ${key.name} is revoked.`);
-  await loadKeys();
+  if (await loadKeys()) {
+    say(keysMessage, `The key ${key.name} is revoked.`);
+    focusEntry(key.id, keysMessage);
+  }
 }
 
 function expiry(choice, date) {
@@ -370,6 +465,16 @@ async function createKey() {
   await loadKeys();
 }
 
+async function loadPassword() {
+  const response = await call("/v1/me/password");
+  if (!session || !response.ok) {
+    return;
+  }
+  const { changedAt } = await response.json();
+  passwordChanged.textContent = `You last changed your password on ${when(changedAt)}.`;
+  passwordChanged.hidden = false;
+}
+
 async function changePassword() {
   const fields = passwordForm.elements;
   if (fields.replacement.value !== fields.repeat.value) {
@@ -390,6 +495,10 @@ async function changePassword() {
   }
   if (response.status !== 204) {
     say(passwordMessage, await reason(response, "xotero did not change the password."), true);
+    if (response.status === 403) {
+      fields.current.focus();
+      fields.current.select();
+    }
     return;
   }
   end("password");
@@ -460,6 +569,7 @@ async function showAccount() {
   await Promise.all([
     guarded(sessionsMessage, loadSessions),
     guarded(keysMessage, loadKeys),
+    guarded(passwordMessage, loadPassword),
   ]);
 }
 
@@ -483,6 +593,16 @@ signInButton.addEventListener("click", () => {
 });
 element("sign-out").addEventListener("click", () => {
   signOut().catch(() => {});
+});
+element("order-sure").addEventListener("change", (event) => {
+  orderGive.disabled = !event.target.checked;
+});
+element("order-cancel").addEventListener("click", () => orderDialog.close());
+orderForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const entry = ordering;
+  orderDialog.close();
+  guarded(sessionsMessage, () => giveOrder(entry));
 });
 element("new-key-done").addEventListener("click", forgetNewKey);
 element("key-expiry").addEventListener("change", (event) => {

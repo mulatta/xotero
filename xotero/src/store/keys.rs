@@ -242,6 +242,8 @@ pub struct KeyRecord {
     revoked_at: Option<String>,
     #[cfg_attr(test, ts(type = "Timestamp | null"))]
     expires_at: Option<String>,
+    #[cfg_attr(test, ts(type = "Timestamp | null"))]
+    last_used_at: Option<String>,
     libraries: Vec<KeyLibrary>,
 }
 
@@ -255,6 +257,7 @@ impl KeyGuard {
             "select k.id,k.name,(extract(epoch from k.created_at)*1000000)::bigint as created_at, \
              (extract(epoch from k.revoked_at)*1000000)::bigint as revoked_at, \
              (extract(epoch from k.expires_at)*1000000)::bigint as expires_at, \
+             (extract(epoch from k.last_used_at)*1000000)::bigint as last_used_at, \
              (select coalesce(jsonb_agg(jsonb_build_object( \
                  'library',l.library_id,'write',l.write,'files',l.files) order by l.library_id), \
                  '[]') from api_key_libraries l where l.api_key_id=k.id) as libraries \
@@ -277,6 +280,10 @@ impl KeyGuard {
                         .transpose()?,
                     expires_at: row
                         .get::<Option<i64>, _>("expires_at")
+                        .map(rfc3339)
+                        .transpose()?,
+                    last_used_at: row
+                        .get::<Option<i64>, _>("last_used_at")
                         .map(rfc3339)
                         .transpose()?,
                     libraries: row.get::<Json<_>, _>("libraries").0,

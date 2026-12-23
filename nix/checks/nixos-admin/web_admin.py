@@ -416,6 +416,7 @@ try:
         "createdAt",
         "revokedAt",
         "expiresAt",
+        "lastUsedAt",
         "libraries",
         "token",
     }
@@ -468,7 +469,15 @@ try:
         listed = json.loads(body)
         assert all(
             set(row)
-            == {"id", "name", "createdAt", "revokedAt", "expiresAt", "libraries"}
+            == {
+                "id",
+                "name",
+                "createdAt",
+                "revokedAt",
+                "expiresAt",
+                "lastUsedAt",
+                "libraries",
+            }
             for row in listed
         )
         assert managed_key["id"] in [row["id"] for row in listed]

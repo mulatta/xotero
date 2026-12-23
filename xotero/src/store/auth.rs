@@ -6,6 +6,7 @@ use super::{Db, Tx};
 
 use super::audit::{append_password_change, append_session, AuditOutcome, SessionAction};
 use super::identity::principal_from_row;
+use crate::device_name::DeviceName;
 use crate::domain::{
     AccessToken, AuthorizationCode, CodeChallenge, DeviceToken, Principal, RefreshToken, SessionId,
     UserId, Uuid,
@@ -272,6 +273,7 @@ async fn open_session(
     tx: &mut Tx,
     user: UserId,
     remember: bool,
+    device: Option<&DeviceName>,
     pair: &Pair,
 ) -> sqlx::Result<(SessionId, Lifetimes)> {
     sqlx::query(
@@ -284,9 +286,9 @@ async fn open_session(
     let lifetimes = Lifetimes::of(remember);
     let session: SessionId = sqlx::query_scalar(
         "insert into sessions \
-         (user_id, method, remember, expires_at, access_hash, access_expires_at) \
+         (user_id, method, remember, expires_at, access_hash, access_expires_at, device) \
          values ($1, 'password', $2, clock_timestamp() + $3 * interval '1 second', \
-                 $4, clock_timestamp() + $5 * interval '1 second') \
+                 $4, clock_timestamp() + $5 * interval '1 second', $6) \
          returning id",
     )
     .bind(user)
@@ -294,6 +296,7 @@ async fn open_session(
     .bind(lifetimes.refresh)
     .bind(pair.access.digest().as_slice())
     .bind(lifetimes.access)
+    .bind(device.map(DeviceName::as_str))
     .fetch_one(&mut **tx)
     .await?;
     sqlx::query("insert into refresh_tokens (token_hash, session_id) values ($1, $2)")
@@ -308,6 +311,7 @@ pub async fn password_login<'a, F>(
     db: Db<'_>,
     username: &str,
     remember: bool,
+    name: Option<&DeviceName>,
     pair: &Pair,
     device: Device<'a>,
     verify: impl FnOnce(Option<String>) -> F,
@@ -318,7 +322,7 @@ where
     let Some((mut tx, user, cookie)) = admit(db, username, device, verify).await? else {
         return Ok(None);
     };
-    let (_, lifetimes) = open_session(&mut tx, user, remember, pair).await?;
+    let (_, lifetimes) = open_session(&mut tx, user, remember, name, pair).await?;
     append_session(
         &mut tx,
         SessionAction::Login,
@@ -374,6 +378,7 @@ where
 pub async fn exchange_code(
     db: Db<'_>,
     grant: CodeGrant<'_>,
+    device: Option<&DeviceName>,
     pair: &Pair,
 ) -> sqlx::Result<Option<Lifetimes>> {
     let code = grant.code.digest();
@@ -419,7 +424,8 @@ pub async fn exchange_code(
     if !row.get::<bool, _>("enabled") {
         return Ok(None);
     }
-    let (session, lifetimes) = open_session(&mut tx, user, row.get("remember"), pair).await?;
+    let (session, lifetimes) =
+        open_session(&mut tx, user, row.get("remember"), device, pair).await?;
     sqlx::query("update authorization_codes set session_id = $2 where code_hash = $1")
         .bind(code.as_slice())
         .bind(session)
@@ -595,8 +601,11 @@ const RFC3339_UTC: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
 #[serde(rename_all = "camelCase")]
 pub struct ListedSession {
     pub id: SessionId,
+    pub device: Option<String>,
     #[cfg_attr(test, ts(type = "Timestamp"))]
     pub created_at: String,
+    #[cfg_attr(test, ts(type = "Timestamp"))]
+    pub last_used_at: String,
     #[cfg_attr(test, ts(type = "Timestamp"))]
     pub expires_at: String,
     pub remember: bool,
@@ -625,8 +634,10 @@ pub async fn listed_sessions(
         return Ok(None);
     };
     let rows = sqlx::query(&format!(
-        "select id, remember, method, \
+        "select id, device, remember, method, \
                 to_char(created_at at time zone 'UTC', {RFC3339_UTC}) as created_at, \
+                to_char((access_expires_at - $2 * interval '1 second') at time zone 'UTC', \
+                        {RFC3339_UTC}) as last_used_at, \
                 to_char(expires_at at time zone 'UTC', {RFC3339_UTC}) as expires_at, \
                 case when delete_copy \
                      then delete_copy_delivered_at is not null end as delivered \
@@ -635,6 +646,7 @@ pub async fn listed_sessions(
          order by sessions.created_at, id"
     ))
     .bind(principal.user_id)
+    .bind(ACCESS_SECONDS)
     .fetch_all(&mut *db.acquire().await?)
     .await?;
     Ok(Some(
@@ -643,7 +655,9 @@ pub async fn listed_sessions(
                 let id: SessionId = row.get("id");
                 ListedSession {
                     id,
+                    device: row.get("device"),
                     created_at: row.get("created_at"),
+                    last_used_at: row.get("last_used_at"),
                     expires_at: row.get("expires_at"),
                     remember: row.get("remember"),
                     method: row.get("method"),
@@ -770,7 +784,19 @@ pub async fn revoke_own_session(
     .await?;
     match live {
         None => Ok(Revocation::Missing),
-        Some(false) => Ok(Revocation::Revoked),
+        Some(false) => {
+            if delete_copy {
+                sqlx::query(
+                    "update sessions set delete_copy = true, \
+                     revoked_at = coalesce(revoked_at, clock_timestamp()) where id = $1",
+                )
+                .bind(target)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+            }
+            Ok(Revocation::Revoked)
+        }
         Some(true) => {
             sqlx::query(
                 "update sessions set revoked_at = clock_timestamp(), delete_copy = $2 \
@@ -791,6 +817,21 @@ pub async fn revoke_own_session(
             Ok(Revocation::Revoked)
         }
     }
+}
+
+pub async fn password_changed_at(db: Db<'_>, token: &AccessToken) -> sqlx::Result<Option<String>> {
+    let mut conn = db.acquire().await?;
+    let Some((_, principal)) = authenticate_access_token(&mut *conn, token).await? else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(&format!(
+        "select to_char(password_changed_at at time zone 'UTC', {RFC3339_UTC}) \
+         from users where id = $1"
+    ))
+    .bind(principal.user_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map(Some)
 }
 
 pub enum Verification {

@@ -19,26 +19,20 @@
 <p><button id="sign-out" type="button">Sign out</button></p>
 
 <section aria-labelledby="sessions-heading">
-<h2 id="sessions-heading">Sessions</h2>
-<p>Each sign-in is a session. A revoked session ends at once.</p>
-<table>
-<thead>
-<tr><th scope="col">Signed in</th><th scope="col">Ends</th><th scope="col">Remembered</th><th scope="col">Session</th></tr>
-</thead>
-<tbody id="sessions"></tbody>
-</table>
-<p id="sessions-message" role="status"></p>
+<h2 id="sessions-heading">Signed-in devices</h2>
+<p>Each sign-in is one entry. The time of the last use is exact to 10 minutes.</p>
+<ul>
+<li><strong>End session</strong> signs the device out. A copy of your libraries on it stays, and so do edits that it has not sent.</li>
+<li><strong>Delete copy</strong> signs the device out too. When the device next connects, it deletes the copy and those edits.</li>
+</ul>
+<p id="sessions-message" role="status" tabindex="-1"></p>
+<ul id="sessions" class="entries"></ul>
 </section>
 
 <section aria-labelledby="keys-heading">
 <h2 id="keys-heading">API keys</h2>
 <p>A script uses an API key to read or change your libraries.</p>
-<table>
-<thead>
-<tr><th scope="col">Name</th><th scope="col">Access</th><th scope="col">Created</th><th scope="col">Expires</th><th scope="col">Key</th></tr>
-</thead>
-<tbody id="keys"></tbody>
-</table>
+<ul id="keys" class="entries"></ul>
 <p id="no-keys" hidden>You have no API keys.</p>
 <div id="new-key" class="field" hidden>
 <label for="new-key-value">New API key</label>
@@ -46,7 +40,7 @@
 <p>Copy the key now. xotero does not show it again.</p>
 <button id="new-key-done" type="button">Done</button>
 </div>
-<p id="keys-message" role="status"></p>
+<p id="keys-message" role="status" tabindex="-1"></p>
 <h3>Create a key</h3>
 <form id="create-key">
 <label for="key-name">Name</label>
@@ -85,7 +79,8 @@
 
 <section aria-labelledby="password-heading">
 <h2 id="password-heading">Password</h2>
-<p>A new password ends every session, this one too.</p>
+<p id="password-changed" hidden></p>
+<p>A new password ends every session, this one too. It deletes no copy on a device. To have the copy on a lost device deleted, use <strong>Delete copy</strong> before you change the password.</p>
 <form id="change-password">
 <label for="current-password">Current password</label>
 <input id="current-password" name="current" type="password" autocomplete="current-password" required>
@@ -99,5 +94,19 @@
 </section>
 </div>
 </main>
+<dialog id="order" aria-labelledby="order-heading" aria-describedby="order-device order-warning">
+<form id="order-form">
+<h2 id="order-heading"></h2>
+<p id="order-device"></p>
+<p id="order-warning" class="error">Edits on this device that it has not sent to xotero are lost. Nobody can bring them back.</p>
+<p>The session ends now. The device deletes the copy when it next connects. You can withdraw the order until then.</p>
+<p class="choice"><input id="order-sure" name="sure" type="checkbox" autofocus>
+<label for="order-sure">Delete the copy and the edits that were not sent</label></p>
+<div class="actions">
+<button id="order-cancel" type="button">Cancel</button>
+<button id="order-give" class="danger" type="submit" disabled>Delete the copy</button>
+</div>
+</form>
+</dialog>
 </body>
 </html>

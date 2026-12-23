@@ -343,3 +343,45 @@ async fn a_session_without_an_order_of_the_account_has_nothing_to_withdraw() {
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED, "{anonymous:?}");
     told(&api, &carols).await;
 }
+
+#[tokio::test]
+async fn an_ended_session_still_takes_the_order_and_a_withdrawn_order_is_given_again() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let page = password_session(&server, OWNER_USERNAME).await;
+    let ended = log_in(&api, OWNER_USERNAME).await;
+    let expired = log_in(&api, OWNER_USERNAME).await;
+    let withdrawn = log_in(&api, OWNER_USERNAME).await;
+    let ended_id = own_id(&api, &ended).await;
+    let expired_id = own_id(&api, &expired).await;
+    end(&api, &page, &ended_id, &[]).await;
+    server.sql(&format!(
+        "update sessions set expires_at = now() - interval '1 second' where id = '{expired_id}'"
+    ));
+    let withdrawn_id = order(&api, &page, &withdrawn).await;
+    let answer = withdraw(&api, &page, &withdrawn_id).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{answer:?}");
+
+    for (id, device) in [
+        (&ended_id, &ended),
+        (&expired_id, &expired),
+        (&withdrawn_id, &withdrawn),
+    ] {
+        end(&api, &page, id, &[("copy", "delete")]).await;
+        assert_eq!(
+            listed_order(&api, &page, id).await.as_deref(),
+            Some("pending"),
+            "{id}"
+        );
+        told(&api, device).await;
+        end(&api, &page, id, &[("copy", "delete")]).await;
+        end(&api, &page, id, &[]).await;
+        assert_eq!(
+            listed_order(&api, &page, id).await.as_deref(),
+            Some("delivered"),
+            "{id}"
+        );
+    }
+}

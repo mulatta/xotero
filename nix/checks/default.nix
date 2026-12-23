@@ -293,6 +293,7 @@
   rust-dependencies = import ./rust-dependencies { inherit inputs pkgs xotero; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+  account-page = import ./account-page { inherit pkgs xotero; };
   nixos-install-config =
     assert import ./nixos-operations/install-config.nix { inherit inputs pkgs; };
     pkgs.runCommand "xotero-nixos-install-config" { } "touch $out";

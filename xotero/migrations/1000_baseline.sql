@@ -124,6 +124,16 @@ begin
 end
 $$;
 
+CREATE FUNCTION public.xotero_date_password() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+begin
+    new.password_changed_at := case when new.password_hash is not null
+        then clock_timestamp() end;
+    return new;
+end
+$$;
+
 CREATE FUNCTION public.xotero_forget_authorization_codes() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -206,6 +216,7 @@ CREATE TABLE public.api_keys (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     expires_at timestamp with time zone,
+    last_used_at timestamp with time zone,
     CONSTRAINT api_keys_name_nonempty CHECK ((btrim(name) <> ''::text)),
     CONSTRAINT api_keys_sha256_length CHECK ((octet_length(token_hash) = 32))
 );
@@ -424,9 +435,11 @@ CREATE TABLE public.sessions (
     access_expires_at timestamp with time zone NOT NULL,
     delete_copy boolean DEFAULT false NOT NULL,
     delete_copy_delivered_at timestamp with time zone,
+    device text,
     CONSTRAINT sessions_delete_copy_delivered_ordered CHECK (((delete_copy_delivered_at IS NULL) OR delete_copy)),
     CONSTRAINT sessions_delete_copy_ends CHECK (((NOT delete_copy) OR (revoked_at IS NOT NULL))),
     CONSTRAINT sessions_access_hash_check CHECK ((octet_length(access_hash) = 32)),
+    CONSTRAINT sessions_device_nonempty CHECK ((btrim(device) <> ''::text)),
     CONSTRAINT sessions_method_valid CHECK ((method = 'password'::text))
 );
 
@@ -458,6 +471,7 @@ CREATE TABLE public.users (
     password_hash text,
     failed_logins integer DEFAULT 0 NOT NULL,
     locked_until timestamp with time zone,
+    password_changed_at timestamp with time zone,
     CONSTRAINT users_display_name_nonempty CHECK ((btrim(display_name) <> ''::text)),
     CONSTRAINT users_failed_logins_nonnegative CHECK ((failed_logins >= 0)),
     CONSTRAINT users_username_nonempty CHECK ((btrim(username) <> ''::text))
@@ -601,6 +615,8 @@ CREATE INDEX sessions_user_id_idx ON public.sessions USING btree (user_id);
 CREATE INDEX trusted_devices_user_id_last_used_at_idx ON public.trusted_devices USING btree (user_id, last_used_at);
 
 CREATE UNIQUE INDEX users_username_lower_idx ON public.users USING btree (lower(username));
+
+CREATE TRIGGER users_password_dated BEFORE INSERT OR UPDATE OF password_hash ON public.users FOR EACH ROW EXECUTE FUNCTION public.xotero_date_password();
 
 CREATE TRIGGER users_password_forgets_authorization_codes AFTER UPDATE OF password_hash ON public.users FOR EACH ROW EXECUTE FUNCTION public.xotero_forget_authorization_codes();
 

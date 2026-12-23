@@ -148,6 +148,7 @@ async fn a_session_lists_its_users_live_sessions_and_marks_itself() {
     let caller = password_session(server, "alice").await;
     let remembered = api
         .post(LOGIN)
+        .header("User-Agent", "Firefox/145.0 (Linux)")
         .json(&json!({"username": "alice", "password": PASSWORD, "remember": true}))
         .send()
         .await;
@@ -182,7 +183,9 @@ async fn a_session_lists_its_users_live_sessions_and_marks_itself() {
             BTreeSet::from(
                 [
                     "id",
+                    "device",
                     "createdAt",
+                    "lastUsedAt",
                     "expiresAt",
                     "remember",
                     "method",
@@ -702,4 +705,55 @@ async fn the_account_routes_answer_any_origin_without_credentials() {
             .contains(&"www-authenticate".to_owned()),
         "{ended:?}"
     );
+}
+
+#[tokio::test]
+async fn the_account_shows_when_its_password_was_last_changed() {
+    let listing = listing_server().await;
+    let server = &listing.server;
+    let api = server.api();
+    let caller = password_session(server, "alice").await;
+    let changed_at = async |access: &ApiToken| {
+        let answer = api.get(CHANGE).bearer(access).send().await;
+        assert_eq!(answer.status, StatusCode::OK, "{answer:?}");
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+        let body = answer.json();
+        assert_eq!(body.as_object().map(|body| body.len()), Some(1), "{body}");
+        let time = body["changedAt"].as_str().expect("a time").to_owned();
+        assert!(time.ends_with('Z'), "{time}");
+        server
+            .sql(&format!(
+                "select extract(epoch from clock_timestamp() - '{time}'::timestamptz)"
+            ))
+            .parse::<f64>()
+            .expect("seconds")
+    };
+    let age = || {
+        server.sql(
+            "update users set password_changed_at = now() - interval '2 hours' \
+             where username = 'alice'",
+        )
+    };
+    age();
+    assert!((7_200.0..7_260.0).contains(&changed_at(&caller.access).await));
+
+    let wrong = change(&api, &caller.access, "not the password", NEW_PASSWORD).await;
+    assert_eq!(wrong.status, StatusCode::FORBIDDEN, "{wrong:?}");
+    assert!(changed_at(&caller.access).await >= 7_200.0);
+
+    no_content(
+        &change(&api, &caller.access, PASSWORD, NEW_PASSWORD).await,
+        "change",
+    );
+    let next = api
+        .post(LOGIN)
+        .json(&json!({"username": "alice", "password": NEW_PASSWORD}))
+        .send()
+        .await;
+    let next = ApiToken::new(next.json()["accessToken"].as_str().expect("access"));
+    assert!(changed_at(&next).await < 60.0);
+
+    age();
+    let by_operator = password_session(server, "alice").await;
+    assert!(changed_at(&by_operator.access).await < 60.0);
 }

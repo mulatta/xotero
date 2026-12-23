@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::auth::{busy, failure, presented_device, Verifier};
@@ -31,6 +31,14 @@ pub(crate) enum Copy {
 pub(crate) struct Ending {
     #[cfg_attr(test, ts(optional))]
     copy: Option<Copy>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PasswordRecord {
+    #[cfg_attr(test, ts(type = "Timestamp"))]
+    changed_at: String,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +118,21 @@ pub(crate) async fn withdraw_copy_order(
                 Ok(Withdrawal::Missing) => StatusCode::NOT_FOUND.into_response(),
                 Ok(Withdrawal::Unauthenticated) => Refused::Dead.into_response(),
                 Err(error) => failure("withdraw copy order", &error),
+            }
+        }
+    })
+}
+
+pub(crate) async fn password(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    private(match session(&state, &headers).await {
+        Err(error) => failure("authenticate session", &error),
+        Ok(Err(refused)) => refused.into_response(),
+        Ok(Ok(token)) => {
+            let db = state.store.on(holder(&token));
+            match store::password_changed_at(db, &token).await {
+                Ok(Some(changed_at)) => Json(PasswordRecord { changed_at }).into_response(),
+                Ok(None) => Refused::Dead.into_response(),
+                Err(error) => failure("read password time", &error),
             }
         }
     })

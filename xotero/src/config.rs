@@ -24,6 +24,7 @@ pub(crate) struct Translation {
 pub(crate) struct RedirectUri {
     uri: String,
     origin: String,
+    account_page: bool,
 }
 
 impl RedirectUri {
@@ -33,6 +34,10 @@ impl RedirectUri {
 
     pub(crate) fn origin(&self) -> &str {
         &self.origin
+    }
+
+    pub(crate) fn may_store_a_copy(&self) -> bool {
+        !self.account_page
     }
 }
 
@@ -121,6 +126,7 @@ impl Config {
             return Some(RedirectUri {
                 uri: value.to_owned(),
                 origin: self.api_origin.clone(),
+                account_page: true,
             });
         }
         redirect_uri(&self.ui_origins, value)
@@ -220,6 +226,7 @@ fn redirect_uri(ui_origins: &[String], value: &str) -> Option<RedirectUri> {
     ui_origins.contains(&origin).then(|| RedirectUri {
         uri: value.to_owned(),
         origin,
+        account_page: false,
     })
 }
 

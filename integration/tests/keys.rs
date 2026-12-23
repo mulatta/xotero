@@ -199,3 +199,123 @@ async fn issued_key(server: &Server<'_>, username: &str) -> ApiToken {
     assert_eq!(issued.status, StatusCode::CREATED, "{issued:?}");
     ApiToken::new(issued.json()["token"].as_str().expect("issued token"))
 }
+
+async fn last_use(api: &Api, session: &ApiToken, id: &str) -> Value {
+    let listed = api.get("/v1/me/keys").bearer(session).send().await;
+    assert_eq!(listed.status, StatusCode::OK, "{listed:?}");
+    let rows = listed.json();
+    let row = rows
+        .as_array()
+        .expect("key list")
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap_or_else(|| panic!("{id} in {rows}"));
+    assert!(
+        row.as_object().expect("key").contains_key("lastUsedAt"),
+        "{row}"
+    );
+    row["lastUsedAt"].clone()
+}
+
+fn minutes_ago(server: &Server<'_>, time: &Value) -> String {
+    let time = time.as_str().unwrap_or_else(|| panic!("a time: {time}"));
+    server.sql(&format!(
+        "select round(extract(epoch from now() - '{time}'::timestamptz) / 60)"
+    ))
+}
+
+#[tokio::test]
+async fn a_key_shows_its_last_use_to_ten_minutes() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let session = password_session(&server, "bob").await.access;
+    let key = &keys.bob_full;
+    let set = |minutes: u32| {
+        server.sql(&format!(
+            "update api_keys set last_used_at = now() - interval '{minutes} minutes' \
+             where id = '{}'",
+            key.id
+        ))
+    };
+    assert_eq!(last_use(&api, &session, key.id).await, Value::Null);
+
+    assert_eq!(status(&api, &key.token).await, StatusCode::OK);
+    let used = last_use(&api, &session, key.id).await;
+    assert_eq!(minutes_ago(&server, &used), "0");
+    assert_eq!(
+        last_use(&api, &session, keys.bob_limited.id).await,
+        Value::Null
+    );
+
+    set(9);
+    assert_eq!(status(&api, &key.token).await, StatusCode::OK);
+    let used = last_use(&api, &session, key.id).await;
+    assert_eq!(minutes_ago(&server, &used), "9");
+
+    set(11);
+    assert_eq!(status(&api, &key.token).await, StatusCode::OK);
+    let used = last_use(&api, &session, key.id).await;
+    assert_eq!(minutes_ago(&server, &used), "0");
+}
+
+#[tokio::test]
+async fn a_refused_key_has_no_new_last_use() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let session = password_session(&server, "bob").await.access;
+    assert_eq!(
+        status(&api, &keys.revoked.token).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(last_use(&api, &session, keys.revoked.id).await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_key_on_a_route_that_takes_no_key_is_a_use() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let session = password_session(&server, "bob").await.access;
+    let refused = api
+        .get("/v1/me/sessions")
+        .bearer(&keys.bob_full.token)
+        .send()
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
+    let used = last_use(&api, &session, keys.bob_full.id).await;
+    assert_eq!(minutes_ago(&server, &used), "0");
+}
+
+#[tokio::test]
+async fn a_request_with_a_key_does_not_wait_to_note_its_use() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let mut other = server.session();
+    let held = other.query(&format!(
+        "begin; select 'held' from api_keys where id = '{}' for update;",
+        keys.owner.id
+    ));
+    assert_eq!(held, "held");
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        status(&api, &keys.owner.token),
+    )
+    .await;
+    assert_eq!(answered, Ok(StatusCode::OK));
+}
+
+#[tokio::test]
+async fn a_key_still_reads_when_the_database_refuses_writes() {
+    let (server, keys) = seed::key_auth_server().await;
+    let database = server.sql("select current_database()");
+    server.sql(&format!(
+        "alter database {database} set default_transaction_read_only = on"
+    ));
+    let server = server
+        .restart(ServerConfig::new())
+        .await
+        .expect("server starts");
+    assert_eq!(
+        status(&server.api(), &keys.owner.token).await,
+        StatusCode::OK
+    );
+}

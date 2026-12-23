@@ -20,6 +20,7 @@ mod permissions;
 mod routes;
 mod rules;
 mod session_credential;
+mod session_devices;
 mod session_keys;
 mod session_management;
 mod sessions;

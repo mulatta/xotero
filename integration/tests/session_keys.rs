@@ -185,6 +185,9 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
     ] {
         let mut expected = issued.clone();
         expected.as_object_mut().expect("key").remove("token");
+        assert_eq!(issued["lastUsedAt"], Value::Null);
+        assert!(row(&listed, id)["lastUsedAt"].is_string());
+        expected["lastUsedAt"] = row(&listed, id)["lastUsedAt"].clone();
         assert_eq!(row(&listed, id), &expected);
     }
 
@@ -576,6 +579,7 @@ async fn a_key_is_issued_for_libraries_its_user_reaches_with_both_flags_named() 
             "createdAt",
             "expiresAt",
             "id",
+            "lastUsedAt",
             "libraries",
             "name",
             "revokedAt",

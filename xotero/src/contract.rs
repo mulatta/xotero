@@ -460,7 +460,8 @@ fn call(id: Id) -> Option<Call> {
         Id::Sessions => Call::to(&[]).answers(json::<Vec<store::ListedSession>>()),
         Id::EndSession => Call::to(SESSION).query::<account::Ending>(),
         Id::WithdrawCopyOrder => Call::to(SESSION),
-        Id::Password => Call::to(&[]).sends(json::<account::ChangeRequest>()),
+        Id::Password => Call::to(&[]).answers(json::<account::PasswordRecord>()),
+        Id::ChangePassword => Call::to(&[]).sends(json::<account::ChangeRequest>()),
         Id::Keys => Call::to(&[]).answers(json::<Vec<store::KeyRecord>>()),
         Id::CreateKey => Call::to(&[])
             .sends(json::<CreateKey>())
@@ -799,6 +800,7 @@ fn generated() -> String {
             declared::<store::ListedSession>(),
             declared::<account::Copy>(),
             declared::<account::Ending>(),
+            declared::<account::PasswordRecord>(),
             declared::<account::ChangeRequest>(),
             declared::<KeyLibrary>(),
             declared::<store::KeyRecord>(),

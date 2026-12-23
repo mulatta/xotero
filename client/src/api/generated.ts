@@ -229,14 +229,15 @@ export type RefreshRequest = { refreshToken: RefreshToken, };
 export type TokenGrant = { grant_type: "authorization_code"; code: string; code_verifier: string; redirect_uri: string };
 export type Tokens = { accessToken: AccessToken, accessTokenExpiresIn: number, refreshToken: RefreshToken, refreshTokenExpiresIn: number, remember: boolean, };
 export type CopyOrder = "pending" | "delivered";
-export type ListedSession = { id: SessionId, createdAt: Timestamp, expiresAt: Timestamp, remember: boolean, method: string, current: boolean, copyOrder?: CopyOrder, };
+export type ListedSession = { id: SessionId, device: string | null, createdAt: Timestamp, lastUsedAt: Timestamp, expiresAt: Timestamp, remember: boolean, method: string, current: boolean, copyOrder?: CopyOrder, };
 export type Copy = "delete";
 export type Ending = { copy?: Copy, };
+export type PasswordRecord = { changedAt: Timestamp, };
 export type ChangeRequest = { currentPassword: string, newPassword: string, };
 export type KeyLibrary = { library: LibraryId, write: boolean, files: boolean, };
-export type KeyRecord = { id: ApiKeyId, name: string, createdAt: Timestamp, revokedAt: Timestamp | null, expiresAt: Timestamp | null, libraries: Array<KeyLibrary>, };
+export type KeyRecord = { id: ApiKeyId, name: string, createdAt: Timestamp, revokedAt: Timestamp | null, expiresAt: Timestamp | null, lastUsedAt: Timestamp | null, libraries: Array<KeyLibrary>, };
 export type CreateKey = { name: string, libraries: Array<KeyLibrary>, expiresAt?: string | null, };
-export type NewKey = { token: ApiKey, id: ApiKeyId, name: string, createdAt: Timestamp, revokedAt: Timestamp | null, expiresAt: Timestamp | null, libraries: Array<KeyLibrary>, };
+export type NewKey = { token: ApiKey, id: ApiKeyId, name: string, createdAt: Timestamp, revokedAt: Timestamp | null, expiresAt: Timestamp | null, lastUsedAt: Timestamp | null, libraries: Array<KeyLibrary>, };
 
 export const problemCodes = [
   "malformed",
@@ -280,7 +281,8 @@ export const routes = {
   sessions: { method: "GET", path: "/v1/me/sessions", signed: true, sends: null, answers: "json", bytes: 0 },
   endSession: { method: "DELETE", path: "/v1/me/sessions/{id}", signed: true, sends: null, answers: null, bytes: 0 },
   withdrawCopyOrder: { method: "DELETE", path: "/v1/me/sessions/{id}/copy-order", signed: true, sends: null, answers: null, bytes: 0 },
-  password: { method: "POST", path: "/v1/me/password", signed: true, sends: "json", answers: null, bytes: 16384 },
+  password: { method: "GET", path: "/v1/me/password", signed: true, sends: null, answers: "json", bytes: 0 },
+  changePassword: { method: "POST", path: "/v1/me/password", signed: true, sends: "json", answers: null, bytes: 16384 },
   keys: { method: "GET", path: "/v1/me/keys", signed: true, sends: null, answers: "json", bytes: 0 },
   createKey: { method: "POST", path: "/v1/me/keys", signed: true, sends: "json", answers: "json", bytes: 1048576 },
   revokeKey: { method: "DELETE", path: "/v1/me/keys/{id}", signed: true, sends: null, answers: null, bytes: 0 },
@@ -306,7 +308,8 @@ export interface Calls {
   sessions: { request: Record<string, never>; answer: Array<ListedSession> };
   endSession: { request: { params: { id: SessionId }; query: Ending }; answer: null };
   withdrawCopyOrder: { request: { params: { id: SessionId } }; answer: null };
-  password: { request: { body: ChangeRequest }; answer: null };
+  password: { request: Record<string, never>; answer: PasswordRecord };
+  changePassword: { request: { body: ChangeRequest }; answer: null };
   keys: { request: Record<string, never>; answer: Array<KeyRecord> };
   createKey: { request: { body: CreateKey }; answer: NewKey };
   revokeKey: { request: { params: { id: ApiKeyId } }; answer: null };

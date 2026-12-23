@@ -2,6 +2,7 @@ mod app;
 mod config;
 #[cfg(test)]
 mod contract;
+mod device_name;
 mod domain;
 mod error;
 mod handlers;

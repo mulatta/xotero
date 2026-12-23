@@ -214,7 +214,7 @@ describe("a failure", () => {
     const body = { currentPassword: "a password", newPassword: "another password" };
     const records = { params: { library }, body: { records: [], format: "ris" as const } };
     answering(page);
-    expect(await call({ origin, token }, "password", { body })).toEqual(unreadable);
+    expect(await call({ origin, token }, "changePassword", { body })).toEqual(unreadable);
     expect(await call({ origin, token }, "endSession", { params, query: {} })).toEqual(unreadable);
     expect(await call({ origin, token }, "export", records)).toEqual(unreadable);
   });

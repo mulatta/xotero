@@ -13,10 +13,12 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+use crate::device_name::DeviceName;
 use crate::domain::{
     AccessToken, AuthorizationCode, CodeVerifier, DeviceToken, InvitationToken, RefreshToken,
 };
 use crate::error::{database_failure, Problem};
+use crate::http::headers::singleton;
 use crate::http::routes::{self, Id};
 use crate::store::{self, Holder, Pair, Renewal};
 use crate::{password, AppState};
@@ -132,6 +134,10 @@ fn issued(pair: &Pair, lifetimes: &store::Lifetimes) -> Response {
     .into_response()
 }
 
+fn device_name(headers: &HeaderMap) -> Option<DeviceName> {
+    DeviceName::of(singleton(headers, "user-agent")?)
+}
+
 pub(crate) fn presented_device(headers: &HeaderMap) -> Option<DeviceToken> {
     headers
         .get_all(header::COOKIE)
@@ -208,6 +214,7 @@ pub(crate) async fn login(
         state.store.on(Holder::Anonymous),
         &request.username,
         request.remember,
+        device_name(&headers).as_ref(),
         &pair,
         store::Device {
             presented: presented.as_ref(),
@@ -303,7 +310,11 @@ fn grant_error(code: &str) -> Response {
 
 pub(crate) const GRANT: [&str; 4] = ["grant_type", "code", "code_verifier", "redirect_uri"];
 
-pub(crate) async fn token(State(state): State<AppState>, body: Bytes) -> Response {
+pub(crate) async fn token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let Some(fields) = form_fields(&body) else {
         return grant_error("invalid_request");
     };
@@ -330,7 +341,9 @@ pub(crate) async fn token(State(state): State<AppState>, body: Bytes) -> Respons
         redirect_uri,
         challenge: &verifier.challenge(),
     };
-    match store::exchange_code(state.store.on(Holder::Anonymous), grant, &pair).await {
+    let device = device_name(&headers);
+    let db = state.store.on(Holder::Anonymous);
+    match store::exchange_code(db, grant, device.as_ref(), &pair).await {
         Ok(Some(lifetimes)) => issued(&pair, &lifetimes),
         Ok(None) => grant_error("invalid_grant"),
         Err(error) => failure("exchange code", &error),

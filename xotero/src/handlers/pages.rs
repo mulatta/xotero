@@ -161,7 +161,15 @@ fn login_page(
              Try again in a moment.</p>\n",
         ),
     };
-    let checked = if remember { " checked" } else { "" };
+    let choice = if authorization.redirect.may_store_a_copy() {
+        let checked = if remember { " checked" } else { "" };
+        format!(
+            "<p class=\"choice\"><input id=\"remember\" name=\"remember\" type=\"checkbox\"{checked}>\n\
+             <label for=\"remember\">Remember this device</label></p>\n"
+        )
+    } else {
+        String::new()
+    };
     let main = format!(
         "<h1>Log in to xotero</h1>\n\
          <p>After you log in, xotero sends you back to {origin}.</p>\n\
@@ -174,8 +182,7 @@ fn login_page(
          <label for=\"password\">Password</label>\n\
          <input id=\"password\" name=\"password\" type=\"password\" \
          autocomplete=\"current-password\" required>\n\
-         <p class=\"choice\"><input id=\"remember\" name=\"remember\" type=\"checkbox\"{checked}>\n\
-         <label for=\"remember\">Remember this device</label></p>\n\
+         {choice}\
          <button type=\"submit\">Log in</button>\n\
          </form>\n",
         origin = escape(authorization.redirect.origin()),
@@ -233,7 +240,7 @@ pub(crate) async fn login(
     };
     let remember = match fields.get("remember").map(String::as_str) {
         None => false,
-        Some("on") => true,
+        Some("on") => authorization.redirect.may_store_a_copy(),
         Some(_) => return unusable(),
     };
     let username = fields.remove("username").unwrap_or_default();

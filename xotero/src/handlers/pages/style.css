@@ -71,21 +71,78 @@ button {
   padding: 0.5rem 1rem;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
+.entries {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
 }
 
-th,
-td {
-  padding: 0.5rem;
-  border-bottom: 1px solid #8888;
-  text-align: left;
-  vertical-align: top;
+.entries > li {
+  padding: 1rem;
+  border: 1px solid #8888;
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
 }
 
-td button {
-  padding: 0.25rem 0.75rem;
+.entries > li + li {
+  margin-top: 1rem;
+}
+
+.entries h3,
+.entries p {
+  margin: 0 0 0.75rem;
+}
+
+.mark {
+  margin-left: 0.5rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid;
+  border-radius: 1rem;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0 0 0.75rem;
+}
+
+dt {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+dd {
+  margin: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.danger:enabled {
+  color: #b00020;
+}
+
+dialog {
+  box-sizing: border-box;
+  width: min(32rem, calc(100% - 2rem));
+  padding: 1rem;
+  border: 1px solid #8888;
+  border-radius: 0.5rem;
+}
+
+dialog::backdrop {
+  background: #0009;
+}
+
+dialog h2,
+dialog p {
+  margin: 0;
 }
 
 .error {
@@ -94,7 +151,8 @@ td button {
 }
 
 @media (prefers-color-scheme: dark) {
-  .error {
+  .error,
+  .danger:enabled {
     color: #ff8a80;
   }
 }

@@ -125,7 +125,8 @@ fn endpoint(route: &Route) -> MethodRouter<AppState> {
         Id::Sessions => on(method, account::sessions),
         Id::EndSession => on(method, account::revoke),
         Id::WithdrawCopyOrder => on(method, account::withdraw_copy_order),
-        Id::Password => on(method, account::change_password),
+        Id::Password => on(method, account::password),
+        Id::ChangePassword => on(method, account::change_password),
         Id::Keys
         | Id::CreateKey
         | Id::RevokeOwnKey

@@ -98,7 +98,7 @@ pub(crate) async fn live<'a>(
         Credential::Key(token) => state
             .store
             .on(Holder::credential(token.as_bytes()))
-            .run(async |conn| store::authenticate_api_key(conn, &digest(token)).await)
+            .run(async |conn| store::use_api_key(conn, &digest(token)).await)
             .await?
             .map(|(key, principal)| (principal, Some(key))),
     };
