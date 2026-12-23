@@ -4,6 +4,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::ids::ApiToken;
 use super::server::Server;
 use super::sync::{clock, create, id_at, moved, number, pin, purge, set, shared, text, Desk, Held};
 
@@ -521,6 +522,25 @@ impl Play {
 
     pub fn restore(&mut self) {
         restore(&self.server);
+    }
+
+    pub async fn restored(
+        self,
+        restore: impl AsyncFnOnce(Server<'static>) -> Server<'static>,
+    ) -> Self {
+        Self {
+            server: restore(self.server).await,
+            ..self
+        }
+    }
+
+    pub fn desk(&self, who: usize) -> &Desk {
+        &self.clients[who].desk
+    }
+
+    pub fn sign_in(&mut self, who: usize, token: &ApiToken) {
+        let desk = &mut self.clients[who].desk;
+        *desk = desk.signed_in(&self.server, token);
     }
 
     pub async fn reset(&mut self, who: usize) {

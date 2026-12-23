@@ -1,16 +1,19 @@
+use std::path::Path;
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::json;
 
+use crate::restored::COMMAND;
 use crate::support::files::{
     age, ask, attach, attachment, count, digest, due, finish, issue, queue, uploaded, BODY_SECONDS,
     FORM_SECONDS, MARGIN_SECONDS,
 };
 use crate::support::process::Process;
 use crate::support::relay::{Act, Relay};
-use crate::support::server::{Server, ServerConfig};
+use crate::support::server::{Finished, Server, ServerConfig, Stopped, OWNER_USERNAME};
 use crate::support::services::Services;
+use crate::support::sessions::password_session;
 use crate::support::sync::{alone, digest as record_digest, id, purge, Desk};
 
 const M1: &[u8] = b"the bytes that the model calls m1";
@@ -67,6 +70,32 @@ impl Stage {
         due(&self.server, M1);
     }
 
+    async fn restored(self, dump: &Path) -> Self {
+        let Self {
+            server,
+            desk,
+            relay,
+        } = self;
+        let stopped = server.stop().await;
+        stopped.restore(dump);
+        completed(&stopped, &["--accept-missing-files"]).await;
+        Self::again(stopped, &desk, relay).await
+    }
+
+    async fn again(stopped: Stopped<'static>, desk: &Desk, relay: Relay) -> Self {
+        let server = stopped
+            .start(ServerConfig::new())
+            .await
+            .expect("the server starts");
+        let session = password_session(&server, OWNER_USERNAME).await;
+        let desk = Desk::open(&server, &session.access, &desk.library).await;
+        Self {
+            server,
+            desk,
+            relay,
+        }
+    }
+
     fn collect(&self) -> Process {
         self.server.collect(&self.relay)
     }
@@ -112,6 +141,20 @@ impl Stage {
             Some(crate::support::files::base64(M1))
         );
     }
+}
+
+async fn completed(stopped: &Stopped<'_>, more: &[&str]) -> Finished {
+    let run = stopped.run(&[&COMMAND, more].concat()).await;
+    assert_eq!(run.status.code(), Some(0), "{}", run.log);
+    run
+}
+
+async fn asks_to_wait(stopped: &Stopped<'_>) {
+    let before = stopped.sql("select epoch from instance");
+    let run = stopped.run(&["restored", "--passwords", "keep"]).await;
+    assert_eq!(run.status.code(), Some(1), "{}", run.log);
+    assert!(run.log.contains("can still arrive"), "{}", run.log);
+    assert_eq!(stopped.sql("select epoch from instance"), before);
 }
 
 async fn ended(mut collector: Process, code: i32) {
@@ -437,4 +480,110 @@ pub async fn one_object_goes_only_when_no_library_names_it() {
         assert_eq!(relay.deletes(&key), usize::from(!left));
         assert_eq!(queue(&shared.server, M1), "");
     }
+}
+
+#[tokio::test]
+pub async fn restore_marks_missing() {
+    let stage = Stage::new().await;
+    let a1 = stage.registered().await;
+    let dump = stage.server.backup();
+    stage.remove_file(&a1).await;
+    due(&stage.server, M1);
+    stage.collected(0).await;
+    assert!(!stage.stored().await);
+
+    let stage = stage.restored(&dump).await;
+    assert_eq!(stage.server.sql("select missing from files"), "t");
+    let read = stage.desk.get(&format!("files/{a1}")).await;
+    assert_eq!(read.status, StatusCode::NOT_FOUND, "{read:?}");
+    assert_eq!(read.json(), json!({"code": "file_missing"}));
+
+    uploaded(&stage.desk, M1).await;
+    let held = stage.desk.cell(&a1, "file").await.expect("the file of a1");
+    let outcome = attach(&stage.desk, &a1, M1, Some(&held.version)).await;
+    assert_eq!(outcome["result"], json!("applied"), "{outcome}");
+    assert_eq!(stage.server.sql("select missing from files"), "f");
+    stage.files_name_stored_objects().await;
+}
+
+#[tokio::test]
+pub async fn restore_drops_uploads() {
+    let stage = Stage::new().await;
+    let a1 = attachment(&stage.desk).await;
+    uploaded(&stage.desk, M1).await;
+    let dump = stage.server.backup();
+    stage.attached(&a1).await;
+    stage.remove_file(&a1).await;
+    due(&stage.server, M1);
+    stage.collected(0).await;
+    assert!(!stage.stored().await);
+
+    let stage = stage.restored(&dump).await;
+    let outcome = attach(&stage.desk, &a1, M1, None).await;
+    assert_eq!(outcome["result"], json!("file_missing"), "{outcome}");
+    assert_eq!(count(&stage.server, "files", M1), "0");
+}
+
+#[tokio::test]
+pub async fn restore_queues_unnamed() {
+    let stage = Stage::new().await;
+    let dump = stage.server.backup();
+    stage.registered().await;
+
+    let stage = stage.restored(&dump).await;
+    assert_eq!(count(&stage.server, "files", M1), "0");
+    assert!(stage.stored().await);
+    assert_eq!(stage.queue(), "queued");
+    stage.collected(0).await;
+    assert!(stage.stored().await, "a queued key waits");
+    due(&stage.server, M1);
+    stage.collected(0).await;
+    assert!(!stage.stored().await);
+}
+
+#[tokio::test]
+pub async fn restore_waits_for_deletes() {
+    let stage = Stage::new().await;
+    let key = digest(M1);
+    let a1 = stage.registered().await;
+    let dump = stage.server.backup();
+    stage.remove_file(&a1).await;
+    due(&stage.server, M1);
+    stage.relay.plan(&key, &[Act::Lose]);
+    stage.collected(1).await;
+    let Stage {
+        server,
+        desk,
+        relay,
+    } = stage;
+    let stopped = server.stop().await;
+    stopped.restore(&dump);
+    asks_to_wait(&stopped).await;
+    stopped.bucket().delete(&key).await;
+
+    let run = completed(&stopped, &["--accept-missing-files"]).await;
+    assert!(run.log.contains("1 file is missing"), "{}", run.log);
+    let stage = Stage::again(stopped, &desk, relay).await;
+    assert_eq!(stage.server.sql("select missing from files"), "t");
+}
+
+#[tokio::test]
+pub async fn restore_waits_for_forms() {
+    let stage = Stage::new().await;
+    let dump = stage.server.backup();
+    let u1 = issue(&stage.desk, M1).await;
+    let Stage {
+        server,
+        desk,
+        relay,
+    } = stage;
+    let stopped = server.stop().await;
+    stopped.restore(&dump);
+    asks_to_wait(&stopped).await;
+    assert_eq!(u1.post(M1).await, StatusCode::CREATED);
+
+    completed(&stopped, &[]).await;
+    let stage = Stage::again(stopped, &desk, relay).await;
+    assert_eq!(count(&stage.server, "uploads", M1), "0");
+    assert_eq!(stage.queue(), "queued");
 }

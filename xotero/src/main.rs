@@ -8,6 +8,7 @@ mod error;
 mod handlers;
 mod http;
 mod password;
+mod restored;
 mod s3;
 mod store;
 mod sync;
@@ -132,6 +133,7 @@ enum Command {
     Init(InitAdminInput),
     SetPassword(SetPasswordInput),
     Invite(InviteInput),
+    Restored(restored::Answers),
     Serve,
     Migrate,
     CollectGarbage,
@@ -145,6 +147,9 @@ fn parse_command(arguments: &[OsString]) -> Option<Command> {
         }
         [user, invite, args @ ..] if user == "user" && invite == "invite" => {
             InviteInput::parse(args).map(Command::Invite)
+        }
+        [restored, args @ ..] if restored == "restored" => {
+            restored::Answers::parse(args).map(Command::Restored)
         }
         [serve] if serve == "serve" => Some(Command::Serve),
         [migrate] if migrate == "migrate" => Some(Command::Migrate),
@@ -187,7 +192,7 @@ fn hash_password_file(path: &Path) -> password::PasswordHash {
 
 fn main() {
     const USAGE: &str = "Usage: xotero <init | serve | migrate | maintenance gc --once | \
-         user set-password | user invite>";
+         user set-password | user invite | restored>";
     const INIT_USAGE: &str = "Usage: xotero init --username USERNAME --display-name NAME \
          --password-file PATH [--oidc-issuer URL --oidc-subject SUBJECT]";
     const INIT_NEEDS_PASSWORD: &str = "xotero init needs --password-file. People sign in \
@@ -196,9 +201,11 @@ fn main() {
     const SET_PASSWORD_USAGE: &str =
         "Usage: xotero user set-password --username USERNAME --password-file PATH";
     const INVITE_USAGE: &str = "Usage: xotero user invite --username USERNAME --display-name NAME";
+    const RESTORED_USAGE: &str = "Usage: xotero restored [--passwords keep|reset] \
+         [--accept-missing-files] [--accept-late-uploads]";
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if matches!(arguments.as_slice(), [help] if help == "--help") {
-        println!("{USAGE}\n{INIT_USAGE}\n{SET_PASSWORD_USAGE}\n{INVITE_USAGE}");
+        println!("{USAGE}\n{INIT_USAGE}\n{SET_PASSWORD_USAGE}\n{INVITE_USAGE}\n{RESTORED_USAGE}");
         return;
     }
     if matches!(arguments.as_slice(), [init, help] if init == "init" && help == "--help") {
@@ -220,11 +227,17 @@ fn main() {
         println!("{INVITE_USAGE}");
         return;
     }
+    if matches!(arguments.as_slice(), [restored, help] if restored == "restored" && help == "--help")
+    {
+        println!("{RESTORED_USAGE}");
+        return;
+    }
     let Some(command) = parse_command(&arguments) else {
         match arguments.as_slice() {
             [init, args @ ..] if init == "init" && !args.iter().any(|a| a == "--password-file") => {
                 eprintln!("{INIT_NEEDS_PASSWORD}\n{INIT_USAGE}");
             }
+            [restored, ..] if restored == "restored" => eprintln!("{RESTORED_USAGE}"),
             _ => eprintln!("{USAGE}"),
         }
         std::process::exit(2);
@@ -344,6 +357,11 @@ async fn run(command: Command) {
         return;
     }
 
+    if let Command::Restored(answers) = command {
+        restore(&answers).await;
+        return;
+    }
+
     if command == Command::CollectGarbage {
         let pool = sqlx::PgPool::connect(&config::database_url())
             .await
@@ -358,6 +376,17 @@ async fn run(command: Command) {
             tracing::error!("database schema is not installed; run xotero init or migrate first");
             std::process::exit(1);
         }
+        let _collecting = match store::lock_as_collector(&config::database_url()).await {
+            Ok(Some(connection)) => connection,
+            Ok(None) => {
+                eprintln!("xotero restored is running. The collector does not run beside it.");
+                std::process::exit(1);
+            }
+            Err(error) => {
+                tracing::error!(%error, "take the lock of the collector");
+                std::process::exit(1);
+            }
+        };
         let config = Config::from_env();
         let storage = s3::Storage::new(&config.s3).expect("init object storage");
         let store = store::Store::new(pool);
@@ -424,6 +453,15 @@ async fn run(command: Command) {
         store: store::Store::new(pool),
         storage,
     };
+    let mut keeper = store::MarkKeeper::new();
+    keep_mark(&mut keeper, &state.store, &state.storage).await;
+    let (stop_keeping, stopped) = tokio::sync::oneshot::channel();
+    let keeping = tokio::spawn(mark_loop(
+        keeper,
+        state.store.clone(),
+        Arc::clone(&state.storage),
+        stopped,
+    ));
     queue_abandoned_uploads(&state.store).await;
     tokio::spawn(abandoned_upload_loop(state.store.clone()));
 
@@ -470,6 +508,75 @@ async fn run(command: Command) {
             }
         }
     }
+    let _ = stop_keeping.send(());
+    if tokio::time::timeout(Duration::from_secs(5), keeping)
+        .await
+        .is_err()
+    {
+        tracing::warn!("stopped without a new mark in the bucket");
+    }
+}
+
+async fn keep_mark(keeper: &mut store::MarkKeeper, store: &store::Store, storage: &s3::Storage) {
+    if let Err(behind) = keeper
+        .keep(store.on(store::Holder::Collector), storage)
+        .await
+    {
+        eprintln!("{behind}");
+        std::process::exit(78);
+    }
+}
+
+async fn mark_loop(
+    mut keeper: store::MarkKeeper,
+    store: store::Store,
+    storage: Arc<s3::Storage>,
+    mut stopped: tokio::sync::oneshot::Receiver<()>,
+) {
+    loop {
+        let wait = match keeper.has_read() {
+            true => u64::from(restored::MARK_EVERY_SECONDS),
+            false => 5,
+        };
+        let stopping = tokio::time::timeout(Duration::from_secs(wait), &mut stopped)
+            .await
+            .is_ok();
+        keep_mark(&mut keeper, &store, &storage).await;
+        if stopping {
+            return;
+        }
+    }
+}
+
+async fn restore(answers: &restored::Answers) {
+    let mut connection = startup_connection(&config::database_url()).await;
+    if check_database_schema(&mut connection).await == store::DatabaseSchema::Empty {
+        eprintln!("The database schema is not installed. Restore the database first.");
+        std::process::exit(1);
+    }
+    match store::lock_out_collectors(&mut connection).await {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("Stopped: a collector is running. Stop it and run this command again.");
+            std::process::exit(1);
+        }
+        Err(error) => {
+            tracing::error!(%error, "take the lock of the collector");
+            std::process::exit(1);
+        }
+    }
+    let storage = s3::Storage::new(&Config::from_env().s3).expect("init object storage");
+    match restored::run(answers, &mut connection, Arc::new(storage)).await {
+        Ok(()) => return,
+        Err(restored::Stop::Declined(reason)) => eprintln!("{reason}"),
+        Err(restored::Stop::Database(error)) => {
+            tracing::error!(%error, "the database failed; run xotero restored again");
+        }
+        Err(restored::Stop::Bucket(error)) => {
+            tracing::error!(%error, "the bucket failed; run xotero restored again");
+        }
+    }
+    std::process::exit(1);
 }
 
 async fn queue_abandoned_uploads(store: &store::Store) {
@@ -677,6 +784,15 @@ mod command_tests {
     fn serve_requires_an_explicit_command() {
         assert_eq!(parse(&[]), None);
         assert_eq!(parse(&["serve"]), Some(Command::Serve));
+    }
+
+    #[test]
+    fn restored_takes_only_its_own_answers() {
+        assert_eq!(
+            parse(&["restored"]),
+            Some(Command::Restored(crate::restored::Answers::default()))
+        );
+        assert_eq!(parse(&["restored", "now"]), None);
     }
 
     #[test]

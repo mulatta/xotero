@@ -4,6 +4,7 @@ use sqlx::{Connection, PgConnection};
 mod admin;
 mod audit;
 mod auth;
+mod bucket_mark;
 mod caller;
 mod files;
 mod group_management;
@@ -12,6 +13,7 @@ mod identity;
 mod invitations;
 mod keys;
 mod libraries;
+mod restored;
 mod retirements;
 mod sync;
 pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
@@ -23,6 +25,7 @@ pub use auth::{
 };
 #[cfg(test)]
 pub use auth::{CopyOrder, ListedSession};
+pub use bucket_mark::{begin_epoch, position, MarkKeeper};
 pub use caller::AdminDenial;
 pub use files::{
     ask_upload, finish_upload, held_file, pending_upload, put_text, search_text, Asked, Found,
@@ -37,6 +40,9 @@ pub use identity::{
 pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard, KeyRecord};
 pub use libraries::library_access;
+pub use restored::{
+    end_access, forget_uploads, mark_files, queue_unnamed, roles, stored_files, Roles,
+};
 pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
 pub use sync::{decide_commands, epoch, read_items, read_note_text, read_page, Answer, Items};
 
@@ -46,6 +52,24 @@ pub(crate) async fn lock_startup(url: &str) -> sqlx::Result<Option<PgConnection>
         .fetch_one(&mut connection)
         .await?;
     Ok(acquired.then_some(connection))
+}
+
+const COLLECTOR_LOCK: &str = "(1481593923, 2)";
+
+pub(crate) async fn lock_as_collector(url: &str) -> sqlx::Result<Option<PgConnection>> {
+    let mut connection = PgConnection::connect(url).await?;
+    let acquired = sqlx::query_scalar::<_, bool>(&format!(
+        "select pg_try_advisory_lock_shared{COLLECTOR_LOCK}"
+    ))
+    .fetch_one(&mut connection)
+    .await?;
+    Ok(acquired.then_some(connection))
+}
+
+pub(crate) async fn lock_out_collectors(connection: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar(&format!("select pg_try_advisory_lock{COLLECTOR_LOCK}"))
+        .fetch_one(connection)
+        .await
 }
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");

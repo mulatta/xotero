@@ -159,17 +159,20 @@ async fn store(
     Ok(())
 }
 
+pub(super) fn due() -> String {
+    format!(
+        "(select clock_timestamp() + (greatest(max_issued_presign_ttl, {}) + {}) \
+          * interval '1 second' from storage_policy where singleton)",
+        UPLOAD_POLICY_SECONDS + UPLOAD_BODY_SECONDS,
+        UPLOAD_SETTLE_MARGIN_SECONDS,
+    )
+}
+
 pub(super) async fn retire(conn: &mut PgConnection, key: &str) -> sqlx::Result<()> {
     let current = load(conn, key).await?;
-    let due: Micros = sqlx::query_scalar(&format!(
-        "select {} + (greatest(max_issued_presign_ttl, $1) + $2) * {SECOND} \
-         from storage_policy where singleton",
-        micros("clock_timestamp()"),
-    ))
-    .bind(i64::from(UPLOAD_POLICY_SECONDS + UPLOAD_BODY_SECONDS))
-    .bind(i64::from(UPLOAD_SETTLE_MARGIN_SECONDS))
-    .fetch_one(&mut *conn)
-    .await?;
+    let due: Micros = sqlx::query_scalar(&format!("select {}", micros(&due())))
+        .fetch_one(&mut *conn)
+        .await?;
     let next = current.map_or(Retirement::Queued { not_before: due }, |current| {
         current.retired(due)
     });

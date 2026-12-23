@@ -20,15 +20,20 @@ async fn the_current_schema_enforces_blob_retirement_and_storage_policy_constrai
             "blob_retirements_blob_key_check",
         ),
         (
-            "insert into blob_retirements (blob_key, not_before, mark) values ('x', now(), 1)",
+            "insert into blob_retirements (blob_key, not_before) values ('xotero-mark', now())",
+            "blob_retirements_blob_key_check",
+        ),
+        (
+            "insert into blob_retirements (blob_key, not_before, mark) \
+             values (repeat('a', 64), now(), 1)",
             "blob_retirements_state_check",
         ),
         (
-            "insert into blob_retirements (blob_key, mark) values ('x', 1)",
+            "insert into blob_retirements (blob_key, mark) values (repeat('a', 64), 1)",
             "blob_retirements_state_check",
         ),
         (
-            "insert into blob_retirements (blob_key) values ('x')",
+            "insert into blob_retirements (blob_key) values (repeat('a', 64))",
             "blob_retirements_state_check",
         ),
     ] {

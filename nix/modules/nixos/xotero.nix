@@ -196,6 +196,32 @@ let
       "AF_UNIX"
     ];
   };
+
+  # systemd-run expands no %d, so the paths of the credentials are written out.
+  restoredCommand =
+    let
+      unit = "xotero-restored";
+      credentials = "/run/credentials/${unit}.service";
+      environment = unitEnvironment // {
+        XOTERO_S3_ACCESS_KEY_FILE = "${credentials}/s3-access-key";
+        XOTERO_S3_SECRET_KEY_FILE = "${credentials}/s3-secret-key";
+      };
+      settings =
+        lib.concatLists (
+          lib.mapAttrsToList (
+            name: value:
+            map (item: "--property=${name}=${if lib.isBool item then lib.boolToString item else item}") (
+              lib.toList value
+            )
+          ) unitServiceConfig
+        )
+        ++ lib.mapAttrsToList (name: value: "--setenv=${name}=${value}") environment;
+    in
+    pkgs.writeShellScriptBin unit ''
+      exec ${lib.getExe' config.systemd.package "systemd-run"} --unit=${unit} \
+        --pty --pipe --wait --collect --quiet ${lib.escapeShellArgs settings} \
+        -- ${lib.escapeShellArg (lib.getExe cfg.package)} restored "$@"
+    '';
 in
 {
   options.services.xotero = {
@@ -407,6 +433,8 @@ in
       group = cfg.user;
     };
     users.groups.${cfg.user} = { };
+
+    environment.systemPackages = [ restoredCommand ];
 
     systemd.services.xotero = {
       description = "xotero server";

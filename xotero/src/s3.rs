@@ -20,6 +20,30 @@ pub const DELETE_MARGIN_SECONDS: u32 =
     BUCKET_LOCK_WAIT_SECONDS + BUCKET_DRIVE_OPERATION_SECONDS + CLOCK_DIFFERENCE_SECONDS;
 const ERROR_DOCUMENT_BYTES: usize = 8192;
 const CHECKSUM: &str = "x-amz-checksum-sha256";
+const BUCKET_MARK: &str = "xotero-mark";
+const BUCKET_MARK_WAIT: Duration = Duration::from_secs(5);
+const READ_STALL: Duration = Duration::from_secs(60);
+pub const PAGE: usize = 256;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct BucketMark {
+    pub database: String,
+    pub number: i64,
+    pub served_ms: Option<i64>,
+}
+
+pub struct Listed {
+    pub keys: Vec<Digest>,
+    pub foreign: Vec<String>,
+    pub next: Option<String>,
+}
+
+#[derive(PartialEq)]
+enum Head {
+    Same,
+    Different,
+    Unstated,
+}
 
 pub struct Form {
     pub url: String,
@@ -57,7 +81,7 @@ pub struct Config {
 pub struct Storage {
     bucket: Box<Bucket>,
     heads: Box<Bucket>,
-    deletes: reqwest::Client,
+    signed: reqwest::Client,
 }
 
 impl Storage {
@@ -83,7 +107,7 @@ impl Storage {
         Ok(Storage {
             bucket,
             heads,
-            deletes: reqwest::Client::builder()
+            signed: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
@@ -125,6 +149,18 @@ impl Storage {
     }
 
     pub async fn holds(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
+        Ok(self.head(digest, size).await? == Head::Same)
+    }
+
+    pub async fn holds_after_a_restore(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
+        match self.head(digest, size).await? {
+            Head::Same => Ok(true),
+            Head::Different => Ok(false),
+            Head::Unstated => self.reads_as(digest).await,
+        }
+    }
+
+    async fn head(&self, digest: &Digest, size: u64) -> Result<Head, S3Error> {
         use s3::command::Command;
         use s3::request::{tokio_backend::ReqwestRequest, Request};
 
@@ -132,12 +168,97 @@ impl Storage {
         let (headers, status) = request.response_header().await?;
         let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
         match status {
-            200 => Ok(header("content-length") == Some(size.to_string().as_str())
-                && header(CHECKSUM) == Some(digest.base64().as_str())),
-            404 => Ok(false),
+            200 if header("content-length") != Some(size.to_string().as_str()) => {
+                Ok(Head::Different)
+            }
+            200 => Ok(match header(CHECKSUM) {
+                Some(checksum) if checksum == digest.base64() => Head::Same,
+                _ => Head::Unstated,
+            }),
+            404 => Ok(Head::Different),
             status => Err(S3Error::HttpFailWithBody(
                 status,
-                "head of an upload failed".into(),
+                "head of an object failed".into(),
+            )),
+        }
+    }
+
+    async fn reads_as(&self, digest: &Digest) -> Result<bool, S3Error> {
+        use sha2::Digest as _;
+
+        let url = self
+            .bucket
+            .presign_get(digest.key(), DOWNLOAD_URL_SECONDS, None)
+            .await?;
+        let mut response = within(READ_STALL, self.signed.get(url).send()).await?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(S3Error::HttpFailWithBody(
+                status,
+                "read of an object failed".into(),
+            ));
+        }
+        let mut hash = sha2::Sha256::new();
+        while let Some(chunk) = within(READ_STALL, response.chunk()).await? {
+            hash.update(&chunk);
+        }
+        let read: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Ok(read == digest.key())
+    }
+
+    pub async fn list(&self, token: Option<String>) -> Result<Listed, S3Error> {
+        let (page, status) = self
+            .bucket
+            .list_page(String::new(), None, token.clone(), None, Some(PAGE))
+            .await?;
+        if status != 200 {
+            return Err(S3Error::HttpFailWithBody(status, "listing failed".into()));
+        }
+        let next = page.next_continuation_token.filter(|_| page.is_truncated);
+        if page.is_truncated && (next.is_none() || next == token) {
+            return Err(S3Error::HttpFailWithBody(
+                status,
+                "truncated listing has no new token".into(),
+            ));
+        }
+        let mut listed = Listed {
+            keys: Vec::new(),
+            foreign: Vec::new(),
+            next,
+        };
+        for object in page.contents {
+            match Digest::parse(&object.key) {
+                Some(digest) => listed.keys.push(digest),
+                None if object.key == BUCKET_MARK => {}
+                None => listed.foreign.push(object.key),
+            }
+        }
+        Ok(listed)
+    }
+
+    pub async fn read_mark(&self) -> Result<Option<BucketMark>, S3Error> {
+        let answer = within(BUCKET_MARK_WAIT, self.bucket.get_object(BUCKET_MARK)).await?;
+        match (answer.status_code(), error_code(answer.as_slice())) {
+            (200, _) => Ok(serde_json::from_slice(answer.as_slice()).ok()),
+            (404, Some(code)) if code == "NoSuchKey" => Ok(None),
+            (status, _) => Err(S3Error::HttpFailWithBody(
+                status,
+                "read of the mark failed".into(),
+            )),
+        }
+    }
+
+    pub async fn write_mark(&self, mark: BucketMark) -> Result<(), S3Error> {
+        let body = serde_json::to_vec(&mark).expect("a mark is JSON");
+        let answer = within(BUCKET_MARK_WAIT, async {
+            self.bucket.put_object(BUCKET_MARK, &body).await
+        })
+        .await?;
+        match answer.status_code() {
+            200..=299 => Ok(()),
+            status => Err(S3Error::HttpFailWithBody(
+                status,
+                "write of the mark failed".into(),
             )),
         }
     }
@@ -164,7 +285,7 @@ impl Storage {
                 tracing::warn!(%error, "abort multipart uploads before delete");
                 return None;
             }
-            let mut response = self.deletes.delete(url).send().await.ok()?;
+            let mut response = self.signed.delete(url).send().await.ok()?;
             let status = response.status().as_u16();
             let mut body = Vec::new();
             while body.len() <= ERROR_DOCUMENT_BYTES {
@@ -221,6 +342,16 @@ impl Storage {
             upload_marker = page.next_upload_id_marker;
         }
         Ok(())
+    }
+}
+
+async fn within<T, E: Into<S3Error>>(
+    limit: Duration,
+    work: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, S3Error> {
+    match tokio::time::timeout(limit, work).await {
+        Ok(done) => done.map_err(Into::into),
+        Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
     }
 }
 

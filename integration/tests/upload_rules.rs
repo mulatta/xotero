@@ -2,75 +2,55 @@ use std::collections::BTreeSet;
 
 use crate::upload_traces as traces;
 
-pub enum Side {
-    Server(&'static [fn()]),
-    Restore,
-}
+type Tests = &'static [fn()];
 
-pub const RULES: &[(&str, Side)] = &[
-    ("EXISTS_BY_HEAD", Side::Server(&[traces::queued_reupload])),
-    ("PENDING_IS_REFERENCE", Side::Server(&[traces::recheck])),
-    (
-        "CLEANUP_THROUGH_QUEUE",
-        Side::Server(&[traces::queued_absent]),
-    ),
+pub const RULES: &[(&str, Tests)] = &[
+    ("EXISTS_BY_HEAD", &[traces::queued_reupload]),
+    ("PENDING_IS_REFERENCE", &[traces::recheck]),
+    ("CLEANUP_THROUGH_QUEUE", &[traces::queued_absent]),
     (
         "RETIREMENT_WAIT",
-        Side::Server(&[traces::a_queued_key_waits_longer_than_a_form_and_its_body]),
+        &[traces::a_queued_key_waits_longer_than_a_form_and_its_body],
     ),
-    ("MARK", Side::Server(&[traces::sending])),
-    ("RECHECK", Side::Server(&[traces::recheck])),
-    ("WAIT_FOR_SENT", Side::Server(&[traces::early_answer])),
-    (
-        "REFUSE_DELETING",
-        Side::Server(&[traces::sending, traces::lost_answer]),
-    ),
-    ("QUEUED_EXISTS", Side::Server(&[traces::queued_reupload])),
-    ("TOKEN", Side::Server(&[traces::stale_answer])),
+    ("MARK", &[traces::sending]),
+    ("RECHECK", &[traces::recheck]),
+    ("WAIT_FOR_SENT", &[traces::early_answer]),
+    ("REFUSE_DELETING", &[traces::sending, traces::lost_answer]),
+    ("QUEUED_EXISTS", &[traces::queued_reupload]),
+    ("TOKEN", &[traces::stale_answer]),
     (
         "finishedCounts",
-        Side::Server(&[traces::a_finished_upload_keeps_its_object_from_the_collector]),
+        &[traces::a_finished_upload_keeps_its_object_from_the_collector],
     ),
-    (
-        "looksAtAttach",
-        Side::Server(&[traces::present_reserves_nothing]),
-    ),
-    ("waitsForDeletes", Side::Restore),
-    ("waitsForForms", Side::Restore),
-    ("dropsUploads", Side::Restore),
-    ("marksMissing", Side::Restore),
-    ("queuesUnnamed", Side::Restore),
+    ("looksAtAttach", &[traces::present_reserves_nothing]),
+    ("waitsForDeletes", &[traces::restore_waits_for_deletes]),
+    ("waitsForForms", &[traces::restore_waits_for_forms]),
+    ("dropsUploads", &[traces::restore_drops_uploads]),
+    ("marksMissing", &[traces::restore_marks_missing]),
+    ("queuesUnnamed", &[traces::restore_queues_unnamed]),
 ];
 
-pub enum Replay {
-    Server(&'static [fn()]),
-    Restore,
-}
-
-pub const TRACES: &[(&str, Replay)] = &[
-    ("overlapTest", Replay::Server(&[traces::overlap])),
-    ("existsTest", Replay::Server(&[traces::exists])),
-    (
-        "queuedReuploadTest",
-        Replay::Server(&[traces::queued_reupload]),
-    ),
-    ("queuedAbsentTest", Replay::Server(&[traces::queued_absent])),
+pub const TRACES: &[(&str, Tests)] = &[
+    ("overlapTest", &[traces::overlap]),
+    ("existsTest", &[traces::exists]),
+    ("queuedReuploadTest", &[traces::queued_reupload]),
+    ("queuedAbsentTest", &[traces::queued_absent]),
     (
         "reuploadAfterDeletionTest",
-        Replay::Server(&[traces::reupload_after_deletion]),
+        &[traces::reupload_after_deletion],
     ),
-    ("sendingTest", Replay::Server(&[traces::sending])),
-    ("lostAnswerTest", Replay::Server(&[traces::lost_answer])),
-    ("earlyAnswerTest", Replay::Server(&[traces::early_answer])),
-    ("staleAnswerTest", Replay::Server(&[traces::stale_answer])),
-    ("recheckTest", Replay::Server(&[traces::recheck])),
-    ("latePostTest", Replay::Server(&[traces::late_post])),
-    ("attachLaterTest", Replay::Server(&[traces::attach_later])),
+    ("sendingTest", &[traces::sending]),
+    ("lostAnswerTest", &[traces::lost_answer]),
+    ("earlyAnswerTest", &[traces::early_answer]),
+    ("staleAnswerTest", &[traces::stale_answer]),
+    ("recheckTest", &[traces::recheck]),
+    ("latePostTest", &[traces::late_post]),
+    ("attachLaterTest", &[traces::attach_later]),
     (
         "presentReservesNothingTest",
-        Replay::Server(&[traces::present_reserves_nothing]),
+        &[traces::present_reserves_nothing],
     ),
-    ("restoreMarksMissingTest", Replay::Restore),
+    ("restoreMarksMissingTest", &[traces::restore_marks_missing]),
 ];
 
 const SPEC: &str = include_str!("../../spec/uploads.qnt");
@@ -100,44 +80,26 @@ fn traces_of_the_model() -> BTreeSet<&'static str> {
         .collect()
 }
 
-fn restores(trace: &str) -> bool {
-    let spec = include_str!("../../spec/uploads_test.qnt");
-    let (_, after) = spec
-        .split_once(&format!("run {trace} ="))
-        .expect("the trace");
-    let body = after.split_once("\n\n").map_or(after, |(body, _)| body);
-    body.contains(".then(restore)")
+fn untested(table: &'static [(&str, Tests)]) -> Vec<&'static str> {
+    table
+        .iter()
+        .filter(|(_, tests)| tests.is_empty())
+        .map(|(name, _)| *name)
+        .collect()
 }
 
 #[test]
-fn every_rule_of_the_upload_model_has_a_side_and_every_rule_of_the_server_a_test() {
+fn every_rule_of_the_upload_model_has_a_test() {
     let listed: BTreeSet<&str> = RULES.iter().map(|(rule, _)| *rule).collect();
     assert_eq!(listed.len(), RULES.len(), "a rule is listed twice");
     assert_eq!(listed, rules_of_the_model());
-    let untested: Vec<&str> = RULES
-        .iter()
-        .filter(|(_, side)| matches!(side, Side::Server(tests) if tests.is_empty()))
-        .map(|(rule, _)| *rule)
-        .collect();
-    assert_eq!(untested, Vec::<&str>::new());
-    let server = RULES
-        .iter()
-        .filter(|(_, side)| matches!(side, Side::Server(_)));
-    assert_eq!(server.count(), 12);
+    assert_eq!(untested(RULES), Vec::<&str>::new());
 }
 
 #[test]
-fn every_trace_of_the_upload_model_is_replayed_unless_it_has_a_restore() {
+fn every_trace_of_the_upload_model_is_replayed() {
     let listed: BTreeSet<&str> = TRACES.iter().map(|(trace, _)| *trace).collect();
     assert_eq!(listed.len(), TRACES.len(), "a trace is listed twice");
     assert_eq!(listed, traces_of_the_model());
-    for (trace, replay) in TRACES {
-        match replay {
-            Replay::Server(tests) => {
-                assert!(!tests.is_empty(), "{trace} has no test");
-                assert!(!restores(trace), "{trace} has a restore");
-            }
-            Replay::Restore => assert!(restores(trace), "{trace} has no restore"),
-        }
-    }
+    assert_eq!(untested(TRACES), Vec::<&str>::new());
 }

@@ -1,0 +1,332 @@
+use std::time::{Duration, Instant};
+
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+
+use crate::restored::COMMAND;
+use crate::support::relay::Relay;
+use crate::support::s3::Bucket;
+use crate::support::seed::key_auth;
+use crate::support::server::{Server, ServerConfig, Stopped};
+use crate::support::services::Services;
+use crate::support::sync::{alone, with_item, Desk};
+
+pub const MARK: &str = "xotero-mark";
+const BEHIND: &str = "The database is behind its bucket";
+
+async fn mark(stopped: &Stopped<'_>) -> i64 {
+    let mark = left_in(&stopped.bucket()).await;
+    mark["number"].as_i64().expect("a number")
+}
+
+async fn left_in(bucket: &Bucket) -> Value {
+    let mark = bucket.get(MARK).await.expect("a mark");
+    serde_json::from_slice(&mark).expect("a JSON mark")
+}
+
+async fn further(stopped: &Stopped<'_>, steps: i64) -> Vec<u8> {
+    let mut left = left_in(&stopped.bucket()).await;
+    left["number"] = json!(mark(stopped).await + steps);
+    left.to_string().into_bytes()
+}
+
+fn counted(stopped: &Stopped<'_>) -> i64 {
+    stopped
+        .sql("select bucket_mark from instance")
+        .parse()
+        .expect("a number")
+}
+
+async fn started(stopped: Stopped<'static>) -> Server<'static> {
+    stopped
+        .start(ServerConfig::new())
+        .await
+        .expect("the server starts")
+}
+
+async fn change(desk: &Desk) {
+    with_item(desk, json!({"title": "a change"})).await;
+}
+
+#[tokio::test]
+async fn a_restored_database_is_not_served_before_the_command() {
+    let (server, desk) = alone().await;
+    let dump = server.backup();
+    change(&desk).await;
+    let stopped = server.stop().await;
+    stopped.restore(&dump);
+    let refused = stopped.refused(ServerConfig::new()).await;
+    assert_eq!(refused.status.code(), Some(78), "{}", refused.log);
+    assert!(refused.log.contains(BEHIND), "{}", refused.log);
+    assert!(refused.log.contains("xotero restored"), "{}", refused.log);
+    assert!(!refused.log.contains("listening"), "{}", refused.log);
+    let refused = stopped.refused(ServerConfig::new()).await;
+    assert_eq!(refused.status.code(), Some(78), "{}", refused.log);
+
+    let run = stopped.run(&COMMAND).await;
+    assert!(run.status.success(), "{}", run.log);
+    let again = started(stopped).await.stop().await;
+    started(again).await;
+}
+
+#[tokio::test]
+async fn a_backup_from_before_an_earlier_restore_is_noticed() {
+    let (server, desk) = alone().await;
+    let oldest = server.backup();
+    change(&desk).await;
+    let stopped = server.stop().await;
+    let run = stopped.run(&COMMAND).await;
+    assert!(run.status.success(), "{}", run.log);
+    let stopped = started(stopped).await.stop().await;
+    stopped.restore(&oldest);
+    let refused = stopped.refused(ServerConfig::new()).await;
+    assert_eq!(refused.status.code(), Some(78), "{}", refused.log);
+}
+
+#[tokio::test]
+async fn a_server_that_stops_and_starts_is_never_refused() {
+    let (server, desk) = alone().await;
+    change(&desk).await;
+    let stopped = server.stop().await;
+    assert_eq!(mark(&stopped).await, counted(&stopped));
+    let server = started(stopped).await;
+    let desk = desk.on(&server);
+    change(&desk).await;
+    let stopped = server.crash();
+    assert!(mark(&stopped).await <= counted(&stopped));
+    started(started(stopped).await.crash()).await;
+}
+
+#[tokio::test]
+async fn a_mark_that_never_reached_the_bucket_refuses_nobody() {
+    let (server, desk) = alone().await;
+    let stopped = server.stop().await;
+    let before = mark(&stopped).await;
+    let relay = Relay::start(Services::shared().await.s3_endpoint());
+    relay.break_method("PUT");
+    let through = || ServerConfig {
+        s3_endpoint: Some(relay.endpoint()),
+        ..ServerConfig::new()
+    };
+    let server = stopped.start(through()).await.expect("the server starts");
+    change(&desk.on(&server)).await;
+    let stopped = server.stop().await;
+    assert_eq!(mark(&stopped).await, before);
+    assert!(counted(&stopped) > before);
+    relay.mend();
+    let stopped = stopped
+        .start(through())
+        .await
+        .expect("the server starts")
+        .stop()
+        .await;
+    assert_eq!(mark(&stopped).await, counted(&stopped));
+}
+
+#[tokio::test]
+async fn a_mark_is_written_only_after_the_database_has_counted_it() {
+    let (server, desk) = alone().await;
+    change(&desk).await;
+    server.sql(
+        "create function no_commit() returns trigger language plpgsql as $$ \
+         begin raise exception 'the commit fails'; end $$; \
+         create constraint trigger no_commit after update on instance \
+         deferrable initially deferred for each row execute function no_commit()",
+    );
+    let stopped = server.stop().await;
+    assert_eq!(mark(&stopped).await, counted(&stopped));
+    stopped.sql("drop trigger no_commit on instance");
+    started(stopped).await;
+}
+
+#[tokio::test]
+async fn a_server_that_finds_no_mark_serves_and_leaves_one() {
+    let (server, desk) = alone().await;
+    change(&desk).await;
+    let stopped = server.stop().await;
+    stopped.bucket().delete(MARK).await;
+    let server = started(stopped).await;
+    assert!(
+        server.log().contains("the bucket has no mark"),
+        "{}",
+        server.log()
+    );
+    let stopped = server.stop().await;
+    assert_eq!(mark(&stopped).await, counted(&stopped));
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_reach_its_bucket_serves_until_it_knows_better() {
+    let (server, desk) = alone().await;
+    let dump = server.backup();
+    change(&desk).await;
+    let stopped = server.stop().await;
+    let marked = mark(&stopped).await;
+    let relay = Relay::start(Services::shared().await.s3_endpoint());
+    relay.break_method("GET");
+    let through = || ServerConfig {
+        s3_endpoint: Some(relay.endpoint()),
+        ..ServerConfig::new()
+    };
+    let server = stopped.start(through()).await.expect("the server starts");
+    change(&desk.on(&server)).await;
+    let stopped = server.stop().await;
+    assert_eq!(mark(&stopped).await, marked, "an unread mark stays");
+
+    stopped.restore(&dump);
+    let server = stopped.start(through()).await.expect("the server starts");
+    let live = server.api().get("/health/live").send().await;
+    assert_eq!(live.status, StatusCode::NO_CONTENT, "{live:?}");
+    relay.mend();
+    let (status, log, stopped) = server.exit().await;
+    assert_eq!(status.and_then(|status| status.code()), Some(78), "{log}");
+    assert!(log.contains(BEHIND), "{log}");
+    assert_eq!(mark(&stopped).await, marked, "the evidence stays");
+}
+
+#[tokio::test]
+async fn an_idle_server_leaves_the_mark_alone() {
+    let services = Services::dedicated().await;
+    let server = Server::start(&services, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let keys = key_auth(&server);
+    let library = crate::support::seed::personal_library(&server, server.owner());
+    let desk = Desk::open(&server, &keys.owner.token, &library).await;
+    let stopped = server.stop().await;
+    let server = stopped
+        .start(ServerConfig::new())
+        .await
+        .expect("the server starts");
+    let marked = server.sql("select bucket_mark from instance");
+    let desk = desk.on(&server);
+    desk.cells().await;
+    let ready = server.api().get("/health/ready").send().await;
+    assert_eq!(ready.status, StatusCode::NO_CONTENT, "{ready:?}");
+    let stopped = server.stop().await;
+    assert_eq!(counted(&stopped).to_string(), marked);
+    let server = stopped
+        .start(ServerConfig::new())
+        .await
+        .expect("the server starts");
+    let started = server.sql("select bucket_mark from instance");
+    change(&desk.on(&server)).await;
+    let stopped = server.stop().await;
+    assert_eq!(counted(&stopped).to_string(), {
+        let started: i64 = started.parse().expect("a number");
+        (started + 1).to_string()
+    });
+}
+
+#[tokio::test]
+async fn a_database_that_loses_its_last_commits_in_a_crash_is_not_refused() {
+    let services = Services::dedicated().await;
+    for sql in [
+        "alter system set synchronous_commit = off",
+        "alter system set wal_writer_delay = '10s'",
+        "select pg_reload_conf()",
+    ] {
+        services.psql("postgres", "postgres", sql);
+    }
+    let server = Server::start(&services, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let stopped = server.stop().await;
+    services.psql("postgres", "postgres", "checkpoint");
+    let server = stopped
+        .start(ServerConfig::new())
+        .await
+        .expect("the server starts");
+    services.crash_postgres().await;
+    let stopped = server.crash();
+    assert_eq!(mark(&stopped).await, counted(&stopped));
+    stopped
+        .start(ServerConfig::new())
+        .await
+        .expect("the server starts");
+}
+
+#[tokio::test]
+async fn a_mark_that_arrives_after_the_command_refuses_nobody() {
+    let (server, desk) = alone().await;
+    let dump = server.backup();
+    change(&desk).await;
+    let stopped = server.stop().await;
+    let sent = further(&stopped, 1).await;
+    stopped.restore(&dump);
+    let run = stopped.run(&COMMAND).await;
+    assert!(run.status.success(), "{}", run.log);
+    stopped.bucket().put(MARK, &sent).await;
+    started(stopped).await;
+}
+
+#[tokio::test]
+async fn a_new_database_beside_a_used_bucket_is_served() {
+    let (server, desk) = alone().await;
+    change(&desk).await;
+    let stopped = server.stop().await;
+    let used = further(&stopped, 100).await;
+    stopped.bucket().put(MARK, &used).await;
+    stopped.sql("update instance set id = gen_random_uuid(), bucket_mark = 0");
+    let server = started(stopped).await;
+    assert!(
+        server.log().contains("the mark of another database"),
+        "{}",
+        server.log()
+    );
+    let stopped = server.stop().await;
+    assert_eq!(mark(&stopped).await, counted(&stopped));
+    started(stopped).await;
+}
+
+#[tokio::test]
+async fn a_running_server_says_each_minute_that_it_serves_also_when_nothing_changes() {
+    let services = Services::dedicated().await;
+    for sql in [
+        "alter system set autovacuum = off",
+        "select pg_reload_conf()",
+    ] {
+        services.psql("postgres", "postgres", sql);
+    }
+    let server = Server::start(&services, ServerConfig::new())
+        .await
+        .expect("server starts")
+        .restart(ServerConfig::new())
+        .await
+        .expect("the server starts");
+    let bucket = server.bucket();
+    let first = left_in(&bucket).await;
+    let deadline = Instant::now() + Duration::from_secs(75);
+    let mut next = first.clone();
+    while next["served_ms"] == first["served_ms"] {
+        assert!(Instant::now() < deadline, "{next} stays as it is");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        next = left_in(&bucket).await;
+    }
+    assert!(
+        next["served_ms"].as_i64() > first["served_ms"].as_i64(),
+        "{next}"
+    );
+    assert_eq!(next["number"], first["number"], "nothing changed");
+    assert_eq!(next["database"], first["database"]);
+}
+
+#[tokio::test]
+async fn a_bucket_that_never_answers_does_not_keep_the_server_from_starting() {
+    let (server, _) = alone().await;
+    let mut stopped = server.stop().await;
+    let relay = Relay::start(Services::shared().await.s3_endpoint());
+    for method in ["GET", "PUT"] {
+        relay.silence(method, MARK);
+        let through = ServerConfig {
+            s3_endpoint: Some(relay.endpoint()),
+            ..ServerConfig::new()
+        };
+        let server = stopped
+            .start(through)
+            .await
+            .unwrap_or_else(|failure| panic!("{method}: {failure:?}"));
+        relay.mend();
+        stopped = server.stop().await;
+    }
+}

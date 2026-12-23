@@ -15,7 +15,10 @@ pub struct Holder {
 
 impl Holder {
     pub fn begin(server: &Server, statement: &str) -> Self {
-        let mut session = server.session();
+        Self::over(server.session(), statement)
+    }
+
+    pub fn over(mut session: Session, statement: &str) -> Self {
         let pid = session
             .query("select pg_backend_pid();")
             .parse()

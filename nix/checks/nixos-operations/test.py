@@ -14,10 +14,10 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "316352535f3f3c20e16cb87dde2b4f4a479e94c47060ed2d768ac8152933198b7a"
-    "0fdf323bb68a292df2417fb7382643"
+    "662c129cdd82527f2b0c1219335be6c7ff5d363b0d1bebbe990c335cc7f29722ff"
+    "c27318069ea4218ce4f909f5525e68"
 )
-catalog_checksum = "ded00d4e6eb6af8b72e92d694e744213c6e387a8196b3dda1cd4c2b80b6734b7"
+catalog_checksum = "0d23e2e4f72ba0046125a25429522578c73bab3a1ebb60d62d6d7d5d7346aa2c"
 first_generation_checksum = (
     "037c294575e16df8ee0c07e3aff5b996d5912ab48c898f3cffc0411811a7e9c51f"
     "4f004ac0e6f3fecdd583045f0f827b"
@@ -242,6 +242,7 @@ def journal_cursor():
 
 
 def unit_journal(cursor):
+    machine.succeed("journalctl --sync")
     return machine.succeed(
         f"journalctl -u xotero.service -o cat --no-pager --after-cursor {shlex.quote(cursor)}"
     )
@@ -394,7 +395,7 @@ with subtest("incompatible databases are rejected before writes or listening"):
         database, all_commands, "belongs to the first generation of xotero"
     )
 
-    witness_key = "22222222222222222222222222222222"
+    witness_key = "2" * 64
     machine.succeed(
         f"printf 'retirement witness' | aws s3 cp - s3://zotero/{witness_key}"
     )
@@ -667,7 +668,7 @@ with subtest("the scheduled collector deletes a due retired blob beside the serv
     )
     assert "ActiveState=active" in timer, timer
     assert "OnCalendar=*-*-* *:00:00" in timer, timer
-    retired_key = "33333333333333333333333333333333"
+    retired_key = "3" * 64
     machine.succeed(
         f"printf 'scheduled witness' | aws s3 cp - s3://zotero/{retired_key}"
     )
@@ -1308,6 +1309,65 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
         "request" in line and "method=POST" in line and "path=/v1/me/keys" in line
         for line in routed
     ), routed
+
+
+with subtest("an operator restores a backup by following the documentation"):
+    dump, objects = "/var/tmp/xotero.dump", "/var/tmp/xotero-bucket"
+    stop = "systemctl stop xotero.service xotero-gc.timer xotero-gc.service"
+
+    def attach(text):
+        key = hashlib.sha256(text.encode()).hexdigest()
+        machine.succeed(f"printf %s {text} | aws s3 cp - s3://zotero/{key}")
+        psql(
+            f"""insert into files (library_id, attachment_id, sha256, size, content_type)
+               values ('{alice_library}', gen_random_uuid(), '{key}', {len(text)}, 'text/plain')"""
+        )
+        return key
+
+    kept, lost = attach("kept"), attach("lost")
+    machine.succeed(stop)
+    machine.succeed(f"sudo -u xotero pg_dump --format=custom xotero > {dump}")
+    machine.succeed(f"aws s3 sync s3://zotero {objects}")
+    machine.succeed("systemctl start xotero.service xotero-gc.timer")
+    machine.wait_for_open_port(8189)
+
+    later = attach("later")
+    psql("update api_keys set revoked_at = now()")
+    assert http_code("/v1/libraries", credential) in ("401", "403")
+    machine.succeed(stop)
+    machine.succeed(f"aws s3 rm s3://zotero/{kept}")
+    machine.succeed(f"rm {objects}/{lost} && aws s3 rm s3://zotero/{lost}")
+
+    recreate_database("xotero")
+    machine.succeed(
+        f"sudo -u xotero pg_restore --exit-on-error --dbname=xotero < {dump}"
+    )
+    machine.succeed(f"aws s3 sync --exclude xotero-mark {objects} s3://zotero")
+    cursor = journal_cursor()
+    machine.succeed("systemctl start --no-block xotero.service")
+    machine.wait_until_succeeds(
+        "test $(systemctl show -p ExecMainStatus --value xotero.service) = 78"
+    )
+    assert "Run xotero restored before the server starts" in unit_journal(cursor)
+    assert_port_closed()
+
+    status, output = machine.execute("xotero-restored 2>&1 < /dev/null")
+    assert status == 1 and "--accept-late-uploads" in output, (status, output)
+    answers = "--passwords keep --accept-late-uploads"
+    status, output = machine.execute(f"xotero-restored {answers} 2>&1 < /dev/null")
+    assert status == 1 and lost in output and kept not in output, (status, output)
+    output = machine.succeed(f"xotero-restored {answers} --accept-missing-files 2>&1")
+    assert 'administrators: "alice"' in output, output
+    machine.succeed("systemctl start xotero.service xotero-gc.timer")
+    machine.wait_for_open_port(8189)
+
+    assert http_code("/v1/libraries", credential) in ("401", "403")
+    credential = issue_key(log_in("alice"), alice_library)
+    assert get_json("/v1/libraries", credential)["epoch"] != epoch
+    missing = "select string_agg(sha256, ',') from files where missing"
+    assert psql(missing) == lost
+    queued = f"select count(*) from blob_retirements where blob_key = '{later}'"
+    assert psql(queued) == "1"
 
 
 with subtest("failed migrations retry up to the start limit without listening"):

@@ -251,7 +251,7 @@ CREATE TABLE public.blob_retirements (
     not_before timestamp with time zone,
     mark bigint,
     quiet_until timestamp with time zone,
-    CONSTRAINT blob_retirements_blob_key_check CHECK ((btrim(blob_key) <> ''::text)),
+    CONSTRAINT blob_retirements_blob_key_check CHECK ((blob_key ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT blob_retirements_state_check CHECK ((((not_before IS NOT NULL) AND (mark IS NULL) AND (quiet_until IS NULL)) OR ((not_before IS NULL) AND (mark IS NOT NULL) AND (quiet_until IS NOT NULL))))
 );
 
@@ -339,7 +339,10 @@ CREATE TABLE public.library (
 
 CREATE TABLE public.instance (
     singleton boolean DEFAULT true NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     epoch uuid DEFAULT gen_random_uuid() NOT NULL,
+    bucket_mark bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT instance_bucket_mark_nonnegative CHECK ((bucket_mark >= 0)),
     CONSTRAINT instance_singleton_check CHECK (singleton)
 );
 

@@ -81,6 +81,8 @@ struct State {
     entered: HashMap<String, usize>,
     plan: HashMap<String, VecDeque<Act>>,
     held: HashSet<(String, usize)>,
+    broken: HashSet<String>,
+    silent: HashSet<(String, String)>,
 }
 
 struct Shared {
@@ -148,6 +150,24 @@ impl Relay {
         self.shared.changed.notify_all();
     }
 
+    pub fn break_method(&self, method: &str) {
+        let mut state = self.shared.state.lock().expect("relay lock");
+        state.broken.insert(method.to_owned());
+    }
+
+    pub fn silence(&self, method: &str, key: &str) {
+        let mut state = self.shared.state.lock().expect("relay lock");
+        state.silent.insert((method.to_owned(), key.to_owned()));
+    }
+
+    pub fn mend(&self) {
+        let mut state = self.shared.state.lock().expect("relay lock");
+        state.broken.clear();
+        state.silent.clear();
+        drop(state);
+        self.shared.changed.notify_all();
+    }
+
     pub fn deletes(&self, key: &str) -> usize {
         let state = self.shared.state.lock().expect("relay lock");
         state.entered.get(key).copied().unwrap_or(0)
@@ -171,6 +191,7 @@ impl Drop for Relay {
         *self.open.lock().expect("relay lock") = false;
         let mut state = self.shared.state.lock().expect("relay lock");
         state.held.clear();
+        state.silent.clear();
         drop(state);
         self.shared.changed.notify_all();
         let _ = TcpStream::connect(&self.address);
@@ -181,6 +202,21 @@ fn serve(mut stream: &TcpStream, relay: &Shared, backend: &str) {
     let Some(request) = Request::read(stream) else {
         return;
     };
+    let broken = {
+        let silenced = (request.method.clone(), request.key());
+        let state = relay.state.lock().expect("relay lock");
+        let state = relay
+            .changed
+            .wait_while(state, |state| state.silent.contains(&silenced))
+            .expect("relay lock");
+        state.broken.contains(&request.method)
+    };
+    if broken {
+        let _ = stream.write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
     if !request.deletes_an_object() {
         let _ = stream.write_all(&forward(backend, &request));
         return;

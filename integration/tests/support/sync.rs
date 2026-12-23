@@ -154,6 +154,13 @@ impl Desk {
         }
     }
 
+    pub fn signed_in(&self, server: &Server<'_>, token: &ApiToken) -> Self {
+        Self {
+            token: token.clone(),
+            ..self.on(server)
+        }
+    }
+
     pub fn on(&self, server: &Server<'_>) -> Self {
         Self {
             api: server.api(),

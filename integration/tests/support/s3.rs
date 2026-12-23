@@ -43,6 +43,94 @@ impl Bucket {
         }
     }
 
+    pub async fn put(&self, key: &str, body: &[u8]) {
+        let response = self.send(Method::PUT, Some(key), &[], body.to_vec()).await;
+        assert!(response.status().is_success(), "PutObject {key:?}");
+    }
+
+    pub async fn put_with_checksum(&self, key: &str, body: &[u8]) {
+        let checksum = super::files::base64(body);
+        let headers = [("x-amz-checksum-sha256", checksum.as_str())];
+        let response = self
+            .send_with(Method::PUT, Some(key), &[], &headers, body.to_vec())
+            .await;
+        assert!(response.status().is_success(), "PutObject {key:?}");
+    }
+
+    pub async fn put_in_parts(&self, key: &str, body: &[u8]) {
+        let checksum = super::files::base64(body);
+        let algorithm = [("x-amz-checksum-algorithm", "SHA256")];
+        let begun = self
+            .send_with(
+                Method::POST,
+                Some(key),
+                &[("uploads", "")],
+                &algorithm,
+                Vec::new(),
+            )
+            .await;
+        assert!(begun.status().is_success(), "CreateMultipartUpload {key:?}");
+        let begun = begun.text().await.expect("CreateMultipartUpload body");
+        let upload = begun
+            .split_once("<UploadId>")
+            .and_then(|(_, rest)| rest.split_once("</UploadId>"))
+            .map(|(upload, _)| upload)
+            .expect("an upload id");
+        let part = self
+            .send_with(
+                Method::PUT,
+                Some(key),
+                &[("partNumber", "1"), ("uploadId", upload)],
+                &[("x-amz-checksum-sha256", &checksum)],
+                body.to_vec(),
+            )
+            .await;
+        assert!(part.status().is_success(), "UploadPart {key:?}");
+        let etag = part.headers()["etag"].to_str().expect("an ASCII ETag");
+        let parts = format!(
+            "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{etag}</ETag>\
+             <ChecksumSHA256>{checksum}</ChecksumSHA256></Part></CompleteMultipartUpload>"
+        );
+        let query = [("uploadId", upload)];
+        let ended = self
+            .send(Method::POST, Some(key), &query, parts.into_bytes())
+            .await;
+        assert!(
+            ended.status().is_success(),
+            "CompleteMultipartUpload {key:?}"
+        );
+    }
+
+    pub async fn get(&self, key: &str) -> Option<Vec<u8>> {
+        let response = self.send(Method::GET, Some(key), &[], Vec::new()).await;
+        match response.status() {
+            StatusCode::OK => Some(response.bytes().await.expect("GetObject body").to_vec()),
+            StatusCode::NOT_FOUND => None,
+            status => panic!("GetObject {key:?}: {status}"),
+        }
+    }
+
+    pub async fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        loop {
+            let after = keys.last().cloned().unwrap_or_default();
+            let query = [("list-type", "2"), ("start-after", after.as_str())];
+            let response = self.send(Method::GET, None, &query, Vec::new()).await;
+            assert_eq!(response.status(), StatusCode::OK, "ListObjectsV2");
+            let page = response.text().await.expect("ListObjectsV2 body");
+            let found = page
+                .split("<Key>")
+                .skip(1)
+                .filter_map(|rest| rest.split_once("</Key>"))
+                .map(|(key, _)| key.to_owned());
+            let before = keys.len();
+            keys.extend(found);
+            if keys.len() == before {
+                return keys;
+            }
+        }
+    }
+
     pub async fn delete(&self, key: &str) {
         let response = self.send(Method::DELETE, Some(key), &[], Vec::new()).await;
         assert!(response.status().is_success(), "DeleteObject {key:?}");

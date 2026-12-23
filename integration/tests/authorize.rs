@@ -219,7 +219,7 @@ fn redirected_code(response: &Response) -> String {
     pairs[0].1.clone()
 }
 
-async fn authorized(api: &Api, remember: bool) -> String {
+pub async fn authorized(api: &Api, remember: bool) -> String {
     let fields = login_form(&body(&page(api, &request()).await));
     let mut extra = vec![("username", OWNER_USERNAME), ("password", PASSWORD)];
     if remember {
@@ -232,7 +232,7 @@ async fn exchange(api: &Api, form: &[(&str, &str)]) -> Response {
     api.post(TOKEN).header("Origin", UI).form(form).send().await
 }
 
-async fn exchanged(api: &Api, code: &str) -> Response {
+pub async fn exchanged(api: &Api, code: &str) -> Response {
     exchange(api, &grant(code, VERIFIER, REDIRECT)).await
 }
 

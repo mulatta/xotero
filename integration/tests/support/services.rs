@@ -36,6 +36,7 @@ pub fn bucket_name(name: &str) -> String {
     }
 }
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+const POSTGRES_READY: &str = "database system is ready to accept connections";
 
 static SHARED: OnceCell<Services> = OnceCell::const_new();
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -144,6 +145,61 @@ impl Services {
         let bucket = bucket_name(&name);
         Bucket::new(&self.s3_endpoint, &bucket).create().await;
         Tenant { name, bucket, dir }
+    }
+
+    pub fn dump(&self, database: &str, file: &Path) {
+        self.program(
+            Command::new("pg_dump")
+                .args(["--username", database, "--dbname", database])
+                .args(["--format=custom", "--file"])
+                .arg(file),
+        );
+    }
+
+    pub fn load(&self, database: &str, file: &Path) {
+        self.psql(
+            "postgres",
+            "postgres",
+            &format!("drop database {database} with (force)"),
+        );
+        self.psql(
+            "postgres",
+            "postgres",
+            &format!("create database {database} owner {database}"),
+        );
+        self.program(
+            Command::new("pg_restore")
+                .args(["--username", database, "--dbname", database])
+                .args(["--exit-on-error", "--no-owner"])
+                .arg(file),
+        );
+    }
+
+    fn program(&self, command: &mut Command) {
+        let output = command
+            .arg("--host")
+            .arg(&self.root.0)
+            .output()
+            .unwrap_or_else(|error| panic!("run {command:?}: {error}"));
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    pub async fn crash_postgres(&self) {
+        let mut session = self.session("postgres", "postgres");
+        let backend = session.query("select pg_backend_pid();");
+        let backend = backend.parse().expect("a pid");
+        let starts = || self.postgres.log().matches(POSTGRES_READY).count();
+        let before = starts();
+        assert_eq!(unsafe { libc::kill(backend, libc::SIGKILL) }, 0);
+        let deadline = std::time::Instant::now() + SESSION_TIMEOUT;
+        while starts() == before {
+            assert!(std::time::Instant::now() < deadline, "no recovery");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     pub fn log_statements(&self, database: &str) {
@@ -280,10 +336,7 @@ async fn start_postgres(root: &Path) -> Process {
         &root.join("postgres.log"),
     );
     postgres
-        .ready(
-            Probe::Log("database system is ready to accept connections"),
-            Duration::from_secs(30),
-        )
+        .ready(Probe::Log(POSTGRES_READY), Duration::from_secs(30))
         .await
         .unwrap_or_else(|failure| panic!("PostgreSQL did not start: {failure:?}"));
     postgres

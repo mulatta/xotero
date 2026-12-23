@@ -28,6 +28,10 @@ pub enum Probe<'a> {
 
 impl Process {
     pub fn spawn(command: &mut Command, log: &Path) -> Process {
+        Self::spawn_reading(command, Stdio::null(), log)
+    }
+
+    pub fn spawn_reading(command: &mut Command, stdin: Stdio, log: &Path) -> Process {
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -35,7 +39,7 @@ impl Process {
             .unwrap_or_else(|error| panic!("open {}: {error}", log.display()));
         let offset = file.metadata().expect("log metadata").len();
         let child = command
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(file.try_clone().expect("duplicate log handle"))
             .stderr(file)
             .process_group(0)

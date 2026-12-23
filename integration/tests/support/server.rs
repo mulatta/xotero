@@ -198,6 +198,24 @@ impl<'s> Server<'s> {
     }
 
     pub async fn stop(self) -> Stopped<'s> {
+        let (process, stopped) = self.apart();
+        process.terminate().await;
+        stopped
+    }
+
+    pub fn crash(self) -> Stopped<'s> {
+        let (process, stopped) = self.apart();
+        process.kill();
+        stopped
+    }
+
+    pub async fn exit(self) -> (Option<ExitStatus>, String, Stopped<'s>) {
+        let (mut process, stopped) = self.apart();
+        let status = process.wait(START_TIMEOUT).await;
+        (status, process.log(), stopped)
+    }
+
+    fn apart(self) -> (Process, Stopped<'s>) {
         let Server {
             services,
             tenant,
@@ -205,13 +223,15 @@ impl<'s> Server<'s> {
             port,
             owner,
         } = self;
-        process.terminate().await;
-        Stopped {
-            services,
-            tenant,
-            port,
-            owner,
-        }
+        (
+            process,
+            Stopped {
+                services,
+                tenant,
+                port,
+                owner,
+            },
+        )
     }
 
     pub fn owner(&self) -> &str {
@@ -265,6 +285,12 @@ impl<'s> Server<'s> {
 
     pub fn session(&self) -> Session {
         self.services.session(&self.tenant.name, &self.tenant.name)
+    }
+
+    pub fn backup(&self) -> PathBuf {
+        let dump = self.tenant.dir.join("backup.dump");
+        self.services.dump(&self.tenant.name, &dump);
+        dump
     }
 
     pub fn dir(&self) -> &Path {
@@ -357,6 +383,67 @@ impl<'s> Stopped<'s> {
     pub async fn start(self, config: ServerConfig) -> Result<Server<'s>, StartFailure> {
         Server::serve(self.services, self.tenant, config, self.port, self.owner).await
     }
+
+    pub async fn refused(&self, config: ServerConfig) -> Finished {
+        let mut process = Process::spawn(
+            xotero(self.services, &self.tenant, &config, free_port()).arg("serve"),
+            &self.tenant.dir.join("serve.log"),
+        );
+        let status = process
+            .wait(START_TIMEOUT)
+            .await
+            .unwrap_or_else(|| panic!("the server serves:\n{}", process.log()));
+        Finished {
+            status,
+            log: process.log(),
+        }
+    }
+
+    pub fn restore(&self, dump: &Path) {
+        self.services.load(&self.tenant.name, dump);
+    }
+
+    pub async fn restore_elsewhere(&self, dump: &Path) -> Stopped<'s> {
+        let tenant = self.services.tenant().await;
+        self.services.load(&tenant.name, dump);
+        Stopped {
+            services: self.services,
+            tenant,
+            port: free_port(),
+            owner: self.owner.clone(),
+        }
+    }
+
+    pub fn spawn(&self, config: &ServerConfig, arguments: &[&str], answers: &str) -> Process {
+        let answered = write(&self.tenant.dir, "answers", answers);
+        let answered = std::fs::File::open(answered).expect("open the answers");
+        Process::spawn_reading(
+            xotero(self.services, &self.tenant, config, free_port()).args(arguments),
+            answered.into(),
+            &self.tenant.dir.join("commands.log"),
+        )
+    }
+
+    pub async fn run(&self, arguments: &[&str]) -> Finished {
+        finish(self.services, &self.tenant, arguments).await
+    }
+
+    pub async fn answer(&self, arguments: &[&str], answers: &str) -> Finished {
+        finished(self.spawn(&ServerConfig::new(), arguments, answers)).await
+    }
+
+    pub fn bucket(&self) -> super::s3::Bucket {
+        super::s3::Bucket::new(self.services.s3_endpoint(), &self.tenant.bucket)
+    }
+
+    pub fn sql(&self, sql: &str) -> String {
+        self.services
+            .psql(&self.tenant.name, &self.tenant.name, sql)
+    }
+
+    pub fn session(&self) -> Session {
+        self.services.session(&self.tenant.name, &self.tenant.name)
+    }
 }
 
 pub struct Finished {
@@ -415,10 +502,14 @@ where
     S: AsRef<OsStr>,
 {
     let config = ServerConfig::new();
-    let mut process = Process::spawn(
+    finished(Process::spawn(
         xotero(services, tenant, &config, free_port()).args(arguments),
         &tenant.dir.join("commands.log"),
-    );
+    ))
+    .await
+}
+
+async fn finished(mut process: Process) -> Finished {
     let status = process
         .wait(START_TIMEOUT)
         .await
