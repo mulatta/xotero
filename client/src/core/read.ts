@@ -1,24 +1,34 @@
-import type {
-  Command,
-  CommandId,
-  Fields,
-  GroupId,
-  ItemType,
-  Kind,
-  LibraryId,
-  LibraryKind,
-  RecordId,
-  StoredFile,
-  Timestamp,
-  UserId,
+import {
+  type Command,
+  type CommandId,
+  type Fields,
+  fields,
+  type GroupId,
+  type ItemType,
+  type Kind,
+  type LibraryId,
+  type LibraryKind,
+  type RecordId,
+  type StoredFile,
+  type Timestamp,
+  type UserId,
 } from "../api/generated.ts";
 import type { Base, Seen } from "./command.ts";
-import type { Look, Notice } from "./db.ts";
-import type { LocalUpload } from "./ids.ts";
-import { later } from "./later.ts";
+import type { Bind, Look, Notice } from "./db.ts";
+import {
+  bytes,
+  type CopyId,
+  type EpochRank,
+  type LocalLibrary,
+  type LocalRecord,
+  type LocalUpload,
+  type Seq,
+  uuid,
+} from "./ids.ts";
 import type { Cause } from "./log.ts";
 import type { Session } from "./session.ts";
-import type { DeviceMs, ServerMs, Skew } from "./time.ts";
+import { type DeviceMs, daysLeft, type ServerMs, type Skew, serverTime } from "./time.ts";
+import { type CellRow, shown, type WriteRow } from "./view.ts";
 
 export type Scope =
   | "all"
@@ -178,11 +188,496 @@ export interface Around {
 
 export type Orders = Map<string, Int32Array>;
 
-export const answer: <Q extends Question>(
+const warnDays = 14;
+
+type Id = Uint8Array;
+
+interface ShownCopy {
+  readonly library: LocalLibrary;
+  readonly uid: Id;
+  readonly copy: CopyId;
+  readonly rank: EpochRank;
+}
+
+function shownCopy(look: Look, library: LibraryId): ShownCopy | undefined {
+  return look.one(
+    `select l.id as library, l.uid, c.id as copy, c.epoch as rank
+     from library l cross join copy c on c.id = l.shown where l.uid = ?`,
+    bytes(library),
+  );
+}
+
+const folded = (text: string) =>
+  text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC");
+
+type Filter = readonly [sql: string, ...bind: Bind[]];
+
+function filters(
+  look: Look,
+  at: ShownCopy,
+  { scope, tags, match }: Pick<ListQuestion, "scope" | "tags" | "match">,
+): Filter[] {
+  const found: Filter[] = [
+    [
+      "e.copy = ? and e.listed = 1 and e.kind = 'item' and e.trashed = ?",
+      at.copy,
+      scope === "trash" ? 1 : 0,
+    ],
+  ];
+  const members = new Set(tags.map((tag) => `tag:${tag}`));
+  if (scope === "unfiled") {
+    const names = collections(look, at).map(({ record }) => `collection:${record}`);
+    found.push([
+      `e.record not in (select m.record from json_each(?) n
+         cross join member m on m.copy = ? and m.name = n.value)`,
+      JSON.stringify(names),
+      at.copy,
+    ]);
+  } else if (typeof scope === "object" && "collection" in scope) {
+    members.add(`collection:${scope.collection}`);
+    found.push([
+      `exists(select 1 from record r cross join entry c on c.copy = ? and c.record = r.id
+         where r.library = ? and r.uid = ?)`,
+      at.copy,
+      at.library,
+      bytes(scope.collection),
+    ]);
+  } else if (typeof scope === "object") {
+    found.push([
+      `e.record in (with recursive above(record) as (
+         select r.id from json_each(?) n
+           cross join record r on r.library = ? and r.uid = unhex(n.value, '-')
+         union select c.parent from above
+           cross join entry c on c.copy = ? and c.record = above.record where c.parent is not null)
+         select record from above)`,
+      JSON.stringify(scope.records),
+      at.library,
+      at.copy,
+    ]);
+  }
+  if (members.size > 0) {
+    found.push([
+      `e.record in (select m.record from json_each(?) n
+         cross join member m on m.copy = ? and m.name = n.value
+         group by m.record having count(*) = ?)`,
+      JSON.stringify([...members]),
+      at.copy,
+      members.size,
+    ]);
+  }
+  const words = folded(match).split(/\s+/).filter(Boolean);
+  if (words.length > 0) {
+    found.push([
+      `e.record in (select s.record from search s where s.copy = ? and not exists(
+         select 1 from json_each(?) n where instr(s.text, n.value) = 0))`,
+      at.copy,
+      JSON.stringify(words),
+    ]);
+  }
+  return found;
+}
+
+const all = (found: readonly Filter[]) => found.map(([sql]) => sql).join(" and ");
+const bound = (found: readonly Filter[]) => found.flatMap(([, ...bind]) => bind);
+
+const orderBy: Record<ListQuestion["sort"], (way: "asc" | "desc") => string> = {
+  title: (way) => `e.title_key ${way}, e.record ${way}`,
+  creators: (way) => `e.creators_key ${way}, e.title_key, e.record`,
+  year: (way) => `e.year ${way}, e.title_key, e.record`,
+  added: (way) => `e.added ${way} nulls ${way === "asc" ? "last" : "first"}, e.title_key, e.record`,
+};
+
+function list(look: Look, at: ShownCopy, question: ListQuestion, orders: Orders): Answers["list"] {
+  const { from, to, ...rest } = question;
+  const key = JSON.stringify([at.copy, rest]);
+  const known = orders.get(key);
+  const found = known === undefined ? filters(look, at, question) : [];
+  const order =
+    known ??
+    look.numbers(
+      `select e.record from entry e
+       ${question.sort === "title" ? "indexed by entry_title" : "not indexed"}
+       where ${all(found)} order by ${orderBy[question.sort](question.down ? "desc" : "asc")}`,
+      ...bound(found),
+    );
+  orders.delete(key);
+  orders.set(key, order);
+
+  const window = order.slice(from, to);
+  const rows = look.all<Omit<ItemRow, "record" | "waiting"> & { uid: Id; waiting: number }>(
+    `select r.uid, e.type, coalesce(e.title, '') as title, coalesce(e.creators, '') as creators, e.year,
+       exists(select 1 from write w cross join edit d on d.seq = w.edit
+         where w.record = e.record and d.state = 'waiting') as waiting
+     from json_each(?) n cross join entry e on e.copy = ? and e.record = n.value
+       cross join record r on r.id = e.record order by n.key`,
+    JSON.stringify([...window]),
+    at.copy,
+  );
+  if (known !== undefined && rows.length < window.length) {
+    orders.delete(key);
+    return list(look, at, question, orders);
+  }
+  return {
+    total: order.length,
+    rows: rows.map(({ uid, waiting, ...row }) => ({
+      record: uuid(uid),
+      ...row,
+      waiting: waiting === 1,
+    })),
+  };
+}
+
+interface CellsOf {
+  readonly names: readonly string[];
+  readonly seen: Seen;
+  cell<V>(name: string): Cell<V>;
+}
+
+function cellsOf(look: Look, at: ShownCopy, record: LocalRecord): CellsOf {
+  const cells = look
+    .all<Omit<CellRow, "version"> & { version: Id }>(
+      "select name, value, version, number from cell where copy = ? and record = ?",
+      at.copy,
+      record,
+    )
+    .map((row): CellRow => ({ ...row, version: uuid(row.version) }));
+  const writes = look
+    .all<{ edit: Seq; id: Id; cell: string; value: string; state: string; version: Id | null }>(
+      `select w.edit, d.id, w.cell, w.value, d.state, d.epoch as rank, d.number, d.version
+       from write w cross join edit d on d.seq = w.edit
+       where w.record = ? and d.state not in ('replaced', 'dismissed') order by w.edit`,
+      record,
+    )
+    .map((row) => ({
+      ...row,
+      id: uuid<CommandId>(row.id),
+      version: row.version && uuid<CommandId>(row.version),
+    }));
+  const covers = ({ state }: { state: string }) => state === "waiting" || state === "applied";
+  const known = shown(cells, writes.filter(covers) as WriteRow[], at.rank);
+  const kept = writes.filter((row) => !covers(row));
+  return {
+    names: [...new Set([...known.keys(), ...kept.map((row) => row.cell)])],
+    seen: [...known].map(([name, { version }]) => [name, version] as const) as unknown as Seen,
+    cell: <V>(name: string): Cell<V> => {
+      const { value, version, from } = known.get(name) ?? {
+        value: "null",
+        version: null,
+        from: "server",
+      };
+      if (value === null) {
+        return { text: "on its way" };
+      }
+      return {
+        text: "here",
+        value: JSON.parse(value),
+        base: { version } as Base,
+        from,
+        kept: kept.filter((row) => row.cell === name).map((row) => row.id),
+      };
+    },
+  };
+}
+
+function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
+  const row = look.one<{
+    local: LocalRecord;
+    kind: string;
+    account: Id | null;
+    added: Timestamp | null;
+  }>(
+    `select r.id as local, e.kind, a.uid as account, e.added
+     from record r cross join entry e on e.copy = ? and e.record = r.id
+       left join account a on a.id = e.account
+     where r.library = ? and r.uid = ?`,
+    at.copy,
+    at.library,
+    bytes(id),
+  );
+  if (row === undefined || !Object.hasOwn(fields, row.kind)) {
+    return null;
+  }
+  const kind = row.kind as Kind;
+  const { names, seen, cell } = cellsOf(look, at, row.local);
+
+  const named = (prefix: string) =>
+    names.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
+  const others = [...named("collection:"), ...named("link:")];
+  const live = new Set(
+    look
+      .all<{ uid: Id }>(
+        `select r.uid from json_each(?) n
+           cross join record r on r.library = ? and r.uid = unhex(n.value, '-')
+           cross join entry e on e.copy = ? and e.record = r.id`,
+        JSON.stringify(others),
+        at.library,
+        at.copy,
+      )
+      .map(({ uid }) => uuid<RecordId>(uid)),
+  );
+  const members = (prefix: string) =>
+    (named(prefix) as RecordId[])
+      .filter((other) => live.has(other))
+      .map((other) => [other, cell<boolean>(prefix + other)] as const);
+  const linked = look
+    .all<{ uid: Id; local: LocalRecord }>(
+      `select r.uid, r.id as local from member m cross join record r on r.id = m.record
+       where m.copy = ? and m.name = ?`,
+      at.copy,
+      `link:${id}`,
+    )
+    .map(
+      ({ uid, local }) =>
+        [uuid<RecordId>(uid), cellsOf(look, at, local).cell<boolean>(`link:${id}`)] as const,
+    );
+
+  return {
+    kind,
+    record: id,
+    cells: Object.fromEntries(
+      Object.keys(fields[kind]).map((field) => [field, cell(field)]),
+    ) as unknown,
+    trashed: cell("trashed"),
+    parent: cell("parent"),
+    file: cell("file"),
+    tags: new Map(named("tag:").map((tag) => [tag, cell(`tag:${tag}`)])),
+    collections: new Map(members("collection:")),
+    links: new Map([...members("link:"), ...linked]),
+    unset: { version: null } as Base,
+    children: look
+      .all<{ uid: Id; kind: Kind; title: string; trashed: number }>(
+        `select r.uid, e.kind, coalesce(e.title, '') as title, e.trashed
+         from entry e indexed by entry_parent cross join record r on r.id = e.record
+         where e.copy = ? and e.parent = ? order by e.title_key, e.record`,
+        at.copy,
+        row.local,
+      )
+      .map(({ uid, trashed, ...child }) => ({
+        record: uuid<RecordId>(uid),
+        ...child,
+        trashed: trashed === 1,
+      })),
+    seen,
+    added: { by: row.account && uuid<UserId>(row.account), at: row.added },
+  } as RecordAnswer;
+}
+
+function collections(look: Look, at: ShownCopy): CollectionRow[] {
+  return look
+    .all<{ uid: Id; parent: Id | null; name: string }>(
+      `with recursive live(record, parent) as (
+         select e.record, null from entry e indexed by entry_title
+           where e.copy = ?1 and e.listed = 1 and e.kind = 'collection' and e.trashed = 0
+             and not exists(select 1 from entry p where p.copy = ?1 and p.record = e.parent)
+         union select e.record, live.record from live
+           cross join entry e indexed by entry_parent on e.copy = ?1 and e.parent = live.record
+           where e.kind = 'collection' and e.trashed = 0)
+       select r.uid, p.uid as parent, coalesce(e.title, '') as name
+       from live cross join entry e on e.copy = ?1 and e.record = live.record
+         cross join record r on r.id = live.record left join record p on p.id = live.parent
+       order by e.title_key, e.record`,
+      at.copy,
+    )
+    .map(({ uid, parent, name }) => ({ record: uuid(uid), parent: parent && uuid(parent), name }));
+}
+
+function tags(look: Look, at: ShownCopy, scope: Scope): TagRow[] {
+  const found = filters(look, at, { scope, tags: [], match: "" });
+  const rows = look.all<{ tag: string; items: number }>(
+    `select substr(m.name, 5) as tag, count(*) as items from member m
+     where m.copy = ? and m.name >= 'tag:' and m.name < 'tag;'
+       and m.record in (select e.record from entry e indexed by entry_title where ${all(found)})
+     group by m.name`,
+    at.copy,
+    ...bound(found),
+  );
+  const colours = look.one<{ id: LocalRecord }>(
+    "select id from record where library = ? and uid = ?",
+    at.library,
+    at.uid,
+  )?.id;
+  const { cell } = cellsOf(look, at, colours ?? (0 as LocalRecord));
+  return rows.map((row) => ({ ...row, color: cell(`color:${row.tag}`) }));
+}
+
+const undecided = "(d.state <> 'waiting' or l.state = 'lost')";
+const open = `library l cross join edit d indexed by edit_state
+  on d.library = l.id and d.state in ('waiting', 'aside', 'expired', 'refused')`;
+const keptUpload = "(u.state = 'stopped' or (l.state = 'lost' and u.state <> 'text'))";
+
+function kept(look: Look): Answers["kept"] {
+  const edits = look.all<{
+    id: Id;
+    library: Id;
+    record: Id;
+    local: LocalRecord;
+    cell: string | null;
+    command: string;
+    why: KeptEdit["why"];
+    made: ServerMs;
+    here: number;
+  }>(
+    `select d.id, l.uid as library, r.uid as record, r.id as local, d.cell, d.command, d.time as made,
+       case when l.state = 'lost' and d.state in ('waiting', 'aside') then 'lost'
+         else coalesce(d.cause, d.state) end as why,
+       r.uid = l.uid or exists(select 1 from entry e where e.copy = l.shown and e.record = r.id) as here
+     from ${open} cross join record r on r.id = d.record
+     where ${undecided} order by d.seq`,
+  );
+  const files = look.all<
+    Omit<KeptFile, "library" | "attachment"> & { library: Id; attachment: Id }
+  >(
+    `select u.id as upload, l.uid as library, r.uid as attachment, u.filename,
+       coalesce(u.cause, 'lost') as why
+     from upload u cross join library l on l.id = u.library cross join record r on r.id = u.attachment
+     where ${keptUpload} order by u.id`,
+  );
+  return {
+    edits: edits.map(({ local, cell, here, ...edit }) => {
+      const library = uuid<LibraryId>(edit.library);
+      const at = here === 1 && cell !== null ? shownCopy(look, library) : undefined;
+      return {
+        id: uuid(edit.id),
+        library,
+        record: uuid(edit.record),
+        command: JSON.parse(edit.command),
+        why: edit.why,
+        server: at === undefined || cell === null ? null : cellsOf(look, at, local).cell(cell),
+        made: edit.made,
+      };
+    }),
+    files: files.map((file) => ({
+      ...file,
+      library: uuid(file.library),
+      attachment: uuid(file.attachment),
+    })),
+  };
+}
+
+function state(look: Look, { now, ...around }: Around): StateAnswer {
+  const counted = look.one<{ waiting: number; undecided: number; early: number }>(
+    `select count(*) filter (where not ${undecided}) as waiting,
+       count(*) filter (where ${undecided}) as undecided,
+       count(*) filter (where not ${undecided} and d.due is not null) as early
+     from ${open}`,
+  ) ?? { waiting: 0, undecided: 0, early: 0 };
+  const uploads = look.one<{ files: number; stopped: number }>(
+    `select count(*) filter (where not ${keptUpload} and u.state <> 'text') as files,
+       count(*) filter (where ${keptUpload}) as stopped
+     from upload u cross join library l on l.id = u.library`,
+  ) ?? { files: 0, stopped: 0 };
+  const oldest = look
+    .all<{ id: Id; skew: Skew }>(
+      `select d.id, l.skew from ${open}
+       where d.state in ('waiting', 'aside') and l.state <> 'lost' order by d.time - l.skew limit 1`,
+    )
+    .map(({ id, skew }) => {
+      const edit = uuid<CommandId>(id);
+      const left = daysLeft(edit, serverTime(now, skew));
+      return { edit, daysLeft: left, soon: left <= warnDays };
+    })[0];
+  const session = look.one<{ state: Session["state"] }>(
+    "select value ->> 'state' as state from meta where key = 'session'",
+  );
+  const { waiting, early } = counted;
+  const lacking = counted.undecided + uploads.stopped;
+  return {
+    ...around,
+    session: session?.state ?? "none",
+    clockWrong: early > 0,
+    waiting,
+    undecided: lacking,
+    files: uploads.files,
+    saved: around.stored || waiting + lacking + uploads.files === 0,
+    oldest: oldest ?? null,
+    halted: look
+      .all<{ uid: Id }>("select uid from library where state = 'halted'")
+      .map(({ uid }) => uuid(uid)),
+  };
+}
+
+function libraries(look: Look): LibraryRow[] {
+  return look
+    .all<
+      Pick<LibraryRow, "kind" | "state" | "skew"> & {
+        uid: Id;
+        team: Id | null;
+        write: number;
+        files: number;
+        writeFiles: number;
+        shown: CopyId | null;
+        newest: CopyId | null;
+        cursor: number;
+        goal: number | null;
+      }
+    >(
+      `select l.uid, l.kind, l.team, l.state, l.skew, l.shown, l.can_write as write,
+         l.can_read_files as files, l.can_write_files as writeFiles, c.id as newest, c.cursor, c.goal
+       from library l left join copy c on c.id = (select max(id) from copy where library = l.id)
+       order by l.id`,
+    )
+    .map((row) => ({
+      library: uuid(row.uid),
+      kind: row.kind,
+      group: row.team && uuid<GroupId>(row.team),
+      state: row.state,
+      write: row.write === 1,
+      files: row.files === 1,
+      writeFiles: row.writeFiles === 1,
+      skew: row.skew,
+      shown: row.shown !== null,
+      loading:
+        row.newest === row.shown || row.state === "lost"
+          ? null
+          : { cursor: row.cursor, goal: row.goal },
+    }));
+}
+
+function answered(look: Look, question: Question, orders: Orders, around: Around): unknown {
+  if (question.ask === "state") {
+    return state(look, around);
+  }
+  if (question.ask === "libraries") {
+    return libraries(look);
+  }
+  if (question.ask === "kept") {
+    return kept(look);
+  }
+  const at = shownCopy(look, question.library);
+  switch (question.ask) {
+    case "list":
+      return at === undefined ? { total: 0, rows: [] } : list(look, at, question, orders);
+    case "record":
+      return at === undefined ? null : record(look, at, question.record);
+    case "collections":
+      return at === undefined ? [] : collections(look, at);
+    case "tags":
+      return at === undefined ? [] : tags(look, at, question.scope);
+  }
+}
+
+export function answer<Q extends Question>(
   look: Look,
   question: Q,
   orders: Orders,
   around: Around,
-) => Answer<Q> = later("read.answer");
+): Answer<Q> {
+  return answered(look, question, orders, around) as Answer<Q>;
+}
 
-export const concerns: (question: Question, notice: Notice) => boolean = later("read.concerns");
+export function concerns(question: Question, { changes, state }: Notice): boolean {
+  switch (question.ask) {
+    case "state":
+      return state;
+    case "libraries":
+      return state || [...changes.values()].includes("all");
+    case "kept":
+      return state || changes.size > 0;
+    default:
+      return changes.has(question.library);
+  }
+}

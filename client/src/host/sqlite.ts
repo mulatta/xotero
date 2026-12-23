@@ -1,15 +1,19 @@
 import type { Database, PreparedStatement, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import type { Bind, Driver, Row } from "../core/db.ts";
 
-function read<R>(statement: PreparedStatement, bind: readonly Bind[], one: () => R): R[] {
+function bound(statement: PreparedStatement, bind: readonly Bind[]): void {
   if (statement.parameterCount !== bind.length) {
     throw new TypeError(`${bind.length} values for ${statement.parameterCount} parameters`);
   }
+  if (bind.length > 0) {
+    statement.bind(bind);
+  }
+}
+
+function read<R>(statement: PreparedStatement, bind: readonly Bind[], one: () => R): R[] {
+  bound(statement, bind);
   const rows: R[] = [];
   try {
-    if (bind.length > 0) {
-      statement.bind(bind);
-    }
     while (statement.step()) {
       rows.push(one());
     }
@@ -19,7 +23,9 @@ function read<R>(statement: PreparedStatement, bind: readonly Bind[], one: () =>
   return rows;
 }
 
-export function driverOf({ capi }: Sqlite3Static, database: Database): Driver {
+export function driverOf({ capi, wasm }: Sqlite3Static, database: Database): Driver {
+  const step: (statement: number) => number = wasm.exports.sqlite3_step;
+  const integer: (statement: number, column: number) => number = wasm.exports.sqlite3_column_int;
   return {
     exec: (sql) => {
       database.exec(sql);
@@ -28,7 +34,23 @@ export function driverOf({ capi }: Sqlite3Static, database: Database): Driver {
       const statement = database.prepare(sql);
       return {
         all: (bind) => read(statement, bind, () => statement.get({}) as Row),
-        numbers: (bind) => Int32Array.from(read(statement, bind, () => statement.getInt(0) ?? 0)),
+        numbers: (bind) => {
+          bound(statement, bind);
+          const found: number[] = [];
+          const pointer = Number(statement.pointer);
+          try {
+            let code = step(pointer);
+            for (; code === capi.SQLITE_ROW; code = step(pointer)) {
+              found.push(integer(pointer, 0));
+            }
+            if (code !== capi.SQLITE_DONE) {
+              database.checkRc(code);
+            }
+          } finally {
+            statement.reset(true);
+          }
+          return Int32Array.from(found);
+        },
         run: (bind) => {
           read(statement, bind, () => null);
           return Number(database.changes());

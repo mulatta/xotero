@@ -1,0 +1,1123 @@
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  epochs,
+  group,
+  groupId,
+  homeId,
+  library,
+  record,
+  recordId,
+  step,
+} from "../../test/rows.ts";
+import { type TestDriver, testDriver } from "../../test/driver.ts";
+import type { ChangeNumber, CommandId, Kind, LibraryId, RecordId } from "../api/generated.ts";
+import type { Json } from "./command.ts";
+import { type Db, type Notice, openDb, type Tx } from "./db.ts";
+import {
+  bytes,
+  type CopyId,
+  type LocalLibrary,
+  type LocalRecord,
+  rankOf,
+  type Seq,
+} from "./ids.ts";
+import {
+  type Around,
+  answer,
+  type Cell,
+  concerns,
+  type ListQuestion,
+  type Orders,
+  type Question,
+  type RecordAnswer,
+  type Scope,
+} from "./read.ts";
+import type { DeviceMs } from "./time.ts";
+import type { CellRow, ShownCell, WriteRow } from "./view.ts";
+
+vi.mock("./view.ts", () => ({
+  shown(cells: readonly CellRow[], writes: readonly WriteRow[], rank: number) {
+    const purge = cells.find(({ name, value }) => name === "purged" && value === "true");
+    const known = new Map<string, ShownCell>();
+    for (const { name, value, version } of purge ? [purge] : cells) {
+      known.set(name, { value, version, from: "server" });
+    }
+    const numbers = new Map(cells.map(({ name, number }) => [name, number]));
+    const last = (write: WriteRow) => write.state === "waiting" || (write.number ?? 0);
+    for (const write of purge ? [] : [...writes].sort((a, b) => a.edit - b.edit)) {
+      const above =
+        write.state === "waiting" ||
+        write.rank > rank ||
+        (write.rank === rank && Number(last(write)) > (numbers.get(write.cell) ?? -1));
+      if (above) {
+        const version = write.state === "waiting" ? write.id : write.version;
+        known.set(write.cell, { value: write.value, version, from: "own" });
+      }
+    }
+    return known;
+  },
+}));
+vi.mock("./time.ts", () => ({
+  serverTime: (device: number, skew: number) => device + skew,
+  daysLeft: (id: string, now: number) => 90 - (now - timeIn(id)) / day,
+}));
+
+const day = 86_400_000;
+const today = 1_800_000_000_000;
+const timeIn = (id: string) => Number.parseInt(id.replace("-", "").slice(0, 12), 16);
+
+const around: Around = {
+  now: today as DeviceMs,
+  stored: true,
+  persistent: true,
+  online: true,
+  tooOld: false,
+  diskFull: false,
+};
+
+let driver: TestDriver;
+let db: Db;
+let orders: Orders;
+let home: LocalLibrary;
+let copy: CopyId;
+let edits: number;
+
+const ask = <Q extends Question>(question: Q, given: Partial<Around> = {}) =>
+  db.look((look) => ({ is: answer(look, question, orders, { ...around, ...given }) })).is;
+
+const write = (work: (tx: Tx) => void) => {
+  db.change((tx) => {
+    work(tx);
+  });
+};
+
+function commandAt(time: number, n: number): CommandId {
+  const digits = time.toString(16).padStart(12, "0");
+  return `${digits.slice(0, 8)}-${digits.slice(8)}-7000-8000-${String(n).padStart(12, "0")}` as CommandId;
+}
+
+function show(tx: Tx, at: LocalLibrary, epoch = epochs[0]): CopyId {
+  tx.run(
+    "insert into copy(library, epoch, reads, cursor, goal, bulk) values(?, ?, 1, 9, 9, 0)",
+    at,
+    rankOf(tx, epoch),
+  );
+  const made = tx.one<{ id: CopyId }>("select max(id) as id from copy")?.id as CopyId;
+  tx.run("update library set shown = ? where id = ?", made, at);
+  return made;
+}
+
+interface Entry {
+  readonly kind?: Kind;
+  readonly parent?: number;
+  readonly trashed?: boolean;
+  readonly title?: string;
+  readonly creators?: string;
+  readonly year?: number;
+  readonly added?: string;
+  readonly members?: readonly string[];
+  readonly text?: string;
+}
+
+function entry(tx: Tx, n: number, given: Entry = {}): LocalRecord {
+  const { kind = "item", parent, trashed = false, title = "", creators = "", members = [] } = given;
+  const local = record(tx, home, n, kind);
+  tx.run(
+    `insert into entry(copy, record, kind, parent, trashed, type, title, creators, year, title_key,
+      creators_key, added, listed) values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    copy,
+    local,
+    kind,
+    parent === undefined ? null : record(tx, home, parent),
+    trashed ? 1 : 0,
+    kind === "item" ? "book" : null,
+    title,
+    creators,
+    given.year ?? null,
+    title.toLowerCase(),
+    creators.toLowerCase(),
+    given.added ?? null,
+  );
+  for (const name of members) {
+    tx.run("insert into member values(?, ?, ?)", copy, name, local);
+  }
+  tx.run("insert into search values(?, ?, ?)", copy, local, given.text ?? title.toLowerCase());
+  return local;
+}
+
+function cells(tx: Tx, at: LocalRecord, values: Record<string, Json | undefined>): void {
+  let number = 1;
+  for (const [name, value] of Object.entries(values)) {
+    tx.run(
+      "insert into cell values(?, ?, ?, ?, ?, ?, 1, null)",
+      copy,
+      at,
+      name,
+      value === undefined ? null : JSON.stringify(value),
+      bytes(served(number)),
+      number as ChangeNumber,
+    );
+    number += 1;
+  }
+}
+
+const served = (n: number) => commandAt(today - day, n);
+
+function own(
+  tx: Tx,
+  at: LocalRecord,
+  cell: string,
+  value: Json,
+  { library: of = home, time = today, creation = false } = {},
+): { seq: Seq; id: CommandId } {
+  edits += 1;
+  const id = commandAt(time, 1000 + edits);
+  tx.run(
+    "insert into edit(id, library, time, command, record, cell, state) values(?, ?, ?, ?, ?, ?, 'waiting')",
+    bytes(id),
+    of,
+    time,
+    JSON.stringify({ id, value }),
+    at,
+    creation ? null : cell,
+  );
+  const seq = tx.one<{ seq: Seq }>("select max(seq) as seq from edit")?.seq as Seq;
+  tx.run("insert into write values(?, ?, ?, ?)", seq, at, cell, JSON.stringify(value));
+  return { seq, id };
+}
+
+function list(given: Partial<ListQuestion> = {}): ListQuestion {
+  return {
+    ask: "list",
+    library: homeId,
+    scope: "all",
+    tags: [],
+    match: "",
+    sort: "title",
+    down: false,
+    from: 0,
+    to: 60,
+    ...given,
+  };
+}
+
+const numbersOf = (rows: readonly { readonly record: RecordId }[]) =>
+  rows.map((row) => Number(row.record.slice(-12)));
+const listed = (given: Partial<ListQuestion> = {}) => numbersOf(ask(list(given)).rows);
+
+beforeEach(() => {
+  driver = testDriver();
+  db = openDb(driver, () => {});
+  orders = new Map();
+  edits = 0;
+  write((tx) => {
+    home = library(tx);
+    copy = show(tx, home);
+  });
+});
+
+describe("a list", () => {
+  test("has the rows of its window, in order, and the number of all", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "Beta", creators: "Kim", year: 2001 });
+      entry(tx, 2, { title: "alpha" });
+      entry(tx, 3, { title: "Gamma" });
+      entry(tx, 4, { title: "A note", kind: "note" });
+    });
+    expect(ask(list({ from: 1, to: 2 }))).toEqual({
+      total: 3,
+      rows: [
+        {
+          record: recordId(1),
+          type: "book",
+          title: "Beta",
+          creators: "Kim",
+          year: 2001,
+          waiting: false,
+        },
+      ],
+    });
+    expect(listed()).toEqual([2, 1, 3]);
+    expect(listed({ from: 2, to: 60 })).toEqual([3]);
+    expect(listed({ from: 5, to: 60 })).toEqual([]);
+  });
+
+  test("follows each order in both directions", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "b", creators: "x", year: 1999, added: "2026-01-03T00:00:00Z" });
+      entry(tx, 2, { title: "a", creators: "z", year: 2005, added: "2026-01-01T00:00:00Z" });
+      entry(tx, 3, { title: "c", creators: "y", year: 1980, added: "2026-01-02T00:00:00Z" });
+      entry(tx, 4, { title: "d", creators: "y", year: 1980, added: "2026-01-02T00:00:00Z" });
+    });
+    const both = (sort: ListQuestion["sort"]) => [listed({ sort }), listed({ sort, down: true })];
+    expect(both("title")).toEqual([
+      [2, 1, 3, 4],
+      [4, 3, 1, 2],
+    ]);
+    expect(both("creators")).toEqual([
+      [1, 3, 4, 2],
+      [2, 3, 4, 1],
+    ]);
+    expect(both("year")).toEqual([
+      [3, 4, 1, 2],
+      [2, 1, 3, 4],
+    ]);
+    expect(both("added")).toEqual([
+      [2, 3, 4, 1],
+      [1, 3, 4, 2],
+    ]);
+  });
+
+  test("counts an item that the server has not seen as the newest", () => {
+    write((tx) => {
+      entry(tx, 1, { added: "2026-01-01T00:00:00Z" });
+      entry(tx, 2);
+      entry(tx, 3, { added: "2026-01-02T00:00:00Z" });
+    });
+    expect(listed({ sort: "added" })).toEqual([1, 3, 2]);
+    expect(listed({ sort: "added", down: true })).toEqual([2, 3, 1]);
+  });
+
+  test("has the items of its scope", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "a", members: [`collection:${recordId(9)}`] });
+      entry(tx, 2, { title: "b", trashed: true, members: [`collection:${recordId(9)}`] });
+      entry(tx, 3, { title: "c" });
+      entry(tx, 9, { kind: "collection", title: "Rivers" });
+      entry(tx, 11, { kind: "attachment", parent: 1 });
+      entry(tx, 12, { kind: "annotation", parent: 11 });
+      entry(tx, 13, { kind: "attachment", parent: 2 });
+    });
+    expect(listed({ scope: "all" })).toEqual([1, 3]);
+    expect(listed({ scope: "trash" })).toEqual([2]);
+    expect(listed({ scope: "unfiled" })).toEqual([3]);
+    expect(listed({ scope: { collection: recordId(9) } })).toEqual([1]);
+    expect(listed({ scope: { records: [recordId(3), recordId(77)] } })).toEqual([3]);
+    expect(listed({ scope: { records: [recordId(12), recordId(13)] } })).toEqual([1]);
+    expect(listed({ scope: { records: [] } })).toEqual([]);
+  });
+
+  test("ignores a membership in a purged collection", () => {
+    write((tx) => {
+      record(tx, home, 9, "collection");
+      entry(tx, 1, { members: [`collection:${recordId(9)}`] });
+    });
+    expect(listed({ scope: { collection: recordId(9) } })).toEqual([]);
+    expect(listed({ scope: "unfiled" })).toEqual([1]);
+  });
+
+  test("counts an item as unfiled when its collection is in the trash", () => {
+    write((tx) => {
+      entry(tx, 8, { kind: "collection", trashed: true });
+      entry(tx, 9, { kind: "collection", parent: 8 });
+      entry(tx, 1, { title: "a", members: [`collection:${recordId(8)}`] });
+      entry(tx, 2, { title: "b", members: [`collection:${recordId(9)}`] });
+    });
+    expect(listed({ scope: "unfiled" })).toEqual([1, 2]);
+    expect(listed({ scope: { collection: recordId(8) } })).toEqual([1]);
+  });
+
+  test("has the items that hold every tag and every word", () => {
+    write((tx) => {
+      entry(tx, 1, { members: ["tag:to read", "tag:river"], text: "etude of 100% water" });
+      entry(tx, 2, { members: ["tag:to read"], text: "etude of water" });
+      entry(tx, 3, { members: ["tag:river"], text: "a study of water" });
+    });
+    expect(listed({ tags: ["to read"] })).toEqual([1, 2]);
+    expect(listed({ tags: ["to read", "river"] })).toEqual([1]);
+    expect(listed({ tags: ["river", "river"] })).toEqual([1, 3]);
+    expect(listed({ tags: ["To read"] })).toEqual([]);
+    expect(listed({ match: "  WATER Étude " })).toEqual([1, 2]);
+    expect(listed({ match: "tud" })).toEqual([1, 2, 3]);
+    expect(listed({ match: "0%" })).toEqual([1]);
+    expect(listed({ match: "wat_r" })).toEqual([]);
+    expect(listed({ match: "water", tags: ["river"] })).toEqual([1, 3]);
+  });
+
+  test("marks an item with an edit that waits", () => {
+    write((tx) => {
+      const [first, second, third] = [1, 2, 3].map((n) => entry(tx, n)) as [
+        LocalRecord,
+        LocalRecord,
+        LocalRecord,
+      ];
+      own(tx, first, "title", "A");
+      step(tx, own(tx, second, "title", "B").seq, "refused");
+      step(tx, own(tx, third, "title", "C").seq, "applied");
+    });
+    expect(ask(list()).rows.map((row) => row.waiting)).toEqual([true, false, false]);
+  });
+
+  test("is empty while the library has no copy to show", () => {
+    write((tx) => {
+      entry(tx, 1);
+      tx.run("update library set shown = null");
+    });
+    expect(ask(list())).toEqual({ total: 0, rows: [] });
+    expect(ask(list({ library: groupId }))).toEqual({ total: 0, rows: [] });
+  });
+
+  test("keeps its order until the owner drops it, and reads each row anew", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "a" });
+      entry(tx, 2, { title: "b" });
+    });
+    expect(listed()).toEqual([1, 2]);
+    write((tx) => {
+      tx.run("update entry set title = 'z', title_key = 'z' where title = 'a'");
+    });
+    expect(ask(list()).rows.map((row) => row.title)).toEqual(["z", "b"]);
+    expect(listed({ from: 1 })).toEqual([2]);
+    orders.clear();
+    expect(listed()).toEqual([2, 1]);
+  });
+
+  test("is ordered again when a row of it is gone", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "a" });
+      entry(tx, 2, { title: "b" });
+    });
+    expect(listed()).toEqual([1, 2]);
+    write((tx) => {
+      tx.run("delete from entry where title = 'a'");
+    });
+    expect(ask(list())).toMatchObject({ total: 1, rows: [{ record: recordId(2) }] });
+  });
+
+  test("is ordered again on another copy", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "a" });
+      entry(tx, 2, { title: "b" });
+    });
+    expect(listed()).toEqual([1, 2]);
+    write((tx) => {
+      copy = show(tx, home, epochs[1]);
+      entry(tx, 1, { title: "b" });
+      entry(tx, 2, { title: "a" });
+    });
+    expect(listed()).toEqual([2, 1]);
+  });
+
+  test("puts the order that was used last at the end, so that the owner can drop the oldest", () => {
+    listed({ sort: "title" });
+    listed({ sort: "year" });
+    const [title, year] = [...orders.keys()];
+    listed({ sort: "title", from: 1, to: 2 });
+    expect([...orders.keys()]).toEqual([year, title]);
+  });
+});
+
+const here = (cell: Cell<unknown>) => {
+  if (cell.text !== "here") {
+    throw new Error("the text is on its way");
+  }
+  return cell;
+};
+
+function opened<K extends Kind>(n: number, kind: K) {
+  const found = ask({ ask: "record", library: homeId, record: recordId(n) });
+  if (found?.kind !== kind) {
+    throw new Error(`the record ${n} is no ${kind}`);
+  }
+  return found as Extract<RecordAnswer, { kind: K }>;
+}
+
+describe("a record", () => {
+  test("has a cell for each field, with the version that the screen shows", () => {
+    let waiting = "";
+    write((tx) => {
+      const item = entry(tx, 1);
+      cells(tx, item, { purged: false, title: "Old", type: "book", DOI: null, trashed: true });
+      waiting = own(tx, item, "date", "2026").id;
+    });
+    const { cells: shown, trashed, parent, unset } = opened(1, "item");
+    expect(shown.title).toEqual({
+      text: "here",
+      value: "Old",
+      base: { version: served(2) },
+      from: "server",
+      kept: [],
+    });
+    expect(shown.DOI).toMatchObject({ value: null, base: { version: served(4) } });
+    expect(shown.date).toMatchObject({ value: "2026", base: { version: waiting }, from: "own" });
+    expect(shown.url).toMatchObject({ value: null, base: { version: null }, from: "server" });
+    expect(Object.keys(shown)).toHaveLength(28);
+    expect(trashed).toMatchObject({ value: true, base: { version: served(5) } });
+    expect(parent).toMatchObject({ value: null, base: { version: null } });
+    expect(unset).toEqual({ version: null });
+  });
+
+  test("shows an applied value of its own until the copy has its number", () => {
+    write((tx) => {
+      const item = entry(tx, 1);
+      cells(tx, item, { purged: false, title: "Old" });
+      step(tx, own(tx, item, "title", "New").seq, "applied");
+    });
+    expect(opened(1, "item").cells.title).toMatchObject({ value: "New", from: "own" });
+    write((tx) => {
+      tx.run("update cell set number = 8, value = '\"Newest\"' where name = 'title'");
+    });
+    expect(opened(1, "item").cells.title).toMatchObject({ value: "Newest", from: "server" });
+  });
+
+  test("has no base for a text that is on its way", () => {
+    write((tx) => {
+      cells(tx, entry(tx, 1, { kind: "note" }), { purged: false, text: undefined });
+    });
+    expect(opened(1, "note").cells.text).toEqual({ text: "on its way" });
+  });
+
+  test("marks a cell for which a text of its user is kept", () => {
+    const ids: CommandId[] = [];
+    write((tx) => {
+      const item = entry(tx, 1);
+      cells(tx, item, { purged: false, title: "Theirs" });
+      for (const state of ["refused", "aside", "expired", "dismissed"] as const) {
+        const { seq, id } = own(tx, item, "title", "Mine");
+        tx.run("update edit set sent = 1 where seq = ?", seq);
+        if (state === "dismissed") {
+          step(tx, seq, "refused");
+        }
+        step(tx, seq, state);
+        ids.push(id);
+      }
+      step(tx, own(tx, item, "tag:lost", true).seq, "refused");
+    });
+    const { cells: shown, tags } = opened(1, "item");
+    expect(shown.title).toMatchObject({ value: "Theirs", kept: ids.slice(0, 3) });
+    expect(shown.date).toMatchObject({ kept: [] });
+    expect(tags.get("lost")).toMatchObject({ value: null, base: { version: null } });
+    expect(here(tags.get("lost") as Cell<boolean>).kept).toHaveLength(1);
+  });
+
+  test("has the memberships that it holds or held, in records that live", () => {
+    write((tx) => {
+      const item = entry(tx, 5, { members: ["tag:river", `collection:${recordId(9)}`] });
+      entry(tx, 6);
+      entry(tx, 9, { kind: "collection" });
+      record(tx, home, 7);
+      record(tx, home, 8, "collection");
+      cells(tx, item, {
+        purged: false,
+        "tag:river": true,
+        "tag:sea": false,
+        [`collection:${recordId(8)}`]: true,
+        [`collection:${recordId(9)}`]: true,
+        [`link:${recordId(6)}`]: false,
+        [`link:${recordId(7)}`]: true,
+      });
+    });
+    const { tags, collections, links, seen } = opened(5, "item");
+    expect([...tags].map(([tag, cell]) => [tag, here(cell).value])).toEqual([
+      ["river", true],
+      ["sea", false],
+    ]);
+    expect([...collections.keys()]).toEqual([recordId(9)]);
+    expect([...links].map(([other, cell]) => [other, here(cell).value])).toEqual([
+      [recordId(6), false],
+    ]);
+    expect(seen).toHaveLength(7);
+  });
+
+  test("shows a link from both of its items", () => {
+    write((tx) => {
+      const holder = entry(tx, 1, { members: [`link:${recordId(2)}`] });
+      cells(tx, holder, { purged: false, [`link:${recordId(2)}`]: true });
+      cells(tx, entry(tx, 2), { purged: false });
+    });
+    const link = { value: true, base: { version: served(2) } };
+    expect(opened(1, "item").links.get(recordId(2))).toMatchObject(link);
+    const other = opened(2, "item");
+    expect(other.links.get(recordId(1))).toMatchObject(link);
+    expect(other.seen).toHaveLength(1);
+  });
+
+  test("names every version that its user saw", () => {
+    let waiting = "";
+    write((tx) => {
+      const item = entry(tx, 1);
+      cells(tx, item, { purged: false, title: "Old", mood: 7, "tag:river": false });
+      waiting = own(tx, item, "title", "New").id;
+      step(tx, own(tx, item, "date", "1999").seq, "refused");
+    });
+    expect(new Map(opened(1, "item").seen)).toEqual(
+      new Map([
+        ["purged", served(1)],
+        ["title", waiting],
+        ["mood", served(3)],
+        ["tag:river", served(4)],
+      ]),
+    );
+  });
+
+  test("has its children by title, and who added it", () => {
+    write((tx) => {
+      cells(tx, entry(tx, 1, { added: "2026-01-02T00:00:00Z" }), { purged: false });
+      entry(tx, 2, { kind: "note", parent: 1, title: "b", trashed: true });
+      entry(tx, 3, { kind: "attachment", parent: 1, title: "a" });
+      entry(tx, 4, { kind: "annotation", parent: 3 });
+      tx.run("insert into account values(1, ?)", bytes(groupId));
+      tx.run("update entry set account = 1 where kind = 'item'");
+    });
+    const { children, added } = opened(1, "item");
+    expect(children).toEqual([
+      { record: recordId(3), kind: "attachment", title: "a", trashed: false },
+      { record: recordId(2), kind: "note", title: "b", trashed: true },
+    ]);
+    expect(added).toEqual({ by: groupId, at: "2026-01-02T00:00:00Z" });
+  });
+
+  test("is there as soon as this device created it, and gone when it was purged", () => {
+    const question = { ask: "record", library: homeId, record: recordId(1) } as const;
+    expect(ask(question)).toBeNull();
+    write((tx) => {
+      const item = entry(tx, 1);
+      own(tx, item, "purged", false, { creation: true });
+    });
+    expect(opened(1, "item").added).toEqual({ by: null, at: null });
+    write((tx) => {
+      tx.run("delete from entry");
+    });
+    expect(ask(question)).toBeNull();
+    expect(ask({ ...question, library: groupId })).toBeNull();
+  });
+});
+
+describe("collections and tags", () => {
+  test("a collection is listed unless it or one above it is in the trash", () => {
+    write((tx) => {
+      record(tx, home, 7, "collection");
+      entry(tx, 1, { kind: "collection", title: "Rivers" });
+      entry(tx, 2, { kind: "collection", title: "Deltas", parent: 1 });
+      entry(tx, 3, { kind: "collection", title: "Old", trashed: true });
+      entry(tx, 4, { kind: "collection", title: "Older", parent: 3 });
+      entry(tx, 5, { kind: "collection", title: "Lakes", parent: 7 });
+      entry(tx, 6, { title: "An item" });
+      entry(tx, 8, { kind: "collection", title: "Ponds", parent: 1, trashed: true });
+    });
+    expect(ask({ ask: "collections", library: homeId })).toEqual([
+      { record: recordId(2), parent: recordId(1), name: "Deltas" },
+      { record: recordId(5), parent: null, name: "Lakes" },
+      { record: recordId(1), parent: null, name: "Rivers" },
+    ]);
+  });
+
+  test("a tag has its colour and the number of its items in the scope", () => {
+    let coloured = "";
+    write((tx) => {
+      const here = [`collection:${recordId(9)}`];
+      entry(tx, 1, { members: ["tag:river", "tag:sea", ...here] });
+      entry(tx, 2, { members: ["tag:river"] });
+      entry(tx, 3, { members: ["tag:river", "tag:old"], trashed: true });
+      entry(tx, 9, { kind: "collection" });
+      cells(tx, homeRecord(tx), { "color:sea": "#112233" });
+      coloured = own(tx, homeRecord(tx), "color:river", "#445566").id;
+    });
+    const tags = (scope: Scope) =>
+      ask({ ask: "tags", library: homeId, scope }).map(({ tag, items }) => [tag, items]);
+    expect(tags("all")).toEqual([
+      ["river", 2],
+      ["sea", 1],
+    ]);
+    expect(tags({ collection: recordId(9) })).toEqual([
+      ["river", 1],
+      ["sea", 1],
+    ]);
+    expect(tags("trash")).toEqual([
+      ["old", 1],
+      ["river", 1],
+    ]);
+    const [river, sea] = ask({ ask: "tags", library: homeId, scope: "all" });
+    expect(river?.color).toMatchObject({ value: "#445566", base: { version: coloured } });
+    expect(sea?.color).toMatchObject({ value: "#112233", base: { version: served(1) } });
+    const [old] = ask({ ask: "tags", library: homeId, scope: "trash" });
+    expect(old?.color).toMatchObject({ value: null, base: { version: null } });
+  });
+});
+
+function homeRecord(tx: Tx): LocalRecord {
+  tx.run(
+    "insert into record(library, uid, kind) values(?, ?, 'library') on conflict do nothing",
+    home,
+    bytes(homeId),
+  );
+  return tx.one<{ id: LocalRecord }>("select id from record where uid = ?", bytes(homeId))
+    ?.id as LocalRecord;
+}
+
+describe("what is kept for the user", () => {
+  const kept = () => ask({ ask: "kept" });
+
+  test("has each edit that waits for a decision, beside the value of the server", () => {
+    let title = "";
+    write((tx) => {
+      const item = entry(tx, 1);
+      cells(tx, item, { purged: false, title: "Theirs" });
+      const states = ["refused", "aside", "expired", "waiting", "applied"] as const;
+      for (const state of states) {
+        const made = own(tx, item, state === "refused" ? "title" : `tag:${state}`, true);
+        title ||= made.id;
+        step(tx, made.seq, state);
+      }
+      step(tx, own(tx, record(tx, home, 2), "purged", false, { creation: true }).seq, "aside");
+      step(tx, own(tx, record(tx, home, 3), "title", "Gone").seq, "refused");
+      step(tx, own(tx, homeRecord(tx), "color:sea", "#112233").seq, "refused");
+    });
+    const { edits: found, files } = kept();
+    expect(files).toEqual([]);
+    expect(found[0]).toEqual({
+      id: title,
+      library: homeId,
+      record: recordId(1),
+      command: { id: title, value: true },
+      why: "conflict",
+      server: {
+        text: "here",
+        value: "Theirs",
+        base: { version: served(2) },
+        from: "server",
+        kept: [title],
+      },
+      made: today,
+    });
+    expect(found.map(({ why }) => why)).toEqual([
+      "conflict",
+      "500",
+      "expired",
+      "500",
+      "conflict",
+      "conflict",
+    ]);
+    expect(found.slice(3).map(({ record: of, server }) => [of, server])).toEqual([
+      [recordId(2), null],
+      [recordId(3), null],
+      [homeId, expect.objectContaining({ value: null, base: { version: null } })],
+    ]);
+  });
+
+  test("has every edit and file of a lost library that the server has not taken", () => {
+    write((tx) => {
+      const team = group(tx);
+      const item = record(tx, team);
+      own(tx, item, "title", "Waiting", { library: team });
+      step(tx, own(tx, item, "date", "Aside", { library: team }).seq, "aside");
+      step(tx, own(tx, item, "url", "Refused", { library: team }).seq, "refused");
+      step(tx, own(tx, item, "DOI", "Applied", { library: team }).seq, "applied");
+      upload(tx, team, 1, "waiting");
+      tx.run("update library set state = 'lost' where id = ?", team);
+      own(tx, record(tx, home), "title", "Still on its way");
+      upload(tx, home, 1, "waiting");
+      upload(tx, home, 2, "stopped");
+    });
+    const { edits: found, files } = kept();
+    expect(found.map(({ library: of, why, server }) => [of, why, server])).toEqual([
+      [groupId, "lost", null],
+      [groupId, "lost", null],
+      [groupId, "conflict", null],
+    ]);
+    expect(files).toEqual([
+      expect.objectContaining({ library: groupId, attachment: recordId(1), why: "lost" }),
+      { upload: 3, library: homeId, attachment: recordId(2), filename: "a.pdf", why: "denied" },
+    ]);
+  });
+});
+
+type UploadState = "waiting" | "posting" | "commanded" | "text" | "stopped";
+
+function upload(tx: Tx, at: LocalLibrary, n: number, state: UploadState): void {
+  const sha256 = new Uint8Array(32);
+  tx.run("insert into file values(?, 1) on conflict do nothing", sha256);
+  const attached = state === "commanded" || state === "text";
+  const file = record(tx, at, n, "attachment");
+  const by = attached ? own(tx, file, "file", {}, { library: at }) : null;
+  if (by !== null) {
+    step(tx, by.seq, "applied");
+  }
+  tx.run(
+    `insert into upload(library, attachment, sha256, filename, content_type, state, ticket, edit, first,
+      cause) values(?, ?, ?, 'a.pdf', 'application/pdf', ?, ?, ?, ?, ?)`,
+    at,
+    file,
+    sha256,
+    state,
+    state === "posting" ? "{}" : null,
+    by === null ? null : bytes(by.id),
+    by === null ? null : today,
+    state === "stopped" ? "denied" : null,
+  );
+}
+
+describe("the state", () => {
+  const state = (given: Partial<Around> = {}) => ask({ ask: "state" }, given);
+
+  test("passes on what the owner knows, and the session", () => {
+    expect(state({ online: false, tooOld: true })).toEqual({
+      stored: true,
+      persistent: true,
+      online: false,
+      tooOld: true,
+      diskFull: false,
+      session: "none",
+      clockWrong: false,
+      waiting: 0,
+      undecided: 0,
+      files: 0,
+      saved: true,
+      oldest: null,
+      halted: [],
+    });
+    write((tx) => {
+      tx.run("insert into meta values('session', '{\"state\":\"ended\"}')");
+      tx.run("update library set state = 'halted'");
+    });
+    expect(state()).toMatchObject({ session: "ended", halted: [homeId] });
+  });
+
+  test.each<[string, (tx: Tx) => void, object]>([
+    ["a waiting edit", (tx) => own(tx, entry(tx, 1), "title", "A"), { waiting: 1 }],
+    [
+      "a refused edit",
+      (tx) => step(tx, own(tx, entry(tx, 1), "title", "A").seq, "refused"),
+      { undecided: 1 },
+    ],
+    [
+      "an edit put aside",
+      (tx) => step(tx, own(tx, entry(tx, 1), "title", "A").seq, "aside"),
+      { undecided: 1 },
+    ],
+    [
+      "an expired edit",
+      (tx) => step(tx, own(tx, entry(tx, 1), "title", "A").seq, "expired"),
+      { undecided: 1 },
+    ],
+    [
+      "a waiting edit in a lost library",
+      (tx) => {
+        own(tx, entry(tx, 1), "title", "A");
+        tx.run("update library set shown = null, state = 'lost'");
+      },
+      { undecided: 1 },
+    ],
+    ["a file that waits", (tx) => upload(tx, home, 1, "waiting"), { files: 1 }],
+    ["a file that is sent", (tx) => upload(tx, home, 1, "posting"), { files: 1 }],
+    ["a file that is not attached yet", (tx) => upload(tx, home, 1, "commanded"), { files: 1 }],
+    ["a file that stopped", (tx) => upload(tx, home, 1, "stopped"), { undecided: 1 }],
+  ])("without a stored copy, %s is not saved", (_, work, counts) => {
+    write(work);
+    const none = { waiting: 0, undecided: 0, files: 0 };
+    expect(state({ stored: false })).toMatchObject({ ...none, ...counts, saved: false });
+    expect(state()).toMatchObject({ ...none, ...counts, saved: true });
+  });
+
+  test("without a stored copy, all is saved once the server has it", () => {
+    write((tx) => {
+      const item = entry(tx, 1);
+      step(tx, own(tx, item, "title", "A").seq, "applied");
+      const refused = own(tx, item, "date", "A");
+      step(tx, refused.seq, "refused");
+      step(tx, refused.seq, "dismissed");
+      upload(tx, home, 1, "text");
+    });
+    expect(state({ stored: false })).toMatchObject({ saved: true, undecided: 0, files: 0 });
+  });
+
+  test("warns 14 days before the oldest edit without an outcome ends", () => {
+    let first = "";
+    write((tx) => {
+      const item = entry(tx, 1);
+      own(tx, item, "date", "A", { time: today - 2 * day });
+      const aside = own(tx, item, "title", "A", { time: today - 60 * day });
+      first = aside.id;
+      step(tx, aside.seq, "aside");
+      step(tx, own(tx, item, "url", "A", { time: today - 80 * day }).seq, "refused");
+    });
+    expect(state().oldest).toEqual({ edit: first, daysLeft: 30, soon: false });
+    const on = (days: number) => state({ now: (today + days * day) as DeviceMs }).oldest;
+    expect(on(15)).toMatchObject({ daysLeft: 15, soon: false });
+    expect(on(16)).toMatchObject({ daysLeft: 14, soon: true });
+  });
+
+  test("measures the age on the clock of each server's library", () => {
+    let old = "";
+    write((tx) => {
+      const team = group(tx);
+      tx.run("update library set skew = ? where id = ?", 10 * day, team);
+      own(tx, entry(tx, 1), "title", "A", { time: today - 5 * day });
+      old = own(tx, record(tx, team), "title", "A", { library: team, time: today - day }).id;
+    });
+    expect(state().oldest).toEqual({ edit: old, daysLeft: 79, soon: false });
+    write((tx) => {
+      tx.run("update library set state = 'lost' where kind = 'group'");
+    });
+    expect(state().oldest).toMatchObject({ daysLeft: 85 });
+  });
+
+  test("says that the clock is wrong while the server calls an edit early", () => {
+    write((tx) => {
+      const { seq } = own(tx, entry(tx, 1), "title", "A", { time: today + 3 * day });
+      tx.run("update edit set sent = 1, due = ? where seq = ?", today + 2 * day, seq);
+    });
+    expect(state()).toMatchObject({ clockWrong: true, waiting: 1, oldest: { soon: false } });
+    write((tx) => {
+      step(tx, 1 as Seq, "applied");
+    });
+    expect(state().clockWrong).toBe(false);
+  });
+});
+
+test("the libraries have their rights and the progress of a load", () => {
+  write((tx) => {
+    const team = group(tx);
+    tx.run("update library set can_write_files = 0, skew = 7 where id = ?", team);
+    tx.run(
+      "insert into copy(library, epoch, reads, cursor, goal, bulk) values(?, 1, 1, 40, 90, 1)",
+      team,
+    );
+  });
+  const rows = () => ask({ ask: "libraries" });
+  expect(rows()).toEqual([
+    {
+      library: homeId,
+      kind: "personal",
+      group: null,
+      state: "open",
+      write: true,
+      files: true,
+      writeFiles: true,
+      skew: 0,
+      shown: true,
+      loading: null,
+    },
+    {
+      library: groupId,
+      kind: "group",
+      group: "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24",
+      state: "open",
+      write: true,
+      files: true,
+      writeFiles: false,
+      skew: 7,
+      shown: false,
+      loading: { cursor: 40, goal: 90 },
+    },
+  ]);
+  write((tx) => {
+    tx.run(
+      "insert into copy(library, epoch, reads, bulk) values(?, ?, 1, 0)",
+      home,
+      rankOf(tx, epochs[1]),
+    );
+    tx.run("update library set state = 'lost' where kind = 'group'");
+  });
+  expect(rows()).toMatchObject([
+    { shown: true, loading: { cursor: 0, goal: null } },
+    { state: "lost", shown: false, loading: null },
+  ]);
+});
+
+describe("a question is asked again", () => {
+  const questions: Record<Question["ask"], Question> = {
+    state: { ask: "state" },
+    libraries: { ask: "libraries" },
+    list: list(),
+    record: { ask: "record", library: homeId, record: recordId(1) },
+    collections: { ask: "collections", library: homeId },
+    tags: { ask: "tags", library: homeId, scope: "all" },
+    kept: { ask: "kept" },
+  };
+  const asked = (changes: [LibraryId, "all" | RecordId[]][], state = false) => {
+    const notice: Notice = { commit: 1, changes: new Map(changes), state };
+    return Object.values(questions)
+      .filter((question) => concerns(question, notice))
+      .map((question) => question.ask);
+  };
+
+  test("when something that it reads has changed", () => {
+    expect(asked([])).toEqual([]);
+    expect(asked([], true)).toEqual(["state", "libraries", "kept"]);
+    expect(asked([[homeId, [recordId(1)]]])).toEqual([
+      "list",
+      "record",
+      "collections",
+      "tags",
+      "kept",
+    ]);
+    expect(asked([[homeId, "all"]])).toEqual([
+      "libraries",
+      "list",
+      "record",
+      "collections",
+      "tags",
+      "kept",
+    ]);
+    expect(asked([[groupId, "all"]])).toEqual(["libraries", "kept"]);
+  });
+
+  test("a record also when a child of it changed", () => {
+    expect(asked([[homeId, [recordId(2)]]])).toContain("record");
+  });
+});
+
+function chanceOf(seed: number) {
+  let state = seed;
+  const next = (below: number) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 8) % below;
+  };
+  const pick = <T>(from: readonly T[]) => from[next(from.length)] as T;
+  const some = <T>(from: readonly T[], most: number) => [
+    ...new Set(Array.from({ length: next(most + 1) }, () => pick(from))),
+  ];
+  return { next, pick, some };
+}
+
+const words = ["river", "delta", "protein", "signal", "early", "ice", "model"];
+const tagNames = ["to read", "ice", "old", "field"];
+
+function seeded(tx: Tx, seed: number, items: number) {
+  const { next, pick, some } = chanceOf(seed);
+  const shelves = Array.from({ length: 8 }, (_, at) => ({
+    n: 1000 + at,
+    parent: at > 2 ? 1000 + next(at) : undefined,
+    trashed: next(5) === 0,
+  }));
+  for (const { n, parent, trashed } of shelves) {
+    entry(tx, n, { kind: "collection", title: pick(words), trashed, ...(parent && { parent }) });
+  }
+  const shown = (n: number | undefined): boolean => {
+    const shelf = shelves.find((one) => one.n === n);
+    return n === undefined || (shelf !== undefined && !shelf.trashed && shown(shelf.parent));
+  };
+  const rows = Array.from({ length: items }, (_, at) => {
+    const tags = some(tagNames, 3);
+    const inside = some(shelves, 2).map(({ n }) => n);
+    const title = `${pick(words)} ${pick(words)}`;
+    const text = [title, pick(words), ...tags].join("\n");
+    const row = {
+      n: at + 1,
+      title,
+      creators: pick(words),
+      year: 1990 + next(20),
+      added: `2026-01-${String(1 + next(28)).padStart(2, "0")}T00:00:00Z`,
+      trashed: next(6) === 0,
+      tags,
+      inside,
+      text,
+    };
+    const members = [
+      ...tags.map((tag) => `tag:${tag}`),
+      ...inside.map((n) => `collection:${recordId(n)}`),
+    ];
+    entry(tx, row.n, { ...row, members });
+    entry(tx, 2000 + row.n, { kind: "attachment", parent: row.n, title: pick(words) });
+    return row;
+  });
+  return { rows, shelves, shown };
+}
+
+test("a list and the tags equal a scan of every item", () => {
+  let library = null as unknown as ReturnType<typeof seeded>;
+  write((tx) => {
+    library = seeded(tx, 1, 150);
+  });
+  const { rows, shelves, shown } = library;
+  const { next, pick, some } = chanceOf(2);
+  let found = 0;
+  for (let round = 0; round < 300; round += 1) {
+    const shelf = pick(shelves).n;
+    const chosen = some(rows, 40).map(({ n }) => n);
+    const [scope, inside] = pick<[Scope, (row: (typeof rows)[number]) => boolean]>([
+      ["all", () => true],
+      ["trash", () => true],
+      ["unfiled", (row) => !row.inside.some(shown)],
+      [{ collection: recordId(shelf) }, (row) => row.inside.includes(shelf)],
+      [{ records: chosen.map((n) => recordId(2000 + n)) }, (row) => chosen.includes(row.n)],
+    ]);
+    const scoped = rows.filter((row) => row.trashed === (scope === "trash") && inside(row));
+    const tags = some(tagNames, 2);
+    const match = some(words, 2);
+    const sort = pick(["title", "creators", "year", "added"] as const);
+    const down = next(2) === 1;
+    const expected = scoped
+      .filter((row) => tags.every((tag) => row.tags.includes(tag)))
+      .filter((row) => match.every((word) => row.text.includes(word)))
+      .sort((a, b) => {
+        const way = down ? -1 : 1;
+        const order = (x: string | number, y: string | number) => (x < y ? -1 : x > y ? 1 : 0);
+        const tie = order(a.title, b.title) || a.n - b.n;
+        return way * order(a[sort], b[sort]) || (sort === "title" ? way * tie : tie);
+      })
+      .map(({ n }) => n);
+    const question = list({ scope, tags, match: match.join(" "), sort, down, to: 1000 });
+    expect(numbersOf(ask(question).rows), JSON.stringify(question)).toEqual(expected);
+    found += expected.length;
+
+    const counts = tagNames
+      .map((tag) => [tag, scoped.filter((row) => row.tags.includes(tag)).length])
+      .filter(([, items]) => items !== 0)
+      .sort();
+    const answered = ask({ ask: "tags", library: homeId, scope });
+    expect(answered.map(({ tag, items }) => [tag, items])).toEqual(counts);
+  }
+  expect(found).toBeGreaterThan(3000);
+});
+
+describe("the plan of each statement", () => {
+  const wide = (question: Question) => {
+    driver = testDriver();
+    db = openDb(driver, () => {});
+    write((tx) => {
+      home = library(tx);
+      copy = show(tx, home);
+      cells(tx, entry(tx, 1), { purged: false });
+      own(tx, homeRecord(tx), "color:sea", "#112233");
+      step(tx, 1 as Seq, "refused");
+    });
+    const before = new Set(driver.prepared);
+    ask(question);
+    const asked = [...driver.prepared].filter((sql) => !before.has(sql));
+    expect(asked.length).toBeGreaterThan(0);
+    return asked.flatMap((sql) => {
+      const parameters = sql.includes("?1") ? 1 : sql.split("?").length - 1;
+      const nulls = Array.from({ length: parameters }, () => null);
+      const steps = driver
+        .prepare(`explain query plan ${sql}`)
+        .all(nulls)
+        .map(({ detail }) => String(detail));
+      const whole = steps.filter(
+        (step) =>
+          /^SCAN |\(copy=\?\)|entry_title/.test(step) &&
+          !/VIRTUAL TABLE|^SCAN (live|above)$/.test(step),
+      );
+      return whole.length > 0 && steps.includes(sorted) ? [...whole, sorted] : whole;
+    });
+  };
+  const sorted = "USE TEMP B-TREE FOR ORDER BY";
+  const byTitle = "SEARCH e USING COVERING INDEX entry_title (copy=? AND kind=? AND trashed=?)";
+  const collections = "SEARCH e USING INDEX entry_title (copy=? AND kind=? AND trashed=?)";
+  const everyItem = "SEARCH e USING PRIMARY KEY (copy=?)";
+  const texts = "SEARCH s USING PRIMARY KEY (copy=?)";
+  const shelf = { collection: recordId(9) };
+  const file = { records: [recordId(1)] };
+
+  test.each<[string, Question, readonly string[]]>([
+    ["the list by title", list(), [byTitle]],
+    ["the list by title, turned round", list({ down: true }), [byTitle]],
+    ["the trash", list({ scope: "trash" }), [byTitle]],
+    ["the list by year", list({ sort: "year" }), [everyItem, sorted]],
+    ["a search", list({ match: "river delta" }), [byTitle, texts]],
+    ["a collection", list({ scope: shelf }), [byTitle]],
+    ["a collection by year", list({ scope: shelf, sort: "year" }), []],
+    ["a tag by creators", list({ tags: ["ice"], sort: "creators" }), []],
+    ["found files by date", list({ scope: file, sort: "added" }), []],
+    ["the unfiled items", list({ scope: "unfiled" }), [collections, sorted, byTitle]],
+    ["a record", { ask: "record", library: homeId, record: recordId(1) }, []],
+    ["the collections", { ask: "collections", library: homeId }, [collections, sorted]],
+    ["the tags", { ask: "tags", library: homeId, scope: "all" }, [byTitle]],
+    ["what is kept", { ask: "kept" }, ["SCAN l", sorted, "SCAN u"]],
+    ["the state", { ask: "state" }, ["SCAN l", "SCAN u", "SCAN l", sorted, "SCAN library"]],
+    ["the libraries", { ask: "libraries" }, ["SCAN l"]],
+  ])("%s reads no more than it needs", (_, question, expected) => {
+    expect(wide(question)).toEqual(expected);
+  });
+});
