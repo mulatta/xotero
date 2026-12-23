@@ -52,7 +52,7 @@ loopback address behind a reverse proxy that ends TLS, and expose it only
 over HTTPS. The proxy forwards every path to xotero and adds no identity.
 xotero authenticates each request itself, from the access token or API key
 in its header. The login page hands a session only to an HTTPS origin, and
-the account page at `/xotero/account` needs an HTTPS `publicUrl`.
+the account page at `/v1/account` needs an HTTPS `publicUrl`.
 
 xotero's listener has no header read timeout or idle timeout, and it reads most
 request bodies without a deadline, so the proxy must cut slow clients. xotero
@@ -133,7 +133,7 @@ sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql'
 sudo systemctl start xotero.service
 ```
 
-The administrator then signs in at `/xotero/account` on the public URL.
+The administrator then signs in at `/v1/account` on the public URL.
 
 `init` applies the database baseline and then registers the first administrator
 in an account transaction. It prints the allocated user ID. Run it once per
@@ -175,12 +175,12 @@ the service user and the same database URL as `init`.
 ```console
 $ sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
     xotero user invite --username bob --display-name Bob
-link: /xotero/auth/accept#xoi…
+link: /v1/auth/accept#xoi…
 expires: 2027-01-07T09:30:00Z
 ```
 
 Put the public URL in front of the link, as in
-`https://xotero.example.test/xotero/auth/accept#xoi…`, and hand it to the
+`https://xotero.example.test/v1/auth/accept#xoi…`, and hand it to the
 user. The user opens it, sets a password of 12 to 128 characters, and then
 signs in with the username. The link works once and for 7 days. While it is
 open, no other account or invitation can take its username.
@@ -296,10 +296,10 @@ URL. The login page and the account page need HTTPS, so over plain HTTP
 sign in with the password route and use the access token it returns.
 
 ```sh
-curl --fail-with-body -H 'Content-Type: application/json' \
+curl --fail-with-body -H 'Xotero-Client: 1' -H 'Content-Type: application/json' \
   -d '{"username":"alice","password":"<the password>"}' \
-  http://127.0.0.1:8189/xotero/auth/login
-curl --fail-with-body -H 'Authorization: Bearer xoa…' \
+  http://127.0.0.1:8189/v1/auth/login
+curl --fail-with-body -H 'Xotero-Client: 1' -H 'Authorization: Bearer xoa…' \
   http://127.0.0.1:8189/v1/libraries
 ```
 

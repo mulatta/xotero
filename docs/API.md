@@ -1,13 +1,16 @@
 # xotero API
 
-This reference describes the HTTP API that is left after task 1110 deleted
-the Zotero Web API: authentication, login sessions, the account routes, group
-management and instance administration. [API-NEXT.md](API-NEXT.md) drafts the
-API of the second generation. Of its routes the server has
-[`GET /v1/libraries`](#libraries-of-a-credential), the three routes for
-the [records of a library](#records-of-a-library), the five routes for the
-[files of a library](#files-of-a-library) and the three routes for
-[lookup, conversion and export](#lookup-conversion-and-export) so far.
+This reference describes the HTTP API that the server has. Every route is
+under `/v1`, except the two health probes, and [Routes](#routes) lists them
+all. [API-NEXT.md](API-NEXT.md) is the design that the routes follow. Of it
+the server has [`GET /v1/libraries`](#libraries-of-a-credential), the three
+routes for the [records of a library](#records-of-a-library), the five routes
+for the [files of a library](#files-of-a-library), the three routes for
+[lookup, conversion and export](#lookup-conversion-and-export), the
+[protocol number of a client](#protocol-number-of-a-client) and the
+[permissions](#permissions). Login sessions, the account routes, group
+management and instance administration come from the first generation and
+moved under `/v1` in task 1117. No path of the first generation answers.
 
 Every ID of a user, a library, a group, an API key and a session is a random
 UUID. JSON carries it as a string and a path as one segment, in lowercase
@@ -24,7 +27,7 @@ request.
 | Credential | Shape | Source |
 | --- | --- | --- |
 | Access token of a login session | `xoa` and 64 lowercase hexadecimal characters | [Login](#login-sessions) |
-| API key | 64 lowercase hexadecimal characters | [`POST /xotero/me/keys`](#api-keys) or the [account page](#account-page) |
+| API key | 64 lowercase hexadecimal characters | [`POST /v1/me/keys`](#api-keys) or the [account page](#account-page) |
 
 Send an access token or an API key as `Authorization: Bearer <credential>`.
 xotero reads a credential from no other header. It tells an access token
@@ -35,10 +38,14 @@ removal of recovery keys is an
 
 | Routes | Access token | API key |
 | --- | --- | --- |
-| `/v1` and below | Accepted. | Accepted. |
-| `/xotero/me/keys` except `current`, `/xotero/groups` and `/xotero/admin` | Accepted. `/xotero/admin` also requires an instance administrator. | Refused. |
-| `/xotero/me/sessions` and `/xotero/me/password` | Accepted. | Refused. |
-| `DELETE /xotero/me/keys/current` | Refused. | Accepted. The key revokes itself. |
+| `/v1/libraries` and below | Accepted. | Accepted. |
+| `/v1/lookup` and `/v1/convert` | Accepted. | Refused with `403` and `{"code":"denied"}`. |
+| `/v1/me/keys` except `current`, `/v1/groups` and `/v1/admin` | Accepted. `/v1/admin` also requires an instance administrator. | Refused. |
+| `/v1/me/sessions` and `/v1/me/password` | Accepted. | Refused. |
+| `DELETE /v1/me/keys/current` | Refused. | Accepted. The key revokes itself. |
+| `/v1/auth` and `/v1/account` | Not read. | Not read. |
+
+The table of [routes](#routes) has the credential of each route.
 
 An API key cannot list, issue or revoke keys, so a key that expires cannot
 issue one that does not.
@@ -46,10 +53,10 @@ issue one that does not.
 Matched routes refuse a credential as follows. Unmatched paths return `404`
 whatever the credential.
 
-| Case | `/v1` and below | `/xotero/me/keys` except `current` | `/xotero/groups` and `/xotero/admin` | `/xotero/me/sessions` and `/xotero/me/password` |
+| Case | `/v1/libraries` and below, `/v1/lookup`, `/v1/convert` | `/v1/me/keys` except `current` | `/v1/groups` and `/v1/admin` | `/v1/me/sessions` and `/v1/me/password` |
 | --- | --- | --- | --- | --- |
 | No credential | `403` with the body `invalid API key` | `401` | `401` | `401` with `WWW-Authenticate: Bearer` |
-| An API key | Accepted | `403` | `401` | `403` |
+| An API key | Accepted, except on `/v1/lookup` and `/v1/convert` | `403` | `401` | `403` |
 | An unknown, revoked or expired API key, or a key of a disabled user | `403` with the body `invalid API key` | As for a valid key | `401` | `403` |
 | An access token that opens no live session | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | The same `401` | The same `401` | The same `401` |
 | A session without the required role | Does not apply | Does not apply | `403` | Does not apply |
@@ -61,8 +68,8 @@ change. A client that receives the `invalid_token` challenge refreshes the
 session and repeats the request. A session that was ended with an
 [order to delete the copy](#sessions-and-password) gets a `401` with a code.
 
-On `/v1` and below a Bearer credential must be one or more ASCII
-letters and digits. Another value returns `400` with the body
+On the routes that take a session or a key, a Bearer credential must be one
+or more ASCII letters and digits. Another value returns `400` with the body
 `Invalid Authorization header format`. An `Authorization` header with
 another scheme counts as no credential.
 
@@ -114,6 +121,171 @@ may read files, and `write_files` whether it may change files. An API key
 gets only the libraries that it [names](#api-keys), and each flag is the
 lower of the key's flag and of what the user may do in the library now.
 
+## Routes
+
+The server has the routes of this table and no other. The table is the list
+in [`routes.rs`](../xotero/src/http/routes.rs). The router, the middleware
+and the tests read that list, and a test compares it with the rows below.
+
+| Request | Credential | Needs | Body | No credential | Other credential | `Xotero-Client` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `GET /health/live` | None |  | 0 |  |  | No |
+| `GET /health/ready` | None |  | 0 |  |  | No |
+| `POST /v1/auth/login` | None |  | 1 MiB |  |  | Yes |
+| `POST /v1/auth/refresh` | None |  | 1 MiB |  |  | Yes |
+| `POST /v1/auth/logout` | None |  | 1 MiB |  |  | Yes |
+| `POST /v1/auth/token` | None |  | 1 MiB |  |  | Yes |
+| `GET /v1/auth/accept` | None |  | 0 |  |  | No |
+| `POST /v1/auth/accept` | None |  | 1 MiB |  |  | Yes |
+| `GET /v1/auth/authorize` | None |  | 0 |  |  | No |
+| `POST /v1/auth/authorize` | None |  | 1 MiB |  |  | No |
+| `GET /v1/auth/style.css` | None |  | 0 |  |  | No |
+| `GET /v1/auth/accept.js` | None |  | 0 |  |  | No |
+| `GET /v1/auth/account.js` | None |  | 0 |  |  | No |
+| `GET /v1/account` | None |  | 0 |  |  | No |
+| `GET /v1/libraries` | Session or key |  | 0 | `403` |  | Yes |
+| `POST /v1/libraries/<library>/commands` | Session or key | Reach, and for each command `write` | 16 MiB | `403` |  | Yes |
+| `GET /v1/libraries/<library>/changes` | Session or key | Reach | 0 | `403` |  | Yes |
+| `GET /v1/libraries/<library>/notes/<note>/text` | Session or key | Reach | 0 | `403` |  | Yes |
+| `POST /v1/libraries/<library>/uploads` | Session or key | `write_files` | 1 KiB | `403` |  | Yes |
+| `POST /v1/libraries/<library>/uploads/<upload>/finish` | Session or key | `write_files` | 1 KiB | `403` |  | Yes |
+| `GET /v1/libraries/<library>/files/<attachment>` | Session or key | `files` | 0 | `403` |  | Yes |
+| `PUT /v1/libraries/<library>/files/<attachment>/text` | Session or key | `write_files` | 1 MiB | `403` |  | Yes |
+| `GET /v1/libraries/<library>/search` | Session or key | `files` | 0 | `403` |  | Yes |
+| `POST /v1/libraries/<library>/export` | Session or key | Reach | 64 KiB | `403` |  | Yes |
+| `POST /v1/lookup` | Session or key | A session | 1 KiB | `403` |  | Yes |
+| `POST /v1/convert` | Session or key | A session | 1 MiB | `403` |  | Yes |
+| `GET /v1/me/sessions` | Session |  | 0 | `401` | `403` | Yes |
+| `DELETE /v1/me/sessions/<id>` | Session |  | 0 | `401` | `403` | Yes |
+| `DELETE /v1/me/sessions/<id>/copy-order` | Session |  | 0 | `401` | `403` | Yes |
+| `POST /v1/me/password` | Session |  | 16 KiB | `401` | `403` | Yes |
+| `GET /v1/me/keys` | Session |  | 0 | `401` | `403` | Yes |
+| `POST /v1/me/keys` | Session |  | 1 MiB | `401` | `403` | Yes |
+| `DELETE /v1/me/keys/current` | The key itself |  | 0 | `401` | `401` | Yes |
+| `DELETE /v1/me/keys/<id>` | Session |  | 0 | `401` | `403` | Yes |
+| `GET /v1/groups` | Session |  | 0 | `401` | `401` | Yes |
+| `POST /v1/groups` | Session |  | 1 MiB | `401` | `401` | Yes |
+| `GET /v1/groups/<id>` | Session | Member | 0 | `401` | `401` | Yes |
+| `PATCH /v1/groups/<id>` | Session | Owner or admin | 1 MiB | `401` | `401` | Yes |
+| `DELETE /v1/groups/<id>` | Session | Owner | 0 | `401` | `401` | Yes |
+| `PUT /v1/groups/<id>/members/<userId>` | Session | Owner | 1 MiB | `401` | `401` | Yes |
+| `DELETE /v1/groups/<id>/members/<userId>` | Session | Owner | 0 | `401` | `401` | Yes |
+| `POST /v1/groups/<id>/owner` | Session | Owner | 1 MiB | `401` | `401` | Yes |
+| `GET /v1/admin/groups` | Administrator |  | 0 | `401` | `401` | Yes |
+| `POST /v1/admin/groups` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `GET /v1/admin/groups/<id>` | Administrator |  | 0 | `401` | `401` | Yes |
+| `PATCH /v1/admin/groups/<id>` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `DELETE /v1/admin/groups/<id>` | Administrator |  | 0 | `401` | `401` | Yes |
+| `PUT /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `DELETE /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 0 | `401` | `401` | Yes |
+| `POST /v1/admin/groups/<id>/owner` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `GET /v1/admin/users` | Administrator |  | 0 | `401` | `401` | Yes |
+| `PATCH /v1/admin/users/<id>` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `PUT /v1/admin/users/<id>/instance-admin` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `POST /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `DELETE /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | `401` | `401` | Yes |
+| `GET /v1/admin/users/<id>/keys` | Administrator |  | 0 | `401` | `401` | Yes |
+| `DELETE /v1/admin/users/<id>/keys/<keyId>` | Administrator |  | 0 | `401` | `401` | Yes |
+
+- Credential. `Session or key` takes an access token or an API key.
+  `Session` takes an access token, `Administrator` the access token of an
+  instance administrator, and `The key itself` the API key that the request
+  revokes. `None` reads no credential.
+- Needs. What the credential must be allowed to do, which
+  [Permissions](#permissions) explains. `Reach`, `files` and `write_files`
+  are rights in the library of the path. `Member`, `Owner or admin` and
+  `Owner` are roles in the group of the path.
+- Body. The most bytes of a body that the server reads, after decoding when
+  the body is sent with gzip. A larger body gets `413`. A route with `0`
+  takes no body. A route whose credential is `None` or `Session or key`
+  answers `413` to any body there, and so do `DELETE /v1/groups/<id>`,
+  `DELETE /v1/groups/<id>/members/<userId>` and their twins under
+  `/v1/admin`. The other routes with `0` do not read a body.
+- No credential and Other credential. The status for a request without a
+  credential, and for a live credential of the kind that the route does not
+  take. [Authentication](#authentication) has the headers and the bodies.
+- `Xotero-Client`. Whether the request must name its
+  [protocol number](#protocol-number-of-a-client).
+
+A route for a session or a key answers in this order: `426` for a client
+that is too old, the refusal of the credential, `404` for a library out of
+reach, `403` with `{"code":"denied"}` for a missing right, `503` when
+writes of the account wait too long, and `413` for a body over the limit.
+Every answer before the `413` comes before the server reads the body. A
+method that the table does not list for a path gets `405`, and a path that
+it does not list gets `404`.
+
+xotero sets no limit on the requests or the bytes of an account.
+
+## Protocol number of a client
+
+A client names the protocol that it speaks in every request to a route whose
+row says `Yes`:
+
+```http
+Xotero-Client: 1
+```
+
+The value is a number in decimal digits. This server speaks protocol 1 and
+accepts 1 and every higher number. A request without the header, with a
+value that is no such number, or with a number below the lowest accepted one
+gets `426` before the server reads its credential or its body:
+
+```http
+HTTP/1.1 426 Upgrade Required
+Upgrade: xotero/1
+Content-Type: application/json
+
+{"code":"client_too_old","lowest":1}
+```
+
+`lowest` is the lowest number that the server accepts. A proxy may drop
+`Upgrade`, so a client reads the body. A client that gets `426` stops
+syncing, keeps its outbox and asks the user for an update, as
+[API-NEXT.md](API-NEXT.md#versions-of-client-and-server) says.
+
+The lowest accepted number is the constant `OLDEST_CLIENT` beside the table
+of routes. A release that breaks older clients raises it. A deployer cannot
+set it.
+
+The login page, the invitation page, the account page, their style sheet
+and scripts, the form of the login page and the health probes need no
+header, because a browser that opens a page cannot send one. The scripts of
+the pages send the header with their own requests.
+
+## Permissions
+
+[ADR 1005](adr/1005-accounts-and-devices.md#decision) holds the table of
+who may do what. The server checks it in the transaction that decides a
+command or reads a page, and each cell of the table has a test.
+
+| What | Routes | Who may | Refused with |
+| --- | --- | --- | --- |
+| Read records, notes, changes, export | `GET /v1/libraries`, `changes`, `notes/<note>/text`, `export` | The owner of a personal library and every member of a group. A key that names the library | `404`, and the library is not listed |
+| Read files and search their text | `files/<attachment>`, `search` | Who reads the records. A key needs `files` too | `404` out of reach, else `403` with `{"code":"denied"}` |
+| Change records, trash and purge | `commands` | The owner of a personal library, the owner and the admins of a group, and its members if `libraryEditing` is `members`. A key needs `write` too | `404` out of reach, else the outcome `denied` |
+| Change files and their text | `uploads`, `uploads/<upload>/finish`, `files/<attachment>/text`, the command `attachment.set_file` | Who changes records, unless `fileEditing` is `none`. A member also needs `fileEditing` to be `members`. A key needs `write` and `files` | `404` out of reach, else `403` with `{"code":"denied"}`, and the outcome `denied` for the command |
+| Change name, description and editing rules | `PATCH /v1/groups/<id>` | The owner and the admins of the group | `403`, and `401` for a key |
+| Add, remove and promote members, delete, hand over | The other routes that change a group | The owner of the group | `403`, and `401` for a key |
+| Lookup and conversion | `POST /v1/lookup`, `POST /v1/convert` | Any session | `403` with `{"code":"denied"}` for a key |
+
+- `write`, `files` and `write_files` of
+  [`GET /v1/libraries`](#libraries-of-a-credential) are these rights, for
+  the credential that asks.
+- A key never has more than its owner. At each use it gets the lower of its
+  flag and of what its owner may do at that moment.
+- A member changes files only when members may change records too.
+- A purge of an attachment that has a file needs `write` and no right on
+  files.
+- A key without `files` still reads the cell `file` of an attachment in the
+  changes, with the name, the size and the SHA-256 of the file. It cannot
+  get the bytes.
+- An instance administrator manages every group through `/v1/admin/groups`
+  as its owner does, and reads no library without being a member.
+- The server applies the permission of the moment at which a request
+  arrives. [Results](#results) says what becomes of a command that was
+  denied.
+
 ## Records of a library
 
 Three routes store and read what a library holds. `<library>` is the ID of
@@ -141,6 +313,7 @@ A credential that does not reach the library gets `404` from all three
 routes, as an unknown library does. A credential that reaches the library
 reads its changes and the text of its notes. A command needs `write` too,
 which [`GET /v1/libraries`](#libraries-of-a-credential) reports.
+[Permissions](#permissions) has the whole table.
 [What is missing](#what-is-missing) lists what these routes lack against
 [API-NEXT.md](API-NEXT.md).
 
@@ -273,7 +446,7 @@ Every outcome has `id` and `result`.
 | `applied` | The cell holds the value of the command. The outcome also has `number` and `version`. |
 | `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a creation, the record exists. For a purge, the digest differs or the record has a child. |
 | `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. |
-| `denied` | The credential may not write to the library, or the command is `attachment.set_file` and the credential may not change the files of the library. |
+| `denied` | The credential may not write to the library, or the command is `attachment.set_file` and the credential may not change the files of the library. [Permissions](#permissions) has the rules. |
 | `file_missing` | The command is `attachment.set_file`, and the server holds neither a file with that SHA-256 nor a finished upload of it by this account in this library. |
 | `invalid` | The command breaks a rule. The outcome also has `rule`. |
 | `early` | The time in the `id` is more than a day ahead of the time of the library. The server decided nothing, and the client sends the command again later. |
@@ -285,6 +458,16 @@ command and `number` is the number that it took. When the cell already held
 the same value under another version, the command writes nothing, and the
 outcome names the number and the version that the cell has. The client
 takes `version` as the base of its next edit of the cell.
+
+A `denied` outcome is final like every other one. The server decides a
+command with the permission of the moment at which it arrives, and stores
+the outcome. A command that was denied stays denied when the client sends it
+again after the role came back, for as long as the server holds the outcome,
+which is 91 days. After that the command is at least 90 days old and
+`expired`. To apply the edit, the client sends a new command with a new
+`id`. A restore of the database loses the outcomes that were decided after
+the backup. A denied command of that time that is sent again in the new
+epoch is decided anew, with the permission of that moment.
 
 An `invalid` outcome names one of these rules in `rule`.
 
@@ -544,13 +727,6 @@ These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
 
 - A file that a restore lost. The server reads the mark of such a file, and
   nothing sets the mark until `xotero restored` of task 1119.
-- The `Xotero-Client` header and the `426` answer. The server reads no
-  such header. Task 1117 settles and builds them.
-- The whole permission table of
-  [ADR 1005](adr/1005-accounts-and-devices.md#decision). Today `write`
-  alone decides whether a command is `denied`, and reach of the library
-  alone decides a read. Task 1117 completes the table and moves the
-  account routes under `/v1`.
 - `xotero restored`, which writes a new epoch after a restore. Nothing in
   the server writes a new epoch until task 1119.
 - A settled list of item types and fields. The
@@ -584,7 +760,9 @@ to the bucket and finishes the upload. Then it sends the command
 The routes that read need `files` and the routes that write need
 `write_files`, which [`GET /v1/libraries`](#libraries-of-a-credential)
 reports. A credential that reaches the library without the flag gets `403`
-with `{"code":"denied"}`.
+with `{"code":"denied"}`, before the server reads the body and before it
+looks for the upload or the attachment. [Permissions](#permissions) says who
+has the flags.
 
 ### Asking for an upload
 
@@ -787,9 +965,10 @@ files gets the file to convert, or the fields of the items to export, and
 has no network. Neither process gets a credential. xotero stores nothing of
 a lookup or a conversion.
 
-A lookup and a conversion need a credential and no library. Any access
-token or API key is accepted. An export needs a credential that reaches the
-library, with or without `write`.
+A lookup and a conversion need the access token of a session and no
+library. An API key gets `403` with `{"code":"denied"}`, before the server
+reads the body. An export needs a credential that reaches the library, with
+or without `write`.
 
 ### Lookup
 
@@ -988,25 +1167,25 @@ the whole seconds that remain of the session.
 
 | Request | Body | Response |
 | --- | --- | --- |
-| `POST /xotero/auth/login` | JSON with `username`, `password` and an optional boolean `remember` | `200` with the token response. `401` with `{"error":"Invalid username or password"}`. |
-| `POST /xotero/auth/refresh` | JSON with `refreshToken` | `200` with a new token response. `409` with `{"error":"Refresh token already used"}`. `401` with `{"error":"Invalid refresh token"}`. |
-| `POST /xotero/auth/logout` | JSON with `refreshToken` | `204`, also for an unknown token or a session that already ended. |
-| `GET /xotero/auth/authorize` | Query parameters of the [code flow](#authorization-code-flow-with-pkce) | `200` with the login page. `400` with an error page. |
-| `POST /xotero/auth/authorize` | The login form | `303` to the redirect URI. `401` with the login page. `400` with an error page. |
-| `POST /xotero/auth/token` | Form with `grant_type`, `code`, `code_verifier` and `redirect_uri` | `200` with the token response. `400` with `{"error":"<code>"}`. |
-| `GET /xotero/auth/accept` | None | `200` with the [invitation](#invitations) page. |
-| `POST /xotero/auth/accept` | JSON with `token` and `password` | `204`. `401` with `{"error":"Invalid or expired invitation"}`. `400` with the password rule that failed. |
-| `GET /xotero/account` | None | `200` with the [account page](#account-page). |
+| `POST /v1/auth/login` | JSON with `username`, `password` and an optional boolean `remember` | `200` with the token response. `401` with `{"error":"Invalid username or password"}`. |
+| `POST /v1/auth/refresh` | JSON with `refreshToken` | `200` with a new token response. `409` with `{"error":"Refresh token already used"}`. `401` with `{"error":"Invalid refresh token"}`. |
+| `POST /v1/auth/logout` | JSON with `refreshToken` | `204`, also for an unknown token or a session that already ended. |
+| `GET /v1/auth/authorize` | Query parameters of the [code flow](#authorization-code-flow-with-pkce) | `200` with the login page. `400` with an error page. |
+| `POST /v1/auth/authorize` | The login form | `303` to the redirect URI. `401` with the login page. `400` with an error page. |
+| `POST /v1/auth/token` | Form with `grant_type`, `code`, `code_verifier` and `redirect_uri` | `200` with the token response. `400` with `{"error":"<code>"}`. |
+| `GET /v1/auth/accept` | None | `200` with the [invitation](#invitations) page. |
+| `POST /v1/auth/accept` | JSON with `token` and `password` | `204`. `401` with `{"error":"Invalid or expired invitation"}`. `400` with the password rule that failed. |
+| `GET /v1/account` | None | `200` with the [account page](#account-page). |
 
 Send JSON bodies with `Content-Type: application/json`. A JSON body with a
 missing, unknown or mistyped field returns `400` with
 `{"error":"Invalid request body"}`. A body over 1 MiB returns `413`. Every
-response under `/xotero/auth` and from `/xotero/account` carries
+response under `/v1/auth` and from `/v1/account` carries
 `Cache-Control: no-store`.
 
 ### Password login
 
-`POST /xotero/auth/login` compares the username without regard to case. A
+`POST /v1/auth/login` compares the username without regard to case. A
 password has 12 to 128 characters. Every refused login gets the same `401`:
 an unknown username, an account without a password, a wrong password, a
 disabled account and a locked account. A successful login also sets the
@@ -1015,7 +1194,7 @@ disabled account and a locked account. A successful login also sets the
 ```sh
 curl --fail-with-body -H 'Content-Type: application/json' \
   -d "{\"username\":\"alice\",\"password\":\"${XOTERO_PASSWORD}\"}" \
-  "${XOTERO_URL}/xotero/auth/login"
+  "${XOTERO_URL}/v1/auth/login"
 ```
 
 This route answers no CORS preflight, so a page on another origin cannot
@@ -1037,8 +1216,8 @@ ended session or of a disabled account returns `401`.
 ### Login lock
 
 Five failed logins in a row lock the account for 15 minutes. The count
-covers `POST /xotero/auth/login`, the login page and a wrong
-`currentPassword` on `POST /xotero/me/password`. A successful login resets
+covers `POST /v1/auth/login`, the login page and a wrong
+`currentPassword` on `POST /v1/me/password`. A successful login resets
 the count. While the lock holds, a login or a password change is refused,
 and a further failure does not count. The lock belongs to the account and
 not to the caller's address. A session that is already open keeps working
@@ -1046,10 +1225,10 @@ and can refresh.
 
 A browser that has signed in is exempt, so a client that knows only the
 username cannot keep the owner out. A successful login through
-`POST /xotero/auth/login` or the login page sets
+`POST /v1/auth/login` or the login page sets
 
 ```text
-Set-Cookie: xotero_device=<token>; Path=/xotero; Max-Age=15552000; HttpOnly; Secure; SameSite=Strict
+Set-Cookie: xotero_device=<token>; Path=/v1; Max-Age=15552000; HttpOnly; Secure; SameSite=Strict
 ```
 
 xotero stores the SHA-256 digest of the token, at most 32 devices for an
@@ -1072,17 +1251,17 @@ through the UI.
    `A-Z`, `a-z`, `0-9`, `-`, `.`, `_` and `~`. It computes `code_challenge`,
    the SHA-256 digest of the verifier in base64url without padding, which
    has 43 characters. It makes a random `state`.
-2. The UI navigates the browser to `GET /xotero/auth/authorize` with the
+2. The UI navigates the browser to `GET /v1/auth/authorize` with the
    query parameters `response_type=code`, `redirect_uri`, `code_challenge`,
    `code_challenge_method=S256` and a nonempty `state`. xotero answers with
    the login page, which names the origin it returns to.
-3. The user submits the form to `POST /xotero/auth/authorize`. The form
+3. The user submits the form to `POST /v1/auth/authorize`. The form
    carries the same five fields, `username`, `password` and `remember=on`
    when the user ticked "Remember this device". A successful login returns
    `303` with `Location` set to the redirect URI and `code` and `state`
    added to its query. A refused login returns `401` with the same page and
    counts toward the [login lock](#login-lock).
-4. The UI checks that `state` matches. It sends `POST /xotero/auth/token`
+4. The UI checks that `state` matches. It sends `POST /v1/auth/token`
    with the form fields `grant_type=authorization_code`, `code`,
    `code_verifier` and the same `redirect_uri`. The answer is the token
    response.
@@ -1094,7 +1273,7 @@ xotero hands a code only to a redirect URI that it knows.
   URI can have any path and query on a listed origin and no fragment. The
   list is empty by default, so no UI receives a session until the deployer
   lists it.
-- Or the redirect URI is exactly `/xotero/account` on xotero's own public
+- Or the redirect URI is exactly `/v1/account` on xotero's own public
   origin, and that origin uses HTTPS.
 
 A request to either authorize route that lacks a parameter, repeats one,
@@ -1102,7 +1281,7 @@ asks for another response type or challenge method, or names a redirect URI
 outside these rules returns `400` with an HTML error page. xotero redirects
 nowhere in that case.
 
-`POST /xotero/auth/token` returns `400` with one of three codes in `error`.
+`POST /v1/auth/token` returns `400` with one of three codes in `error`.
 
 | Code | Cause |
 | --- | --- |
@@ -1128,14 +1307,14 @@ link to the user.
 
 ```console
 $ xotero user invite --username bob --display-name Bob
-link: /xotero/auth/accept#xoi…
+link: /v1/auth/accept#xoi…
 expires: 2027-01-07T09:30:00Z
 ```
 
 The link is a path on xotero's public URL with the invitation token in its
 fragment. A browser does not send the fragment to the server.
-`GET /xotero/auth/accept` serves a page that reads the token and posts it
-with the new password to `POST /xotero/auth/accept`. `204` creates the
+`GET /v1/auth/accept` serves a page that reads the token and posts it
+with the new password to `POST /v1/auth/accept`. `204` creates the
 account with its personal library and stores the password. The user then
 logs in.
 
@@ -1143,12 +1322,12 @@ A password outside 12 to 128 characters returns `400` with the rule in
 `error`, and the invitation stays open. An unknown, expired or accepted
 token returns `401`. An invitation lasts 7 days and works once. While it is
 open it holds its username without regard to case, so no account and no
-second invitation can take that name. `POST /xotero/auth/accept` answers no
+second invitation can take that name. `POST /v1/auth/accept` answers no
 CORS preflight.
 
 ### Account page
 
-`GET /xotero/account` serves a page that signs in through the code flow on
+`GET /v1/account` serves a page that signs in through the code flow on
 xotero's own origin and then calls the [account routes](#account-routes).
 The page lists and revokes the user's sessions, creates and revokes API
 keys, shows a new key once, and changes the password. It needs an HTTPS
@@ -1164,11 +1343,11 @@ Send the access token as `Authorization: Bearer`.
 
 | Request | Response |
 | --- | --- |
-| `GET /xotero/me/sessions` | `200` with an array of the user's live sessions and of the ended sessions that carry an order to delete the copy. |
-| `DELETE /xotero/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown ID and for a session of another user. |
-| `DELETE /xotero/me/sessions/<id>?copy=delete` | `204` revokes the session and orders the copy on its device deleted. |
-| `DELETE /xotero/me/sessions/<id>/copy-order` | `204` withdraws the order while it is pending. The session stays ended. `409` with `{"error":"The device already received the order"}` for a delivered order. `404` for a session without an order, for an unknown ID and for a session of another user. |
-| `POST /xotero/me/password` | JSON with `currentPassword` and `newPassword`. `204` stores the new password and ends every session of the account, the caller's too. `403` with `{"error":"Invalid current password"}`. `400` with `{"error":"Invalid request body"}` or the password rule that failed. `413` for a body over 16 KiB. |
+| `GET /v1/me/sessions` | `200` with an array of the user's live sessions and of the ended sessions that carry an order to delete the copy. |
+| `DELETE /v1/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown ID and for a session of another user. |
+| `DELETE /v1/me/sessions/<id>?copy=delete` | `204` revokes the session and orders the copy on its device deleted. |
+| `DELETE /v1/me/sessions/<id>/copy-order` | `204` withdraws the order while it is pending. The session stays ended. `409` with `{"error":"The device already received the order"}` for a delivered order. `404` for a session without an order, for an unknown ID and for a session of another user. |
+| `POST /v1/me/password` | JSON with `currentPassword` and `newPassword`. `204` stores the new password and ends every session of the account, the caller's too. `403` with `{"error":"Invalid current password"}`. `400` with `{"error":"Invalid request body"}` or the password rule that failed. `413` for a body over 16 KiB. |
 
 A session record has `id`, `createdAt` and `expiresAt` as RFC 3339 UTC
 times, `remember`, `method`, which is `password`, and `current`, which is
@@ -1182,7 +1361,7 @@ time after which it forgets the order. The device learns of the order at its
 next contact. A request that presents the access token of that session gets
 its `401` with the JSON body `{"code":"delete_copy"}`, on every route, and
 with the same `WWW-Authenticate` header as an ended session.
-`POST /xotero/auth/refresh` with a refresh token of that session returns
+`POST /v1/auth/refresh` with a refresh token of that session returns
 `401` with `"code":"delete_copy"` in its JSON body. A session that expired,
 was logged out, was revoked without the order or ended with a password
 change gets `401` without a code, so a client can tell the two cases apart.
@@ -1201,10 +1380,10 @@ in the same way as a live one.
 
 | Request | Response |
 | --- | --- |
-| `GET /xotero/me/keys` | `200` with an array of the user's key records, revoked and expired keys included. |
-| `POST /xotero/me/keys` | `201` with the new key record and the key itself in `token`. `400` for an invalid body. `403` for a library that the user does not reach. |
-| `DELETE /xotero/me/keys/<id>` | `204` revokes the key, also when it was already revoked. `404` for an unknown ID and for a key of another user. `400` for an ID that is not a UUID. |
-| `DELETE /xotero/me/keys/current` | `204` revokes the API key that the request presents. `401` without a credential, for an access token and for a key that is not live. |
+| `GET /v1/me/keys` | `200` with an array of the user's key records, revoked and expired keys included. |
+| `POST /v1/me/keys` | `201` with the new key record and the key itself in `token`. `400` for an invalid body. `403` for a library that the user does not reach. |
+| `DELETE /v1/me/keys/<id>` | `204` revokes the key, also when it was already revoked. `404` for an unknown ID and for a key of another user. `400` for an ID that is not a UUID. |
+| `DELETE /v1/me/keys/current` | `204` revokes the API key that the request presents. `401` without a credential, for an access token and for a key that is not live. |
 
 The first three requests need an access token. The last one needs the API
 key as its Bearer credential.
@@ -1253,27 +1432,27 @@ An expired key is refused like a revoked one, with `403` and the body
 
 ## Group management
 
-`/xotero/groups` manages the groups of the session's user by the user's role
-in each group. `/xotero/admin/groups` takes the same requests for every
+`/v1/groups` manages the groups of the session's user by the user's role
+in each group. `/v1/admin/groups` takes the same requests for every
 group and requires an instance administrator, who needs no membership. Send
 an access token as `Authorization: Bearer`.
 
 | Request | Role | Response |
 | --- | --- | --- |
-| `GET /xotero/groups` | Any | `200` with an array of group records for the user's groups, and their number in `Total-Results`. The admin route lists every group. |
-| `POST /xotero/groups` | Any | `201` with `groupID` and `libraryID`. The caller becomes the owner. |
-| `GET /xotero/groups/<id>` | Member | `200` with the group record and its version in `ETag`. |
-| `PATCH /xotero/groups/<id>` | Owner or admin | `204`. |
-| `DELETE /xotero/groups/<id>` | Owner | `204`. Deletes the group and the data of its library. |
-| `PUT /xotero/groups/<id>/members/<userId>` | Owner | `204`. JSON with `role`, which is `member` or `admin`. Adds the user or changes the role. |
-| `DELETE /xotero/groups/<id>/members/<userId>` | Owner | `204`. Removes the member. The member's keys keep their entries for the library of the group. |
-| `POST /xotero/groups/<id>/owner` | Owner | `204`. JSON with `ownerUserID`, which names a current member. The earlier owner becomes an admin. |
+| `GET /v1/groups` | Any | `200` with an array of group records for the user's groups, and their number in `Total-Results`. The admin route lists every group. |
+| `POST /v1/groups` | Any | `201` with `groupID` and `libraryID`. The caller becomes the owner. |
+| `GET /v1/groups/<id>` | Member | `200` with the group record and its version in `ETag`. |
+| `PATCH /v1/groups/<id>` | Owner or admin | `204`. |
+| `DELETE /v1/groups/<id>` | Owner | `204`. Deletes the group and the data of its library. |
+| `PUT /v1/groups/<id>/members/<userId>` | Owner | `204`. JSON with `role`, which is `member` or `admin`. Adds the user or changes the role. |
+| `DELETE /v1/groups/<id>/members/<userId>` | Owner | `204`. Removes the member. The member's keys keep their entries for the library of the group. |
+| `POST /v1/groups/<id>/owner` | Owner | `204`. JSON with `ownerUserID`, which names a current member. The earlier owner becomes an admin. |
 
 A group record has `groupID`, `libraryID`, `ownerUserID`, `version`, `name`,
 `description`, `url`, `libraryEditing` and `fileEditing`.
 
 A creation body has `name` and can have `description`, `url`,
-`libraryEditing` and `fileEditing`. `POST /xotero/admin/groups` also
+`libraryEditing` and `fileEditing`. `POST /v1/admin/groups` also
 requires `ownerUserID`, and the ordinary route refuses that field. A `PATCH`
 body has one or more of the five fields. `name` has at most 255 bytes,
 `description` at most 1024 characters and `url` at most 2048 bytes.
@@ -1287,7 +1466,8 @@ the version. Read the group again to get the new value.
 
 | Status | Cause |
 | --- | --- |
-| `400` | A malformed ID, body or `If-Match` value, such as a bare `4`, or a body on a `DELETE`. |
+| `400` | A malformed ID, body or `If-Match` value, such as a bare `4`. |
+| `413` | A body over 1 MiB, or any body on a `DELETE`. |
 | `403` | The user is not a member, or the role does not allow the request. On the admin routes, the user is not an instance administrator. |
 | `404` | An unknown group, or an unknown user in the path or in `ownerUserID`. |
 | `409` | The request names the owner as the member to change or remove, a disabled user as a member or owner, or a new owner who is not a member. |
@@ -1296,19 +1476,19 @@ the version. Read the group again to get the new value.
 
 ## Instance administration
 
-`/xotero/admin` requires the session of an instance administrator. Send an
+`/v1/admin` requires the session of an instance administrator. Send an
 access token as `Authorization: Bearer`.
 
 | Request | Body | Response |
 | --- | --- | --- |
-| `GET /xotero/admin/users` | None | `200` with an array of users. |
-| `PATCH /xotero/admin/users/<id>` | `displayName`, `disabled`, or both | `204`. `404`. `409`. |
-| `PUT /xotero/admin/users/<id>/instance-admin` | `enabled` | `204`. `404`. `409`. |
-| `POST /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. `409` when the identity belongs to another user. |
-| `DELETE /xotero/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. |
-| `GET /xotero/admin/users/<id>/keys` | None | `200` with the user's [key records](#api-keys). `404` for an unknown user. |
-| `DELETE /xotero/admin/users/<id>/keys/<keyId>` | None | `204`. `404` when the user has no such key. |
-| `/xotero/admin/groups` and below | As for [group management](#group-management) | As for group management. |
+| `GET /v1/admin/users` | None | `200` with an array of users. |
+| `PATCH /v1/admin/users/<id>` | `displayName`, `disabled`, or both | `204`. `404`. `409`. |
+| `PUT /v1/admin/users/<id>/instance-admin` | `enabled` | `204`. `404`. `409`. |
+| `POST /v1/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. `409` when the identity belongs to another user. |
+| `DELETE /v1/admin/users/<id>/identities` | `issuer`, `subject` | `204`. `404`. |
+| `GET /v1/admin/users/<id>/keys` | None | `200` with the user's [key records](#api-keys). `404` for an unknown user. |
+| `DELETE /v1/admin/users/<id>/keys/<keyId>` | None | `204`. `404` when the user has no such key. |
+| `/v1/admin/groups` and below | As for [group management](#group-management) | As for group management. |
 
 A user record has `userID`, `libraryID`, `username`, `displayName`,
 `disabled` and `instanceAdmin`. Bodies are JSON. A malformed body, an
@@ -1326,22 +1506,22 @@ unknown field or a malformed ID returns `400`.
   account that has no password, and to make such an account or a disabled
   one an administrator.
 
-xotero writes an audit record for a request to `/xotero/me/keys`,
-`/xotero/groups` or `/xotero/admin`, also when it refuses the request for a
+xotero writes an audit record for a request to `/v1/me/keys`,
+`/v1/groups` or `/v1/admin`, also when it refuses the request for a
 missing credential or role.
 
 ## Browser clients
 
 A page on any origin can call xotero with a header credential.
-`/v1` and below, `/xotero/me`, `/xotero/groups`, `/xotero/admin`,
-and the refresh, logout and token routes answer CORS preflights and send
-these headers.
+`/v1/libraries` and below, `/v1/lookup`, `/v1/convert`, `/v1/me`,
+`/v1/groups`, `/v1/admin` and the refresh, logout and token routes answer
+CORS preflights and send these headers.
 
 | Header | Value |
 | --- | --- |
 | `Access-Control-Allow-Origin` | `*` |
-| `Access-Control-Allow-Methods` | The methods of the route, among `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` |
-| `Access-Control-Allow-Headers` | `Authorization`, `Content-Type`, `If-Match` |
+| `Access-Control-Allow-Methods` | The methods that the table of [routes](#routes) lists for the path |
+| `Access-Control-Allow-Headers` | `Authorization`, `Content-Type`, `If-Match`, `Xotero-Client` |
 | `Access-Control-Expose-Headers` | `Date`, `ETag`, `Retry-After`, `Total-Results`, `WWW-Authenticate` |
 | `Access-Control-Max-Age` | `86400` |
 
@@ -1353,14 +1533,14 @@ the same headers, so a page can read a `401` and its challenge.
 A page reads the [time of a library](#time-of-the-library-and-the-ticket-of-a-command)
 from `Date`, which is why the header is exposed.
 
-`POST /xotero/auth/login`, both authorize routes, both accept routes and
+`POST /v1/auth/login`, both authorize routes, both accept routes and
 the account page send no CORS headers. A page on another origin cannot call
 them.
 
 A response to a request that a login session authenticated carries
-`Cache-Control: no-store` on `/v1` and below, for successes and
-refusals. Every response of `/xotero/me`, `/xotero/groups` and
-`/xotero/admin` carries it.
+`Cache-Control: no-store` on `/v1/libraries` and below, `/v1/lookup` and
+`/v1/convert`, for successes and refusals. Every response of `/v1/me`, `/v1/groups` and
+`/v1/admin` carries it.
 
 ## Responses common to every request
 

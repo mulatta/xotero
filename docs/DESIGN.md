@@ -41,7 +41,7 @@ has signed in from the login lock.
 | --------------------- | -------------------------------------------------------- |
 | `xotero/src/main.rs`  | process bootstrap                                        |
 | `xotero/src/app.rs`   | router assembly                                          |
-| `xotero/src/http/`    | middleware, the write queue, headers, path checks        |
+| `xotero/src/http/`    | the table of routes, middleware, the write queue, headers, path checks |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
 | `xotero/src/sync/`    | commands, their decision and the page of changes         |
@@ -99,7 +99,7 @@ keys and the rule that a key always reads the notes are
 One function in the [middleware](../xotero/src/http/middleware.rs) reads
 `Authorization: Bearer`, tells a session token from a
 key by its prefix and resolves either to the same request context. The
-routes under `/xotero/me`, `/xotero/groups` and `/xotero/admin` accept a
+routes under `/v1/me`, `/v1/groups` and `/v1/admin` accept a
 session only and check it inside the transaction that makes the change.
 
 xotero stores the SHA-256 digest of every token and key, and never the
@@ -134,26 +134,58 @@ with the actor, the subject, the outcome and a request ID.
 
 ## Authorization
 
-Every authenticated request resolves to one `RequestContext` before a handler
-runs. The context holds the principal and, for an API key, the ID of the key.
-The middleware resolves a library from a path under `/v1/libraries/<id>`,
-answers 404 when the credential does not reach the library and admits a write
-to the queue. The routes of [library content](#library-content) and of
-[files](#attachments) have such a path.
+One table holds every route: [`routes.rs`](../xotero/src/http/routes.rs).
+A row names the method and the path, the credential that the route takes,
+what the credential must be allowed to do, the most bytes of a body that the
+server reads, the answers to a missing credential and to one of the other
+kind, whether the request must carry `Xotero-Client`, and whether pages of
+other origins may call the route. [API.md](API.md#routes) lists the rows.
+
+Four readers use the table, so a route cannot exist beside it.
+
+- `app.rs` builds the router by folding the rows. `endpoint` maps the `Id`
+  of a row to its handler in a match that the compiler checks for every
+  variant. No route is registered outside the fold.
+- The middleware `gate` gets the row as its state. It answers `426`, checks
+  the credential of a route for a session or a key, resolves the library of
+  the path, asks `LibraryAccess::allows` for the right of the row, admits a
+  write to the queue and reads the body up to the limit of the row.
+- The handlers of the account, group and administration routes check their
+  session inside the transaction that makes the change. They take the limit
+  of the body, the two refusals and the role from the row, which the
+  middleware puts into the request.
+- The integration tests include the same file and send requests for every
+  row. [TESTING.md](TESTING.md) lists them.
+
+The file uses the standard library only, because the test crate compiles it
+too. The lowest accepted protocol number of a client, `OLDEST_CLIENT`, is
+beside the table.
+
+Every authenticated request of a route for a session or a key resolves to
+one `RequestContext` before a handler runs. The context holds the principal
+and, for an API key, the ID of the key. The middleware resolves a library
+from a path under `/v1/libraries/<id>` and answers 404 when the credential
+does not reach the library. The routes of [library content](#library-content)
+and of [files](#attachments) have such a path.
 
 One query decides what a credential may do in a library. A session gets what
 its user may do. A key gets the lower of its own flags and of what its owner
 may do at that moment, so a key never has more than its owner.
 `GET /v1/libraries` returns the result. A request for commands runs the query
 again in its transaction, under the lock of the library row, and a command of
-a credential that may not write is `denied`.
+a credential that may not write is `denied`. The routes for files run it
+again in their transaction too and compare the result with the right of
+their row. The check in the middleware only spares the server a body that it
+would refuse.
 
 Requests are routed first, so an unknown path is 404 whatever the key. Matched
 requests are authorized before the server reads their bodies. Lookup failures
 return an error and never fall back to a permissive default.
 
 Group roles are owner, admin, and member. Group lifecycle, membership, and
-ownership transitions live under `/xotero/...`.
+ownership transitions live under `/v1/groups`. The row of each of these
+routes names the role that it needs, and the store compares it with the role
+of the session's user in the transaction that makes the change.
 
 ## Data model
 

@@ -69,6 +69,9 @@ The test files under `integration/tests/` cover these API areas:
 - `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
   lower of a key's flags and of what its owner may do, and a key whose owner
   left a group and came back
+- `routes.rs` and `permissions.rs`: every row of the
+  [table of routes](#the-table-of-routes-and-the-permissions) and every cell
+  of the permission table of ADR 1005
 - `commands.rs`: the route for commands with a creation and an edit and their
   numbers in the feed, a repeated command, a stale base and an equal value, an
   ID that was used before, a request of another epoch, a library out of reach,
@@ -109,7 +112,8 @@ The test files under `integration/tests/` cover these API areas:
 - `upload_traces.rs` and `upload_rules.rs`: the traces and the rules of the
   [upload model](#the-upload-model-against-the-server)
 - `translation.rs`: lookup, conversion and export against a
-  [fake translation server](#the-fake-translation-server)
+  [fake translation server](#the-fake-translation-server). Lookups and
+  conversions use a session, because a key may do neither
 - `sessions.rs`, `session_credential.rs`, `session_keys.rs`,
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
   logout and the login lock, every way a session ends, and the key, group,
@@ -140,7 +144,68 @@ A change to a file in `integration/tests/` rebuilds this check. So does a
 change of `spec/sync.qnt` or `spec/sync_test.qnt`, which `rules.rs` reads when
 it is compiled, and of `spec/uploads.qnt` or `spec/uploads_test.qnt`, which
 `upload_rules.rs` reads. The server package and the VM checks keep their
-derivations.
+derivations. `permissions.rs` reads
+`docs/adr/1005-accounts-and-devices.md` and `routes.rs` reads `docs/API.md`
+in the same way, so a change of either rebuilds this check too.
+
+##### The table of routes and the permissions
+
+The test crate includes [`xotero/src/http/routes.rs`](../xotero/src/http/routes.rs),
+the table that the router and the middleware read, as its module `table`.
+`routes.rs` sends requests for every row of it:
+
+- without a credential, and expects the status of the row
+- with a live credential of the kind that the row does not take, and expects
+  the status of the row
+- with a body one byte over the limit of the row, which must get `413`, and
+  with a body at the limit, which must not. A server that answers `413`
+  without reading a large body can close the connection first, and the test
+  counts that as a refusal for a body over 64 KiB
+- without `Xotero-Client`, with a number below the lowest accepted one, with
+  values that are no number, with the lowest number and with a higher one,
+  and expects `426` with its body exactly where the row asks for the header
+- with every method that the table does not list for the path, and expects
+  `405`
+- on the path of the first generation, and expects `404`
+
+A new row is tested without a change of the tests. The test fills a path
+from the names of its parameters and fails on a name that it does not know.
+Two more tests read documents. One compares the rows with the table in
+[API.md](API.md#routes). The other reads the scripts of the account page and
+of the invitation page and fails when one names a protocol below the lowest
+accepted one.
+
+`permissions.rs` has one test for each cell of the table in
+[ADR 1005](adr/1005-accounts-and-devices.md#decision), 36 in all. Its table
+`CELLS` names the row, the column and the text of each cell with its test. A
+test reads the table of the ADR when the crate is compiled. It fails when
+the ADR has a cell that `CELLS` lacks, when `CELLS` has one that the ADR
+lacks, when the text of a cell differs, and when a cell names no test. An
+empty cell of the ADR has no entry.
+
+Each test sets the role, the editing rules of the group or the flags of a
+key in SQL and then asks every route of its row. For records these are the
+changes, the text of a note, an export and the list of libraries. For files
+they are the download and the search, or the upload, its finish, the command
+`attachment.set_file` and the text. All routes of one row must give one
+verdict: yes, `404`, or `403` with `denied` and the outcome `denied`. A cell
+with a condition is asked on both sides of the condition. `support/scene.rs`
+holds the accounts: the owner of a group, who is an instance administrator,
+a member, an account outside the group, and two fake translation processes.
+
+Five more tests cover the sentences around the table. A key never has more
+than its owner. An instance administrator manages a group and reads no
+library of it. A command that was denied stays denied after the role came
+back, and a new command applies. The same command is `expired` at 91 days
+and still `denied` a millisecond before. After a restore, which the test
+does in SQL as `traces.rs` does, the command is decided anew and applies.
+
+32 patches outside the repository each drop one rule: a check of the
+middleware, a right or a limit of a row, a line of the query that decides
+the access, the permission of a command, the stored outcome of a denied
+command, or an entry of `CELLS`. A script applies each to a copy of the tree
+and expects the tests of that rule to fail. It ran once for task 1117 and is
+not part of the check.
 
 ##### The sync model against the server
 
