@@ -5,11 +5,14 @@ use sha2::{Digest as _, Sha256};
 
 use super::model::{
     Body, Creation, Creator, Field, FileRef, Kind, Needs, Rule, Sent, Stored, Target, Value, Write,
-    FILE, MAX_COMMANDS, MAX_COMMAND_BYTES, MAX_COMMAND_CELLS, MAX_CONTENT_TYPE, MAX_FILE, MAX_NAME,
-    MAX_NAMES_AND_CELLS, PARENT, TEXT, TRASHED,
+    FILE, PARENT, TEXT, TRASHED,
 };
 use super::schema;
 use crate::domain::{CommandId, Digest, Epoch, RecordId};
+use crate::limits::{
+    MAX_COMMANDS, MAX_COMMAND_BYTES, MAX_COMMAND_CELLS, MAX_CONTENT_TYPE, MAX_FILE, MAX_NAME,
+    MAX_NAMES_AND_CELLS,
+};
 
 pub struct Batch {
     pub epoch: Epoch,

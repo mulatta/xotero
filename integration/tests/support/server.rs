@@ -28,7 +28,7 @@ pub struct ServerConfig {
     pub database_pool_limits: Option<DatabasePoolLimits>,
     pub database_timeouts: Option<DatabaseTimeouts>,
     pub upload_timeout: Option<u32>,
-    pub request_body_budget_bytes: Option<usize>,
+    pub memory_bytes: Option<usize>,
     pub send_stall_seconds: Option<u32>,
     pub ui_origins: Option<String>,
     pub public_url: Option<String>,
@@ -54,7 +54,7 @@ impl ServerConfig {
             database_pool_limits: None,
             database_timeouts: None,
             upload_timeout: None,
-            request_body_budget_bytes: None,
+            memory_bytes: None,
             send_stall_seconds: None,
             ui_origins: None,
             public_url: None,
@@ -96,8 +96,8 @@ impl ServerConfig {
         if let Some(seconds) = self.upload_timeout {
             env.push(("XOTERO_UPLOAD_TIMEOUT", seconds.to_string()));
         }
-        if let Some(bytes) = self.request_body_budget_bytes {
-            env.push(("XOTERO_REQUEST_BODY_BUDGET_BYTES", bytes.to_string()));
+        if let Some(bytes) = self.memory_bytes {
+            env.push(("XOTERO_MEMORY_BYTES", bytes.to_string()));
         }
         if let Some(seconds) = self.send_stall_seconds {
             env.push(("XOTERO_SEND_STALL_TIMEOUT_SECONDS", seconds.to_string()));
@@ -299,6 +299,10 @@ impl<'s> Server<'s> {
 
     pub fn log(&self) -> String {
         self.process.log()
+    }
+
+    pub fn resident(&self) -> super::resident::Resident {
+        super::resident::Resident::of(self.process.id())
     }
 
     async fn serve(

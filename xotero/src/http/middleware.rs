@@ -1,7 +1,7 @@
+use std::future::Future;
 use std::io::Read;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
 use axum::{
     body::{Body, Bytes, HttpBody},
@@ -18,131 +18,42 @@ use axum::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::domain::{LibraryAccess, RequestContext};
+use crate::domain::{GroupId, LibraryAccess, RequestContext};
 use crate::error::{repeatable_error, Problem};
 use crate::handlers::caller::{self, Credential, Refused, INVALID_TOKEN};
+use crate::handlers::translation::failed;
 use crate::http::headers::singleton;
 use crate::http::routes::{Caller, Needs, Route, CLIENT_HEADER, OLDEST_CLIENT};
 use crate::http::validation::path_library_id;
 use crate::store::Holder;
-use crate::{store, AppState};
-
-pub(crate) const MAX_BODY: usize = 256 * 1024 * 1024;
-const WORK_PER_BODY_BYTE: usize = 4;
-pub(crate) const WRITE_WORK_BUDGET: usize = WORK_PER_BODY_BYTE * MAX_BODY;
+use crate::{memory, store, AppState};
 
 // Admission precedes collection and spawning. The blocking job owns the permit:
 // dropping its requesting future cannot admit another decoder while it runs.
 static DECODERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(4)));
 
-const BODY_BUDGET_WAIT: Duration = Duration::from_secs(2);
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum BodyError {
-    Rejected(StatusCode),
-    Busy,
-}
-
-impl From<StatusCode> for BodyError {
-    fn from(status: StatusCode) -> Self {
-        Self::Rejected(status)
-    }
-}
-
-impl IntoResponse for BodyError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Rejected(status) => status.into_response(),
-            Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, [(RETRY_AFTER, "1")]).into_response(),
-        }
-    }
-}
-
-struct Reservation {
-    budget: Arc<Semaphore>,
-    permit: Option<OwnedSemaphorePermit>,
-}
-
-impl Reservation {
-    fn new(budget: Arc<Semaphore>) -> Self {
-        Self {
-            budget,
-            permit: None,
-        }
-    }
-
-    async fn cover(&mut self, bytes: usize) -> Result<(), BodyError> {
-        let held = self
-            .permit
-            .as_ref()
-            .map_or(0, |permit| permit.num_permits());
-        let Some(missing) = bytes.checked_sub(held).filter(|missing| *missing > 0) else {
-            return Ok(());
-        };
-        let missing = u32::try_from(missing).map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-        let more = tokio::time::timeout(
-            BODY_BUDGET_WAIT,
-            Arc::clone(&self.budget).acquire_many_owned(missing),
-        )
-        .await
-        .map_err(|_| {
-            tracing::warn!(bytes, "request body budget exhausted");
-            BodyError::Busy
-        })?
-        .map_err(|error| {
-            tracing::error!(%error, "body budget admission failed");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-        match &mut self.permit {
-            Some(permit) => permit.merge(more),
-            None => self.permit = Some(more),
-        }
-        Ok(())
-    }
-
-    fn hold(self, bytes: Vec<u8>) -> Bytes {
-        Bytes::from_owner(Reserved {
-            bytes,
-            _permit: self.permit,
-        })
-    }
-}
-
-struct Reserved {
-    bytes: Vec<u8>,
-    _permit: Option<OwnedSemaphorePermit>,
-}
-
-impl AsRef<[u8]> for Reserved {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-fn grown_capacity(
-    len: usize,
-    capacity: usize,
-    more: usize,
-    ceiling: usize,
-) -> Result<Option<usize>, StatusCode> {
-    let needed = len + more;
+fn append(bytes: &mut Vec<u8>, more: &[u8], ceiling: usize) -> Result<(), StatusCode> {
+    let needed = bytes.len() + more.len();
     if needed > ceiling {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    Ok((needed > capacity).then(|| (needed * 2).min(ceiling)))
+    if needed > bytes.capacity() {
+        bytes.reserve_exact((needed * 2).min(ceiling) - bytes.len());
+    }
+    bytes.extend_from_slice(more);
+    Ok(())
 }
 
 pub(crate) async fn buffered_body(
-    budget: &Arc<Semaphore>,
     mut body: Body,
     headers: &HeaderMap,
     limit: usize,
-) -> Result<Bytes, BodyError> {
+) -> Result<Bytes, StatusCode> {
     let gzip = match headers.get("content-encoding") {
         None => false,
         Some(value) if value.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
         Some(value) if value.as_bytes().eq_ignore_ascii_case(b"identity") => false,
-        Some(_) => return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into()),
+        Some(_) => return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE),
     };
     let permit = if gzip {
         Some(
@@ -164,40 +75,27 @@ pub(crate) async fn buffered_body(
             .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?,
         None => limit,
     };
-    let mut reservation = Reservation::new(Arc::clone(budget));
     let mut raw = Vec::new();
     while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
         let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
         if let Ok(data) = frame.into_data() {
-            if let Some(capacity) = grown_capacity(raw.len(), raw.capacity(), data.len(), ceiling)?
-            {
-                reservation.cover(capacity).await?;
-                raw.reserve_exact(capacity - raw.len());
-            }
-            raw.extend_from_slice(&data);
+            append(&mut raw, &data, ceiling)?;
         }
     }
-    let raw = reservation.hold(raw);
-    let Some(permit) = permit else {
-        return Ok(raw);
-    };
-    spawn_decoder(std::io::Cursor::new(raw), limit, permit, Arc::clone(budget)).await
+    match permit {
+        Some(permit) => spawn_decoder(std::io::Cursor::new(raw), limit, permit).await,
+        None => Ok(raw.into()),
+    }
 }
 
 async fn spawn_decoder(
     raw: impl Read + Send + 'static,
     limit: usize,
     permit: OwnedSemaphorePermit,
-    budget: Arc<Semaphore>,
-) -> Result<Bytes, BodyError> {
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+) -> Result<Bytes, StatusCode> {
+    memory::blocking(move || {
         let _permit = permit;
-        let mut reservation = Reservation::new(budget);
-        let decoded = decode_gzip(raw, limit, |capacity| {
-            runtime.block_on(reservation.cover(capacity))
-        })?;
-        Ok(reservation.hold(decoded))
+        decode_gzip(raw, limit).map(Bytes::from)
     })
     .await
     .map_err(|error| {
@@ -206,11 +104,7 @@ async fn spawn_decoder(
     })?
 }
 
-fn decode_gzip(
-    raw: impl Read,
-    limit: usize,
-    mut cover: impl FnMut(usize) -> Result<(), BodyError>,
-) -> Result<Vec<u8>, BodyError> {
+fn decode_gzip(raw: impl Read, limit: usize) -> Result<Vec<u8>, StatusCode> {
     // MultiGzDecoder validates every member and its trailer; reading through EOF
     // checks an exact boundary, and output past the limit fails without truncation.
     let mut decoder = flate2::read::MultiGzDecoder::new(raw);
@@ -220,13 +114,9 @@ fn decode_gzip(
         let count = match decoder.read(&mut chunk) {
             Ok(0) => return Ok(out),
             Ok(count) => count,
-            Err(_) => return Err(StatusCode::BAD_REQUEST.into()),
+            Err(_) => return Err(StatusCode::BAD_REQUEST),
         };
-        if let Some(capacity) = grown_capacity(out.len(), out.capacity(), count, limit)? {
-            cover(capacity)?;
-            out.reserve_exact(capacity - out.len());
-        }
-        out.extend_from_slice(&chunk[..count]);
+        append(&mut out, &chunk[..count], limit)?;
     }
 }
 
@@ -256,12 +146,10 @@ async fn library_access(
     let found = state
         .store
         .on(Holder::Account(user))
-        .run(async |conn| {
-            store::library_access(conn, user, context.api_key_id, Some(library)).await
-        })
+        .run(async |conn| store::library_access(conn, user, context.api_key_id, library).await)
         .await
         .map_err(LibraryAccessError::Database)?;
-    found.into_iter().next().ok_or(LibraryAccessError::Missing)
+    found.ok_or(LibraryAccessError::Missing)
 }
 
 fn speaks_an_accepted_protocol(headers: &HeaderMap) -> bool {
@@ -338,6 +226,66 @@ pub(crate) async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
+fn private(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn busy() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, [(RETRY_AFTER, "1")]).into_response()
+}
+
+async fn within_the_total(
+    state: &AppState,
+    route: &Route,
+    holder: Holder,
+    deadline: Instant,
+    request: impl Future<Output = Response>,
+) -> Response {
+    match state
+        .memory
+        .run(holder, route.work, deadline, request)
+        .await
+    {
+        Some(response) => response,
+        None => {
+            tracing::warn!(work = ?route.work, "no memory for a request in time");
+            busy()
+        }
+    }
+}
+
+async fn account_holder(
+    state: &AppState,
+    route: &Route,
+    path: &str,
+    headers: &HeaderMap,
+) -> sqlx::Result<Option<Holder>> {
+    let context = match (route.caller, caller::live(state, headers).await?) {
+        (Caller::OwnKey, Ok((Credential::Key(_), context)))
+        | (Caller::Session | Caller::Admin, Ok((Credential::Session(_), context))) => context,
+        _ => return Ok(None),
+    };
+    let user = context.principal.user_id;
+    let holder = Holder::of(&context);
+    let db = state.store.on(holder);
+    let allowed = match (route.caller, route.needs) {
+        (Caller::Admin, _) => {
+            db.run(async |conn| store::administers(conn, user).await)
+                .await
+        }
+        (_, Needs::Member | Needs::Manager | Needs::Owner) => {
+            let group = path.split('/').nth(3).and_then(GroupId::parse);
+            db.run(async |conn| store::group_allows(conn, user, group, route.needs).await)
+                .await
+        }
+        _ => Ok(true),
+    }?;
+    Ok(allowed.then_some(holder))
+}
+
 pub(crate) async fn gate(
     State((state, route)): State<(AppState, &'static Route)>,
     req: Request,
@@ -348,9 +296,21 @@ pub(crate) async fn gate(
     if route.client && !speaks_an_accepted_protocol(&parts.headers) {
         return too_old();
     }
+    let deadline = Instant::now() + state.store.acquire_timeout();
     let context = match route.caller {
         Caller::Session | Caller::Admin | Caller::OwnKey => {
-            return next.run(Request::from_parts(parts, body)).await;
+            let path = parts.uri.path();
+            let holder = match account_holder(&state, route, path, &parts.headers).await {
+                Ok(holder) => holder,
+                Err(error) => return private(repeatable_error("check a caller", error)),
+            };
+            let request = next.run(Request::from_parts(parts, body));
+            return match holder {
+                Some(holder) => {
+                    private(within_the_total(&state, route, holder, deadline, request).await)
+                }
+                None => request.await,
+            };
         }
         Caller::Open => None,
         Caller::Either => match caller::live(&state, &parts.headers).await {
@@ -362,18 +322,17 @@ pub(crate) async fn gate(
     let session = context
         .as_ref()
         .is_some_and(|context| context.api_key_id.is_none());
-    let private = |mut response: Response| {
+    let private = |response| {
         if session {
+            private(response)
+        } else {
             response
-                .headers_mut()
-                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
-        response
     };
-    let mut writer = None;
+    let holder = context.as_ref().map_or(Holder::Anonymous, Holder::of);
     let mut admitted = None;
-    let mut work = None;
     if let Some(context) = context {
+        let account = context.principal.user_id;
         let access = if route.needs.in_library() {
             match library_access(&state, parts.uri.path(), &context).await {
                 Ok(access) => Some(access),
@@ -386,11 +345,7 @@ pub(crate) async fn gate(
             return private(Refused::Denied.into_response());
         }
         if let Some(access) = access.filter(|_| route.needs.writes()) {
-            match state
-                .admission
-                .admit(context.principal.user_id, access.library_id)
-                .await
-            {
+            match state.admission.admit(account, access.library_id).await {
                 Ok(slot) => admitted = Some(slot),
                 Err(refusal) => {
                     tracing::warn!(
@@ -398,37 +353,31 @@ pub(crate) async fn gate(
                         reason = refusal.reason(),
                         "write admission refused"
                     );
-                    return private(
-                        (StatusCode::SERVICE_UNAVAILABLE, [(RETRY_AFTER, "1")]).into_response(),
-                    );
+                    return private(busy());
                 }
             }
         }
-        writer = access.map(|_| context.principal.user_id);
+        if let Err(failure) = state
+            .translation
+            .admit(route.work, account, deadline, &mut parts.extensions)
+            .await
+        {
+            return private(failed(failure));
+        }
         parts.extensions.insert(context);
     }
 
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body).await {
-        Ok(bytes) => bytes,
-        Err(error) => return private(error.into_response()),
+    let request = async {
+        let bytes = match buffered_body(body, &parts.headers, route.body).await {
+            Ok(bytes) => bytes,
+            Err(status) => return status.into_response(),
+        };
+        parts.headers.remove("content-encoding");
+        parts.headers.remove("content-length");
+        next.run(Request::from_parts(parts, Body::from(bytes)))
+            .await
     };
-    if let Some(account) = writer.filter(|_| admitted.is_some() && !bytes.is_empty()) {
-        let deadline = Instant::now() + state.store.acquire_timeout();
-        let weight = WORK_PER_BODY_BYTE * bytes.len();
-        work = state
-            .write_work
-            .wait_for_weight((), account, weight, deadline)
-            .await;
-        if work.is_none() {
-            tracing::warn!(bytes = bytes.len(), "write work budget exhausted");
-            return private(BodyError::Busy.into_response());
-        }
-    }
-    parts.headers.remove("content-encoding");
-    parts.headers.remove("content-length");
-    let request = Request::from_parts(parts, Body::from(bytes));
-    let response = next.run(request).await;
-    drop(work);
+    let response = within_the_total(&state, route, holder, deadline, request).await;
     drop(admitted);
     private(response)
 }
@@ -436,7 +385,9 @@ pub(crate) async fn gate(
 #[cfg(test)]
 mod decoding_tests {
     use super::*;
+    use crate::http::routes::Work;
     use std::io::Write;
+    use std::time::Duration;
     use tokio::sync::oneshot;
 
     fn gzip(bytes: &[u8]) -> Vec<u8> {
@@ -445,26 +396,24 @@ mod decoding_tests {
         encoder.finish().unwrap()
     }
 
-    fn decode(raw: &[u8], limit: usize) -> Result<Vec<u8>, BodyError> {
-        decode_gzip(raw, limit, |_| Ok(()))
-    }
-
-    fn unbounded() -> Arc<Semaphore> {
-        Arc::new(Semaphore::new(Semaphore::MAX_PERMITS))
-    }
-
     #[test]
     fn exact_decoded_limit_validates_trailer() {
         let raw = gzip(&[b'x'; 64]);
-        assert_eq!(decode(&raw, 64).unwrap().len(), 64);
-        assert_eq!(decode(&raw, 63), Err(StatusCode::PAYLOAD_TOO_LARGE.into()));
+        assert_eq!(decode_gzip(raw.as_slice(), 64).unwrap().len(), 64);
+        assert_eq!(
+            decode_gzip(raw.as_slice(), 63),
+            Err(StatusCode::PAYLOAD_TOO_LARGE)
+        );
         let mut corrupt = raw.clone();
         let trailer = corrupt.len() - 8;
         corrupt[trailer] ^= 1;
-        assert_eq!(decode(&corrupt, 64), Err(StatusCode::BAD_REQUEST.into()));
         assert_eq!(
-            decode(&raw[..raw.len() - 1], 64),
-            Err(StatusCode::BAD_REQUEST.into())
+            decode_gzip(corrupt.as_slice(), 64),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            decode_gzip(&raw[..raw.len() - 1], 64),
+            Err(StatusCode::BAD_REQUEST)
         );
     }
 
@@ -472,53 +421,34 @@ mod decoding_tests {
     fn concatenated_members_share_decoded_bound() {
         let mut raw = gzip(b"first");
         raw.extend(gzip(b"second"));
-        assert_eq!(decode(&raw, 11).unwrap(), b"firstsecond");
-        assert_eq!(decode(&raw, 10), Err(StatusCode::PAYLOAD_TOO_LARGE.into()));
+        assert_eq!(decode_gzip(raw.as_slice(), 11).unwrap(), b"firstsecond");
+        assert_eq!(
+            decode_gzip(raw.as_slice(), 10),
+            Err(StatusCode::PAYLOAD_TOO_LARGE)
+        );
         raw.extend(b"garbage");
-        assert_eq!(decode(&raw, 64), Err(StatusCode::BAD_REQUEST.into()));
+        assert_eq!(
+            decode_gzip(raw.as_slice(), 64),
+            Err(StatusCode::BAD_REQUEST)
+        );
     }
 
     #[tokio::test]
     async fn encoded_limit_distinguishes_boundary_from_overflow() {
         let headers = HeaderMap::new();
         assert_eq!(
-            buffered_body(&unbounded(), Body::from(vec![b'x'; 64]), &headers, 64)
+            buffered_body(Body::from(vec![b'x'; 64]), &headers, 64)
                 .await
                 .unwrap()
                 .len(),
             64
         );
         assert_eq!(
-            buffered_body(&unbounded(), Body::from(vec![b'x'; 65]), &headers, 64)
+            buffered_body(Body::from(vec![b'x'; 65]), &headers, 64)
                 .await
                 .unwrap_err(),
-            StatusCode::PAYLOAD_TOO_LARGE.into()
+            StatusCode::PAYLOAD_TOO_LARGE
         );
-    }
-
-    #[tokio::test]
-    async fn decoded_bytes_hold_the_budget_until_dropped() {
-        let raw = gzip(&[b'x'; 4096]);
-        let mut headers = HeaderMap::new();
-        headers.insert("content-encoding", "gzip".parse().unwrap());
-        let budget = Arc::new(Semaphore::new(raw.len() + 4096));
-        let decoded = buffered_body(&budget, Body::from(raw.clone()), &headers, 4096)
-            .await
-            .unwrap();
-        assert_eq!(decoded.len(), 4096);
-        assert_eq!(budget.available_permits(), raw.len());
-        drop(decoded);
-        assert_eq!(budget.available_permits(), raw.len() + 4096);
-
-        let total = raw.len() + 4095;
-        let short = Arc::new(Semaphore::new(total));
-        assert_eq!(
-            buffered_body(&short, Body::from(raw), &headers, 4096)
-                .await
-                .unwrap_err(),
-            BodyError::Busy
-        );
-        assert_eq!(short.available_permits(), total);
     }
 
     struct HeldReader {
@@ -537,8 +467,16 @@ mod decoding_tests {
         }
     }
 
+    async fn finds_memory(memory: &memory::Memory, wait: Duration) -> Option<Response> {
+        let request = async { StatusCode::OK.into_response() };
+        let deadline = Instant::now() + wait;
+        memory
+            .run(Holder::Anonymous, Work::Small, deadline, request)
+            .await
+    }
+
     #[tokio::test]
-    async fn canceled_request_holds_decoder_permit_until_job_exits() {
+    async fn canceled_request_holds_decoder_permit_and_memory_until_job_exits() {
         let semaphore = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&semaphore).acquire_owned().await.unwrap();
         let (started, running) = oneshot::channel();
@@ -548,7 +486,20 @@ mod decoding_tests {
             started: Some(started),
             release: held,
         };
-        let request = tokio::spawn(spawn_decoder(reader, 64, permit, unbounded()));
+        let memory = Arc::new(memory::Memory::new(Work::Small.reserve()));
+        let request = tokio::spawn({
+            let memory = Arc::clone(&memory);
+            async move {
+                let decoded = async {
+                    let decoded = spawn_decoder(reader, 64, permit).await;
+                    decoded.unwrap().into_response()
+                };
+                let deadline = Instant::now() + Duration::from_secs(3);
+                memory
+                    .run(Holder::Anonymous, Work::Small, deadline, decoded)
+                    .await
+            }
+        });
         tokio::time::timeout(Duration::from_secs(3), running)
             .await
             .unwrap()
@@ -556,7 +507,11 @@ mod decoding_tests {
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
         assert!(Arc::clone(&semaphore).try_acquire_owned().is_err());
+        assert!(finds_memory(&memory, Duration::ZERO).await.is_none());
         release.send(()).unwrap();
+        assert!(finds_memory(&memory, Duration::from_secs(3))
+            .await
+            .is_some());
         let resumed = tokio::time::timeout(
             Duration::from_secs(3),
             Arc::clone(&semaphore).acquire_owned(),
@@ -565,15 +520,10 @@ mod decoding_tests {
         .unwrap()
         .unwrap();
         assert_eq!(
-            spawn_decoder(
-                std::io::Cursor::new(gzip(b"resumed")),
-                64,
-                resumed,
-                unbounded()
-            )
-            .await
-            .unwrap()
-            .as_ref(),
+            spawn_decoder(std::io::Cursor::new(gzip(b"resumed")), 64, resumed)
+                .await
+                .unwrap()
+                .as_ref(),
             b"resumed"
         );
     }

@@ -5,18 +5,20 @@ use sqlx::{PgConnection, Row};
 
 use super::Db;
 use crate::domain::{Digest, Epoch, LibraryId, RecordId, RequestContext, UserId, Uuid};
+use crate::limits::{EXPORT_CELLS, EXPORT_VALUES, LARGE_TEXT, MAX_CELLS_READ};
 use crate::sync::decide::{
     decide, wanted, Cell, Moment, Own, Ready, Remembered, Seen, Shelf, Wanted, Writes,
 };
 use crate::sync::feed::{self, Page};
 use crate::sync::model::{
     Decision, Field, Final, Home, Kind, Millis, Number, Rule, Sent, Stored, CLEANUP_ROWS, KEPT,
-    LARGE_TEXT, PURGED,
+    PURGED,
 };
 
 pub enum Answer<T> {
     Found(T),
     EpochChanged,
+    TooLarge,
     Missing,
 }
 
@@ -61,10 +63,7 @@ async fn library(
         return Ok(None);
     };
     let user = context.principal.user_id;
-    let access = super::library_access(&mut *conn, user, context.api_key_id, Some(library))
-        .await?
-        .into_iter()
-        .next();
+    let access = super::library_access(&mut *conn, user, context.api_key_id, library).await?;
     let Some(access) = access else {
         return Ok(None);
     };
@@ -98,9 +97,11 @@ pub async fn decide_commands(
     let mut seen = Seen::at(Number(state.head));
     let wanted = wanted(sent, home);
     if !wanted.filed.is_empty() {
-        seen.shelve(shelf(&mut tx, id, user, &wanted).await?);
+        seen.shelve(shelf(&mut tx, id, user, &wanted, sent.len()).await?);
     }
-    read(&mut tx, id, &wanted, sent.len(), &mut seen).await?;
+    if !read_all(&mut tx, id, &wanted, sent.len(), &mut seen).await? {
+        return Ok(Answer::TooLarge);
+    }
     let moment = Moment {
         now,
         account: user,
@@ -118,15 +119,16 @@ pub async fn decide_commands(
     }))
 }
 
-fn held(row: &PgRow) -> sqlx::Result<(RecordId, Field, Cell)> {
-    let field: String = row.try_get("field")?;
+fn hold(seen: &mut Seen, row: &PgRow) -> sqlx::Result<()> {
     let cell = Cell {
         home: Home::of(row.try_get("kind")?).ok_or_else(|| unreadable("a kind"))?,
         version: row.try_get("command_id")?,
         number: Number(row.try_get("number")?),
-        value: row.try_get::<Option<String>, _>("value")?.map(Stored::json),
+        value: row.try_get::<Option<&str>, _>("value")?.map(Stored::json),
     };
-    Ok((row.try_get("record_id")?, Field::listed(&field), cell))
+    let field = Field::listed(row.try_get("field")?);
+    seen.hold(row.try_get("record_id")?, field, cell);
+    Ok(())
 }
 
 fn sized(row: &PgRow) -> sqlx::Result<(Digest, u64)> {
@@ -143,6 +145,7 @@ async fn shelf(
     library: LibraryId,
     account: UserId,
     wanted: &Wanted,
+    commands: usize,
 ) -> sqlx::Result<Shelf> {
     let mut shelf = Shelf::default();
     let records: Vec<Uuid> = wanted.filed.iter().map(|id| id.uuid()).collect();
@@ -188,14 +191,19 @@ async fn shelf(
         shelf.elsewhere.insert(digest, size);
     }
     let rows = sqlx::query(
-        "select id, sha256, size from uploads \
-         where account_id = $1 and library_id = $2 and sha256 = any($3) \
-           and finished and clock_timestamp() < expires_at \
-         order by expires_at, id",
+        "select u.id, u.sha256, u.size \
+         from (select distinct unnest($3::text[]) as sha256) as named \
+         cross join lateral ( \
+             select id, sha256, size, expires_at from uploads \
+             where account_id = $1 and library_id = $2 and sha256 = named.sha256 \
+               and finished and clock_timestamp() < expires_at \
+             order by expires_at, id limit $4 \
+         ) u order by u.expires_at, u.id",
     )
     .bind(account)
     .bind(library)
     .bind(&named)
+    .bind(commands as i64)
     .fetch_all(&mut *conn)
     .await?;
     for row in &rows {
@@ -269,13 +277,13 @@ async fn file(conn: &mut PgConnection, library: LibraryId, writes: &Writes) -> s
     Ok(())
 }
 
-async fn read(
+async fn read_all(
     conn: &mut PgConnection,
     library: LibraryId,
     wanted: &Wanted,
     commands: usize,
     seen: &mut Seen,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     if !wanted.commands.is_empty() {
         let ids: Vec<Uuid> = wanted.commands.iter().map(|id| id.uuid()).collect();
         let rows = sqlx::query(
@@ -322,12 +330,14 @@ async fn read(
             .map(|c| c.base.map(|base| base.uuid()))
             .collect();
         let always: Vec<bool> = wanted.cells.iter().map(|c| c.always).collect();
-        let rows = sqlx::query(
+        let bytes: Vec<i32> = wanted.cells.iter().map(|c| c.bytes as i32).collect();
+        sqlx::query(
             "select c.record_id, c.field, c.kind, c.command_id, c.number, \
-                    case when q.always or c.command_id is distinct from q.base \
+                    case when q.always or (c.command_id is distinct from q.base \
+                                           and octet_length(c.value) = q.bytes) \
                          then c.value end as value \
-             from unnest($2::uuid[], $3::text[], $4::uuid[], $5::bool[]) \
-                  as q(record_id, field, base, always) \
+             from unnest($2::uuid[], $3::text[], $4::uuid[], $5::bool[], $6::int[]) \
+                  as q(record_id, field, base, always, bytes) \
              join cells c on c.library_id = $1 and c.record_id = q.record_id \
                          and c.field = q.field",
         )
@@ -336,16 +346,14 @@ async fn read(
         .bind(&fields)
         .bind(&bases)
         .bind(&always)
+        .bind(&bytes)
+        .try_map(|row| hold(seen, &row))
         .fetch_all(&mut *conn)
         .await?;
-        for row in &rows {
-            let (record, field, cell) = held(row)?;
-            seen.hold(record, field, cell);
-        }
     }
     if !wanted.above.is_empty() {
         let parents: Vec<Uuid> = wanted.above.iter().map(|id| id.uuid()).collect();
-        let rows = sqlx::query(
+        let read = sqlx::query(
             "with recursive up as ( \
                  select c.record_id, c.field, c.kind, c.command_id, c.number, c.value \
                  from cells c \
@@ -354,34 +362,41 @@ async fn read(
                  select c.record_id, c.field, c.kind, c.command_id, c.number, c.value \
                  from up join cells c on c.library_id = $1 and c.field = 'parent' \
                       and c.record_id = nullif(trim(both '\"' from up.value), 'null')::uuid \
-             ) select record_id, field, kind, command_id, number, value from up",
+             ) select record_id, field, kind, command_id, number, value from up limit $3",
         )
         .bind(library)
         .bind(&parents)
+        .bind(MAX_CELLS_READ as i64 + 1)
+        .try_map(|row| hold(seen, &row))
         .fetch_all(&mut *conn)
         .await?;
-        for row in &rows {
-            let (record, field, cell) = held(row)?;
-            seen.hold(record, field, cell);
+        if read.len() > MAX_CELLS_READ {
+            return Ok(false);
         }
     }
     if !wanted.whole.is_empty() {
         let records: Vec<Uuid> = wanted.whole.iter().map(|id| id.uuid()).collect();
-        let inside: Vec<String> = wanted
+        let parents: Vec<Stored> = wanted
             .whole
             .iter()
-            .map(|id| Stored::parent(Some(*id)).into_string())
+            .map(|id| Stored::parent(Some(*id)))
             .collect();
-        let rows = sqlx::query(
+        let inside: Vec<&str> = parents.iter().map(Stored::as_str).collect();
+        let read = sqlx::query(
             "select record_id, field, kind, command_id, number, \
                     case when field in ('purged', 'parent') then value end as value \
-             from cells where library_id = $1 and record_id = any($2)",
+             from cells where library_id = $1 and record_id = any($2) limit $3",
         )
         .bind(library)
         .bind(&records)
+        .bind(MAX_CELLS_READ as i64 + 1)
+        .try_map(|row| hold(seen, &row))
         .fetch_all(&mut *conn)
         .await?;
-        let children = sqlx::query(
+        if read.len() > MAX_CELLS_READ {
+            return Ok(false);
+        }
+        sqlx::query(
             "select c.record_id, c.field, c.kind, c.command_id, c.number, c.value \
              from unnest($2::text[]) as t(parent) \
              cross join lateral ( \
@@ -393,14 +408,11 @@ async fn read(
         .bind(library)
         .bind(&inside)
         .bind(commands as i64 + 1)
+        .try_map(|row| hold(seen, &row))
         .fetch_all(&mut *conn)
         .await?;
-        for row in rows.iter().chain(&children) {
-            let (record, field, cell) = held(row)?;
-            seen.hold(record, field, cell);
-        }
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn write(
@@ -542,7 +554,6 @@ pub async fn read_page(
     if state.epoch != epoch {
         return Ok(Answer::EpochChanged);
     }
-    let mut page = Page::after(after, state.head);
     sqlx::query(
         "declare feed no scroll cursor for \
          select number, record_id, kind, command_id, account_id, changed_ms, field, \
@@ -558,32 +569,32 @@ pub async fn read_page(
     .bind(LARGE_TEXT as i32)
     .execute(&mut *tx)
     .await?;
-    'page: loop {
-        let rows = sqlx::query("fetch 512 from feed")
+    let mut page = Page::after(state.epoch, after, state.head);
+    loop {
+        let taken = sqlx::query("fetch 512 from feed")
+            .try_map(|row| take(&mut page, &row))
             .fetch_all(&mut *tx)
             .await?;
-        if rows.is_empty() {
+        if taken.last() != Some(&true) {
             break;
-        }
-        for row in &rows {
-            let row = feed::Row {
-                number: row.try_get("number")?,
-                record: row.try_get("record_id")?,
-                home: Home::of(row.try_get("kind")?).ok_or_else(|| unreadable("a kind"))?,
-                command: row.try_get("command_id")?,
-                account: row.try_get("account_id")?,
-                changed: Millis(row.try_get("changed_ms")?),
-                field: row.try_get("field")?,
-                value: row.try_get("value")?,
-            };
-            if !page.take(row) {
-                break 'page;
-            }
         }
     }
     tx.commit().await?;
     let now = Millis::clock().never_before(state.time);
-    Ok(Answer::Found((now, page.body(state.epoch))))
+    Ok(Answer::Found((now, page.body())))
+}
+
+fn take(page: &mut Page, row: &PgRow) -> sqlx::Result<bool> {
+    Ok(page.take(&feed::Row {
+        number: row.try_get("number")?,
+        record: row.try_get("record_id")?,
+        home: Home::of(row.try_get("kind")?).ok_or_else(|| unreadable("a kind"))?,
+        command: row.try_get("command_id")?,
+        account: row.try_get("account_id")?,
+        changed: Millis(row.try_get("changed_ms")?),
+        field: row.try_get("field")?,
+        value: row.try_get("value")?,
+    }))
 }
 
 pub async fn read_note_text(
@@ -610,11 +621,11 @@ pub async fn read_note_text(
     };
     let version: crate::domain::CommandId = row.try_get("command_id")?;
     let number: i64 = row.try_get("number")?;
-    let text: String = row.try_get("value")?;
+    let text: &str = row.try_get("value")?;
     let now = Millis::clock().never_before(state.time);
     Ok(Answer::Found((
         now,
-        feed::note_text(state.epoch, version, number, &text),
+        feed::note_text(state.epoch, version, number, text),
     )))
 }
 
@@ -629,7 +640,6 @@ pub async fn read_items(
     id: LibraryId,
     context: &RequestContext,
     records: &[RecordId],
-    most: i64,
 ) -> sqlx::Result<Items> {
     let mut tx = snapshot(db).await?;
     if library(&mut tx, id, context, "").await?.is_none() {
@@ -637,35 +647,36 @@ pub async fn read_items(
     }
     let ids: Vec<Uuid> = records.iter().map(|record| record.uuid()).collect();
     let items = Home::Record(Kind::Item).code();
-    let bytes: i64 = sqlx::query_scalar(
-        "select coalesce(sum(octet_length(value)), 0)::bigint from cells \
-         where library_id = $1 and record_id = any($2) and kind = $3",
+    let (bytes, count): (i64, i64) = sqlx::query_as(
+        "select coalesce(sum(octet_length(field) + octet_length(value)), 0)::bigint, count(*) \
+         from cells where library_id = $1 and record_id = any($2) and kind = $3",
     )
     .bind(id)
     .bind(&ids)
     .bind(items)
     .fetch_one(&mut *tx)
     .await?;
-    if bytes > most {
+    if bytes > EXPORT_VALUES as i64 || count > EXPORT_CELLS as i64 {
         return Ok(Items::TooLarge);
     }
-    let rows = sqlx::query(
+    let mut cells: HashMap<RecordId, Vec<(String, String)>> = HashMap::new();
+    sqlx::query(
         "select record_id, field, value from cells \
          where library_id = $1 and record_id = any($2) and kind = $3",
     )
     .bind(id)
     .bind(&ids)
     .bind(items)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let mut cells: HashMap<RecordId, Vec<(String, String)>> = HashMap::new();
-    for row in &rows {
+    .try_map(|row: PgRow| {
         cells
             .entry(row.try_get("record_id")?)
             .or_default()
             .push((row.try_get("field")?, row.try_get("value")?));
-    }
+        Ok(())
+    })
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
     let live = Stored::flag(false);
     Ok(Items::Found(
         records

@@ -104,10 +104,10 @@ with subtest("only the user of xotero connects to the sockets"):
 with subtest("the settings of the two processes are in force"):
     shown = machine.succeed(
         "systemctl show xotero-translation-files.service "
-        "-p PrivateNetwork -p DynamicUser -p ActiveState"
+        "-p PrivateNetwork -p DynamicUser -p MemoryMax -p ActiveState"
     )
     assert "PrivateNetwork=yes" in shown and "DynamicUser=yes" in shown, shown
-    assert "ActiveState=active" in shown, shown
+    assert "MemoryMax=1073741824" in shown and "ActiveState=active" in shown, shown
     shown = machine.succeed(
         "systemctl show xotero-translation-lookup.service "
         "-p PrivateNetwork -p DynamicUser -p IPAddressDeny -p ActiveState"

@@ -3001,6 +3001,7 @@ dependencies = [
 name = "xotero-integration"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "hmac",
  "libc",
  "md-5",

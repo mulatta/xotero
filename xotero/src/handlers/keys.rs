@@ -5,10 +5,10 @@ use axum::{
     Json,
 };
 
-use super::caller::{self, digest, holder, private, Refused};
+use super::caller::{self, digest, holder, listed, private, Refused};
 use crate::domain::{AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, UserId};
 use crate::error::database_failure;
-use crate::http::middleware::{buffered_body, row, BodyError};
+use crate::http::middleware::{buffered_body, row};
 use crate::store::{Db, KeyRecord};
 use crate::{store, AppState};
 
@@ -108,7 +108,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     };
     match action {
         KeyAction::List => match guard.list().await {
-            Ok(Some(keys)) => Json(keys).into_response(),
+            Ok(Some(keys)) => listed(keys),
             Ok(None) => StatusCode::NOT_FOUND.into_response(),
             Err(error) => database_failure(&error, failure),
         },
@@ -121,14 +121,9 @@ async fn handle(state: &AppState, request: Request) -> Response {
             if let Err(error) = guard.admit().await {
                 return database_failure(&error, failure);
             }
-            let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body)
-                .await
-            {
+            let bytes = match buffered_body(body, &parts.headers, route.body).await {
                 Ok(bytes) => bytes,
-                Err(BodyError::Rejected(status)) => {
-                    return denied(db, &audit, action, target, status).await
-                }
-                Err(busy) => return busy.into_response(),
+                Err(status) => return denied(db, &audit, action, target, status).await,
             };
             let input: CreateKey = match serde_json::from_slice::<CreateKey>(&bytes) {
                 Ok(input) if input.valid(time::OffsetDateTime::now_utc()) => input,

@@ -132,8 +132,8 @@ let
   // lib.optionalAttrs (cfg.databasePoolAcquireTimeoutSeconds != null) {
     XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS = toString cfg.databasePoolAcquireTimeoutSeconds;
   }
-  // lib.optionalAttrs (cfg.requestBodyBudgetBytes != null) {
-    XOTERO_REQUEST_BODY_BUDGET_BYTES = toString cfg.requestBodyBudgetBytes;
+  // lib.optionalAttrs (cfg.memoryBytes != null) {
+    XOTERO_MEMORY_BYTES = toString cfg.memoryBytes;
   }
   // lib.optionalAttrs (cfg.databaseStatementTimeoutSeconds != null) {
     XOTERO_DB_STATEMENT_TIMEOUT_SECONDS = toString cfg.databaseStatementTimeoutSeconds;
@@ -311,10 +311,19 @@ in
       description = "Maximum seconds to acquire a connection from the server PostgreSQL pool. Null uses the server default of 30.";
     };
 
-    requestBodyBudgetBytes = lib.mkOption {
-      type = lib.types.nullOr (lib.types.ints.between 536870912 2305843009213693951);
+    memoryBytes = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
       default = null;
-      description = "Bytes of request bodies the server buffers at once across all requests. A body that cannot fit within 2 seconds answers 503. Must hold the largest body of 256 MiB and its gzip-decoded copy, 512 MiB in all. Null uses the server default of 1 GiB.";
+      example = 1073741824;
+      description = ''
+        Bytes of resident memory that the server stays below. Each request
+        takes the measured memory of its kind of work from this total and
+        waits in turns by account while too little is free. The server refuses
+        to start, and names the numbers, when the total does not hold the idle
+        server, every connection of the pool and the largest request. The
+        translation processes and PostgreSQL are not part of it. Null uses the
+        server default of 512 MiB.
+      '';
     };
 
     databaseStatementTimeoutSeconds = lib.mkOption {
@@ -452,6 +461,7 @@ in
         ExecStart = "${utils.escapeSystemdExecArg (lib.getExe cfg.package)} serve";
         Restart = "on-failure";
         RestartPreventExitStatus = [ 78 ];
+        LimitNOFILE = 1024;
       };
     };
 
@@ -524,6 +534,7 @@ in
       environment = translationEnvironment;
       serviceConfig = translationServiceConfig // {
         PrivateNetwork = true;
+        MemoryMax = "1G";
         IPAddressDeny = "any";
         InaccessiblePaths = translationServiceConfig.InaccessiblePaths ++ [
           "-/run/nscd"

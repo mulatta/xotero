@@ -1,6 +1,6 @@
 use axum::{
     http::{
-        header::{CACHE_CONTROL, WWW_AUTHENTICATE},
+        header::{CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE},
         HeaderMap, HeaderValue, StatusCode,
     },
     response::{IntoResponse, Response},
@@ -12,7 +12,7 @@ use crate::domain::{Access, AccessToken, RequestContext, TokenKind};
 use crate::error::Problem;
 use crate::http::headers::singleton;
 use crate::http::log::authenticated;
-use crate::store::{self, Holder};
+use crate::store::{self, Holder, Listing};
 use crate::AppState;
 
 pub(crate) const INVALID_TOKEN: &str = r#"Bearer error="invalid_token""#;
@@ -153,4 +153,11 @@ pub(crate) fn private(mut response: Response) -> Response {
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+pub(crate) fn listed(listing: Listing) -> Response {
+    match listing.into_text() {
+        Some(text) => ([(CONTENT_TYPE, "application/json")], text).into_response(),
+        None => StatusCode::INSUFFICIENT_STORAGE.into_response(),
+    }
 }

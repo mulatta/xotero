@@ -1,7 +1,8 @@
-use serde_json::{json, Value};
-use sqlx::Row;
+use serde_json::json;
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row};
 
-use super::{Db, Tx};
+use super::{Db, Listing, Tx};
 
 use super::audit::{append_admin, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
@@ -61,12 +62,7 @@ pub(super) async fn admin_guard_with_key(
     if let Err(denial) = candidate.validate(&mut tx, caller, audit).await? {
         return Ok(Err(denial));
     }
-    let role: bool =
-        sqlx::query_scalar("select exists(select 1 from instance_admins where user_id=$1)")
-            .bind(candidate.user())
-            .fetch_one(&mut *tx)
-            .await?;
-    if !role {
+    if !administers(&mut tx, candidate.user()).await? {
         return Ok(Err(AdminDenial::Unauthorized));
     }
     Ok(Ok(AdminGuard {
@@ -75,6 +71,13 @@ pub(super) async fn admin_guard_with_key(
         audit: audit.clone(),
         target_key_locked,
     }))
+}
+
+pub async fn administers(conn: &mut PgConnection, user: UserId) -> sqlx::Result<bool> {
+    sqlx::query_scalar("select exists(select 1 from instance_admins where user_id=$1)")
+        .bind(user)
+        .fetch_one(conn)
+        .await
 }
 
 pub enum AdminMutation {
@@ -111,32 +114,31 @@ impl AdminGuard {
         self.tx.commit().await
     }
 
-    pub async fn list(mut self) -> sqlx::Result<Value> {
-        let rows = sqlx::query(
+    pub async fn list(mut self) -> sqlx::Result<Listing> {
+        let mut users = Listing::new();
+        sqlx::query(
             "select u.id,u.username,u.display_name,u.disabled_at is not null as disabled, \
              p.library_id,exists(select 1 from instance_admins a where a.user_id=u.id) as admin \
              from users u left join personal_libraries p on p.user_id=u.id \
              order by u.created_at,u.id",
         )
+        .try_map(|row: PgRow| {
+            users.add(&json!({
+                "userID":row.get::<UserId,_>("id"),
+                "libraryID":row.get::<Option<crate::domain::LibraryId>,_>("library_id"),
+                "username":row.get::<String,_>("username"),
+                "displayName":row.get::<String,_>("display_name"),
+                "disabled":row.get::<bool,_>("disabled"),
+                "instanceAdmin":row.get::<bool,_>("admin"),
+            }));
+            Ok(())
+        })
         .fetch_all(&mut *self.tx)
         .await?;
-        let users: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                json!({
-                    "userID":row.get::<UserId,_>("id"),
-                    "libraryID":row.get::<Option<crate::domain::LibraryId>,_>("library_id"),
-                    "username":row.get::<String,_>("username"),
-                    "displayName":row.get::<String,_>("display_name"),
-                    "disabled":row.get::<bool,_>("disabled"),
-                    "instanceAdmin":row.get::<bool,_>("admin"),
-                })
-            })
-            .collect();
         self.audit(None, AdminAction::List, AuditOutcome::Success)
             .await?;
         self.tx.commit().await?;
-        Ok(json!(users))
+        Ok(users)
     }
 
     async fn audit(

@@ -21,7 +21,7 @@ use crate::error::{database_failure, Problem};
 use crate::http::headers::singleton;
 use crate::http::routes::{self, Id};
 use crate::store::{self, Holder, Pair, Renewal};
-use crate::{password, AppState};
+use crate::{memory, password, AppState};
 
 pub(crate) const ACCEPT_PATH: &str = routes::path(Id::AcceptPage);
 const DEVICE_COOKIE: &str = "xotero_device";
@@ -176,13 +176,13 @@ impl Verifier {
     }
 
     pub(crate) async fn matches(&self, candidate: String, stored: Option<String>) -> bool {
-        tokio::task::spawn_blocking(move || password::matches(&candidate, stored.as_deref()))
+        memory::blocking(move || password::matches(&candidate, stored.as_deref()))
             .await
             .unwrap_or(false)
     }
 
     pub(crate) async fn hash(self, password: password::Password) -> Option<password::PasswordHash> {
-        tokio::task::spawn_blocking(move || password::hash(&password).ok())
+        memory::blocking(move || password::hash(&password).ok())
             .await
             .ok()
             .flatten()

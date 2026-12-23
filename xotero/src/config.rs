@@ -1,3 +1,4 @@
+use crate::limits::MIB;
 use crate::s3;
 
 #[derive(Clone)]
@@ -9,7 +10,7 @@ pub(crate) struct Config {
     pub(crate) database_pool: DatabasePool,
     pub(crate) s3: s3::Config,
     pub(crate) upload_timeout: std::time::Duration,
-    pub(crate) request_body_budget: usize,
+    pub(crate) memory_room: usize,
     pub(crate) send_stall_timeout: std::time::Duration,
     pub(crate) translation: Translation,
 }
@@ -60,6 +61,7 @@ impl Default for DatabasePool {
     }
 }
 
+const DEFAULT_MEMORY: usize = 512 * MIB;
 const POSTGRES_MAX_TIMEOUT_SECONDS: u32 = i32::MAX as u32 / 1000;
 
 impl DatabasePool {
@@ -96,6 +98,13 @@ impl DatabasePool {
             .acquire_timeout(std::time::Duration::from_secs(u64::from(
                 self.acquire_timeout_seconds,
             )))
+            .after_release(|connection, _| {
+                Box::pin(async move {
+                    sqlx::Connection::flush(connection).await?;
+                    sqlx::Connection::shrink_buffers(connection);
+                    Ok(true)
+                })
+            })
             .after_connect(move |connection, _| {
                 let deadlines = deadlines.clone();
                 Box::pin(async move {
@@ -149,18 +158,19 @@ impl Config {
             Err(std::env::VarError::NotPresent) => Vec::new(),
             Err(_) => panic!("invalid XOTERO_UI_ORIGINS"),
         };
+        let database_pool = DatabasePool::from_env();
         Self {
             api_origin,
             ui_origins,
             bind,
             database_url: database_url(),
-            database_pool: DatabasePool::from_env(),
+            memory_room: memory_room(&database_pool),
+            database_pool,
             s3: load_s3(),
             upload_timeout: std::time::Duration::from_secs(positive_env(
                 "XOTERO_UPLOAD_TIMEOUT",
                 300,
             )),
-            request_body_budget: request_body_budget(),
             send_stall_timeout: std::time::Duration::from_secs(positive_env(
                 "XOTERO_SEND_STALL_TIMEOUT_SECONDS",
                 300,
@@ -192,16 +202,12 @@ fn socket_path(value: &str) -> Option<std::path::PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-fn request_body_budget() -> usize {
-    let name = "XOTERO_REQUEST_BODY_BUDGET_BYTES";
-    let bytes = positive_env(name, 1024 * 1024 * 1024);
-    let body_and_decoded = 2 * crate::http::middleware::MAX_BODY;
-    assert!(
-        (body_and_decoded..=tokio::sync::Semaphore::MAX_PERMITS).contains(&bytes),
-        "{name} must be from {body_and_decoded} to {} bytes",
-        tokio::sync::Semaphore::MAX_PERMITS
-    );
-    bytes
+fn memory_room(pool: &DatabasePool) -> usize {
+    let total = positive_env("XOTERO_MEMORY_BYTES", DEFAULT_MEMORY);
+    crate::memory::room(total, pool.max_connections as usize).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(78);
+    })
 }
 
 pub(crate) fn database_url() -> String {
@@ -496,8 +502,7 @@ mod tests {
         if std::env::var_os("XOTERO_CONFIG_TEST").is_none() {
             return;
         }
-        DatabasePool::from_env();
-        request_body_budget();
+        memory_room(&DatabasePool::from_env());
         positive_env::<usize>("XOTERO_UPLOAD_TIMEOUT", 1);
     }
 
@@ -541,16 +546,19 @@ mod tests {
     }
 
     #[test]
-    fn request_body_budget_holds_the_largest_body_and_its_decoded_copy() {
-        let name = "XOTERO_REQUEST_BODY_BUDGET_BYTES";
-        let floor = 2 * crate::http::middleware::MAX_BODY;
-        let below = (floor - 1).to_string();
-        let above = (tokio::sync::Semaphore::MAX_PERMITS + 1).to_string();
-        for value in ["0", "-1", "", "invalid", below.as_str(), above.as_str()] {
+    fn the_total_covers_the_idle_server_the_pool_and_the_largest_request() {
+        let name = "XOTERO_MEMORY_BYTES";
+        let least =
+            crate::limits::IDLE + 10 * crate::limits::CONNECTION + crate::memory::largest_reserve();
+        for value in ["0", "-1", "", "invalid"] {
             let result = environment_child(Some((name, value.as_ref())));
             assert!(!result.status.success(), "{name} accepted {value:?}");
         }
-        assert!(environment_child(Some((name, floor.to_string().as_ref())))
+        let refused = environment_child(Some((name, (least - 1).to_string().as_ref())));
+        assert_eq!(refused.status.code(), Some(78));
+        let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(message.contains(&least.to_string()), "{message}");
+        assert!(environment_child(Some((name, least.to_string().as_ref())))
             .status
             .success());
     }

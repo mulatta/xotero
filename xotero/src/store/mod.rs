@@ -13,10 +13,11 @@ mod identity;
 mod invitations;
 mod keys;
 mod libraries;
+mod listing;
 mod restored;
 mod retirements;
 mod sync;
-pub use admin::{admin_audit, admin_guard, deny_admin, AdminMutation, AdminResult};
+pub use admin::{admin_audit, admin_guard, administers, deny_admin, AdminMutation, AdminResult};
 pub use auth::{
     authenticate_access_token, authorize_login, change_password, deliver_copy_order, exchange_code,
     listed_sessions, logout_session, password_changed_at, password_login, refresh_session,
@@ -31,7 +32,7 @@ pub use files::{
     ask_upload, finish_upload, held_file, pending_upload, put_text, search_text, Asked, Found,
     Held, Pending, Texted,
 };
-pub use group_management::{deny_group, group_guard, GroupDenial};
+pub use group_management::{deny_group, group_allows, group_guard, GroupDenial};
 pub use handle::{Db, Holder, Store, Tx};
 pub use identity::{
     administrator_initialized, authenticate_api_key, initialize_administrator, set_password,
@@ -39,7 +40,8 @@ pub use identity::{
 };
 pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard, KeyRecord};
-pub use libraries::library_access;
+pub use libraries::{each_library, library_access};
+pub use listing::Listing;
 pub use restored::{
     end_access, forget_uploads, mark_files, queue_unnamed, roles, stored_files, Roles,
 };

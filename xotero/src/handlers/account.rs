@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::auth::{busy, failure, presented_device, Verifier};
-use super::caller::{private, session, Refused};
+use super::caller::{listed, private, session, Refused};
 use crate::domain::{AccessToken, SessionId};
 use crate::http::middleware::{buffered_body, row};
 use crate::password::Password;
@@ -67,7 +67,7 @@ pub(crate) async fn sessions(State(state): State<AppState>, headers: HeaderMap) 
         Ok(Err(refused)) => refused.into_response(),
         Ok(Ok(token)) => match store::listed_sessions(state.store.on(holder(&token)), &token).await
         {
-            Ok(Some(sessions)) => Json(sessions).into_response(),
+            Ok(Some(sessions)) => listed(sessions),
             Ok(None) => Refused::Dead.into_response(),
             Err(error) => failure("list sessions", &error),
         },
@@ -153,7 +153,7 @@ async fn change(state: &AppState, request: Request) -> Response {
         Err(error) => return failure("authenticate session", &error),
     };
     let db = state.store.on(holder(&token));
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body).await {
+    let bytes = match buffered_body(body, &parts.headers, route.body).await {
         Ok(bytes) => bytes,
         Err(refusal) => return refusal.into_response(),
     };

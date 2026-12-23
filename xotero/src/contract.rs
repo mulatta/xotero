@@ -7,14 +7,14 @@ use crate::domain::{CommandId, CreateKey, Epoch, KeyLibrary, RecordId, UserId};
 use crate::error::Problem;
 use crate::handlers::{account, auth, files, keys, libraries, sync, translation};
 use crate::http::routes::{Caller, Id, Method, CLIENT_HEADER, OLDEST_CLIENT, ROUTES};
-use crate::store;
 use crate::sync::feed::{self, Page, Row};
 use crate::sync::model::{self, Creator, Field, Home, Kind, Millis, Rule};
 use crate::sync::parse::tests::{batch_keys, known_keys, one};
 use crate::sync::parse::COMMANDS;
 use crate::sync::schema::{self, Form, CREATOR_ROLES, ITEM_TYPES};
-use crate::translation::client::{Format, EXPORT_RECORDS};
+use crate::translation::client::Format;
 use crate::translation::zotero::{self, Refusal};
+use crate::{limits, store};
 
 const RECORD: &str = "0193a1b2-0000-7000-8000-000000000001";
 const OTHER: &str = "0193a1b2-0000-7000-8000-000000000002";
@@ -98,7 +98,7 @@ impl Key {
             Self::Flag => vec![json!(true), json!(false)],
             Self::Color => vec![json!("#ff8800"), Json::Null],
             Self::Sha256 | Self::Digest => vec![json!("ab".repeat(32))],
-            Self::Size => vec![json!(1), json!(model::MAX_FILE)],
+            Self::Size => vec![json!(1), json!(limits::MAX_FILE)],
             Self::Base => vec![json!(COMMAND), Json::Null],
         }
     }
@@ -672,30 +672,30 @@ fn cells() -> String {
 }
 
 fn limits() -> String {
-    let limits = [
-        ("commands", model::MAX_COMMANDS as i64),
-        ("namesAndCells", model::MAX_NAMES_AND_CELLS as i64),
-        ("textBytes", model::MAX_VALUE as i64),
-        ("noteTextBytes", model::MAX_NOTE as i64),
-        ("creators", model::MAX_CREATORS as i64),
-        ("creatorsBytes", model::MAX_CREATORS_BYTES as i64),
-        ("values", model::MAX_COMMAND_CELLS as i64),
-        ("valuesBytes", model::MAX_COMMAND_BYTES as i64),
-        ("nameBytes", model::MAX_NAME as i64),
-        ("contentTypeBytes", model::MAX_CONTENT_TYPE as i64),
-        ("fileBytes", model::MAX_FILE as i64),
-        ("pageEntries", model::PAGE_ENTRIES as i64),
-        ("pageBytes", model::PAGE_BYTES as i64),
-        ("largeTextBytes", model::LARGE_TEXT as i64),
+    let values = [
+        ("commands", limits::MAX_COMMANDS as i64),
+        ("namesAndCells", limits::MAX_NAMES_AND_CELLS as i64),
+        ("textBytes", limits::MAX_VALUE as i64),
+        ("noteTextBytes", limits::MAX_NOTE as i64),
+        ("creators", limits::MAX_CREATORS as i64),
+        ("creatorsBytes", limits::MAX_CREATORS_BYTES as i64),
+        ("values", limits::MAX_COMMAND_CELLS as i64),
+        ("valuesBytes", limits::MAX_COMMAND_BYTES as i64),
+        ("nameBytes", limits::MAX_NAME as i64),
+        ("contentTypeBytes", limits::MAX_CONTENT_TYPE as i64),
+        ("fileBytes", limits::MAX_FILE as i64),
+        ("pageEntries", limits::PAGE_ENTRIES as i64),
+        ("pageBytes", limits::PAGE_BYTES as i64),
+        ("largeTextBytes", limits::LARGE_TEXT as i64),
         ("validMillis", model::VALID),
         ("aheadMillis", model::AHEAD),
         ("keptMillis", model::KEPT),
-        ("searchBytes", files::MAX_QUERY as i64),
-        ("searchResults", files::MAX_RESULTS as i64),
-        ("exportRecords", EXPORT_RECORDS as i64),
+        ("searchBytes", limits::MAX_QUERY as i64),
+        ("searchResults", limits::MAX_RESULTS as i64),
+        ("exportRecords", limits::EXPORT_RECORDS as i64),
     ];
     let mut out = String::from("export const limits = {\n");
-    for (name, value) in limits {
+    for (name, value) in values {
         let _ = writeln!(out, "  {name}: {value},");
     }
     out + "} as const;\n"
@@ -907,26 +907,31 @@ fn reads<T: serde::de::DeserializeOwned + serde::Serialize>(sent: &str) {
 
 #[test]
 fn the_types_describe_a_page_that_the_server_wrote() {
-    let row = |number, home, field: Field, value: Option<&str>| Row {
+    let row = |number, home, field, value| Row {
         number,
         record: RecordId::parse(RECORD).expect("a record"),
         home,
         command: CommandId::parse(COMMAND).expect("a command"),
         account: UserId::parse(ACCOUNT).expect("an account"),
         changed: Millis(1_800_000_000_123),
-        field: field.as_str().to_owned(),
-        value: value.map(str::to_owned),
+        field,
+        value,
     };
     let note = Home::Record(Kind::Note);
-    let mut page = Page::after(0, 9);
+    let [purged, text, color] = [
+        Field::listed(model::PURGED),
+        Field::listed(model::TEXT),
+        Field::color("to read"),
+    ];
+    let mut page = Page::after(Epoch::parse(EPOCH).expect("an epoch"), 0, 9);
     for row in [
-        row(1, note, Field::listed(model::PURGED), Some("false")),
-        row(1, note, Field::listed(model::TEXT), None),
-        row(2, Home::Library, Field::color("to read"), Some("null")),
+        row(1, note, purged.as_str(), Some("false")),
+        row(1, note, text.as_str(), None),
+        row(2, Home::Library, color.as_str(), Some("null")),
     ] {
-        assert!(page.take(row));
+        assert!(page.take(&row));
     }
-    reads::<SentPage>(&page.body(Epoch::parse(EPOCH).expect("an epoch")));
+    reads::<SentPage>(&page.body());
 }
 
 #[test]
@@ -953,7 +958,7 @@ fn the_types_describe_found_items() {
         {"itemType": "note", "parentItem": "A", "note": "<p>A note</p>"}
     ]);
     let items = zotero::parse(found.to_string().as_bytes()).expect("items");
-    reads::<FoundItems>(&zotero::answer(&items));
+    reads::<FoundItems>(&zotero::answer(items));
 }
 
 #[test]

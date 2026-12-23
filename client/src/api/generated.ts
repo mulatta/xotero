@@ -262,10 +262,10 @@ export type TranslationRule = "status" | "broken" | "size" | "json" | "shape" | 
 export type Problem = { "code": "malformed" } | { "code": "epoch_changed" } | { "code": "denied" } | { "code": "client_too_old", lowest: number, } | { "code": "delete_copy" } | { "code": "file_too_large" } | { "code": "not_uploaded" } | { "code": "file_missing" } | { "code": "file_changed" } | { "code": "too_many_words" } | { "code": "text_too_slow" } | { "code": "identifier" } | { "code": "translation_missing" } | { "code": "translation_busy" } | { "code": "translation_slow" } | { "code": "translation_refused", rule: TranslationRule, };
 
 export const routes = {
-  login: { method: "POST", path: "/v1/auth/login", signed: false, sends: "json", answers: "json", bytes: 1048576 },
-  refresh: { method: "POST", path: "/v1/auth/refresh", signed: false, sends: "json", answers: "json", bytes: 1048576 },
-  logout: { method: "POST", path: "/v1/auth/logout", signed: false, sends: "json", answers: null, bytes: 1048576 },
-  token: { method: "POST", path: "/v1/auth/token", signed: false, sends: "form", answers: "json", bytes: 1048576 },
+  login: { method: "POST", path: "/v1/auth/login", signed: false, sends: "json", answers: "json", bytes: 65536 },
+  refresh: { method: "POST", path: "/v1/auth/refresh", signed: false, sends: "json", answers: "json", bytes: 65536 },
+  logout: { method: "POST", path: "/v1/auth/logout", signed: false, sends: "json", answers: null, bytes: 65536 },
+  token: { method: "POST", path: "/v1/auth/token", signed: false, sends: "form", answers: "json", bytes: 65536 },
   libraries: { method: "GET", path: "/v1/libraries", signed: true, sends: null, answers: "json", bytes: 0 },
   commands: { method: "POST", path: "/v1/libraries/{library}/commands", signed: true, sends: "json", answers: "json", bytes: 16777216 },
   changes: { method: "GET", path: "/v1/libraries/{library}/changes", signed: true, sends: null, answers: "json", bytes: 0 },
@@ -284,7 +284,7 @@ export const routes = {
   password: { method: "GET", path: "/v1/me/password", signed: true, sends: null, answers: "json", bytes: 0 },
   changePassword: { method: "POST", path: "/v1/me/password", signed: true, sends: "json", answers: null, bytes: 16384 },
   keys: { method: "GET", path: "/v1/me/keys", signed: true, sends: null, answers: "json", bytes: 0 },
-  createKey: { method: "POST", path: "/v1/me/keys", signed: true, sends: "json", answers: "json", bytes: 1048576 },
+  createKey: { method: "POST", path: "/v1/me/keys", signed: true, sends: "json", answers: "json", bytes: 65536 },
   revokeKey: { method: "DELETE", path: "/v1/me/keys/{id}", signed: true, sends: null, answers: null, bytes: 0 },
 } as const;
 

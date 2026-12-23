@@ -12,13 +12,11 @@ use super::sync::malformed;
 use crate::domain::{Digest, LibraryId, RecordId, RequestContext, UploadId};
 use crate::error::{repeatable_error, Problem};
 use crate::http::routes::Route;
+use crate::limits::{MAX_QUERY, MAX_RESULTS};
 use crate::s3::{DOWNLOAD_URL_SECONDS, UPLOAD_POLICY_SECONDS};
 use crate::store::{self, Asked, Found, Held, Holder, Pending, Texted};
 use crate::sync::model::Millis;
 use crate::AppState;
-
-pub(crate) const MAX_QUERY: usize = 256;
-pub(crate) const MAX_RESULTS: usize = 1_000;
 
 fn later(seconds: i64) -> Response {
     (

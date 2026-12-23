@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::domain::{CommandId, Digest, RecordId};
 
 pub const DAY: i64 = 86_400_000;
@@ -5,21 +7,7 @@ pub const VALID: i64 = 90 * DAY;
 pub const AHEAD: i64 = DAY;
 pub const KEPT: i64 = VALID + AHEAD;
 
-pub const MAX_COMMANDS: usize = 100;
-pub const MAX_VALUE: usize = 64 * 1024;
-pub const MAX_CREATORS: usize = 5_000;
-pub const MAX_CREATORS_BYTES: usize = 512 * 1024;
-pub const MAX_NOTE: usize = 2 * 1024 * 1024;
-pub const MAX_COMMAND_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_COMMAND_CELLS: usize = 200;
-pub const MAX_NAMES_AND_CELLS: usize = 20_000;
-pub const MAX_NAME: usize = 1024;
-pub const PAGE_ENTRIES: usize = 1_000;
-pub const PAGE_BYTES: usize = 4 * 1024 * 1024;
-pub const LARGE_TEXT: usize = 64 * 1024;
 pub const CLEANUP_ROWS: i64 = 1_000;
-pub const MAX_FILE: u64 = u32::MAX as u64;
-pub const MAX_CONTENT_TYPE: usize = 255;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Millis(pub i64);
@@ -164,19 +152,19 @@ impl Field {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Stored(String);
+pub struct Stored(Arc<str>);
 
 impl Stored {
-    pub fn json(text: String) -> Self {
-        Self(text)
+    pub fn json(text: impl Into<Arc<str>>) -> Self {
+        Self(text.into())
     }
 
     pub fn flag(value: bool) -> Self {
-        Self(if value { "true" } else { "false" }.to_owned())
+        Self::json(if value { "true" } else { "false" })
     }
 
     pub fn parent(parent: Option<RecordId>) -> Self {
-        Self(parent.map_or_else(|| "null".to_owned(), |id| format!("\"{id}\"")))
+        parent.map_or_else(|| Self::json("null"), |id| Self::json(format!("\"{id}\"")))
     }
 
     pub fn as_parent(&self) -> Option<RecordId> {
@@ -185,10 +173,6 @@ impl Stored {
 
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    pub fn into_string(self) -> String {
-        self.0
     }
 }
 
@@ -204,6 +188,8 @@ pub struct Creator {
     pub name: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
 pub enum Value {
     Text(String),
     Creators(Vec<Creator>),

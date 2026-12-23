@@ -29,6 +29,7 @@ impl Api {
         let http = Client::builder()
             .redirect(redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
+            .tcp_user_timeout(None)
             .build()
             .expect("build HTTP client");
         Self { http, base }
@@ -83,6 +84,16 @@ impl Request {
 
     pub fn bytes(self, body: Vec<u8>) -> Self {
         Self(self.0.header(CONTENT_TYPE, "text/plain").body(body))
+    }
+
+    pub fn target(&self) -> (Method, String) {
+        let request = self.0.try_clone().map(RequestBuilder::build);
+        let request = request.expect("a body in memory").expect("a request");
+        (request.method().clone(), request.url().path().to_owned())
+    }
+
+    pub fn within(self, timeout: Duration) -> Self {
+        Self(self.0.timeout(timeout))
     }
 
     pub fn query(self, fields: &[(&str, &str)]) -> Self {

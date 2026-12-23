@@ -7,6 +7,8 @@ mod domain;
 mod error;
 mod handlers;
 mod http;
+mod limits;
+mod memory;
 mod password;
 mod restored;
 mod s3;
@@ -439,8 +441,7 @@ async fn run(command: Command) {
         }
     });
     let state = AppState {
-        request_bodies: Arc::new(tokio::sync::Semaphore::new(config.request_body_budget)),
-        write_work: turns::Turns::new(http::middleware::WRITE_WORK_BUDGET),
+        memory: Arc::new(memory::Memory::new(config.memory_room)),
         translation: Arc::new(translation::client::Translation::new(
             config.translation.lookup_socket.as_deref(),
             config.translation.files_socket.as_deref(),
@@ -476,6 +477,8 @@ async fn run(command: Command) {
             .await
             .expect("bind address"),
         state.config.send_stall_timeout,
+        Arc::clone(&state.memory),
+        state.store.acquire_timeout() / 3,
     );
     tracing::info!(bind = %state.config.bind, "xotero listening");
 

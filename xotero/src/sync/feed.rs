@@ -1,75 +1,26 @@
 use std::fmt::Write;
 
-use super::model::{Home, Millis, PAGE_BYTES, PAGE_ENTRIES, PURGED};
+use super::model::{Home, Millis, PURGED};
 use crate::domain::{CommandId, Epoch, RecordId, UserId};
+use crate::limits::{PAGE_BYTES, PAGE_ENTRIES};
 
-pub struct Row {
+pub struct Row<'r> {
     pub number: i64,
     pub record: RecordId,
     pub home: Home,
     pub command: CommandId,
     pub account: UserId,
     pub changed: Millis,
-    pub field: String,
-    pub value: Option<String>,
+    pub field: &'r str,
+    pub value: Option<&'r str>,
 }
 
 struct Entry {
     number: i64,
-    head: String,
+    starts: usize,
     time: Option<Millis>,
-    cells: String,
     large: Vec<String>,
-}
-
-impl Entry {
-    fn of(row: &Row) -> Self {
-        Self {
-            number: row.number,
-            head: format!(
-                r#"{{"number":{},"command":"{}","record":"{}","kind":"{}","account":"{}""#,
-                row.number,
-                row.command,
-                row.record,
-                row.home.name(),
-                row.account
-            ),
-            time: None,
-            cells: String::new(),
-            large: Vec::new(),
-        }
-    }
-
-    fn add(&mut self, row: Row) {
-        if row.field == PURGED {
-            self.time = Some(row.changed);
-        }
-        match row.value {
-            Some(value) => {
-                if !self.cells.is_empty() {
-                    self.cells.push(',');
-                }
-                self.cells.push_str(&quoted(&row.field));
-                self.cells.push(':');
-                self.cells.push_str(&value);
-            }
-            None => self.large.push(row.field),
-        }
-    }
-
-    fn encoded(self) -> String {
-        let mut out = self.head;
-        if let Some(time) = self.time {
-            let _ = write!(out, r#","time":{}"#, quoted(&rfc3339(time)));
-        }
-        let _ = write!(out, r#","cells":{{{}}}"#, self.cells);
-        if !self.large.is_empty() {
-            let names: Vec<String> = self.large.iter().map(|name| quoted(name)).collect();
-            let _ = write!(out, r#","large":[{}]"#, names.join(","));
-        }
-        out.push('}');
-        out
-    }
+    empty: bool,
 }
 
 fn quoted(text: &str) -> String {
@@ -87,29 +38,30 @@ pub fn rfc3339(time: Millis) -> String {
 }
 
 pub struct Page {
-    after: i64,
     head: i64,
     through: i64,
     entries: usize,
-    changes: String,
+    body: String,
+    changes: usize,
     open: Option<Entry>,
     full: bool,
 }
 
 impl Page {
-    pub fn after(after: i64, head: i64) -> Self {
+    pub fn after(epoch: Epoch, after: i64, head: i64) -> Self {
+        let body = format!(r#"{{"epoch":"{epoch}","after":{after},"head":{head},"changes":["#);
         Self {
-            after,
             head,
             through: after,
             entries: 0,
-            changes: String::new(),
+            changes: body.len(),
+            body,
             open: None,
             full: false,
         }
     }
 
-    pub fn take(&mut self, row: Row) -> bool {
+    pub fn take(&mut self, row: &Row<'_>) -> bool {
         if self
             .open
             .as_ref()
@@ -121,35 +73,78 @@ impl Page {
         if self.full {
             return false;
         }
-        self.open.get_or_insert_with(|| Entry::of(&row)).add(row);
+        let entry = match self.open.take() {
+            Some(entry) => entry,
+            None => self.begin(row),
+        };
+        let entry = self.open.insert(entry);
+        if row.field == PURGED {
+            entry.time = Some(row.changed);
+        }
+        match row.value {
+            Some(value) => {
+                if !entry.empty {
+                    self.body.push(',');
+                }
+                entry.empty = false;
+                self.body.push_str(&quoted(row.field));
+                self.body.push(':');
+                self.body.push_str(value);
+            }
+            None => entry.large.push(quoted(row.field)),
+        }
         true
+    }
+
+    fn begin(&mut self, row: &Row<'_>) -> Entry {
+        let starts = self.body.len();
+        if self.entries > 0 {
+            self.body.push(',');
+        }
+        let _ = write!(
+            self.body,
+            r#"{{"number":{},"command":"{}","record":"{}","kind":"{}","account":"{}","cells":{{"#,
+            row.number,
+            row.command,
+            row.record,
+            row.home.name(),
+            row.account
+        );
+        Entry {
+            number: row.number,
+            starts,
+            time: None,
+            large: Vec::new(),
+            empty: true,
+        }
     }
 
     fn close(&mut self) {
         let Some(entry) = self.open.take() else {
             return;
         };
-        let number = entry.number;
-        let encoded = entry.encoded();
-        if self.entries > 0 && self.changes.len() + encoded.len() > PAGE_BYTES {
+        self.body.push('}');
+        if let Some(time) = entry.time {
+            let _ = write!(self.body, r#","time":{}"#, quoted(&rfc3339(time)));
+        }
+        if !entry.large.is_empty() {
+            let _ = write!(self.body, r#","large":[{}]"#, entry.large.join(","));
+        }
+        self.body.push('}');
+        if self.entries > 0 && self.body.len() - 1 - self.changes > PAGE_BYTES {
+            self.body.truncate(entry.starts);
             self.full = true;
             return;
         }
-        if self.entries > 0 {
-            self.changes.push(',');
-        }
-        self.changes.push_str(&encoded);
         self.entries += 1;
-        self.through = number;
+        self.through = entry.number;
     }
 
-    pub fn body(mut self, epoch: Epoch) -> String {
+    pub fn body(mut self) -> String {
         self.close();
         let through = if self.full { self.through } else { self.head };
-        format!(
-            r#"{{"epoch":"{}","after":{},"through":{},"head":{},"changes":[{}]}}"#,
-            epoch, self.after, through, self.head, self.changes
-        )
+        let _ = write!(self.body, r#"],"through":{through}}}"#);
+        self.body
     }
 }
 
@@ -164,7 +159,7 @@ mod tests {
     const COMMAND: &str = "0193a1b2-0000-7000-8000-0000000000c1";
     const ACCOUNT: &str = "00000000-0000-4000-8000-0000000000a1";
 
-    fn row(number: i64, field: &str, value: Option<&str>) -> Row {
+    fn row<'r>(number: i64, field: &'r str, value: Option<&'r str>) -> Row<'r> {
         Row {
             number,
             record: RecordId::parse(RECORD).unwrap(),
@@ -172,21 +167,21 @@ mod tests {
             command: CommandId::parse(COMMAND).unwrap(),
             account: UserId::parse(ACCOUNT).unwrap(),
             changed: Millis(1_800_000_000_123),
-            field: field.to_owned(),
-            value: value.map(str::to_owned),
+            field,
+            value,
         }
     }
 
     fn page(after: i64, head: i64, rows: Vec<Row>) -> (Value, usize) {
-        let mut page = Page::after(after, head);
+        let mut page = Page::after(Epoch::parse(EPOCH).unwrap(), after, head);
         let mut taken = 0;
-        for row in rows {
+        for row in &rows {
             if !page.take(row) {
                 break;
             }
             taken += 1;
         }
-        let body = page.body(Epoch::parse(EPOCH).unwrap());
+        let body = page.body();
         (serde_json::from_str(&body).expect("a page is JSON"), taken)
     }
 

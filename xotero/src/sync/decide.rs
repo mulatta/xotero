@@ -36,6 +36,7 @@ pub struct WantedCell {
     pub field: Field,
     pub base: Option<CommandId>,
     pub always: bool,
+    pub bytes: usize,
 }
 
 #[derive(Default)]
@@ -55,6 +56,7 @@ impl Wanted {
             field: Field::listed(PURGED),
             base: None,
             always: true,
+            bytes: 0,
         });
     }
 }
@@ -84,6 +86,7 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                     field: write.field.clone(),
                     base: write.base,
                     always: write.field.as_str() == PARENT,
+                    bytes: write.value.as_str().len(),
                 });
                 if let Some(file) = &write.file {
                     wanted.filed.push(record);

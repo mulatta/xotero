@@ -2,13 +2,12 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 
-use serde_json::{json, Map, Value as Json};
+use serde::ser::SerializeMap;
 
-use crate::sync::model::{Creator, Kind, Rule, Value, MAX_COMMAND_BYTES};
+use crate::limits::{ANSWER_ENTRIES, MAX_COMMAND_BYTES};
+use crate::sync::model::{Creator, Kind, Rule, Value};
 use crate::sync::parse::name as tag_name;
 use crate::sync::schema::{self, Form};
-
-pub const ANSWER_ENTRIES: usize = 200_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TranslationRule"))]
@@ -48,36 +47,53 @@ impl From<Rule> for Refusal {
     }
 }
 
+#[derive(serde::Serialize)]
 pub struct Item {
-    values: Vec<(&'static str, Value)>,
+    values: Values,
     tags: Vec<String>,
     notes: Vec<String>,
 }
 
-pub fn answer(items: &[Item]) -> String {
-    let items: Vec<Json> = items
-        .iter()
-        .map(|item| {
-            let values: Map<String, Json> = item
-                .values
-                .iter()
-                .map(|(name, value)| {
-                    let value = match value {
-                        Value::Text(text) => json!(text),
-                        Value::Creators(creators) => json!(creators),
-                    };
-                    ((*name).to_owned(), value)
-                })
-                .collect();
-            json!({"values": values, "tags": item.tags, "notes": item.notes})
-        })
-        .collect();
-    json!({ "items": items }).to_string()
+struct Values {
+    kind: &'static str,
+    named: Vec<(&'static str, Value)>,
+}
+
+impl serde::Serialize for Values {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1 + self.named.len()))?;
+        map.serialize_entry("type", self.kind)?;
+        for (name, value) in &self.named {
+            map.serialize_entry(name, value)?;
+        }
+        map.end()
+    }
+}
+
+fn written(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+pub fn answer(items: Vec<Item>) -> String {
+    let mut text = String::from(r#"{"items":["#);
+    for (at, item) in items.into_iter().enumerate() {
+        if at > 0 {
+            text.push(',');
+        }
+        text.push_str(&written(&item));
+    }
+    text.push_str("]}");
+    text
 }
 
 thread_local! {
     static LEFT: Cell<usize> = const { Cell::new(0) };
-    static OVER: Cell<bool> = const { Cell::new(false) };
+    static REFUSED: Cell<Option<Refusal>> = const { Cell::new(None) };
+}
+
+fn refuse<E: serde::de::Error>(refusal: Refusal) -> E {
+    REFUSED.with(|refused| refused.set(Some(refusal)));
+    E::custom(refusal.name())
 }
 
 fn charge<E: serde::de::Error>() -> Result<(), E> {
@@ -86,13 +102,7 @@ fn charge<E: serde::de::Error>() -> Result<(), E> {
         left.set(after.unwrap_or(0));
         after
     });
-    match left {
-        Some(_) => Ok(()),
-        None => {
-            OVER.with(|over| over.set(true));
-            Err(E::custom("more entries than an answer may hold"))
-        }
-    }
+    left.map(drop).ok_or_else(|| refuse(Refusal::Size))
 }
 
 struct Counted<T>(Vec<T>);
@@ -249,7 +259,8 @@ fn item(entry: Entry) -> Result<Item, Refusal> {
         return Err(Refusal::Shape);
     }
     let kind = named(&ITEM_TYPES, &entry.item_type).ok_or(Refusal::Type)?;
-    let mut values = vec![("type", Value::Text(kind.to_owned()))];
+    let creators = usize::from(!entry.creators.is_empty());
+    let mut values = Vec::with_capacity(entry.fields.len() + creators);
     let mut bytes = kind.len();
     for (name, text) in entry.fields {
         let Some(field) = named(&FIELDS, &name) else {
@@ -289,108 +300,176 @@ fn item(entry: Entry) -> Result<Item, Refusal> {
         }
     }
     Ok(Item {
-        values,
+        values: Values {
+            kind,
+            named: values,
+        },
         tags,
         notes: Vec::new(),
     })
 }
 
-pub fn parse(answer: &[u8]) -> Result<Vec<Item>, Refusal> {
-    LEFT.with(|left| left.set(ANSWER_ENTRIES));
-    OVER.with(|over| over.set(false));
-    let entries = serde_json::from_slice::<Counted<Entry>>(answer)
-        .map_err(|error| match error.classify() {
-            serde_json::error::Category::Data if OVER.with(Cell::get) => Refusal::Size,
-            serde_json::error::Category::Data => Refusal::Shape,
-            _ => Refusal::Json,
-        })?
-        .0;
-    let mut items: Vec<Item> = Vec::new();
-    let mut keys: HashMap<String, usize> = HashMap::new();
-    for mut entry in entries {
+#[derive(Default)]
+struct Items {
+    found: Vec<Item>,
+    keys: HashMap<String, usize>,
+}
+
+impl Items {
+    fn take(&mut self, mut entry: Entry) -> Result<(), Refusal> {
         if entry.item_type == "note" {
             let (Some(parent), Some(text)) = (entry.parent, entry.note) else {
                 return Err(Refusal::Shape);
             };
-            let parent = *keys.get(&parent).ok_or(Refusal::Shape)?;
+            let parent = *self.keys.get(&parent).ok_or(Refusal::Shape)?;
             let note = Value::Text(text);
             schema::bytes(Form::NoteText, &note)?;
-            let (Value::Text(text), Some(parent)) = (note, items.get_mut(parent)) else {
+            let (Value::Text(text), Some(parent)) = (note, self.found.get_mut(parent)) else {
                 return Err(Refusal::Shape);
             };
             parent.notes.push(text);
-            continue;
+            return Ok(());
         }
         if let Some(key) = entry.key.take() {
-            if keys.insert(key, items.len()).is_some() {
+            if self.keys.insert(key, self.found.len()).is_some() {
                 return Err(Refusal::Shape);
             }
         }
-        items.push(item(entry)?);
+        self.found.push(item(entry)?);
+        Ok(())
     }
-    Ok(items)
 }
 
-pub fn export(items: &[Vec<(String, String)>]) -> String {
+impl<'de> serde::Deserialize<'de> for Items {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Items;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a list of items")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> Result<Items, A::Error> {
+                let mut items = Items::default();
+                while let Some(entry) = list.next_element::<Entry>()? {
+                    charge()?;
+                    items.take(entry).map_err(refuse)?;
+                }
+                Ok(items)
+            }
+        }
+        deserializer.deserialize_seq(Visitor)
+    }
+}
+
+pub fn parse(answer: &[u8]) -> Result<Vec<Item>, Refusal> {
+    LEFT.with(|left| left.set(ANSWER_ENTRIES));
+    REFUSED.with(|refused| refused.set(None));
+    match serde_json::from_slice::<Items>(answer) {
+        Ok(items) => Ok(items.found),
+        Err(error) => Err(match (REFUSED.with(Cell::take), error.classify()) {
+            (Some(refusal), _) => refusal,
+            (None, serde_json::error::Category::Data) => Refusal::Shape,
+            (None, _) => Refusal::Json,
+        }),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Credit<'a> {
+    creator_type: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_name: Option<&'a str>,
+}
+
+impl<'a> Credit<'a> {
+    fn of(creator: &'a Creator, author: &'a str) -> Self {
+        let creator_type = match creator.role.as_str() {
+            "author" => author,
+            "editor" => "editor",
+            "translator" => "translator",
+            _ => "contributor",
+        };
+        let part = |part: &'a Option<String>| {
+            let whole = creator.name.is_none();
+            whole.then(|| part.as_deref().unwrap_or_default())
+        };
+        Self {
+            creator_type,
+            name: creator.name.as_deref(),
+            last_name: part(&creator.family),
+            first_name: part(&creator.given),
+        }
+    }
+}
+
+fn exported(cells: &[(String, String)]) -> String {
     let text = |stored: &str| {
         serde_json::from_str::<String>(stored)
             .ok()
             .filter(|text| !text.is_empty())
     };
-    let sent: Vec<Json> = items
+    let cell = |name: &str| {
+        cells
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, stored)| stored.as_str())
+    };
+    let kind = cell("type").and_then(text);
+    let shape = SHAPES
         .iter()
-        .map(|cells| {
-            let cell = |name: &str| {
-                cells
-                    .iter()
-                    .find(|(field, _)| field == name)
-                    .map(|(_, stored)| stored.as_str())
-            };
-            let kind = cell("type").and_then(text);
-            let shape = SHAPES
-                .iter()
-                .find(|shape| Some(shape.ours) == kind.as_deref())
-                .unwrap_or(&SHAPES[DOCUMENT]);
-            let mut item = Map::new();
-            item.insert("itemType".to_owned(), json!(shape.theirs));
-            for (ours, theirs) in shape.fields {
-                if let Some(text) = cell(ours).and_then(text) {
-                    item.insert((*theirs).to_owned(), json!(text));
-                }
-            }
-            let creators: Vec<Json> = cell("creators")
-                .and_then(|stored| serde_json::from_str::<Vec<Creator>>(stored).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|creator| {
-                    let credit = match creator.role.as_str() {
-                        "author" => shape.author,
-                        "editor" => "editor",
-                        "translator" => "translator",
-                        _ => "contributor",
-                    };
-                    match creator.name {
-                        Some(name) => json!({"creatorType": credit, "name": name}),
-                        None => json!({
-                            "creatorType": credit,
-                            "lastName": creator.family.unwrap_or_default(),
-                            "firstName": creator.given.unwrap_or_default(),
-                        }),
-                    }
-                })
-                .collect();
-            item.insert("creators".to_owned(), json!(creators));
-            let tags: Vec<Json> = cells
-                .iter()
-                .filter(|(_, stored)| stored == "true")
-                .filter_map(|(field, _)| field.strip_prefix("tag:"))
-                .map(|tag| json!({ "tag": tag }))
-                .collect();
-            item.insert("tags".to_owned(), json!(tags));
-            Json::Object(item)
-        })
+        .find(|shape| Some(shape.ours) == kind.as_deref())
+        .unwrap_or(&SHAPES[DOCUMENT]);
+    let mut item = format!(r#"{{"itemType":{}"#, written(&shape.theirs));
+    for (ours, theirs) in shape.fields {
+        if let Some(text) = cell(ours).and_then(text) {
+            item.push_str(&format!(",{}:{}", written(theirs), written(&text)));
+        }
+    }
+    let creators = cell("creators")
+        .and_then(|stored| serde_json::from_str::<Vec<Creator>>(stored).ok())
+        .unwrap_or_default();
+    let credits: Vec<Credit<'_>> = creators
+        .iter()
+        .map(|creator| Credit::of(creator, shape.author))
         .collect();
-    Json::Array(sent).to_string()
+    #[derive(serde::Serialize)]
+    struct Tag<'a> {
+        tag: &'a str,
+    }
+    let tags: Vec<Tag<'_>> = cells
+        .iter()
+        .filter(|(_, stored)| stored == "true")
+        .filter_map(|(field, _)| field.strip_prefix("tag:"))
+        .map(|tag| Tag { tag })
+        .collect();
+    item.push_str(&format!(
+        r#","creators":{},"tags":{}}}"#,
+        written(&credits),
+        written(&tags)
+    ));
+    item
+}
+
+pub fn export(items: &[Vec<(String, String)>]) -> String {
+    let mut sent = String::from("[");
+    for cells in items {
+        if sent.len() > 1 {
+            sent.push(',');
+        }
+        sent.push_str(&exported(cells));
+    }
+    sent.push(']');
+    sent
 }
 
 const DOCUMENT: usize = 5;
@@ -962,7 +1041,7 @@ mod tests {
 
     fn parsed(answer: &Json) -> Result<Json, Refusal> {
         let items = parse(answer.to_string().as_bytes())?;
-        Ok(serde_json::from_str(&super::answer(&items)).expect("an answer in JSON"))
+        Ok(serde_json::from_str(&super::answer(items)).expect("an answer in JSON"))
     }
 
     fn refused(answer: &Json) -> Refusal {

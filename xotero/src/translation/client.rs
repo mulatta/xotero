@@ -1,7 +1,9 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::http::Extensions;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::StatusCode;
 use tokio::time::Instant;
@@ -9,13 +11,10 @@ use tokio::time::Instant;
 use super::identifier::Identifier;
 use super::zotero::{self, Item, Refusal};
 use crate::domain::UserId;
+use crate::http::routes::Work;
+use crate::limits::{CONVERT_ANSWER, EXPORT_ANSWER, LOOKUP_ANSWER};
 use crate::turns::{Pass, Turns};
 
-pub(crate) const EXPORT_RECORDS: usize = 500;
-pub(crate) const EXPORT_VALUES: i64 = 4 * 1024 * 1024;
-const LOOKUP_ANSWER: usize = 1024 * 1024;
-const CONVERT_ANSWER: usize = 16 * 1024 * 1024;
-const EXPORT_ANSWER: usize = 16 * 1024 * 1024;
 const SLOTS: usize = 2;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -77,54 +76,65 @@ impl Translation {
         }
     }
 
-    pub(crate) async fn lookup_slot(
+    pub(crate) async fn admit(
         &self,
+        work: Work,
         account: UserId,
         deadline: Instant,
-    ) -> Result<LookupSlot<'_>, Failure> {
-        self.slot(Side::Lookup, &self.lookup, account, deadline)
-            .await
-            .map(LookupSlot)
+        extensions: &mut Extensions,
+    ) -> Result<(), Failure> {
+        match work {
+            Work::Lookup => {
+                if let Some(slot) = self
+                    .slot(Side::Lookup, &self.lookup, account, deadline)
+                    .await?
+                {
+                    extensions.insert(Arc::new(LookupSlot(slot)));
+                }
+            }
+            Work::Convert | Work::Export => {
+                if let Some(slot) = self
+                    .slot(Side::Files, &self.files, account, deadline)
+                    .await?
+                {
+                    extensions.insert(Arc::new(FilesSlot(slot)));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
-    pub(crate) async fn files_slot(
-        &self,
-        account: UserId,
-        deadline: Instant,
-    ) -> Result<FilesSlot<'_>, Failure> {
-        self.slot(Side::Files, &self.files, account, deadline)
-            .await
-            .map(FilesSlot)
-    }
-
-    async fn slot<'a>(
+    async fn slot(
         &self,
         side: Side,
-        process: &'a Option<reqwest::Client>,
+        process: &Option<reqwest::Client>,
         account: UserId,
         deadline: Instant,
-    ) -> Result<Slot<'a>, Failure> {
-        let http = process.as_ref().ok_or(Failure::Missing)?;
+    ) -> Result<Option<Slot>, Failure> {
+        let Some(http) = process.clone() else {
+            return Ok(None);
+        };
         let pass = self
             .slots
             .wait(side, account, deadline)
             .await
             .ok_or(Failure::Busy)?;
-        Ok(Slot {
+        Ok(Some(Slot {
             http,
             time: self.time,
             _pass: pass,
-        })
+        }))
     }
 }
 
-struct Slot<'a> {
-    http: &'a reqwest::Client,
+struct Slot {
+    http: reqwest::Client,
     time: Duration,
     _pass: Pass<Side, UserId>,
 }
 
-impl Slot<'_> {
+impl Slot {
     async fn exchange(
         &self,
         path: &str,
@@ -174,10 +184,10 @@ impl Slot<'_> {
     }
 }
 
-pub(crate) struct LookupSlot<'a>(Slot<'a>);
+pub(crate) struct LookupSlot(Slot);
 
-impl LookupSlot<'_> {
-    pub(crate) async fn lookup(self, identifier: &Identifier) -> Result<Vec<Item>, Failure> {
+impl LookupSlot {
+    pub(crate) async fn lookup(&self, identifier: &Identifier) -> Result<Vec<Item>, Failure> {
         let asked = Bytes::copy_from_slice(identifier.as_str().as_bytes());
         let (status, answer) = self
             .0
@@ -191,10 +201,10 @@ impl LookupSlot<'_> {
     }
 }
 
-pub(crate) struct FilesSlot<'a>(Slot<'a>);
+pub(crate) struct FilesSlot(Slot);
 
-impl FilesSlot<'_> {
-    pub(crate) async fn convert(self, file: Bytes) -> Result<Vec<Item>, Failure> {
+impl FilesSlot {
+    pub(crate) async fn convert(&self, file: Bytes) -> Result<Vec<Item>, Failure> {
         let (status, answer) = self
             .0
             .exchange("/import", "text/plain; charset=utf-8", file, CONVERT_ANSWER)
@@ -205,7 +215,7 @@ impl FilesSlot<'_> {
         }
     }
 
-    pub(crate) async fn export(self, format: Format, items: String) -> Result<String, Failure> {
+    pub(crate) async fn export(&self, format: Format, items: String) -> Result<String, Failure> {
         let path = format!("/export?format={}", format.name());
         let (status, answer) = self
             .0

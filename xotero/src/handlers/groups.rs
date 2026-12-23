@@ -10,7 +10,7 @@ use super::caller::{self, holder, private, Refused};
 use crate::domain::{GroupId, UserId};
 use crate::error::database_failure;
 use crate::http::headers::{header_value, singleton};
-use crate::http::middleware::{buffered_body, row, BodyError};
+use crate::http::middleware::{buffered_body, row};
 use crate::store::Db;
 use crate::{store, AppState};
 
@@ -29,6 +29,7 @@ fn group_denial(denial: store::GroupDenial) -> Response {
         store::GroupDenial::Missing => StatusCode::NOT_FOUND.into_response(),
         store::GroupDenial::Conflict => StatusCode::CONFLICT.into_response(),
         store::GroupDenial::Stale => StatusCode::PRECONDITION_FAILED.into_response(),
+        store::GroupDenial::TooMany => StatusCode::INSUFFICIENT_STORAGE.into_response(),
     }
 }
 
@@ -219,40 +220,33 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
         Err(error) => return database_failure(&error, management_failure),
     };
     if !action.mutation() {
-        return match guard.read().await {
-            Ok(mut groups) => match action {
-                GroupAction::Read => match groups.pop() {
-                    Some(group) => {
-                        let mut headers = HeaderMap::new();
-                        headers.insert("etag", header_value(&format!("\"{}\"", group["version"])));
-                        (headers, Json(group)).into_response()
-                    }
-                    None => StatusCode::NOT_FOUND.into_response(),
-                },
-                GroupAction::List => {
+        return if matches!(action, GroupAction::List) {
+            match guard.list().await {
+                Ok(groups) => {
                     let mut headers = HeaderMap::new();
-                    headers.insert("total-results", header_value(&groups.len().to_string()));
-                    (headers, Json(groups)).into_response()
+                    headers.insert("total-results", header_value(&groups.entries().to_string()));
+                    (headers, super::caller::listed(groups)).into_response()
                 }
-                GroupAction::Create
-                | GroupAction::Update
-                | GroupAction::Delete
-                | GroupAction::SetMember
-                | GroupAction::RemoveMember
-                | GroupAction::TransferOwner => management_failure(),
-            },
-            Err(error) => database_failure(&error, management_failure),
+                Err(error) => database_failure(&error, management_failure),
+            }
+        } else {
+            match guard.read().await {
+                Ok(Some(group)) => {
+                    let mut headers = HeaderMap::new();
+                    headers.insert("etag", header_value(&format!("\"{}\"", group["version"])));
+                    (headers, Json(group)).into_response()
+                }
+                Ok(None) => StatusCode::NOT_FOUND.into_response(),
+                Err(error) => database_failure(&error, management_failure),
+            }
         };
     }
     if let Err(error) = guard.admit().await {
         return database_failure(&error, management_failure);
     }
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, row.body).await {
+    let bytes = match buffered_body(body, &parts.headers, row.body).await {
         Ok(bytes) => bytes,
-        Err(BodyError::Rejected(status)) => {
-            return deny_management(db, &audit, target, status).await
-        }
-        Err(busy) => return busy.into_response(),
+        Err(status) => return deny_management(db, &audit, target, status).await,
     };
     let changes = match action {
         GroupAction::SetMember => {

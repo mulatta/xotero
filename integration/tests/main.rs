@@ -14,8 +14,12 @@ mod invitations;
 mod key_expiry;
 mod keys;
 mod libraries;
+#[allow(dead_code)]
+#[path = "../../xotero/src/limits.rs"]
+mod limits;
 mod lock_order;
 mod login;
+mod memory;
 mod passwords;
 mod permissions;
 mod restored;

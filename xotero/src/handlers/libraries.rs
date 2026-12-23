@@ -1,19 +1,20 @@
 use axum::{
     extract::State,
+    http::{header::CONTENT_TYPE, StatusCode},
     response::{IntoResponse, Response},
-    Extension, Json,
+    Extension,
 };
 
-use crate::domain::{Epoch, GroupId, LibraryId, RequestContext};
+use crate::domain::{GroupId, LibraryId, RequestContext};
 use crate::error::server_error;
-use crate::store::{self, Holder};
+use crate::store::{self, Holder, Listing};
 use crate::sync::model::Number;
 use crate::AppState;
 
-#[derive(serde::Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg(test)]
+#[derive(serde::Serialize, ts_rs::TS)]
 pub(crate) struct Libraries {
-    epoch: Epoch,
+    epoch: crate::domain::Epoch,
     libraries: Vec<Library>,
 }
 
@@ -41,21 +42,15 @@ pub(crate) async fn list(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
 ) -> Response {
-    let found = state
+    let mut listing = Listing::new();
+    let read = state
         .store
         .on(Holder::of(&context))
         .run(async |conn| {
             let epoch = store::epoch(&mut *conn).await?;
             let user = context.principal.user_id;
-            let libraries = store::library_access(conn, user, context.api_key_id, None).await?;
-            Ok((epoch, libraries))
-        })
-        .await;
-    match found {
-        Ok((epoch, libraries)) => {
-            let libraries = libraries
-                .iter()
-                .map(|access| Library {
+            store::each_library(conn, user, context.api_key_id, None, |access| {
+                listing.add(&Library {
                     id: access.library_id,
                     kind: match access.group_id {
                         Some(_) => LibraryKind::Group,
@@ -66,10 +61,19 @@ pub(crate) async fn list(
                     write: access.write,
                     files: access.files,
                     write_files: access.file_write,
-                })
-                .collect();
-            Json(Libraries { epoch, libraries }).into_response()
+                });
+            })
+            .await?;
+            Ok(epoch)
+        })
+        .await;
+    match (read, listing.into_text()) {
+        (Ok(epoch), Some(mut text)) => {
+            text.insert_str(0, &format!(r#"{{"epoch":"{epoch}","libraries":"#));
+            text.push('}');
+            ([(CONTENT_TYPE, "application/json")], text).into_response()
         }
-        Err(error) => server_error("list libraries", error),
+        (Ok(_), None) => StatusCode::INSUFFICIENT_STORAGE.into_response(),
+        (Err(error), _) => server_error("list libraries", error),
     }
 }

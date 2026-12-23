@@ -1,8 +1,9 @@
 use std::future::Future;
 
+use sqlx::postgres::PgRow;
 use sqlx::Row;
 
-use super::{Db, Tx};
+use super::{Db, Listing, Tx};
 
 use super::audit::{append_password_change, append_session, AuditOutcome, SessionAction};
 use super::identity::principal_from_row;
@@ -624,16 +625,15 @@ pub enum CopyOrder {
     Delivered,
 }
 
-pub async fn listed_sessions(
-    db: Db<'_>,
-    token: &AccessToken,
-) -> sqlx::Result<Option<Vec<ListedSession>>> {
+pub async fn listed_sessions(db: Db<'_>, token: &AccessToken) -> sqlx::Result<Option<Listing>> {
     let Some((caller, principal)) =
         authenticate_access_token(&mut *db.acquire().await?, token).await?
     else {
         return Ok(None);
     };
-    let rows = sqlx::query(&format!(
+    let mut sessions = Listing::new();
+
+    sqlx::query(&format!(
         "select id, device, remember, method, \
                 to_char(created_at at time zone 'UTC', {RFC3339_UTC}) as created_at, \
                 to_char((access_expires_at - $2 * interval '1 second') at time zone 'UTC', \
@@ -647,32 +647,30 @@ pub async fn listed_sessions(
     ))
     .bind(principal.user_id)
     .bind(ACCESS_SECONDS)
+    .try_map(|row: PgRow| {
+        let id: SessionId = row.get("id");
+        sessions.add(&ListedSession {
+            id,
+            device: row.get("device"),
+            created_at: row.get("created_at"),
+            last_used_at: row.get("last_used_at"),
+            expires_at: row.get("expires_at"),
+            remember: row.get("remember"),
+            method: row.get("method"),
+            current: id == caller,
+            copy_order: row.get::<Option<bool>, _>("delivered").map(|delivered| {
+                if delivered {
+                    CopyOrder::Delivered
+                } else {
+                    CopyOrder::Pending
+                }
+            }),
+        });
+        Ok(())
+    })
     .fetch_all(&mut *db.acquire().await?)
     .await?;
-    Ok(Some(
-        rows.iter()
-            .map(|row| {
-                let id: SessionId = row.get("id");
-                ListedSession {
-                    id,
-                    device: row.get("device"),
-                    created_at: row.get("created_at"),
-                    last_used_at: row.get("last_used_at"),
-                    expires_at: row.get("expires_at"),
-                    remember: row.get("remember"),
-                    method: row.get("method"),
-                    current: id == caller,
-                    copy_order: row.get::<Option<bool>, _>("delivered").map(|delivered| {
-                        if delivered {
-                            CopyOrder::Delivered
-                        } else {
-                            CopyOrder::Pending
-                        }
-                    }),
-                }
-            })
-            .collect(),
-    ))
+    Ok(Some(sessions))
 }
 
 pub enum Revocation {

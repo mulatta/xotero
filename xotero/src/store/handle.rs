@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::domain::{LibraryId, RequestContext, UserId};
+use crate::memory::{self, Held};
 use crate::turns::{Pass, Turns};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -115,7 +116,8 @@ impl<'s> Db<'s> {
             .await
             .map_err(|_| sqlx::Error::PoolTimedOut)??;
         Ok(Conn {
-            live: Some((conn, turn)),
+            live: Some((conn, turn, memory::held())),
+            opening: false,
         })
     }
 
@@ -132,18 +134,25 @@ impl<'s> Db<'s> {
 }
 
 pub struct Conn {
-    live: Option<(PoolConnection<Postgres>, Checkout)>,
+    live: Option<(PoolConnection<Postgres>, Checkout, Option<Held>)>,
+    opening: bool,
 }
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        if let Some((mut conn, turn)) = self.live.take() {
-            let returned = conn.return_to_pool();
-            tokio::spawn(async move {
-                returned.await;
-                drop(turn);
-            });
-        }
+        let Some((mut conn, turn, held)) = self.live.take() else {
+            return;
+        };
+        let opening = self.opening;
+        tokio::spawn(async move {
+            // sqlx 0.8.6 does not roll back a BEGIN whose answer nobody awaited.
+            if opening {
+                let _ = conn.close().await;
+            } else {
+                conn.return_to_pool().await;
+            }
+            drop((turn, held));
+        });
     }
 }
 
@@ -196,7 +205,9 @@ impl Tx {
         statement: Option<Cow<'static, str>>,
         turn: Option<WriterTurn>,
     ) -> sqlx::Result<Self> {
+        conn.opening = true;
         PgTransactionManager::begin(&mut conn, statement).await?;
+        conn.opening = false;
         Ok(Self {
             open: Some((conn, turn)),
         })

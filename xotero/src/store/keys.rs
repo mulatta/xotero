@@ -1,6 +1,7 @@
+use sqlx::postgres::PgRow;
 use sqlx::{types::Json, Row};
 
-use super::{Db, Tx};
+use super::{Db, Listing, Tx};
 
 use super::admin::admin_guard_with_key;
 use super::audit::{append_key, AuditOutcome};
@@ -252,8 +253,12 @@ impl KeyGuard {
         self.tx.commit().await
     }
 
-    async fn metadata(&mut self, key: Option<ApiKeyId>) -> sqlx::Result<Vec<KeyRecord>> {
-        let rows = sqlx::query(
+    async fn metadata(
+        &mut self,
+        key: Option<ApiKeyId>,
+        mut each: impl FnMut(KeyRecord) + Send,
+    ) -> sqlx::Result<()> {
+        sqlx::query(
             "select k.id,k.name,(extract(epoch from k.created_at)*1000000)::bigint as created_at, \
              (extract(epoch from k.revoked_at)*1000000)::bigint as revoked_at, \
              (extract(epoch from k.expires_at)*1000000)::bigint as expires_at, \
@@ -266,42 +271,33 @@ impl KeyGuard {
         )
         .bind(self.user)
         .bind(key)
+        .try_map(|row: PgRow| {
+            let time = |column| row.get::<Option<i64>, _>(column).map(rfc3339).transpose();
+            each(KeyRecord {
+                id: row.get("id"),
+                name: row.get("name"),
+                created_at: rfc3339(row.get("created_at"))?,
+                revoked_at: time("revoked_at")?,
+                expires_at: time("expires_at")?,
+                last_used_at: time("last_used_at")?,
+                libraries: row.get::<Json<_>, _>("libraries").0,
+            });
+            Ok(())
+        })
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(KeyRecord {
-                    id: row.get("id"),
-                    name: row.get("name"),
-                    created_at: rfc3339(row.get("created_at"))?,
-                    revoked_at: row
-                        .get::<Option<i64>, _>("revoked_at")
-                        .map(rfc3339)
-                        .transpose()?,
-                    expires_at: row
-                        .get::<Option<i64>, _>("expires_at")
-                        .map(rfc3339)
-                        .transpose()?,
-                    last_used_at: row
-                        .get::<Option<i64>, _>("last_used_at")
-                        .map(rfc3339)
-                        .transpose()?,
-                    libraries: row.get::<Json<_>, _>("libraries").0,
-                })
-            })
-            .collect()
+        Ok(())
     }
 
-    pub async fn list(mut self) -> sqlx::Result<Option<Vec<KeyRecord>>> {
+    pub async fn list(mut self) -> sqlx::Result<Option<Listing>> {
         let exists: bool = sqlx::query_scalar("select exists(select 1 from users where id=$1)")
             .bind(self.user)
             .fetch_one(&mut *self.tx)
             .await?;
-        let metadata = if exists {
-            Some(self.metadata(None).await?)
-        } else {
-            None
-        };
+        let mut keys = Listing::new();
+        if exists {
+            self.metadata(None, |key| keys.add(&key)).await?;
+        }
         let outcome = if exists {
             AuditOutcome::Success
         } else {
@@ -309,7 +305,7 @@ impl KeyGuard {
         };
         append_key(&mut self.tx, &self.audit, KeyAction::List, None, outcome).await?;
         self.tx.commit().await?;
-        Ok(metadata)
+        Ok(exists.then_some(keys))
     }
 
     pub async fn issue(mut self, hash: &[u8; 32]) -> sqlx::Result<KeyRecord> {
@@ -345,11 +341,9 @@ impl KeyGuard {
             .execute(&mut *self.tx)
             .await?;
         }
-        let result = self
-            .metadata(Some(key))
-            .await?
-            .pop()
-            .ok_or_else(|| sqlx::Error::Protocol("issued key missing".into()))?;
+        let mut issued = None;
+        self.metadata(Some(key), |key| issued = Some(key)).await?;
+        let result = issued.ok_or_else(|| sqlx::Error::Protocol("issued key missing".into()))?;
         append_key(
             &mut self.tx,
             &self.audit,

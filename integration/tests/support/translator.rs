@@ -100,6 +100,10 @@ impl Fake {
         self.asked.lock().expect("requests of the fake").clone()
     }
 
+    pub fn forget(&self) {
+        self.asked.lock().expect("requests of the fake").clear();
+    }
+
     pub async fn asked_at_least(&self, count: usize) -> Vec<Asked> {
         for _ in 0..400 {
             let asked = self.asked();

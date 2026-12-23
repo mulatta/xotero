@@ -2,15 +2,14 @@ use axum::{
     extract::{Request, State},
     http::{Method, StatusCode},
     response::{IntoResponse, Response},
-    Json,
 };
 
-use super::caller::{self, holder, private, Refused};
+use super::caller::{self, holder, listed, private, Refused};
 use crate::domain::{
     AdminAction, AdminAudit, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
 use crate::error::database_failure;
-use crate::http::middleware::{buffered_body, row, BodyError};
+use crate::http::middleware::{buffered_body, row};
 use crate::store::Db;
 use crate::{store, AppState};
 
@@ -96,7 +95,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     };
     if matches!(action, AdminAction::List) {
         return match guard.list().await {
-            Ok(users) => Json(users).into_response(),
+            Ok(users) => listed(users),
             Err(error) => database_failure(&error, failure),
         };
     }
@@ -105,10 +104,9 @@ async fn handle(state: &AppState, request: Request) -> Response {
     }
     // Admission precedes even the first body poll, but is not authorization for
     // a later mutation. No locks or database transaction span body collection.
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body).await {
+    let bytes = match buffered_body(body, &parts.headers, route.body).await {
         Ok(bytes) => bytes,
-        Err(BodyError::Rejected(status)) => return deny(db, (action, &audit), status).await,
-        Err(busy) => return busy.into_response(),
+        Err(status) => return deny(db, (action, &audit), status).await,
     };
     let mutation = match parse(action, &bytes) {
         Ok(mutation) => mutation,

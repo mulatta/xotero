@@ -25,8 +25,7 @@ pub(crate) struct AppState {
     pub(crate) store: crate::store::Store,
     pub(crate) admission: Arc<crate::http::admission::Admission>,
     pub(crate) storage: Arc<s3::Storage>,
-    pub(crate) request_bodies: Arc<tokio::sync::Semaphore>,
-    pub(crate) write_work: crate::turns::Turns<(), crate::domain::UserId>,
+    pub(crate) memory: Arc<crate::memory::Memory>,
     pub(crate) translation: Arc<crate::translation::client::Translation>,
 }
 
@@ -198,6 +197,7 @@ pub(crate) fn router(state: AppState) -> Router {
 #[cfg(test)]
 mod body_tests {
     use super::*;
+    use crate::limits::MAX_FORM;
     use axum::body::Bytes;
     use std::convert::Infallible;
     use std::io::Write;
@@ -232,7 +232,7 @@ mod body_tests {
             database_pool: Default::default(),
             s3: storage_config.clone(),
             upload_timeout: Duration::from_secs(300),
-            request_body_budget: 1024 * 1024 * 1024,
+            memory_room: crate::memory::largest_reserve(),
             send_stall_timeout: Duration::from_secs(300),
             translation: crate::config::Translation {
                 lookup_socket: None,
@@ -244,14 +244,13 @@ mod body_tests {
             .connect_lazy("postgres://localhost/test")
             .unwrap();
         AppState {
-            config: Arc::new(config),
+            memory: Arc::new(crate::memory::Memory::new(config.memory_room)),
             admission: Arc::new(crate::http::admission::Admission::new(
                 pool.options().get_acquire_timeout(),
             )),
+            config: Arc::new(config),
             store: crate::store::Store::new(pool),
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
-            request_bodies: Arc::new(tokio::sync::Semaphore::new(1024 * 1024 * 1024)),
-            write_work: crate::turns::Turns::new(crate::http::middleware::WRITE_WORK_BUDGET),
             translation: Arc::new(crate::translation::client::Translation::new(
                 None,
                 None,
@@ -402,7 +401,7 @@ mod body_tests {
         let router = test_router();
         let response = router
             .clone()
-            .oneshot(gzip_login_request(gzip_login_form(1024 * 1024)))
+            .oneshot(gzip_login_request(gzip_login_form(MAX_FORM)))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -412,7 +411,7 @@ mod body_tests {
         assert!(String::from_utf8_lossy(&body).contains("This login link does not work"));
 
         let response = router
-            .oneshot(gzip_login_request(gzip_login_form(1024 * 1024 + 1)))
+            .oneshot(gzip_login_request(gzip_login_form(MAX_FORM + 1)))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -420,7 +419,7 @@ mod body_tests {
 
     #[tokio::test]
     async fn public_login_gzip_validates_trailer_at_decoded_limit() {
-        let mut truncated = gzip_login_form(1024 * 1024);
+        let mut truncated = gzip_login_form(MAX_FORM);
         let mut bad_crc = truncated.clone();
         let crc = bad_crc.len() - 8;
         bad_crc[crc] ^= 1;
@@ -440,9 +439,9 @@ mod body_tests {
     #[tokio::test]
     async fn public_encoded_limit_accepts_boundary_and_rejects_extra_byte() {
         for (size, encoding, expected) in [
-            (1024 * 1024, "identity", StatusCode::BAD_REQUEST),
-            (1024 * 1024 + 1, "identity", StatusCode::PAYLOAD_TOO_LARGE),
-            (1024 * 1024 + 1, "gzip", StatusCode::PAYLOAD_TOO_LARGE),
+            (MAX_FORM, "identity", StatusCode::BAD_REQUEST),
+            (MAX_FORM + 1, "identity", StatusCode::PAYLOAD_TOO_LARGE),
+            (MAX_FORM + 1, "gzip", StatusCode::PAYLOAD_TOO_LARGE),
         ] {
             let request = Request::post(crate::handlers::pages::AUTHORIZE_PATH)
                 .header("content-type", "application/x-www-form-urlencoded")

@@ -5,7 +5,6 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
-use serde_json::json;
 
 use crate::domain::{CommandId, Epoch, LibraryId, RecordId, RequestContext};
 use crate::error::{repeatable_error, Problem};
@@ -93,6 +92,7 @@ fn answered(answer: sqlx::Result<Answer<(Millis, String)>>, context: &str) -> Re
     match answer {
         Ok(Answer::Found((now, body))) => dated(now, body),
         Ok(Answer::EpochChanged) => epoch_changed(),
+        Ok(Answer::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Ok(Answer::Missing) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => repeatable_error(context, error),
     }
@@ -124,22 +124,23 @@ pub(crate) async fn commands(
     answered(
         decided.map(|answer| match answer {
             Answer::Found(decided) => {
-                let outcomes = batch
-                    .commands
-                    .iter()
-                    .zip(decided.decisions)
-                    .map(|(sent, decision)| Outcome {
-                        id: &sent.id,
-                        result: decision.into(),
-                    })
-                    .collect();
-                let body = json!(Outcomes {
+                let outcomes = Outcomes {
                     epoch: decided.epoch,
-                    outcomes,
-                });
-                Answer::Found((decided.now, body.to_string()))
+                    outcomes: batch
+                        .commands
+                        .iter()
+                        .zip(decided.decisions)
+                        .map(|(sent, decision)| Outcome {
+                            id: &sent.id,
+                            result: decision.into(),
+                        })
+                        .collect(),
+                };
+                let body = serde_json::to_string(&outcomes).unwrap_or_default();
+                Answer::Found((decided.now, body))
             }
             Answer::EpochChanged => Answer::EpochChanged,
+            Answer::TooLarge => Answer::TooLarge,
             Answer::Missing => Answer::Missing,
         }),
         "decide commands",

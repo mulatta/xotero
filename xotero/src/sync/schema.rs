@@ -1,6 +1,5 @@
-use super::model::{
-    Creator, Kind, Rule, Value, MAX_CREATORS, MAX_CREATORS_BYTES, MAX_NOTE, MAX_VALUE, TEXT,
-};
+use super::model::{Creator, Kind, Rule, Value, TEXT};
+use crate::limits::{MAX_CREATORS, MAX_CREATORS_BYTES, MAX_NOTE, MAX_VALUE};
 
 pub const ITEM_TYPES: [&str; 14] = [
     "article",

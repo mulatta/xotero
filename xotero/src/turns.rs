@@ -163,6 +163,13 @@ impl<P: Key, K: Key> Turns<P, K> {
         }
     }
 
+    pub(crate) fn waited_for(&self, place: P) -> bool {
+        lock(&self.places)
+            .held
+            .get(&place)
+            .is_some_and(|place| !place.rotation.keys.is_empty())
+    }
+
     pub(crate) async fn wait(&self, place: P, key: K, deadline: Instant) -> Option<Pass<P, K>> {
         self.wait_for_weight(place, key, 1, deadline).await
     }

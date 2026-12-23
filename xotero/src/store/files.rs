@@ -4,6 +4,7 @@ use super::retirements::{reclaim, retire, Reclaim};
 use super::Db;
 use crate::domain::{Digest, LibraryAccess, LibraryId, RecordId, RequestContext, UploadId};
 use crate::http::routes::Needs;
+use crate::limits::MAX_FILES_DELETED;
 use crate::s3::{UPLOAD_BODY_SECONDS, UPLOAD_KEEP_SECONDS, UPLOAD_SETTLE_MARGIN_SECONDS};
 use crate::sync::model::Millis;
 
@@ -31,16 +32,20 @@ pub(super) async fn lock_blob_keys(conn: &mut PgConnection, keys: &[&str]) -> sq
 pub(super) async fn lock_library_files(
     conn: &mut PgConnection,
     library: LibraryId,
-) -> sqlx::Result<Vec<String>> {
+) -> sqlx::Result<Option<Vec<String>>> {
     let keys: Vec<String> = sqlx::query_scalar(
-        "select distinct sha256 from files where library_id = $1 order by sha256",
+        "select distinct sha256 from files where library_id = $1 order by sha256 limit $2",
     )
     .bind(library)
+    .bind(MAX_FILES_DELETED as i64 + 1)
     .fetch_all(&mut *conn)
     .await?;
+    if keys.len() > MAX_FILES_DELETED {
+        return Ok(None);
+    }
     let locked: Vec<&str> = keys.iter().map(String::as_str).collect();
     lock_blob_keys(conn, &locked).await?;
-    Ok(keys)
+    Ok(Some(keys))
 }
 
 pub(super) async fn remove_library_files(
@@ -64,12 +69,7 @@ async fn access(
     context: &RequestContext,
 ) -> sqlx::Result<Option<LibraryAccess>> {
     let user = context.principal.user_id;
-    Ok(
-        super::library_access(conn, user, context.api_key_id, Some(library))
-            .await?
-            .into_iter()
-            .next(),
-    )
+    super::library_access(conn, user, context.api_key_id, library).await
 }
 
 pub enum Asked {

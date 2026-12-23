@@ -1,6 +1,7 @@
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
+use crate::limits;
 use crate::support::api::{Request, Response, CLIENT};
 use crate::support::ids::ApiToken;
 use crate::support::scene::{Scene, CAROL};
@@ -18,6 +19,23 @@ const METHODS: [Method; 5] = [
     Method::PATCH,
     Method::DELETE,
 ];
+
+pub fn called(request: &Request) -> &'static Route {
+    let (sent, path) = request.target();
+    let path: Vec<&str> = path.split('/').collect();
+    ROUTES
+        .iter()
+        .find(|route| {
+            let named: Vec<&str> = route.path.split('/').collect();
+            method(route) == sent
+                && named.len() == path.len()
+                && named
+                    .iter()
+                    .zip(&path)
+                    .all(|(named, sent)| named.starts_with('{') || named == sent)
+        })
+        .unwrap_or_else(|| panic!("no row for {sent} {path:?}"))
+}
 
 fn method(route: &Route) -> Method {
     match route.method {
@@ -71,8 +89,15 @@ fn changes_a_group(route: &Route) -> bool {
 fn size(bytes: usize) -> String {
     match bytes {
         0 => "0".to_owned(),
-        bytes if bytes % table::MIB == 0 => format!("{} MiB", bytes / table::MIB),
-        bytes => format!("{} KiB", bytes / table::KIB),
+        bytes if bytes % limits::MIB == 0 => format!("{} MiB", bytes / limits::MIB),
+        bytes => format!("{} KiB", bytes / limits::KIB),
+    }
+}
+
+fn count(number: usize) -> String {
+    match number {
+        number if number < 1000 => number.to_string(),
+        number => format!("{},{:03}", count(number / 1000), number % 1000),
     }
 }
 
@@ -120,6 +145,94 @@ fn the_reference_lists_every_row_as_the_table_has_it() {
         "the section should hold:\n{}",
         rows.join("\n")
     );
+}
+
+#[test]
+fn the_reference_names_the_limits_of_the_code() {
+    use limits::*;
+
+    assert_eq!(CONVERT_ANSWER, EXPORT_ANSWER, "one row holds both");
+    let reference = include_str!("../../docs/API.md").replace('\n', " ");
+    for named in [
+        format!("| Commands in a request | {} |", count(MAX_COMMANDS)),
+        format!(
+            "| Commands, entries of `values` and creators in a request, counted together | {} |",
+            count(MAX_NAMES_AND_CELLS)
+        ),
+        format!(
+            "| Cells of the records that the commands of a request purge | {} |",
+            count(MAX_CELLS_READ)
+        ),
+        format!(
+            "| Records above the records that the commands of a request move or create | {} |",
+            count(MAX_CELLS_READ)
+        ),
+        format!("| A text value | {} |", size(MAX_VALUE)),
+        format!("| The text of a note | {} |", size(MAX_NOTE)),
+        format!(
+            "| `creators` | {} creators, and {} for their roles and names together |",
+            count(MAX_CREATORS),
+            size(MAX_CREATORS_BYTES)
+        ),
+        format!(
+            "| `values` of one creation | {} entries and {} |",
+            count(MAX_COMMAND_CELLS),
+            size(MAX_COMMAND_BYTES)
+        ),
+        format!("| The name of a tag | {} bytes |", count(MAX_NAME)),
+        format!(
+            "| `size` of `attachment.set_file` | 1 to {} |",
+            count(MAX_FILE as usize)
+        ),
+        format!(
+            "| `filename` and `content_type` | {} bytes and {} bytes |",
+            count(MAX_NAME),
+            count(MAX_CONTENT_TYPE)
+        ),
+        format!("the text of a note that is above {} in", size(LARGE_TEXT)),
+        format!(
+            "before the entry that would be its {}st",
+            count(PAGE_ENTRIES + 1)
+        ),
+        format!("the encoded entries past {}.", size(PAGE_BYTES)),
+        format!("`q` is 1 to {} bytes.", count(MAX_QUERY)),
+        format!(
+            "The answer holds at most {} attachments",
+            count(MAX_RESULTS)
+        ),
+        format!("| Records of an export | {} |", count(EXPORT_RECORDS)),
+        format!(
+            "| Cells of the items of an export | {} |",
+            count(EXPORT_CELLS)
+        ),
+        format!(
+            "| Names and values of these cells, the values in their JSON form | {} |",
+            size(EXPORT_VALUES)
+        ),
+        format!(
+            "| Answer of the translation process to a lookup | {} |",
+            size(LOOKUP_ANSWER)
+        ),
+        format!(
+            "| Answer of the translation process to a conversion or an export | {} |",
+            size(CONVERT_ANSWER)
+        ),
+        format!(
+            "| Items, notes, fields, creators and tags in an answer, counted together | {} |",
+            count(ANSWER_ENTRIES)
+        ),
+        format!(
+            "| A list of libraries, groups, sessions, keys or users, in its JSON form | {} |",
+            size(MAX_LIST)
+        ),
+        format!("| Groups in a list of groups | {} |", count(MAX_GROUPS)),
+        format!(
+            "| Files with different bytes in a group that is deleted | {} |",
+            count(MAX_FILES_DELETED)
+        ),
+    ] {
+        assert!(reference.contains(&named), "docs/API.md lacks: {named}");
+    }
 }
 
 fn refused_credential(response: &Response, challenge: &str, what: &str) {
@@ -338,7 +451,7 @@ async fn a_body_over_the_limit_of_its_row_is_refused_and_one_at_the_limit_is_rea
             let answered = request.try_send().await.map(|response| response.status);
             let held = match answered {
                 Ok(status) => (status == StatusCode::PAYLOAD_TOO_LARGE) == refused,
-                Err(_) => refused && size > 64 * table::KIB,
+                Err(_) => refused && size > 64 * limits::KIB,
             };
             assert!(held, "{size} bytes to {route:?}: {answered:?}");
         }

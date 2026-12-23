@@ -1,14 +1,16 @@
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row};
 
 use super::audit::{append_group, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
 use super::handle::WriterTurn;
-use super::{Db, Tx};
+use super::{Db, Listing, Tx};
 use crate::domain::{
     AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
 };
 use crate::http::routes::Needs;
+use crate::limits::MAX_GROUPS;
 
 pub enum GroupDenial {
     Unauthenticated,
@@ -16,6 +18,7 @@ pub enum GroupDenial {
     Missing,
     Conflict,
     Stale,
+    TooMany,
 }
 
 impl From<AdminDenial> for GroupDenial {
@@ -94,27 +97,28 @@ pub async fn group_guard(
     if matches!(target.action, GroupAction::Create) && !target.admin {
         target.owner = Some(session.user());
     }
-    let rows = sqlx::query(
+    let groups: Vec<Binding> = sqlx::query(
         "select id,library_id,owner_user_id from groups g where \
          ($1::uuid is not null and id=$1) or \
          ($2 and ($3 or exists(select 1 from group_memberships m \
-                              where m.group_id=g.id and m.user_id=$4))) order by id",
+                              where m.group_id=g.id and m.user_id=$4))) order by id limit $5",
     )
     .bind(target.id)
     .bind(matches!(target.action, GroupAction::List))
     .bind(target.admin)
     .bind(session.user())
+    .bind(MAX_GROUPS as i64 + 1)
+    .map(|row: PgRow| Binding {
+        id: row.get("id"),
+        library: row.get("library_id"),
+        owner: row.get("owner_user_id"),
+        membership: false,
+    })
     .fetch_all(&mut *tx)
     .await?;
-    let groups: Vec<_> = rows
-        .iter()
-        .map(|row| Binding {
-            id: row.get("id"),
-            library: row.get("library_id"),
-            owner: row.get("owner_user_id"),
-            membership: false,
-        })
-        .collect();
+    if groups.len() > MAX_GROUPS {
+        return Ok(Err(GroupDenial::TooMany));
+    }
     let mut libraries = vec![session.library()];
     libraries.extend(groups.iter().map(|g| g.library));
     libraries.sort_unstable();
@@ -214,7 +218,7 @@ pub async fn group_guard(
                  order by api_key_id for update",
             )
             .bind(group.library)
-            .fetch_all(&mut *guard.tx)
+            .execute(&mut *guard.tx)
             .await?;
         }
     }
@@ -243,6 +247,35 @@ pub async fn group_guard(
         return Ok(Err(denial));
     }
     Ok(Ok(guard))
+}
+
+fn role_allows(needs: Needs, role: Option<&str>) -> bool {
+    match needs {
+        Needs::Member => role.is_some(),
+        Needs::Manager => matches!(role, Some("owner" | "admin")),
+        Needs::Owner => role == Some("owner"),
+        Needs::Nothing
+        | Needs::SignedIn
+        | Needs::Reach
+        | Needs::Files
+        | Needs::Commands
+        | Needs::WriteFiles => false,
+    }
+}
+
+pub async fn group_allows(
+    conn: &mut PgConnection,
+    user: UserId,
+    group: Option<GroupId>,
+    needs: Needs,
+) -> sqlx::Result<bool> {
+    let role: Option<String> =
+        sqlx::query_scalar("select role from group_memberships where group_id=$1 and user_id=$2")
+            .bind(group)
+            .bind(user)
+            .fetch_optional(conn)
+            .await?;
+    Ok(role_allows(needs, role.as_deref()))
 }
 
 impl GroupGuard {
@@ -292,17 +325,10 @@ impl GroupGuard {
                 let role: Option<String> = current.get("role");
                 let allowed = group.membership
                     && match self.target.needs {
-                        Needs::Member => role.is_some(),
-                        Needs::Manager => matches!(role.as_deref(), Some("owner" | "admin")),
-                        Needs::Owner => role.as_deref() == Some("owner"),
                         Needs::Nothing => {
                             matches!(self.target.action, GroupAction::List) && role.is_some()
                         }
-                        Needs::SignedIn
-                        | Needs::Reach
-                        | Needs::Files
-                        | Needs::Commands
-                        | Needs::WriteFiles => false,
+                        needs => role_allows(needs, role.as_deref()),
                     };
                 if !allowed {
                     return Ok(Err(GroupDenial::Unauthorized));
@@ -349,9 +375,9 @@ impl GroupGuard {
         self.tx.commit().await
     }
 
-    pub async fn read(mut self) -> sqlx::Result<Vec<Value>> {
+    async fn metadata(&mut self, mut each: impl FnMut(Value) + Send) -> sqlx::Result<()> {
         let ids: Vec<_> = self.groups.iter().map(|g| g.id).collect();
-        let rows = sqlx::query_scalar(
+        sqlx::query(
             "select jsonb_build_object('groupID',id,'libraryID',library_id, \
              'ownerUserID',owner_user_id,'version',version,'name',name, \
              'description',description,'url',url,'libraryEditing',library_editing, \
@@ -359,10 +385,24 @@ impl GroupGuard {
              order by created_at,id",
         )
         .bind(ids)
+        .map(|row: PgRow| each(row.get(0)))
         .fetch_all(&mut *self.tx)
         .await?;
+        Ok(())
+    }
+
+    pub async fn read(mut self) -> sqlx::Result<Option<Value>> {
+        let mut found = None;
+        self.metadata(|group| found = Some(group)).await?;
         self.finish(AuditOutcome::Success).await?;
-        Ok(rows)
+        Ok(found)
+    }
+
+    pub async fn list(mut self) -> sqlx::Result<Listing> {
+        let mut groups = Listing::new();
+        self.metadata(|group| groups.add(&group)).await?;
+        self.finish(AuditOutcome::Success).await?;
+        Ok(groups)
     }
 
     pub async fn mutate(
@@ -373,7 +413,13 @@ impl GroupGuard {
         let mut file_keys = Vec::<String>::new();
         if matches!(self.target.action, GroupAction::Delete) {
             let group = &self.groups[0];
-            file_keys = super::files::lock_library_files(&mut self.tx, group.library).await?;
+            match super::files::lock_library_files(&mut self.tx, group.library).await? {
+                Some(keys) => file_keys = keys,
+                None => {
+                    self.finish(AuditOutcome::Denied).await?;
+                    return Ok(Err(GroupDenial::TooMany));
+                }
+            }
         }
         // Expiry is time-sensitive even when all durable rows are locked.
         // This method requests no earlier lock after the object/blob set.
