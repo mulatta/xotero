@@ -47,6 +47,12 @@ this check in one of two places:
 A changed limit stops only at the first place, because a limit is a value and not
 a type.
 
+The tests of the local database run on SQLite in memory in Node, with the driver in
+`client/test/driver.ts`. Its `killAfter` stops the database at a chosen statement, as
+a killed browser does. A test for each constraint and trigger of
+`client/src/core/schema.ts` tries the write that it refuses, and each step that it
+allows. No test opens a database in a browser.
+
 The check does not compare what a handler sends with the type of its route. These
 changes of the server pass it:
 
@@ -57,7 +63,8 @@ changes of the server pass it:
   that code as a message.
 
 In the dev shell, run the same steps in `client/` with `npm ci`, then
-`npm run lint`, `npm test` and `npm run build`. In a checkout under a
+`npm run lint`, `npm test` and `npm run build`. The build checks `client/src/core` a
+second time, without the types of the browser. In a checkout under a
 folder whose name starts with a dot, `npm run lint` misses a promise that nothing
 awaits, and only the Nix check reports it. The file `client/.npmrc` turns off the
 scripts of packages, and the check fails when they are on.

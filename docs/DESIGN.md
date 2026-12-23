@@ -895,9 +895,9 @@ an operator runs the bucket tests against another server.
 ## Client
 
 `client/` holds a TypeScript package that Vite builds into static files. The
-flake output `xotero-client` contains them. The package has no screens, no local
-database and no sync. It has the types of the API and one function that calls a
-route.
+flake output `xotero-client` contains them. The package has no screens and no sync.
+It has the types of the API, one function that calls a route, and the local
+database that the sync will use.
 
 ### Types from the server
 
@@ -953,6 +953,36 @@ It returns the answer with its headers, or one of three failures:
 - `unanswered`: no whole answer arrived. The server may have applied the request.
 
 `call` trusts the shape of an answer. It does not check the fields.
+
+### Local database
+
+A device keeps the libraries of one account, the edits that the server has not
+decided and the texts that it refused in one SQLite database.
+`client/src/core/schema.ts` holds the tables. `openDb` in `client/src/core/db.ts`
+creates them, or brings an older database to the present schema in one
+transaction. It refuses a database with a newer schema.
+
+All writes go through `change`. It runs a synchronous function in one transaction
+and commits. If the function, a constraint or the commit fails, nothing of the
+change is left. `change` returns a `Committed` value, which no other function can
+make. Code that answers a user or sends a request takes that type, so the compiler
+refuses to report an edit as saved before the commit. The database opens with
+`synchronous=full`, because SQLite would otherwise not sync the file after a commit.
+
+An edit is one row in `edit` and stays there for the life of the database. The row
+has the command, a state and what the server answered. Triggers and checks refuse a
+change of the command, a step between two states that does not exist, a sent edit
+that is replaced, and the loss of the text of an edit that is waiting, put aside,
+expired or refused.
+
+`client/src/core` touches no network, clock or browser. It is a TypeScript project
+without the types of the browser, and the linter refuses `Date` and `Math.random`
+in it. Its callers pass the time and the random numbers. `client/src/imports.test.ts`
+holds the table of the imports that each module may have.
+
+`schema`, `db`, `ids` and `session` work, and so does the driver in
+`client/src/host/sqlite.ts`. The other modules of `core` and `host` have their types,
+and their functions throw.
 
 ## Migrations
 
