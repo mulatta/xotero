@@ -268,11 +268,23 @@ The server VMs check:
     user cannot connect
   - a probe that runs with the service settings of the process for files
     opens no connection to a second machine, to PostgreSQL by socket or by
-    TCP, or to the bucket
-  - a probe with the settings of the process for lookups reaches the second
-    machine and neither PostgreSQL nor the bucket
-  - the same probe without the settings reaches all four, so a closed
-    result comes from the settings
+    TCP, or to the bucket, and resolves no name, with either resolver
+  - a probe with the settings of the process for lookups connects to no
+    address of the second machine in `10.0.0.0/8`, `172.16.0.0/12`,
+    `192.168.0.0/16`, `100.64.0.0/10` or `fc00::/7`, and to neither
+    PostgreSQL nor the bucket. It connects to the second machine at
+    `203.0.113.1` and at an address in `2001:db8::/32`. The network of
+    the test is private, so these two addresses of the documentation ranges
+    stand for public ones
+  - the same probe resolves a name with Node's `dns.lookup`, which only
+    dnsmasq on the second machine knows. It does so on a machine whose
+    `/etc/resolv.conf` names the private address of the second machine,
+    and on a third machine that runs systemd-resolved with its stub on
+    `127.0.0.53`
+  - with `/run/nscd` hidden the probe resolves no name on either machine,
+    so the name comes through the socket of nscd
+  - the same probe without the settings reaches every address and resolves
+    the name, so a closed result comes from the settings
   - the check sends no lookup. A lookup of the real translation server
     asks services on the internet
 - `checks.x86_64-linux.nixos-operations`

@@ -388,7 +388,7 @@ program twice. One switch starts both.
 | | `xotero-translation-lookup` | `xotero-translation-files` |
 | --- | --- | --- |
 | Gets from xotero | One checked identifier | A file to convert, or the chosen fields of items |
-| Network | The internet. `IPAddressDeny` covers loopback, link-local and multicast addresses | None: `PrivateNetwork`, `IPAddressDeny=any` and `RestrictAddressFamilies=AF_UNIX` |
+| Network | The internet. `IPAddressDeny` covers loopback, link-local, multicast and private addresses | None: `PrivateNetwork`, `IPAddressDeny=any` and `RestrictAddressFamilies=AF_UNIX`. `InaccessiblePaths` hides the sockets of nscd and of systemd-resolved, so it resolves no name either |
 | Database of xotero | Not on loopback, and `InaccessiblePaths` hides `/run/postgresql` | No network, and the same path rule |
 | Bucket of xotero | Not on loopback. No credential | No network. No credential |
 
@@ -409,9 +409,21 @@ xotero reads the two paths from `XOTERO_TRANSLATION_LOOKUP_SOCKET` and
 `XOTERO_TRANSLATION_FILES_SOCKET`. A route whose variable is not set answers
 503 with `translation_missing`.
 
-The process for lookups can still reach private address ranges such as
-`10.0.0.0/8`. A database or a bucket on another host of the local network
-is protected from it by its credential and the operator's firewall only.
+For the process for lookups, `IPAddressDeny` lists `localhost`,
+`link-local`, `multicast`, `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7`. A redirect from a
+service on the internet therefore cannot send the process to a host of the
+local network. No option opens one of the ranges.
+
+The process resolves a name through the socket of nscd at
+`/run/nscd/socket`, which every NixOS system runs. nscd asks the resolver
+from its own unit, so the deny list does not apply to the question. The
+resolver may be the stub of systemd-resolved on `127.0.0.53` or a server
+on a private address named in `/etc/resolv.conf`. Without the socket of
+nscd the process asks the resolver itself and resolves nothing in either
+case. Code in the process that sends DNS packets itself, such as Node's
+`dns.resolve`, is refused in the same way.
+
 No memory limit is set on the two processes.
 
 ### What crosses the boundary
