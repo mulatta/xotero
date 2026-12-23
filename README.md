@@ -143,8 +143,8 @@ Until `init` or `xotero migrate` applies the database baseline, each scheduled
 `xotero-gc.service` run fails and logs that the database schema is not
 installed. The collector does not wait for the first administrator.
 With the service stopped, a repeat `init` exits with status 78 and leaves the
-original account intact. A database restored from an initialized backup made
-with the current baseline can start directly.
+original account intact. After a restore from a backup, run
+[`xotero restored`](#restore-a-backup) before the server starts.
 
 For an external PostgreSQL instance, use a PostgreSQL password file in a
 one-shot unit. SQLx requires that the group and other users have no access
@@ -223,15 +223,60 @@ bucket copy from the same maintenance window. The database dump holds the
 accounts and their password hashes. Back up the deployment configuration
 and its secrets separately in the secret manager.
 
-To restore a database initialized with `1000_baseline.sql`, use a database
-dump and object copy from the same maintenance window. Create a fresh database
-owned by the server role and provision a bucket with its own storage credentials.
-Use `pg_restore --exit-on-error` to restore a custom-format PostgreSQL dump and
-copy the saved objects into the bucket under their original keys. The dump
-creates the extension `btree_gin`, which the owner of the database may do.
-Compare the restored tables and sequences with the backup records. Configure
-the service to use the restored database and bucket. Start it directly with
-`xotero serve` or the NixOS service. Sign in before switching traffic.
+#### Restore a backup
+
+A restore takes the database back in time, but not the bucket and not the
+clients. `xotero restored` brings them together again. Run it after every
+restore and before the server starts. The command ends every session, API
+key, invitation, authorization code and device cookie. Everyone logs in
+again, and every script needs a new key. Changes from after the backup are
+lost. [ADR 1008](docs/adr/1008-restore-across-database-bucket-and-clients.md)
+gives the reasons.
+
+1. Stop the server and the collector with
+   `systemctl stop xotero.service xotero-gc.timer xotero-gc.service`. Then
+   wait one minute. Until then a delete that the collector sent can still
+   reach the bucket.
+2. If you restore into a new database or a new bucket, create it empty and
+   configure the service to use it now. A switch of the NixOS configuration
+   can start the server, so repeat step 1 after it.
+3. Restore the dump into an empty database owned by the server role with
+   `pg_restore --exit-on-error`. The dump creates the extension `btree_gin`,
+   which the owner of the database may do.
+4. If the bucket lost objects, copy the saved objects into it under their
+   original keys. Into a new bucket, copy all of them. Leave out the object
+   `xotero-mark`.
+5. Check that the bucket belongs to this database alone. The command queues
+   every object that the database does not name, and the collector deletes it
+   about an hour later. On NixOS, run `sudo xotero-restored`. It runs
+   `xotero restored` with the settings and the credentials of the service.
+   Elsewhere, run `xotero restored` with the environment of the server.
+6. Answer the questions of the command. The table below lists them.
+7. Compare the roles, the memberships and the disabled accounts that the
+   command prints with what you know. Note each change that you have to
+   repeat. A backup can bring back a role that you took from someone.
+8. Start the server and the timer with
+   `systemctl start xotero.service xotero-gc.timer`. Log in, and repeat the
+   changes before you let others in.
+
+| The command asks | When | Answer in advance |
+| --- | --- | --- |
+| Whether to go on although an upload can still arrive | A server worked with this bucket in the last 62 minutes. Wait until the time that the command prints. Go on at once only if the bucket is a copy that no server has used | `--accept-late-uploads` |
+| Whether everyone has to set a new password | Always. Answer yes if someone changed a password after the backup because another person knew it | `--passwords keep` or `--passwords reset` |
+| Whether to go on without the missing files | The bucket lacks a file that the database names, or holds other bytes under its key. The command lists each file. If you have the objects, copy them into the bucket and run the command again | `--accept-missing-files` |
+
+You can run the command again at any time while the server is stopped. If it
+was interrupted or ended with an error, run it again before you start the
+server. After its questions about uploads and passwords, the command writes to
+the bucket that a restore has begun. From then on the server refuses to start
+until the command has ended, and exits with status 78. A command that stopped
+earlier has changed nothing, and the server can still start. With a new bucket
+it does start, and a revoked key works again.
+
+If you forget the command, the server usually refuses to start and names it.
+Do not rely on that. The
+[design](docs/DESIGN.md#the-mark-in-the-bucket) lists the restores that the
+server cannot notice.
 
 ## Security
 

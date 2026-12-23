@@ -306,9 +306,10 @@ last wrote a cell is the version of that cell. Each command that writes
 takes the next number of the library, and `head` is the last number taken.
 
 The epoch is a random UUID that names one history of the database. The
-migration that creates the database writes it. A request for commands or
-for changes names the epoch that the client knows, and the server answers
-`409` when its own epoch differs.
+migration that creates the database writes it, and `xotero restored` writes
+a new one after a restore. A request for commands or for changes names the
+epoch that the client knows, and the server answers `409` when its own epoch
+differs.
 
 A credential that does not reach the library gets `404` from all three
 routes, as an unknown library does. A credential that reaches the library
@@ -724,12 +725,8 @@ the note was created without a text, or the note was purged.
 
 ### What is missing
 
-These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
+This part of [API-NEXT.md](API-NEXT.md) does not exist yet.
 
-- A file that a restore lost. The server reads the mark of such a file, and
-  nothing sets the mark until `xotero restored` of task 1119.
-- `xotero restored`, which writes a new epoch after a restore. Nothing in
-  the server writes a new epoch until task 1119.
 - A settled list of item types and fields. The
   [lists above](#fields-and-values) are a first list.
 

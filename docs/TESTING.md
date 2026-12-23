@@ -156,6 +156,25 @@ The test files under `integration/tests/` cover these API areas:
   does not take within 5 seconds, and the search with its limits
 - `upload_traces.rs` and `upload_rules.rs`: the traces and the rules of the
   [upload model](#the-upload-model-against-the-server)
+- `restored.rs`: `xotero restored` with its questions and their answers in
+  advance, the server and the collector that keep it out, the collector that
+  it keeps out, a lost, a changed and a copied object, a copy made in parts,
+  more objects and more files than one page holds, a bucket that fails or
+  never answers, what the command prints, and every kind of access that ends.
+  The command is
+  killed while it waits in each of six steps, run again, and ends in the same
+  state
+- `restores.rs`: two whole restores with two scripted clients that have edits
+  waiting, some of them decided after the backup. One goes into a second
+  database and a second bucket. The other goes into the same bucket, where an
+  upload and a delete arrive late. At the end every object of the bucket has a
+  row or is in the queue
+- `bucket_mark.rs`: the [mark in the
+  bucket](DESIGN.md#the-mark-in-the-bucket) after a restore, a crash of the
+  server and of PostgreSQL, a write that the bucket refuses, a commit that
+  fails, a missing mark, a new database beside a used bucket, and a bucket that
+  cannot be reached or never answers. One test waits 60 seconds for the next
+  mark of an idle server
 - `translation.rs`: lookup, conversion and export against a
   [fake translation server](#the-fake-translation-server). Lookups and
   conversions use a session, because a key may do neither
@@ -320,8 +339,8 @@ trace.
 A restore in a trace is done by the test in SQL. `Play::save` copies `cells`,
 `outcomes` and `head` and `time_ms` of the library rows aside.
 `Play::restore` puts them back and writes a new epoch to `instance`. That is
-what a restore of the database does to these tables. `xotero restored` is
-task 1119.
+what a restore of the database and `xotero restored` do to these tables. The
+whole command is tested in `restored.rs` and `restores.rs`.
 
 A test moves the time by writing `library.time_ms` ahead of the clock, with
 `pin` in `support/sync.rs`. The time of that library is then the written
@@ -389,9 +408,8 @@ type `Next` has one field for each rule that
 [ADR 1004](adr/1004-files-in-the-bucket.md) and
 [ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) add.
 `upload_rules.rs` holds a table with every one. A rule of the server names
-the tests that are there to fail when the server drops the rule. The five
-rules of a restore wait for `xotero restored` in task 1119. The table has
-12 rules of the server.
+the tests that are there to fail when the server drops the rule. The table has
+17 rules, and the last five are rules of a restore.
 
 | Rule | What the server does | Test |
 | --- | --- | --- |
@@ -407,6 +425,11 @@ rules of a restore wait for `xotero restored` in task 1119. The table has
 | `TOKEN` | Only the answer to the last mark counts | `stale_answer` |
 | `finishedCounts` | A finished upload is a reference | `a_finished_upload_keeps_its_object_from_the_collector` |
 | `looksAtAttach` | The command looks for the file itself and trusts no `present` | `present_reserves_nothing` |
+| `waitsForDeletes` | `xotero restored` asks to wait until a delete that was sent while the old server ran has ended | `restore_waits_for_deletes` |
+| `waitsForForms` | `xotero restored` asks to wait until a form of the old server and its upload have ended | `restore_waits_for_forms` |
+| `dropsUploads` | `xotero restored` deletes the upload rows of the backup | `restore_drops_uploads` |
+| `marksMissing` | `xotero restored` compares each file with the bucket and marks the lost ones | `restore_marks_missing` |
+| `queuesUnnamed` | `xotero restored` queues each object that no file names | `restore_queues_unnamed` |
 
 A test in `upload_rules.rs` reads the constants of type `bool`, the constant
 `RETIREMENT_WAIT` and the fields of `Next` from the spec. It fails when the
@@ -419,8 +442,6 @@ named tests fail.
 real collector and RustFS. Each test is one trace, translated by hand. A
 second table in `upload_rules.rs` lists every `run` of that file with its
 test and fails when the spec gains a trace that the table lacks.
-`restoreMarksMissingTest` has a restore and is left to task 1119. The table
-checks that it is the only trace with a restore.
 
 The module `uploads_test` of the spec runs the model with the registration
 of the first generation. The steps map onto the routes of today:
@@ -436,6 +457,7 @@ of the first generation. The steps map onto the routes of today:
 | `collect` | `xotero maintenance gc --once` |
 | `deleted`, `refused`, `lost` | What a relay between the collector and RustFS does with the delete |
 | `stray` | A delete that the test sends to the bucket itself |
+| `restore` | `pg_dump` earlier, then `pg_restore` into the same database, and `xotero restored` |
 
 The relay in `support/relay.rs` forwards every request but the delete of an
 object. For each such delete of a key it takes the next act of a plan: pass
@@ -603,6 +625,10 @@ The server VMs check:
     configured service start limit
   - `xotero-gc.timer` is active, and `xotero-gc.service` deletes a due
     retired blob from the database and bucket while the server keeps serving
+  - an operator stops the server, restores a dump, copies the saved objects
+    back, forgets the command and gets status 78, runs `xotero-restored`, and
+    starts the server. The old key is refused, the epoch is new, the lost file
+    is marked and the object of a later upload is queued
 
 ### Upload and write checks
 

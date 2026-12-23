@@ -34,7 +34,8 @@ A restored database must not be served before these steps are done. The order ma
    - ends all sessions and revokes all API keys, invitations, authorization codes and
      device cookies,
    - prints the roles, memberships and disabled accounts as the backup has them, with the
-     time of the backup, and asks the operator to repeat later changes,
+     time of the last change that the database records, and asks the operator to repeat
+     later changes,
    - writes a new epoch.
 5. The operator starts the server.
 
@@ -43,6 +44,57 @@ Accounts, libraries and records have random ids, as
 
 The clients act as [ADR 1002](1002-commands-and-change-feed.md#restore) says. Their
 outbox is sent after the user has logged in again.
+
+### Settled while the command was built
+
+- PostgreSQL does not record when a dump was made, and `pg_restore` does not keep it.
+  The command prints the time of the last change in the database in its place. The
+  backup is not older than that, and every change after the backup is lost.
+- The wait of step 2 for uploads is asked and not only written down. The mark below
+  says within a minute until when a server ran. The command names the time until which
+  an upload can still arrive, and stops unless the operator goes on. A bucket without a
+  mark brings no question. The wait for a delete is under a minute and stays a step of
+  the operator, because a collector can run without a server and leaves no mark.
+- A copy of an object often has no stored SHA-256, or one of its parts. The command
+  then reads the object and computes the digest. Only the bytes prove that an object of
+  the right size is another one.
+- "Every key in the bucket" means every key that xotero can have written, which is a
+  SHA-256 in hexadecimal. The command names any other object and leaves it alone. It may
+  be a dump of the operator, and a deletion cannot be undone.
+- The command does not run while a server or a collector runs. Both hold a lock in the
+  database, and the command takes both locks.
+- A command of a client whose value equals the cell of a file marked missing goes on to
+  the file, so a client can bring a lost file back with an upload and the same value.
+
+### The mark in the bucket
+
+The server leaves an object in the bucket that says how far the database had come, and
+refuses to start when that database is behind it. A false refusal stops a healthy
+server and is worse than a restore that goes unnoticed, so the trial looked for false
+refusals first. The [design](../DESIGN.md#the-mark-in-the-bucket) says how the mark works
+and which restores it does not notice.
+
+| Question | What the runs showed |
+| --- | --- |
+| A crash between the database and the bucket | The server, PostgreSQL or the bucket was ended 1,800 times in 12 runs, with a mark every 50 milliseconds. In 797 cases the end fell between the two, so the database was ahead. No start was refused, also with `synchronous_commit=off` in 4 of the runs |
+| A bucket that was restored too | With the mark of the time of the backup, the server starts and notices nothing. With a mark from a change after the backup it refuses. Three runs each |
+| A new empty bucket | The server starts, warns and leaves a mark. Three runs |
+| A bucket that cannot be reached at the start | The server starts. The wait is under 0.1 seconds for a bucket that refuses, 1 second for a closed connection and 5 seconds for one without an answer. A server with a restored database ends 5 seconds after the bucket is back. Three runs each |
+| How long a restore can go unnoticed | A server killed 5, 20, 40 or 55 seconds after its start had left no mark for a change made after the backup, and the restore went unnoticed. At 65 and 80 seconds and after a clean stop it was noticed. Three runs each. The limit is the 60 seconds between two marks |
+| The cost for an idle server | In 10 minutes 10 statements of less than 0.2 milliseconds, 1 count in the database and 10 marks, one a minute. With a change every 10 seconds, 10 counts and 10 marks. Three runs each, with equal counts. The mark is written while nothing changes too, because its time tells the command how long an upload can still arrive |
+
+Two false refusals were found and closed. With `synchronous_commit=off`, a crash of
+PostgreSQL lost the count that the bucket already had, so the server now commits the count
+with `synchronous_commit=on`. A new database beside a bucket that another database had
+used was taken for a restored one, so the mark now carries an id of its database and only
+the mark of the same database counts.
+
+The mark is adopted. One statement and one small object a minute is a low price
+for a restore that would otherwise give a number twice and hide a change. Two refusals
+remain that are right about the database and still unwanted. A replica that takes over
+before it has the last commits is behind the bucket. PostgreSQL with `fsync=off` can lose
+the count when the machine loses power. In both cases changes are lost, and
+`xotero restored` is the right step.
 
 ## Security
 
@@ -61,8 +113,5 @@ outbox is sent after the user has logged in again.
 
 ## Open
 
-- How a server notices that the command was forgotten. Until it can, this rests on the
-  operator. A mark in the bucket with the last epoch and number could make the server
-  refuse to start. Task 1119 tries it and records the decision here.
 - Whether clients send their acknowledged commands again after a restore. They still hold
   some of them, and the protocol allows it. Not in the first version.

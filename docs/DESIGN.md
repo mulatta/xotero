@@ -241,13 +241,12 @@ The account page shows four more facts, and each costs as little as it can:
 Commands, the change feed and the text of a note are the first routes of the
 second generation. [ADR 1002](adr/1002-commands-and-change-feed.md) gives the
 reasons, and [API.md](API.md#records-of-a-library) holds the wire contract.
-The whole permission table and `xotero restored` are later tasks.
 
 ### Tables
 
 | Table | Key | Other columns |
 | --- | --- | --- |
-| `instance` | One row | `epoch`, a random UUID that the migration writes |
+| `instance` | One row | `id`, a random UUID that stays the same for the life of the database, `epoch`, a random UUID that the migration writes and that `xotero restored` replaces, and `bucket_mark`, [how far the database has come](#the-mark-in-the-bucket) |
 | `library` | `id` | `head`, the last number taken in the library, and `time_ms`, the time of the library in milliseconds. Both start at 0 |
 | `cells` | `library_id`, `record_id`, `field` | `number`, `changed_ms`, `command_id`, `account_id`, `kind`, `value` |
 | `outcomes` | `library_id`, `command_id` | `decided_ms`, `number`, `account_id`, `version`, `result`, `rule`, `fingerprint` |
@@ -590,8 +589,9 @@ while something names it.
   holds the filename for the feed. `content_type` is what the command
   named, and the download chooses the type it serves from it.
 - `missing` marks a file whose object a restore lost. A marked row is no
-  reference to the object and makes no file present. Nothing sets it until
-  task 1119, and a command that sets the file of that attachment clears it.
+  reference to the object and makes no file present. Only `xotero restored`
+  sets it. The command clears it when the object is back, and so does a
+  command of a client that sets the file of that attachment.
 - `files` references `library` without a cascade, so a library with file
   rows cannot be deleted before its rows are removed and their keys queued.
   `file_text` references `files` with a cascade.
@@ -718,6 +718,95 @@ removes the row, a refusal queues the key again for 60 seconds later, and
 no answer or any other answer leaves the mark. A marked key is taken again
 once its quiet time has passed, and the new mark's quiet time is never
 earlier than the old one. Several runs can overlap.
+
+### The mark in the bucket
+
+The server leaves the object `xotero-mark` in the bucket. It is JSON with
+three keys. `database` is `instance.id`, which a dump keeps. `number` says how
+far the database had come, and `instance.bucket_mark` holds the same number in
+the database. `served_ms` is the time when a running server last wrote the
+object. [ADR
+1008](adr/1008-restore-across-database-bucket-and-clients.md#the-mark-in-the-bucket)
+gives the reasons and the measurements.
+
+- Before the server opens its listener, it reads the object. If the object
+  names this database and a `number` above `instance.bucket_mark`, the
+  database is behind its bucket. The server exits with status 78 and names
+  `xotero restored`. The NixOS module does not restart it after status 78.
+- If the object names another database, the server warns, serves and leaves
+  its own mark. The numbers of two databases cannot be compared.
+- Then every 60 seconds, and once more at a clean stop, the server looks
+  whether the database changed. If it did, the server adds 1 to
+  `instance.bucket_mark`, commits, and then writes the object. The object
+  therefore never names a number that the database does not have. The commit
+  waits for the disk also where PostgreSQL runs with `synchronous_commit=off`.
+- If the database did not change, the server writes the object with the same
+  number and a new `served_ms`, and writes nothing to the database. A server
+  that was idle can sign an upload form and be killed before the next mark, so
+  `served_ms` has to stay fresh while nothing changes.
+- The look is `pg_current_snapshot()`, which writes nothing. Each transaction
+  that writes in any database of the PostgreSQL cluster changes the answer.
+- If the bucket cannot be reached at the start, the server warns, serves, and
+  tries again every 5 seconds. It writes no mark until it has read the old
+  one. If it then finds the database behind, it exits with status 78.
+- If the bucket has no mark and the database has counted one, the server
+  warns, serves and leaves a mark.
+- The collector cannot take the mark for a file. The queue accepts only keys
+  of 64 hexadecimal digits, and `xotero restored` skips the mark when it lists
+  the bucket.
+
+The server does not notice a restore in these cases:
+
+- The bucket was restored too, with a mark that is not newer than the
+  database.
+- The bucket has no mark, or the mark of another database. The server only
+  warns.
+- The server was killed less than 60 seconds after the first change since the
+  backup, so no mark followed that change.
+
+### `xotero restored`
+
+The command takes the startup lock, which a server, `init` and `migrate` hold
+while they run. It also takes a second advisory lock that each collector
+shares. If it does not get both, it exits with status 1 and changes nothing.
+Then it works in this order:
+
+1. It reads the mark and asks its questions about late uploads and passwords.
+   An upload can arrive until 3,720 seconds after `served_ms`: the wait of a
+   queued key and the 60 seconds between two marks. If the bucket refused the
+   last marks of the server, `served_ms` is older, and the time that the command
+   names is too early by as much. The question does not cover a delete of a
+   collector that ran after the server had stopped, so the
+   [README](../README.md#restore-a-backup) has the operator wait one minute.
+2. It writes a mark whose number is one above the number of the database and
+   of the old mark. From here on the server refuses to start.
+3. It deletes the rows of `uploads` and queues every key of
+   `blob_retirements` anew.
+4. It compares each file with the bucket and sets or clears `files.missing`.
+   If the size is right and the stored SHA-256 is absent or another one, the
+   command reads the object and hashes it. A copy made with another tool can
+   have no SHA-256, or one that was computed from the hashes of its parts. A
+   read ends with an error after 60 seconds without data. Any error of the
+   bucket ends the command, so an object that could not be read does not count
+   as missing.
+5. It lists the bucket and queues each key that no file names. It prints and
+   leaves alone every other object, because xotero did not write it.
+6. It ends the sessions, API keys, invitations, authorization codes and
+   remembered devices. An order to delete the copy on a device stays.
+7. It prints the accounts, the administrators, the disabled accounts, the
+   groups with their members, and the time of the last change that the
+   database records. The database does not know when its backup was made.
+8. It writes a new epoch and the number of step 2 in one statement.
+
+Steps 4 and 5 read 256 files or keys at a time and send at most 16 requests at
+once, so the memory of the command does not grow with the bucket.
+
+A command that was killed can be run again and ends in the same state. Each
+step computes its result from what the database and the bucket hold, and
+until step 8 the server refuses to start.
+
+On NixOS, `xotero-restored` runs the command in a transient unit with the
+settings, the user and the credentials of `xotero.service`.
 
 ### Download
 
@@ -885,7 +974,8 @@ It returns the answer with its headers, or one of three failures:
   `xotero-gc.timer`, hourly by default, with the server's environment, user,
   and credentials. The collector commits a mark with a token on each due key before
   it sends the delete, so a run can overlap the server or another run.
-- Setup, serving, and migration acquire the same PostgreSQL advisory lock.
+- Setup, serving, migration and `xotero restored` acquire the same PostgreSQL
+  advisory lock.
   The server holds the locked connection while serving. If a check of that
   connection fails, the process exits.
   Run one serving process per database and use a direct or session-pooled
@@ -916,6 +1006,7 @@ NixOS module option.
 | Each lock wait of a statement on a server pool connection, answered with 503 | 10 s | `XOTERO_DB_LOCK_TIMEOUT_SECONDS` (`databaseLockTimeoutSeconds`) |
 | Object deletes in `maintenance gc` | The upload timeout per retired key, 300 s, then a warning. The mark stays and a later run retries | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
 | Signed `DELETE` URL of the collector | 10 s, and the key stays marked until 50 s after the signing | Fixed |
+| Read or write of the mark in the bucket | 5 s, then a warning and another try | Fixed |
 | `/health/ready` runs `SELECT 1` and a one-key bucket listing, answered with 503 | 2 s for both | Fixed |
 | Password hashing and verification at once | One for each available CPU, waited for 2 s, then 503 with `Retry-After: 2` | Fixed |
 | Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |

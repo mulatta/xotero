@@ -258,7 +258,7 @@ Exit: the [alpha review](#alpha).
 | A lost or shared device | Nothing is stored without consent, sessions named by device | Storage is empty without the box and after sign-out | 2 |
 | One account exhausts the server | Limits on counts and bytes, reserves from one total, turns by account | The worst request, and eight accounts at once | Gate and 1 |
 | Forged files through MD5 collisions | Objects are named by SHA-256, and the bucket checks it | The bucket test of task 1106 | Gate |
-| A restore brings back access or is served without its steps | Sessions, keys and invitations end. The operator repeats later changes | A revoked key, an old invitation and an old session are refused. If the mark of task 1119 is adopted, the server refuses to start without the steps | 1 |
+| A restore brings back access or is served without its steps | Sessions, keys and invitations end. The operator repeats later changes | A revoked key, an old invitation and an old session are refused. The server refuses to start when the mark in the bucket is ahead of the database | 1 |
 | Signed addresses and keys in logs | They are not logged | The logs of a test run contain none | 1 and 3 |
 | The translation server sees data or is misused | It gets one checked identifier, a file to convert or the chosen fields, and no credential. Size and time limits. Only the process for lookups reaches the internet, and it reaches neither the host's own addresses nor private ranges | A hostile answer is refused. An identifier that is an address is refused. Conversion and export make no connection | 1 |
 | The import reads hostile data or leaks a key | Rights of the user only, limits of the API, key from a file or standard input | Hostile source data, and no key in the report | Beta |

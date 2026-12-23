@@ -566,7 +566,6 @@ not attached yet, until the user dismisses them.
 
 ## Open questions
 
-- How a server notices a restore after which no new epoch was written. See ADR 1008.
 - Renaming a tag on many items. One command may not change many records, so the
   client would send one for each item.
 - The size of a browser's copy of a large library. See
