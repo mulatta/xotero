@@ -8,7 +8,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -24,7 +23,7 @@ import type {
   Tokens,
 } from "../src/api/generated.ts";
 import type { Draft, Many } from "../src/core/command.ts";
-import { check, type End, type Fault } from "./check.ts";
+import { check, type End, type Fault, isExpected } from "./check.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import type { Trial } from "./page.ts";
 import { type Chance, chances, openFiles, openProxy } from "./proxy.ts";
@@ -179,12 +178,9 @@ async function patient<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-async function freePort(): Promise<number> {
-  const server = createServer().listen(0, "127.0.0.1");
-  await new Promise((ready) => server.once("listening", ready));
-  const address = server.address();
-  await new Promise((done) => server.close(done));
-  return typeof address === "object" && address !== null ? address.port : 0;
+// Trials run beside each other and the server restarts, so its port must not be one that Linux gives to someone else.
+function addressOf(index: number): string {
+  return `127.${1 + index}.${(process.pid >> 8) & 255}.${process.pid & 255}:8080`;
 }
 
 const auditSql = `
@@ -287,7 +283,7 @@ interface Result {
   counts: Record<string, number>;
 }
 
-async function trial(seed: number): Promise<Result> {
+async function trial(seed: number, index: number): Promise<Result> {
   const home = join(work, String(seed));
   const out = join(given.out ?? work, `${browser}-${given.variant.replaceAll(" ", "-")}-${seed}`);
   mkdirSync(home);
@@ -302,12 +298,12 @@ async function trial(seed: number): Promise<Result> {
     events.push(`${((Date.now() - began) / 1000).toFixed(1)} ${what}`);
   };
 
-  const port = await freePort();
-  const upstream = `http://127.0.0.1:${port}`;
+  const address = addressOf(index);
+  const upstream = `http://${address}`;
   const env = {
     PATH: process.env["PATH"],
     NO_COLOR: "1",
-    XOTERO_BIND: `127.0.0.1:${port}`,
+    XOTERO_BIND: address,
     XOTERO_PUBLIC_URL: upstream,
     XOTERO_DATABASE_URL: `postgres:///xotero?host=${home}&user=postgres`,
     XOTERO_S3_ENDPOINT: "http://127.0.0.1:9",
@@ -464,17 +460,24 @@ async function trial(seed: number): Promise<Result> {
       late.catch(() => {});
     }
   }
+  function evaluate<K extends keyof Trial>(tab: Tab, name: K, args: Parameters<Trial[K]>) {
+    return tab.evaluate(
+      ([name, args]) =>
+        (window.trial[name] as (...args: unknown[]) => ReturnType<Trial[K]>)(...args),
+      [name, args] as [K, unknown[]],
+    );
+  }
   function use<K extends keyof Trial>(
     tab: Tab,
     name: K,
     ...args: Parameters<Trial[K]>
   ): Promise<Awaited<ReturnType<Trial[K]>>> {
-    const answer = tab.evaluate(
-      ([name, args]) =>
-        (window.trial[name] as (...args: unknown[]) => ReturnType<Trial[K]>)(...args),
-      [name, args] as [K, unknown[]],
-    );
-    return within(30_000, name, answer);
+    return within(30_000, name, evaluate(tab, name, args));
+  }
+  async function edit(tab: Tab, drafts: Many<Draft>, settles: CommandId[] = []) {
+    const waitsForPage = (await use(tab, "lists", library)) === "loading";
+    const limit = waitsForPage ? quietSeconds * 1000 : 30_000;
+    return within(limit, "edit", evaluate(tab, "edit", [library, drafts, settles]));
   }
 
   const accountOf = (name: DeviceName) => homes[userOf(name)] as string as AccountDir;
@@ -482,8 +485,14 @@ async function trial(seed: number): Promise<Result> {
     const tab = await context.newPage();
     tab.on("pageerror", (error) => errors.push(`${name}: ${error}`));
     tab.on("console", (said) => {
-      if (said.type() === "error" && !/^Failed to load resource/.test(said.text())) {
-        errors.push(`${name}: ${said.text()}`);
+      const text = said.text();
+      if (said.type() !== "error" || /^Failed to load resource/.test(text)) {
+        return;
+      }
+      if (isExpected(text)) {
+        count("a file was still locked");
+      } else {
+        errors.push(`${name}: ${text}`);
       }
     });
     await tab.goto(`${files.origin}${name === aheadDevice ? "/ahead/" : "/"}`);
@@ -563,8 +572,9 @@ async function trial(seed: number): Promise<Result> {
     note(what);
     count(what);
     const tab = tabs[shown] as Tab;
-    for (let tries = 0; (await use(tab, "aside")) === 0; tries += 1) {
-      if (tries === 120) {
+    const ends = Date.now() + quietSeconds * 1000;
+    while ((await use(tab, "aside")) === 0) {
+      if (Date.now() > ends) {
         found.push({ rule: "the trial did its work", about: "no edit was put aside" });
         break;
       }
@@ -581,19 +591,20 @@ async function trial(seed: number): Promise<Result> {
       const tab = tabs[shown];
       return tab && (await use(tab, "state")).tooOld;
     };
-    for (let tries = 0; !(await isTold()); tries += 1) {
-      if (tries === 700) {
+    const ends = Date.now() + quietSeconds * 1000;
+    while (!(await isTold())) {
+      if (Date.now() > ends) {
         found.push({ rule: "426 stops the sync", about: `${name} was not told` });
         break;
       }
       await sleep(100);
     }
+    const heard = Date.now();
     proxy.tooOld(name, false);
-    const before = proxy.arrived(name);
     await sleep(2000);
-    const more = proxy.arrived(name) - before;
-    if (more > 0) {
-      found.push({ rule: "426 stops the sync", about: `${name} sent ${more} requests` });
+    const late = (await use(tabs[shown] as Tab, "lastLeft")) - heard;
+    if (late > 0) {
+      found.push({ rule: "426 stops the sync", about: `${name} sent a request after ${late} ms` });
     }
     for (const at of [0, 1]) {
       await closeTab(device, at);
@@ -611,22 +622,19 @@ async function trial(seed: number): Promise<Result> {
       const wrong = (about: string, detail?: unknown) =>
         found.push({ rule: "without the box nothing is written", about, detail });
       await patient(async () => {
-        if (!(await use(tab, "lists", library))) {
-          throw new Error("the device without the box lists no library");
+        if ((await use(tab, "lists", library)) !== "loaded") {
+          throw new Error("the device without the box has not loaded the library");
         }
       });
       const item = await use(tab, "newRecord", library);
       const title = "Without the box";
-      proxy.offline(name, 2000);
-      const answer = await use(
-        tab,
-        "edit",
-        library,
-        [{ type: "item.create", item, values: { type: "book", title } }],
-        [],
-      );
+      proxy.offline(name, quietSeconds * 1000);
+      const answer = await edit(tab, [
+        { type: "item.create", item, values: { type: "book", title } },
+      ]);
       seeded.push(...(answer.saved ? answer.fates.map(({ id }) => id) : []));
       const { stored, saved } = await use(tab, "state");
+      proxy.offline(name, 0);
       if (stored || saved) {
         wrong("an edit counts as saved before the server has it", { stored, saved });
       }
@@ -656,7 +664,7 @@ async function trial(seed: number): Promise<Result> {
     const text = () => `${device.name} ${at} ${(n += 1)} ${Math.floor(chance() * 1e6)}`;
     const save = async (tab: Tab, draft: Draft, settles: CommandId[] = []) => {
       settled.push(...settles);
-      const answer = await use(tab, "edit", library, [draft] as Many<Draft>, settles);
+      const answer = await edit(tab, [draft], settles);
       if (!answer.saved) {
         count(`not saved: ${answer.why}`);
         return null;
@@ -884,6 +892,10 @@ async function trial(seed: number): Promise<Result> {
     proxy.faults = true;
     const chains = planned().map((chain) => chain());
     await sleep(seconds * 1000);
+    const latest = Date.now() + quietSeconds * 1000;
+    while (told.length < seconds && Date.now() < latest) {
+      await sleep(500);
+    }
     note(`the faults end after ${told.length} edits`);
     faulty = false;
     proxy.faults = false;
@@ -931,9 +943,9 @@ async function trial(seed: number): Promise<Result> {
   } finally {
     writeFileSync(join(out, "events.txt"), events.join("\n"));
     writeFileSync(join(out, "errors.txt"), errors.join("\n"));
+    await Promise.all(all.map(({ context }) => context?.close().catch(() => {})));
     proxy.close();
     files.close();
-    await Promise.all(all.map(({ context }) => context?.close().catch(() => {})));
     await server.kill();
     await postgres.kill();
   }
@@ -967,7 +979,7 @@ const broken = (seed: number) => (failure: unknown) => ({
   counts: {},
 });
 const results: Result[] = await Promise.all(
-  given.seed.map(Number).map((seed) => trial(seed).catch(broken(seed))),
+  given.seed.map(Number).map((seed, index) => trial(seed, index).catch(broken(seed))),
 );
 childrenOf(process.pid).forEach(killTree);
 await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

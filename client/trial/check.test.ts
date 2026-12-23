@@ -13,7 +13,15 @@ import { openDb } from "../src/core/db.ts";
 import { bytes } from "../src/core/ids.ts";
 import { testDriver } from "../test/driver.ts";
 import { copy, edit, epochs, homeId, library, record, recordId, send, step } from "../test/rows.ts";
-import { check, type Dump, dumpOf, type EditRow, type End, type Logged } from "./check.ts";
+import {
+  check,
+  type Dump,
+  dumpOf,
+  type EditRow,
+  type End,
+  isExpected,
+  type Logged,
+} from "./check.ts";
 
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as Epoch;
@@ -771,4 +779,15 @@ test("the database of a device is read with its ids as text", () => {
     ],
     members: [{ library: homeId, name: "tag:red", record: recordId(1) }],
   });
+});
+
+const locked =
+  "NoModificationAllowedError: Failed to execute 'createSyncAccessHandle' on 'FileSystemFileHandle'";
+test.each([
+  ["the pool waits for a file", `${homeId}: ${locked}`, true],
+  ["the client gave up waiting", locked, false],
+  ["the pool lacks a file", `${homeId}: NotFoundError: a file could not be found`, false],
+  ["a lane threw", "TypeError: outcomes is null", false],
+])("the console when %s", (_, said, expected) => {
+  expect(isExpected(said)).toBe(expected);
 });

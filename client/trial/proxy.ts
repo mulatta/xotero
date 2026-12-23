@@ -66,7 +66,6 @@ export interface Proxy {
   ill(device: string, ms: number): void;
   slow(device: string, pages: number): void;
   tooOld(device: string, old: boolean): void;
-  arrived(device: string): number;
   close(): void;
 }
 
@@ -92,7 +91,6 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
   const ill = new Map<string, number>();
   const slow = new Map<string, number>();
   const old = new Set<string>();
-  const arrived = new Map<string, number>();
   const servers = new Map<string, http.Server>();
   const count = (what: string) => {
     counts[what] = (counts[what] ?? 0) + 1;
@@ -169,8 +167,15 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
     body: Buffer<ArrayBuffer>,
   ): Promise<Answer | null> {
     const pass = () => forward(device, request, body);
-    const { method, url = "/" } = request;
-    arrived.set(device, (arrived.get(device) ?? 0) + 1);
+    const { method, url = "/", headers } = request;
+    const isIll = (ill.get(device) ?? 0) > Date.now();
+    if (method === "OPTIONS" && (isIll || old.has(device))) {
+      const allowed = {
+        "Access-Control-Allow-Methods": "GET, POST",
+        "Access-Control-Allow-Headers": headers["access-control-request-headers"] ?? "",
+      };
+      return { status: 204, headers: { ...readable, ...allowed }, body: "" };
+    }
     if (method === "OPTIONS" || !url.startsWith("/v1/libraries")) {
       return pass();
     }
@@ -180,10 +185,10 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
     }
     if (old.has(device)) {
       count("426");
-      const headers = { ...readable, "Content-Type": "application/json" };
-      return { status: 426, headers, body: '{"code":"client_too_old","lowest":2}' };
+      const typed = { ...readable, "Content-Type": "application/json" };
+      return { status: 426, headers: typed, body: '{"code":"client_too_old","lowest":2}' };
     }
-    if (method === "POST" && (ill.get(device) ?? 0) > Date.now()) {
+    if (method === "POST" && isIll) {
       count("500 from an ill server");
       if (chance() < 0.5) {
         await pass();
@@ -280,7 +285,6 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
     ill: (device, ms) => {
       ill.set(device, Date.now() + ms);
     },
-    arrived: (device) => arrived.get(device) ?? 0,
     tooOld: (device, isOld) => {
       if (isOld) {
         old.add(device);
@@ -326,6 +330,21 @@ const aheadClock = `if (!globalThis.clockIsAhead) {
 }
 `;
 
+const traced = `if ("importScripts" in globalThis && !globalThis.isTraced) {
+  globalThis.isTraced = true;
+  const { fetch } = globalThis;
+  const { error } = console;
+  const channel = new BroadcastChannel("trial");
+  globalThis.fetch = (url, ...rest) => {
+    if (!String(url).startsWith(location.origin)) {
+      channel.postMessage(performance.timeOrigin + performance.now());
+    }
+    return fetch(url, ...rest);
+  };
+  console.error = (...said) => error.call(console, said.map(String).join(" "));
+}
+`;
+
 export interface Files {
   origin: string;
   close(): void;
@@ -340,7 +359,8 @@ export async function openFiles(folder: string): Promise<Files> {
       (file) => {
         const type = types[extname(name)] ?? "text/html";
         response.writeHead(200, { "Content-Type": type, "Content-Security-Policy": policy });
-        response.end(ahead && type === "text/javascript" ? aheadClock + file : file);
+        const before = type === "text/javascript" ? traced + (ahead ? aheadClock : "") : "";
+        response.end(before === "" ? file : before + file);
       },
       () => response.writeHead(404).end(),
     );

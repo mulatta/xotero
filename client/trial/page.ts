@@ -12,6 +12,10 @@ export interface Read {
 }
 
 let client: Client | undefined;
+let lastLeft = 0;
+new BroadcastChannel("trial").onmessage = ({ data }: MessageEvent<number>) => {
+  lastLeft = Math.max(lastLeft, data);
+};
 let visible = true;
 Object.defineProperty(document, "visibilityState", {
   get: () => (visible ? "visible" : "hidden"),
@@ -58,8 +62,12 @@ const trial = {
       }
     );
   },
-  async lists(library: LibraryId): Promise<boolean> {
-    return (await ask({ ask: "libraries" })).some((row) => row.library === library);
+  async lists(library: LibraryId): Promise<"loaded" | "loading" | null> {
+    const row = (await ask({ ask: "libraries" })).find((row) => row.library === library);
+    if (row === undefined) {
+      return null;
+    }
+    return row.shown || typeof row.loading?.goal === "number" ? "loaded" : "loading";
   },
   newRecord: (library: LibraryId) => opened().newRecord(library),
   edit: (library: LibraryId, drafts: Many<Draft>, settles: CommandId[]) =>
@@ -69,9 +77,10 @@ const trial = {
     const { edits } = await ask({ ask: "kept" });
     return edits.filter(({ why }) => ["400", "413", "500", "behind"].includes(why)).length;
   },
+  lastLeft: () => lastLeft,
   show(now: boolean): void {
     visible = now;
-    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
   },
   dump: (account: AccountDir): Promise<Dump | null> =>
     new Promise((resolve, reject) => {

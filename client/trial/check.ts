@@ -157,6 +157,11 @@ function grouped<K, V>(rows: Iterable<V>, key: (row: V) => K): Map<K, V[]> {
   return groups;
 }
 
+// The pool of SQLite logs a file that another worker still holds, and `take` opens it again.
+export function isExpected(said: string): boolean {
+  return /^[0-9a-f-]{36}: NoModificationAllowedError: /.test(said);
+}
+
 export function check(end: End): Fault[] {
   const faults: Fault[] = [];
   const fault = (rule: string, about: string, detail?: unknown) =>
