@@ -28,7 +28,7 @@ import {
 import type { Cause } from "./log.ts";
 import type { Session } from "./session.ts";
 import { type DeviceMs, daysLeft, type ServerMs, type Skew, serverTime } from "./time.ts";
-import { type CellRow, shown, type WriteRow } from "./view.ts";
+import { type CellRow, fold, shown, type WriteRow } from "./view.ts";
 
 export type Scope =
   | "all"
@@ -207,13 +207,6 @@ function shownCopy(look: Look, library: LibraryId): ShownCopy | undefined {
   );
 }
 
-const folded = (text: string) =>
-  text
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .normalize("NFC");
-
 type Filter = readonly [sql: string, ...bind: Bind[]];
 
 function filters(
@@ -269,7 +262,7 @@ function filters(
       members.size,
     ]);
   }
-  const words = folded(match).split(/\s+/).filter(Boolean);
+  const words = fold(match).split(/\s+/).filter(Boolean);
   if (words.length > 0) {
     found.push([
       `e.record in (select s.record from search s where s.copy = ? and not exists(

@@ -1,9 +1,15 @@
-import type { ChangeNumber, CommandId } from "../api/generated.ts";
-import type { Json } from "./command.ts";
+import type {
+  ChangeNumber,
+  CommandId,
+  Creator,
+  Fields,
+  Kind,
+  RecordId,
+  StoredFile,
+} from "../api/generated.ts";
 import type { Copy } from "./copy.ts";
 import type { Project, Tx } from "./db.ts";
-import type { CopyId, EpochRank, LocalRecord, Seq } from "./ids.ts";
-import { later } from "./later.ts";
+import { type CopyId, type EpochRank, type LocalRecord, type Seq, uuid } from "./ids.ts";
 
 export interface CellRow {
   readonly name: string;
@@ -33,23 +39,354 @@ export interface ShownCell {
   readonly from: "server" | "own";
 }
 
-export interface Created {
-  readonly record: LocalRecord;
-  readonly kind: string;
-  readonly cells: { readonly [name: string]: Json };
-  readonly added: string | null;
-  readonly account: number;
+type Place = readonly [rank: number, number: number, edit: number];
+
+function above(a: Place, b: Place): boolean {
+  return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
 }
 
-export const shown: (
+export function shown(
   cells: readonly CellRow[],
   writes: readonly WriteRow[],
   rank: EpochRank,
-) => ReadonlyMap<string, ShownCell> = later("view.shown");
+): ReadonlyMap<string, ShownCell> {
+  const found = new Map<string, ShownCell>();
+  const places = new Map<string, Place>();
+  for (const { name, value, version, number } of cells) {
+    found.set(name, { value, version, from: "server" });
+    places.set(name, [rank, number, Number.POSITIVE_INFINITY]);
+  }
+  const purged = found.get("purged");
+  if (purged?.value === "true") {
+    return new Map([["purged", purged]]);
+  }
+  for (const write of writes) {
+    const place: Place =
+      write.state === "waiting"
+        ? [Number.POSITIVE_INFINITY, write.edit, 0]
+        : [write.rank, write.number ?? 0, write.edit];
+    if (above(place, places.get(write.cell) ?? [rank, -1, 0])) {
+      const version = write.state === "waiting" ? write.id : write.version;
+      found.set(write.cell, { value: write.value, version, from: "own" });
+      places.set(write.cell, place);
+    }
+  }
+  return found;
+}
 
-export const project: Project = later("view.project");
+export function fold(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC");
+}
 
-export const projectNew: (tx: Tx, copy: Copy, created: readonly Created[]) => void =
-  later("view.projectNew");
+type Values = {
+  readonly [K in keyof Fields["item"] | "name" | "text" | "comment"]?: string | null;
+} & {
+  readonly creators?: readonly Creator[];
+  readonly purged?: boolean;
+  readonly trashed?: boolean;
+  readonly parent?: RecordId | null;
+  readonly file?: StoredFile;
+};
 
-export const finish: (tx: Tx, copy: CopyId) => void = later("view.finish");
+const read = [
+  "purged",
+  "trashed",
+  "parent",
+  "type",
+  "title",
+  "creators",
+  "publication",
+  "date",
+  "DOI",
+  "ISBN",
+  "ISSN",
+  "PMID",
+  "name",
+  "text",
+  "comment",
+  "file",
+] as const satisfies readonly (keyof Values)[];
+
+type ShownRecord = readonly [
+  record: LocalRecord,
+  kind: string,
+  cells: Values,
+  tags: readonly string[],
+  added: string | null,
+  account: number | null,
+];
+
+const CUT = 1000;
+const entities: Readonly<Record<string, string>> = {
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&nbsp;": " ",
+  "&amp;": "&",
+};
+
+function firstLine(text: string | null | undefined): string {
+  const line = (text ?? "")
+    .slice(0, CUT)
+    .split("\n")
+    .find((part) => part.trim() !== "");
+  return [...(line ?? "").trim()].slice(0, 120).join("");
+}
+
+function untagged(html: string | null | undefined): string {
+  return (html ?? "")
+    .slice(0, CUT)
+    .replace(/<\/(?:p|div|li|h\d)>|<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]*(?:>|$)/g, "")
+    .replace(/&(?:lt|gt|quot|#39|nbsp|amp);/g, (entity) => entities[entity] ?? entity);
+}
+
+const titles: { readonly [K in Kind]: (cells: Values) => string } = {
+  item: ({ title }) => title ?? "",
+  note: ({ text }) => firstLine(untagged(text)),
+  attachment: ({ title, file }) => title || (file?.filename ?? ""),
+  annotation: ({ text, comment }) => firstLine(text) || firstLine(comment),
+  collection: ({ name }) => name ?? "",
+};
+
+function named(people: readonly Creator[]): string {
+  const authors = people.filter(({ role }) => role === "author");
+  const names = (authors.length > 0 ? authors : people).map(({ name, family }) => name ?? family);
+  return names.length > 2 ? `${names[0]} et al.` : names.join(", ");
+}
+
+function rowOf([record, kind, cells, tags, added, account]: ShownRecord) {
+  if (cells.purged !== false || !Object.hasOwn(titles, kind)) {
+    return null;
+  }
+  const people = cells.creators ?? [];
+  const title = titles[kind as Kind](cells);
+  const creators = named(people);
+  const year = /\d{4}/.exec(cells.date ?? "");
+  const words = [
+    title,
+    ...people.map(({ name, given, family }) => name ?? `${given ?? ""} ${family}`.trim()),
+    cells.publication,
+    cells.date,
+    cells.DOI,
+    cells.ISBN,
+    cells.ISSN,
+    cells.PMID,
+    ...tags.toSorted(),
+  ];
+  return [
+    record,
+    kind,
+    cells.parent ?? null,
+    cells.trashed === true ? 1 : 0,
+    cells.type ?? null,
+    title,
+    creators,
+    year === null ? null : Number(year[0]),
+    fold(title),
+    fold(creators),
+    added,
+    account,
+    kind === "item" ? fold(words.filter((word) => word).join("\n")) : null,
+  ];
+}
+
+const membership = (name: string) =>
+  `(${name} >= 'tag:' and ${name} < 'tag;' or ${name} >= 'collection:' and ${name} < 'collection;'
+    or ${name} >= 'link:' and ${name} < 'link;')`;
+
+const WITHOUT_EDITS = `
+select '[' || group_concat((
+  select json_array(r.id, r.kind,
+    json_group_object(c.name, json(iif(c.name = 'text',
+      json_quote(substr(c.value ->> '$', 1, ${CUT})), c.value)))
+      filter (where c.name in (${read.map((name) => `'${name}'`).join(", ")})),
+    json_group_array(substr(c.name, 5)) filter (where c.name >= 'tag:' and c.name < 'tag;' and c.value = 'true'),
+    max(c.time),
+    max(c.account) filter (where c.name = 'purged'))
+  from cell c where c.copy = ?1 and c.record = r.id)) || ']' as rows
+from json_each(?2) i cross join record r on r.id = i.value
+where r.library = (select library from copy where id = ?1)
+  and not exists(select 1 from write w where w.record = r.id)`;
+
+const WITH_EDITS = `
+select r.id as record, r.kind
+from json_each(?2) i cross join record r on r.id = i.value
+where r.library = (select library from copy where id = ?1)
+  and exists(select 1 from write w where w.record = r.id)`;
+
+const CELLS = `
+select c.record, c.name, c.value, c.version, c.number, c.time, c.account
+from json_each(?2) i cross join cell c on c.copy = ?1 and c.record = i.value`;
+
+const WRITES = `
+select w.record, w.edit, w.cell, w.value, e.id, e.state, e.epoch as rank, e.number, e.version
+from json_each(?) i cross join write w on w.record = i.value cross join edit e on e.seq = w.edit`;
+
+const ENTRIES = `
+insert or replace into entry
+select ?1, value ->> 0, value ->> 1,
+  (select p.id from record p
+    where p.library = (select library from copy where id = ?1) and p.uid = unhex(r.value ->> 2, '-')),
+  value ->> 3, value ->> 4, value ->> 5, value ->> 6, value ->> 7, value ->> 8, value ->> 9,
+  value ->> 10, value ->> 11, ?3
+from jsonb_each(?2) r`;
+
+const SEARCH = `
+insert or replace into search
+select ?1, value ->> 0, value ->> 12 from jsonb_each(?2) where value ->> 12 is not null`;
+
+const held = (names: string) => `
+insert or ignore into member(copy, name, record) select ?1, ${names}`;
+
+const left = (names: string) => `
+delete from member where copy = ?1 and (name, record) in (select ${names})`;
+
+const inCells = `c.name, c.record from json_each(?2) i cross join cell c on c.copy = ?1 and c.record = i.value
+where ${membership("c.name")}`;
+
+const inWrites = `w.cell, w.record from json_each(?2) i cross join write w on w.record = i.value
+where ${membership("w.cell")}`;
+
+const inList = "value ->> 1, value ->> 0 from json_each(?2)";
+
+interface RawCell extends Omit<CellRow, "version"> {
+  readonly record: LocalRecord;
+  readonly version: Uint8Array;
+  readonly time: string | null;
+  readonly account: number;
+}
+
+interface RawWrite extends Pick<WriteRow, "edit" | "cell" | "value"> {
+  readonly record: LocalRecord;
+  readonly id: Uint8Array;
+  readonly state: string;
+  readonly rank: EpochRank | null;
+  readonly number: ChangeNumber | null;
+  readonly version: Uint8Array | null;
+}
+
+type Membership = readonly [record: LocalRecord, name: string, held: boolean];
+
+function withEdits(tx: Tx, copy: Projected, ids: string): [ShownRecord, Membership[]][] {
+  const records = tx.all<{ record: LocalRecord; kind: string }>(WITH_EDITS, copy.id, ids);
+  const chosen = JSON.stringify(records.map(({ record }) => record));
+  const cells = Map.groupBy(tx.all<RawCell>(CELLS, copy.id, chosen), ({ record }) => record);
+  const writes = Map.groupBy(tx.all<RawWrite>(WRITES, chosen), ({ record }) => record);
+  return records.map(({ record, kind }) => {
+    const theirs = cells.get(record) ?? [];
+    const mine = writes.get(record) ?? [];
+    const open = mine.filter(({ state }) => state === "waiting" || state === "applied");
+    const seen = shown(
+      theirs.map((cell) => ({ ...cell, version: uuid(cell.version) })),
+      open.map((write) => {
+        const version = write.version && uuid<CommandId>(write.version);
+        return { ...write, id: uuid<CommandId>(write.id), version } as WriteRow;
+      }),
+      copy.rank,
+    );
+    const lives = seen.get("purged")?.value === "false";
+    const names = new Set([...theirs.map(({ name }) => name), ...mine.map(({ cell }) => cell)]);
+    const members = [...names]
+      .filter((name) => /^(?:tag|collection|link):/.test(name))
+      .map((name) => [record, name, lives && seen.get(name)?.value === "true"] as const);
+    const tags = members.filter(([, name, held]) => held && name.startsWith("tag:"));
+    const birth = theirs.find(({ name }) => name === "purged");
+    return [
+      [
+        record,
+        kind,
+        Object.fromEntries(read.map((name) => [name, JSON.parse(seen.get(name)?.value ?? "null")])),
+        tags.map(([, name]) => name.slice(4)),
+        birth?.time ?? null,
+        birth?.account ?? null,
+      ],
+      members,
+    ];
+  });
+}
+
+type Projected = Pick<Copy, "id" | "rank" | "bulk">;
+
+export function projectOn(tx: Tx, copy: Projected, records: Iterable<LocalRecord>): void {
+  const ids = JSON.stringify([...records]);
+  const without = tx.one<{ rows: string | null }>(WITHOUT_EDITS, copy.id, ids)?.rows;
+  const edited = withEdits(tx, copy, ids);
+  const seen: ShownRecord[] = [...JSON.parse(without ?? "[]"), ...edited.map(([seen]) => seen)];
+  const rows = [];
+  const gone = [];
+  for (const one of seen) {
+    const row = rowOf(one);
+    if (row === null) {
+      gone.push(one[0]);
+    } else {
+      rows.push(row);
+    }
+  }
+  const there = JSON.stringify(rows);
+  for (const table of ["entry", "search"]) {
+    tx.run(
+      `delete from ${table} where copy = ? and record in (select value from json_each(?))`,
+      copy.id,
+      JSON.stringify(gone),
+    );
+  }
+  tx.run(ENTRIES, copy.id, there, copy.bulk ? 0 : 1);
+  tx.run(SEARCH, copy.id, there);
+  if (!copy.bulk) {
+    tx.run(left(`${inCells} and c.value = 'false'`), copy.id, ids);
+    tx.run(held(`${inCells} and c.value = 'true'`), copy.id, ids);
+    const members = JSON.stringify(edited.flatMap(([, members]) => members));
+    tx.run(left(`${inList} where not value ->> 2`), copy.id, members);
+    tx.run(held(`${inList} where value ->> 2`), copy.id, members);
+  }
+}
+
+const COPIES = `
+select c.id, c.epoch as rank, c.bulk
+from library l cross join copy c indexed by copy_library on c.library = l.id
+where l.state <> 'lost'
+  and l.id in (select r.library from json_each(?) i cross join record r on r.id = i.value)
+  and (c.id = l.shown or c.id = (select max(id) from copy where library = l.id))`;
+
+export const project: Project = (tx, records) => {
+  const ids = JSON.stringify([...records]);
+  for (const { bulk, ...copy } of tx.all<Projected>(COPIES, ids)) {
+    projectOn(tx, { ...copy, bulk: Boolean(bulk) }, records);
+  }
+};
+
+const EDITED = `
+select distinct w.record from edit e indexed by edit_state cross join write w on w.edit = e.seq
+where e.library = (select library from copy where id = ?) and e.state in ('waiting', 'applied')`;
+
+export function projectEdited(tx: Tx, copy: Projected): void {
+  const edited = tx.all<{ record: LocalRecord }>(EDITED, copy.id);
+  projectOn(
+    tx,
+    copy,
+    edited.map(({ record }) => record),
+  );
+}
+
+const MEMBERS = `
+insert into member select copy, name, record from cell
+where copy = ? and value = 'true' and ${membership("name")} order by name, record`;
+
+export function finish(tx: Tx, copy: Projected): void {
+  tx.run(MEMBERS, copy.id);
+  tx.run("update entry set listed = 1 where copy = ?", copy.id);
+  tx.run("update copy set bulk = 0 where id = ?", copy.id);
+  projectEdited(tx, { ...copy, bulk: false });
+}
+
+export function leaveLists(tx: Tx, copy: CopyId, records: Iterable<LocalRecord>): void {
+  const ids = JSON.stringify([...records]);
+  tx.run(left(inCells), copy, ids);
+  tx.run(left(inWrites), copy, ids);
+}

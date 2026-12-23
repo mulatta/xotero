@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import {
   epochs,
   group,
@@ -33,38 +33,9 @@ import {
   type Scope,
 } from "./read.ts";
 import type { DeviceMs } from "./time.ts";
-import type { CellRow, ShownCell, WriteRow } from "./view.ts";
-
-vi.mock("./view.ts", () => ({
-  shown(cells: readonly CellRow[], writes: readonly WriteRow[], rank: number) {
-    const purge = cells.find(({ name, value }) => name === "purged" && value === "true");
-    const known = new Map<string, ShownCell>();
-    for (const { name, value, version } of purge ? [purge] : cells) {
-      known.set(name, { value, version, from: "server" });
-    }
-    const numbers = new Map(cells.map(({ name, number }) => [name, number]));
-    const last = (write: WriteRow) => write.state === "waiting" || (write.number ?? 0);
-    for (const write of purge ? [] : [...writes].sort((a, b) => a.edit - b.edit)) {
-      const above =
-        write.state === "waiting" ||
-        write.rank > rank ||
-        (write.rank === rank && Number(last(write)) > (numbers.get(write.cell) ?? -1));
-      if (above) {
-        const version = write.state === "waiting" ? write.id : write.version;
-        known.set(write.cell, { value: write.value, version, from: "own" });
-      }
-    }
-    return known;
-  },
-}));
-vi.mock("./time.ts", () => ({
-  serverTime: (device: number, skew: number) => device + skew,
-  daysLeft: (id: string, now: number) => 90 - (now - timeIn(id)) / day,
-}));
 
 const day = 86_400_000;
 const today = 1_800_000_000_000;
-const timeIn = (id: string) => Number.parseInt(id.replace("-", "").slice(0, 12), 16);
 
 const around: Around = {
   now: today as DeviceMs,
