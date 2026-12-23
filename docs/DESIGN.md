@@ -46,7 +46,9 @@ has signed in from the login lock.
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
 | `xotero/src/sync/`    | commands, their decision and the page of changes         |
 | `xotero/src/translation/` | the checked identifier, the mapping from Zotero's names and the client of the translation processes |
+| `xotero/src/contract.rs` | the generator of the client's types and the tests that tie them to the parser |
 | `xotero/migrations/`  | ordered SQL migrations                                   |
+| `client/`             | the TypeScript client, see [Client](#client)              |
 | `nix/`                | package, NixOS module, checks and VM test scripts        |
 
 ## Identity and authentication
@@ -770,6 +772,68 @@ matching checksum, but a wrong object lies under the key of another file.
 The pinned RustFS refuses an empty file in a form, which is why a file has
 at least one byte. [TESTING.md](TESTING.md#testing-another-bucket) says how
 an operator runs the bucket tests against another server.
+
+## Client
+
+`client/` holds a TypeScript package that Vite builds into static files. The
+flake output `xotero-client` contains them. The package has no screens, no local
+database and no sync. It has the types of the API and one function that calls a
+route.
+
+### Types from the server
+
+`client/src/api/generated.ts` is generated from the server's own code and is
+committed. After a change of the API, write it again:
+
+```sh
+cargo test -p xotero write_the_types_of_the_client -- --ignored
+```
+
+The parts of the file come from these places:
+
+| Part | Source |
+| --- | --- |
+| Routes, their method, path and body limit | `ROUTES` in `http/routes.rs` |
+| Which routes the client calls, with their request and answer | `call` in `contract.rs`. It matches every route, so a new route does not compile without a line there |
+| Bodies, answers and results of a command | the structs that the handlers read and write |
+| Error codes | the enum `Problem` in `error.rs` |
+| Fields of a record and the form of their values | `schema::fields`, which the parser reads too |
+| Names of the commands | `parse::COMMANDS`. The parser refuses any other name |
+| Keys of each command | `keys` in `contract.rs` |
+| Limits | the constants that the server enforces |
+
+The crate `ts-rs` turns the structs into TypeScript. It is a dependency of the
+tests only, so the server binary does not contain it.
+
+The server parses the keys of a command by hand, and it writes a page of changes
+and the text of a note as text. Tests in `contract.rs` tie the types to that code.
+They send each generated command through the parser, leave out each key, and add
+each key that the parser knows from another command. They also read a page, the text of
+a note, a stored file and a found item into the generated shapes, which refuse an
+unknown key.
+
+An id, a digest, a token, a time and a change number each have a type of their
+own. TypeScript refuses a record id where a command id belongs. The version of a
+cell is the id of the command that wrote it, so it is no number.
+
+### A call
+
+`call` in `client/src/api/call.ts` takes the server, the name of a route, its
+parameters and its body. It sends the header `Xotero-Client`, and the access
+token on the routes that need a credential. It sends no cookie, follows no
+redirect and reads no HTTP cache. It neither retries nor keeps state.
+
+It returns the answer with its headers, or one of three failures:
+
+- `refused`: the server or a proxy answered with an error status. The failure has
+  the status, the error code if the client knows it, the message of an account
+  route, and the seconds of `Retry-After`.
+- `unreadable`: the status is a success and the answer is not what the route sends,
+  as from the sign-in page of a network. The body is not JSON, the text is not
+  `text/plain`, or a route without a body answers with a status other than `204`.
+- `unanswered`: no whole answer arrived. The server may have applied the request.
+
+`call` trusts the shape of an answer. It does not check the fields.
 
 ## Migrations
 

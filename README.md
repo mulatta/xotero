@@ -8,7 +8,7 @@ The first generation served the Zotero Web API and is deleted. Its last
 revision has the tag `pre-0.0.1`. What is left is the part that the second
 generation is built on: accounts, sessions, API keys, groups and the collector
 of the bucket. No library content can be stored or read until the new API
-exists, and there is no client.
+exists, and the client in `client/` has no screens yet.
 
 > **Status: in active development (pre-1.0).** Interfaces, the schema, and the
 > deployment surface may still change without notice. This pre-alpha server has
@@ -41,9 +41,10 @@ The [API contract](docs/API.md) describes current behavior.
 | Output | Purpose |
 | --- | --- |
 | `packages.<system>.xotero` | Server binary |
+| `packages.<system>.xotero-client` | Static files of the client |
 | `nixosModules.xotero` | systemd service, local PostgreSQL, and credentials |
 | `packages.<system>.translation-server` | Zotero's translation server at pinned revisions. The server reaches it through two processes, one for lookups and one for files |
-| `overlays.default` | Adds `pkgs.xotero` and `pkgs.translation-server` |
+| `overlays.default` | Adds `pkgs.xotero`, `pkgs.xotero-client` and `pkgs.translation-server` |
 
 ## Deployment
 

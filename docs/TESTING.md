@@ -31,7 +31,52 @@ yanked version. `nix flake update advisory-db` moves the pin, and nothing in
 the repository runs it on a schedule. A license that only one crate needs is
 an exception for that crate in `deny.toml`.
 
-The client has no lock file yet. Task 1201 adds the check for it.
+`checks.x86_64-linux.client` runs the type check, `biome lint`, the Vitest tests
+and the Vite build of `client/`, without network and without a browser. It
+depends on the package `xotero`, whose tests fail when
+`client/src/api/generated.ts` differs from
+[what the server generates](DESIGN.md#types-from-the-server). A change of a
+command, or of any other part that the file is generated from, therefore stops
+this check in one of two places:
+
+- The generated file is out of date, and the build of `xotero` fails.
+- The file is new and the client does not follow it, and the type check fails. The
+  tests hold one example of every command, result and error code, so a new one
+  fails there before any other code uses it.
+
+A changed limit stops only at the first place, because a limit is a value and not
+a type.
+
+The check does not compare what a handler sends with the type of its route. These
+changes of the server pass it:
+
+- A handler answers with something other than the struct that `call` in
+  `xotero/src/contract.rs` names for its route. Change both together.
+- A command writes a cell that `cells` in the same file does not list.
+- `POST /v1/auth/token` answers with another code in `error`. The client reads
+  that code as a message.
+
+In the dev shell, run the same steps in `client/` with `npm ci`, then
+`npm run lint`, `npm test` and `npm run build`. In a checkout under a
+folder whose name starts with a dot, `npm run lint` misses a promise that nothing
+awaits, and only the Nix check reports it. The file `client/.npmrc` turns off the
+scripts of packages, and the check fails when they are on.
+
+`checks.x86_64-linux.client-dependencies` compares `client/package-lock.json` with
+the reviewed npm advisories of the GitHub Advisory Database, through
+`osv-scanner` without network. It also fails on a package whose `license` in the
+lock file is not in the list of the check. It fails on a package whose address in
+the lock file is not in the npm registry, because `osv-scanner` skips a package
+without an address and reports nothing. The same check runs the three parts on
+`nix/checks/client-dependencies/refused`. That lock file has `minimist` 1.2.0, the
+GPL as its own license, and a package without a license and without an address. The
+check fails unless each is reported.
+
+The database is a commit of `github/advisory-database`, pinned in
+`nix/checks/client-dependencies/default.nix`. A new pin downloads an archive of
+about 160 MB, and 29 MB of it stay in the Nix store. To move the pin, change `rev` and
+`hash`. Nothing in the repository does so on a schedule, and the check knows no
+advisory that is newer than the pin.
 
 For a documentation change, check changed paths, links and flake output names
 against source. Cite the check results for the revision
@@ -572,6 +617,8 @@ Production readiness needs more. See the [release plan](ROADMAP.md#releases).
 The flake registers these checks on x86_64-linux:
 
 - `checks.x86_64-linux.backend-only-closure`
+- `checks.x86_64-linux.client`
+- `checks.x86_64-linux.client-dependencies`
 - `checks.x86_64-linux.clippy`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.integration`

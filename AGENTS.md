@@ -77,6 +77,9 @@
 - Test API behavior that needs only the `xotero` binary, PostgreSQL, and
   RustFS in the sandbox integration tests under `integration/`.
   `checks.x86_64-linux.integration` runs them.
+- Check the client in `client/` with `npm run lint`, `npm test` and
+  `npm run build`. After a change of the API, write its types again with
+  `cargo test -p xotero write_the_types_of_the_client -- --ignored`.
 - Use a NixOS VM check only for behavior that a deployment shows: the NixOS
   module, systemd units, the Web Library in a browser, several hosts, restore,
   and latency to the visible result of a browser journey. See
