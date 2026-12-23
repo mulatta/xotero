@@ -114,6 +114,14 @@ dedicated to xotero. Databases of the first generation and from earlier
 development versions are unsupported. xotero rejects them before changing
 the database or bucket.
 
+The database needs the PostgreSQL extension `btree_gin`, which ships with
+PostgreSQL. Some distributions put it in a separate contrib package. `init`
+and `xotero migrate` create it, and the owner of the database may do that
+without superuser on PostgreSQL 13 and later. The local database of the NixOS
+module needs no step. For a role that does not own its database, run
+`CREATE EXTENSION btree_gin` in the database as a superuser first. Otherwise
+`init` exits with status 1 and a message that names the extension.
+
 Run the following with the `xotero` binary from the configured package. Put
 the administrator's password in a file that the service user can read.
 `init` drops one trailing newline from the file.
@@ -218,7 +226,8 @@ To restore a database initialized with `1000_baseline.sql`, use a database
 dump and object copy from the same maintenance window. Create a fresh database
 owned by the server role and provision a bucket with its own storage credentials.
 Use `pg_restore --exit-on-error` to restore a custom-format PostgreSQL dump and
-copy the saved objects into the bucket under their original keys.
+copy the saved objects into the bucket under their original keys. The dump
+creates the extension `btree_gin`, which the owner of the database may do.
 Compare the restored tables and sequences with the backup records. Configure
 the service to use the restored database and bucket. Start it directly with
 `xotero serve` or the NixOS service. Sign in before switching traffic.

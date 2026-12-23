@@ -548,8 +548,10 @@ while something names it.
 - `file_text.words` is the `tsvector` of the text that a client extracted.
   The text itself is not stored.
 - `uploads_sha256_idx` and `files_sha256_idx` find the rows that name a
-  key. `uploads_expires_at_idx` serves the cleanup, and `file_text_words_idx`
-  is the GIN index of the search.
+  key. `uploads_expires_at_idx` serves the cleanup, and
+  `file_text_library_id_words_idx` is the GIN index of the search. It holds
+  the library and the words, and the library needs the operator class of
+  the extension `btree_gin`.
 
 ### Times
 
@@ -702,11 +704,17 @@ The search runs `websearch_to_tsquery('simple', q)`. `simple` splits
 words, folds ASCII case and stems nothing. Where a word ends depends on the
 locale of the database: with the locale `C` every character above ASCII
 counts as a letter, so a no-break space or a full-width comma joins two
-words. The GIN index holds the words and not the library. PostgreSQL
-therefore reads the stored words of rows of every library before it tests
-the library, for a frequent word and for a phrase. With 100,000 texts in 10
-libraries such a search took 10 to 17 times as long as in a table of one
-library. A search for a rare word reads one row.
+words. The GIN index holds the library and the words, so it returns rows of
+the searched library alone. A search for a word reads no stored words. A
+phrase reads the stored words of the rows of that library that hold its
+words, to compare positions. With 100,000 texts in 10 libraries a word that
+every text has took 1.9 ms, and a phrase that no text has, of two words
+that every text has, took 113 ms. An index on the words alone took 105 ms
+and 1,435 ms, and a table of the one library 10.9 ms and 104 ms. The index
+costs an insert of 48 KiB of text 0.6 ms of 7.2 ms and 5 percent more
+write-ahead log.
+[GATE.md](GATE.md#the-index-on-the-library-and-the-words) holds the
+figures.
 
 ### What xotero asks of a bucket
 
@@ -736,6 +744,16 @@ an operator runs the bucket tests against another server.
 - `1000_baseline.sql` installs the initial supported schema as migration
   1000. Commands check the schema, migration versions, and checksums before
   writes. Databases from earlier development versions are unsupported.
+- The baseline creates the extension `btree_gin`, which ships with
+  PostgreSQL and which the index of `file_text` needs. PostgreSQL trusts
+  the extension since version 13, so the role that owns the database creates
+  it without superuser. `migrate` and `init` look before they apply the
+  baseline. If the server does not have the extension, or the role is no
+  superuser and lacks `CREATE` on the database, they exit with status 1 and
+  a message that names `btree_gin`, and the database stays empty. A
+  superuser can run `CREATE EXTENSION btree_gin` in the database first. A
+  database that holds only the functions of an extension still counts as
+  empty.
 - A database whose migration ledger holds a version below 1000 is a database
   of the first generation. `migrate`, `init`, `serve` and
   `maintenance gc --once` exit with status 1 and a message that names the

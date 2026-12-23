@@ -692,6 +692,8 @@ through the GIN index and the primary key and read one row.
 So the filter on the library after the index matters by the number of libraries. With 10
 libraries every query that reads values took 10 to 17 times as long as in a table of the
 library alone, and a query for one text took 0.56 ms against 0.11 ms.
+[An index on the library and the words](#the-index-on-the-library-and-the-words) ends
+that.
 
 The first execution on a connection took 134 ms, 132 to 150, for the word that every text
 has and 240 ms, 238 to 251, for the phrase of the two most frequent words, in five
@@ -699,6 +701,75 @@ connections each. The values of the table take more than the shared buffers, and
 execution read half of its pages from the cache of the kernel. With 1,000 texts a first
 execution took 2 to 7 ms. A pending list of 70 pages after the load made no measurable
 difference: 104 ms, 95 to 137, against 99 ms.
+
+### The index on the library and the words
+
+The owner decided on 2026-12-23 that the GIN index holds the library before the words.
+The library is a `uuid`, which a GIN index takes only with the extension `btree_gin`. The
+tool loaded the same 100,000 texts into two clusters with the settings of this section,
+one with the index on `words` and one with the index on `(library_id, words)`. Every step
+ran on the two clusters in turn, so both saw the same machine. Other work ran on the
+workstation all the while, with a load average of 2 to 23.
+
+| Query | Index on the words | Index on the library and the words | The library alone, index on the words |
+| --- | --- | --- | --- |
+| A word that every text has | 105 ms, 93 to 118 | 1.9 ms, 1.5 to 3.2 | 10.9 ms, 9.0 to 14.0 |
+| A word that one text has | 0.55 ms, 0.41 to 0.97 | 0.13 ms, 0.11 to 0.29 | 0.10 ms, 0.07 to 0.19 |
+| A word that one text of another library has | 0.50 ms, 0.39 to 0.72 | 0.12 ms, 0.08 to 0.31 | 0.12 ms, 0.08 to 0.37 |
+| A word that no text has | 0.10 ms, 0.06 to 0.17 | 0.11 ms, 0.07 to 0.19 | 0.10 ms, 0.06 to 0.26 |
+| A phrase that every text has | 106 ms, 87 to 128 | 14.2 ms, 11.8 to 17.0 | 12.4 ms, 9.5 to 14.9 |
+| A phrase that one text has | 0.67 ms, 0.53 to 1.04 | 0.12 ms, 0.08 to 0.44 | 0.12 ms, 0.06 to 0.22 |
+| A phrase of the two most frequent words | 102 ms, 98 to 133 | 13.6 ms, 10.4 to 18.7 | 11.4 ms, 8.3 to 14.1 |
+| A phrase of two rare words | 61.7 ms, 55.0 to 68.8 | 7.4 ms, 3.2 to 10.0 | 6.1 ms, 4.0 to 8.7 |
+| A phrase that no text has, of two words that every text has | 1,435 ms, 1,350 to 1,662 | 113 ms, 96 to 129 | 104 ms, 93 to 144 |
+
+A figure is the median of 55 executions, as under Search, after `vacuum analyze`. No
+query failed, and each returned the same number of rows on the three tables. With the
+index on the library and the words, each of 63 logged executions was a bitmap scan whose
+index condition names the library and the words.
+
+The index now returns rows of the searched library alone. For the word that every text
+has it returned the 10,000 rows of the library from 57 pages, and the query read 183
+pages of the table and no stored value. That is why it is faster than the table of the
+library alone, where the plan is still a scan that reads the values of 1,001 rows. A
+phrase has to read the stored values to compare positions, and those values bound it. The
+phrase that no text has read the 10,000 values of the library, 82,203 pages, against
+80,230 pages in the table of the library alone and 804,714 with the index on the words.
+
+The cost on a write:
+
+| | Index on the words | Index on the library and the words |
+| --- | --- | --- |
+| Load of 99,000 texts through 8 connections | 94, 115 and 110 seconds | 100, 122 and 110 seconds |
+| Write-ahead log of that load | 8.05 to 8.10 GiB | 8.49 to 8.55 GiB |
+| The GIN index after the load and a vacuum | 373.1 to 374.1 MiB | 374.0 to 374.5 MiB |
+| Insert of 48 KiB of prose | 7.2 ms, 6.2 to 9.2 | 7.9 ms, 6.2 to 9.0 |
+| Write-ahead log of that insert | 66.3 KiB | 69.3 KiB |
+| Pages that the insert adds to the pending list | 5.0 | 5.7 |
+| Insert of 1 MiB of prose | 91 ms, 87 to 102 | 83 ms, 82 to 92 |
+| Merge of the pending list after the most distinct words that fit | 192 ms, 157 to 220 | 225 ms, 195 to 238 |
+| Merge of the pending list after 1 or 4 MiB of prose | 28 ms, 22 to 71 | 27 ms, 22 to 97 |
+
+The loads are three for each index, in the order of the table, and the two clusters took
+turns. The insert of 48 KiB is 60 runs for each index with nothing emptying the pending
+list, the insert of 1 MiB is five, and each merge is 20: five runs of 1 MiB and of 4
+MiB, as a first text and over a row that holds one. Every insert stored the digest that
+it sent.
+
+The size of the index changes by less than two loads of the same index differ, because
+the library adds ten keys to it. An insert writes 5
+percent more write-ahead log and 14 percent more pages of the pending list, since each
+entry of the list names its column. The insert of 48 KiB took 0.6 ms more. The ranges
+overlap, but a rank-sum test of the 60 runs puts the difference at 4.6 standard
+deviations, and the backend was on a processor for 6.4 ms against 6.0. The merge of the
+most distinct words took 17 percent more, with the backend on a processor throughout.
+The load shows no difference in time: its repeats differ by more than the two indexes
+do. The inserts of 1 MiB and of 4 MiB differ by less than their ranges for the three
+shapes measured, because the parsing of the text bounds them.
+
+Not measured with this index: a search before `analyze` has run, libraries of unequal
+size, and the route of the server. A search still costs what the texts of its own
+library cost, so a phrase in a library of 100,000 texts reads 100,000 values.
 
 ### What was not measured
 

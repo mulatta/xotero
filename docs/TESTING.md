@@ -131,8 +131,10 @@ The test files under `integration/tests/` cover these API areas:
 - `bucket_contract.rs`: what the pinned RustFS does with a signed form that
   names a SHA-256, the code and text of its answer to a refused form, and
   its refusal of an empty file
-- `harness.rs`: the health probes, a database owner without superuser, and
-  a saturated pool
+- `harness.rs`: the health probes, a database owner without superuser who
+  creates the extension `btree_gin`, a role that may not create it, the
+  extension that a superuser created before the baseline, and a saturated
+  pool
 
 A change to a file in `integration/tests/` rebuilds this check. So does a
 change of `spec/sync.qnt` or `spec/sync_test.qnt`, which `rules.rs` reads when
