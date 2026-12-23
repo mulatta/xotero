@@ -73,11 +73,27 @@ The client never reaches PostgreSQL. File bytes never pass through xotero.
 
 Account, session, key, group and administration routes do what [API.md](API.md)
 describes, except for what [ADR 1005](adr/1005-accounts-and-devices.md) changes. They
-move under `/v1` and take the `Authorization` header only.
+are under `/v1` and take the `Authorization` header only. The login page, the invitation
+page and the account page of the server are under `/v1` too.
 
-Every request carries `Xotero-Client: <protocol number>`. The server answers `426`
-with the lowest number it accepts when a client is too old. The client then stops
-syncing, keeps its outbox and asks for an update.
+Every request of a client carries `Xotero-Client: <protocol number>`, the login, the
+refresh and the logout included. The value is a number in decimal digits, at most
+4,294,967,295. The server accepts its lowest number and every higher one. The lowest
+number is part of a release of the server: a release that breaks older clients raises
+it, and a deployer cannot set it.
+
+The pages that the server serves to a browser, the form of its login page and the health
+probes need no header, because a browser that opens a page or posts a form cannot send
+one. [API.md](API.md#routes) says it for each route.
+
+The server answers `426` with the code `client_too_old` to a client that is too old, and
+the body names the lowest number in `lowest`. A request without the header, or with a
+value that is no such number, is answered like one of a client that is too old. A script
+with an API key sends the header too. The client then stops syncing, keeps its outbox and
+asks for an update.
+
+The `426` comes before the server reads the credential and the body. A device that has to
+delete its copy therefore learns of the order only after its update.
 
 ## Records and cells
 
@@ -338,6 +354,9 @@ new ids.
 | Text of a note | 2 MiB |
 | Name of a tag | 1,024 bytes |
 | All values of one command, the text of a note included | 2 MiB, 200 cells |
+| `size` of a file | 1 to 4,294,967,295 bytes |
+| `filename` of a file | 1,024 bytes |
+| `content_type` of a file | 255 bytes |
 | Names and cells in a request | 20,000 |
 
 Limits on values count decoded bytes. One byte can take six in JSON, so a
@@ -416,7 +435,7 @@ and nothing may depend on it.
 A restore is done with the server stopped, and
 [ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) lists its
 steps. The last one writes a new epoch. All sessions end, so a client first logs in
-again.
+again. Every API key is revoked, so a script needs a new one.
 
 The server then answers the old epoch with `409` and the body
 `{"code":"epoch_changed"}`. The answer does not name the new epoch, and the client
@@ -434,33 +453,69 @@ without a new epoch. It stops syncing and reports it.
 ## Files
 
 [ADR 1004](adr/1004-files-in-the-bucket.md) holds the rules for the bucket.
+[API.md](API.md#files-of-a-library) has every status and body of these routes. The server
+checks the right of the credential before it looks for the upload or the attachment.
 
-- `POST /v1/libraries/{library}/uploads` takes `sha256` and `size`. It answers
-  `{"upload", "form"}`, or `{"present": true}` when a file row that is not marked missing
-  names the key. It
-  answers `503` while the object is being deleted. `present` reserves nothing.
+- `POST /v1/libraries/{library}/uploads` takes `sha256` and `size`. A file without bytes
+  has no upload and cannot be attached: the pinned RustFS refuses it, and the server
+  answers `400` to the size 0. The answer is
+  `{"upload", "form": {"url", "fields"}, "expires"}`. The client posts every entry of
+  `fields` as a form field before the field `file`.
+- The answer is `{"present": true}` when a file row of any library that is not marked
+  missing names the digest. It reserves nothing and does not compare the size, which the
+  command does. An upload that is still open makes no digest present, because its bytes
+  are not checked yet.
+- The answer is `503` with `Retry-After`, at most 51 seconds, while the object is being
+  deleted.
+- An upload can be finished and used by the account that asked for it, in the library that
+  it asked for. For another account or library, `finish` answers `404` and the command is
+  `file_missing`.
 - `POST …/uploads/{upload}/finish` sends the `HEAD` and marks the upload row as
-  finished. A finished row keeps the object for 7 days, so the command can wait
-  while the device is offline.
-- `attachment.set_file` names `sha256`, `size`, `filename` and `content_type`. Its
-  transaction adds the file row if another file row that is not marked missing names the
-  key, or if the
-  account has a finished upload of it that has not expired, which it uses up.
-  Otherwise the result is `file_missing`.
+  finished. It answers `{"finished": true, "expires"}`, and the same again when it is
+  repeated. It answers `409` with the code `not_uploaded` when the bucket has no object
+  with that key, size and SHA-256, and `503` when the bucket did not answer. An upload
+  that was not finished within 3,300 seconds after its form expired is gone, with `404`.
+  A finished row keeps the object for 7 days, so the command can wait while the device is
+  offline.
+- `attachment.set_file` names `sha256`, `size`, `filename` and `content_type`. These four
+  are the value of the cell `file`. `filename` has no control character, and
+  `content_type` is printable ASCII without a space. The command needs the right to change
+  records and the right to change files. Its transaction adds the file row if another file
+  row that is not marked missing names the key, or if the account has a finished upload of
+  it that has not expired, which it uses up. Otherwise the result is `file_missing`. A
+  `size` that differs from the stored file or the upload is `invalid`.
+- The server compares the base before it looks for the file. A stale base with another
+  file is therefore `conflict`, also when the bytes are missing. `file_missing` is final
+  like every outcome.
 - The client stores the chosen file and the base at the moment of the choice. It
   adds the command to the outbox after the upload. Choosing another file cancels
   an upload that still waits. The client keeps the bytes until the command is
   applied, and shows the file from them.
-- `GET …/files/{attachment}` answers with a signed URL and its expiry.
+- `GET …/files/{attachment}` answers with a signed URL and its expiry, 300 seconds later.
+  The bucket sends the bytes as an attachment without a filename, with
+  `Cache-Control: no-store` and a content type from a
+  [list of seven](API.md#download). It answers `404` with the code `file_missing` when a
+  restore lost the bytes.
 - `PUT …/files/{attachment}/text?sha256=` stores the text that the client extracted
-  from a PDF. The server refuses it when the attachment has another file by then.
-  `GET …/search?q=` searches these texts and returns attachment ids. Neither is
-  part of the feed.
+  from a PDF. The text is UTF-8 without a zero byte and has at most 1 MiB. A client sends
+  the start of a longer text. The server answers `409` with the code `file_changed` when
+  the attachment has another file by then.
+- The server gives the index 5 seconds for a text and answers `422` with the code
+  `text_too_slow` after that. A text with more distinct words than the index takes gets
+  `422` with the code `too_many_words`. The earlier text stays in both cases, and the
+  client does not send that text again.
+- The server keeps the words of a text and their places, and no route returns the text. A
+  client that shows the passage around a match keeps the text itself.
+- `GET …/search?q=` searches these texts and returns at most 1,000 attachment ids in no
+  order, with `more`. `q` has 1 to 256 bytes. The search compares whole words and knows no
+  language. Words in quotes are found [near the start](API.md#search) of a text only.
+- Neither a text nor a result of a search is part of the feed.
 
 ## Lookup, import and export
 
 These routes use the translation server, which the deployer may leave out. The client
-never reaches it. They answer `503` when it is missing or busy.
+never reaches it. They answer `503` when it is missing or busy. A lookup and a conversion
+need a session. An API key gets `403`.
 
 The translation server runs as two processes, one for lookups and one for files. The
 NixOS module has one switch, which starts both. xotero reaches each process through a
@@ -495,11 +550,12 @@ its listening socket as file descriptor 3 itself.
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 400 | `malformed` | Not a request of this API: no JSON, a JSON type that a key never takes, an unknown key or an unknown type of command. The client has a defect. An unknown field, a value of the wrong form and a value over its limit fail no request and are `invalid` outcomes |
-| 401 | | The session ended. The outbox stays until the user logs in again |
+| 401 | | The request carries no live credential. For a client the session ended. The outbox stays until the user logs in again |
 | 401 | `delete_copy` | The account page ended the session and ordered its copy deleted. The client deletes everything on the device, unsent edits too |
+| 403 | `denied` | The credential is live and may not do this. It lacks the right in a library that it reaches, or the route does not take its kind. The client keeps its texts and says so. It does not treat this as lost access |
 | 404 | | No such library, or no access to it. The server answers this before it reads the body and before it compares the epoch |
 | 409 | `epoch_changed` | See above |
-| 426 | | The client is too old. See above |
+| 426 | `client_too_old` | The client is too old. The body names the lowest number in `lowest` |
 | 413 | | The body is too large. The client sends fewer commands |
 | 503 | | Busy. The client waits for `Retry-After` and repeats the request |
 
@@ -513,7 +569,5 @@ not attached yet, until the user dismisses them.
 - How a server notices a restore after which no new epoch was written. See ADR 1008.
 - Renaming a tag on many items. One command may not change many records, so the
   client would send one for each item.
-- Limits for the text of a file and for the results of a search. The
-  [prototype](GATE.md#1107-the-server) used 4 MiB and 1,000.
 - The size of a browser's copy of a large library. See
   [ADR 1007](adr/1007-web-and-desktop-client.md#to-measure-before-accepting).

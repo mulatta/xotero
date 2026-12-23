@@ -86,6 +86,7 @@ what the total still needs:
   connection of the pool.
 - The reserve for each kind of work. The prototype used 24 MiB for a request of commands,
   24 MiB for a page, 1 MiB for a search and 24 MiB for the text of a file of at most 4 MiB.
+  Task 1114 set the limit for that text to 1 MiB.
 
 The prototype used another database driver than the server will. The figures for a
 connection have to be measured again there. Task 1118 does that under more accounts than

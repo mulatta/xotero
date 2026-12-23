@@ -10,8 +10,8 @@ xotero is a self-hosted, multi-user reference manager. Task 1110 deleted the
 first generation, which served the public Zotero Web API. This file describes
 what is left: accounts, sessions, API keys, groups, the pool, the queues and the
 collector of the bucket. It also describes the first routes of the second
-generation, which store and read [library content](#library-content) and use
-the [translation server](#translation). No route stores or reads a file.
+generation, which store and read [library content](#library-content) and its
+[files](#attachments) and use the [translation server](#translation).
 
 ## Deployment model
 
@@ -94,15 +94,16 @@ A request carries one of two credentials in the `Authorization` header.
 
 A deployment has no recovery keys. An operator with access to the host uses
 the `xotero` commands there, as
-[ADR 1005](adr/1005-accounts-and-devices.md) decides. The removal of recovery
-keys and the rule that a key always reads the notes are
-[open decisions of the owner](ROADMAP.md#decisions-the-owner-has-to-make).
+[ADR 1005](adr/1005-accounts-and-devices.md) decides.
 
-One function in the [middleware](../xotero/src/http/middleware.rs) reads
-`Authorization: Bearer`, tells a session token from a
-key by its prefix and resolves either to the same request context. The
-routes under `/v1/me`, `/v1/groups` and `/v1/admin` accept a
-session only and check it inside the transaction that makes the change.
+One function in [`caller.rs`](../xotero/src/handlers/caller.rs) reads
+`Authorization: Bearer`, tells a session token from a key by its prefix and
+resolves either to the same request context. Every route that takes a
+credential calls it, so one type, `Refused`, holds every
+[refusal of a credential](API.md#authentication). The routes under `/v1/me`,
+`/v1/groups` and `/v1/admin` accept a session only, except the route by which
+a key revokes itself. They check the credential when the request arrives, and
+again inside the transaction that makes the change.
 
 xotero stores the SHA-256 digest of every token and key, and never the
 value. It checks the digest, the session or key state and the user state in
@@ -139,9 +140,8 @@ with the actor, the subject, the outcome and a request ID.
 One table holds every route: [`routes.rs`](../xotero/src/http/routes.rs).
 A row names the method and the path, the credential that the route takes,
 what the credential must be allowed to do, the most bytes of a body that the
-server reads, the answers to a missing credential and to one of the other
-kind, whether the request must carry `Xotero-Client`, and whether pages of
-other origins may call the route. [API.md](API.md#routes) lists the rows.
+server reads, whether the request must carry `Xotero-Client`, and whether
+pages of other origins may call the route. [API.md](API.md#routes) lists the rows.
 
 Four readers use the table, so a route cannot exist beside it.
 
@@ -153,9 +153,9 @@ Four readers use the table, so a route cannot exist beside it.
   the path, asks `LibraryAccess::allows` for the right of the row, admits a
   write to the queue and reads the body up to the limit of the row.
 - The handlers of the account, group and administration routes check their
-  session inside the transaction that makes the change. They take the limit
-  of the body, the two refusals and the role from the row, which the
-  middleware puts into the request.
+  credential themselves, because the key, group and administration routes
+  write an audit record of a refusal. They take the limit of the body and the
+  role from the row, which the middleware puts into the request.
 - The integration tests include the same file and send requests for every
   row. [TESTING.md](TESTING.md) lists them.
 

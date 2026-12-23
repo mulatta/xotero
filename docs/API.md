@@ -32,14 +32,12 @@ request.
 Send an access token or an API key as `Authorization: Bearer <credential>`.
 xotero reads a credential from no other header. It tells an access token
 from a key by the `xoa` prefix. A deployment has no recovery keys. An
-operator with access to the host uses the `xotero` commands there. The
-removal of recovery keys is an
-[open decision of the owner](ROADMAP.md#decisions-the-owner-has-to-make).
+operator with access to the host uses the `xotero` commands there.
 
 | Routes | Access token | API key |
 | --- | --- | --- |
 | `/v1/libraries` and below | Accepted. | Accepted. |
-| `/v1/lookup` and `/v1/convert` | Accepted. | Refused with `403` and `{"code":"denied"}`. |
+| `/v1/lookup` and `/v1/convert` | Accepted. | Refused. |
 | `/v1/me/keys` except `current`, `/v1/groups` and `/v1/admin` | Accepted. `/v1/admin` also requires an instance administrator. | Refused. |
 | `/v1/me/sessions` and `/v1/me/password` | Accepted. | Refused. |
 | `DELETE /v1/me/keys/current` | Refused. | Accepted. The key revokes itself. |
@@ -50,28 +48,30 @@ The table of [routes](#routes) has the credential of each route.
 An API key cannot list, issue or revoke keys, so a key that expires cannot
 issue one that does not.
 
-Matched routes refuse a credential as follows. Unmatched paths return `404`
-whatever the credential.
+One rule refuses a credential on every route that takes one. A path that no
+route has returns `404` whatever the credential.
 
-| Case | `/v1/libraries` and below, `/v1/lookup`, `/v1/convert` | `/v1/me/keys` except `current` | `/v1/groups` and `/v1/admin` | `/v1/me/sessions` and `/v1/me/password` |
-| --- | --- | --- | --- | --- |
-| No credential | `403` with the body `invalid API key` | `401` | `401` | `401` with `WWW-Authenticate: Bearer` |
-| An API key | Accepted, except on `/v1/lookup` and `/v1/convert` | `403` | `401` | `403` |
-| An unknown, revoked or expired API key, or a key of a disabled user | `403` with the body `invalid API key` | As for a valid key | `401` | `403` |
-| An access token that opens no live session | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | The same `401` | The same `401` | The same `401` |
-| A session without the required role | Does not apply | Does not apply | `403` | Does not apply |
+| The request carries | Status | `WWW-Authenticate` | Body |
+| --- | --- | --- | --- |
+| No `Authorization` header | `401` | `Bearer` | Empty |
+| A credential that is malformed, unknown, expired or revoked, or of a disabled account | `401` | `Bearer error="invalid_token"` | Empty, or the [order to delete the copy](#sessions-and-password) |
+| A live credential of the kind that the route does not take | `403` | None | `{"code":"denied"}` |
 
-An access token opens no live session when it is unknown or malformed, when
-a refresh replaced it, when it or its session expired, when the session was
-logged out or revoked, when the account is disabled, and after a password
-change. A client that receives the `invalid_token` challenge refreshes the
-session and repeats the request. A session that was ended with an
-[order to delete the copy](#sessions-and-password) gets a `401` with a code.
+A live credential of the right kind that lacks the right or the role of the
+route gets the same `403`. All three answers carry
+`Cache-Control: no-store`. The server gives the two `401` before it looks at
+an ID in the path, the query, `If-Match` or the body.
 
-On the routes that take a session or a key, a Bearer credential must be one
-or more ASCII letters and digits. Another value returns `400` with the body
-`Invalid Authorization header format`. An `Authorization` header with
-another scheme counts as no credential.
+A credential is malformed when `Authorization` appears twice, names another
+scheme than `Bearer`, or has no value of ASCII letters and digits after the
+scheme. A value that starts with `xoa` and is no access token in form is
+malformed too. The scheme is read without regard to case.
+
+An access token is no longer live when a refresh replaced it, when it or its
+session expired, when the session was logged out or revoked, when the
+account is disabled, and after a password change. A client that receives
+the `invalid_token` challenge for an access token refreshes the session and
+repeats the request.
 
 ### Libraries of a credential
 
@@ -127,70 +127,72 @@ The server has the routes of this table and no other. The table is the list
 in [`routes.rs`](../xotero/src/http/routes.rs). The router, the middleware
 and the tests read that list, and a test compares it with the rows below.
 
-| Request | Credential | Needs | Body | No credential | Other credential | `Xotero-Client` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `GET /health/live` | None |  | 0 |  |  | No |
-| `GET /health/ready` | None |  | 0 |  |  | No |
-| `POST /v1/auth/login` | None |  | 1 MiB |  |  | Yes |
-| `POST /v1/auth/refresh` | None |  | 1 MiB |  |  | Yes |
-| `POST /v1/auth/logout` | None |  | 1 MiB |  |  | Yes |
-| `POST /v1/auth/token` | None |  | 1 MiB |  |  | Yes |
-| `GET /v1/auth/accept` | None |  | 0 |  |  | No |
-| `POST /v1/auth/accept` | None |  | 1 MiB |  |  | Yes |
-| `GET /v1/auth/authorize` | None |  | 0 |  |  | No |
-| `POST /v1/auth/authorize` | None |  | 1 MiB |  |  | No |
-| `GET /v1/auth/style.css` | None |  | 0 |  |  | No |
-| `GET /v1/auth/accept.js` | None |  | 0 |  |  | No |
-| `GET /v1/auth/account.js` | None |  | 0 |  |  | No |
-| `GET /v1/account` | None |  | 0 |  |  | No |
-| `GET /v1/libraries` | Session or key |  | 0 | `403` |  | Yes |
-| `POST /v1/libraries/<library>/commands` | Session or key | Reach, and for each command `write` | 16 MiB | `403` |  | Yes |
-| `GET /v1/libraries/<library>/changes` | Session or key | Reach | 0 | `403` |  | Yes |
-| `GET /v1/libraries/<library>/notes/<note>/text` | Session or key | Reach | 0 | `403` |  | Yes |
-| `POST /v1/libraries/<library>/uploads` | Session or key | `write_files` | 1 KiB | `403` |  | Yes |
-| `POST /v1/libraries/<library>/uploads/<upload>/finish` | Session or key | `write_files` | 1 KiB | `403` |  | Yes |
-| `GET /v1/libraries/<library>/files/<attachment>` | Session or key | `files` | 0 | `403` |  | Yes |
-| `PUT /v1/libraries/<library>/files/<attachment>/text` | Session or key | `write_files` | 1 MiB | `403` |  | Yes |
-| `GET /v1/libraries/<library>/search` | Session or key | `files` | 0 | `403` |  | Yes |
-| `POST /v1/libraries/<library>/export` | Session or key | Reach | 64 KiB | `403` |  | Yes |
-| `POST /v1/lookup` | Session or key | A session | 1 KiB | `403` |  | Yes |
-| `POST /v1/convert` | Session or key | A session | 1 MiB | `403` |  | Yes |
-| `GET /v1/me/sessions` | Session |  | 0 | `401` | `403` | Yes |
-| `DELETE /v1/me/sessions/<id>` | Session |  | 0 | `401` | `403` | Yes |
-| `DELETE /v1/me/sessions/<id>/copy-order` | Session |  | 0 | `401` | `403` | Yes |
-| `POST /v1/me/password` | Session |  | 16 KiB | `401` | `403` | Yes |
-| `GET /v1/me/keys` | Session |  | 0 | `401` | `403` | Yes |
-| `POST /v1/me/keys` | Session |  | 1 MiB | `401` | `403` | Yes |
-| `DELETE /v1/me/keys/current` | The key itself |  | 0 | `401` | `401` | Yes |
-| `DELETE /v1/me/keys/<id>` | Session |  | 0 | `401` | `403` | Yes |
-| `GET /v1/groups` | Session |  | 0 | `401` | `401` | Yes |
-| `POST /v1/groups` | Session |  | 1 MiB | `401` | `401` | Yes |
-| `GET /v1/groups/<id>` | Session | Member | 0 | `401` | `401` | Yes |
-| `PATCH /v1/groups/<id>` | Session | Owner or admin | 1 MiB | `401` | `401` | Yes |
-| `DELETE /v1/groups/<id>` | Session | Owner | 0 | `401` | `401` | Yes |
-| `PUT /v1/groups/<id>/members/<userId>` | Session | Owner | 1 MiB | `401` | `401` | Yes |
-| `DELETE /v1/groups/<id>/members/<userId>` | Session | Owner | 0 | `401` | `401` | Yes |
-| `POST /v1/groups/<id>/owner` | Session | Owner | 1 MiB | `401` | `401` | Yes |
-| `GET /v1/admin/groups` | Administrator |  | 0 | `401` | `401` | Yes |
-| `POST /v1/admin/groups` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `GET /v1/admin/groups/<id>` | Administrator |  | 0 | `401` | `401` | Yes |
-| `PATCH /v1/admin/groups/<id>` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `DELETE /v1/admin/groups/<id>` | Administrator |  | 0 | `401` | `401` | Yes |
-| `PUT /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `DELETE /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 0 | `401` | `401` | Yes |
-| `POST /v1/admin/groups/<id>/owner` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `GET /v1/admin/users` | Administrator |  | 0 | `401` | `401` | Yes |
-| `PATCH /v1/admin/users/<id>` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `PUT /v1/admin/users/<id>/instance-admin` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `POST /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `DELETE /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | `401` | `401` | Yes |
-| `GET /v1/admin/users/<id>/keys` | Administrator |  | 0 | `401` | `401` | Yes |
-| `DELETE /v1/admin/users/<id>/keys/<keyId>` | Administrator |  | 0 | `401` | `401` | Yes |
+| Request | Credential | Needs | Body | `Xotero-Client` |
+| --- | --- | --- | --- | --- |
+| `GET /health/live` | None |  | 0 | No |
+| `GET /health/ready` | None |  | 0 | No |
+| `POST /v1/auth/login` | None |  | 1 MiB | Yes |
+| `POST /v1/auth/refresh` | None |  | 1 MiB | Yes |
+| `POST /v1/auth/logout` | None |  | 1 MiB | Yes |
+| `POST /v1/auth/token` | None |  | 1 MiB | Yes |
+| `GET /v1/auth/accept` | None |  | 0 | No |
+| `POST /v1/auth/accept` | None |  | 1 MiB | Yes |
+| `GET /v1/auth/authorize` | None |  | 0 | No |
+| `POST /v1/auth/authorize` | None |  | 1 MiB | No |
+| `GET /v1/auth/style.css` | None |  | 0 | No |
+| `GET /v1/auth/accept.js` | None |  | 0 | No |
+| `GET /v1/auth/account.js` | None |  | 0 | No |
+| `GET /v1/account` | None |  | 0 | No |
+| `GET /v1/libraries` | Session or key |  | 0 | Yes |
+| `POST /v1/libraries/<library>/commands` | Session or key | Reach, and for each command `write` | 16 MiB | Yes |
+| `GET /v1/libraries/<library>/changes` | Session or key | Reach | 0 | Yes |
+| `GET /v1/libraries/<library>/notes/<note>/text` | Session or key | Reach | 0 | Yes |
+| `POST /v1/libraries/<library>/uploads` | Session or key | `write_files` | 1 KiB | Yes |
+| `POST /v1/libraries/<library>/uploads/<upload>/finish` | Session or key | `write_files` | 1 KiB | Yes |
+| `GET /v1/libraries/<library>/files/<attachment>` | Session or key | `files` | 0 | Yes |
+| `PUT /v1/libraries/<library>/files/<attachment>/text` | Session or key | `write_files` | 1 MiB | Yes |
+| `GET /v1/libraries/<library>/search` | Session or key | `files` | 0 | Yes |
+| `POST /v1/libraries/<library>/export` | Session or key | Reach | 64 KiB | Yes |
+| `POST /v1/lookup` | Session or key | A session | 1 KiB | Yes |
+| `POST /v1/convert` | Session or key | A session | 1 MiB | Yes |
+| `GET /v1/me/sessions` | Session |  | 0 | Yes |
+| `DELETE /v1/me/sessions/<id>` | Session |  | 0 | Yes |
+| `DELETE /v1/me/sessions/<id>/copy-order` | Session |  | 0 | Yes |
+| `POST /v1/me/password` | Session |  | 16 KiB | Yes |
+| `GET /v1/me/keys` | Session |  | 0 | Yes |
+| `POST /v1/me/keys` | Session |  | 1 MiB | Yes |
+| `DELETE /v1/me/keys/current` | The key itself |  | 0 | Yes |
+| `DELETE /v1/me/keys/<id>` | Session |  | 0 | Yes |
+| `GET /v1/groups` | Session |  | 0 | Yes |
+| `POST /v1/groups` | Session |  | 1 MiB | Yes |
+| `GET /v1/groups/<id>` | Session | Member | 0 | Yes |
+| `PATCH /v1/groups/<id>` | Session | Owner or admin | 1 MiB | Yes |
+| `DELETE /v1/groups/<id>` | Session | Owner | 0 | Yes |
+| `PUT /v1/groups/<id>/members/<userId>` | Session | Owner | 1 MiB | Yes |
+| `DELETE /v1/groups/<id>/members/<userId>` | Session | Owner | 0 | Yes |
+| `POST /v1/groups/<id>/owner` | Session | Owner | 1 MiB | Yes |
+| `GET /v1/admin/groups` | Administrator |  | 0 | Yes |
+| `POST /v1/admin/groups` | Administrator |  | 1 MiB | Yes |
+| `GET /v1/admin/groups/<id>` | Administrator |  | 0 | Yes |
+| `PATCH /v1/admin/groups/<id>` | Administrator |  | 1 MiB | Yes |
+| `DELETE /v1/admin/groups/<id>` | Administrator |  | 0 | Yes |
+| `PUT /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 1 MiB | Yes |
+| `DELETE /v1/admin/groups/<id>/members/<userId>` | Administrator |  | 0 | Yes |
+| `POST /v1/admin/groups/<id>/owner` | Administrator |  | 1 MiB | Yes |
+| `GET /v1/admin/users` | Administrator |  | 0 | Yes |
+| `PATCH /v1/admin/users/<id>` | Administrator |  | 1 MiB | Yes |
+| `PUT /v1/admin/users/<id>/instance-admin` | Administrator |  | 1 MiB | Yes |
+| `POST /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | Yes |
+| `DELETE /v1/admin/users/<id>/identities` | Administrator |  | 1 MiB | Yes |
+| `GET /v1/admin/users/<id>/keys` | Administrator |  | 0 | Yes |
+| `DELETE /v1/admin/users/<id>/keys/<keyId>` | Administrator |  | 0 | Yes |
 
 - Credential. `Session or key` takes an access token or an API key.
   `Session` takes an access token, `Administrator` the access token of an
   instance administrator, and `The key itself` the API key that the request
-  revokes. `None` reads no credential.
+  revokes. `None` reads no credential. [Authentication](#authentication) has
+  the answer to a request without a live credential and to one of another
+  kind.
 - Needs. What the credential must be allowed to do, which
   [Permissions](#permissions) explains. `Reach`, `files` and `write_files`
   are rights in the library of the path. `Member`, `Owner or admin` and
@@ -201,9 +203,6 @@ and the tests read that list, and a test compares it with the rows below.
   answers `413` to any body there, and so do `DELETE /v1/groups/<id>`,
   `DELETE /v1/groups/<id>/members/<userId>` and their twins under
   `/v1/admin`. The other routes with `0` do not read a body.
-- No credential and Other credential. The status for a request without a
-  credential, and for a live credential of the kind that the route does not
-  take. [Authentication](#authentication) has the headers and the bodies.
 - `Xotero-Client`. Whether the request must name its
   [protocol number](#protocol-number-of-a-client).
 
@@ -213,7 +212,8 @@ reach, `403` with `{"code":"denied"}` for a missing right, `503` when
 writes of the account wait too long, and `413` for a body over the limit.
 Every answer before the `413` comes before the server reads the body. A
 method that the table does not list for a path gets `405`, and a path that
-it does not list gets `404`.
+it does not list gets `404`. Every other route that takes a credential also
+answers `426` first and refuses the credential next.
 
 xotero sets no limit on the requests or the bytes of an account.
 
@@ -226,8 +226,8 @@ row says `Yes`:
 Xotero-Client: 1
 ```
 
-The value is a number in decimal digits. This server speaks protocol 1 and
-accepts 1 and every higher number. A request without the header, with a
+The value is a number in decimal digits, at most 4,294,967,295. This server
+speaks protocol 1 and accepts 1 and every higher number. A request without the header, with a
 value that is no such number, or with a number below the lowest accepted one
 gets `426` before the server reads its credential or its body:
 
@@ -265,9 +265,9 @@ command or reads a page, and each cell of the table has a test.
 | Read files and search their text | `files/<attachment>`, `search` | Who reads the records. A key needs `files` too | `404` out of reach, else `403` with `{"code":"denied"}` |
 | Change records, trash and purge | `commands` | The owner of a personal library, the owner and the admins of a group, and its members if `libraryEditing` is `members`. A key needs `write` too | `404` out of reach, else the outcome `denied` |
 | Change files and their text | `uploads`, `uploads/<upload>/finish`, `files/<attachment>/text`, the command `attachment.set_file` | Who changes records, unless `fileEditing` is `none`. A member also needs `fileEditing` to be `members`. A key needs `write` and `files` | `404` out of reach, else `403` with `{"code":"denied"}`, and the outcome `denied` for the command |
-| Change name, description and editing rules | `PATCH /v1/groups/<id>` | The owner and the admins of the group | `403`, and `401` for a key |
-| Add, remove and promote members, delete, hand over | The other routes that change a group | The owner of the group | `403`, and `401` for a key |
-| Lookup and conversion | `POST /v1/lookup`, `POST /v1/convert` | Any session | `403` with `{"code":"denied"}` for a key |
+| Change name, description and editing rules | `PATCH /v1/groups/<id>` | The owner and the admins of the group | `403` with `{"code":"denied"}` |
+| Add, remove and promote members, delete, hand over | The other routes that change a group | The owner of the group | `403` with `{"code":"denied"}` |
+| Lookup and conversion | `POST /v1/lookup`, `POST /v1/convert` | Any session, and no key | `403` with `{"code":"denied"}` |
 
 - `write`, `files` and `write_files` of
   [`GET /v1/libraries`](#libraries-of-a-credential) are these rights, for
@@ -1344,9 +1344,9 @@ Send the access token as `Authorization: Bearer`.
 | Request | Response |
 | --- | --- |
 | `GET /v1/me/sessions` | `200` with an array of the user's live sessions and of the ended sessions that carry an order to delete the copy. |
-| `DELETE /v1/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown ID and for a session of another user. |
+| `DELETE /v1/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown or malformed ID and for a session of another user. |
 | `DELETE /v1/me/sessions/<id>?copy=delete` | `204` revokes the session and orders the copy on its device deleted. |
-| `DELETE /v1/me/sessions/<id>/copy-order` | `204` withdraws the order while it is pending. The session stays ended. `409` with `{"error":"The device already received the order"}` for a delivered order. `404` for a session without an order, for an unknown ID and for a session of another user. |
+| `DELETE /v1/me/sessions/<id>/copy-order` | `204` withdraws the order while it is pending. The session stays ended. `409` with `{"error":"The device already received the order"}` for a delivered order. `404` for a session without an order, for an unknown or malformed ID and for a session of another user. |
 | `POST /v1/me/password` | JSON with `currentPassword` and `newPassword`. `204` stores the new password and ends every session of the account, the caller's too. `403` with `{"error":"Invalid current password"}`. `400` with `{"error":"Invalid request body"}` or the password rule that failed. `413` for a body over 16 KiB. |
 
 A session record has `id`, `createdAt` and `expiresAt` as RFC 3339 UTC
@@ -1381,9 +1381,9 @@ in the same way as a live one.
 | Request | Response |
 | --- | --- |
 | `GET /v1/me/keys` | `200` with an array of the user's key records, revoked and expired keys included. |
-| `POST /v1/me/keys` | `201` with the new key record and the key itself in `token`. `400` for an invalid body. `403` for a library that the user does not reach. |
+| `POST /v1/me/keys` | `201` with the new key record and the key itself in `token`. `400` for an invalid body. `403` with `{"code":"denied"}` for a library that the user does not reach. |
 | `DELETE /v1/me/keys/<id>` | `204` revokes the key, also when it was already revoked. `404` for an unknown ID and for a key of another user. `400` for an ID that is not a UUID. |
-| `DELETE /v1/me/keys/current` | `204` revokes the API key that the request presents. `401` without a credential, for an access token and for a key that is not live. |
+| `DELETE /v1/me/keys/current` | `204` revokes the API key that the request presents. `403` with `{"code":"denied"}` for an access token. |
 
 The first three requests need an access token. The last one needs the API
 key as its Bearer credential.
@@ -1405,12 +1405,11 @@ A creation request names the key and the libraries that it reaches.
 - `libraries` is an array with one entry for each library. An entry needs
   `library`, `write` and `files`. `library` is the ID of the user's personal
   library or of the library of a group that the user is a member of. Another
-  library returns `403`. A library that appears twice returns `400`. The
+  library returns `403` with `{"code":"denied"}`. A library that appears twice returns `400`. The
   array can be empty, and such a key reaches no library.
 - An entry lets the key read the library, its notes included. `write` lets
   the key change records. `files` lets it read files and, with `write`,
-  change them. That a key always reads the notes is an
-  [open decision of the owner](ROADMAP.md#decisions-the-owner-has-to-make).
+  change them.
 - At each use xotero gives the key the lower of its flag and of what the
   user may do in the library at that moment. A request can therefore ask
   for `write` in a group whose members may not edit.
@@ -1427,8 +1426,8 @@ A key record has `id`, `name`, `createdAt`, `revokedAt`, `expiresAt` and
 3339 times or `null`. `token` is 64 hexadecimal characters and appears only
 in the creation response. xotero stores its SHA-256 digest.
 
-An expired key is refused like a revoked one, with `403` and the body
-`invalid API key`. Its record stays in the list.
+An expired key is [refused](#authentication) like a revoked one. Its record
+stays in the list.
 
 ## Group management
 
@@ -1468,7 +1467,7 @@ the version. Read the group again to get the new value.
 | --- | --- |
 | `400` | A malformed ID, body or `If-Match` value, such as a bare `4`. |
 | `413` | A body over 1 MiB, or any body on a `DELETE`. |
-| `403` | The user is not a member, or the role does not allow the request. On the admin routes, the user is not an instance administrator. |
+| `403` | `{"code":"denied"}` in the body. The user is not a member, or the role does not allow the request. On the admin routes, the user is not an instance administrator. |
 | `404` | An unknown group, or an unknown user in the path or in `ownerUserID`. |
 | `409` | The request names the owner as the member to change or remove, a disabled user as a member or owner, or a new owner who is not a member. |
 | `412` | `If-Match` names another version. |
@@ -1507,8 +1506,8 @@ unknown field or a malformed ID returns `400`.
   one an administrator.
 
 xotero writes an audit record for a request to `/v1/me/keys`,
-`/v1/groups` or `/v1/admin`, also when it refuses the request for a
-missing credential or role.
+`/v1/groups` or `/v1/admin`, also when it refuses the request for its
+credential or for a missing role. A request that gets `426` has no record.
 
 ## Browser clients
 
@@ -1539,8 +1538,10 @@ them.
 
 A response to a request that a login session authenticated carries
 `Cache-Control: no-store` on `/v1/libraries` and below, `/v1/lookup` and
-`/v1/convert`, for successes and refusals. Every response of `/v1/me`, `/v1/groups` and
-`/v1/admin` carries it.
+`/v1/convert`, for successes and refusals. Every
+[refusal of a credential](#authentication) carries it, and so does every
+response of a route in `/v1/me`, `/v1/groups` and `/v1/admin`. Only a `426`,
+a `405` and the answer to a CORS preflight can lack it there.
 
 ## Responses common to every request
 

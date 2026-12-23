@@ -35,7 +35,9 @@ Changed:
   object on `HEAD`. The client computes the digest in pieces, so a large file is
   never held in memory as a whole.
 - `finish` does the `HEAD` and marks the upload row as finished. A finished row
-  counts as a reference for 7 days, so the collector leaves the object alone.
+  counts as a reference for 7 days, so the collector leaves the object alone. An open row
+  counts as one until its form has expired and the longest upload time and a margin for the
+  clocks have passed.
 - The command `attachment.set_file` adds the file row in its own transaction. It
   needs another file row with the key, or a finished upload of the same account
   that has not expired. It uses the upload up.
@@ -44,8 +46,9 @@ Changed:
 - A file row whose object is missing after a restore is marked. It does not count as
   present, so the same bytes can be uploaded again.
 - The client that adds a file extracts its text and sends it. The server never reads the
-  file. Text is stored with the digest of that file. It goes when
-  the attachment gets another file or is purged.
+  file. The server stores the words of the text and their places with the digest of that
+  file, and not the text itself. They go when the attachment gets another file or is
+  purged.
 - The answer `present` reserves nothing. A client keeps its bytes until the
   command has been applied.
 - The old path that applies a binary patch to a PDF goes away. The client never
@@ -79,8 +82,12 @@ Changed:
 - An S3 server that does not check `x-amz-checksum-sha256` in a signed form cannot hold
   the files. Only the pinned RustFS was tested.
 - A finished upload that no command uses occupies storage for a week.
+- The collector differs from the model in three traces.
+  [TESTING.md](../TESTING.md#the-upload-model-against-the-server) lists them.
+- The bucket has no empty file. The pinned RustFS refuses one in a signed form.
 
 ## Open
 
 - The lifetime of the form and the longest time of an upload, which set the wait
-  before a deletion. They have to be measured with the new client.
+  before a deletion. They have to be measured with the new client. Until task 1207 they are
+  constants, which [DESIGN.md](../DESIGN.md#times) lists.

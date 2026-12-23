@@ -199,9 +199,15 @@ The test crate includes [`xotero/src/http/routes.rs`](../xotero/src/http/routes.
 the table that the router and the middleware read, as its module `table`.
 `routes.rs` sends requests for every row of it:
 
-- without a credential, and expects the status of the row
-- with a live credential of the kind that the row does not take, and expects
-  the status of the row
+- without a credential, with a malformed, an unknown, an expired and a
+  revoked one, and with the ones of a disabled account, and expects the same
+  `401` on every row that takes a credential
+- without a credential, with malformed IDs in the path and a malformed query,
+  and expects the same `401`
+- with a live credential of the kind that the row does not take, also with
+  malformed IDs in the path, and expects `403` with `denied`
+- with a refused credential on the key, group and administration routes, and
+  expects one audit record for each request
 - with a body one byte over the limit of the row, which must get `413`, and
   with a body at the limit, which must not. A server that answers `413`
   without reading a large body can close the connection first, and the test

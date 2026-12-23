@@ -379,12 +379,26 @@ Decided on 2026-12-23:
   them. Two are left to task 1117: who may look up and convert, and the header
   `Xotero-Client` with the answer `426`.
 
-Open:
+Decided on 2026-12-24:
 
-| Decision | Proposed | Needed before |
-| --- | --- | --- |
-| A restore revokes every API key | Yes | Phase 1 |
-| No offline use and a full load at each start without "Remember this device" | Yes | Phase 2 |
+- A request of a client without the header `Xotero-Client` gets `426` like one of a client
+  that is too old.
+- A credential that reaches a library and lacks the right of a route gets `403` with the
+  code `denied`.
+- A member who may not change records changes no files either.
+- A refused credential gets one answer on every route: `401` when the request carries no
+  live credential, and `403` when it carries a live one of a kind that the route does not
+  take.
+- A restore revokes every API key.
+- The statement that indexes the text of a file has 5 seconds. A text that takes longer
+  gets `422` with the code `text_too_slow`.
+- The other points that tasks 1114 and 1117 left open are accepted as the server has them.
+  [API-NEXT.md](API-NEXT.md), ADR 1004 and ADR 1005 state them. Two are left to task 1118:
+  the size limits of the bodies, and the smallest budget for bodies that an operator can
+  set. One is left to task 1119: whether a command with an equal value replaces a file that
+  a restore lost.
+- Without "Remember this device" there is no offline use, and each start loads the whole
+  library.
 
 ## Technical debt
 

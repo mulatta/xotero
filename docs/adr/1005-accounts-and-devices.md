@@ -52,6 +52,22 @@ Permissions, checked in the transaction that decides a command or reads a page:
 | Add, remove and promote members, delete, hand over | | Yes | No | No | No | No |
 | Lookup and conversion | Any signed-in account | | | | | No |
 
+A member who may not change records changes no files. A purge of an attachment that has a
+file needs the right to change records and none on files. A key without files still reads
+the cell `file` of an attachment, with the name, the size and the SHA-256 of the file. It
+cannot get the bytes.
+
+A credential that reaches a library and lacks the right of a route gets `403`, and one
+that does not reach it gets `404`. The route for commands needs reach only, and each
+command without its right gets the outcome `denied`. A client hides and later deletes its
+copy after a `404`, so a `404` for a missing right would cost the user a copy that the
+account may still read.
+
+One rule holds for a refused credential on every route. The answer is `401` when the
+request carries no live credential: none, or one that is malformed, unknown, expired or
+revoked. It is `403` when the request carries a live one of a kind that the route does not
+take. A client therefore knows from the status alone whether a new login helps.
+
 An instance administrator manages every group as its owner does and reads no library
 without being a member.
 The two settings for editing records and files exist today and are kept. The server lets
