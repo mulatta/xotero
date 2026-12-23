@@ -9,7 +9,7 @@ use crate::support::services::Services;
 use crate::support::sessions::password_session;
 
 const LIBRARIES: &str = "/v1/libraries";
-const CURRENT: &str = "/xotero/me/keys/current";
+const CURRENT: &str = "/v1/me/keys/current";
 
 async fn status(api: &Api, key: &ApiToken) -> StatusCode {
     api.get(LIBRARIES).bearer(key).send().await.status
@@ -134,11 +134,7 @@ async fn a_key_revokes_itself_and_a_session_cannot_use_that_route() {
     );
     assert_eq!(status(&api, &keys.bob_limited.token).await, StatusCode::OK);
 
-    let listed = api
-        .get("/xotero/me/keys")
-        .bearer(&session.access)
-        .send()
-        .await;
+    let listed = api.get("/v1/me/keys").bearer(&session.access).send().await;
     assert_eq!(listed.status, StatusCode::OK, "{listed:?}");
     for row in listed.json().as_array().expect("key list") {
         let revoked =
@@ -188,7 +184,7 @@ async fn issued_key(server: &Server<'_>, username: &str) -> ApiToken {
     let session = password_session(server, username).await;
     let issued = server
         .api()
-        .post("/xotero/me/keys")
+        .post("/v1/me/keys")
         .bearer(&session.access)
         .json(&json!({"name": "Issued", "libraries": []}))
         .send()

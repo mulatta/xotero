@@ -299,6 +299,8 @@
       fileset = pkgs.lib.fileset.unions [
         ../../Cargo.lock
         ../../Cargo.toml
+        ../../docs/API.md
+        ../../docs/adr/1005-accounts-and-devices.md
         ../../integration
         ../../spec/sync.qnt
         ../../spec/sync_test.qnt

@@ -10,7 +10,7 @@ use crate::domain::{
     AdminAction, AdminAudit, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
 use crate::error::database_failure;
-use crate::http::middleware::{buffered_body, BodyError};
+use crate::http::middleware::{buffered_body, row, BodyError};
 use crate::store::Db;
 use crate::{store, AppState};
 
@@ -61,17 +61,20 @@ pub(crate) async fn users(State(state): State<AppState>, request: Request) -> Re
 
 async fn handle(state: &AppState, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    let Some(route) = row(&parts.extensions) else {
+        return failure();
+    };
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, raw_target) = match (parts.method.clone(), path.as_slice()) {
-        (Method::GET, ["", "xotero", "admin", "users"]) => (AdminAction::List, None),
-        (Method::PATCH, ["", "xotero", "admin", "users", id]) => (AdminAction::Update, Some(*id)),
-        (Method::PUT, ["", "xotero", "admin", "users", id, "instance-admin"]) => {
+        (Method::GET, ["", "v1", "admin", "users"]) => (AdminAction::List, None),
+        (Method::PATCH, ["", "v1", "admin", "users", id]) => (AdminAction::Update, Some(*id)),
+        (Method::PUT, ["", "v1", "admin", "users", id, "instance-admin"]) => {
             (AdminAction::Role, Some(*id))
         }
-        (Method::POST, ["", "xotero", "admin", "users", id, "identities"]) => {
+        (Method::POST, ["", "v1", "admin", "users", id, "identities"]) => {
             (AdminAction::Link, Some(*id))
         }
-        (Method::DELETE, ["", "xotero", "admin", "users", id, "identities"]) => {
+        (Method::DELETE, ["", "v1", "admin", "users", id, "identities"]) => {
             (AdminAction::Unlink, Some(*id))
         }
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
@@ -88,7 +91,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
         },
         None => None,
     };
-    let caller = match caller(&parts.headers) {
+    let caller = match caller(&parts.headers, route) {
         Ok(caller) => caller,
         Err(status) => return deny(db, (action, &audit), status).await,
     };
@@ -108,8 +111,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     }
     // Admission precedes even the first body poll, but is not authorization for
     // a later mutation. No locks or database transaction span body collection.
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, 1024 * 1024).await
-    {
+    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body).await {
         Ok(bytes) => bytes,
         Err(BodyError::Rejected(status)) => return deny(db, (action, &audit), status).await,
         Err(busy) => return busy.into_response(),

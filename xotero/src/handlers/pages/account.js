@@ -1,6 +1,6 @@
 "use strict";
 
-const redirectUri = location.origin + "/xotero/account";
+const redirectUri = location.origin + "/v1/account";
 const refreshKey = "xotero.account.refreshToken";
 const signInKey = "xotero.account.signIn";
 const notices = {
@@ -51,9 +51,12 @@ function when(text) {
 }
 
 function send(path, init = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("Xotero-Client", "1");
   return fetch(path, {
     credentials: "omit",
     ...init,
+    headers,
     cache: "no-store",
     redirect: "error",
     referrerPolicy: "no-referrer",
@@ -110,7 +113,7 @@ async function refresh() {
     end("ended");
     return false;
   }
-  const response = await postJson("/xotero/auth/refresh", { refreshToken: token });
+  const response = await postJson("/v1/auth/refresh", { refreshToken: token });
   if (!response.ok) {
     end("ended");
     return false;
@@ -198,7 +201,7 @@ function sessionRow(entry) {
 }
 
 async function loadSessions() {
-  const response = await call("/xotero/me/sessions");
+  const response = await call("/v1/me/sessions");
   if (!session) {
     return;
   }
@@ -212,7 +215,7 @@ async function loadSessions() {
 }
 
 async function revokeSession(entry) {
-  const response = await call("/xotero/me/sessions/" + encodeURIComponent(entry.id), {
+  const response = await call("/v1/me/sessions/" + encodeURIComponent(entry.id), {
     method: "DELETE",
   });
   if (!session) {
@@ -268,7 +271,7 @@ function keyRow(key, known) {
 }
 
 async function loadKeys() {
-  const response = await call("/xotero/me/keys");
+  const response = await call("/v1/me/keys");
   if (!session) {
     return;
   }
@@ -283,7 +286,7 @@ async function loadKeys() {
 }
 
 async function revokeKey(key) {
-  const response = await call("/xotero/me/keys/" + encodeURIComponent(key.id), {
+  const response = await call("/v1/me/keys/" + encodeURIComponent(key.id), {
     method: "DELETE",
   });
   if (!session) {
@@ -344,7 +347,7 @@ async function createKey() {
   if (expiresAt !== undefined) {
     body.expiresAt = expiresAt;
   }
-  const response = await call("/xotero/me/keys", {
+  const response = await call("/v1/me/keys", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -373,7 +376,7 @@ async function changePassword() {
     say(passwordMessage, "The two new passwords are not the same.", true);
     return;
   }
-  const response = await call("/xotero/me/password", {
+  const response = await call("/v1/me/password", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
@@ -396,7 +399,7 @@ async function signOut() {
   const refresh = session?.refresh;
   try {
     if (refresh) {
-      await postJson("/xotero/auth/logout", { refreshToken: refresh });
+      await postJson("/v1/auth/logout", { refreshToken: refresh });
     }
   } finally {
     end("signed-out");
@@ -413,7 +416,7 @@ async function startSignIn() {
   const state = base64url(crypto.getRandomValues(new Uint8Array(16)));
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   sessionStorage.setItem(signInKey, JSON.stringify({ verifier, state }));
-  const authorize = new URL("/xotero/auth/authorize", location.origin);
+  const authorize = new URL("/v1/auth/authorize", location.origin);
   authorize.search = new URLSearchParams({
     response_type: "code",
     redirect_uri: redirectUri,
@@ -433,7 +436,7 @@ async function finishSignIn(params) {
     end("refused");
     return false;
   }
-  const response = await send("/xotero/auth/token", {
+  const response = await send("/v1/auth/token", {
     method: "POST",
     body: new URLSearchParams({
       grant_type: "authorization_code",

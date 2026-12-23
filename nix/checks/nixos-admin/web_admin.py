@@ -90,6 +90,7 @@ def call(method, path, headers=(), body=None):
         http.client.HTTPConnection("127.0.0.1", 8189, timeout=25)
     ) as client:
         client.putrequest(method, path)
+        client.putheader("Xotero-Client", "1")
         for name, value in headers:
             client.putheader(name, value)
         payload = b"" if body is None else json.dumps(body).encode()
@@ -141,12 +142,12 @@ def invite_and_accept(username, display_name, url, lookup=None):
     token = next(
         line.split("#", 1)[1]
         for line in invited.splitlines()
-        if line.startswith("link: /xotero/auth/accept#")
+        if line.startswith("link: /v1/auth/accept#")
     )
     secrets.extend((token, password(username)))
     status, body, _ = call(
         "POST",
-        "/xotero/auth/accept",
+        "/v1/auth/accept",
         body={"token": token, "password": password(username)},
     )
     assert status == 204, (username, status, body)
@@ -164,7 +165,7 @@ def access_hash(session):
 def sign_in(user="owner", user_id=OWNER, lookup=None):
     status, body, _ = call(
         "POST",
-        "/xotero/auth/login",
+        "/v1/auth/login",
         body={"username": user, "password": password(user), "remember": False},
     )
     assert status == 200, (user, status, body)
@@ -217,7 +218,7 @@ def expire_session(session):
 
 
 def sign_out(session):
-    return call("POST", "/xotero/auth/logout", body={"refreshToken": session.refresh})[
+    return call("POST", "/v1/auth/logout", body={"refreshToken": session.refresh})[
         0
     ]
 
@@ -234,6 +235,7 @@ def prebody(method, path, headers, expected):
         http.client.HTTPConnection("127.0.0.1", 8189, timeout=5)
     ) as client:
         client.putrequest(method, path)
+        client.putheader("Xotero-Client", "1")
         client.putheader("Content-Length", "1048576")
         for name, value in headers:
             client.putheader(name, value)
@@ -383,7 +385,7 @@ try:
     assert is_id(created["userID"]) and created["libraryID"] != owner_library
     admin_receipts = {"invited_isolated_library": True}
     target = created["userID"]
-    target_path = "/xotero/admin/users/" + str(target)
+    target_path = "/v1/admin/users/" + str(target)
     identity = {"issuer": "https://id.example.test", "subject": "provisioned"}
     status, body, _ = request(
         "POST", target_path + "/identities", operator, body=identity
@@ -402,7 +404,7 @@ try:
     key_scope = [{"library": created["libraryID"], "write": False, "files": False}]
     status, body, headers = request(
         "POST",
-        "/xotero/me/keys",
+        "/v1/me/keys",
         ordinary,
         body={"name": "Checkpoint16 read only", "libraries": key_scope},
     )
@@ -423,7 +425,7 @@ try:
 
     def key_api(
         method,
-        path="/xotero/me/keys",
+        path="/v1/me/keys",
         payload=None,
         credential=None,
         session=ordinary,
@@ -458,7 +460,7 @@ try:
         (hashlib.sha256(managed_key["token"].encode()).digest(),)
     ]
     for path, session in (
-        ("/xotero/me/keys", ordinary),
+        ("/v1/me/keys", ordinary),
         (target_path + "/keys", operator),
     ):
         status, body, headers = key_api("GET", path, session=session)
@@ -488,7 +490,7 @@ try:
     ]
     assert request("GET", "/v1/libraries", ordinary)[0] == 200
     assert request("GET", "/keys/current", ordinary)[0] == 404
-    for path, status in (("/v1/libraries", 403), ("/xotero/me/keys", 401)):
+    for path, status in (("/v1/libraries", 403), ("/v1/me/keys", 401)):
         assert (
             request("GET", path, extra=[("Zotero-API-Key", managed_key["token"])])[0]
             == status
@@ -518,9 +520,9 @@ try:
     keys_before = sql("select count(*), count(revoked_at) from api_keys")
     baseline = audit_mark()
     for method, path, payload in (
-        ("GET", "/xotero/me/keys", None),
-        ("POST", "/xotero/me/keys", {"name": "From a key", "libraries": key_scope}),
-        ("DELETE", "/xotero/me/keys/" + str(child["id"]), None),
+        ("GET", "/v1/me/keys", None),
+        ("POST", "/v1/me/keys", {"name": "From a key", "libraries": key_scope}),
+        ("DELETE", "/v1/me/keys/" + str(child["id"]), None),
     ):
         status, body, _ = key_api(
             method, path, payload, credential=managed_key["token"]
@@ -535,18 +537,18 @@ try:
         ("keys.create", "denied"),
         ("keys.revoke", "denied"),
     ]
-    assert request("DELETE", "/xotero/me/keys/current", ordinary)[0] == 401
+    assert request("DELETE", "/v1/me/keys/current", ordinary)[0] == 401
     assert (
         key_api("GET", target_path + "/keys", credential=managed_key["token"])[0] == 401
     )
-    assert key_api("GET", "/xotero/admin/users/" + OWNER + "/keys")[0] == 403
+    assert key_api("GET", "/v1/admin/users/" + OWNER + "/keys")[0] == 403
     own = mint(foreign_scope, session=operator)
-    assert key_api("DELETE", "/xotero/me/keys/" + str(own["id"]))[0] == 404
-    assert key_api("DELETE", "/xotero/me/keys/" + str(child["id"]))[0] == 204
-    assert key_api("DELETE", "/xotero/me/keys/" + str(child["id"]))[0] == 204
+    assert key_api("DELETE", "/v1/me/keys/" + str(own["id"]))[0] == 404
+    assert key_api("DELETE", "/v1/me/keys/" + str(child["id"]))[0] == 204
+    assert key_api("DELETE", "/v1/me/keys/" + str(child["id"]))[0] == 204
     assert key_api("GET", "/v1/libraries", credential=child["token"])[0] == 403
     assert (
-        key_api("DELETE", "/xotero/me/keys/current", credential=managed_key["token"])[0]
+        key_api("DELETE", "/v1/me/keys/current", credential=managed_key["token"])[0]
         == 204
     )
     assert key_api("GET", "/v1/libraries", credential=managed_key["token"])[0] == 403
@@ -637,7 +639,7 @@ try:
         ("DELETE", target_path + "/keys/" + ABSENT, None, operator, 404, "denied"),
         (
             "POST",
-            "/xotero/me/keys",
+            "/v1/me/keys",
             {"name": "Omitted"},
             ordinary,
             400,
@@ -670,7 +672,7 @@ try:
     assert (
         key_api("POST", payload={"name": "Rollback", "libraries": key_scope})[0] == 500
     )
-    assert key_api("DELETE", "/xotero/me/keys/" + str(survivor["id"]))[0] == 500
+    assert key_api("DELETE", "/v1/me/keys/" + str(survivor["id"]))[0] == 500
     assert (
         sql("select count(*) from api_keys"),
         sql("select count(*) from audit_events"),
@@ -691,7 +693,7 @@ try:
         (keyed(stronger["token"]), 403),
         (keyed("unknown-key"), 403),
     ):
-        prebody("POST", "/xotero/me/keys", headers, expected)
+        prebody("POST", "/v1/me/keys", headers, expected)
     key_receipts["prebody_session_forged_token_key_and_invalid_key_denial"] = True
 
     key_races = []
@@ -703,7 +705,7 @@ try:
         )
         actor = target if mutation != "role" else OWNER
         library = created["libraryID"] if mutation != "role" else owner_library
-        route = "/xotero/me/keys" if mutation != "role" else target_path + "/keys"
+        route = "/v1/me/keys" if mutation != "role" else target_path + "/keys"
         before = sql("select count(*) from api_keys")
         with (
             concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
@@ -760,7 +762,8 @@ try:
             blocker.execute(
                 "select id from library where id=%s for update", (created["libraryID"],)
             )
-            client.putrequest("POST", "/xotero/me/keys")
+            client.putrequest("POST", "/v1/me/keys")
+            client.putheader("Xotero-Client", "1")
             client.putheader("Content-Length", str(len(payload)))
             client.putheader("Content-Type", "application/json")
             for name, value in presented(race):
@@ -813,13 +816,13 @@ try:
     group_owner = sign_in(user="provisioned", user_id=target)
     status, body, _ = request(
         "POST",
-        "/xotero/groups",
+        "/v1/groups",
         group_owner,
         body={"name": "Membership transitions"},
     )
     assert status == 201, (status, body)
     transition_group = json.loads(body)
-    transition_path = "/xotero/groups/" + str(transition_group["groupID"])
+    transition_path = "/v1/groups/" + str(transition_group["groupID"])
     status, body, _ = request(
         "PUT",
         transition_path + "/members/" + SECOND,
@@ -834,7 +837,7 @@ try:
     ) == sorted([(target, "owner"), (SECOND, "member")])
     transition_gid = transition_group["groupID"]
     transition_lib = transition_group["libraryID"]
-    transition_admin = "/xotero/admin/groups/" + str(transition_gid)
+    transition_admin = "/v1/admin/groups/" + str(transition_gid)
     transition_member = sign_in(user="second", user_id=SECOND)
     transition_roles = []
     transition_races = []
@@ -955,7 +958,7 @@ try:
         {"ownerUserID": SECOND, "role": "owner"},
     ):
         transition("POST", "/owner", payload, expected=400)
-    transition("DELETE", "/members/" + SECOND, {}, expected=400)
+    transition("DELETE", "/members/" + SECOND, {}, expected=413)
     transition("PUT", "/members/" + SECOND, {"role": "member"})
     assert sql("select version from groups where id=%s", (transition_gid,)) == [(2,)]
     transition("PUT", "/members/" + SECOND, {"role": "admin"}, version=1, expected=412)
@@ -1211,6 +1214,7 @@ try:
         stream.sendall(
             (
                 f"PUT {transition_path}/members/{SECOND} HTTP/1.1\r\nHost: localhost\r\n"
+                "Xotero-Client: 1\r\n"
                 + "".join(
                     f"{name}: {value}\r\n" for name, value in presented(race_owner)
                 )
@@ -1312,7 +1316,7 @@ try:
     )
     status, body, headers = request(
         "POST",
-        "/xotero/groups",
+        "/v1/groups",
         group_owner,
         body={"name": "Managed private group"},
     )
@@ -1322,8 +1326,8 @@ try:
     assert is_id(managed_group["groupID"]) and is_id(managed_group["libraryID"])
     gid = managed_group["groupID"]
     glib = managed_group["libraryID"]
-    group_path = "/xotero/groups/" + str(gid)
-    group_admin_path = "/xotero/admin/groups/" + str(gid)
+    group_path = "/v1/groups/" + str(gid)
+    group_admin_path = "/v1/admin/groups/" + str(gid)
 
     def group_api(
         method,
@@ -1360,8 +1364,8 @@ try:
         == 403
     )
     assert group_api("DELETE", session=operator)[0] == 403
-    assert request("GET", "/xotero/groups", group_owner)[0] == 200
-    assert request("GET", "/xotero/groups", extra=keyed(stronger["token"]))[0] == 401
+    assert request("GET", "/v1/groups", group_owner)[0] == 200
+    assert request("GET", "/v1/groups", extra=keyed(stronger["token"]))[0] == 401
     assert (
         group_api("PATCH", payload={"name": "No precondition"}, version=None)[0] == 428
     )
@@ -1472,7 +1476,7 @@ try:
         )
     before = (sql("select count(*) from library"), sql("select count(*) from groups"))
     assert group_api("PATCH", payload={"name": "Rollback"}, version=3)[0] == 500
-    assert group_api("POST", "/xotero/groups", {"name": "Rollback create"})[0] == 500
+    assert group_api("POST", "/v1/groups", {"name": "Rollback create"})[0] == 500
     assert (
         sql("select count(*) from library"),
         sql("select count(*) from groups"),
@@ -1486,7 +1490,7 @@ try:
     secrets.append("private-group-audit-failure")
     group_receipts["audit_failure_rolls_back_metadata_and_allocation"] = True
     assert (
-        group_api("POST", "/xotero/admin/groups", {"name": "Missing owner"}, operator)[
+        group_api("POST", "/v1/admin/groups", {"name": "Missing owner"}, operator)[
             0
         ]
         == 400
@@ -1495,7 +1499,7 @@ try:
         assert (
             group_api(
                 "POST",
-                "/xotero/admin/groups",
+                "/v1/admin/groups",
                 {"name": "Invalid owner", "ownerUserID": owner},
                 operator,
             )[0]
@@ -1503,7 +1507,7 @@ try:
         )
     status, body, _ = group_api(
         "POST",
-        "/xotero/admin/groups",
+        "/v1/admin/groups",
         {"name": "Allocated by operator", "ownerUserID": SECOND},
         operator,
     )
@@ -1514,7 +1518,7 @@ try:
     assert sql("select library_id,name from groups where id=%s", (KEY_GROUP,)) == [
         (key_group_library, "Key scope fixture")
     ]
-    admin_groups = "/xotero/admin/groups"
+    admin_groups = "/v1/admin/groups"
     assert request("GET", admin_groups, group_member)[0] == 403
     status, body, headers = request("GET", admin_groups, operator)
     assert status == 200 and headers["Content-Type"] == "application/json"
@@ -1593,6 +1597,7 @@ try:
         with connect() as blocker:
             blocker.execute("select id from library where id=%s for update", (glib,))
             client.putrequest("PATCH", group_path)
+            client.putheader("Xotero-Client", "1")
             client.putheader("Content-Length", str(len(payload)))
             client.putheader("If-Match", '"3"')
             for name, value in presented(group_member):
@@ -1676,7 +1681,7 @@ try:
         future = executor.submit(
             group_api,
             "POST",
-            "/xotero/admin/groups",
+            "/v1/admin/groups",
             {"name": "Disabled create contender", "ownerUserID": SECOND},
             operator,
         )
@@ -1819,9 +1824,9 @@ try:
     def admin(method, path, payload=None, session=operator):
         return request(method, path, session, body=payload)
 
-    assert request("GET", "/xotero/admin/users", extra=keyed(preserved_key))[0] == 401
-    assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 403
-    status, body, headers = admin("GET", "/xotero/admin/users")
+    assert request("GET", "/v1/admin/users", extra=keyed(preserved_key))[0] == 401
+    assert admin("GET", "/v1/admin/users", session=ordinary)[0] == 403
+    status, body, headers = admin("GET", "/v1/admin/users")
     assert status == 200 and headers["Cache-Control"] == "no-store"
     listed = json.loads(body)
     assert all(
@@ -1867,10 +1872,10 @@ try:
     )
     for malformed in ("not-an-id", "101"):
         assert (
-            admin("PATCH", "/xotero/admin/users/" + malformed, {"disabled": True})[0]
+            admin("PATCH", "/v1/admin/users/" + malformed, {"disabled": True})[0]
             == 400
         )
-    assert admin("PATCH", "/xotero/admin/users/" + ABSENT, {"disabled": True})[0] == 404
+    assert admin("PATCH", "/v1/admin/users/" + ABSENT, {"disabled": True})[0] == 404
     assert (
         admin(
             "POST",
@@ -1894,42 +1899,42 @@ try:
               select u.id,l.id from u,l returning user_id)
         select user_id from p"""
     )[0][0]
-    keyless_path = "/xotero/admin/users/" + str(keyless)
+    keyless_path = "/v1/admin/users/" + str(keyless)
     assert admin("POST", keyless_path + "/identities", keyless_identity)[0] == 204
     assert admin("PUT", keyless_path + "/instance-admin", {"enabled": True})[0] == 409
     admin_receipts["strict_contract_exact_mapping_conflict_atomic_create"] = True
 
     assert admin("PUT", target_path + "/instance-admin", {"enabled": True})[0] == 204
-    assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 200
+    assert admin("GET", "/v1/admin/users", session=ordinary)[0] == 200
     issued_key = mint(key_scope, name="Provisioned reader")["token"]
     assert request("GET", "/v1/libraries", extra=keyed(issued_key))[0] == 200
     assert admin("PUT", target_path + "/instance-admin", {"enabled": False})[0] == 204
-    assert admin("GET", "/xotero/admin/users", session=ordinary)[0] == 403
+    assert admin("GET", "/v1/admin/users", session=ordinary)[0] == 403
     assert (
         admin(
             "PUT",
-            "/xotero/admin/users/" + OWNER + "/instance-admin",
+            "/v1/admin/users/" + OWNER + "/instance-admin",
             {"enabled": False},
         )[0]
         == 409
     )
     owner_identity = {"issuer": "https://id.example.test", "subject": "owner"}
     assert (
-        admin("DELETE", "/xotero/admin/users/" + OWNER + "/identities", owner_identity)[
+        admin("DELETE", "/v1/admin/users/" + OWNER + "/identities", owner_identity)[
             0
         ]
         == 204
     )
-    assert admin("GET", "/xotero/admin/users")[0] == 200
-    assert admin("PATCH", "/xotero/admin/users/" + OWNER, {"disabled": True})[0] == 409
+    assert admin("GET", "/v1/admin/users")[0] == 200
+    assert admin("PATCH", "/v1/admin/users/" + OWNER, {"disabled": True})[0] == 409
     assert (
-        admin("POST", "/xotero/admin/users/" + OWNER + "/identities", owner_identity)[0]
+        admin("POST", "/v1/admin/users/" + OWNER + "/identities", owner_identity)[0]
         == 204
     )
     admin_receipts["role_live_no_private_read_elevation_final_admin"] = True
 
     def session_status(session):
-        return admin("GET", "/xotero/admin/users", session=session)[0]
+        return admin("GET", "/v1/admin/users", session=session)[0]
 
     def session_revoked(session):
         return sql(
@@ -1941,7 +1946,7 @@ try:
     assert session_status(disabled) == 403
     assert admin("PATCH", target_path, {"disabled": True})[0] == 204
     assert admin("PATCH", target_path, {"disabled": False})[0] == 204
-    assert refused(admin("GET", "/xotero/admin/users", session=disabled))
+    assert refused(admin("GET", "/v1/admin/users", session=disabled))
     assert session_revoked(disabled)
     assert admin("PATCH", keyless_path, {"disabled": True})[0] == 204
     assert admin("PATCH", keyless_path, {"disabled": False})[0] == 409
@@ -1982,7 +1987,7 @@ try:
             (OWNED_GROUP, target, OWNED_GROUP, SECOND),
         )
     group_admin = sign_in(user="second", user_id=SECOND)
-    assert admin("GET", "/xotero/admin/users", session=group_admin)[0] == 403
+    assert admin("GET", "/v1/admin/users", session=group_admin)[0] == 403
     assert (
         admin(
             "PATCH", target_path, {"disabled": True, "displayName": "Must not commit"}
@@ -2064,6 +2069,7 @@ try:
                 "select id from library where id=%s for update", (owner_library,)
             )
             client.putrequest("PATCH", target_path)
+            client.putheader("Xotero-Client", "1")
             client.putheader("Content-Type", "application/json")
             client.putheader("Content-Length", str(len(payload)))
             for name, value in presented(operator):
@@ -2088,7 +2094,7 @@ try:
         assert (
             admin(
                 "PUT",
-                "/xotero/admin/users/" + OWNER + "/instance-admin",
+                "/v1/admin/users/" + OWNER + "/instance-admin",
                 {"enabled": False},
                 other_admin,
             )[0]
@@ -2104,7 +2110,7 @@ try:
     assert (
         admin(
             "PUT",
-            "/xotero/admin/users/" + OWNER + "/instance-admin",
+            "/v1/admin/users/" + OWNER + "/instance-admin",
             {"enabled": True},
             other_admin,
         )[0]
@@ -2185,7 +2191,7 @@ try:
         ),
         (
             "PATCH",
-            "/xotero/admin/users/" + ABSENT,
+            "/v1/admin/users/" + ABSENT,
             {"disabled": True},
             operator,
             404,

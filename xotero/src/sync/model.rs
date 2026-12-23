@@ -6,7 +6,6 @@ pub const AHEAD: i64 = DAY;
 pub const KEPT: i64 = VALID + AHEAD;
 
 pub const MAX_COMMANDS: usize = 100;
-pub const MAX_BODY: usize = 16 * 1024 * 1024;
 pub const MAX_VALUE: usize = 64 * 1024;
 pub const MAX_CREATORS: usize = 5_000;
 pub const MAX_CREATORS_BYTES: usize = 512 * 1024;

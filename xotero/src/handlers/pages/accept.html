@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Set your xotero password</title>
-<link rel="stylesheet" href="/xotero/auth/style.css">
-<script src="/xotero/auth/accept.js" defer></script>
+<link rel="stylesheet" href="/v1/auth/style.css">
+<script src="/v1/auth/accept.js" defer></script>
 </head>
 <body>
 <main>
 <h1>Set your xotero password</h1>
 <noscript><p class="error">This page needs JavaScript to read the invitation from its link.</p></noscript>
 <p id="missing" class="error" hidden>This page needs the whole link from your invitation. Open the link you were sent again.</p>
-<form id="accept" method="post" action="/xotero/auth/accept" hidden>
+<form id="accept" method="post" action="/v1/auth/accept" hidden>
 <label for="password">New password</label>
 <input id="password" name="password" type="password" autocomplete="new-password" required>
 <label for="confirmation">Repeat the new password</label>

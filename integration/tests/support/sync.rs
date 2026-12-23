@@ -270,6 +270,21 @@ impl Desk {
             .remove(&(record.to_owned(), field.to_owned()))
     }
 
+    pub async fn listed(&self) -> bool {
+        let listed = self
+            .api
+            .get("/v1/libraries")
+            .bearer(&self.token)
+            .send()
+            .await;
+        assert_eq!(listed.status, StatusCode::OK, "{listed:?}");
+        listed.json()["libraries"]
+            .as_array()
+            .expect("libraries")
+            .iter()
+            .any(|library| library["id"] == json!(self.library))
+    }
+
     pub async fn head(&self) -> i64 {
         number(&self.page(i64::MAX).await["head"])
     }

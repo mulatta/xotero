@@ -9,9 +9,9 @@ use crate::support::server::{
 use crate::support::services::Services;
 use crate::support::sessions::device_cookie;
 
-const LOGIN: &str = "/xotero/auth/login";
-const REFRESH: &str = "/xotero/auth/refresh";
-const LOGOUT: &str = "/xotero/auth/logout";
+const LOGIN: &str = "/v1/auth/login";
+const REFRESH: &str = "/v1/auth/refresh";
+const LOGOUT: &str = "/v1/auth/logout";
 const PASSWORD: &str = "correct horse battery";
 const OTHER_PASSWORD: &str = "staple battery horse";
 const ORIGIN: &str = "https://elsewhere.example.test";

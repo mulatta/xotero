@@ -137,7 +137,7 @@ async fn a_key_lists_only_the_libraries_it_names_with_the_lower_of_both_flags() 
 
 async fn group_version(api: &Api, owner: &ApiToken) -> String {
     let read = api
-        .get(&format!("/xotero/groups/{GROUP}"))
+        .get(&format!("/v1/groups/{GROUP}"))
         .bearer(owner)
         .send()
         .await;
@@ -150,7 +150,7 @@ async fn a_key_reaches_a_group_again_when_its_owner_is_a_member_again() {
     let api = server.api();
     let alice = password_session(&server, OWNER_USERNAME).await.access;
     let bob = password_session(&server, "bob").await.access;
-    let member = format!("/xotero/groups/{GROUP}/members/{BOB}");
+    let member = format!("/v1/groups/{GROUP}/members/{BOB}");
     let alone = vec![personal(BOB_LIBRARY, true, true, true)];
 
     let left = api
@@ -181,14 +181,14 @@ async fn a_key_reaches_a_group_again_when_its_owner_is_a_member_again() {
     assert_eq!(listed(&api, &keys.bob_full.token).await, both);
 
     let deleted = api
-        .delete(&format!("/xotero/groups/{GROUP}"))
+        .delete(&format!("/v1/groups/{GROUP}"))
         .bearer(&alice)
         .header("If-Match", &group_version(&api, &alice).await)
         .send()
         .await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
     assert_eq!(listed(&api, &keys.bob_full.token).await, alone);
-    let rows = api.get("/xotero/me/keys").bearer(&bob).send().await;
+    let rows = api.get("/v1/me/keys").bearer(&bob).send().await;
     assert_eq!(rows.status, StatusCode::OK, "{rows:?}");
     let rows = rows.json();
     let row = rows

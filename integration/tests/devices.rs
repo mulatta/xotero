@@ -10,7 +10,7 @@ use crate::support::services::Services;
 use crate::support::sessions::{device_cookie, set_password, with_device, LOGIN, PASSWORD};
 
 const WRONG: &str = "staple battery horse";
-const CHANGE: &str = "/xotero/me/password";
+const CHANGE: &str = "/v1/me/password";
 const NEW_PASSWORD: &str = "a much longer passphrase";
 
 async fn started() -> Server<'static> {

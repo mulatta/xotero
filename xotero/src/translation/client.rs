@@ -11,9 +11,6 @@ use super::zotero::{self, Item, Refusal};
 use crate::domain::UserId;
 use crate::turns::{Pass, Turns};
 
-pub(crate) const LOOKUP_BODY: usize = 1024;
-pub(crate) const CONVERT_FILE: usize = 1024 * 1024;
-pub(crate) const EXPORT_BODY: usize = 64 * 1024;
 pub(crate) const EXPORT_RECORDS: usize = 500;
 pub(crate) const EXPORT_VALUES: i64 = 4 * 1024 * 1024;
 const LOOKUP_ANSWER: usize = 1024 * 1024;

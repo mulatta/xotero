@@ -8,6 +8,7 @@ use super::{Db, Tx};
 use crate::domain::{
     AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
 };
+use crate::http::routes::Needs;
 
 pub enum GroupDenial {
     Unauthenticated,
@@ -290,16 +291,18 @@ impl GroupGuard {
             if !self.target.admin {
                 let role: Option<String> = current.get("role");
                 let allowed = group.membership
-                    && match self.target.action {
-                        GroupAction::List | GroupAction::Read => role.is_some(),
-                        GroupAction::Update => {
-                            matches!(role.as_deref(), Some("owner" | "admin"))
+                    && match self.target.needs {
+                        Needs::Member => role.is_some(),
+                        Needs::Manager => matches!(role.as_deref(), Some("owner" | "admin")),
+                        Needs::Owner => role.as_deref() == Some("owner"),
+                        Needs::Nothing => {
+                            matches!(self.target.action, GroupAction::List) && role.is_some()
                         }
-                        GroupAction::Delete
-                        | GroupAction::SetMember
-                        | GroupAction::RemoveMember
-                        | GroupAction::TransferOwner => role.as_deref() == Some("owner"),
-                        GroupAction::Create => false,
+                        Needs::SignedIn
+                        | Needs::Reach
+                        | Needs::Files
+                        | Needs::Commands
+                        | Needs::WriteFiles => false,
                     };
                 if !allowed {
                     return Ok(Err(GroupDenial::Unauthorized));

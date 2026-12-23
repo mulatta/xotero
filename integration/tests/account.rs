@@ -11,8 +11,8 @@ use crate::support::sessions::{
     log_in, log_out, password_session, renew, set_password, Pair, LOGIN, PASSWORD, REFRESH,
 };
 
-const SESSIONS: &str = "/xotero/me/sessions";
-const CHANGE: &str = "/xotero/me/password";
+const SESSIONS: &str = "/v1/me/sessions";
+const CHANGE: &str = "/v1/me/password";
 const NEW_PASSWORD: &str = "a much longer passphrase";
 const ELSEWHERE: &str = "https://elsewhere.example.test";
 const MISSING: &str = "00000000-0000-0000-0000-000000999999";

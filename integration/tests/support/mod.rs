@@ -8,6 +8,7 @@ pub mod play;
 pub mod process;
 pub mod relay;
 pub mod s3;
+pub mod scene;
 pub mod seed;
 pub mod server;
 pub mod services;

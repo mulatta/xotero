@@ -18,16 +18,13 @@ use crate::domain::{
     DELETE_COPY,
 };
 use crate::error::database_failure;
+use crate::http::routes::{self, Id};
 use crate::store::{self, Holder, Pair, Renewal};
 use crate::{password, AppState};
 
-pub(crate) const LOGIN_PATH: &str = "/xotero/auth/login";
-pub(crate) const REFRESH_PATH: &str = "/xotero/auth/refresh";
-pub(crate) const LOGOUT_PATH: &str = "/xotero/auth/logout";
-pub(crate) const ACCEPT_PATH: &str = "/xotero/auth/accept";
-pub(crate) const TOKEN_PATH: &str = "/xotero/auth/token";
+pub(crate) const ACCEPT_PATH: &str = routes::path(Id::AcceptPage);
 const DEVICE_COOKIE: &str = "xotero_device";
-const DEVICE_COOKIE_PATH: &str = "/xotero";
+const DEVICE_COOKIE_PATH: &str = "/v1";
 
 static VERIFIERS: LazyLock<Semaphore> = LazyLock::new(|| {
     Semaphore::new(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))

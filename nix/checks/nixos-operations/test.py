@@ -7,6 +7,7 @@ from datetime import timedelta
 from time import perf_counter
 
 base = "http://localhost:8189"
+client = "-H 'Xotero-Client: 1'"
 migration_version = 1000
 legacy_initial_checksum = (
     "0b2cb5a424dbba7403dc07cfc8a0a181472aea304bb87a496681b4589ee50f81ad"
@@ -185,14 +186,15 @@ def assert_port_closed():
 
 def http_code(path, token):
     return machine.succeed(
-        f"curl -s -o /dev/null -w '%{{http_code}}' "
+        f"curl -s -o /dev/null -w '%{{http_code}}' {client} "
         f"-H 'Authorization: Bearer {token}' {base}{path}"
     ).strip()
 
 
 def get_json(path, token):
     raw = machine.succeed(
-        f"curl -s -w '\\n%{{http_code}}' -H 'Authorization: Bearer {token}' '{base}{path}'"
+        f"curl -s -w '\\n%{{http_code}}' {client} "
+        f"-H 'Authorization: Bearer {token}' '{base}{path}'"
     )
     body, _, status = raw.rpartition("\n")
     assert status == "200", f"GET {path} must return 200, got {status}: {body}"
@@ -202,7 +204,7 @@ def get_json(path, token):
 def auth_post(path, body):
     raw = machine.succeed(
         f"curl -sS --max-time 10 -w '\\n%{{http_code}}' -H 'Content-Type: application/json' "
-        f"-d {shlex.quote(json.dumps(body))} {base}{path}"
+        f"{client} -d {shlex.quote(json.dumps(body))} {base}{path}"
     )
     body, _, status = raw.rpartition("\n")
     return status, body
@@ -210,7 +212,7 @@ def auth_post(path, body):
 
 def log_in(username):
     status, body = auth_post(
-        "/xotero/auth/login",
+        "/v1/auth/login",
         {"username": username, "password": passwords[username], "remember": False},
     )
     assert status == "200", (status, body)
@@ -226,10 +228,10 @@ def bearer(session):
 def issue_key(session, library):
     scope = [{"library": library, "write": True, "files": True}]
     created = machine.succeed(
-        f"curl -fsS --max-time 10 {bearer(session)} "
+        f"curl -fsS --max-time 10 {bearer(session)} {client} "
         "-H 'Content-Type: application/json' "
         f"-d {shlex.quote(json.dumps({'name': 'operations', 'libraries': scope}))} "
-        f"{base}/xotero/me/keys"
+        f"{base}/v1/me/keys"
     )
     return json.loads(created)["token"]
 
@@ -863,7 +865,7 @@ for outcome in ("completed", "expired"):
         wait_for_user_lock("AccessExclusiveLock", "true")
         pending_request = (
             f"curl -fsS --max-time 30 -H 'Authorization: Bearer {credential}' "
-            f"{base}/v1/libraries > {response}"
+            f"{client} {base}/v1/libraries > {response}"
         )
         machine.succeed(
             f"systemd-run --unit=ops-drain-request-{outcome} --collect "
@@ -928,6 +930,8 @@ with subtest("ordinary authenticated reads record serial and concurrent latency"
             str(concurrency),
             "--write-out",
             "%{filename_effective} %{http_code} %{time_total}\n",
+            "-H",
+            "Xotero-Client: 1",
             "-H",
             f"Authorization: Bearer {credential}",
         ]
@@ -1014,6 +1018,8 @@ with subtest("ordinary API acquisition timeout under PostgreSQL pool saturation"
         "curl",
         "--silent",
         "--show-error",
+        "-H",
+        "Xotero-Client: 1",
         "-H",
         f"Authorization: Bearer {credential}",
     ]
@@ -1227,7 +1233,7 @@ with subtest("a request behind a held lock answers 503 at the database deadline"
         cursor = journal_cursor()
         try:
             status, elapsed, size, retry_after = machine.succeed(
-                f"curl -sS --max-time 25 -o /dev/null "
+                f"curl -sS --max-time 25 -o /dev/null {client} "
                 f"-H 'Authorization: Bearer {credential}' -w "
                 "'%{http_code} %{time_total} %{size_download} %header{retry-after}' "
                 f"{base}/v1/libraries"
@@ -1299,7 +1305,7 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
     assert not leaked, leaked
     routed = re.sub(r"\x1b\[[0-9;]*m", "", unit_journal(cursor)).splitlines()
     assert any(
-        "request" in line and "method=POST" in line and "path=/xotero/me/keys" in line
+        "request" in line and "method=POST" in line and "path=/v1/me/keys" in line
         for line in routed
     ), routed
 

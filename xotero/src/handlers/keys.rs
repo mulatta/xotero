@@ -7,12 +7,12 @@ use axum::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::caller::{caller, holder, presented_access, presented_bearer, sealed};
+use super::caller::{caller, holder, presented_access, presented_bearer, refused, sealed};
 use crate::domain::{
     Access, AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, TokenKind, UserId,
 };
 use crate::error::database_failure;
-use crate::http::middleware::{buffered_body, BodyError};
+use crate::http::middleware::{buffered_body, row, BodyError};
 use crate::store::Db;
 use crate::{store, AppState};
 
@@ -58,23 +58,24 @@ pub(crate) async fn manage(State(state): State<AppState>, request: Request) -> R
 
 async fn handle(state: &AppState, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    let Some(route) = row(&parts.extensions) else {
+        return failure();
+    };
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, admin, raw_user, raw_key, current) = match (parts.method.clone(), path.as_slice())
     {
-        (Method::GET, ["", "xotero", "me", "keys"]) => (KeyAction::List, false, None, None, false),
-        (Method::POST, ["", "xotero", "me", "keys"]) => {
-            (KeyAction::Create, false, None, None, false)
-        }
-        (Method::DELETE, ["", "xotero", "me", "keys", "current"]) => {
+        (Method::GET, ["", "v1", "me", "keys"]) => (KeyAction::List, false, None, None, false),
+        (Method::POST, ["", "v1", "me", "keys"]) => (KeyAction::Create, false, None, None, false),
+        (Method::DELETE, ["", "v1", "me", "keys", "current"]) => {
             (KeyAction::Revoke, false, None, None, true)
         }
-        (Method::DELETE, ["", "xotero", "me", "keys", key]) => {
+        (Method::DELETE, ["", "v1", "me", "keys", key]) => {
             (KeyAction::Revoke, false, None, Some(*key), false)
         }
-        (Method::GET, ["", "xotero", "admin", "users", user, "keys"]) => {
+        (Method::GET, ["", "v1", "admin", "users", user, "keys"]) => {
             (KeyAction::List, true, Some(*user), None, false)
         }
-        (Method::DELETE, ["", "xotero", "admin", "users", user, "keys", key]) => {
+        (Method::DELETE, ["", "v1", "admin", "users", user, "keys", key]) => {
             (KeyAction::Revoke, true, Some(*user), Some(*key), false)
         }
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
@@ -98,15 +99,14 @@ async fn handle(state: &AppState, request: Request) -> Response {
         };
     }
     let key = presented_bearer(&parts.headers).filter(|token| !token.starts_with(Access::PREFIX));
-    let proof = if admin {
-        caller(&parts.headers).map(Proof::Admin)
-    } else if current {
+    let proof = if current {
+        let other = presented_bearer(&parts.headers).map_or(route.unsigned, |_| route.other);
         key.map(|token| Proof::OwnKey(digest(token)))
-            .ok_or(StatusCode::UNAUTHORIZED)
-    } else if key.is_some() {
-        Err(StatusCode::FORBIDDEN)
+            .ok_or(refused(other))
+    } else if admin {
+        caller(&parts.headers, route).map(Proof::Admin)
     } else {
-        caller(&parts.headers).map(Proof::Manager)
+        caller(&parts.headers, route).map(Proof::Manager)
     };
     let proof = match proof {
         Ok(proof) => proof,
@@ -137,15 +137,15 @@ async fn handle(state: &AppState, request: Request) -> Response {
             if let Err(error) = guard.admit().await {
                 return database_failure(&error, failure);
             }
-            let bytes =
-                match buffered_body(&state.request_bodies, body, &parts.headers, 1024 * 1024).await
-                {
-                    Ok(bytes) => bytes,
-                    Err(BodyError::Rejected(status)) => {
-                        return denied(db, &audit, action, target, status).await
-                    }
-                    Err(busy) => return busy.into_response(),
-                };
+            let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body)
+                .await
+            {
+                Ok(bytes) => bytes,
+                Err(BodyError::Rejected(status)) => {
+                    return denied(db, &audit, action, target, status).await
+                }
+                Err(busy) => return busy.into_response(),
+            };
             let input: CreateKey = match serde_json::from_slice::<CreateKey>(&bytes) {
                 Ok(input) if input.valid(time::OffsetDateTime::now_utc()) => input,
                 _ => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,

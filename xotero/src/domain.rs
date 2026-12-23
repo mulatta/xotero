@@ -336,6 +336,20 @@ pub struct LibraryAccess {
     pub file_write: bool,
 }
 
+impl LibraryAccess {
+    pub fn allows(&self, needs: crate::http::routes::Needs) -> bool {
+        use crate::http::routes::Needs;
+        match needs {
+            Needs::Reach | Needs::Commands => true,
+            Needs::Files => self.files,
+            Needs::WriteFiles => self.file_write,
+            Needs::Nothing | Needs::SignedIn | Needs::Member | Needs::Manager | Needs::Owner => {
+                false
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct RequestContext {
     pub principal: Principal,
@@ -613,6 +627,7 @@ impl GroupChanges {
 pub struct GroupTarget {
     pub admin: bool,
     pub action: GroupAction,
+    pub needs: crate::http::routes::Needs,
     pub id: Option<GroupId>,
     pub owner: Option<UserId>,
     pub member: Option<UserId>,

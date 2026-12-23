@@ -3,6 +3,7 @@ use sqlx::{PgConnection, Row};
 use super::retirements::{reclaim, retire, Reclaim};
 use super::Db;
 use crate::domain::{Digest, LibraryAccess, LibraryId, RecordId, RequestContext, UploadId};
+use crate::http::routes::Needs;
 use crate::s3::{UPLOAD_BODY_SECONDS, UPLOAD_KEEP_SECONDS, UPLOAD_SETTLE_MARGIN_SECONDS};
 use crate::sync::model::Millis;
 
@@ -83,6 +84,7 @@ pub async fn ask_upload(
     db: Db<'_>,
     library: LibraryId,
     context: &RequestContext,
+    needs: Needs,
     digest: &Digest,
     size: u32,
     expires: Millis,
@@ -91,7 +93,7 @@ pub async fn ask_upload(
     let Some(access) = access(&mut tx, library, context).await? else {
         return Ok(Asked::Missing);
     };
-    if !access.file_write {
+    if !access.allows(needs) {
         return Ok(Asked::Denied);
     }
     lock_blob_keys(&mut tx, &[digest.key()]).await?;
@@ -133,6 +135,7 @@ pub async fn pending_upload(
     db: Db<'_>,
     library: LibraryId,
     context: &RequestContext,
+    needs: Needs,
     upload: UploadId,
 ) -> sqlx::Result<Pending> {
     let mut conn = db.acquire().await?;
@@ -154,7 +157,7 @@ pub async fn pending_upload(
     let Some(access) = access(&mut conn, library, context).await? else {
         return Ok(Pending::Missing);
     };
-    if !access.file_write {
+    if !access.allows(needs) {
         return Ok(Pending::Denied);
     }
     let finished: bool = row.try_get("finished")?;
@@ -220,13 +223,14 @@ pub async fn held_file(
     db: Db<'_>,
     library: LibraryId,
     context: &RequestContext,
+    needs: Needs,
     attachment: RecordId,
 ) -> sqlx::Result<Held> {
     let mut conn = db.acquire().await?;
     let Some(access) = access(&mut conn, library, context).await? else {
         return Ok(Held::Missing);
     };
-    if !access.files {
+    if !access.allows(needs) {
         return Ok(Held::Denied);
     }
     let row = sqlx::query(
@@ -266,6 +270,7 @@ pub async fn put_text(
     db: Db<'_>,
     library: LibraryId,
     context: &RequestContext,
+    needs: Needs,
     attachment: RecordId,
     digest: &Digest,
     text: &str,
@@ -274,7 +279,7 @@ pub async fn put_text(
     let Some(access) = access(&mut tx, library, context).await? else {
         return Ok(Texted::Missing);
     };
-    if !access.file_write {
+    if !access.allows(needs) {
         return Ok(Texted::Denied);
     }
     let held: Option<String> = sqlx::query_scalar(
@@ -333,6 +338,7 @@ pub async fn search_text(
     db: Db<'_>,
     library: LibraryId,
     context: &RequestContext,
+    needs: Needs,
     words: &str,
     most: usize,
 ) -> sqlx::Result<Found> {
@@ -340,7 +346,7 @@ pub async fn search_text(
     let Some(access) = access(&mut conn, library, context).await? else {
         return Ok(Found::Missing);
     };
-    if !access.files {
+    if !access.allows(needs) {
         return Ok(Found::Denied);
     }
     let mut ids: Vec<RecordId> = sqlx::query_scalar(

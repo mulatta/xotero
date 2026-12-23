@@ -20,9 +20,9 @@ document.addEventListener("DOMContentLoaded", () => {
     message.textContent = "";
     let response;
     try {
-      response = await fetch("/xotero/auth/accept", {
+      response = await fetch("/v1/auth/accept", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "xotero-client": "1" },
         body: JSON.stringify({ token, password }),
         credentials: "omit",
         cache: "no-store",

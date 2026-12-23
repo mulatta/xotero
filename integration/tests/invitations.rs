@@ -10,7 +10,7 @@ use crate::support::server::{Server, ServerConfig, Uninitialized, OWNER_USERNAME
 use crate::support::services::Services;
 use crate::support::sessions::{password_session, set_password, LOGIN, PASSWORD};
 
-const ACCEPT: &str = "/xotero/auth/accept";
+const ACCEPT: &str = "/v1/auth/accept";
 const ORIGIN: &str = "https://elsewhere.example.test";
 const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -139,7 +139,7 @@ impl Administrator {
     }
 
     async fn set_disabled(&self, user: &str, disabled: bool) -> StatusCode {
-        self.request(Method::PATCH, &format!("/xotero/admin/users/{user}"))
+        self.request(Method::PATCH, &format!("/v1/admin/users/{user}"))
             .json(&json!({"disabled": disabled}))
             .send()
             .await
@@ -153,7 +153,7 @@ impl Administrator {
     async fn set_admin(&self, user: &str, enabled: bool) -> StatusCode {
         self.request(
             Method::PUT,
-            &format!("/xotero/admin/users/{user}/instance-admin"),
+            &format!("/v1/admin/users/{user}/instance-admin"),
         )
         .json(&json!({"enabled": enabled}))
         .send()
@@ -162,14 +162,11 @@ impl Administrator {
     }
 
     async fn link(&self, user: &str, subject: &str) -> StatusCode {
-        self.request(
-            Method::POST,
-            &format!("/xotero/admin/users/{user}/identities"),
-        )
-        .json(&json!({"issuer": "https://id.example.test", "subject": subject}))
-        .send()
-        .await
-        .status
+        self.request(Method::POST, &format!("/v1/admin/users/{user}/identities"))
+            .json(&json!({"issuer": "https://id.example.test", "subject": subject}))
+            .send()
+            .await
+            .status
     }
 }
 
@@ -560,7 +557,7 @@ async fn the_users_path_answers_post_like_any_method_it_does_not_support() {
         let send = |method: Method| {
             let request = administrator
                 .api
-                .request(method, "/xotero/admin/users")
+                .request(method, "/v1/admin/users")
                 .json(&body);
             match credential {
                 Some(access) => request.bearer(access),
@@ -664,6 +661,6 @@ async fn a_database_with_only_an_identity_only_administrator_still_serves() {
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
 
     let legacy = password_session(&server, "legacy").await.access;
-    let users = api.get("/xotero/admin/users").bearer(&legacy).send().await;
+    let users = api.get("/v1/admin/users").bearer(&legacy).send().await;
     assert_eq!(users.status, StatusCode::OK, "{users:?}");
 }

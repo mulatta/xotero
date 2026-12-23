@@ -257,7 +257,7 @@ in
       example = [ "https://library.example.org" ];
       description = ''
         HTTPS origins of the UIs that may receive a session through the login
-        page at /xotero/auth/authorize. A UI receives the authorization code
+        page at /v1/auth/authorize. A UI receives the authorization code
         only at a redirect URI on one of these origins. The default lists
         none, so no UI receives a session until it is listed.
       '';

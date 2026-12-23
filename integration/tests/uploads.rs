@@ -77,6 +77,9 @@ async fn an_upload_is_not_finished_before_its_bytes_are_in_the_bucket() {
 #[tokio::test]
 async fn an_upload_of_another_account_or_library_is_refused_at_finish() {
     let shared = shared().await;
+    shared
+        .server
+        .sql("update groups set file_editing = 'members'");
     let upload = issue(&shared.alice, BYTES).await;
     assert_eq!(upload.post(BYTES).await, StatusCode::CREATED);
 

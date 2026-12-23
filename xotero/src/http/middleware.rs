@@ -8,7 +8,7 @@ use axum::{
     extract::{Request, State},
     http::{
         header::{
-            AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
+            AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER, UPGRADE,
             WWW_AUTHENTICATE,
         },
         HeaderMap, HeaderValue, StatusCode,
@@ -22,22 +22,18 @@ use tokio::time::Instant;
 
 use crate::domain::{Access, AccessToken, LibraryAccess, RequestContext, TokenKind, DELETE_COPY};
 use crate::error::repeatable_error;
-use crate::handlers::account::{PASSWORD_PATH, SESSIONS_PATH};
-use crate::handlers::auth::{ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
-use crate::handlers::caller::presented_access;
-use crate::handlers::pages::{
-    ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
-};
+use crate::handlers::caller::{presented_access, refused};
+use crate::http::headers::singleton;
 use crate::http::log::authenticated;
+use crate::http::routes::{Caller, Needs, Route, CLIENT_HEADER, OLDEST_CLIENT};
 use crate::http::validation::path_library_id;
 use crate::store::Holder;
 use crate::{store, AppState};
 
 pub(crate) const MAX_BODY: usize = 256 * 1024 * 1024;
-const MAX_PUBLIC_BODY: usize = 1024 * 1024;
 const WORK_PER_BODY_BYTE: usize = 4;
 pub(crate) const WRITE_WORK_BUDGET: usize = WORK_PER_BODY_BYTE * MAX_BODY;
-const INVALID_API_KEY: (StatusCode, &str) = (StatusCode::FORBIDDEN, "invalid API key");
+const INVALID_API_KEY: &str = "invalid API key";
 
 // Admission precedes collection and spawning. The blocking job owns the permit:
 // dropping its requesting future cannot admit another decoder while it runs.
@@ -280,7 +276,7 @@ enum Refusal {
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         match self {
-            Self::ApiKey => INVALID_API_KEY.into_response(),
+            Self::ApiKey => (StatusCode::FORBIDDEN, INVALID_API_KEY).into_response(),
             Self::AccessToken => (
                 StatusCode::UNAUTHORIZED,
                 [(WWW_AUTHENTICATE, r#"Bearer error="invalid_token""#)],
@@ -348,11 +344,10 @@ async fn library_access(
     state: &AppState,
     path: &str,
     context: &RequestContext,
-) -> Result<Option<LibraryAccess>, LibraryAccessError> {
-    let Some(library) = path_library_id(path) else {
-        return Ok(None);
-    };
-    let library = library.ok_or(LibraryAccessError::Missing)?;
+) -> Result<LibraryAccess, LibraryAccessError> {
+    let library = path_library_id(path)
+        .flatten()
+        .ok_or(LibraryAccessError::Missing)?;
     let user = context.principal.user_id;
     let found = state
         .store
@@ -362,11 +357,44 @@ async fn library_access(
         })
         .await
         .map_err(LibraryAccessError::Database)?;
-    found
-        .into_iter()
-        .next()
-        .map(Some)
-        .ok_or(LibraryAccessError::Missing)
+    found.into_iter().next().ok_or(LibraryAccessError::Missing)
+}
+
+pub(crate) fn denied() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({ "code": "denied" })),
+    )
+        .into_response()
+}
+
+fn speaks_an_accepted_protocol(headers: &HeaderMap) -> bool {
+    singleton(headers, CLIENT_HEADER)
+        .filter(|number| number.bytes().all(|digit| digit.is_ascii_digit()))
+        .and_then(|number| number.parse::<u32>().ok())
+        .is_some_and(|number| number >= OLDEST_CLIENT)
+}
+
+fn too_old() -> Response {
+    (
+        StatusCode::UPGRADE_REQUIRED,
+        [(UPGRADE, format!("xotero/{OLDEST_CLIENT}"))],
+        axum::Json(serde_json::json!({ "code": "client_too_old", "lowest": OLDEST_CLIENT })),
+    )
+        .into_response()
+}
+
+pub(crate) fn row(extensions: &axum::http::Extensions) -> Option<&'static Route> {
+    extensions.get::<&'static Route>().copied()
+}
+
+fn permitted(needs: Needs, context: &RequestContext, access: Option<&LibraryAccess>) -> bool {
+    match (needs, access) {
+        (Needs::SignedIn, _) => context.api_key_id.is_none(),
+        (_, Some(access)) => access.allows(needs),
+        (Needs::Nothing, None) => true,
+        (_, None) => false,
+    }
 }
 
 pub(crate) async fn copy_order(
@@ -410,50 +438,22 @@ pub(crate) async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
-/// Decode gzip write bodies and reject anything without the configured key
-/// except bootstrap endpoints.
-pub(crate) async fn log_and_auth(
-    State(state): State<AppState>,
+pub(crate) async fn gate(
+    State((state, route)): State<(AppState, &'static Route)>,
     req: Request,
     next: Next,
 ) -> Response {
     let (mut parts, body) = req.into_parts();
-    let method = parts.method.clone();
-    let path = parts.uri.path().to_owned();
-    // Admin handlers own the distinct live-session boundary and must see the
-    // unpolled body. A data key cannot authorize these routes.
-    if path.starts_with("/xotero/admin/")
-        || path == "/xotero/groups"
-        || path.starts_with("/xotero/groups/")
-        || path == "/xotero/me/keys"
-        || path.starts_with("/xotero/me/keys/")
-        || path == SESSIONS_PATH
-        || path
-            .strip_prefix(SESSIONS_PATH)
-            .is_some_and(|rest| rest.starts_with('/'))
-        || path == PASSWORD_PATH
-    {
-        return next.run(Request::from_parts(parts, body)).await;
+    parts.extensions.insert(route);
+    if route.client && !speaks_an_accepted_protocol(&parts.headers) {
+        return too_old();
     }
-
-    let mut writer = None;
-    let mut admitted = None;
-    let mut work = None;
-    let is_bootstrap = (matches!(
-        path.as_str(),
-        LOGIN_PATH | REFRESH_PATH | LOGOUT_PATH | ACCEPT_PATH | AUTHORIZE_PATH | TOKEN_PATH
-    ) && method == axum::http::Method::POST)
-        || (matches!(
-            path.as_str(),
-            AUTHORIZE_PATH
-                | ACCEPT_PATH
-                | STYLE_PATH
-                | ACCEPT_SCRIPT_PATH
-                | ACCOUNT_PATH
-                | ACCOUNT_SCRIPT_PATH
-        ) && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD));
-    let context = if !is_bootstrap {
-        match request_credential(&parts.headers) {
+    let context = match route.caller {
+        Caller::Session | Caller::Admin | Caller::OwnKey => {
+            return next.run(Request::from_parts(parts, body)).await;
+        }
+        Caller::Open => None,
+        Caller::Either => match request_credential(&parts.headers) {
             Ok(Some(presented)) => match authenticate_request(&state, presented).await {
                 Ok(context) => {
                     authenticated(context.principal.user_id);
@@ -461,11 +461,9 @@ pub(crate) async fn log_and_auth(
                 }
                 Err(refusal) => return refusal.into_response(),
             },
-            Ok(None) => return INVALID_API_KEY.into_response(),
+            Ok(None) => return (refused(route.unsigned), INVALID_API_KEY).into_response(),
             Err(error) => return error.into_response(),
-        }
-    } else {
-        None
+        },
     };
     let session = context
         .as_ref()
@@ -478,19 +476,22 @@ pub(crate) async fn log_and_auth(
         }
         response
     };
+    let mut writer = None;
+    let mut admitted = None;
+    let mut work = None;
     if let Some(context) = context {
-        let access = match library_access(&state, &path, &context).await {
-            Ok(access) => access,
-            Err(error) => return private(error.into_response()),
+        let access = if route.needs.in_library() {
+            match library_access(&state, parts.uri.path(), &context).await {
+                Ok(access) => Some(access),
+                Err(error) => return private(error.into_response()),
+            }
+        } else {
+            None
         };
-        let mutating = matches!(
-            parts.method,
-            axum::http::Method::POST
-                | axum::http::Method::PUT
-                | axum::http::Method::PATCH
-                | axum::http::Method::DELETE
-        ) && !path.ends_with("/export");
-        if let Some(access) = access.filter(|_| mutating) {
+        if !permitted(route.needs, &context, access.as_ref()) {
+            return private(denied());
+        }
+        if let Some(access) = access.filter(|_| route.needs.writes()) {
             match state
                 .admission
                 .admit(context.principal.user_id, access.library_id)
@@ -513,24 +514,7 @@ pub(crate) async fn log_and_auth(
         parts.extensions.insert(context);
     }
 
-    let limit = if is_bootstrap {
-        MAX_PUBLIC_BODY
-    } else if writer.is_some() && path.ends_with("/commands") {
-        crate::sync::model::MAX_BODY
-    } else if writer.is_some() && (path.ends_with("/uploads") || path.ends_with("/finish")) {
-        crate::handlers::files::SMALL_BODY
-    } else if writer.is_some() && path.ends_with("/text") {
-        crate::handlers::files::MAX_TEXT
-    } else if writer.is_some() && path.ends_with("/export") {
-        crate::translation::client::EXPORT_BODY
-    } else if path == "/v1/lookup" {
-        crate::translation::client::LOOKUP_BODY
-    } else if path == "/v1/convert" {
-        crate::translation::client::CONVERT_FILE
-    } else {
-        MAX_BODY
-    };
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, limit).await {
+    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body).await {
         Ok(bytes) => bytes,
         Err(error) => return private(error.into_response()),
     };

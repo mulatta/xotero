@@ -151,7 +151,7 @@ def start(
         with contextlib.closing(
             http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         ) as client:
-            client.request("GET", "/v1/libraries")
+            client.request("GET", "/v1/libraries", headers={"Xotero-Client": "1"})
             response = client.getresponse()
             assert response.status == 403
             response.read()

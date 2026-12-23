@@ -10,22 +10,18 @@ use serde_json::{json, Map, Value};
 use super::sync::malformed;
 use crate::domain::{Digest, LibraryId, RecordId, RequestContext, UploadId};
 use crate::error::repeatable_error;
+use crate::http::middleware::denied;
+use crate::http::routes::Route;
 use crate::s3::{DOWNLOAD_URL_SECONDS, UPLOAD_POLICY_SECONDS};
 use crate::store::{self, Asked, Found, Held, Holder, Pending, Texted};
 use crate::sync::model::Millis;
 use crate::AppState;
 
-pub(crate) const SMALL_BODY: usize = 1024;
-pub(crate) const MAX_TEXT: usize = 1024 * 1024;
 const MAX_QUERY: usize = 256;
 const MAX_RESULTS: usize = 1_000;
 
 fn coded(status: StatusCode, code: &str) -> Response {
     (status, Json(json!({ "code": code }))).into_response()
-}
-
-fn denied() -> Response {
-    coded(StatusCode::FORBIDDEN, "denied")
 }
 
 fn later(seconds: i64) -> Response {
@@ -52,6 +48,7 @@ struct Ask {
 pub(crate) async fn ask_upload(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    Extension(route): Extension<&'static Route>,
     Path(library): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -83,7 +80,7 @@ pub(crate) async fn ask_upload(
         }
     };
     let db = state.store.on(Holder::of(&context));
-    match store::ask_upload(db, library, &context, &digest, size, expires).await {
+    match store::ask_upload(db, library, &context, route.needs, &digest, size, expires).await {
         Ok(Asked::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Asked::Denied) => denied(),
         Ok(Asked::Present) => Json(json!({ "present": true })).into_response(),
@@ -112,6 +109,7 @@ fn finished(expires: Millis) -> Response {
 pub(crate) async fn finish_upload(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    Extension(route): Extension<&'static Route>,
     Path((library, upload)): Path<(String, String)>,
 ) -> Response {
     let (Some(library), Some(upload)) = (LibraryId::parse(&library), UploadId::parse(&upload))
@@ -119,13 +117,14 @@ pub(crate) async fn finish_upload(
         return StatusCode::NOT_FOUND.into_response();
     };
     let db = state.store.on(Holder::of(&context));
-    let (digest, size) = match store::pending_upload(db, library, &context, upload).await {
-        Ok(Pending::Missing) => return StatusCode::NOT_FOUND.into_response(),
-        Ok(Pending::Denied) => return denied(),
-        Ok(Pending::Finished(expires)) => return finished(expires),
-        Ok(Pending::Waiting { digest, size }) => (digest, size),
-        Err(error) => return repeatable_error("read an upload", error),
-    };
+    let (digest, size) =
+        match store::pending_upload(db, library, &context, route.needs, upload).await {
+            Ok(Pending::Missing) => return StatusCode::NOT_FOUND.into_response(),
+            Ok(Pending::Denied) => return denied(),
+            Ok(Pending::Finished(expires)) => return finished(expires),
+            Ok(Pending::Waiting { digest, size }) => (digest, size),
+            Err(error) => return repeatable_error("read an upload", error),
+        };
     let held = tokio::time::timeout(
         state.config.upload_timeout,
         state.storage.holds(&digest, size),
@@ -163,6 +162,7 @@ const SERVED: [&str; 7] = [
 pub(crate) async fn download(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    Extension(route): Extension<&'static Route>,
     Path((library, attachment)): Path<(String, String)>,
 ) -> Response {
     let (Some(library), Some(attachment)) =
@@ -171,16 +171,17 @@ pub(crate) async fn download(
         return StatusCode::NOT_FOUND.into_response();
     };
     let db = state.store.on(Holder::of(&context));
-    let (digest, content_type) = match store::held_file(db, library, &context, attachment).await {
-        Ok(Held::Missing) => return StatusCode::NOT_FOUND.into_response(),
-        Ok(Held::Denied) => return denied(),
-        Ok(Held::Lost) => return coded(StatusCode::NOT_FOUND, "file_missing"),
-        Ok(Held::File {
-            digest,
-            content_type,
-        }) => (digest, content_type),
-        Err(error) => return repeatable_error("read a file", error),
-    };
+    let (digest, content_type) =
+        match store::held_file(db, library, &context, route.needs, attachment).await {
+            Ok(Held::Missing) => return StatusCode::NOT_FOUND.into_response(),
+            Ok(Held::Denied) => return denied(),
+            Ok(Held::Lost) => return coded(StatusCode::NOT_FOUND, "file_missing"),
+            Ok(Held::File {
+                digest,
+                content_type,
+            }) => (digest, content_type),
+            Err(error) => return repeatable_error("read a file", error),
+        };
     let served = SERVED
         .iter()
         .find(|listed| **listed == content_type)
@@ -209,6 +210,7 @@ pub(crate) struct TextOf {
 pub(crate) async fn put_text(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    Extension(route): Extension<&'static Route>,
     Path((library, attachment)): Path<(String, String)>,
     named: Result<Query<TextOf>, QueryRejection>,
     body: Bytes,
@@ -228,7 +230,17 @@ pub(crate) async fn put_text(
         return malformed();
     };
     let db = state.store.on(Holder::of(&context));
-    match store::put_text(db, library, &context, attachment, &digest, text).await {
+    match store::put_text(
+        db,
+        library,
+        &context,
+        route.needs,
+        attachment,
+        &digest,
+        text,
+    )
+    .await
+    {
         Ok(Texted::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Texted::Denied) => denied(),
         Ok(Texted::Changed) => coded(StatusCode::CONFLICT, "file_changed"),
@@ -248,6 +260,7 @@ pub(crate) struct Search {
 pub(crate) async fn search(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    Extension(route): Extension<&'static Route>,
     Path(library): Path<String>,
     asked: Result<Query<Search>, QueryRejection>,
 ) -> Response {
@@ -261,7 +274,7 @@ pub(crate) async fn search(
         return malformed();
     };
     let db = state.store.on(Holder::of(&context));
-    match store::search_text(db, library, &context, &q, MAX_RESULTS).await {
+    match store::search_text(db, library, &context, route.needs, &q, MAX_RESULTS).await {
         Ok(Found::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Found::Denied) => denied(),
         Ok(Found::Attachments { ids, more }) => {

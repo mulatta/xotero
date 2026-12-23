@@ -45,7 +45,7 @@ async fn key_revocation() {
     let mut targets = Vec::new();
     for name in ["Key target", "Session target"] {
         let issued = api
-            .post("/xotero/me/keys")
+            .post("/v1/me/keys")
             .bearer(&session.access)
             .json(&json!({"name": name, "libraries": []}))
             .send()
@@ -57,11 +57,11 @@ async fn key_revocation() {
             ApiToken::new(issued["token"].as_str().expect("issued token")),
         ));
     }
-    let path = |id: &str| format!("/xotero/me/keys/{id}");
+    let path = |id: &str| format!("/v1/me/keys/{id}");
 
     let (response, statements) = server
         .statements_during(
-            api.delete("/xotero/me/keys/current")
+            api.delete("/v1/me/keys/current")
                 .bearer(&targets[0].1)
                 .send(),
         )

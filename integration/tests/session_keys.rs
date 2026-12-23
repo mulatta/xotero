@@ -8,7 +8,7 @@ use crate::support::seed::{personal_library, BOB, BOB_LIBRARY, GROUP, GROUP_LIBR
 use crate::support::server::Server;
 use crate::support::sessions::{log_in, log_out, password_session, renew, set_password, PASSWORD};
 
-const KEYS: &str = "/xotero/me/keys";
+const KEYS: &str = "/v1/me/keys";
 const ELSEWHERE: &str = "https://elsewhere.example.test";
 const LIBRARIES: &str = "/v1/libraries";
 const BOB_KEY_ID: &str = "00000000-0000-0000-0000-000000007202";
@@ -458,7 +458,7 @@ async fn the_key_routes_answer_any_origin_without_credentials() {
         (KEYS, "GET"),
         (KEYS, "POST"),
         (revoke_path(MISSING).as_str(), "DELETE"),
-        ("/xotero/me/keys/current", "DELETE"),
+        ("/v1/me/keys/current", "DELETE"),
     ] {
         let what = format!("{method} {path}");
         let answer = preflight(&api, path, method).await;
@@ -516,7 +516,7 @@ async fn the_key_routes_answer_any_origin_without_credentials() {
         "{refused:?}"
     );
 
-    let admin_keys = format!("/xotero/admin/users/{}/keys", server.owner());
+    let admin_keys = format!("/v1/admin/users/{}/keys", server.owner());
     let answer = preflight(&api, &admin_keys, "GET").await;
     assert!(answer.status.is_success(), "{answer:?}");
     any_origin(&answer, "admin keys");

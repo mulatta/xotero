@@ -6,9 +6,9 @@ use super::ids::ApiToken;
 use super::server::Server;
 
 pub const PASSWORD: &str = "correct horse battery";
-pub const LOGIN: &str = "/xotero/auth/login";
-pub const REFRESH: &str = "/xotero/auth/refresh";
-pub const LOGOUT: &str = "/xotero/auth/logout";
+pub const LOGIN: &str = "/v1/auth/login";
+pub const REFRESH: &str = "/v1/auth/refresh";
+pub const LOGOUT: &str = "/v1/auth/logout";
 
 pub struct Pair {
     pub access: ApiToken,
@@ -116,7 +116,7 @@ pub fn device_cookie(response: &Response) -> String {
         [
             "HttpOnly",
             "Max-Age=15552000",
-            "Path=/xotero",
+            "Path=/v1",
             "SameSite=Strict",
             "Secure"
         ],

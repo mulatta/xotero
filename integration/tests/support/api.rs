@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::ids::ApiToken;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const CLIENT: &str = "Xotero-Client";
+pub const PROTOCOL: &str = "1";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HeaderError {
@@ -45,6 +47,10 @@ impl Api {
     }
 
     pub fn request(&self, method: Method, path: &str) -> Request {
+        self.bare(method, path).header(CLIENT, PROTOCOL)
+    }
+
+    pub fn bare(&self, method: Method, path: &str) -> Request {
         Request(self.http.request(method, format!("{}{path}", self.base)))
     }
 }

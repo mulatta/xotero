@@ -5,6 +5,7 @@ use axum::{
 
 use crate::domain::{Access, AccessToken, TokenKind};
 use crate::http::headers::singleton;
+use crate::http::routes::Route;
 use crate::store::Holder;
 
 pub(crate) fn presented_bearer(headers: &HeaderMap) -> Option<&str> {
@@ -29,10 +30,16 @@ pub(crate) fn holder(headers: &HeaderMap) -> Holder {
     })
 }
 
-pub(crate) fn caller(headers: &HeaderMap) -> Result<AccessToken, StatusCode> {
-    presented_access(headers)
-        .and_then(|token| AccessToken::parse(&token))
-        .ok_or(StatusCode::UNAUTHORIZED)
+pub(crate) fn refused(status: u16) -> StatusCode {
+    StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED)
+}
+
+pub(crate) fn caller(headers: &HeaderMap, route: &Route) -> Result<AccessToken, StatusCode> {
+    match presented_bearer(headers) {
+        None => Err(refused(route.unsigned)),
+        Some(token) if !token.starts_with(Access::PREFIX) => Err(refused(route.other)),
+        Some(token) => AccessToken::parse(token).ok_or(StatusCode::UNAUTHORIZED),
+    }
 }
 
 pub(crate) fn sealed(mut response: Response, access: bool) -> Response {

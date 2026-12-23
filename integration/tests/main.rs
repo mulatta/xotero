@@ -16,6 +16,8 @@ mod libraries;
 mod lock_order;
 mod login;
 mod passwords;
+mod permissions;
+mod routes;
 mod rules;
 mod session_credential;
 mod session_keys;
@@ -23,6 +25,9 @@ mod session_management;
 mod sessions;
 mod storage;
 mod support;
+#[allow(dead_code)]
+#[path = "../../xotero/src/http/routes.rs"]
+mod table;
 mod tickets;
 mod traces;
 mod translation;

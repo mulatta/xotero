@@ -8,9 +8,9 @@ use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{device_cookie, set_password, with_device, PASSWORD};
 
-const AUTHORIZE: &str = "/xotero/auth/authorize";
-const TOKEN: &str = "/xotero/auth/token";
-const ACCEPT: &str = "/xotero/auth/accept";
+const AUTHORIZE: &str = "/v1/auth/authorize";
+const TOKEN: &str = "/v1/auth/token";
+const ACCEPT: &str = "/v1/auth/accept";
 const UI: &str = "https://ui.example.test";
 const OTHER_UI: &str = "https://other-ui.example.test";
 const REDIRECT: &str = "https://ui.example.test/callback";
@@ -332,7 +332,7 @@ async fn the_login_page_hands_a_listed_ui_a_session_through_a_code() {
     assert_eq!(count(&server, "sessions"), "1");
     assert_eq!(reads(&api, &access).await, StatusCode::OK);
     let renewed = api
-        .post("/xotero/auth/refresh")
+        .post("/v1/auth/refresh")
         .json(&json!({"refreshToken": refresh}))
         .send()
         .await;

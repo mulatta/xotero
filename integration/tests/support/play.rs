@@ -74,6 +74,25 @@ struct Text {
     text: Value,
 }
 
+pub fn save(server: &Server<'_>) {
+    server.sql(
+        "drop table if exists saved_cells, saved_outcomes, saved_library; \
+         create table saved_cells as select * from cells; \
+         create table saved_outcomes as select * from outcomes; \
+         create table saved_library as select id, head, time_ms from library",
+    );
+}
+
+pub fn restore(server: &Server<'_>) {
+    server.sql(
+        "delete from cells; insert into cells select * from saved_cells; \
+         delete from outcomes; insert into outcomes select * from saved_outcomes; \
+         update library l set head = s.head, time_ms = s.time_ms \
+         from saved_library s where s.id = l.id; \
+         update instance set epoch = gen_random_uuid()",
+    );
+}
+
 pub struct Play {
     pub server: Server<'static>,
     clients: Vec<Client>,
@@ -497,22 +516,11 @@ impl Play {
     }
 
     pub fn save(&self) {
-        self.server.sql(
-            "drop table if exists saved_cells, saved_outcomes, saved_library; \
-             create table saved_cells as select * from cells; \
-             create table saved_outcomes as select * from outcomes; \
-             create table saved_library as select id, head, time_ms from library",
-        );
+        save(&self.server);
     }
 
     pub fn restore(&mut self) {
-        self.server.sql(
-            "delete from cells; insert into cells select * from saved_cells; \
-             delete from outcomes; insert into outcomes select * from saved_outcomes; \
-             update library l set head = s.head, time_ms = s.time_ms \
-             from saved_library s where s.id = l.id; \
-             update instance set epoch = gen_random_uuid()",
-        );
+        restore(&self.server);
     }
 
     pub async fn reset(&mut self, who: usize) {

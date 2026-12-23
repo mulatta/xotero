@@ -9,8 +9,9 @@ use tokio::sync::Notify;
 use crate::support::api::Response;
 use crate::support::ids::ApiToken;
 use crate::support::seed::{self, personal_library, KeyAuth, BOB_LIBRARY, GROUP_LIBRARY};
-use crate::support::server::{DatabasePoolLimits, Server, ServerConfig};
+use crate::support::server::{DatabasePoolLimits, Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
+use crate::support::sessions::password_session;
 use crate::support::sync::{create, id, tag, trash, Desk};
 use crate::support::translator::{answer, json as answered, Asked, Fake, Reply};
 
@@ -22,6 +23,7 @@ const DOI: &str = "10.1234/example.5678";
 struct Rig {
     server: Server<'static>,
     keys: KeyAuth,
+    alice: ApiToken,
 }
 
 async fn rig(environment: Vec<(&'static str, String)>) -> Rig {
@@ -35,7 +37,12 @@ async fn start(config: ServerConfig) -> Rig {
         .await
         .expect("server starts");
     let keys = seed::key_auth(&server);
-    Rig { server, keys }
+    let alice = password_session(&server, OWNER_USERNAME).await.access;
+    Rig {
+        server,
+        keys,
+        alice,
+    }
 }
 
 async fn fake(reply: impl Fn(&Asked) -> Reply + Send + Sync + 'static) -> Fake {
@@ -46,7 +53,7 @@ async fn looked_up(rig: &Rig, identifier: &str) -> Response {
     rig.server
         .api()
         .post("/v1/lookup")
-        .bearer(&rig.keys.owner.token)
+        .bearer(&rig.alice)
         .json(&json!({ "identifier": identifier }))
         .send()
         .await
@@ -93,7 +100,7 @@ fn article_values() -> Value {
     })
 }
 
-fn carries_no_credential(asked: &Asked, keys: &KeyAuth) {
+fn carries_no_credential(asked: &Asked, rig: &Rig) {
     let mut names: Vec<&str> = asked
         .headers
         .iter()
@@ -102,7 +109,7 @@ fn carries_no_credential(asked: &Asked, keys: &KeyAuth) {
     names.sort_unstable();
     assert_eq!(names, ["accept", "content-length", "content-type", "host"]);
     let whole = format!("{} {:?} {}", asked.line, asked.headers, asked.text());
-    for key in [&keys.owner.token, &keys.bob_full.token] {
+    for key in [&rig.keys.owner.token, &rig.keys.bob_full.token, &rig.alice] {
         assert!(!whole.contains(key.as_str()), "{whole}");
     }
 }
@@ -130,7 +137,7 @@ async fn a_lookup_sends_the_identifier_alone_and_returns_values_that_a_creation_
     assert_eq!(asked[0].line, "POST /search HTTP/1.1");
     assert_eq!(asked[0].header("content-type"), Some("text/plain"));
     assert_eq!(asked[0].text(), DOI);
-    carries_no_credential(&asked[0], &rig.keys);
+    carries_no_credential(&asked[0], &rig);
     assert!(files.asked().is_empty());
 
     let library = personal_library(&rig.server, rig.server.owner());
@@ -192,7 +199,7 @@ async fn a_body_that_is_no_lookup_is_malformed_and_a_lookup_needs_a_credential()
     ] {
         let response = api
             .post("/v1/lookup")
-            .bearer(&rig.keys.owner.token)
+            .bearer(&rig.alice)
             .raw(body.clone())
             .send()
             .await;
@@ -202,7 +209,7 @@ async fn a_body_that_is_no_lookup_is_malformed_and_a_lookup_needs_a_credential()
     let long = json!({"identifier": "1".repeat(2000)});
     let response = api
         .post("/v1/lookup")
-        .bearer(&rig.keys.owner.token)
+        .bearer(&rig.alice)
         .json(&long)
         .send()
         .await;
@@ -529,10 +536,11 @@ async fn a_third_lookup_waits_for_a_slot_and_is_served_when_one_is_free() {
     let lookups = fake(held(&release)).await;
     let rig = rig(vec![(LOOKUP, lookups.socket())]).await;
 
-    let first = lookup_in_flight(&rig, &rig.keys.owner.token);
-    let second = lookup_in_flight(&rig, &rig.keys.bob_full.token);
+    let first = lookup_in_flight(&rig, &rig.alice);
+    let bob = password_session(&rig.server, "bob").await.access;
+    let second = lookup_in_flight(&rig, &bob);
     lookups.asked_at_least(2).await;
-    let third = lookup_in_flight(&rig, &rig.keys.owner.token);
+    let third = lookup_in_flight(&rig, &rig.alice);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!third.is_finished());
     assert_eq!(lookups.asked().len(), 2);
@@ -561,8 +569,8 @@ async fn a_lookup_that_waits_too_long_for_a_slot_gets_503_with_retry_after() {
     });
     let rig = start(config).await;
 
-    let first = lookup_in_flight(&rig, &rig.keys.owner.token);
-    let second = lookup_in_flight(&rig, &rig.keys.owner.token);
+    let first = lookup_in_flight(&rig, &rig.alice);
+    let second = lookup_in_flight(&rig, &rig.alice);
     lookups.asked_at_least(2).await;
     let began = Instant::now();
     let response = looked_up(&rig, DOI).await;
@@ -596,7 +604,7 @@ async fn converted(rig: &Rig, file: Vec<u8>) -> Response {
     rig.server
         .api()
         .post("/v1/convert")
-        .bearer(&rig.keys.owner.token)
+        .bearer(&rig.alice)
         .bytes(file)
         .send()
         .await
@@ -627,7 +635,7 @@ async fn a_conversion_sends_the_file_alone_to_the_process_for_files() {
         Some("text/plain; charset=utf-8")
     );
     assert_eq!(asked[0].text(), RIS);
-    carries_no_credential(&asked[0], &rig.keys);
+    carries_no_credential(&asked[0], &rig);
     assert!(lookups.asked().is_empty());
 }
 
@@ -711,8 +719,8 @@ async fn a_conversion_does_not_wait_for_the_slots_of_lookups() {
     let files = fake(|_| answered(&article())).await;
     let rig = rig(vec![(LOOKUP, lookups.socket()), (FILES, files.socket())]).await;
 
-    let first = lookup_in_flight(&rig, &rig.keys.owner.token);
-    let second = lookup_in_flight(&rig, &rig.keys.owner.token);
+    let first = lookup_in_flight(&rig, &rig.alice);
+    let second = lookup_in_flight(&rig, &rig.alice);
     lookups.asked_at_least(2).await;
     let response = tokio::time::timeout(Duration::from_secs(10), converted(&rig, RIS.into()))
         .await
@@ -841,7 +849,7 @@ async fn an_export_sends_the_fields_of_the_items_of_the_library_and_nothing_else
              "tags": [{"tag": "kept"}]}
         ])
     );
-    carries_no_credential(&asked[0], &rig.keys);
+    carries_no_credential(&asked[0], &rig);
     let sent = asked[0].text();
     for hidden in [
         other.as_str(),
@@ -859,7 +867,7 @@ async fn an_export_sends_the_fields_of_the_items_of_the_library_and_nothing_else
     let response = exported(&rig, &rig.keys.bob_limited.token, GROUP_LIBRARY, &bibtex).await;
     assert_eq!(response.status, StatusCode::OK, "{response:?}");
     assert_eq!(files.asked()[1].line, "POST /export?format=bibtex HTTP/1.1");
-    carries_no_credential(&files.asked()[1], &rig.keys);
+    carries_no_credential(&files.asked()[1], &rig);
 }
 
 #[tokio::test]

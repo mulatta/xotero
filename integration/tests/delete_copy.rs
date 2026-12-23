@@ -6,7 +6,7 @@ use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{log_in, password_session, Pair, REFRESH};
 
-const SESSIONS: &str = "/xotero/me/sessions";
+const SESSIONS: &str = "/v1/me/sessions";
 const LIBRARIES: &str = "/v1/libraries";
 
 fn order_path(id: &str) -> String {

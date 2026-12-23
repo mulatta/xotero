@@ -730,7 +730,7 @@ mod middleware_tests {
         for path in ["/v1/libraries/303/commands", "/v1/libraries/"] {
             assert_eq!(path_library_id(path), Some(None), "{path}");
         }
-        for path in ["/v1/libraries", "/xotero/groups/303", "/users/303/items"] {
+        for path in ["/v1/libraries", "/v1/groups/303", "/users/303/items"] {
             assert_eq!(path_library_id(path), None, "{path}");
         }
     }

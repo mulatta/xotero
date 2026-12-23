@@ -10,9 +10,9 @@ use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{password_session, LOGIN, PASSWORD};
 
-const AUTHORIZE: &str = "/xotero/auth/authorize";
-const ACCEPT: &str = "/xotero/auth/accept";
-const CHANGE: &str = "/xotero/me/password";
+const AUTHORIZE: &str = "/v1/auth/authorize";
+const ACCEPT: &str = "/v1/auth/accept";
+const CHANGE: &str = "/v1/me/password";
 const UI: &str = "https://ui.example.test";
 const REDIRECT: &str = "https://ui.example.test/callback";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";

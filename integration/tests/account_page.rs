@@ -7,10 +7,10 @@ use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::sessions::{set_password, PASSWORD};
 
-const ACCOUNT: &str = "/xotero/account";
-const AUTHORIZE: &str = "/xotero/auth/authorize";
-const TOKEN: &str = "/xotero/auth/token";
-const SESSIONS: &str = "/xotero/me/sessions";
+const ACCOUNT: &str = "/v1/account";
+const AUTHORIZE: &str = "/v1/auth/authorize";
+const TOKEN: &str = "/v1/auth/token";
+const SESSIONS: &str = "/v1/me/sessions";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const STATE: &str = "account-page-state";
@@ -136,12 +136,12 @@ async fn the_login_page_returns_to_the_account_page_and_to_no_neighbour() {
 
     let neighbours = [
         format!("{PUBLIC}/"),
-        format!("{PUBLIC}/xotero/account/"),
-        format!("{PUBLIC}/xotero/accounts"),
-        format!("{PUBLIC}/xotero/Account"),
-        format!("{PUBLIC}/xotero/%61ccount"),
+        format!("{PUBLIC}/v1/account/"),
+        format!("{PUBLIC}/v1/accounts"),
+        format!("{PUBLIC}/v1/Account"),
+        format!("{PUBLIC}/v1/%61ccount"),
         format!("{PUBLIC}/xotero/./account"),
-        format!("{PUBLIC}/xotero/auth/authorize"),
+        format!("{PUBLIC}/v1/auth/authorize"),
         format!("{account}?"),
         format!("{account}?next=/"),
         format!("{account}#"),

@@ -10,14 +10,13 @@ use axum::{
 use crate::config::{Config, RedirectUri};
 use crate::domain::{AuthorizationCode, CodeChallenge, DeviceToken};
 use crate::handlers::auth::{self, form_fields};
+use crate::http::routes::{self, Id};
 use crate::store::{self, Holder};
 use crate::AppState;
 
-pub(crate) const AUTHORIZE_PATH: &str = "/xotero/auth/authorize";
-pub(crate) const STYLE_PATH: &str = "/xotero/auth/style.css";
-pub(crate) const ACCEPT_SCRIPT_PATH: &str = "/xotero/auth/accept.js";
-pub(crate) const ACCOUNT_PATH: &str = "/xotero/account";
-pub(crate) const ACCOUNT_SCRIPT_PATH: &str = "/xotero/auth/account.js";
+pub(crate) const AUTHORIZE_PATH: &str = routes::path(Id::AuthorizePage);
+pub(crate) const STYLE_PATH: &str = routes::path(Id::Style);
+pub(crate) const ACCOUNT_PATH: &str = routes::path(Id::AccountPage);
 
 const STYLE: &str = include_str!("pages/style.css");
 const ACCEPT_PAGE: &str = include_str!("pages/accept.html");

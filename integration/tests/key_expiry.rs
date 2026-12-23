@@ -7,7 +7,7 @@ use crate::support::seed;
 use crate::support::server::{Server, OWNER_USERNAME};
 use crate::support::sessions::password_session;
 
-const KEYS: &str = "/xotero/me/keys";
+const KEYS: &str = "/v1/me/keys";
 const LIBRARIES: &str = "/v1/libraries";
 
 fn request(name: &str) -> Value {

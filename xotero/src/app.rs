@@ -7,20 +7,16 @@ use axum::{
     http::{header, HeaderName, Method, StatusCode},
     middleware,
     response::IntoResponse,
-    routing::{delete as route_delete, get, patch, post, put, MethodRouter},
+    routing::{on, MethodFilter, MethodRouter},
     Router,
 };
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::config::Config;
-use crate::handlers::account::{self, COPY_ORDER_PATH, PASSWORD_PATH, SESSIONS_PATH, SESSION_PATH};
-use crate::handlers::auth::{self, ACCEPT_PATH, LOGIN_PATH, LOGOUT_PATH, REFRESH_PATH, TOKEN_PATH};
-use crate::handlers::keys::manage;
-use crate::handlers::pages::{
-    self, ACCEPT_SCRIPT_PATH, ACCOUNT_PATH, ACCOUNT_SCRIPT_PATH, AUTHORIZE_PATH, STYLE_PATH,
-};
+use crate::handlers::{account, admin, auth, files, groups, keys, libraries, pages, sync};
 use crate::http::log::request_log;
-use crate::http::middleware::{copy_order, log_and_auth, not_found, MAX_BODY};
+use crate::http::middleware::{copy_order, gate, not_found};
+use crate::http::routes::{self, Caller, Id, Origins, Route, ROUTES};
 use crate::s3;
 
 #[derive(Clone)]
@@ -34,19 +30,17 @@ pub(crate) struct AppState {
     pub(crate) translation: Arc<crate::translation::client::Translation>,
 }
 
-const DATA_API_HEADERS: [&str; 3] = ["authorization", "content-type", "if-match"];
+const DATA_API_HEADERS: [&str; 4] = [
+    "authorization",
+    "content-type",
+    "if-match",
+    routes::CLIENT_HEADER,
+];
 
-fn data_api_cors() -> CorsLayer {
+fn data_api_cors(methods: Vec<Method>) -> CorsLayer {
     CorsLayer::new()
         .allow_origin(Any)
-        .allow_methods([
-            Method::GET,
-            Method::HEAD,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-        ])
+        .allow_methods(methods)
         .allow_headers(DATA_API_HEADERS.map(HeaderName::from_static))
         .expose_headers(
             [
@@ -59,6 +53,13 @@ fn data_api_cors() -> CorsLayer {
             .map(HeaderName::from_static),
         )
         .max_age(Duration::from_secs(86400))
+}
+
+async fn liveness() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        StatusCode::NO_CONTENT,
+    )
 }
 
 async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
@@ -82,200 +83,112 @@ async fn readiness(State(state): State<AppState>) -> impl IntoResponse {
     ([(header::CACHE_CONTROL, "no-store")], status)
 }
 
-pub(crate) fn router(state: AppState) -> Router {
-    let cors = |methods: &[Method]| data_api_cors().allow_methods(methods.to_vec());
-    let renewal = Router::new()
-        .route(REFRESH_PATH, post(auth::refresh))
-        .route(LOGOUT_PATH, post(auth::logout))
-        .route(TOKEN_PATH, post(auth::token))
-        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
-        .layer(data_api_cors());
-    let libraries = get(crate::handlers::libraries::list)
-        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
-        .options(|| async { StatusCode::METHOD_NOT_ALLOWED })
-        .layer(data_api_cors().allow_methods([Method::GET, Method::HEAD]));
-    let records = |route: MethodRouter<AppState>, methods: &[Method]| {
-        route
-            .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
-            .layer(cors(methods))
-    };
-    let sessions = Router::new()
-        .route(LOGIN_PATH, post(auth::login))
-        .route(ACCEPT_PATH, get(pages::accept).post(auth::accept))
-        .route(AUTHORIZE_PATH, get(pages::authorize).post(pages::login))
-        .route(STYLE_PATH, get(pages::style))
-        .route(ACCEPT_SCRIPT_PATH, get(pages::accept_script))
-        .route(ACCOUNT_PATH, get(pages::account))
-        .route(ACCOUNT_SCRIPT_PATH, get(pages::account_script))
-        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
-        .merge(renewal)
-        .layer(middleware::map_response(auth::no_store));
+fn method(method: routes::Method) -> (MethodFilter, Method) {
+    match method {
+        routes::Method::Get => (MethodFilter::GET, Method::GET),
+        routes::Method::Post => (MethodFilter::POST, Method::POST),
+        routes::Method::Put => (MethodFilter::PUT, Method::PUT),
+        routes::Method::Patch => (MethodFilter::PATCH, Method::PATCH),
+        routes::Method::Delete => (MethodFilter::DELETE, Method::DELETE),
+    }
+}
 
-    Router::new()
-        .route(
-            "/xotero/groups",
-            get(crate::handlers::groups::manage)
-                .post(crate::handlers::groups::manage)
-                .layer(cors(&[Method::GET, Method::POST])),
-        )
-        .route(
-            "/xotero/groups/{id}",
-            get(crate::handlers::groups::manage)
-                .patch(crate::handlers::groups::manage)
-                .delete(crate::handlers::groups::manage)
-                .layer(cors(&[Method::GET, Method::PATCH, Method::DELETE])),
-        )
-        .route(
-            "/xotero/admin/groups",
-            get(crate::handlers::groups::manage)
-                .post(crate::handlers::groups::manage)
-                .layer(cors(&[Method::GET, Method::POST])),
-        )
-        .route(
-            "/xotero/admin/groups/{id}",
-            get(crate::handlers::groups::manage)
-                .patch(crate::handlers::groups::manage)
-                .delete(crate::handlers::groups::manage)
-                .layer(cors(&[Method::GET, Method::PATCH, Method::DELETE])),
-        )
-        .route(
-            "/xotero/groups/{id}/members/{userId}",
-            put(crate::handlers::groups::manage)
-                .delete(crate::handlers::groups::manage)
-                .layer(cors(&[Method::PUT, Method::DELETE])),
-        )
-        .route(
-            "/xotero/admin/groups/{id}/members/{userId}",
-            put(crate::handlers::groups::manage)
-                .delete(crate::handlers::groups::manage)
-                .layer(cors(&[Method::PUT, Method::DELETE])),
-        )
-        .route(
-            "/xotero/groups/{id}/owner",
-            post(crate::handlers::groups::manage).layer(cors(&[Method::POST])),
-        )
-        .route(
-            "/xotero/admin/groups/{id}/owner",
-            post(crate::handlers::groups::manage).layer(cors(&[Method::POST])),
-        )
-        .route(
-            "/xotero/me/keys",
-            get(manage)
-                .post(manage)
-                .layer(data_api_cors().allow_methods([Method::GET, Method::POST])),
-        )
-        .route(
-            "/xotero/me/keys/current",
-            route_delete(manage).layer(data_api_cors().allow_methods([Method::DELETE])),
-        )
-        .route(
-            "/xotero/me/keys/{id}",
-            route_delete(manage).layer(data_api_cors().allow_methods([Method::DELETE])),
-        )
-        .route(
-            SESSIONS_PATH,
-            get(account::sessions).layer(data_api_cors().allow_methods([Method::GET])),
-        )
-        .route(
-            SESSION_PATH,
-            route_delete(account::revoke).layer(data_api_cors().allow_methods([Method::DELETE])),
-        )
-        .route(
-            COPY_ORDER_PATH,
-            route_delete(account::withdraw_copy_order)
-                .layer(data_api_cors().allow_methods([Method::DELETE])),
-        )
-        .route(
-            PASSWORD_PATH,
-            post(account::change_password).layer(data_api_cors().allow_methods([Method::POST])),
-        )
-        .route(
-            "/xotero/admin/users/{id}/keys",
-            get(manage).layer(cors(&[Method::GET])),
-        )
-        .route(
-            "/xotero/admin/users/{id}/keys/{keyId}",
-            route_delete(manage).layer(cors(&[Method::DELETE])),
-        )
-        .route(
-            "/xotero/admin/users",
-            get(crate::handlers::admin::users).layer(cors(&[Method::GET])),
-        )
-        .route(
-            "/xotero/admin/users/{id}",
-            patch(crate::handlers::admin::users).layer(cors(&[Method::PATCH])),
-        )
-        .route(
-            "/xotero/admin/users/{id}/instance-admin",
-            put(crate::handlers::admin::users).layer(cors(&[Method::PUT])),
-        )
-        .route(
-            "/xotero/admin/users/{id}/identities",
-            post(crate::handlers::admin::users)
-                .delete(crate::handlers::admin::users)
-                .layer(cors(&[Method::POST, Method::DELETE])),
-        )
-        // Route before authenticating: an unknown path is 404 whatever the
-        // key, and only matched routes reach the auth layer.
-        .route_layer(middleware::from_fn_with_state(state.clone(), log_and_auth))
-        .route("/v1/libraries", libraries)
-        .route(
-            "/v1/libraries/{library}/commands",
-            records(post(crate::handlers::sync::commands), &[Method::POST]),
-        )
-        .route(
-            "/v1/libraries/{library}/changes",
-            records(get(crate::handlers::sync::changes), &[Method::GET]),
-        )
-        .route(
-            "/v1/libraries/{library}/notes/{note}/text",
-            records(get(crate::handlers::sync::note_text), &[Method::GET]),
-        )
-        .route(
-            "/v1/libraries/{library}/uploads",
-            records(post(crate::handlers::files::ask_upload), &[Method::POST]),
-        )
-        .route(
-            "/v1/libraries/{library}/uploads/{upload}/finish",
-            records(post(crate::handlers::files::finish_upload), &[Method::POST]),
-        )
-        .route(
-            "/v1/libraries/{library}/files/{attachment}",
-            records(get(crate::handlers::files::download), &[Method::GET]),
-        )
-        .route(
-            "/v1/libraries/{library}/files/{attachment}/text",
-            records(put(crate::handlers::files::put_text), &[Method::PUT]),
-        )
-        .route(
-            "/v1/libraries/{library}/search",
-            records(get(crate::handlers::files::search), &[Method::GET]),
-        )
-        .route(
-            "/v1/libraries/{library}/export",
-            records(post(crate::handlers::translation::export), &[Method::POST]),
-        )
-        .route(
-            "/v1/lookup",
-            records(post(crate::handlers::translation::lookup), &[Method::POST]),
-        )
-        .route(
-            "/v1/convert",
-            records(post(crate::handlers::translation::convert), &[Method::POST]),
-        )
-        .merge(sessions)
-        .route(
-            "/health/live",
-            get(|| async {
-                (
-                    [(header::CACHE_CONTROL, "no-store")],
-                    StatusCode::NO_CONTENT,
-                )
-            }),
-        )
-        .route("/health/ready", get(readiness))
-        .fallback(not_found)
-        .layer(DefaultBodyLimit::max(MAX_BODY))
+fn endpoint(route: &Route) -> MethodRouter<AppState> {
+    let (method, _) = method(route.method);
+    match route.id {
+        Id::Live => on(method, liveness),
+        Id::Ready => on(method, readiness),
+        Id::Login => on(method, auth::login),
+        Id::Refresh => on(method, auth::refresh),
+        Id::Logout => on(method, auth::logout),
+        Id::Token => on(method, auth::token),
+        Id::AcceptPage => on(method, pages::accept),
+        Id::Accept => on(method, auth::accept),
+        Id::AuthorizePage => on(method, pages::authorize),
+        Id::Authorize => on(method, pages::login),
+        Id::Style => on(method, pages::style),
+        Id::AcceptScript => on(method, pages::accept_script),
+        Id::AccountScript => on(method, pages::account_script),
+        Id::AccountPage => on(method, pages::account),
+        Id::Libraries => on(method, libraries::list),
+        Id::Commands => on(method, sync::commands),
+        Id::Changes => on(method, sync::changes),
+        Id::NoteText => on(method, sync::note_text),
+        Id::AskUpload => on(method, files::ask_upload),
+        Id::FinishUpload => on(method, files::finish_upload),
+        Id::Download => on(method, files::download),
+        Id::FileText => on(method, files::put_text),
+        Id::Search => on(method, files::search),
+        Id::Export => on(method, crate::handlers::translation::export),
+        Id::Lookup => on(method, crate::handlers::translation::lookup),
+        Id::Convert => on(method, crate::handlers::translation::convert),
+        Id::Sessions => on(method, account::sessions),
+        Id::EndSession => on(method, account::revoke),
+        Id::WithdrawCopyOrder => on(method, account::withdraw_copy_order),
+        Id::Password => on(method, account::change_password),
+        Id::Keys
+        | Id::CreateKey
+        | Id::RevokeOwnKey
+        | Id::RevokeKey
+        | Id::AdminKeys
+        | Id::AdminRevokeKey => on(method, keys::manage),
+        Id::Groups
+        | Id::CreateGroup
+        | Id::Group
+        | Id::ChangeGroup
+        | Id::DeleteGroup
+        | Id::SetMember
+        | Id::RemoveMember
+        | Id::HandOver
+        | Id::AdminGroups
+        | Id::AdminCreateGroup
+        | Id::AdminGroup
+        | Id::AdminChangeGroup
+        | Id::AdminDeleteGroup
+        | Id::AdminSetMember
+        | Id::AdminRemoveMember
+        | Id::AdminHandOver => on(method, groups::manage),
+        Id::AdminUsers
+        | Id::AdminChangeUser
+        | Id::AdminSetAdministrator
+        | Id::AdminLinkIdentity
+        | Id::AdminUnlinkIdentity => on(method, admin::users),
+    }
+}
+
+fn gated(state: &AppState, route: &'static Route) -> MethodRouter<AppState> {
+    let endpoint =
+        endpoint(route).route_layer(middleware::from_fn_with_state((state.clone(), route), gate));
+    if route.caller == Caller::Open {
+        endpoint.route_layer(middleware::map_response(auth::no_store))
+    } else {
+        endpoint
+    }
+}
+
+pub(crate) fn router(state: AppState) -> Router {
+    let mut app = Router::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for first in ROUTES {
+        if seen.contains(&first.path) {
+            continue;
+        }
+        seen.push(first.path);
+        let rows = || ROUTES.iter().filter(|route| route.path == first.path);
+        let endpoints = rows().fold(MethodRouter::new(), |endpoints, route| {
+            endpoints.merge(gated(&state, route))
+        });
+        let endpoints = match first.origins {
+            Origins::Any => endpoints.layer(data_api_cors(
+                rows().map(|route| method(route.method).1).collect(),
+            )),
+            Origins::Own => endpoints,
+        };
+        app = app.route(first.path, endpoints);
+    }
+    let largest = ROUTES.iter().map(|route| route.body).max().unwrap_or(0);
+    app.fallback(not_found)
+        .layer(DefaultBodyLimit::max(largest))
         .layer(middleware::from_fn_with_state(state.clone(), copy_order))
         .layer(middleware::from_fn(request_log))
         .with_state(state)
@@ -346,6 +259,50 @@ mod body_tests {
         }
     }
 
+    #[test]
+    fn a_row_names_a_library_exactly_when_it_needs_a_right_in_one() {
+        for route in ROUTES {
+            assert_eq!(
+                route.path.starts_with("/v1/libraries/{library}/"),
+                route.needs.in_library(),
+                "{route:?}"
+            );
+            assert_eq!(
+                route.caller == Caller::Open,
+                route.unsigned == 0,
+                "{route:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rows_of_one_path_answer_the_same_origins() {
+        for route in ROUTES {
+            for other in ROUTES.iter().filter(|other| other.path == route.path) {
+                assert_eq!(route.origins, other.origins, "{}", route.path);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_is_too_old_is_answered_before_its_body_is_polled() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&polls);
+        let body = Body::from_stream(stream::poll_fn(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Poll::<Option<Result<Bytes, Infallible>>>::Pending
+        }));
+        let request = Request::post("/v1/auth/login").body(body).unwrap();
+
+        let response = tokio::time::timeout(Duration::from_secs(2), test_router().oneshot(request))
+            .await
+            .expect("the answer waited for the body")
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn missing_key_returns_forbidden_without_polling_incomplete_body() {
         let polls = Arc::new(AtomicUsize::new(0));
@@ -354,7 +311,10 @@ mod body_tests {
             observed.fetch_add(1, Ordering::SeqCst);
             Poll::<Option<Result<Bytes, Infallible>>>::Pending
         }));
-        let request = Request::get("/v1/libraries").body(body).unwrap();
+        let request = Request::get("/v1/libraries")
+            .header(routes::CLIENT_HEADER, "1")
+            .body(body)
+            .unwrap();
 
         let response = tokio::time::timeout(Duration::from_secs(2), test_router().oneshot(request))
             .await
@@ -399,6 +359,7 @@ mod body_tests {
             ("/v1/libraries", "Basic fixture", StatusCode::FORBIDDEN),
         ] {
             let request = Request::get(path)
+                .header(routes::CLIENT_HEADER, "1")
                 .header("authorization", authorization)
                 .body(Body::empty())
                 .unwrap();

@@ -62,12 +62,12 @@ fn identity() -> Value {
 }
 
 fn every_route(owner: &str) -> Vec<Call> {
-    let group = format!("/xotero/groups/{GROUP}");
-    let admin_group = format!("/xotero/admin/groups/{GROUP}");
-    let user = format!("/xotero/admin/users/{BOB}");
+    let group = format!("/v1/groups/{GROUP}");
+    let admin_group = format!("/v1/admin/groups/{GROUP}");
+    let user = format!("/v1/admin/users/{BOB}");
     vec![
-        call(Method::GET, "/xotero/groups"),
-        call(Method::POST, "/xotero/groups").json(json!({"name": "Refused"})),
+        call(Method::GET, "/v1/groups"),
+        call(Method::POST, "/v1/groups").json(json!({"name": "Refused"})),
         call(Method::GET, &group),
         call(Method::PATCH, &group)
             .at(1)
@@ -80,9 +80,8 @@ fn every_route(owner: &str) -> Vec<Call> {
         call(Method::POST, &format!("{group}/owner"))
             .at(1)
             .json(json!({"ownerUserID": BOB})),
-        call(Method::GET, "/xotero/admin/groups"),
-        call(Method::POST, "/xotero/admin/groups")
-            .json(json!({"name": "Refused", "ownerUserID": BOB})),
+        call(Method::GET, "/v1/admin/groups"),
+        call(Method::POST, "/v1/admin/groups").json(json!({"name": "Refused", "ownerUserID": BOB})),
         call(Method::GET, &admin_group),
         call(Method::PATCH, &admin_group)
             .at(1)
@@ -95,15 +94,15 @@ fn every_route(owner: &str) -> Vec<Call> {
         call(Method::POST, &format!("{admin_group}/owner"))
             .at(1)
             .json(json!({"ownerUserID": BOB})),
-        call(Method::GET, "/xotero/admin/users"),
+        call(Method::GET, "/v1/admin/users"),
         call(Method::PATCH, &user).json(json!({"displayName": "Refused"})),
         call(Method::PUT, &format!("{user}/instance-admin")).json(json!({"enabled": true})),
         call(Method::POST, &format!("{user}/identities")).json(identity()),
         call(Method::DELETE, &format!("{user}/identities")).json(identity()),
-        call(Method::GET, &format!("/xotero/admin/users/{owner}/keys")),
+        call(Method::GET, &format!("/v1/admin/users/{owner}/keys")),
         call(
             Method::DELETE,
-            &format!("/xotero/admin/users/{owner}/keys/{LISTING_KEY_ID}"),
+            &format!("/v1/admin/users/{owner}/keys/{LISTING_KEY_ID}"),
         ),
     ]
 }
@@ -171,16 +170,16 @@ async fn a_session_manages_groups_with_its_users_roles() {
     let alice = password_session(server, "alice").await.access;
     let robert = password_session(server, "bob").await.access;
 
-    let groups = call(Method::GET, "/xotero/groups").by(&api, &alice).await;
+    let groups = call(Method::GET, "/v1/groups").by(&api, &alice).await;
     assert_eq!(groups.status, StatusCode::OK, "{groups:?}");
     private(&groups, "list");
     assert_eq!(groups.single("Total-Results"), Ok("1"), "{groups:?}");
     assert_eq!(groups.json()[0]["groupID"], GROUP, "{groups:?}");
-    let none = call(Method::GET, "/xotero/groups").by(&api, &robert).await;
+    let none = call(Method::GET, "/v1/groups").by(&api, &robert).await;
     assert_eq!(none.status, StatusCode::OK, "{none:?}");
     assert_eq!(none.json(), json!([]));
 
-    let path = format!("/xotero/groups/{GROUP}");
+    let path = format!("/v1/groups/{GROUP}");
     let read = call(Method::GET, &path).by(&api, &alice).await;
     assert_eq!(read.status, StatusCode::OK, "{read:?}");
     assert_eq!(read.single("ETag"), Ok("\"1\""), "{read:?}");
@@ -206,7 +205,7 @@ async fn a_session_manages_groups_with_its_users_roles() {
         private(&refused, &attempt.what());
     }
 
-    let created = call(Method::POST, "/xotero/groups")
+    let created = call(Method::POST, "/v1/groups")
         .json(json!({"name": "Reading circle"}))
         .by(&api, &alice)
         .await;
@@ -216,7 +215,7 @@ async fn a_session_manages_groups_with_its_users_roles() {
         .expect("group ID")
         .to_owned();
     let id = id.as_str();
-    let path = format!("/xotero/groups/{id}");
+    let path = format!("/v1/groups/{id}");
     let member = format!("{path}/members/{BOB}");
     assert_eq!(
         server.sql(&format!(
@@ -350,7 +349,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
 
     for attempt in every_route(owner)
         .into_iter()
-        .filter(|attempt| attempt.path.starts_with("/xotero/admin/"))
+        .filter(|attempt| attempt.path.starts_with("/v1/admin/"))
     {
         let refused = attempt.by(&api, &robert).await;
         assert_eq!(
@@ -370,9 +369,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
         "15"
     );
 
-    let users = call(Method::GET, "/xotero/admin/users")
-        .by(&api, &alice)
-        .await;
+    let users = call(Method::GET, "/v1/admin/users").by(&api, &alice).await;
     assert_eq!(users.status, StatusCode::OK, "{users:?}");
     private(&users, "users");
     let listed: Vec<String> = users
@@ -383,7 +380,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
         .map(|user| user["userID"].as_str().expect("user ID").to_owned())
         .collect();
     assert!(listed.iter().any(|user| user == BOB), "{users:?}");
-    let user = format!("/xotero/admin/users/{BOB}");
+    let user = format!("/v1/admin/users/{BOB}");
     for attempt in [
         call(Method::PATCH, &user).json(json!({"displayName": "Robert"})),
         call(Method::POST, &format!("{user}/identities")).json(identity()),
@@ -406,25 +403,23 @@ async fn a_session_administers_only_as_an_instance_admin() {
         "Robert true"
     );
 
-    let groups = call(Method::GET, "/xotero/admin/groups")
-        .by(&api, &alice)
-        .await;
+    let groups = call(Method::GET, "/v1/admin/groups").by(&api, &alice).await;
     assert_eq!(groups.status, StatusCode::OK, "{groups:?}");
     assert_eq!(groups.single("Total-Results"), Ok("1"), "{groups:?}");
-    let allocated = call(Method::POST, "/xotero/admin/groups")
+    let allocated = call(Method::POST, "/v1/admin/groups")
         .json(json!({"name": "Allocated", "ownerUserID": BOB}))
         .by(&api, &alice)
         .await;
     assert_eq!(allocated.status, StatusCode::CREATED, "{allocated:?}");
     let allocated = allocated.json();
     let id = allocated["groupID"].as_str().expect("group ID");
-    let read = call(Method::GET, &format!("/xotero/admin/groups/{id}"))
+    let read = call(Method::GET, &format!("/v1/admin/groups/{id}"))
         .by(&api, &alice)
         .await;
     assert_eq!(read.status, StatusCode::OK, "{read:?}");
     assert_eq!(read.json()["ownerUserID"], BOB);
 
-    let keys = call(Method::GET, &format!("/xotero/admin/users/{owner}/keys"))
+    let keys = call(Method::GET, &format!("/v1/admin/users/{owner}/keys"))
         .by(&api, &alice)
         .await;
     assert_eq!(keys.status, StatusCode::OK, "{keys:?}");
@@ -432,7 +427,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
     assert_eq!(keys.json()[0]["id"], LISTING_KEY_ID, "{keys:?}");
     let revoked = call(
         Method::DELETE,
-        &format!("/xotero/admin/users/{owner}/keys/{LISTING_KEY_ID}"),
+        &format!("/v1/admin/users/{owner}/keys/{LISTING_KEY_ID}"),
     )
     .by(&api, &alice)
     .await;
@@ -501,7 +496,7 @@ async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
         );
         private(&refused, &attempt.what());
     }
-    let alive = call(Method::GET, "/xotero/groups")
+    let alive = call(Method::GET, "/v1/groups")
         .by(&api, &renewed.access.clone())
         .await;
     assert_eq!(alive.status, StatusCode::OK, "{alive:?}");
@@ -510,7 +505,7 @@ async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
     server.sql(&format!(
         "update users set disabled_at = now() where id = '{owner}'"
     ));
-    let refused = call(Method::GET, "/xotero/admin/users")
+    let refused = call(Method::GET, "/v1/admin/users")
         .by(&api, &disabled.access.clone())
         .await;
     invalid_token(&refused, "disabled user");
@@ -569,7 +564,7 @@ async fn the_management_routes_answer_any_origin_without_credentials() {
     }
 
     let read = api
-        .get(&format!("/xotero/groups/{GROUP}"))
+        .get(&format!("/v1/groups/{GROUP}"))
         .bearer(&alice.access)
         .header("Origin", ELSEWHERE)
         .send()
@@ -579,7 +574,7 @@ async fn the_management_routes_answer_any_origin_without_credentials() {
     let exposed = listed(&read, "Access-Control-Expose-Headers");
     assert!(exposed.contains(&"etag".to_owned()), "{read:?}");
     let created = api
-        .post("/xotero/groups")
+        .post("/v1/groups")
         .bearer(&alice.access)
         .header("Origin", ELSEWHERE)
         .json(&json!({"name": "From elsewhere"}))
@@ -588,7 +583,7 @@ async fn the_management_routes_answer_any_origin_without_credentials() {
     assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
     any_origin(&created, "create");
     let users = api
-        .get("/xotero/admin/users")
+        .get("/v1/admin/users")
         .bearer(&alice.access)
         .header("Origin", ELSEWHERE)
         .send()
@@ -596,7 +591,7 @@ async fn the_management_routes_answer_any_origin_without_credentials() {
     assert_eq!(users.status, StatusCode::OK, "{users:?}");
     any_origin(&users, "users");
     let refused = api
-        .get("/xotero/admin/users")
+        .get("/v1/admin/users")
         .bearer(&ApiToken::new(&format!("xoa{}", "0".repeat(64))))
         .header("Origin", ELSEWHERE)
         .send()

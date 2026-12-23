@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::domain::{GroupId, UserId};
 use crate::error::database_failure;
 use crate::http::headers::{header_value, singleton};
-use crate::http::middleware::{buffered_body, BodyError};
+use crate::http::middleware::{buffered_body, row, BodyError};
 use crate::store::Db;
 use crate::{store, AppState};
 
@@ -157,10 +157,13 @@ pub(crate) async fn manage(
 async fn manage_request(state: &AppState, request: axum::extract::Request) -> Response {
     use axum::http::Method;
     let (parts, body) = request.into_parts();
+    let Some(row) = row(&parts.extensions) else {
+        return management_failure();
+    };
     let segments: Vec<_> = parts.uri.path().split('/').collect();
     let (admin, route) = match segments.as_slice() {
-        ["", "xotero", "groups", rest @ ..] => (false, rest),
-        ["", "xotero", "admin", "groups", rest @ ..] => (true, rest),
+        ["", "v1", "groups", rest @ ..] => (false, rest),
+        ["", "v1", "admin", "groups", rest @ ..] => (true, rest),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let action = match (&parts.method, route) {
@@ -182,6 +185,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let mut target = GroupTarget {
         admin,
         action,
+        needs: row.needs,
         id: None,
         owner: None,
         member: None,
@@ -200,7 +204,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
             return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
         }
     }
-    let caller = match super::caller::caller(&parts.headers) {
+    let caller = match super::caller::caller(&parts.headers, row) {
         Ok(caller) => caller,
         Err(status) => return deny_management(db, &audit, target, status).await,
     };
@@ -244,8 +248,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     if let Err(error) = guard.admit().await {
         return database_failure(&error, management_failure);
     }
-    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, 1024 * 1024).await
-    {
+    let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, row.body).await {
         Ok(bytes) => bytes,
         Err(BodyError::Rejected(status)) => {
             return deny_management(db, &audit, target, status).await

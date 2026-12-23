@@ -28,7 +28,7 @@ ER  -
 
 def request(path, data, token, content_type="application/json"):
     raw = machine.succeed(
-        f"curl -sS --max-time 60 -w '\\n%{{http_code}}' "
+        f"curl -sS --max-time 60 -w '\\n%{{http_code}}' -H 'Xotero-Client: 1' "
         f"-H 'Authorization: Bearer {token}' -H 'Content-Type: {content_type}' "
         f"--data-binary {shlex.quote(data)} {base}{path}"
     )
@@ -150,7 +150,7 @@ with subtest("the process for lookups resolves no name without the socket of nsc
 
 with subtest("xotero converts and exports through the process for files"):
     status, body = request(
-        "/xotero/auth/login",
+        "/v1/auth/login",
         json.dumps({"username": "alice", "password": password, "remember": False}),
         "none",
     )
@@ -177,7 +177,8 @@ with subtest("xotero converts and exports through the process for files"):
 
     listed = json.loads(
         machine.succeed(
-            f"curl -fsS --max-time 10 -H 'Authorization: Bearer {token}' {base}/v1/libraries"
+            f"curl -fsS --max-time 10 -H 'Xotero-Client: 1' "
+            f"-H 'Authorization: Bearer {token}' {base}/v1/libraries"
         )
     )
     library = listed["libraries"][0]["id"]
