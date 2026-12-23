@@ -325,7 +325,14 @@ export function reset(): void {
   Object.assign(disk, { full: false, newer: false, locked: 0, erased: [] });
   Object.assign(server, { asked: [], answers: {} });
   Object.assign(air, { drops: () => false, heard: [] });
-  Object.assign(settings, { retried: 0, sweeps: 0, slices: [], sorted: 0, slow: () => {} });
+  Object.assign(settings, {
+    retried: 0,
+    sweeps: 0,
+    slices: [],
+    sorted: 0,
+    timed: true,
+    slow: () => {},
+  });
   vi.stubGlobal("fetch", answerOf);
   vi.stubGlobal(
     "BroadcastChannel",

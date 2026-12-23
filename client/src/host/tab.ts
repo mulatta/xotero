@@ -70,6 +70,9 @@ const lookAround = (): Around => ({
   phone: matchMedia("(hover: none) and (pointer: coarse)").matches,
 });
 
+const hasTime = ({ shown, state, loading }: LibraryRow) =>
+  shown || state === "lost" || (loading?.goal ?? null) !== null;
+
 const random = () => crypto.getRandomValues(new Uint8Array(10));
 
 export async function open(
@@ -81,6 +84,7 @@ export async function open(
   const worker = new Worker(new URL("./owner.ts", import.meta.url), { type: "module" });
   const order = (given: Order) => worker.postMessage(given);
   const ready = Promise.withResolvers<Extract<Word, { is: "ready" }>>();
+  const ended = Promise.withResolvers<void>();
   const pending = new Map<string, Pending>();
   const watched = new Set<Watched>();
   let channel: BroadcastChannel | null = null;
@@ -97,6 +101,7 @@ export async function open(
   };
   const close = (failure: Error = new Error("the client is closed")) => {
     ready.reject(failure);
+    ended.resolve();
     failAll(failure);
     clearInterval(repeats);
     document.removeEventListener("visibilitychange", look);
@@ -116,6 +121,7 @@ export async function open(
         }
       }
     }
+    ended.resolve();
     if (why === "signing out") {
       failAll(over, "leave");
     } else {
@@ -266,8 +272,11 @@ export async function open(
   if ("tokens" in who) {
     await request("login", { tokens: who.tokens, at: Date.now() as DeviceMs });
   }
-  const first = await request("ask", { question: { ask: "libraries" }, after: null });
-  let rows = (first === "same" ? [] : first.answer) as readonly LibraryRow[];
+  const askLibraries = async () => {
+    const reply = await request("ask", { question: { ask: "libraries" }, after: null });
+    return (reply === "same" ? [] : reply.answer) as readonly LibraryRow[];
+  };
+  let rows = await askLibraries();
   if (stored) {
     void navigator.storage.persist();
   }
@@ -302,8 +311,25 @@ export async function open(
   libraries.subscribe(() => {
     rows = libraries.get() ?? rows;
   });
+  const rowOf = (library: LibraryId) => rows.find((row) => row.library === library);
+  const untilTimed = async (library: LibraryId): Promise<void> => {
+    if (rowOf(library) === undefined) {
+      rows = await askLibraries();
+    }
+    const timed = Promise.withResolvers<void>();
+    const look = () => {
+      const row = rowOf(library);
+      if (row === undefined || hasTime(row)) {
+        timed.resolve();
+      }
+    };
+    const stop = libraries.subscribe(look);
+    look();
+    await Promise.race([timed.promise, ended.promise]);
+    stop();
+  };
   const mintFor = <Id extends CommandId | RecordId>(library: LibraryId): Id => {
-    const skew = rows.find((row) => row.library === library)?.skew ?? (0 as Skew);
+    const skew = rowOf(library)?.skew ?? (0 as Skew);
     return mint<Id>(serverTime(Date.now() as DeviceMs, skew), random());
   };
   const whyOver = (failure: unknown) => {
@@ -317,9 +343,11 @@ export async function open(
     watch,
     newRecord: (library) => mintFor<RecordId>(library),
     edit: (library, drafts, settles = []) => {
-      const named = drafts.map((draft) => ({ ...draft, id: mintFor<CommandId>(library) }));
-      const asked = { library, drafts: named as Many<Drafted>, settles };
-      const saving = lastEdit.then(() => request("edit", asked));
+      const saving = lastEdit.then(async () => {
+        await untilTimed(library);
+        const named = drafts.map((draft) => ({ ...draft, id: mintFor<CommandId>(library) }));
+        return request("edit", { library, drafts: named as Many<Drafted>, settles });
+      });
       lastEdit = saving.catch(() => {});
       return saving.catch(whyOver);
     },

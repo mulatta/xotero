@@ -189,6 +189,35 @@ describe("a save", () => {
     expect(Math.abs(made - Date.now())).toBeLessThan(2_000);
     expect(one.client.newRecord(home)).not.toBe(one.client.newRecord(home));
   });
+
+  test("waits for the time of the server in a library that has not heard it", async () => {
+    settings.timed = false;
+    const one = await tab();
+    const saves = [
+      one.client.edit(home, title("First")),
+      one.client.edit(home, title("Second", other)),
+    ];
+    await pass(2_000);
+    expect(values()).toEqual([]);
+    settings.timed = true;
+    one.connect(false);
+    await until(() => values().length === 2);
+    expect(await Promise.all(saves)).toMatchObject([{ saved: true }, { saved: true }]);
+    expect(values()).toEqual(["First", "Second"]);
+    const made = rowsOf<{ time: string }>(
+      "select substr(lower(hex(id)), 1, 12) as time from edit",
+    ).map(({ time }) => Number.parseInt(time, 16) - skew);
+    expect(made.every((time) => Math.abs(time - Date.now()) < 3_000)).toBe(true);
+  });
+
+  test("that waits for the time of the server fails when its tab closes", async () => {
+    settings.timed = false;
+    const one = await tab();
+    const saving = one.client.edit(home, title("A title")).catch(String);
+    await settled();
+    one.client.close();
+    expect(await saving).toMatch(/closed/);
+  });
 });
 
 describe("a screen", () => {

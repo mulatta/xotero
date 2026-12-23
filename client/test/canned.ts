@@ -28,6 +28,7 @@ export const settings = {
   sweeps: 0,
   slices: [] as number[],
   sorted: 0,
+  timed: true,
   slow: (_: number) => {},
 };
 
@@ -184,7 +185,14 @@ export const read = {
         };
       }
       case "libraries":
-        return [{ library: home, skew: skew as Skew } as LibraryRow];
+        return [
+          {
+            library: home,
+            skew: (settings.timed ? skew : 0) as Skew,
+            shown: false,
+            loading: { cursor: 0, goal: settings.timed ? 9 : null },
+          } as LibraryRow,
+        ];
       case "record": {
         const row = look.one<{ value: string }>(
           "select w.value from write w join record r on r.id = w.record where r.uid = ? order by w.edit desc",
