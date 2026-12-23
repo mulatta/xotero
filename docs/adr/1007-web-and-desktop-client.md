@@ -26,9 +26,9 @@ connection, in a browser first and as a desktop program later.
   components from shadcn/ui, which are copied into the repository and changed there. Vite
   builds static files. The desktop program wraps the same code with Tauri.
 - One tab at a time owns the database and the sync. Other tabs ask it. The owner holds a
-  web lock and hands the database over when another tab asks or when it closes. A tab
-  that a phone hides gives the lock up at once, because the phone stops it and it could
-  not answer.
+  web lock and hands the database over when it closes, or when it is hidden and a visible
+  tab asks. A tab that a phone hides gives the lock up once its saves are stored, because
+  the phone stops it and it could not answer.
 - The search over metadata is local. The search in the text of files asks the server
   and says so when offline.
 - The client is served as static files from an origin of its own. A service worker

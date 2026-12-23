@@ -116,6 +116,7 @@ checks these points:
 - The server decided no edit before one that it builds on.
 - The copy holds what the server has up to its cursor.
 - The screens and the lists show what they should.
+- The device knows the time of the server after each answer.
 
 In the end all devices have to equal the server. `npm test` plays 24 schedules, and then
 more until every fate of an edit was reached. `VITE_SEEDS` sets the number and `VITE_SEED`
@@ -128,8 +129,9 @@ VITE_SEED=1000 VITE_SEEDS=500 npx vitest run test/schedule
 **Tabs.** The tests of `client/src/host` open several tabs in one process.
 `client/test/tabs.ts` replaces the worker, the disk and the server, and can drop a message
 between tabs. `client/test/canned.ts` takes the place of the core. The locks and the channel are
-those of Node. The tests cover the handover, a lost answer, a missed announcement, the
-refresh of a session and two builds at once. They do not cover the origin private file
+those of Node. `whole.test.ts` runs the host with the real core against the model server.
+The tests cover the handover, a lost answer, a missed announcement, the
+refresh of a session, a login, a full disk and two builds at once. They do not cover the origin private file
 system. The tests of a sign-out use a core that has one, and
 [the real core does not](DESIGN.md#what-the-client-does-not-do-yet).
 
@@ -681,6 +683,12 @@ and purge items and notes. Meanwhile these things happen:
 - Tabs close, open and take turns in front.
 - A device goes offline, one meets a server that answers `500` until an edit goes aside,
   and each gets `426` once.
+
+The proxy still answers the preflight of a device whose server is ill or that is too old.
+Otherwise a server that restarts could keep the edit from going aside. After a `426` the
+trial counts only a request that left the worker after the client said that it is too old.
+The pool of SQLite logs each file that another worker still holds. The trial expects this
+message and no other error of the console.
 
 Then the faults stop, and the trial waits until every tab has the last change.
 [`check.ts`](../client/trial/check.ts) compares the databases of the devices, the database

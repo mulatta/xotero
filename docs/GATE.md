@@ -78,8 +78,8 @@ seconds, of which 15 were the download and 12 the writing. The list opened again
 seconds. The copy took 0.5 GB of a quota of 41 GB, and the browser did not grant persistent
 storage. Memory was not measured.
 
-Not covered: Safari itself, and tabs of an old and a new version of the client together. Whether a hidden tab on a computer should keep the lock
-until another tab asks is decided with task 1202.
+Not covered: Safari itself, and tabs of an old and a new version of the client together. Task 1202 decided that a hidden tab
+on a computer [keeps the lock](DESIGN.md#one-owner-among-the-tabs) until a visible tab asks.
 
 ## 1103: annotations on PDF.js
 

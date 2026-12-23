@@ -141,7 +141,7 @@ Due before alpha:
 | The annotation trial rests on an interface of PDF.js that is not stable, and left out vertical text, text from right to left, scans, touch, changing, deleting and local storage | 1305 | A test at each update of PDF.js that covers them |
 | Tabs of an old and a new version of the client together were not tried | 1301 | A stale tab cannot write, and the outbox survives the migration |
 | A device cannot tell an order to delete its copy from an ended session | 1112, 1205 | A distinct answer, and a test of each case with unsent work |
-| Whether a hidden tab on a computer keeps the lock | 1202 | Decided there |
+| Whether a hidden tab on a computer keeps the lock | 1202 | Decided. It keeps the lock until a visible tab asks |
 
 Task 1110 settled the row on the time of the model check. Without the model of versions
 the check took 24 minutes in one run, on a machine that ran other builds at the time.

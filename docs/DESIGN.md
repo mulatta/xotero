@@ -1030,12 +1030,13 @@ an edit goes aside, all waiting edits that need it go with it. An edit that take
 of another one gets rows of its own, because it can name another parent.
 
 An edit becomes `applied` through its own outcome, through a page that names it as the
-version of a cell, or through a later edit that has it as its base and wrote. The last
-one does not tell the number, so the column stays empty until a page or a late answer
-names it.
+version of a cell, or through a later edit that has it as its base and wrote. An applied
+edit also proves the creations of its record and of the records that it names, unless the
+user gave up an earlier edit of the created record. A proof through another edit does not
+tell the number, so the column stays empty until a page or a late answer names it.
 
-An applied edit gives up its text once the newest copy is on the screen and has every
-cell of the edit, each at the number of the edit or a higher one. A purge of the record
+An applied edit gives up its text once the newest copy is on the screen and has a value for
+every cell of the edit, each at the number of the edit or a higher one. A purge of the record
 or a newer epoch on the screen ends the text too, and so does the loss of the library.
 
 ### Copies and lists
@@ -1043,7 +1044,8 @@ or a newer epoch on the screen ends the text too, and so does the loss of the li
 A copy of a library is the cells that the server sent, in `cell`, and three tables that
 derive from them and from the edits of the device. `entry` has one row for each record
 that a list can show, `member` the tags, collections and links, and `search` the text
-of an item in lowercase and without accents. `core/view.ts` writes the three in the
+of an item in lowercase and without accents. `member` keeps a link that was taken away, so
+that both items know its version. `core/view.ts` writes the three in the
 transaction of each change, so a list never merges anything when it is read.
 
 SQLite reads a page of changes through its JSON functions, with one statement for each
@@ -1059,15 +1061,17 @@ A second copy loads beside the one on the screen after a restore, and when an up
 of the client can read cells that the older build could not. It is shown when its
 cursor has reached the highest `head` that one of its pages named and, in the same
 epoch, the cursor of the older copy. A late page can name a lower `head` than an earlier
-one, and the second copy would then lack a value that the first one shows. The older
+one, and the second copy would then lack a value that the first one shows. When the second
+copy has reached the `head` and not its goal, the client asks for the changes after the goal.
+A `head` below that number means that the server went back, and it stops the library. The older
 copy is deleted in slices, so an edit waits for one slice at most.
 
 A load that begins while the device shows no library leaves out `member` and the order by
 title until its end, and commits several pages at once. The transaction that shows the
 copy fills in both. Every other load writes the lists with each page.
 
-The text of a large note comes from the user's own edit or from the older copy, if one
-of them has the version. Otherwise the client asks for it.
+The text of a large note comes from an edit of the user that wrote the version or was
+applied for an equal value, or from the older copy. Otherwise the client asks for it.
 
 `core/copy.ts` lists the kinds and cells that the client reads. A new cell of the
 server does not compile without a line there. Raise `READS` beside the list when you add
@@ -1084,7 +1088,10 @@ something that the answer depends on has changed.
 - `kept` holds the edits that wait for a decision of the user, each beside the present
   value of its cell. The cell of the record names them too.
 - `state` has the number of waiting edits and the days that the oldest edit without an
-  outcome has left. `soon` is true when these are 14 or fewer.
+  outcome has left. `soon` is true when these are 14 or fewer. The owner looks at this age
+  with each heartbeat, so a screen that stays open gets the warning too.
+- A hidden library answers with nothing. Its edits stay in `kept` or in the number of
+  waiting ones.
 - A list reads the ids of its records once, in order, and then the rows of its window.
   The owner keeps the order of the last four lists. While records change, it computes an
   order again at most twice a second.
@@ -1102,11 +1109,11 @@ uploads have one lane each.
 
 | Answer | What the lane does |
 | --- | --- |
-| `400`, `413`, or `500` for the third time in a row, to edits | It sends the commands of the failed request one at a time. The one that fails alone goes aside, with `500` after three more in a row |
+| `400`, `413`, or `500` for the third time in a row, to edits | It sends the commands of the failed request one at a time. The one that fails alone goes aside, with `500` after three more in a row. The count belongs to the first command of the request, and any other failure ends the row |
 | `502`, `503`, `504`, no answer or an unreadable one | It repeats the request after a wait. The wait doubles, from at most 2 seconds to at most 60, unless `Retry-After` asks for more |
-| `401` | One refresh of the session for all lanes. If the server refuses it, the sync stops and the edits stay |
+| `401` | One refresh of the session for all lanes. If the server refuses it, the sync stops and the edits stay. `login` in `host/tab.ts` gives a new session to the open client and starts the lanes again. It refuses the tokens of another account |
 | `403` | It waits for a minute and asks for the list of the libraries |
-| `404` for commands or changes | The lanes of the library stop until the next list. The list opens the library again, or the device loses it and keeps the texts that the server did not take |
+| `404` for commands or changes | The lanes of the library stop until the next list, and its screens are empty until then. The list opens the library again, or the device loses it and keeps the texts that the server did not take |
 | `409` | It asks for the list of the libraries, which names the new epoch |
 | `426` | All lanes stop, and `state` says that the client is too old |
 
@@ -1122,8 +1129,12 @@ The time of the server comes from `Date` of the three routes of a library.
 The device stores it again only when it is more than a second away from the stored
 one, because `Date` counts whole seconds and each new value costs a commit.
 A save in a library whose first page has not arrived waits for that page,
-because the id of the edit needs this time. The later saves of the same tab wait
-behind it.
+because the id of the edit needs this time. The later saves of the same tab in this
+library wait behind it. Saves in other libraries do not.
+
+The device compares `Date` with the middle of the request, which it measures on a clock that
+nobody corrects. A request to the API ends after 5 minutes. A refresh and the first list of a
+login end after 30 seconds, because everything else waits for them.
 
 ### One owner among the tabs
 
@@ -1137,12 +1148,17 @@ The owner counts the changes that it announces, and repeats the count every five
 seconds. A tab that sees another count than the last one asks its questions again.
 
 A visible tab gets the database from a hidden one. A hidden tab on a computer keeps it and
-goes on with the sync until a visible tab asks. A tab on a phone gives it up as soon as it
-is hidden, because the phone can stop the tab while it holds the lock. The next owner
-sends the outbox again.
+goes on with the sync until a visible tab asks. A tab on a phone gives it up when it is
+hidden, because the phone can stop the tab while it holds the lock. It first waits until the
+saves that were called before are stored, for at most 5 seconds. An owner that gives the
+database up stops its requests. It waits only for the answer to a refresh, for at most 5
+seconds, and stores it, because the old refresh token is used up. The next owner sends the
+outbox again.
 
 When tabs of two builds are open, the tab whose page began later wins. The older tab
-gives the database up, and its `state` says that it is too old.
+gives the database up, and its `state` says that it is too old. A save of the older tab
+that has no answer yet goes to the new owner. This owner looks for the ids of its edits and
+answers `saved` when it has them and `another build` when it does not.
 
 Each message names the life of the database, a random id that is made with it. An
 edit that is repeated after the database was deleted does not reach the next one.
@@ -1157,9 +1173,16 @@ SQLite deletes its whole directory by default when it cannot open one of its fil
 option `preserveOnInitFailure` turns that off. An I/O error and a full disk look the
 same to the client, so a save that meets either one answers `disk full`.
 
+An owner that cannot write opens the database for reading, answers questions and tries to
+write again every 5 seconds. Until then it announces itself with a random number between two
+terms, so no two owners look the same. While its disk is full, a hidden owner keeps the
+database. Firefox opens no file on a disk without any room. A worker that meets this answers
+saves with `disk full` and tries to open the database again.
+
 Without "Remember this device" each tab has a database and files in memory and takes
 no lock. `saved` in `state` is then true only when no edit and no file waits for the
-server or for a decision of the user.
+server or for a decision of the user. It turns false in the tab when `edit` is called, and
+stays so until the owner has answered a later question.
 
 ### What the client does not do yet
 
