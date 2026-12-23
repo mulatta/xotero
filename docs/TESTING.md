@@ -47,11 +47,8 @@ this check in one of two places:
 A changed limit stops only at the first place, because a limit is a value and not
 a type.
 
-The tests of the local database run on SQLite in memory in Node, with the driver in
-`client/test/driver.ts`. Its `killAfter` stops the database at a chosen statement, as
-a killed browser does. A test for each constraint and trigger of
-`client/src/core/schema.ts` tries the write that it refuses, and each step that it
-allows. No test opens a database in a browser.
+[The client without a browser](#the-client-without-a-browser) says what the Vitest tests
+cover.
 
 The check does not compare what a handler sends with the type of its route. These
 changes of the server pass it:
@@ -88,6 +85,53 @@ advisory that is newer than the pin.
 For a documentation change, check changed paths, links and flake output names
 against source. Cite the check results for the revision
 that supports each runtime claim.
+
+#### The client without a browser
+
+`npm test` in `client/` runs these tests in Node, and `checks.x86_64-linux.client` runs
+them too. None of them opens a database in a browser or asks the real server. The
+[fault trial](#the-client-against-faults-in-a-browser) does both.
+
+**The local database.** The tests run on SQLite in memory, with the driver in
+`client/test/driver.ts`. Its `killAfter` stops the database at a chosen statement, as a
+killed browser does. A test for each constraint and trigger of
+`client/src/core/schema.ts` tries the write that it refuses, and each step that it allows.
+
+**The rules.** The modules of `client/src/core` have their tests beside them. The table of the
+[rules of the sync model](#the-sync-model-against-the-server) names a test there for each
+rule of the client. `log.test.ts` kills the owner at each statement of a save and expects
+the state from before. `copy.test.ts` plays twelve random orders of pages, edits, answers
+and reloads, and compares the lists after each step with lists that it computes from
+nothing. It and `read.test.ts` read the query plans and fail on a scan that they do not expect.
+
+**Schedules against a model server.** `client/test/server.ts` is a small server in memory
+that decides commands as [API.md](API.md#how-a-command-is-decided) says. `server.test.ts`
+plays traces of `integration/tests/traces.rs` on it, so a difference between the two servers
+shows. `client/test/schedule.ts` runs two devices of two accounts against it, in a random
+order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
+statement, cuts pages short, moves the clocks and restores the server. After each step it
+checks these points:
+
+- No saved edit is gone, and the list of kept edits is complete.
+- The server decided no edit before one that it builds on.
+- The copy holds what the server has up to its cursor.
+- The screens and the lists show what they should.
+
+In the end all devices have to equal the server. `npm test` plays 24 schedules, and then
+more until every fate of an edit was reached. `VITE_SEEDS` sets the number and `VITE_SEED`
+the first one:
+
+```sh
+VITE_SEED=1000 VITE_SEEDS=500 npx vitest run test/schedule
+```
+
+**Tabs.** The tests of `client/src/host` open several tabs in one process.
+`client/test/tabs.ts` replaces the worker, the disk and the server, and can drop a message
+between tabs. `client/test/canned.ts` takes the place of the core. The locks and the channel are
+those of Node. The tests cover the handover, a lost answer, a missed announcement, the
+refresh of a session and two builds at once. They do not cover the origin private file
+system. The tests of a sign-out use a core that has one, and
+[the real core does not](DESIGN.md#what-the-client-does-not-do-yet).
 
 ### Tier 1. x86_64-linux sandbox and NixOS integration
 
@@ -218,13 +262,13 @@ The test files under `integration/tests/` cover these API areas:
   extension that a superuser created before the baseline, and a saturated
   pool
 
-A change to a file in `integration/tests/` rebuilds this check. So does a
-change of `spec/sync.qnt` or `spec/sync_test.qnt`, which `rules.rs` reads when
-it is compiled, and of `spec/uploads.qnt` or `spec/uploads_test.qnt`, which
-`upload_rules.rs` reads. The server package and the VM checks keep their
-derivations. `permissions.rs` reads
-`docs/adr/1005-accounts-and-devices.md` and `routes.rs` reads `docs/API.md`
-in the same way, so a change of either rebuilds this check too.
+A change to a file in `integration/tests/` rebuilds this check. So does a change of
+`spec/sync.qnt`, of `spec/sync_test.qnt` or of a test file in `client/src/core` that
+`rules.rs` names, because `rules.rs` reads them when it is compiled, and of
+`spec/uploads.qnt` or `spec/uploads_test.qnt`, which `upload_rules.rs` reads. The server
+package and the VM checks keep their derivations. `permissions.rs` reads
+`docs/adr/1005-accounts-and-devices.md` and `routes.rs` reads `docs/API.md` in the same way,
+so a change of either rebuilds this check too.
 
 ##### The table of routes and the permissions
 
@@ -343,15 +387,18 @@ The decision, the parser and the builder of a page also have unit tests in
 together. Its type `Rules` has one field for each rule, so that a variant of
 the model can switch one rule off. `rules.rs` holds a table with every field.
 A rule of the server names the integration tests that are there to fail when
-the server drops the rule. A rule of the client is marked as such and waits
-for task 1202. The table has 21 rules of the server and 31 of the client.
+the server drops the rule. A rule of the client names tests of
+`client/src/core` in the same way, by their file, their group and their title. The
+table has 21 rules of the server and 31 of the client.
 
 A test in `rules.rs` reads the type `Rules` from the spec. It fails when the
 spec has a rule that the table lacks, when the table has a rule that the spec
-lacks, and when a rule of the server names no test. The table names each test
-as a function, so the crate does not compile when a named test is gone.
-Nothing in the repository removes a rule from the server to prove that the
-named tests fail.
+lacks, and when a rule names no test. The table names each test of the server
+as a function, so the crate does not compile when a named test is gone. A second
+test looks for each test of the client in its file. It fails when one was renamed, moved to
+another group, skipped or deleted. `checks.x86_64-linux.client` runs the tests that it finds.
+Nothing in the repository removes a rule from the server or from the client to
+prove that the named tests fail.
 
 `traces.rs` replays the traces of
 [`spec/sync_test.qnt`](../spec/sync_test.qnt) against the server. Each test
@@ -613,6 +660,105 @@ The output holds a screenshot of each state in both widths.
 nix build -L .#checks.x86_64-linux.account-page
 ```
 
+#### The client against faults in a browser
+
+`checks.x86_64-linux.client-faults-chromium` and `client-faults-firefox` run the client in a
+real browser against the packaged server and PostgreSQL, in the sandbox without a VM.
+[`run.ts`](../client/trial/run.ts) starts them and drives the browsers with Playwright. Each
+check plays the seeds 1 and 2. A seed fixes the choices of the harness. The times at which a
+browser or the server answers stay free, so two runs of one seed differ.
+
+Two accounts share a group. The first has two devices and the second has one, and each device
+has two tabs with three editors each. The clock of one device is three days ahead. The
+editors change titles, dates, tags, the trash and notes, some of them above 64 KiB. They create
+and purge items and notes. Meanwhile these things happen:
+
+- A proxy in front of each device loses, repeats and delays requests and answers, answers
+  `413`, `500` and `503`, and cuts pages short. Some of the `500` come after the server
+  applied the request.
+- The server and PostgreSQL are killed and started again.
+- Each browser is killed right after it reported an edit as saved.
+- Tabs close, open and take turns in front.
+- A device goes offline, one meets a server that answers `500` until an edit goes aside,
+  and each gets `426` once.
+
+Then the faults stop, and the trial waits until every tab has the last change.
+[`check.ts`](../client/trial/check.ts) compares the databases of the devices, the database
+of the server and the requests that passed the proxy:
+
+- Every edit that was reported as saved was applied, was replaced by a later edit of its
+  device, was refused and still has its text, or was dismissed by the user.
+- No command was decided twice, and device and server agree on each outcome.
+- No write replaced a value that its user had not seen.
+- The cells, `entry` and `member` of each device equal the server, and SQLite finds its
+  file sound.
+
+A fourth device signs in without "Remember this device". The trial checks that an edit there
+counts as saved only once the server has it, and that the storage of the browser stays empty.
+
+`client-faults-variants` proves that the trial can fail. It breaks the server in two ways, in
+Chromium. One server forgets the outcomes, and the trial has to find a command that was decided
+twice. The other one ignores the base of a command, and the trial has to find a value that was
+overwritten unseen. The check fails when the trial finds nothing. `check.test.ts` also gives
+`check.ts` end states made by hand with one fault each.
+
+The trial does not notice every rule that a client drops. It passed with a client that
+ignores the proof through the feed, with one that ignores the proof through a later edit,
+and with one that does not check where a page begins. The [tests in
+Node](#the-client-without-a-browser) hold these rules.
+
+These cases are not covered:
+
+- files, a sign-out and an order to delete a copy, which
+  [the client does not have yet](DESIGN.md#what-the-client-does-not-do-yet)
+- a restore of the server and a new epoch, which only the schedules in Node play
+- collections, links, moves, attachments and annotations
+- the table `search`
+- a power cut. The trial kills processes, and PostgreSQL runs with `fsync=off`
+- Safari and phones
+
+```sh
+nix build -L .#checks.x86_64-linux.client-faults-firefox
+```
+
+To play another seed by hand, enter the dev shell in the root of the repository and run:
+
+```sh
+driver=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#playwright-driver)
+browsers=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#playwright-driver.browsers)
+xotero=$(nix build --no-link --print-out-paths .#xotero)
+export PLAYWRIGHT_DRIVER=$driver PLAYWRIGHT_BROWSERS_PATH=$browsers PATH=$xotero/bin:$PATH
+cd client
+npm ci
+node trial/run.ts --browser=firefox --seed=7 --out=/tmp/trial
+```
+
+`--seed` can be given several times, and the seeds then run at once. `--seconds` sets how
+long the faults last, and `--variant` takes `forgets outcomes` or `checks no base`. The
+folder of `--out` gets the events, the errors of the pages, the logs of the servers and the
+end state in `end.json`.
+
+#### The first load of a large library
+
+[`client/trial/load.ts`](../client/trial/load.ts) measures the client with 100,000 items, in
+a new browser profile for each run. It is no check, because a time in the sandbox of a
+shared machine says little. It takes the variables `PLAYWRIGHT_DRIVER` and
+`PLAYWRIGHT_BROWSERS_PATH` from above:
+
+```sh
+node trial/load.ts --browser=firefox --runs=10
+```
+
+It makes the library from a fixed seed and serves its pages itself, without xotero and
+PostgreSQL. It measures the first load, the memory that the browser adds, the stored bytes,
+and the time to open the database and list the first items after a restart of the browser.
+Then it asks for other orders, a search, the unfiled items and the tags. For each it prints
+the median, the lowest and the highest value. The first four have the limits of the
+[gate](ROADMAP.md#gate-prototype), and the program ends with status 1 when a run is over one
+of them.
+
+The program does not measure the server, a slow network or edits during the load.
+
 #### NixOS VM checks
 
 A VM check covers behavior that only a deployment shows:
@@ -733,6 +879,9 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.backend-only-closure`
 - `checks.x86_64-linux.client`
 - `checks.x86_64-linux.client-dependencies`
+- `checks.x86_64-linux.client-faults-chromium`
+- `checks.x86_64-linux.client-faults-firefox`
+- `checks.x86_64-linux.client-faults-variants`
 - `checks.x86_64-linux.clippy`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.integration`

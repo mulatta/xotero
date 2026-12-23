@@ -895,9 +895,11 @@ an operator runs the bucket tests against another server.
 ## Client
 
 `client/` holds a TypeScript package that Vite builds into static files. The
-flake output `xotero-client` contains them. The package has no screens and no sync.
-It has the types of the API, one function that calls a route, and the local
-database that the sync will use.
+flake output `xotero-client` contains them. The package has the types of the API, a
+local database, and the sync that fills the database and sends the edits of the user.
+It has no screens. The built page does not start the sync, and only tests and trials
+call `open` in `client/src/host/tab.ts`. The last part of this chapter says
+[what else is missing](#what-the-client-does-not-do-yet).
 
 ### Types from the server
 
@@ -975,14 +977,199 @@ change of the command, a step between two states that does not exist, a sent edi
 that is replaced, and the loss of the text of an edit that is waiting, put aside,
 expired or refused.
 
-`client/src/core` touches no network, clock or browser. It is a TypeScript project
+`client/src/core` holds the rules of the sync as synchronous functions on the
+database. It touches no network, clock or browser. It is a TypeScript project
 without the types of the browser, and the linter refuses `Date` and `Math.random`
-in it. Its callers pass the time and the random numbers. `client/src/imports.test.ts`
-holds the table of the imports that each module may have.
+in it. Its callers pass the time and the random numbers. `client/src/host` runs
+these functions in a browser.
 
-`schema`, `db`, `ids` and `session` work, and so does the driver in
-`client/src/host/sqlite.ts`. The other modules of `core` and `host` have their types,
-and their functions throw.
+| Module | Purpose |
+| --- | --- |
+| `core/schema.ts`, `core/db.ts`, `core/ids.ts` | The tables, the transaction and the ids |
+| `core/command.ts` | One row for each command, with its record, its cell, its values and the records that it names. The limits of a command and the digest of a purge |
+| `core/time.ts` | Ids in the time of the server |
+| `core/log.ts` | The edits |
+| `core/copy.ts`, `core/view.ts` | The copies of the libraries, and the lists that derive from them |
+| `core/read.ts` | The questions of the screens |
+| `core/sync.ts`, `core/session.ts` | The next request, what an answer changes, and the tokens |
+| `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
+| `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
+
+`client/src/imports.test.ts` holds the table of the imports that each module may have.
+
+### The log of edits
+
+[API-NEXT.md](API-NEXT.md#what-the-client-keeps) says what a client may do with an edit.
+`core/log.ts` does it, and each edit is in one of these states:
+
+| State | Meaning | Its text |
+| --- | --- | --- |
+| `waiting` | It is in the outbox, sent or not | Stays |
+| `aside` | It failed alone, or it builds on one that did | Stays |
+| `applied` | The server has it | Stays until the copy on the screen covers it |
+| `expired` | The server no longer decides it | Stays |
+| `refused` | The server refused it, or this device did | Stays |
+| `replaced` | A later edit took its place before it was sent | Goes |
+| `dismissed` | The user gave it up | Goes |
+
+The id and the state stay for the life of the database. A tab that repeats an edit
+hears what became of it, and nothing is stored twice.
+
+One save is one transaction. An item that is created with three tags is stored as a
+whole or not at all. An edit that breaks a rule of the server is not stored, and the
+save names the rule. Text with half of a surrogate pair counts as such an edit,
+because the server would answer the whole request with `400`.
+
+The device refuses an edit by itself when it knows of the conflict: the base is not
+the last waiting edit of the cell, the base was replaced or put aside, or a purge of
+the record waits. The text is then kept as for any other conflict.
+
+The table `need` names the edits without an outcome that a new edit builds on: its base,
+the versions that a purge names, and the creations of the records in the command. When
+an edit goes aside, all waiting edits that need it go with it. An edit that takes the place
+of another one gets rows of its own, because it can name another parent.
+
+An edit becomes `applied` through its own outcome, through a page that names it as the
+version of a cell, or through a later edit that has it as its base and wrote. The last
+one does not tell the number, so the column stays empty until a page or a late answer
+names it.
+
+An applied edit gives up its text once the newest copy is on the screen and has every
+cell of the edit, each at the number of the edit or a higher one. A purge of the record
+or a newer epoch on the screen ends the text too, and so does the loss of the library.
+
+### Copies and lists
+
+A copy of a library is the cells that the server sent, in `cell`, and three tables that
+derive from them and from the edits of the device. `entry` has one row for each record
+that a list can show, `member` the tags, collections and links, and `search` the text
+of an item in lowercase and without accents. `core/view.ts` writes the three in the
+transaction of each change, so a list never merges anything when it is read.
+
+SQLite reads a page of changes through its JSON functions, with one statement for each
+table. A page goes in with its cursor or not at all. A page of another epoch, or one
+that does not begin at the cursor, changes nothing.
+
+The device numbers the epochs in the order in which it met them. An applied value of
+the user shows on a copy while its epoch and number are above those of the cell in the
+copy. A waiting edit shows above every applied value. When the copy has the record as
+purged, neither shows.
+
+A second copy loads beside the one on the screen after a restore, and when an update
+of the client can read cells that the older build could not. It is shown when its
+cursor has reached the highest `head` that one of its pages named and, in the same
+epoch, the cursor of the older copy. A late page can name a lower `head` than an earlier
+one, and the second copy would then lack a value that the first one shows. The older
+copy is deleted in slices, so an edit waits for one slice at most.
+
+A load that begins while the device shows no library leaves out `member` and the order by
+title until its end, and commits several pages at once. The transaction that shows the
+copy fills in both. Every other load writes the lists with each page.
+
+The text of a large note comes from the user's own edit or from the older copy, if one
+of them has the version. Otherwise the client asks for it.
+
+`core/copy.ts` lists the kinds and cells that the client reads. A new cell of the
+server does not compile without a line there. Raise `READS` beside the list when you add
+the line, so that a device that already holds the cell loads the library again.
+
+### What a screen reads
+
+A screen asks a question of `core/read.ts` and gets a typed answer: `state`, `libraries`,
+`list`, `record`, `collections`, `tags` or `kept`. `watch` in `host/tab.ts` asks again when
+something that the answer depends on has changed.
+
+- A cell comes with its base, and an editor gives this base back with the edit. The text
+  of a large note that has not arrived has no base, so the compiler refuses to edit it.
+- `kept` holds the edits that wait for a decision of the user, each beside the present
+  value of its cell. The cell of the record names them too.
+- `state` has the number of waiting edits and the days that the oldest edit without an
+  outcome has left. `soon` is true when these are 14 or fewer.
+- A list reads the ids of its records once, in order, and then the rows of its window.
+  The owner keeps the order of the last four lists. While records change, it computes an
+  order again at most twice a second.
+- A search looks at the title, the creators, the publication, the date, the identifiers and the
+  tags. It does not look at abstracts, notes or files.
+- A collection is shown while neither it nor one above it is in the trash.
+
+### The lanes of the sync
+
+In `core/sync.ts`, `next` chooses the next request of a lane, and `learn` stores what the
+answer changes. `next` records that an edit was sent before the request leaves. A lane has
+one request at a time. Each open library has four lanes: for the outbox, for edits put
+aside, for changes and for the texts of large notes. The list of the libraries and the
+uploads have one lane each.
+
+| Answer | What the lane does |
+| --- | --- |
+| `400`, `413`, or `500` for the third time in a row, to edits | It sends the commands of the failed request one at a time. The one that fails alone goes aside, with `500` after three more in a row |
+| `502`, `503`, `504`, no answer or an unreadable one | It repeats the request after a wait. The wait doubles, from at most 2 seconds to at most 60, unless `Retry-After` asks for more |
+| `401` | One refresh of the session for all lanes. If the server refuses it, the sync stops and the edits stay |
+| `403` | It waits for a minute and asks for the list of the libraries |
+| `404` for commands or changes | The lanes of the library stop until the next list. The list opens the library again, or the device loses it and keeps the texts that the server did not take |
+| `409` | It asks for the list of the libraries, which names the new epoch |
+| `426` | All lanes stop, and `state` says that the client is too old |
+
+An edit put aside after `500` is tried again after a minute, and the wait doubles up to an
+hour. After `400` or `413` it is tried once a day. A new build of the client tries all of
+them at once.
+
+The device asks for the list of the libraries at the start, when it comes online and 30
+seconds after the last answer. The list decides which epoch is new. `learn` therefore takes
+only the answer to the last request for the list, and takes it once.
+
+The time of the server comes from `Date` of the three routes of a library.
+A save in a library whose first page has not arrived waits for that page,
+because the id of the edit needs this time. The later saves of the same tab wait
+behind it.
+
+### One owner among the tabs
+
+Each tab starts a worker, `client/src/host/owner.ts`. The worker that holds the web lock
+`xotero:<account>` owns the database and the sync. The tabs send their questions and
+edits to it over a `BroadcastChannel` with the name of the lock. A tab repeats each one every
+second, and at each new owner, until its answer comes. The id of an edit makes the
+repeat harmless.
+
+The owner counts the changes that it announces, and repeats the count every five
+seconds. A tab that sees another count than the last one asks its questions again.
+
+A visible tab gets the database from a hidden one. A hidden tab on a computer keeps it and
+goes on with the sync until a visible tab asks. A tab on a phone gives it up as soon as it
+is hidden, because the phone can stop the tab while it holds the lock. The next owner
+sends the outbox again.
+
+When tabs of two builds are open, the tab whose page began later wins. The older tab
+gives the database up, and its `state` says that it is too old.
+
+Each message names the life of the database, a random id that is made with it. An
+edit that is repeated after the database was deleted does not reach the next one.
+
+### The disk
+
+`client/src/host/disk.ts` keeps the database and the files of an account in one
+directory of the origin private file system. It writes the bytes of a file to the disk
+and reads them back before a row may name them.
+
+SQLite deletes its whole directory by default when it cannot open one of its files. The
+option `preserveOnInitFailure` turns that off. An I/O error and a full disk look the
+same to the client, so a save that meets either one answers `disk full`.
+
+Without "Remember this device" each tab has a database and files in memory and takes
+no lock. `saved` in `state` is then true only when no edit and no file waits for the
+server or for a decision of the user.
+
+### What the client does not do yet
+
+- **Files.** `attach` stores the bytes and then fails, and the lane of the uploads sends
+  nothing. `core/upload.ts` has the types only. This is task 1204.
+- **Sign-out and the order to delete a copy.** `losses` and `leave` in `core/session.ts`
+  throw. A device that gets `401` with `delete_copy` keeps its copy. This is task 1205.
+- **An older schema.** The database has one schema so far, so nothing has been migrated.
+  This is task 1206.
+
+[TASK.md](TASK.md#phase-2-client-core) has the order of these tasks. The
+[tests of the client](TESTING.md#the-client-without-a-browser) say what proves the rest.
 
 ## Migrations
 

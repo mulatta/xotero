@@ -431,8 +431,11 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
 
 `GET /v1/libraries` answers with the epoch of the server once, and with `head` and the
 permission for each library of the account. The client asks when it starts, when it
-comes online and at an interval. A stream that announces a new `head` can come later,
-and nothing may depend on it.
+comes online and 30 seconds after the last answer, because nothing else tells it of a
+change that another device made. A stream that announces a new `head` can come later,
+and nothing may depend on it. The client does not learn an answer to a request that it
+gave up. Such an answer can name the epoch from before a restore, and a device that never
+saw that epoch cannot tell it from a new one.
 
 ## A new epoch
 
@@ -450,7 +453,8 @@ reads it from `GET /v1/libraries`. A client does this:
 2. It loads the library from 0 into a second copy. It shows the first copy with
    its own edits until a page of the second ends at the `head` that the page names.
    A page leaves out a cell that changed again later, so a second copy that ends below
-   that `head` can lack a value that the first copy shows.
+   that `head` can lack a value that the first copy shows. A page that arrives late can
+   name a lower `head` than an earlier one, so the highest one counts.
 3. It sends its outbox. The user can edit during all of this.
 
 A client whose cursor is above `head` in the same epoch has met a restore
@@ -568,7 +572,8 @@ its listening socket as file descriptor 3 itself.
 When a library answers `404`, the client hides its copy and deletes it once
 `GET /v1/libraries` no longer lists the library. It keeps the texts of all
 commands without an outcome, sent or not, all refused texts and all files that were
-not attached yet, until the user dismisses them.
+not attached yet, until the user dismisses them. A `404` for the text of a note hides
+nothing, because it can mean that the note was purged.
 
 ## Open questions
 
