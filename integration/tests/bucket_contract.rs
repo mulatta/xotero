@@ -10,7 +10,7 @@ use s3::serde_types::HeadObjectResult;
 use tokio::time::sleep;
 
 use crate::support::s3::Bucket;
-use crate::support::services::{Services, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY};
+use crate::support::services::{bucket_name, s3_access_key, s3_region, s3_secret_key, Services};
 
 const BODY: &[u8] = b"attachment body A";
 const BODY_MD5: &str = "WySG+9NP2m8W7QA98A0YZw==";
@@ -18,6 +18,7 @@ const OTHER: &[u8; BODY.len()] = b"attachment body B";
 const OTHER_MD5: &str = "SR7SVXD2Fw11ZcBfQhoVRw==";
 const BODY_SHA256: &str = "iPATGQF/+YLDmpcSwN1nzZ94zNC8dLSVfZVSFHQjzKs=";
 const OTHER_SHA256: &str = "CbyHhPx0jC67jAa+bO3wbj0KrhgZrQEDJnwDEaMlsaY=";
+const EMPTY_SHA256: &str = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 const SHA256_FIELD: &str = "x-amz-checksum-sha256";
 const KEY: &str = "object";
 const BOUNDARY: &str = "bucket-contract";
@@ -30,28 +31,46 @@ struct Upload {
 
 impl Upload {
     async fn new(case: &str, ttl: u64) -> Self {
-        Self::with_digest(case, ttl, "Content-MD5", BODY_MD5).await
+        Self::with_digest(case, ttl, SHA256_FIELD, BODY_SHA256).await
     }
 
     async fn sha256(case: &str) -> Self {
-        Self::with_digest(case, 300, SHA256_FIELD, BODY_SHA256).await
+        Self::new(case, 300).await
+    }
+
+    async fn md5(case: &str) -> Self {
+        Self::with_digest(case, 300, "Content-MD5", BODY_MD5).await
+    }
+
+    async fn empty(case: &str) -> Self {
+        Self::sized(case, 300, SHA256_FIELD, EMPTY_SHA256, 0).await
     }
 
     async fn with_digest(case: &str, ttl: u64, field: &str, digest: &str) -> Self {
+        let size = u32::try_from(BODY.len()).unwrap();
+        Self::sized(case, ttl, field, digest, size).await
+    }
+
+    async fn sized(case: &str, ttl: u64, field: &str, digest: &str, size: u32) -> Self {
         let endpoint = Services::shared().await.s3_endpoint();
-        let name = format!("bucket-contract-{case}");
+        let name = bucket_name(&format!("bucket-contract-{case}"));
         let bucket = Bucket::new(endpoint, &name);
         bucket.create().await;
         let region = s3::Region::Custom {
-            region: S3_REGION.into(),
+            region: s3_region(),
             endpoint: endpoint.into(),
         };
-        let creds =
-            Credentials::new(Some(S3_ACCESS_KEY), Some(S3_SECRET_KEY), None, None, None).unwrap();
+        let creds = Credentials::new(
+            Some(&s3_access_key()),
+            Some(&s3_secret_key()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let sdk = s3::Bucket::new(&name, region, creds)
             .unwrap()
             .with_path_style();
-        let size = u32::try_from(BODY.len()).unwrap();
         let expiry = Rfc3339OffsetDateTime(s3::utils::now_utc() + Duration::from_secs(ttl));
         let policy = s3::PostPolicy::new(expiry)
             .condition(Field::Key, Value::Exact(KEY.into()))
@@ -140,7 +159,7 @@ impl Upload {
 
 #[tokio::test]
 async fn matching_body_is_stored_with_its_size_and_md5_etag() {
-    let upload = Upload::new("match", 300).await;
+    let upload = Upload::md5("match").await;
     assert_eq!(upload.send(BODY).await, StatusCode::CREATED);
     upload.assert_stored().await;
 
@@ -154,7 +173,7 @@ async fn matching_body_is_stored_with_its_size_and_md5_etag() {
 
 #[tokio::test]
 async fn wrong_body_md5_is_rejected_without_storing() {
-    let upload = Upload::new("wrong-body", 300).await;
+    let upload = Upload::md5("wrong-body").await;
     let status = upload.send(OTHER).await;
     assert!(status.is_client_error(), "{status}");
     assert!(!upload.bucket.contains(KEY).await);
@@ -162,7 +181,7 @@ async fn wrong_body_md5_is_rejected_without_storing() {
 
 #[tokio::test]
 async fn md5_field_different_from_policy_is_rejected_without_storing() {
-    let mut upload = Upload::new("wrong-field", 300).await;
+    let mut upload = Upload::md5("wrong-field").await;
     upload
         .post
         .fields
@@ -174,7 +193,7 @@ async fn md5_field_different_from_policy_is_rejected_without_storing() {
 
 #[tokio::test]
 async fn missing_md5_field_is_rejected_without_storing() {
-    let mut upload = Upload::new("missing-field", 300).await;
+    let mut upload = Upload::md5("missing-field").await;
     upload.post.fields.remove("Content-MD5").unwrap();
     let status = upload.send(BODY).await;
     assert!(status.is_client_error(), "{status}");
@@ -310,4 +329,16 @@ async fn missing_sha256_field_is_answered_as_an_unknown_access_key() {
         answer.contains("<Code>InvalidAccessKeyId</Code>"),
         "{answer}"
     );
+}
+
+#[tokio::test]
+async fn an_empty_body_is_answered_as_unexpected_content_without_storing() {
+    let upload = Upload::empty("sha256-empty").await;
+    let (status, answer) = upload.send_for_answer(b"").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(
+        answer.contains("<Code>UnexpectedContent</Code>"),
+        "{answer}"
+    );
+    assert!(!upload.bucket.contains(KEY).await);
 }

@@ -5,9 +5,13 @@ use s3::{Bucket, Region};
 
 pub use s3::error::S3Error;
 
+use crate::domain::Digest;
+
 pub const UPLOAD_POLICY_SECONDS: u32 = 300;
 pub const UPLOAD_BODY_SECONDS: u32 = 3300;
 pub const UPLOAD_SETTLE_MARGIN_SECONDS: u32 = 60;
+pub const UPLOAD_KEEP_SECONDS: u32 = 7 * 86_400;
+pub const DOWNLOAD_URL_SECONDS: u32 = 300;
 pub const DELETE_URL_SECONDS: u32 = 10;
 const BUCKET_LOCK_WAIT_SECONDS: u32 = 5;
 const BUCKET_DRIVE_OPERATION_SECONDS: u32 = 30;
@@ -15,6 +19,12 @@ const CLOCK_DIFFERENCE_SECONDS: u32 = 5;
 pub const DELETE_MARGIN_SECONDS: u32 =
     BUCKET_LOCK_WAIT_SECONDS + BUCKET_DRIVE_OPERATION_SECONDS + CLOCK_DIFFERENCE_SECONDS;
 const ERROR_DOCUMENT_BYTES: usize = 8192;
+const CHECKSUM: &str = "x-amz-checksum-sha256";
+
+pub struct Form {
+    pub url: String,
+    pub fields: Vec<(String, String)>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteAnswer {
@@ -46,6 +56,7 @@ pub struct Config {
 
 pub struct Storage {
     bucket: Box<Bucket>,
+    heads: Box<Bucket>,
     deletes: reqwest::Client,
 }
 
@@ -67,8 +78,11 @@ impl Storage {
         if cfg.path_style {
             bucket = bucket.with_path_style();
         }
+        let mut heads = bucket.clone();
+        heads.add_header("x-amz-checksum-mode", "ENABLED");
         Ok(Storage {
             bucket,
+            heads,
             deletes: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -82,6 +96,62 @@ impl Storage {
             .list_page(String::new(), None, None, None, Some(1))
             .await
             .is_ok_and(|(_, status)| status == 200)
+    }
+
+    pub async fn sign_upload(
+        &self,
+        digest: &Digest,
+        size: u32,
+        expires: time::OffsetDateTime,
+    ) -> Result<Form, S3Error> {
+        use s3::creds::Rfc3339OffsetDateTime;
+        use s3::post_policy::{PostPolicyField as Field, PostPolicyValue as Value};
+
+        let policy = s3::PostPolicy::new(Rfc3339OffsetDateTime(expires))
+            .condition(Field::Key, Value::Exact(digest.key().into()))?
+            .condition(
+                Field::Custom(CHECKSUM.into()),
+                Value::Exact(digest.base64().into()),
+            )?
+            .condition(Field::ContentLengthRange, Value::Range(size, size))?
+            .condition(Field::SuccessActionStatus, Value::Exact("201".into()))?;
+        let post = self.bucket.presign_post(policy).await?;
+        let mut fields: Vec<_> = post.fields.into_iter().collect();
+        fields.sort();
+        Ok(Form {
+            url: post.url,
+            fields,
+        })
+    }
+
+    pub async fn holds(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
+        use s3::command::Command;
+        use s3::request::{tokio_backend::ReqwestRequest, Request};
+
+        let request = ReqwestRequest::new(&self.heads, digest.key(), Command::HeadObject).await?;
+        let (headers, status) = request.response_header().await?;
+        let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        match status {
+            200 => Ok(header("content-length") == Some(size.to_string().as_str())
+                && header(CHECKSUM) == Some(digest.base64().as_str())),
+            404 => Ok(false),
+            status => Err(S3Error::HttpFailWithBody(
+                status,
+                "head of an upload failed".into(),
+            )),
+        }
+    }
+
+    pub async fn sign_download(&self, key: &str, content_type: &str) -> Result<String, S3Error> {
+        let query = [
+            ("response-content-disposition", "attachment"),
+            ("response-content-type", content_type),
+            ("response-cache-control", "no-store"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        self.bucket
+            .presign_get(key, DOWNLOAD_URL_SECONDS, Some(query.into()))
+            .await
     }
 
     pub async fn sign_delete(&self, key: &str) -> Result<String, S3Error> {

@@ -517,6 +517,10 @@ pub(crate) async fn log_and_auth(
         MAX_PUBLIC_BODY
     } else if writer.is_some() && path.ends_with("/commands") {
         crate::sync::model::MAX_BODY
+    } else if writer.is_some() && (path.ends_with("/uploads") || path.ends_with("/finish")) {
+        crate::handlers::files::SMALL_BODY
+    } else if writer.is_some() && path.ends_with("/text") {
+        crate::handlers::files::MAX_TEXT
     } else if writer.is_some() && path.ends_with("/export") {
         crate::translation::client::EXPORT_BODY
     } else if path == "/v1/lookup" {

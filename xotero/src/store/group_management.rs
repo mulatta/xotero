@@ -370,14 +370,7 @@ impl GroupGuard {
         let mut file_keys = Vec::<String>::new();
         if matches!(self.target.action, GroupAction::Delete) {
             let group = &self.groups[0];
-            file_keys = sqlx::query_scalar(
-                "select item_key from file where library_id=$1 order by item_key",
-            )
-            .bind(group.library)
-            .fetch_all(&mut *self.tx)
-            .await?;
-            let refs: Vec<_> = file_keys.iter().map(String::as_str).collect();
-            super::files::lock_file_references(&mut self.tx, group.library, &refs).await?;
+            file_keys = super::files::lock_library_files(&mut self.tx, group.library).await?;
         }
         // Expiry is time-sensitive even when all durable rows are locked.
         // This method requests no earlier lock after the object/blob set.
@@ -514,9 +507,7 @@ impl GroupGuard {
             GroupAction::Delete => {
                 let group = &self.groups[0];
                 let library = group.library;
-                for key in file_keys {
-                    super::files::remove_file_reference(&mut self.tx, library, key).await?;
-                }
+                super::files::remove_library_files(&mut self.tx, library, file_keys).await?;
                 sqlx::query("delete from groups where id=$1")
                     .bind(group.id)
                     .execute(&mut *self.tx)

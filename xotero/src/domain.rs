@@ -130,6 +130,56 @@ id!(SessionId);
 id!(RecordId);
 id!(CommandId);
 id!(Epoch);
+id!(UploadId);
+
+impl UploadId {
+    pub fn uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Digest(String);
+
+impl Digest {
+    pub fn parse(text: &str) -> Option<Self> {
+        (text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| Self(text.to_owned()))
+    }
+
+    pub fn key(&self) -> &str {
+        &self.0
+    }
+
+    pub fn base64(&self) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let nibble = |digit: u8| match digit {
+            b'0'..=b'9' => digit - b'0',
+            _ => digit - b'a' + 10,
+        };
+        let bytes: Vec<u8> = self
+            .0
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| nibble(pair[0]) << 4 | nibble(pair[1]))
+            .collect();
+        let mut encoded = String::with_capacity(44);
+        for chunk in bytes.chunks(3) {
+            let bits = chunk.iter().enumerate().fold(0u32, |bits, (index, byte)| {
+                bits | u32::from(*byte) << (16 - 8 * index)
+            });
+            for index in 0..4 {
+                encoded.push(if index <= chunk.len() {
+                    char::from(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+        }
+        encoded
+    }
+}
 
 impl RecordId {
     pub fn of_library(library: LibraryId) -> Self {

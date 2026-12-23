@@ -14,7 +14,7 @@ use crate::sync::model::{Decision, Final, Millis};
 use crate::sync::parse::{self, Unread};
 use crate::AppState;
 
-fn malformed() -> Response {
+pub(crate) fn malformed() -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(json!({ "code": "malformed" })),

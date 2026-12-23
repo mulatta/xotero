@@ -178,8 +178,8 @@ pub(super) async fn retire(conn: &mut PgConnection, key: &str) -> sqlx::Result<(
 
 async fn referenced(conn: &mut PgConnection, key: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "select exists (select 1 from file where blob_key = $1) \
-             or exists (select 1 from pending_uploads where blob_key = $1)",
+        "select exists (select 1 from files where sha256 = $1 and not missing) \
+             or exists (select 1 from uploads where sha256 = $1)",
     )
     .bind(key)
     .fetch_one(conn)
@@ -298,32 +298,57 @@ pub async fn collect_retired_blobs(
     }
 }
 
+pub(super) enum Reclaim {
+    Free,
+    Deleting { seconds: i64 },
+}
+
+pub(super) async fn reclaim(conn: &mut PgConnection, key: &str) -> sqlx::Result<Reclaim> {
+    match load(conn, key).await? {
+        None => Ok(Reclaim::Free),
+        Some(Retirement::Queued { .. }) => {
+            store(conn, key, None).await?;
+            Ok(Reclaim::Free)
+        }
+        Some(Retirement::Marked { quiet, .. }) => Ok(Reclaim::Deleting {
+            seconds: (quiet - clock(conn).await?).max(0) / SECOND + 1,
+        }),
+    }
+}
+
+const PAST_CUTOFF: &str = "expires_at <= clock_timestamp() \
+     and (finished or expires_at + $1 * interval '1 second' <= clock_timestamp())";
+
 pub async fn queue_abandoned_uploads(db: Db<'_>) -> sqlx::Result<()> {
+    let open = f64::from(UPLOAD_BODY_SECONDS + UPLOAD_SETTLE_MARGIN_SECONDS);
     loop {
-        let mut tx = db.begin().await?;
-        let rows = sqlx::query(
-            "select token_hash, blob_key from pending_uploads \
-             where expires_at + $1 * interval '1 second' <= clock_timestamp() \
-             order by expires_at, token_hash limit $2 for update skip locked",
-        )
-        .bind(f64::from(UPLOAD_SETTLE_MARGIN_SECONDS))
+        let rows = sqlx::query(&format!(
+            "select id, sha256 from uploads where {PAST_CUTOFF} order by expires_at, id limit $2"
+        ))
+        .bind(open)
         .bind(PAGE)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *db.acquire().await?)
         .await?;
         if rows.is_empty() {
             return Ok(());
         }
-        let tokens: Vec<Vec<u8>> = rows.iter().map(|row| row.get("token_hash")).collect();
-        let mut keys: Vec<String> = rows.iter().map(|row| row.get("blob_key")).collect();
+        let ids: Vec<crate::domain::Uuid> = rows.iter().map(|row| row.get("id")).collect();
+        let mut keys: Vec<String> = rows.iter().map(|row| row.get("sha256")).collect();
         keys.sort_unstable();
         keys.dedup();
         let locked: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let mut tx = db.begin().await?;
         lock_blob_keys(&mut tx, &locked).await?;
-        sqlx::query("delete from pending_uploads where token_hash = any($1)")
-            .bind(&tokens)
-            .execute(&mut *tx)
-            .await?;
-        for key in &keys {
+        let mut gone: Vec<String> = sqlx::query_scalar(&format!(
+            "delete from uploads where id = any($2) and {PAST_CUTOFF} returning sha256"
+        ))
+        .bind(open)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        gone.sort_unstable();
+        gone.dedup();
+        for key in &gone {
             retire(&mut tx, key).await?;
         }
         tx.commit().await?;

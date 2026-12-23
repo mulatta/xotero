@@ -13,10 +13,10 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "aebb31e93d7f03569766289860b14cb3193960d45ccc2f8136b26cbb518ed358cf"
-    "88f71494c285ee99289d68f886711d"
+    "1845827c079636786ca31733f1e0cabcde803c4e8b44551056161a369ac6a82102"
+    "24d7d134a16794c2eb4c803f1c3882"
 )
-catalog_checksum = "5e1730f65a215312407b1c9589b27a5fa4a12accc575fe8ab82f682b2ed26927"
+catalog_checksum = "67888585e560f56b4314e2748b95fb500240c7b85c154f4d6a888264f8a96006"
 first_generation_checksum = (
     "037c294575e16df8ee0c07e3aff5b996d5912ab48c898f3cffc0411811a7e9c51f"
     "4f004ac0e6f3fecdd583045f0f827b"
@@ -741,17 +741,12 @@ with subtest("a one-shot install reads only the external database credential"):
 
 with subtest("active server excludes another server and migration"):
     psql(
-        f"""insert into pending_uploads
-           (token_hash, library_id, authorizer_key_hash, item_key, blob_key,
-            md5, upload_md5, filename, filesize, mtime, state)
-           values (decode(repeat('11',32),'hex'), '{alice_library}',
-                   decode(repeat('22',32),'hex'),
-                   'PENDUL22', 'ops-held-upload', repeat('a',32), repeat('a',32),
-                   'pending.pdf', 5, 0,
-                   'uploading')"""
+        f"""insert into uploads (expires_at, size, account_id, library_id, sha256)
+           values (now() + interval '1 hour', 5, gen_random_uuid(), '{alice_library}',
+                   repeat('a', 64))"""
     )
     before = identity_snapshot("xotero")
-    pending = "select to_jsonb(p)::text from pending_uploads p"
+    pending = "select to_jsonb(p)::text from uploads p"
     uploads = psql(pending)
     manifest = database_manifest("xotero")
     status, output = run_with_database_env(

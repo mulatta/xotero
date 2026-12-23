@@ -4,8 +4,10 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
 use super::Db;
-use crate::domain::{Epoch, LibraryId, RecordId, RequestContext, UserId, Uuid};
-use crate::sync::decide::{decide, wanted, Cell, Moment, Remembered, Seen, Wanted, Writes};
+use crate::domain::{Digest, Epoch, LibraryId, RecordId, RequestContext, UserId, Uuid};
+use crate::sync::decide::{
+    decide, wanted, Cell, Moment, Own, Ready, Remembered, Seen, Shelf, Wanted, Writes,
+};
 use crate::sync::feed::{self, Page};
 use crate::sync::model::{
     Decision, Field, Final, Home, Kind, Millis, Number, Rule, Sent, Stored, CLEANUP_ROWS, KEPT,
@@ -29,6 +31,7 @@ struct Library {
     time: Millis,
     epoch: Epoch,
     may_write: bool,
+    may_file: bool,
 }
 
 fn unreadable(what: &str) -> sqlx::Error {
@@ -70,6 +73,7 @@ async fn library(
         time: Millis(row.try_get("time_ms")?),
         epoch: row.try_get("epoch")?,
         may_write: access.write,
+        may_file: access.file_write,
     }))
 }
 
@@ -92,11 +96,16 @@ pub async fn decide_commands(
     let now = Millis::clock().never_before(state.time);
     let home = RecordId::of_library(id);
     let mut seen = Seen::at(Number(state.head));
-    read(&mut tx, id, &wanted(sent, home), sent.len(), &mut seen).await?;
+    let wanted = wanted(sent, home);
+    if !wanted.filed.is_empty() {
+        seen.shelve(shelf(&mut tx, id, user, &wanted).await?);
+    }
+    read(&mut tx, id, &wanted, sent.len(), &mut seen).await?;
     let moment = Moment {
         now,
         account: user,
         may_write: state.may_write,
+        may_file: state.may_file,
         library: home,
     };
     let decisions = decide(&mut seen, sent, &moment);
@@ -118,6 +127,146 @@ fn held(row: &PgRow) -> sqlx::Result<(RecordId, Field, Cell)> {
         value: row.try_get::<Option<String>, _>("value")?.map(Stored::json),
     };
     Ok((row.try_get("record_id")?, Field::listed(&field), cell))
+}
+
+fn sized(row: &PgRow) -> sqlx::Result<(Digest, u64)> {
+    let digest: String = row.try_get("sha256")?;
+    let size: i64 = row.try_get("size")?;
+    match (Digest::parse(&digest), u64::try_from(size)) {
+        (Some(digest), Ok(size)) => Ok((digest, size)),
+        _ => Err(unreadable("a file")),
+    }
+}
+
+async fn shelf(
+    conn: &mut PgConnection,
+    library: LibraryId,
+    account: UserId,
+    wanted: &Wanted,
+) -> sqlx::Result<Shelf> {
+    let mut shelf = Shelf::default();
+    let records: Vec<Uuid> = wanted.filed.iter().map(|id| id.uuid()).collect();
+    let rows = sqlx::query(
+        "select attachment_id, sha256, size, missing from files \
+         where library_id = $1 and attachment_id = any($2)",
+    )
+    .bind(library)
+    .bind(&records)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in &rows {
+        let (digest, size) = sized(row)?;
+        let missing = row.try_get("missing")?;
+        shelf.own.insert(
+            row.try_get("attachment_id")?,
+            Own {
+                digest,
+                size,
+                missing,
+            },
+        );
+    }
+    let named: Vec<&str> = wanted.digests.iter().map(Digest::key).collect();
+    let mut keys = named.clone();
+    keys.extend(shelf.own.values().map(|own| own.digest.key()));
+    super::files::lock_blob_keys(conn, &keys).await?;
+    if named.is_empty() {
+        return Ok(shelf);
+    }
+    let rows = sqlx::query(
+        "select distinct sha256, size from files \
+         where sha256 = any($1) and not missing \
+           and not (library_id = $2 and attachment_id = any($3))",
+    )
+    .bind(&named)
+    .bind(library)
+    .bind(&records)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in &rows {
+        let (digest, size) = sized(row)?;
+        shelf.elsewhere.insert(digest, size);
+    }
+    let rows = sqlx::query(
+        "select id, sha256, size from uploads \
+         where account_id = $1 and library_id = $2 and sha256 = any($3) \
+           and finished and clock_timestamp() < expires_at \
+         order by expires_at, id",
+    )
+    .bind(account)
+    .bind(library)
+    .bind(&named)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in &rows {
+        let (digest, size) = sized(row)?;
+        shelf.ready.entry(digest).or_default().push(Ready {
+            upload: row.try_get("id")?,
+            size,
+        });
+    }
+    Ok(shelf)
+}
+
+async fn file(conn: &mut PgConnection, library: LibraryId, writes: &Writes) -> sqlx::Result<()> {
+    if !writes.unfiled.is_empty() {
+        let records: Vec<Uuid> = writes.unfiled.iter().map(|id| id.uuid()).collect();
+        sqlx::query("delete from files where library_id = $1 and attachment_id = any($2)")
+            .bind(library)
+            .bind(&records)
+            .execute(&mut *conn)
+            .await?;
+    }
+    if !writes.files.is_empty() {
+        let records: Vec<Uuid> = writes.files.iter().map(|(id, _)| id.uuid()).collect();
+        let digests: Vec<&str> = writes.files.iter().map(|(_, f)| f.digest.key()).collect();
+        let sizes: Vec<i64> = writes.files.iter().map(|(_, f)| f.size as i64).collect();
+        let types: Vec<&str> = writes
+            .files
+            .iter()
+            .map(|(_, f)| f.content_type.as_str())
+            .collect();
+        sqlx::query(
+            "insert into files (size, library_id, attachment_id, sha256, content_type) \
+             select q.size, $1, q.attachment_id, q.sha256, q.content_type \
+             from unnest($2::uuid[], $3::text[], $4::bigint[], $5::text[]) \
+                  as q(attachment_id, sha256, size, content_type) \
+             on conflict (library_id, attachment_id) do update \
+             set size = excluded.size, sha256 = excluded.sha256, \
+                 content_type = excluded.content_type, missing = false",
+        )
+        .bind(library)
+        .bind(&records)
+        .bind(&digests)
+        .bind(&sizes)
+        .bind(&types)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "delete from file_text t using files f \
+             where t.library_id = $1 and t.attachment_id = any($2) \
+               and f.library_id = t.library_id and f.attachment_id = t.attachment_id \
+               and f.sha256 <> t.sha256",
+        )
+        .bind(library)
+        .bind(&records)
+        .execute(&mut *conn)
+        .await?;
+    }
+    if !writes.used.is_empty() {
+        let uploads: Vec<Uuid> = writes.used.iter().map(|id| id.uuid()).collect();
+        sqlx::query("delete from uploads where id = any($1)")
+            .bind(&uploads)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let mut retired: Vec<&str> = writes.retired.iter().map(Digest::key).collect();
+    retired.sort_unstable();
+    retired.dedup();
+    for key in retired {
+        super::retirements::retire(conn, key).await?;
+    }
+    Ok(())
 }
 
 async fn read(
@@ -261,6 +410,7 @@ async fn write(
     now: Millis,
     writes: Writes,
 ) -> sqlx::Result<()> {
+    file(conn, library, &writes).await?;
     if !writes.erased.is_empty() {
         let records: Vec<Uuid> = writes.erased.iter().map(|id| id.uuid()).collect();
         sqlx::query(

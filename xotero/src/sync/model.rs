@@ -1,4 +1,4 @@
-use crate::domain::{CommandId, RecordId};
+use crate::domain::{CommandId, Digest, RecordId};
 
 pub const DAY: i64 = 86_400_000;
 pub const VALID: i64 = 90 * DAY;
@@ -19,6 +19,8 @@ pub const PAGE_ENTRIES: usize = 1_000;
 pub const PAGE_BYTES: usize = 4 * 1024 * 1024;
 pub const LARGE_TEXT: usize = 64 * 1024;
 pub const CLEANUP_ROWS: i64 = 1_000;
+pub const MAX_FILE: u64 = u32::MAX as u64;
+pub const MAX_CONTENT_TYPE: usize = 255;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Millis(pub i64);
@@ -130,6 +132,7 @@ pub const PURGED: &str = "purged";
 pub const PARENT: &str = "parent";
 pub const TRASHED: &str = "trashed";
 pub const TEXT: &str = "text";
+pub const FILE: &str = "file";
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Field(String);
@@ -341,12 +344,20 @@ pub struct Creation {
     pub cells: Vec<(Field, Stored)>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileRef {
+    pub digest: Digest,
+    pub size: u64,
+    pub content_type: String,
+}
+
 pub struct Write {
     pub target: Target,
     pub field: Field,
     pub value: Stored,
     pub base: Option<CommandId>,
     pub needs: Option<Needs>,
+    pub file: Option<FileRef>,
 }
 
 pub enum Body {

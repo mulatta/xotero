@@ -195,6 +195,12 @@ impl Desk {
         self.send(&[command]).await.remove(0)
     }
 
+    pub fn request(&self, method: reqwest::Method, rest: &str) -> super::api::Request {
+        self.api
+            .request(method, &self.path(rest))
+            .bearer(&self.token)
+    }
+
     pub async fn get(&self, rest: &str) -> Response {
         self.api
             .get(&self.path(rest))

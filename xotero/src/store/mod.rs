@@ -22,6 +22,10 @@ pub use auth::{
     Verification, Withdrawal, DEVICE_SECONDS,
 };
 pub use caller::AdminDenial;
+pub use files::{
+    ask_upload, finish_upload, held_file, pending_upload, put_text, search_text, Asked, Found,
+    Held, Pending, Texted,
+};
 pub use group_management::{deny_group, group_guard, GroupDenial};
 pub use handle::{Db, Holder, Store, Tx};
 pub use identity::{

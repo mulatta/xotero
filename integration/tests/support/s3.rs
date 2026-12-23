@@ -5,7 +5,7 @@ use md5::Md5;
 use reqwest::{Method, StatusCode};
 use sha2::{Digest, Sha256};
 
-use super::services::{S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY};
+use super::services::{s3_access_key, s3_region, s3_secret_key};
 
 pub struct Bucket {
     endpoint: String,
@@ -41,6 +41,11 @@ impl Bucket {
             StatusCode::NOT_FOUND => false,
             status => panic!("HeadObject {key:?}: {status}"),
         }
+    }
+
+    pub async fn delete(&self, key: &str) {
+        let response = self.send(Method::DELETE, Some(key), &[], Vec::new()).await;
+        assert!(response.status().is_success(), "DeleteObject {key:?}");
     }
 
     pub async fn md5(&self, key: &str) -> Option<String> {
@@ -106,6 +111,7 @@ impl Bucket {
         query.sort();
         let query = query.join("&");
         let (date, time) = amz_time(SystemTime::now());
+        let (region, access_key, secret_key) = (s3_region(), s3_access_key(), s3_secret_key());
         let payload = hex(&Sha256::digest(&body));
         let mut signed = vec![
             ("host", host),
@@ -124,14 +130,14 @@ impl Bucket {
             .map(|(name, value)| format!("{name}:{value}\n"))
             .collect();
         let canonical = format!("{method}\n{path}\n{query}\n{lines}\n{names}\n{payload}");
-        let scope = format!("{date}/{S3_REGION}/s3/aws4_request");
+        let scope = format!("{date}/{region}/s3/aws4_request");
         let string_to_sign = format!(
             "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
             hex(&Sha256::digest(canonical.as_bytes()))
         );
-        let key = [date.as_str(), S3_REGION, "s3", "aws4_request"]
+        let key = [date.as_str(), region.as_str(), "s3", "aws4_request"]
             .iter()
-            .fold(format!("AWS4{S3_SECRET_KEY}").into_bytes(), |key, part| {
+            .fold(format!("AWS4{secret_key}").into_bytes(), |key, part| {
                 hmac(&key, part.as_bytes())
             });
         let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
@@ -149,7 +155,7 @@ impl Bucket {
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential={S3_ACCESS_KEY}/{scope}, SignedHeaders={names}, Signature={signature}"
+                    "AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={names}, Signature={signature}"
                 ),
             )
             .timeout(Duration::from_secs(30))

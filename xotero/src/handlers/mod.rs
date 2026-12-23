@@ -2,6 +2,7 @@ pub(crate) mod account;
 pub(crate) mod admin;
 pub(crate) mod auth;
 pub(crate) mod caller;
+pub(crate) mod files;
 pub(crate) mod groups;
 pub(crate) mod keys;
 pub(crate) mod libraries;

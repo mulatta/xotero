@@ -1,15 +1,15 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 use super::model::{
-    Body, Creation, Creator, Field, Kind, Needs, Rule, Sent, Stored, Target, Value, Write,
-    MAX_COMMANDS, MAX_COMMAND_BYTES, MAX_COMMAND_CELLS, MAX_NAME, MAX_NAMES_AND_CELLS, PARENT,
-    TEXT, TRASHED,
+    Body, Creation, Creator, Field, FileRef, Kind, Needs, Rule, Sent, Stored, Target, Value, Write,
+    FILE, MAX_COMMANDS, MAX_COMMAND_BYTES, MAX_COMMAND_CELLS, MAX_CONTENT_TYPE, MAX_FILE, MAX_NAME,
+    MAX_NAMES_AND_CELLS, PARENT, TEXT, TRASHED,
 };
 use super::schema;
-use crate::domain::{CommandId, Epoch, RecordId};
+use crate::domain::{CommandId, Digest, Epoch, RecordId};
 
 pub struct Batch {
     pub epoch: Epoch,
@@ -145,6 +145,14 @@ struct Raw {
     base: Option<Option<String>>,
     #[serde(default)]
     values: Option<Values>,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    content_type: Option<String>,
 }
 
 fn given<'de, D: serde::Deserializer<'de>>(
@@ -311,6 +319,10 @@ fn sent(mut raw: Raw) -> Result<Sent, Unread> {
         color: None,
         base: None,
         values: None,
+        sha256: None,
+        size: None,
+        filename: None,
+        content_type: None,
     } = raw
     else {
         return Err(Unread::Malformed);
@@ -410,6 +422,55 @@ fn shape(kind: &str, raw: &mut Raw, print: &mut Print) -> Result<Result<Body, Ru
                     base(sent_base)?,
                     None,
                 ))
+            })())
+        }
+        (Some(Kind::Attachment), _, "set_file") => {
+            let id = text(&mut raw.attachment, print)?;
+            let sha256 = text(&mut raw.sha256, print)?;
+            let size = need(raw.size.take())?;
+            print.part(&size.to_be_bytes());
+            let filename = text(&mut raw.filename, print)?;
+            let content_type = text(&mut raw.content_type, print)?;
+            let sent_base = need(raw.base.take())?;
+            Ok((|| {
+                let digest = Digest::parse(&sha256).ok_or(Rule::Value)?;
+                let typed = content_type.bytes().all(|byte| byte.is_ascii_graphic());
+                if filename.is_empty()
+                    || filename.chars().any(char::is_control)
+                    || content_type.is_empty()
+                    || !typed
+                {
+                    return Err(Rule::Value);
+                }
+                if size == 0
+                    || size > MAX_FILE
+                    || filename.len() > MAX_NAME
+                    || content_type.len() > MAX_CONTENT_TYPE
+                {
+                    return Err(Rule::Limit);
+                }
+                let quoted = |text: &str| serde_json::to_string(text).map_err(|_| Rule::Value);
+                let value = format!(
+                    r#"{{"content_type":{},"filename":{},"sha256":"{}","size":{size}}}"#,
+                    quoted(&content_type)?,
+                    quoted(&filename)?,
+                    digest.key(),
+                );
+                Ok(Body::Write(Write {
+                    target: Target::Record {
+                        id: record(&id)?,
+                        kinds: ATTACHMENTS,
+                    },
+                    field: Field::listed(FILE),
+                    value: Stored::json(value),
+                    base: base(sent_base)?,
+                    needs: None,
+                    file: Some(FileRef {
+                        digest,
+                        size,
+                        content_type,
+                    }),
+                }))
             })())
         }
         (Some(Kind::Item), _, "tag") => {
@@ -556,6 +617,7 @@ fn write(
         value,
         base,
         needs,
+        file: None,
     })
 }
 
@@ -797,5 +859,88 @@ pub(crate) mod tests {
             created(json!({"title": "A", "date": "2020"})),
             created(json!({"date": "2020", "title": "A"}))
         );
+    }
+
+    fn file(change: impl Fn(&mut serde_json::Value)) -> serde_json::Value {
+        let mut command = json!({"id": ID, "type": "attachment.set_file", "attachment": ITEM,
+            "sha256": "ab".repeat(32), "size": 12, "filename": "A paper.pdf",
+            "content_type": "application/pdf", "base": null});
+        change(&mut command);
+        command
+    }
+
+    #[test]
+    fn a_file_command_becomes_a_write_of_the_cell_file_with_one_fixed_value() {
+        let sent = one(file(|_| {})).expect("the command is read");
+        let Ok(Body::Write(write)) = sent.body else {
+            panic!("a file command is a write");
+        };
+        assert_eq!(write.field.as_str(), FILE);
+        assert_eq!(
+            write.value.as_str(),
+            format!(
+                r#"{{"content_type":"application/pdf","filename":"A paper.pdf","sha256":"{}","size":12}}"#,
+                "ab".repeat(32)
+            )
+        );
+        let named = write.file.expect("the file of the command");
+        assert_eq!(named.digest.key(), "ab".repeat(32));
+        assert_eq!(
+            (named.size, named.content_type.as_str()),
+            (12, "application/pdf")
+        );
+        let other = one(file(|command| command["size"] = json!(13))).expect("read");
+        assert_ne!(other.fingerprint, sent.fingerprint);
+    }
+
+    #[test]
+    fn a_file_command_names_a_digest_a_size_a_filename_and_a_type_within_their_limits() {
+        for (field, value, expected) in [
+            ("sha256", json!("AB".repeat(32)), Rule::Value),
+            ("sha256", json!("ab".repeat(31)), Rule::Value),
+            ("filename", json!(""), Rule::Value),
+            ("filename", json!("a\nb"), Rule::Value),
+            ("filename", json!("a".repeat(MAX_NAME + 1)), Rule::Limit),
+            ("content_type", json!(""), Rule::Value),
+            (
+                "content_type",
+                json!("text/plain; charset=utf-8"),
+                Rule::Value,
+            ),
+            (
+                "content_type",
+                json!("a".repeat(MAX_CONTENT_TYPE + 1)),
+                Rule::Limit,
+            ),
+            ("size", json!(MAX_FILE + 1), Rule::Limit),
+            ("attachment", json!("one"), Rule::Record),
+            ("base", json!("one"), Rule::Base),
+        ] {
+            let command = file(|command| command[field] = value.clone());
+            assert_eq!(rule(command), Some(expected), "{field} {value}");
+        }
+        assert_eq!(
+            rule(file(|command| command["size"] = json!(MAX_FILE))),
+            None
+        );
+        assert_eq!(
+            rule(file(|command| command["size"] = json!(0))),
+            Some(Rule::Limit)
+        );
+        for (field, value) in [
+            ("size", json!("12")),
+            ("size", json!(-1)),
+            ("size", json!(1.5)),
+        ] {
+            let command = file(|command| command[field] = value.clone());
+            assert_eq!(
+                one(command).err(),
+                Some(Unread::Malformed),
+                "{field} {value}"
+            );
+        }
+        let mut short = file(|_| {});
+        short.as_object_mut().unwrap().remove("filename");
+        assert_eq!(one(short).err(), Some(Unread::Malformed));
     }
 }

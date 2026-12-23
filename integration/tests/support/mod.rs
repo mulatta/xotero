@@ -1,10 +1,12 @@
 pub mod api;
+pub mod files;
 pub mod fixtures;
 pub mod ids;
 pub mod locks;
 pub mod pages;
 pub mod play;
 pub mod process;
+pub mod relay;
 pub mod s3;
 pub mod seed;
 pub mod server;

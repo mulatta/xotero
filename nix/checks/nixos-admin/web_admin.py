@@ -1757,10 +1757,10 @@ try:
         flush=True,
     )
 
-    registered_blob = "registered-group-bytes"
+    registered_blob = "ab" * 32
     sql(
-        """insert into file(library_id,item_key,md5,filename,filesize,mtime,version,blob_key,blob_md5)
-        values(%s,'GRUPPF22','','group.txt',0,1,0,%s,'')""",
+        """insert into files(size,library_id,attachment_id,sha256,content_type)
+        values(1,%s,gen_random_uuid(),%s,'text/plain')""",
         (glib, registered_blob),
     )
     with (

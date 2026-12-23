@@ -11,9 +11,30 @@ use tokio::sync::{Mutex, OnceCell};
 use super::process::{NotReady, Probe, Process};
 use super::s3::Bucket;
 
-pub const S3_ACCESS_KEY: &str = "rustfsadmin";
-pub const S3_SECRET_KEY: &str = "rustfsadmin";
-pub const S3_REGION: &str = "us-east-1";
+const OTHER_BUCKET: &str = "XOTERO_TEST_S3_ENDPOINT";
+
+fn named(variable: &str, default: &str) -> String {
+    std::env::var(variable).unwrap_or_else(|_| default.to_owned())
+}
+
+pub fn s3_access_key() -> String {
+    named("XOTERO_TEST_S3_ACCESS_KEY", "rustfsadmin")
+}
+
+pub fn s3_secret_key() -> String {
+    named("XOTERO_TEST_S3_SECRET_KEY", "rustfsadmin")
+}
+
+pub fn s3_region() -> String {
+    named("XOTERO_TEST_S3_REGION", "us-east-1")
+}
+
+pub fn bucket_name(name: &str) -> String {
+    match std::env::var(OTHER_BUCKET) {
+        Ok(_) => format!("xotero-test-{}-{name}", std::process::id()),
+        Err(_) => name.to_owned(),
+    }
+}
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 static SHARED: OnceCell<Services> = OnceCell::const_new();
@@ -21,7 +42,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Services {
     postgres: Process,
-    rustfs: Process,
+    rustfs: Option<Process>,
     s3_endpoint: String,
     admin: Mutex<()>,
     root: Root,
@@ -39,6 +60,7 @@ impl Deref for Dedicated {
 
 pub struct Tenant {
     pub name: String,
+    pub bucket: String,
     pub dir: PathBuf,
 }
 
@@ -53,7 +75,9 @@ impl Drop for Root {
 extern "C" fn stop_shared() {
     if let Some(services) = SHARED.get() {
         services.postgres.kill();
-        services.rustfs.kill();
+        if let Some(rustfs) = &services.rustfs {
+            rustfs.kill();
+        }
         let _ = std::fs::remove_dir_all(&services.root.0);
     }
 }
@@ -82,7 +106,13 @@ impl Services {
         std::fs::create_dir(&root).unwrap_or_else(|e| panic!("create {}: {e}", root.display()));
         let root = Root(root);
         let postgres = start_postgres(&root.0).await;
-        let (rustfs, s3_endpoint) = start_rustfs(&root.0).await;
+        let (rustfs, s3_endpoint) = match std::env::var(OTHER_BUCKET) {
+            Ok(endpoint) => (None, endpoint),
+            Err(_) => {
+                let (rustfs, endpoint) = start_rustfs(&root.0).await;
+                (Some(rustfs), endpoint)
+            }
+        };
         Services {
             postgres,
             rustfs,
@@ -111,8 +141,9 @@ impl Services {
             "postgres",
             &format!("create database {name} owner {name}"),
         );
-        Bucket::new(&self.s3_endpoint, &name).create().await;
-        Tenant { name, dir }
+        let bucket = bucket_name(&name);
+        Bucket::new(&self.s3_endpoint, &bucket).create().await;
+        Tenant { name, bucket, dir }
     }
 
     pub fn log_statements(&self, database: &str) {
@@ -267,7 +298,8 @@ async fn start_rustfs(root: &Path) -> (Process, String) {
         let mut rustfs = Process::spawn(
             Command::new("rustfs")
                 .args(["--address", endpoint.trim_start_matches("http://")])
-                .args(["--access-key", S3_ACCESS_KEY, "--secret-key", S3_SECRET_KEY])
+                .args(["--access-key", &s3_access_key()])
+                .args(["--secret-key", &s3_secret_key()])
                 .arg(&data)
                 .env("RUSTFS_CONSOLE_ENABLE", "false")
                 .env("RUST_LOG", "error,rustfs::main::startup=info")

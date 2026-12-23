@@ -169,26 +169,6 @@ CREATE FUNCTION public.xotero_lock_instance_authority() RETURNS void
     LANGUAGE sql
     AS $$ select pg_advisory_xact_lock(525207744336::bigint) $$;
 
-CREATE FUNCTION public.xotero_pending_scope() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-declare scope_kind text;
-begin
-    select kind into scope_kind from library where id=new.library_id for share;
-    if not found or (scope_kind='personal') <> (new.group_id is null) then
-        raise exception 'invalid pending upload scope' using errcode='23503';
-    end if;
-    if new.group_id is not null then
-        perform id from groups where id=new.group_id
-            and library_id=new.library_id and library_kind=scope_kind for share;
-        if not found then
-            raise exception 'invalid pending upload scope' using errcode='23503';
-        end if;
-    end if;
-    return new;
-end
-$$;
-
 CREATE FUNCTION public.xotero_reachable_admins() RETURNS TABLE(user_id uuid)
     LANGUAGE sql STABLE
     AS $$
@@ -282,20 +262,6 @@ CREATE TABLE public.external_identities (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT external_identities_issuer_nonempty CHECK ((btrim(issuer) <> ''::text)),
     CONSTRAINT external_identities_subject_nonempty CHECK ((btrim(subject) <> ''::text))
-);
-
-CREATE TABLE public.file (
-    library_id uuid NOT NULL,
-    item_key text NOT NULL,
-    md5 text NOT NULL,
-    filename text NOT NULL,
-    filesize bigint NOT NULL,
-    mtime bigint NOT NULL,
-    version bigint NOT NULL,
-    blob_key text NOT NULL,
-    blob_md5 text NOT NULL,
-    compressed boolean DEFAULT false NOT NULL,
-    CONSTRAINT file_blob_key_nonempty CHECK ((btrim(blob_key) <> ''::text))
 );
 
 CREATE TABLE public.group_memberships (
@@ -398,33 +364,35 @@ CREATE TABLE public.outcomes (
 )
 WITH (autovacuum_vacuum_scale_factor='0.02');
 
-CREATE TABLE public.pending_uploads (
-    token_hash bytea NOT NULL,
+CREATE TABLE public.uploads (
+    expires_at timestamp with time zone NOT NULL,
+    size bigint NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    account_id uuid NOT NULL,
     library_id uuid NOT NULL,
-    group_id uuid,
-    authorizer_key_hash bytea,
-    bootstrap_user_id uuid,
-    item_key text NOT NULL,
-    expected_md5 text,
-    blob_key text NOT NULL,
-    md5 text NOT NULL,
-    filename text NOT NULL,
-    filesize bigint NOT NULL,
-    mtime bigint NOT NULL,
-    state text DEFAULT 'authorized'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    expires_at timestamp with time zone DEFAULT (now() + '01:00:00'::interval) NOT NULL,
-    upload_md5 text NOT NULL,
-    compressed boolean DEFAULT false NOT NULL,
-    session_id uuid,
-    CONSTRAINT pending_uploads_authorizer_key_hash_length CHECK ((octet_length(authorizer_key_hash) = 32)),
-    CONSTRAINT pending_uploads_blob_key_nonempty CHECK ((btrim(blob_key) <> ''::text)),
-    CONSTRAINT pending_uploads_expiry_valid CHECK ((expires_at > created_at)),
-    CONSTRAINT pending_uploads_filesize_nonnegative CHECK ((filesize >= 0)),
-    CONSTRAINT pending_uploads_item_key_nonempty CHECK ((btrim(item_key) <> ''::text)),
-    CONSTRAINT pending_uploads_one_authorizer CHECK ((((authorizer_key_hash IS NULL) <> (session_id IS NULL)) AND ((session_id IS NULL) OR (bootstrap_user_id IS NULL)))),
-    CONSTRAINT pending_uploads_state_valid CHECK ((state = ANY (ARRAY['authorized'::text, 'uploading'::text, 'uploaded'::text, 'discarded'::text]))),
-    CONSTRAINT pending_uploads_token_hash_length CHECK ((octet_length(token_hash) = 32))
+    finished boolean DEFAULT false NOT NULL,
+    sha256 text NOT NULL,
+    CONSTRAINT uploads_sha256_form CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT uploads_size_valid CHECK (((size >= 1) AND (size <= '4294967295'::bigint)))
+);
+
+CREATE TABLE public.files (
+    size bigint NOT NULL,
+    library_id uuid NOT NULL,
+    attachment_id uuid NOT NULL,
+    missing boolean DEFAULT false NOT NULL,
+    sha256 text NOT NULL,
+    content_type text NOT NULL,
+    CONSTRAINT files_sha256_form CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT files_size_valid CHECK (((size >= 1) AND (size <= '4294967295'::bigint)))
+);
+
+CREATE TABLE public.file_text (
+    library_id uuid NOT NULL,
+    attachment_id uuid NOT NULL,
+    sha256 text NOT NULL,
+    words tsvector NOT NULL,
+    CONSTRAINT file_text_sha256_form CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text))
 );
 
 CREATE TABLE public.personal_libraries (
@@ -520,9 +488,6 @@ ALTER TABLE ONLY public.bootstrap_state
 ALTER TABLE ONLY public.external_identities
     ADD CONSTRAINT external_identities_pkey PRIMARY KEY (issuer, subject);
 
-ALTER TABLE ONLY public.file
-    ADD CONSTRAINT file_pkey PRIMARY KEY (library_id, item_key);
-
 ALTER TABLE ONLY public.group_memberships
     ADD CONSTRAINT group_memberships_group_user_role_key UNIQUE (group_id, user_id, role);
 
@@ -559,8 +524,14 @@ ALTER TABLE ONLY public.library
 ALTER TABLE ONLY public.library
     ADD CONSTRAINT library_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY public.pending_uploads
-    ADD CONSTRAINT pending_uploads_pkey PRIMARY KEY (token_hash);
+ALTER TABLE ONLY public.uploads
+    ADD CONSTRAINT uploads_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.files
+    ADD CONSTRAINT files_pkey PRIMARY KEY (library_id, attachment_id);
+
+ALTER TABLE ONLY public.file_text
+    ADD CONSTRAINT file_text_pkey PRIMARY KEY (library_id, attachment_id);
 
 ALTER TABLE ONLY public.personal_libraries
     ADD CONSTRAINT personal_libraries_library_id_key UNIQUE (library_id);
@@ -605,17 +576,19 @@ CREATE INDEX outcomes_decided_idx ON public.outcomes USING btree (library_id, de
 
 CREATE INDEX external_identities_user_id_idx ON public.external_identities USING btree (user_id);
 
-CREATE INDEX file_blob_key_idx ON public.file USING btree (blob_key);
+CREATE INDEX files_sha256_idx ON public.files USING btree (sha256);
+
+CREATE INDEX file_text_words_idx ON public.file_text USING gin (words);
+
+CREATE INDEX uploads_expires_at_idx ON public.uploads USING btree (expires_at);
+
+CREATE INDEX uploads_sha256_idx ON public.uploads USING btree (sha256);
 
 CREATE UNIQUE INDEX group_memberships_one_owner_idx ON public.group_memberships USING btree (group_id) WHERE (role = 'owner'::text);
 
 CREATE INDEX group_memberships_user_id_idx ON public.group_memberships USING btree (user_id, group_id);
 
 CREATE UNIQUE INDEX invitations_open_username_idx ON public.invitations USING btree (lower(username)) WHERE (accepted_at IS NULL);
-
-CREATE INDEX pending_uploads_blob_key_idx ON public.pending_uploads USING btree (blob_key);
-
-CREATE INDEX pending_uploads_expires_at_idx ON public.pending_uploads USING btree (expires_at);
 
 CREATE UNIQUE INDEX refresh_tokens_current_idx ON public.refresh_tokens USING btree (session_id) WHERE (spent_at IS NULL);
 
@@ -626,8 +599,6 @@ CREATE INDEX sessions_user_id_idx ON public.sessions USING btree (user_id);
 CREATE INDEX trusted_devices_user_id_last_used_at_idx ON public.trusted_devices USING btree (user_id, last_used_at);
 
 CREATE UNIQUE INDEX users_username_lower_idx ON public.users USING btree (lower(username));
-
-CREATE TRIGGER pending_uploads_scope BEFORE INSERT ON public.pending_uploads FOR EACH ROW EXECUTE FUNCTION public.xotero_pending_scope();
 
 CREATE TRIGGER users_password_forgets_authorization_codes AFTER UPDATE OF password_hash ON public.users FOR EACH ROW EXECUTE FUNCTION public.xotero_forget_authorization_codes();
 
@@ -657,8 +628,11 @@ ALTER TABLE ONLY public.authorization_codes
 ALTER TABLE ONLY public.external_identities
     ADD CONSTRAINT external_identities_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
-ALTER TABLE ONLY public.file
-    ADD CONSTRAINT file_library_id_fkey FOREIGN KEY (library_id) REFERENCES public.library(id);
+ALTER TABLE ONLY public.files
+    ADD CONSTRAINT files_library_id_fkey FOREIGN KEY (library_id) REFERENCES public.library(id);
+
+ALTER TABLE ONLY public.file_text
+    ADD CONSTRAINT file_text_file_fkey FOREIGN KEY (library_id, attachment_id) REFERENCES public.files(library_id, attachment_id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.group_memberships
     ADD CONSTRAINT group_memberships_group_id_fkey FOREIGN KEY (group_id) REFERENCES public.groups(id) ON DELETE CASCADE;
@@ -677,9 +651,6 @@ ALTER TABLE ONLY public.groups
 
 ALTER TABLE ONLY public.instance_admins
     ADD CONSTRAINT instance_admins_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.pending_uploads
-    ADD CONSTRAINT pending_uploads_bootstrap_user_id_fkey FOREIGN KEY (bootstrap_user_id) REFERENCES public.users(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY public.personal_libraries
     ADD CONSTRAINT personal_libraries_library_fk FOREIGN KEY (library_id, library_kind) REFERENCES public.library(id, kind) ON DELETE RESTRICT;

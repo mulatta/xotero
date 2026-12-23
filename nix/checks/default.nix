@@ -302,6 +302,8 @@
         ../../integration
         ../../spec/sync.qnt
         ../../spec/sync_test.qnt
+        ../../spec/uploads.qnt
+        ../../spec/uploads_test.qnt
         ../../xotero/Cargo.toml
         ../../xotero/src
       ];

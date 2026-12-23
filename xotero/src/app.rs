@@ -232,6 +232,26 @@ pub(crate) fn router(state: AppState) -> Router {
             records(get(crate::handlers::sync::note_text), &[Method::GET]),
         )
         .route(
+            "/v1/libraries/{library}/uploads",
+            records(post(crate::handlers::files::ask_upload), &[Method::POST]),
+        )
+        .route(
+            "/v1/libraries/{library}/uploads/{upload}/finish",
+            records(post(crate::handlers::files::finish_upload), &[Method::POST]),
+        )
+        .route(
+            "/v1/libraries/{library}/files/{attachment}",
+            records(get(crate::handlers::files::download), &[Method::GET]),
+        )
+        .route(
+            "/v1/libraries/{library}/files/{attachment}/text",
+            records(put(crate::handlers::files::put_text), &[Method::PUT]),
+        )
+        .route(
+            "/v1/libraries/{library}/search",
+            records(get(crate::handlers::files::search), &[Method::GET]),
+        )
+        .route(
             "/v1/libraries/{library}/export",
             records(post(crate::handlers::translation::export), &[Method::POST]),
         )

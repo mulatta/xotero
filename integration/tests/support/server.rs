@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::api::Api;
 use super::process::{NotReady, Probe, Process};
 use super::services::{
-    free_port, Services, Session, Tenant, S3_ACCESS_KEY, S3_REGION, S3_SECRET_KEY,
+    free_port, s3_access_key, s3_region, s3_secret_key, Services, Session, Tenant,
 };
 
 pub const OWNER_USERNAME: &str = "owner";
@@ -87,10 +87,10 @@ impl ServerConfig {
             ),
             ("XOTERO_DATABASE_URL", database_url),
             ("XOTERO_S3_ENDPOINT", s3_endpoint),
-            ("XOTERO_S3_REGION", S3_REGION.to_owned()),
-            ("XOTERO_S3_BUCKET", tenant.name.clone()),
-            ("XOTERO_S3_ACCESS_KEY", S3_ACCESS_KEY.to_owned()),
-            ("XOTERO_S3_SECRET_KEY", S3_SECRET_KEY.to_owned()),
+            ("XOTERO_S3_REGION", s3_region()),
+            ("XOTERO_S3_BUCKET", tenant.bucket.clone()),
+            ("XOTERO_S3_ACCESS_KEY", s3_access_key()),
+            ("XOTERO_S3_SECRET_KEY", s3_secret_key()),
             ("XOTERO_S3_PATH_STYLE", "true".to_owned()),
         ];
         if let Some(seconds) = self.upload_timeout {
@@ -218,6 +218,27 @@ impl<'s> Server<'s> {
         self.owner
             .as_deref()
             .expect("the harness registered the first administrator")
+    }
+
+    pub fn collect(&self, relay: &super::relay::Relay) -> Process {
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let config = ServerConfig {
+            s3_endpoint: Some(relay.endpoint()),
+            ..ServerConfig::new()
+        };
+        Process::spawn(
+            xotero(self.services, &self.tenant, &config, free_port()).args([
+                "maintenance",
+                "gc",
+                "--once",
+            ]),
+            &self.tenant.dir.join(format!("gc-{run}.log")),
+        )
+    }
+
+    pub fn bucket(&self) -> super::s3::Bucket {
+        super::s3::Bucket::new(self.services.s3_endpoint(), &self.tenant.bucket)
     }
 
     pub fn api(&self) -> Api {

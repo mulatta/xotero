@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 use super::model::{
-    stamp, Body, Creation, Decision, Field, Final, Home, Kind, Millis, Needs, Number, Rule, Sent,
-    Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, VALID,
+    stamp, Body, Creation, Decision, Field, FileRef, Final, Home, Kind, Millis, Needs, Number,
+    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, VALID,
 };
-use crate::domain::{CommandId, RecordId, UserId};
+use crate::domain::{CommandId, Digest, RecordId, UploadId, UserId};
 
 pub struct Cell {
     pub home: Home,
@@ -27,6 +27,7 @@ pub struct Moment {
     pub now: Millis,
     pub account: UserId,
     pub may_write: bool,
+    pub may_file: bool,
     pub library: RecordId,
 }
 
@@ -43,6 +44,8 @@ pub struct Wanted {
     pub cells: Vec<WantedCell>,
     pub above: Vec<RecordId>,
     pub whole: Vec<RecordId>,
+    pub filed: Vec<RecordId>,
+    pub digests: Vec<Digest>,
 }
 
 impl Wanted {
@@ -82,6 +85,10 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                     base: write.base,
                     always: write.field.as_str() == PARENT,
                 });
+                if let Some(file) = &write.file {
+                    wanted.filed.push(record);
+                    wanted.digests.push(file.digest.clone());
+                }
                 match write.needs {
                     Some(Needs::Parent(parent)) => {
                         wanted.life(parent);
@@ -91,7 +98,10 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                     None => {}
                 }
             }
-            Ok(Body::Purge { record, .. }) => wanted.whole.push(*record),
+            Ok(Body::Purge { record, .. }) => {
+                wanted.whole.push(*record);
+                wanted.filed.push(*record);
+            }
         }
     }
     wanted
@@ -123,6 +133,39 @@ pub struct Writes {
     pub puts: Vec<Put>,
     pub erased: Vec<RecordId>,
     pub outcomes: Vec<(CommandId, Remembered)>,
+    pub files: Vec<(RecordId, FileRef)>,
+    pub unfiled: Vec<RecordId>,
+    pub used: Vec<UploadId>,
+    pub retired: Vec<Digest>,
+}
+
+pub struct Own {
+    pub digest: Digest,
+    pub size: u64,
+    pub missing: bool,
+}
+
+pub struct Ready {
+    pub upload: UploadId,
+    pub size: u64,
+}
+
+#[derive(Default)]
+pub struct Shelf {
+    pub own: HashMap<RecordId, Own>,
+    pub elsewhere: HashMap<Digest, u64>,
+    pub ready: HashMap<Digest, Vec<Ready>>,
+}
+
+impl Shelf {
+    fn stored(&self, digest: &Digest) -> Option<u64> {
+        self.elsewhere.get(digest).copied().or_else(|| {
+            self.own
+                .values()
+                .find(|own| !own.missing && own.digest == *digest)
+                .map(|own| own.size)
+        })
+    }
 }
 
 enum Life {
@@ -138,6 +181,11 @@ pub struct Seen {
     written: HashSet<(RecordId, Field)>,
     erased: Vec<RecordId>,
     fresh: Vec<CommandId>,
+    shelf: Shelf,
+    filed: HashMap<RecordId, FileRef>,
+    unfiled: Vec<RecordId>,
+    used: Vec<UploadId>,
+    retired: Vec<Digest>,
 }
 
 impl Seen {
@@ -149,7 +197,16 @@ impl Seen {
             written: HashSet::new(),
             erased: Vec::new(),
             fresh: Vec::new(),
+            shelf: Shelf::default(),
+            filed: HashMap::new(),
+            unfiled: Vec::new(),
+            used: Vec::new(),
+            retired: Vec::new(),
         }
+    }
+
+    pub fn shelve(&mut self, shelf: Shelf) {
+        self.shelf = shelf;
     }
 
     pub fn hold(&mut self, record: RecordId, field: Field, cell: Cell) {
@@ -195,6 +252,10 @@ impl Seen {
             puts,
             erased: self.erased,
             outcomes,
+            files: self.filed.into_iter().collect(),
+            unfiled: self.unfiled,
+            used: self.used,
+            retired: self.retired,
         }
     }
 
@@ -310,9 +371,11 @@ impl Seen {
                 Life::Live(_) => {}
             }
         }
+        let lost =
+            write.file.is_some() && self.shelf.own.get(&record).is_some_and(|own| own.missing);
         match self.cells.get(&(record, write.field.clone())) {
             Some(cell) if Some(cell.version) != write.base => {
-                if cell.value.as_ref() == Some(&write.value) {
+                if cell.value.as_ref() == Some(&write.value) && !lost {
                     Final::Applied {
                         number: cell.number,
                         version: cell.version,
@@ -323,6 +386,11 @@ impl Seen {
             }
             None if write.base.is_some() => Final::Conflict,
             _ => {
+                if let Some(file) = &write.file {
+                    if let Err(refusal) = self.attach(record, file) {
+                        return refusal;
+                    }
+                }
                 let number = self.next();
                 self.put(record, write.field.clone(), home, write.value.clone(), id);
                 Final::Applied {
@@ -331,6 +399,35 @@ impl Seen {
                 }
             }
         }
+    }
+
+    fn attach(&mut self, attachment: RecordId, file: &FileRef) -> Result<(), Final> {
+        match self.shelf.stored(&file.digest) {
+            Some(size) if size != file.size => return Err(Final::Invalid(Rule::Value)),
+            Some(_) => {}
+            None => {
+                let ready = self.shelf.ready.get_mut(&file.digest);
+                let Some(ready) = ready.filter(|ready| !ready.is_empty()) else {
+                    return Err(Final::FileMissing);
+                };
+                let Some(at) = ready.iter().position(|upload| upload.size == file.size) else {
+                    return Err(Final::Invalid(Rule::Value));
+                };
+                self.used.push(ready.remove(at).upload);
+            }
+        }
+        let own = Own {
+            digest: file.digest.clone(),
+            size: file.size,
+            missing: false,
+        };
+        if let Some(old) = self.shelf.own.insert(attachment, own) {
+            if old.digest != file.digest {
+                self.retired.push(old.digest);
+            }
+        }
+        self.filed.insert(attachment, file.clone());
+        Ok(())
     }
 
     fn purge(&mut self, id: CommandId, record: RecordId, sent: &[u8; 32]) -> Final {
@@ -354,6 +451,11 @@ impl Seen {
         self.cells.retain(|(of, _), _| *of != record);
         self.written.retain(|(of, _)| *of != record);
         self.erased.push(record);
+        self.filed.remove(&record);
+        if let Some(old) = self.shelf.own.remove(&record) {
+            self.unfiled.push(record);
+            self.retired.push(old.digest);
+        }
         self.put(
             record,
             Field::listed(PURGED),
@@ -460,6 +562,7 @@ pub fn decide(seen: &mut Seen, sent: &[Sent], moment: &Moment) -> Vec<Decision> 
                 Final::Invalid(Rule::Record)
             }
             Ok(Body::Create(creation)) => seen.create(id, creation),
+            Ok(Body::Write(write)) if write.file.is_some() && !moment.may_file => Final::Denied,
             Ok(Body::Write(write)) => seen.write(id, write, moment.library),
             Ok(Body::Purge { record, digest }) => seen.purge(id, *record, digest),
         };
@@ -509,6 +612,7 @@ mod tests {
         now: i64,
         account: &'static str,
         may_write: bool,
+        may_file: bool,
     }
 
     impl Library {
@@ -518,6 +622,7 @@ mod tests {
                 now: T,
                 account: ALICE,
                 may_write: true,
+                may_file: true,
             }
         }
 
@@ -530,6 +635,7 @@ mod tests {
                 now: Millis(self.now),
                 account: UserId::parse(self.account).unwrap(),
                 may_write: self.may_write,
+                may_file: self.may_file,
                 library: RecordId::parse(LIBRARY).unwrap(),
             };
             decide(&mut self.seen, &sent, &moment)
@@ -982,5 +1088,183 @@ mod tests {
         let coloured = json!({"id": colour, "type": "tag.color", "tag": "to read", "color": "#ff8800", "base": null});
         assert_eq!(library.one(coloured), applied(6, &colour));
         assert_eq!(library.version(LIBRARY, "color:to read"), Some(colour));
+    }
+
+    fn sha(letter: char) -> Digest {
+        Digest::parse(&letter.to_string().repeat(64)).unwrap()
+    }
+
+    fn upload(n: u8) -> UploadId {
+        UploadId::parse(&format!("00000000-0000-4000-8000-0000000000{n:02x}")).unwrap()
+    }
+
+    fn file(id: &str, attachment: &str, letter: char, size: u64, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "attachment.set_file", "attachment": attachment,
+            "sha256": letter.to_string().repeat(64), "size": size, "filename": "a.pdf",
+            "content_type": "application/pdf", "base": base})
+    }
+
+    fn with_attachments() -> (Library, String, String) {
+        let mut library = Library::new();
+        let (first, second) = (record(5), record(6));
+        library.send(&[
+            create(&v7(T, 1), "attachment", &first, None, json!({})),
+            create(&v7(T, 2), "attachment", &second, None, json!({})),
+        ]);
+        (library, first, second)
+    }
+
+    fn ready(library: &mut Library, letter: char, n: u8, size: u64) {
+        let waiting = library.seen.shelf.ready.entry(sha(letter)).or_default();
+        waiting.push(Ready {
+            upload: upload(n),
+            size,
+        });
+    }
+
+    #[test]
+    fn a_file_is_attached_from_a_finished_upload_and_uses_it_up() {
+        let (mut library, first, second) = with_attachments();
+        ready(&mut library, 'a', 1, 3);
+        let (one, two, three) = (v7(T, 3), v7(T, 4), v7(T, 5));
+        assert_eq!(
+            library.send(&[
+                file(&one, &first, 'a', 3, None),
+                file(&two, &second, 'a', 3, None),
+                file(&three, &second, 'b', 3, Some(&two)),
+            ]),
+            [
+                applied(3, &one),
+                applied(4, &two),
+                Decision::Final(Final::FileMissing)
+            ]
+        );
+        assert_eq!(library.seen.used, [upload(1)]);
+        assert_eq!(library.seen.filed.len(), 2);
+        assert_eq!(
+            library.seen.filed[&RecordId::parse(&second).unwrap()].digest,
+            sha('a')
+        );
+        assert!(library.seen.retired.is_empty());
+        assert_eq!(library.version(&second, "file"), Some(two));
+    }
+
+    #[test]
+    fn a_file_that_a_row_elsewhere_names_is_attached_without_an_upload() {
+        let (mut library, first, _) = with_attachments();
+        library.seen.shelf.elsewhere.insert(sha('a'), 3);
+        ready(&mut library, 'a', 1, 3);
+        let one = v7(T, 3);
+        assert_eq!(
+            library.one(file(&one, &first, 'a', 3, None)),
+            applied(3, &one)
+        );
+        assert!(library.seen.used.is_empty());
+        assert_eq!(
+            library.one(file(&v7(T, 4), &first, 'a', 4, Some(&one))),
+            Decision::Final(Final::Invalid(Rule::Value))
+        );
+    }
+
+    #[test]
+    fn the_second_of_two_files_for_one_attachment_is_a_conflict_and_keeps_its_upload() {
+        let (mut library, first, _) = with_attachments();
+        ready(&mut library, 'a', 1, 3);
+        ready(&mut library, 'b', 2, 3);
+        let one = v7(T, 3);
+        assert_eq!(
+            library.one(file(&one, &first, 'a', 3, None)),
+            applied(3, &one)
+        );
+        assert_eq!(
+            library.one(file(&v7(T, 4), &first, 'b', 3, None)),
+            Decision::Final(Final::Conflict)
+        );
+        assert_eq!(library.seen.used, [upload(1)]);
+        assert_eq!(
+            library.one(file(&v7(T, 5), &first, 'a', 3, None)),
+            applied(3, &one)
+        );
+        assert_eq!(library.seen.head, Number(3));
+    }
+
+    #[test]
+    fn an_upload_of_another_size_is_invalid_and_stays() {
+        let (mut library, first, _) = with_attachments();
+        ready(&mut library, 'a', 1, 3);
+        assert_eq!(
+            library.one(file(&v7(T, 3), &first, 'a', 4, None)),
+            Decision::Final(Final::Invalid(Rule::Value))
+        );
+        assert!(library.seen.used.is_empty());
+    }
+
+    #[test]
+    fn a_credential_that_may_not_change_files_is_denied_for_a_file_only() {
+        let (mut library, first, _) = with_attachments();
+        ready(&mut library, 'a', 1, 3);
+        library.may_file = false;
+        assert_eq!(
+            library.one(file(&v7(T, 3), &first, 'a', 3, None)),
+            Decision::Final(Final::Denied)
+        );
+        let named = v7(T, 4);
+        let title = json!({"id": named, "type": "attachment.set", "attachment": first,
+            "field": "title", "value": "t", "base": null});
+        assert_eq!(library.one(title), applied(3, &named));
+        assert!(library.seen.used.is_empty());
+    }
+
+    #[test]
+    fn another_file_and_a_purge_retire_the_key_of_the_row() {
+        let (mut library, first, _) = with_attachments();
+        ready(&mut library, 'a', 1, 3);
+        ready(&mut library, 'b', 2, 3);
+        let (one, two, gone) = (v7(T, 3), v7(T, 4), v7(T, 5));
+        library.one(file(&one, &first, 'a', 3, None));
+        assert_eq!(
+            library.one(file(&two, &first, 'b', 3, Some(&one))),
+            applied(4, &two)
+        );
+        assert_eq!(library.seen.retired, [sha('a')]);
+        let digest = library.digest(&first);
+        assert_eq!(
+            library.one(purge(&gone, &first, &digest)),
+            applied(5, &gone)
+        );
+        assert_eq!(library.seen.retired, [sha('a'), sha('b')]);
+        assert_eq!(library.seen.unfiled, [RecordId::parse(&first).unwrap()]);
+        assert!(library.seen.filed.is_empty());
+        assert_eq!(library.seen.used, [upload(1), upload(2)]);
+    }
+
+    #[test]
+    fn a_row_marked_missing_makes_nothing_present_and_its_own_command_heals_it() {
+        let (mut library, first, second) = with_attachments();
+        ready(&mut library, 'a', 1, 3);
+        let one = v7(T, 3);
+        library.one(file(&one, &first, 'a', 3, None));
+        let lost = RecordId::parse(&first).unwrap();
+        library.seen.shelf.own.get_mut(&lost).unwrap().missing = true;
+        assert_eq!(
+            library.one(file(&v7(T, 4), &second, 'a', 3, None)),
+            Decision::Final(Final::FileMissing)
+        );
+        assert_eq!(
+            library.one(file(&v7(T, 5), &first, 'a', 3, None)),
+            Decision::Final(Final::Conflict)
+        );
+        assert_eq!(
+            library.one(file(&v7(T, 6), &first, 'a', 3, Some(&one))),
+            Decision::Final(Final::FileMissing)
+        );
+        ready(&mut library, 'a', 2, 3);
+        let again = v7(T, 7);
+        assert_eq!(
+            library.one(file(&again, &first, 'a', 3, Some(&one))),
+            applied(4, &again)
+        );
+        assert!(!library.seen.shelf.own[&lost].missing);
+        assert!(library.seen.retired.is_empty());
     }
 }
