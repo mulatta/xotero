@@ -57,6 +57,7 @@ import {
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 const START = 1_800_000_000_000;
+const LONGEST_CALL = 5 * MINUTE;
 const RECORDS = 4;
 const large = ["x", "y"].map((letter) => letter.repeat(limits.largeTextBytes + 1));
 
@@ -108,7 +109,7 @@ interface Screen {
 interface Flying {
   readonly from: Device;
   readonly call: Call;
-  readonly sent: DeviceMs;
+  readonly at: number;
   readonly reply?: Exchange["reply"];
 }
 
@@ -462,8 +463,12 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       }
       if (isOpen(state) || state === "expired") {
         const proof = Array.from(edits).find(
-          ([other, { base, version, rank }]) =>
-            base === id && version === other && rank === newest?.rank,
+          ([other, { base, version, rank, seq }]) =>
+            rank === newest?.rank &&
+            ((base === id && version === other) ||
+              (edit.work.does === "create" &&
+                seq > row.seq &&
+                device.edits.get(other)?.work.record === edit.work.record)),
         );
         const delivered = [...(newest?.cells.values() ?? [])].some((cells) =>
           [...cells.values()].some(({ version }) => version === id),
@@ -497,7 +502,10 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       const text = held.get("text");
       const other = copies[0]?.cells.get(record)?.get("text");
       if (text?.value === null) {
-        const own = edits.get(text.version)?.command != null;
+        const own = Array.from(edits).some(
+          ([id, { command, version }]) =>
+            command !== null && (id === text.version || version === text.version),
+        );
         if (own || (other?.version === text.version && other.value !== null)) {
           fail(`the text of ${record} is on the device, and the copy lacks it`);
         }
@@ -947,7 +955,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     const { call } = step;
     const what = call.route === "commands" ? call.request.body.commands.map(({ id }) => id) : "";
     say(device, `asks ${call.route} ${what}`);
-    return { from: device, call, sent: clockOf(device) };
+    return { from: device, call, at: steady };
   };
 
   const answered = ({ from, call }: Flying): Exchange["reply"] =>
@@ -983,15 +991,27 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     }
   };
 
-  const hear = ({ from, call, sent, reply }: Flying) => {
+  const hear = ({ from, call, at, reply }: Flying) => {
     const received = clockOf(from);
-    const late = Math.abs(received - sent) > 5 * MINUTE && reply?.kind === "answer";
-    const heard = late ? { ...reply, date: null } : reply;
-    const exchange = { to: call.route, call, reply: heard, sent, received } as Exchange;
+    const passed = steady - at;
+    const heard = passed > LONGEST_CALL ? { kind: "unanswered" } : reply;
+    const exchange = {
+      to: call.route,
+      call,
+      reply: heard,
+      sent: received - passed,
+      received,
+    } as Exchange;
     const learnt = risked(from, () =>
       learn(from.db, exchange, memoryOf(from, call.lane), moment(from)),
     )?.value;
     say(from, `hears ${call.route} ${told(exchange)}`);
+    if (learnt !== undefined && exchange.reply.kind === "answer" && call.route !== "libraries") {
+      const { skew } = from.db.look(tablesOf).library;
+      if (Math.abs(skew + from.off) > LONGEST_CALL / 2 + 2000) {
+        fail(`the device takes its clock to be off by ${-skew} ms, and it is off by ${from.off}`);
+      }
+    }
     if (learnt !== undefined) {
       from.memory.set(nameOf(call.lane), learnt.memory);
       if (learnt.signal === "ask libraries") {

@@ -219,6 +219,7 @@ const invalid = (rule: Extract<Decided, { rule: unknown }>["rule"]): Decided => 
   result: "invalid",
   rule,
 });
+const rfc3339 = (time: number) => new Date(time).toISOString().replace(/\.?0*Z$/, "Z");
 const refused = (status: number, problem: Problem | null = null) =>
   ({ kind: "refused", status, problem, retryAfter: null }) as const;
 
@@ -449,7 +450,7 @@ export function modelServer(clock: number): ModelServer {
         kind: cell.kind,
         account: cell.account,
         ...(written.some(({ name }) => name === "purged") && {
-          time: new Date(cell.time).toISOString(),
+          time: rfc3339(cell.time),
         }),
         cells: Object.fromEntries(
           small.map(({ name, cell: { value } }) => [name, JSON.parse(value)]),

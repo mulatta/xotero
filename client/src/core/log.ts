@@ -55,9 +55,10 @@ export class BrokenDraft extends Error {
   }
 }
 
-export type Sending =
-  | { readonly mode: "together"; readonly fails: 0 | 1 | 2 }
-  | { readonly mode: "alone"; readonly until: Seq; readonly fails: 0 | 1 | 2 };
+export type Sending = (
+  | { readonly mode: "together" }
+  | { readonly mode: "alone"; readonly until: Seq }
+) & { readonly fails: 0 | 1 | 2; readonly first?: CommandId | undefined };
 
 export interface Outgoing {
   readonly epoch: Epoch;
@@ -403,8 +404,28 @@ function apply(
     row.seq,
   );
   changed(tx, row.record);
-  const wrote = version === id && row.base !== null;
-  return [{ id, state: "applied" }, ...(wrote ? prove(tx, rank, uuid(row.base), null) : [])];
+  const base = version === id && row.base !== null ? [row.base] : [];
+  const proved = [...base, ...creationsUnder(tx, row)];
+  return [
+    { id, state: "applied" },
+    ...proved.flatMap((before) => prove(tx, rank, uuid(before), null)),
+  ];
+}
+
+function creationsUnder(tx: Tx, { seq, record }: EditRow): Uint8Array[] {
+  return tx
+    .all<{ id: Uint8Array }>(
+      `select e.id from write w cross join edit e on e.seq = w.edit
+      where w.cell = 'purged' and w.value = 'false'
+        and w.record in (select ?2 union
+          select o.record from need cross join edit o on o.seq = need.on_edit where need.edit = ?1)
+        and e.state in ('waiting', 'aside', 'expired')
+        and not exists(select 1 from edit d where d.library = e.library and d.state = 'dismissed'
+          and d.seq < e.seq and d.record = e.record)`,
+      seq,
+      record,
+    )
+    .map(({ id }) => id);
 }
 
 export function prove(
@@ -497,7 +518,7 @@ export function prune(tx: Tx, library: LocalLibrary): void {
       and (l.state = 'lost' or e.epoch < c.epoch or (c.id is not null and not exists(
         select 1 from write w where w.edit = e.seq and not exists(
           select 1 from cell where copy = c.id and record = w.record
-            and ((name = w.cell and number >= coalesce(e.number, 0))
+            and ((name = w.cell and number >= coalesce(e.number, 0) and value is not null)
               or (name = 'purged' and value = 'true'))))))`,
     library,
   );

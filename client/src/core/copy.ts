@@ -5,6 +5,7 @@ import type {
   Epoch,
   Libraries,
   NoteText,
+  Outcome,
   Page,
   RecordId,
 } from "../api/generated.ts";
@@ -18,6 +19,7 @@ import {
   type LocalRecord,
   localLibrary,
   rankOf,
+  type Seq,
   uuid,
 } from "./ids.ts";
 import { prove, prune } from "./log.ts";
@@ -141,7 +143,7 @@ export function learnLibraries(tx: Tx, { epoch, libraries }: Libraries): void {
     return;
   }
   for (const { id, kind, group, head, write, files, write_files } of libraries) {
-    const lost = tx.one("select 1 from library where uid = ? and state = 'lost'", bytes(id));
+    const before = tx.one<{ state: string }>("select state from library where uid = ?", bytes(id));
     tx.run(
       `insert into library(uid, kind, team, head, can_write, can_read_files, can_write_files)
        values(?, ?, ?, ?, ?, ?, ?)
@@ -164,8 +166,11 @@ export function learnLibraries(tx: Tx, { epoch, libraries }: Libraries): void {
       rank,
       READS,
     );
-    if (lost !== undefined || loaded === undefined) {
+    if (before?.state === "lost" || loaded === undefined) {
       begin(tx, library, rank);
+    }
+    if (before?.state === "hidden") {
+      tx.turn(library);
     }
   }
   const gone = tx.all<{ id: LocalLibrary }>(
@@ -206,8 +211,8 @@ from page p cross join json_each(p.cells) f`;
 const LARGE = `
 insert or replace into cell
 select ?1, p.record, f.value, coalesce(
-    (select w.value from edit e cross join write w on w.record = p.record and w.cell = f.value and w.edit = e.seq
-      where e.id = p.version),
+    (select w.value from write w cross join edit e on e.seq = w.edit
+      where w.record = p.record and w.cell = f.value and p.version in (e.id, e.version)),
     (select c.value from cell c
       where c.copy = (select shown from library where id = ?2) and c.record = p.record
         and c.name = f.value and c.version = p.version)),
@@ -226,6 +231,20 @@ const PROVED = `
 select e.id, p.number from page p cross join edit e on e.id = p.version
 where e.state in ('waiting', 'aside', 'expired')
   or (e.state = 'applied' and e.number is null and e.epoch = ?)`;
+
+const EQUAL = `
+update cell set value = (select value from write where edit = ?3 and record = cell.record and cell = 'text')
+where copy in (select id from copy where library = ?1) and record = (select record from edit where seq = ?3)
+  and name = 'text' and version = ?2 and value is null`;
+
+export function keepTexts(tx: Tx, library: LocalLibrary, outcomes: readonly Outcome[]): void {
+  for (const outcome of outcomes) {
+    if (outcome.result === "applied" && outcome.version !== outcome.id) {
+      const own = tx.one<{ seq: Seq }>("select seq from edit where id = ?", bytes(outcome.id));
+      tx.run(EQUAL, library, bytes(outcome.version), own?.seq ?? null);
+    }
+  }
+}
 
 function store(tx: Tx, library: LocalLibrary, copy: Copy, page: Page): Int32Array {
   const { changes } = page;
@@ -289,13 +308,16 @@ export function takePages(
   let result: "taken" | "ignored" | "halted" = "ignored";
   const records = new Set<LocalRecord>();
   for (const page of pages) {
-    if (page.epoch !== copy.epoch || page.after !== cursor) {
+    if (page.epoch !== copy.epoch) {
       break;
     }
-    if (page.head < cursor) {
+    if (page.head < page.after) {
       tx.run("update library set state = 'halted' where id = ?", library);
       tx.tell();
       result = "halted";
+      break;
+    }
+    if (page.after !== cursor) {
       break;
     }
     result = "taken";
@@ -368,6 +390,7 @@ export function takeText(
   );
   if (stored > 0) {
     tx.touch(record.id);
+    prune(tx, library);
   }
   return stored > 0;
 }

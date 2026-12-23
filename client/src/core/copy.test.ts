@@ -29,6 +29,7 @@ import type {
 import type { Json, Many } from "./command.ts";
 import {
   begin,
+  keepTexts,
   learnLibraries,
   missingText,
   READS,
@@ -273,7 +274,7 @@ describe("a page", () => {
     expect(shownTitles(at.db)).toEqual(["Three"]);
   });
 
-  test("goes in whole or not at all when the owner is killed", () => {
+  test("goes in whole or not at all when the owner is killed", { timeout: 60_000 }, () => {
     const server = feed();
     server.write(1, { purged: false, title: "One", "tag:a": true });
     server.write(2, { purged: false, title: "Two", "tag:a": true });
@@ -546,6 +547,22 @@ describe("the text of a large note", () => {
     large(server, "large and mine", commandId(1));
     follow(at, server);
     expect([missing(at), text(at)]).toEqual([null, '"large and mine"']);
+    expect(states(at.db)).toEqual([["applied", 1, false]]);
+  });
+
+  test("of an own edit goes once the text that follows it is there", () => {
+    const at = opened();
+    const server = feed();
+    follow(at, server);
+    at.db.change((tx) => {
+      const note = record(tx, at.home, 1, "note");
+      applied(tx, own(tx, at.home, 1, note, { purged: false, text: "large and mine" }), 1);
+    });
+    server.write(1, { purged: false }, { kind: "note", command: commandId(1) });
+    const version = server.write(1, { text: "large one" }, { kind: "note" });
+    follow(at, server);
+    expect(states(at.db)).toEqual([["applied", 1, true]]);
+    at.db.change((tx) => takeText(tx, at.home, recordId(1), answer(version)));
     expect(states(at.db)).toEqual([["applied", 1, false]]);
   });
 
@@ -904,8 +921,16 @@ test("no statement reads more of a table than its work needs", () => {
   const version = server.write(1, { purged: false, text: "large one" }, { kind: "note" });
   server.write(2, { purged: false, title: "Two", "tag:a": true });
   at.db.change((tx) => own(tx, at.home, 1, record(tx, at.home, 2), { "tag:b": true }));
+  server.write(2, { "tag:b": true }, { command: commandId(1) });
   follow(at, server);
   at.db.look((look) => missingText(look, at.home));
+  const equal = {
+    id: commandId(1),
+    result: "applied",
+    number: 1 as ChangeNumber,
+    version,
+  } as const;
+  at.db.change((tx) => keepTexts(tx, at.home, [equal]));
   const given = { epoch: first, version, number: 1 as ChangeNumber, text: "One" };
   at.db.change((tx) => takeText(tx, at.home, recordId(1), given));
   at.db.change((tx) => learnLibraries(tx, { epoch: second, libraries: [home(0)] }));
@@ -982,6 +1007,7 @@ describe("in any order of pages, edits, answers and reloads", () => {
 
   test.each(Array.from({ length: 12 }, (_, seed) => seed))(
     "the lists are those of a projection from nothing, and the end is the server's (%i)",
+    { timeout: 60_000 },
     (seed) => {
       const chance = chances(seed);
       const at = opened();

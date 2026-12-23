@@ -532,12 +532,27 @@ describe("what API.md says beyond the traces", () => {
     const first = a.page(0);
     expect(first).toMatchObject({ after: 0, through: 2, head: 3 });
     expect(first.changes).toMatchObject([
-      { number: 1, cells: { purged: false }, time: new Date(T).toISOString() },
+      { number: 1, cells: { purged: false }, time: "2027-01-15T08:00:00Z" },
       { number: 2, cells: { title: "y" } },
     ]);
     expect(first.changes[0]?.cells).toEqual({ purged: false });
     expect(a.page(2)).toMatchObject({ through: 3, head: 3, changes: [{ number: 3 }] });
     expect(a.page(9)).toMatchObject({ after: 9, through: 3, head: 3, changes: [] });
+  });
+
+  test("the time of a creation has no zeros at its end", () => {
+    const { server, a } = open();
+    const times = [0, 100, 120, 123].map((ms, before) => {
+      server.clock = T + ms;
+      a.send(create("item", idAt<RecordId>(T)));
+      return a.page(before).changes[0]?.time;
+    });
+    expect(times).toEqual([
+      "2027-01-15T08:00:00Z",
+      "2027-01-15T08:00:00.1Z",
+      "2027-01-15T08:00:00.12Z",
+      "2027-01-15T08:00:00.123Z",
+    ]);
   });
 
   test("the time of the library never goes back, and Date shows it", () => {

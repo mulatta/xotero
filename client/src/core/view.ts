@@ -200,6 +200,11 @@ const membership = (name: string) =>
   `(${name} >= 'tag:' and ${name} < 'tag;' or ${name} >= 'collection:' and ${name} < 'collection;'
     or ${name} >= 'link:' and ${name} < 'link;')`;
 
+const isHeld = (name: string, value: string | null | undefined) =>
+  value === "true" || (value === "false" && name.startsWith("link:"));
+const holds = (cell = "") =>
+  `(${cell}value = 'true' or ${cell}name >= 'link:' and ${cell}name < 'link;')`;
+
 const WITHOUT_EDITS = `
 select '[' || group_concat((
   select json_array(r.id, r.kind,
@@ -294,7 +299,7 @@ function withEdits(tx: Tx, copy: Projected, ids: string): [ShownRecord, Membersh
     const names = new Set([...theirs.map(({ name }) => name), ...mine.map(({ cell }) => cell)]);
     const members = [...names]
       .filter((name) => /^(?:tag|collection|link):/.test(name))
-      .map((name) => [record, name, lives && seen.get(name)?.value === "true"] as const);
+      .map((name) => [record, name, lives && isHeld(name, seen.get(name)?.value)] as const);
     const tags = members.filter(([, name, held]) => held && name.startsWith("tag:"));
     const birth = theirs.find(({ name }) => name === "purged");
     return [
@@ -339,8 +344,8 @@ export function projectOn(tx: Tx, copy: Projected, records: Iterable<LocalRecord
   tx.run(ENTRIES, copy.id, there, copy.bulk ? 0 : 1);
   tx.run(SEARCH, copy.id, there);
   if (!copy.bulk) {
-    tx.run(left(`${inCells} and c.value = 'false'`), copy.id, ids);
-    tx.run(held(`${inCells} and c.value = 'true'`), copy.id, ids);
+    tx.run(left(`${inCells} and not ${holds("c.")}`), copy.id, ids);
+    tx.run(held(`${inCells} and ${holds("c.")}`), copy.id, ids);
     const members = JSON.stringify(edited.flatMap(([, members]) => members));
     tx.run(left(`${inList} where not value ->> 2`), copy.id, members);
     tx.run(held(`${inList} where value ->> 2`), copy.id, members);
@@ -376,7 +381,7 @@ export function projectEdited(tx: Tx, copy: Projected): void {
 
 const MEMBERS = `
 insert into member select copy, name, record from cell
-where copy = ? and value = 'true' and ${membership("name")} order by name, record`;
+where copy = ? and ${holds()} and ${membership("name")} order by name, record`;
 
 export function finish(tx: Tx, copy: Projected): void {
   tx.run(MEMBERS, copy.id);

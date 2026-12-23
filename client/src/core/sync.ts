@@ -1,8 +1,16 @@
 import type { Calls, Command, LibraryId, Outcomes, Page, Problem } from "../api/generated.ts";
 import type { Many } from "./command.ts";
-import { type Copy, learnLibraries, missingText, syncing, takePages, takeText } from "./copy.ts";
+import {
+  type Copy,
+  keepTexts,
+  learnLibraries,
+  missingText,
+  syncing,
+  takePages,
+  takeText,
+} from "./copy.ts";
 import type { Committed, Db, Look, Tx } from "./db.ts";
-import { bytes, type LocalLibrary, localLibrary, type Seq, uuid } from "./ids.ts";
+import { type LocalLibrary, localLibrary, type Seq, uuid } from "./ids.ts";
 import { type Aside, batch, hear, prune, putAside, readyAside, type Sending } from "./log.ts";
 import { after401, session } from "./session.ts";
 import {
@@ -157,10 +165,15 @@ function nextOf(tx: Tx, lane: LibraryLane, memory: Memory, now: Moment): Step {
     case "changes": {
       const copy = syncing(tx, library);
       const held = copy && heldFor(copy, memory).at(-1);
-      if (copy === null || (!held && copy.goal !== null && copy.cursor === row.head)) {
+      if (copy === null) {
         return { wait: null };
       }
-      const query = { epoch: copy.epoch, after: held?.through ?? copy.cursor };
+      const { epoch, cursor, goal } = copy;
+      const isAtHead = goal !== null && cursor === row.head;
+      if (!held && isAtHead && cursor >= goal) {
+        return { wait: null };
+      }
+      const query = { epoch, after: held?.through ?? (isAtHead ? goal : cursor) };
       return { call: { route: "changes", lane, request: { params, query } } };
     }
     case "text": {
@@ -189,8 +202,9 @@ function heldFor(copy: Copy, { pages }: Memory): readonly Page[] {
   return copy.bulk ? pages.filter(({ epoch }) => epoch === copy.epoch) : [];
 }
 
-export function learn(db: Db, exchange: Exchange, memory: Memory, now: Moment): Committed<Learnt> {
+export function learn(db: Db, exchange: Exchange, before: Memory, now: Moment): Committed<Learnt> {
   return db.change((tx): Learnt => {
+    const memory = inARow(exchange.reply) ? before : countedAnew(before);
     if (exchange.to === "libraries") {
       if (listUnderWay.get(db) !== exchange.call) {
         return { memory, signal: null };
@@ -227,6 +241,14 @@ export function learn(db: Db, exchange: Exchange, memory: Memory, now: Moment): 
           : missed(memory, now, { signal: "ask libraries" });
     }
   });
+}
+
+function inARow(reply: Exchange["reply"]): boolean {
+  return reply.kind === "answer" || (reply.kind === "refused" && reply.status === 500);
+}
+
+function countedAnew(memory: Memory): Memory {
+  return { ...memory, sending: { ...memory.sending, fails: 0 } };
 }
 
 function done(memory: Partial<Memory> = {}): Learnt {
@@ -282,8 +304,10 @@ function refused(
 }
 
 function hide(tx: Tx, library: LibraryId): void {
-  const hidden = "update library set state = 'hidden' where uid = ? and state = 'open'";
-  if (tx.run(hidden, bytes(library)) > 0) {
+  const hidden = "update library set state = 'hidden' where id = ? and state = 'open'";
+  const local = localLibrary(tx, library);
+  if (local !== undefined && tx.run(hidden, local) > 0) {
+    tx.turn(local);
     tx.tell();
   }
 }
@@ -298,9 +322,11 @@ function failed(
   const { sending } = memory;
   const { commands } = request.body;
   const aside = lane.of === "aside";
-  if (cause === "500" && !aside && sending.fails < 2) {
-    const fails = sending.fails === 0 ? 1 : 2;
-    return missed({ ...memory, sending: { ...sending, fails } }, now);
+  const first = commands[0]?.id;
+  const before = sending.first === first ? sending.fails : 0;
+  if (cause === "500" && !aside && before < 2) {
+    const fails = before === 0 ? 1 : 2;
+    return missed({ ...memory, sending: { ...sending, fails, first } }, now);
   }
   const last = lastOf(tx, commands);
   if (!aside && sending.mode === "together") {
@@ -353,9 +379,9 @@ function decided(
     return { memory, signal: null };
   }
   const numbers = outcomes.map((one) => (one.result === "applied" ? one.number : 0));
-  const head = Math.max(0, ...numbers);
-  tx.run("update library set head = max(head, ?) where id = ?", head, library);
+  raiseHead(tx, library, Math.max(0, ...numbers));
   endedFile(tx, hear(tx, library, copy.rank, outcomes), serverNow(tx, library, now));
+  keepTexts(tx, library, outcomes);
   prune(tx, library);
   return done({ sending: past(memory.sending, lastOf(tx, request.body.commands)) });
 }
@@ -367,6 +393,12 @@ function read(tx: Tx, library: LocalLibrary, page: Page, memory: Memory): Learnt
   if (copy?.bulk && pages.length < PAGES_AT_ONCE && page.through !== page.head) {
     return done({ pages });
   }
-  takePages(tx, library, pages);
+  if (takePages(tx, library, pages) === "ignored" && page.epoch === copy?.epoch) {
+    raiseHead(tx, library, page.head);
+  }
   return done();
+}
+
+function raiseHead(tx: Tx, library: LocalLibrary, head: number): void {
+  tx.run("update library set head = max(head, ?) where id = ?", head, library);
 }

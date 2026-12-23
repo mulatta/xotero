@@ -448,7 +448,7 @@ describe("the end of a first load", () => {
     const lists = [0, 1].map((bulk) => {
       const { db, home, on } = opened(bulk);
       db.change((tx) => {
-        put(tx, on, record(tx, home, 1), article);
+        put(tx, on, record(tx, home, 1), { ...article, [`link:${recordId(7)}`]: false });
         put(tx, on, record(tx, home, 2), { purged: false, title: "Two", "tag:a": true });
         own(tx, home, 1, record(tx, home, 2), { "tag:a": false });
         own(tx, home, 2, record(tx, home, 2), { "tag:b": true });
@@ -463,6 +463,6 @@ describe("the end of a first load", () => {
       return [entries(db, on), found(db, on), members(db, on)];
     });
     expect(lists[1]).toEqual(lists[0]);
-    expect(lists[0]?.[2]).toContain("tag:b");
+    expect(lists[0]?.[2]).toEqual(expect.arrayContaining(["tag:b", `link:${recordId(7)}`]));
   });
 });

@@ -263,8 +263,8 @@ describe("a request that failed", () => {
       seen.push(memory.sending);
     }
     expect(seen).toEqual([
-      { mode: "together", fails: 1 },
-      { mode: "together", fails: 2 },
+      { mode: "together", fails: 1, first: commandId(1) },
+      { mode: "together", fails: 2, first: commandId(1) },
       { mode: "alone", until: last, fails: 0 },
     ]);
     expect(stateOf(db, 1).state).toBe("waiting");
@@ -302,15 +302,16 @@ describe("a request that failed", () => {
     ["503", refused(503)],
     ["504", refused(504)],
     ["no answer", unanswered],
-  ])("%s repeats the same batch after a wait", (_, reply) => {
+  ])("%s repeats the same batch after a wait, and ends a row of 500", (_, reply) => {
     const { db, home } = open();
     const until = waitingEdit(db, home, 1);
-    for (const sending of [
-      { mode: "together", fails: 2 },
-      { mode: "alone", until, fails: 2 },
-    ] as const) {
+    const twice = { fails: 2, first: commandId(1) } as const;
+    for (const mode of [{ mode: "together" }, { mode: "alone", until }] as const) {
+      const sending = { ...mode, ...twice };
       const { memory, signal } = heard(db, commands(home, [1], reply), { ...fresh, sending });
-      expect(memory.sending).toEqual(sending);
+      expect(memory.sending).toMatchObject({ ...mode, fails: 0 });
+      const again = heard(db, commands(home, [1], refused(500)), memory).memory;
+      expect(again.sending).toMatchObject({ ...mode, fails: 1 });
       expect(signal).toBeNull();
       expect(waitOf(asked(db, lane("commands", home), memory))).toBeGreaterThanOrEqual(1000);
     }
@@ -599,9 +600,28 @@ describe("the lane of the commands", () => {
     const { db, home } = open();
     const seq = waitingEdit(db, home, 1);
     db.change((tx) => step(tx, seq, "applied"));
-    const alone: Memory = { ...fresh, sending: { mode: "alone", until: seq, fails: 2 } };
+    const twice = { fails: 2, first: commandId(1) } as const;
+    const alone: Memory = { ...fresh, sending: { mode: "alone", until: seq, ...twice } };
     heard(db, commands(home, [1], refused(500)), alone);
     expect(stateOf(db, 1)).toMatchObject({ state: "applied", cause: null });
+  });
+
+  test("an early edit waits on the clock of the server, whatever the device shows", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1, { time: T + 3 * DAY });
+    db.change((tx) => tx.run("update library set skew = ?", -3 * DAY));
+    const ahead = at(0, 0, T + 3 * DAY);
+    const early: ReplyTo<"commands"> = {
+      kind: "answer",
+      answer: { epoch: epochs[0], outcomes: [{ id: commandId(1), result: "early" }] },
+      date: null,
+    };
+    const { memory } = heard(db, commands(home, [1], early), fresh, ahead);
+    expect(asked(db, lane("commands", home), memory, ahead)).toEqual({ wait: 3_600_000 });
+    const later = at(0, 0, T + 5 * DAY);
+    expect(callOf(asked(db, lane("commands", home), memory, later))).toMatchObject({
+      route: "commands",
+    });
   });
 
   test("looks again when an early edit may go, and at least every hour", () => {
@@ -713,6 +733,30 @@ describe("the lane of the changes", () => {
     heard(db, changes(home, page(90, 95, 95)));
     expect(homeOf(db)).toMatchObject({ state: "open", head: 95 });
     expect(asked(db, lane("changes", home))).toEqual({ wait: null });
+  });
+
+  const reload = (db: Db, home: LocalLibrary, head: number) => {
+    load(db, home, 90);
+    db.change((tx) => copy(tx, home));
+    heard(db, changes(home, page(0, 60, head)));
+    heard(db, listed(askList(db), list(60)));
+  };
+
+  test("a server that fell behind stops the library while a second copy loads", () => {
+    const { db, home } = open();
+    reload(db, home, 60);
+    expect(query(asked(db, lane("changes", home)))).toMatchObject({ after: 90 });
+    heard(db, changes(home, page(90, 90, 60)));
+    expect(homeOf(db).state).toBe("halted");
+  });
+
+  test("a list that was overtaken stops nothing while a second copy loads", () => {
+    const { db, home } = open();
+    reload(db, home, 95);
+    expect(query(asked(db, lane("changes", home)))).toMatchObject({ after: 95 });
+    heard(db, changes(home, page(95, 95, 95)));
+    expect(homeOf(db)).toMatchObject({ state: "open", head: 95 });
+    expect(query(asked(db, lane("changes", home)))).toMatchObject({ after: 60 });
   });
 
   const cursorOf = (db: Db) =>

@@ -202,7 +202,7 @@ interface ShownCopy {
 function shownCopy(look: Look, library: LibraryId): ShownCopy | undefined {
   return look.one(
     `select l.id as library, l.uid, c.id as copy, c.epoch as rank
-     from library l cross join copy c on c.id = l.shown where l.uid = ?`,
+     from library l cross join copy c on c.id = l.shown where l.uid = ? and l.state <> 'hidden'`,
     bytes(library),
   );
 }
@@ -281,7 +281,8 @@ const orderBy: Record<ListQuestion["sort"], (way: "asc" | "desc") => string> = {
   title: (way) => `e.title_key ${way}, e.record ${way}`,
   creators: (way) => `e.creators_key ${way}, e.title_key, e.record`,
   year: (way) => `e.year ${way}, e.title_key, e.record`,
-  added: (way) => `e.added ${way} nulls ${way === "asc" ? "last" : "first"}, e.title_key, e.record`,
+  added: (way) =>
+    `rtrim(e.added, 'Z') ${way} nulls ${way === "asc" ? "last" : "first"}, e.title_key, e.record`,
 };
 
 function list(look: Look, at: ShownCopy, question: ListQuestion, orders: Orders): Answers["list"] {

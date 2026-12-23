@@ -394,6 +394,14 @@ describe("a conflict that the device knows", () => {
     refused(it, id(2), title("A", on(null)));
     expect(it.save(id(3), title("A", on(null), recordId(2)))).toEqual({ version: id(3) });
   });
+
+  test("is no edit of a record whose purge the server refused", () => {
+    const it = device();
+    it.save(id(1), purge(["purged", id(9)]));
+    it.sent();
+    it.hear([said(id(1), "conflict")]);
+    expect(it.save(id(2), title("A", on(null)))).toEqual({ version: id(2) });
+  });
 });
 
 describe("an edit that builds on another", () => {
@@ -933,8 +941,15 @@ describe("an edit that was put aside", () => {
   test("is tried at once after an update of the client", () => {
     const it = one("400");
     it.save(id(2), title("B", on(null), recordId(2)));
+    it.sent();
+    it.save(id(3), title("Ab", on(id(2)), recordId(2)));
     it.aside(id(2));
     it.db.change(retryAside);
+    expect([1, 2, 3].map((n) => it.state(id(n)))).toEqual([
+      "aside 400",
+      "aside 500",
+      "aside behind",
+    ]);
     expect(it.ready(T)).toBe(id(1));
     it.hear([applied(id(1), 1)]);
     expect(it.ready(T)).toBe(id(2));

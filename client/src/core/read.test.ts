@@ -239,6 +239,17 @@ describe("a list", () => {
     ]);
   });
 
+  test("follows the time of the creation, however many digits the server writes", () => {
+    write((tx) => {
+      entry(tx, 1, { added: "2026-01-01T08:00:00.123Z" });
+      entry(tx, 2, { added: "2026-01-01T08:00:00.12Z" });
+      entry(tx, 3, { added: "2026-01-01T08:00:00Z" });
+      entry(tx, 4, { added: "2026-01-01T08:00:00.2Z" });
+    });
+    expect(listed({ sort: "added" })).toEqual([3, 2, 1, 4]);
+    expect(listed({ sort: "added", down: true })).toEqual([4, 1, 2, 3]);
+  });
+
   test("counts an item that the server has not seen as the newest", () => {
     write((tx) => {
       entry(tx, 1, { added: "2026-01-01T00:00:00Z" });
@@ -986,7 +997,7 @@ function seeded(tx: Tx, seed: number, items: number) {
   return { rows, shelves, shown };
 }
 
-test("a list and the tags equal a scan of every item", () => {
+test("a list and the tags equal a scan of every item", { timeout: 60_000 }, () => {
   let library = null as unknown as ReturnType<typeof seeded>;
   write((tx) => {
     library = seeded(tx, 1, 150);

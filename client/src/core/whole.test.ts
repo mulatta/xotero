@@ -1,0 +1,454 @@
+import { describe, expect, test } from "vitest";
+import { testDriver } from "../../test/driver.ts";
+import { groupId, known } from "../../test/rows.ts";
+import { alice, bob, idAt, modelServer } from "../../test/server.ts";
+import {
+  type AccessToken,
+  type CommandId,
+  limits,
+  type RecordId,
+  type RefreshToken,
+  type UserId,
+} from "../api/generated.ts";
+import type { Base, Draft, Drafted, Many } from "./command.ts";
+import { begin } from "./copy.ts";
+import { openDb } from "./db.ts";
+import { type LocalLibrary, localLibrary, rankOf } from "./ids.ts";
+import { add, type Fate } from "./log.ts";
+import { answer, type Cell, concerns, type Question, type RecordAnswer } from "./read.ts";
+import { keepSession } from "./session.ts";
+import {
+  type Call,
+  type Exchange,
+  fresh,
+  type Lane,
+  lanes,
+  learn,
+  type Memory,
+  next,
+} from "./sync.ts";
+import type { DeviceMs, SteadyMs } from "./time.ts";
+import { project } from "./view.ts";
+
+const T = 1_800_000_000_000;
+const DAY = 86_400_000;
+const large = "x".repeat(limits.largeTextBytes + 1);
+const none = { version: null } as Base;
+
+type Reply = Exchange["reply"];
+type Asked = Extract<Call, { route: "libraries" | "commands" | "changes" | "noteText" }>;
+
+const unanswered: Reply = { kind: "unanswered" };
+const refused = (status: number): Reply => ({
+  kind: "refused",
+  status,
+  problem: null,
+  retryAfter: null,
+});
+
+function world() {
+  const server = modelServer(T);
+  server.open(groupId, "group");
+  let steady = 0;
+
+  const device = (account: UserId) => {
+    server.admit(groupId, account, true);
+    const db = openDb(testDriver(), project);
+    db.change((tx) =>
+      keepSession(tx, {
+        state: "live",
+        access: `xoa${"0".repeat(64)}` as AccessToken,
+        refresh: `xor${"0".repeat(64)}` as RefreshToken,
+        until: (2 * T) as DeviceMs,
+      }),
+    );
+    const memories = new Map<Lane["of"], Memory>();
+    const memoryOf = (of: Lane["of"]) => memories.get(of) ?? fresh;
+    const now = () => ({ device: server.clock as DeviceMs, steady: steady as SteadyMs, chance: 0 });
+    const home = (): LocalLibrary => known(db.look((look) => localLibrary(look, groupId)));
+    const ask = <Q extends Question>(question: Q) =>
+      db.look((look) => ({
+        is: answer(look, question, new Map(), {
+          now: now().device,
+          stored: true,
+          persistent: true,
+          online: true,
+          tooOld: false,
+          diskFull: false,
+        }),
+      })).is;
+    const asks = (of: Lane["of"]): Asked | null => {
+      const lane = known(lanes(db).find((each) => each.of === of));
+      steady = Math.max(steady, memoryOf(of).until);
+      const step = next(db, lane, memoryOf(of), now()).value;
+      return "call" in step ? (step.call as Asked) : null;
+    };
+    const serve = ({ route, request }: Asked) =>
+      server.answer(account, route, request as never) as Reply;
+    const hears = (call: Asked, reply: Reply) => {
+      const times = { sent: now().device, received: now().device };
+      const exchange = { ...times, to: call.route, call, reply } as Exchange;
+      const { value, notice } = learn(db, exchange, memoryOf(call.lane.of), now());
+      memories.set(call.lane.of, value.memory);
+      return notice;
+    };
+    const turn = (of: Lane["of"], instead?: Reply) => {
+      const call = known(asks(of) ?? undefined);
+      return hears(call, instead ?? serve(call));
+    };
+    const lose = (reply: Reply = unanswered) => {
+      const call = known(asks("commands") ?? undefined);
+      serve(call);
+      hears(call, reply);
+    };
+    const sync = () => {
+      for (const of of ["libraries", "commands", "aside", "changes", "text"] as const) {
+        const call = asks(of);
+        if (call !== null) {
+          hears(call, serve(call));
+        }
+      }
+    };
+    const save = (drafts: Many<Draft>, settles: readonly CommandId[] = []): Many<Fate> => {
+      const named = drafts.map((draft) => ({ ...draft, id: idAt<CommandId>(server.clock) }));
+      return db.change((tx) => add(tx, home(), named as unknown as Many<Drafted>, settles))
+        .value as unknown as Many<Fate>;
+    };
+    const load = () => db.change((tx) => begin(tx, home(), rankOf(tx, server.epoch)));
+    sync();
+    sync();
+    return {
+      ask,
+      asks,
+      hears,
+      serve,
+      turn,
+      lose,
+      sync,
+      save,
+      load,
+      one: (draft: Draft) => save([draft])[0],
+      record: (record: RecordId) => ask({ ask: "record", library: groupId, record }),
+      whys: () => ask({ ask: "kept" }).edits.map(({ command, why }) => `${command.type} ${why}`),
+    };
+  };
+  return { server, device };
+}
+
+const made = () => idAt<RecordId>(T);
+const item = (record: RecordId, title: string): Draft => ({
+  type: "item.create",
+  item: record,
+  values: { title },
+});
+const note = (record: RecordId, text: string): Draft => ({
+  type: "note.create",
+  note: record,
+  parent: null,
+  values: { text },
+});
+const title = (record: RecordId, value: string, base: Base): Draft => ({
+  type: "item.set",
+  item: record,
+  field: "title",
+  value,
+  base,
+});
+const date = (record: RecordId, value: string): Draft => ({
+  type: "item.set",
+  item: record,
+  field: "date",
+  value,
+  base: none,
+});
+
+function here<V>(cell: Cell<V> | undefined): Extract<Cell<V>, { text: "here" }> {
+  if (cell?.text !== "here") {
+    throw new Error("the value is not here");
+  }
+  return cell;
+}
+function itemOf(record: RecordAnswer | null): Extract<RecordAnswer, { kind: "item" }> {
+  if (record?.kind !== "item") {
+    throw new Error("no item is shown");
+  }
+  return record;
+}
+const titleOf = (record: RecordAnswer | null) => here(itemOf(record).cells.title);
+const textOf = (record: RecordAnswer | null) => {
+  if (record?.kind !== "note") {
+    throw new Error("no note is shown");
+  }
+  return record.cells.text;
+};
+
+describe("a library out of reach", () => {
+  test("shows nothing but the edits of its user, and shows all once it is listed again", () => {
+    const { server, device } = world();
+    const it = device(alice);
+    const paper = made();
+    it.save([item(paper, "Theirs"), date(paper, "2026")]);
+    it.sync();
+    const { base } = titleOf(it.record(paper));
+    it.one(title(paper, "Mine", base));
+    it.one(title(paper, "Mine too", base));
+    server.admit(groupId, alice, null);
+    const questions: Question[] = [
+      {
+        ask: "list",
+        library: groupId,
+        scope: "all",
+        tags: [],
+        match: "",
+        sort: "title",
+        down: false,
+        from: 0,
+        to: 9,
+      },
+      { ask: "record", library: groupId, record: paper },
+      { ask: "collections", library: groupId },
+      { ask: "tags", library: groupId, scope: "all" },
+    ];
+    const lost = it.turn("commands");
+    expect(questions.map((question) => it.ask(question))).toEqual([
+      { total: 0, rows: [] },
+      null,
+      [],
+      [],
+    ]);
+    expect(questions.map((question) => concerns(question, lost))).toEqual([true, true, true, true]);
+    expect(it.ask({ ask: "libraries" })).toMatchObject([{ state: "hidden" }]);
+    expect(it.ask({ ask: "state" }).waiting).toBe(1);
+    expect(it.ask({ ask: "kept" }).edits).toMatchObject([
+      { command: { value: "Mine too" }, why: "device", server: null },
+    ]);
+    server.admit(groupId, alice, true);
+    const found = it.turn("libraries");
+    expect(questions.map((question) => concerns(question, found))).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(titleOf(it.record(paper)).value).toBe("Mine");
+    expect(it.turn("libraries").changes.size).toBe(0);
+  });
+});
+
+describe("the text of a large note that two devices wrote alike", () => {
+  const race = () => {
+    const { server, device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    const long = made();
+    other.one(note(long, "short"));
+    other.sync();
+    it.sync();
+    const write = (from: typeof it) => {
+      const { base } = here(textOf(from.record(long)));
+      return from.one({ type: "note.set_text", note: long, text: large, base });
+    };
+    write(it);
+    write(other);
+    other.sync();
+    const isHere = () => {
+      expect(textOf(it.record(long))).toMatchObject({ text: "here", value: large });
+      expect(it.asks("text")).toBeNull();
+    };
+    return { server, it, isHere };
+  };
+
+  test("stays on the device when the answer comes before the page", () => {
+    const { it, isHere } = race();
+    it.turn("commands");
+    isHere();
+    it.turn("changes");
+    isHere();
+  });
+
+  test("stays on the device when the page comes before the answer", () => {
+    const { it, isHere } = race();
+    it.turn("libraries");
+    it.turn("changes");
+    it.turn("commands");
+    isHere();
+  });
+
+  test("stays on the screen while another copy loads", () => {
+    const { it, isHere } = race();
+    it.turn("libraries");
+    it.turn("changes");
+    it.load();
+    it.turn("commands");
+    isHere();
+    it.turn("changes");
+    isHere();
+  });
+});
+
+test("an own large text stays until the copy has a text for the cell", () => {
+  const { server, device } = world();
+  const [it, other] = [device(alice), device(bob)];
+  const long = made();
+  it.one(note(long, large));
+  it.turn("commands");
+  const restore = server.save();
+  other.sync();
+  other.sync();
+  const { base } = here(textOf(other.record(long)));
+  other.one({ type: "note.set_text", note: long, text: `${large}y`, base });
+  other.sync();
+  it.turn("changes");
+  expect(textOf(it.record(long))).toEqual({ text: "on its way" });
+  restore();
+  it.turn("libraries");
+  it.turn("changes");
+  expect(textOf(it.record(long))).toMatchObject({ text: "here", value: large });
+  expect(it.asks("text")).toBeNull();
+});
+
+test("three failures with 500 count for one request and not for the lane", () => {
+  const { device } = world();
+  const it = device(alice);
+  const [first, second] = [made(), made()];
+  it.save([item(first, "First"), item(second, "Second")]);
+  for (let round = 0; round < 4; round += 1) {
+    it.turn("commands", refused(500));
+  }
+  it.lose(refused(500));
+  it.turn("libraries");
+  it.turn("changes");
+  expect(it.ask({ ask: "state" }).waiting).toBe(1);
+  const kept = [1, 2, 3].map(() => {
+    it.turn("commands", refused(500));
+    return it.whys();
+  });
+  expect(kept).toEqual([[], [], ["item.create 500"]]);
+});
+
+describe("a link that was taken away", () => {
+  const linked = () => {
+    const { device } = world();
+    const it = device(alice);
+    const [low, high] = [made(), made()];
+    const set = (present: boolean) => {
+      const base = itemOf(it.record(high)).links.get(low);
+      return it.one({
+        type: "item.link",
+        item: high,
+        other: low,
+        present,
+        base: base === undefined ? none : here(base).base,
+      });
+    };
+    it.save([item(low, "Low"), item(high, "High")]);
+    set(true);
+    it.sync();
+    return { it, low, high, set };
+  };
+
+  test.each(["sent", "not sent"])("has its version on both items while it is %s", (when) => {
+    const { it, low, high, set } = linked();
+    const { base } = set(false) as Extract<Fate, { fate: "saved" }>;
+    if (when === "sent") {
+      it.sync();
+    }
+    const [left, right] = [itemOf(it.record(low)), itemOf(it.record(high))];
+    expect(here(left.links.get(high))).toMatchObject({ value: false, base });
+    expect(here(right.links.get(low))).toMatchObject({ value: false, base });
+  });
+
+  test("is made again from the item with the higher id", () => {
+    const { it, low, high, set } = linked();
+    set(false);
+    it.sync();
+    set(true);
+    it.sync();
+    expect(it.whys()).toEqual([]);
+    expect(here(itemOf(it.record(low)).links.get(high)).value).toBe(true);
+  });
+
+  test("goes with a purge of the item that holds it", () => {
+    const { it, low, high, set } = linked();
+    set(false);
+    it.sync();
+    it.one({ type: "record.purge", record: low, seen: itemOf(it.record(low)).seen });
+    it.sync();
+    expect(itemOf(it.record(high)).links.size).toBe(0);
+  });
+});
+
+describe("a creation whose answer was lost", () => {
+  test("is proved by a later edit of its record, also when it is too old to be decided", () => {
+    const { server, device } = world();
+    const it = device(alice);
+    const paper = made();
+    it.one(item(paper, "My paper"));
+    const conflict = it.one(title(paper, "Mine", none));
+    it.lose();
+    server.clock += 60 * DAY;
+    it.save([date(paper, "2026")], [conflict.id]);
+    server.clock += 35 * DAY;
+    it.turn("commands");
+    expect(titleOf(it.record(paper)).value).toBe("My paper");
+    expect(it.whys()).toEqual([]);
+  });
+
+  test("is proved by a later edit that puts an item into the collection", () => {
+    const { server, device } = world();
+    const it = device(alice);
+    const [paper, rivers] = [made(), made()];
+    it.one(item(paper, "My paper"));
+    it.sync();
+    it.one({
+      type: "collection.create",
+      collection: rivers,
+      parent: null,
+      values: { name: "Rivers" },
+    });
+    it.lose();
+    server.clock += 60 * DAY;
+    it.one({ type: "item.collect", item: paper, collection: rivers, present: true, base: none });
+    server.clock += 35 * DAY;
+    it.turn("commands");
+    expect(it.ask({ ask: "collections", library: groupId })).toMatchObject([{ name: "Rivers" }]);
+    expect(it.whys()).toEqual([]);
+  });
+
+  test("does not come back after the purge of its record", () => {
+    const { server, device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    for (const text of ["One", "Two"]) {
+      other.one(item(made(), text));
+    }
+    other.sync();
+    it.sync();
+    const secret = made();
+    it.one(note(secret, "secret"));
+    const { seen } = known(it.record(secret) ?? undefined);
+    it.one({ type: "record.purge", record: secret, seen });
+    it.lose();
+    server.save()();
+    it.turn("libraries");
+    server.pageEntries = 3;
+    it.turn("changes");
+    expect(it.ask({ ask: "state" }).waiting).toBe(0);
+    expect(it.record(secret)).toBeNull();
+  });
+
+  test("proves nothing about a second creation of the same record", () => {
+    const { device } = world();
+    const it = device(alice);
+    const paper = made();
+    const first = it.one(item(paper, "First"));
+    it.lose(refused(400));
+    it.lose(refused(400));
+    expect(it.whys()).toEqual(["item.create 400"]);
+    it.save([item(paper, "Second"), date(paper, "2026")], [first.id]);
+    it.lose();
+    it.turn("libraries");
+    it.turn("changes");
+    it.turn("commands");
+    expect(it.whys()).toEqual(["item.create conflict"]);
+    expect(titleOf(it.record(paper)).value).toBe("First");
+  });
+});
