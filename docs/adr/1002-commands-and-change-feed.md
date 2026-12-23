@@ -57,8 +57,10 @@ whole-item documents do not allow.
   refused. A repeated command gets the first answer and changes nothing. A command
   that is at least 90 days old and has no remembered outcome is refused as expired, and
   the client keeps its text. So the server never decides a command whose outcome it
-  has forgotten. It measures both times on a clock that it stores and that never goes
-  back. A restore is the exception: it loses the decisions after the backup.
+  has forgotten. It treats an outcome that is 91 days old as forgotten, whether or not
+  the row is deleted yet. It measures both times on a clock that it stores for each
+  library and that never goes back. A restore is the exception: it loses the decisions
+  after the backup.
 - The server decides a request in one transaction that locks the library's row.
   It takes the numbers under that lock, so they become visible in order.
 - A command that breaks a rule gets an outcome of its own. It does not hold up
@@ -236,6 +238,20 @@ out oldest first, and one that builds on another waits for its outcome. A client
 learns of a purge shows no waiting edit of the record. A client keeps the text of a
 large note of its own when the feed delivers the entry without it. A creation or a move
 into a purged record is refused, and so is the purge of a record that has a child.
+
+The model forgets an outcome at any time after 91 days. The server forgets it at 91
+days exactly, which is one of the times that the model allows.
+
+The server is stricter than the model in one place, on purpose. In the model a purge
+builds on an `early` command when its digest names the id of that command as a
+version, and the model reads the versions out of the digest. The digest that a client
+sends is a hash and does not show them. So the server answers a purge with `early`
+when an `early` command of the same request creates, changes or purges its record. The
+model has no collections and no links. The server also answers `early` to a command
+that names the record of an `early` creation as its collection or as the other item of
+a link. An `early` answer decides nothing, and the client sends the command again, so
+the wider rule can only delay a command. The third property holds on the server with
+this wider meaning of building on. The model stays as it is.
 
 The model does not show that the API as a whole is right. It leaves out permissions,
 limits, a command on several cells other than a creation and a purge, more than two

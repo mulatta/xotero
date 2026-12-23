@@ -233,8 +233,11 @@ The tests cover these cases.
 and for the mapping from Zotero's names, which `cargo test` runs. One of
 them checks that every name of xotero in the mapping is a name of
 `sync/schema.rs`. Nothing in the repository compares the mapping with
-Zotero's schema, and nothing removes a rule of the boundary to prove that
-its test fails.
+Zotero's schema. When the pin of the translation server moves, a person
+compares the mapping in `xotero/src/translation/zotero.rs` with the schema
+that the new pin brings. Until the mapping follows, xotero refuses an answer
+with a new name. Nothing removes a rule of the boundary to prove that its
+test fails.
 
 #### NixOS VM checks
 

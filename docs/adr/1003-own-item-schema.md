@@ -21,7 +21,16 @@ Cells need less. A command sets one field, so most rules concern one value.
   holds what the client shows and what RIS, BibTeX and the identifier lookup give. It
   uses common names such as `title` and `DOI`, also where Zotero uses the same. The file
   of Zotero's schema is neither copied nor bundled.
+- The first list has 14 item types. An item has `type`, `creators` and 26 text fields,
+  an attachment has three fields, an annotation seven and a collection `name`. A
+  creator has one of four roles and either `name`, or `family` with an optional
+  `given`. The position of an annotation is a text.
+  [API.md](../API.md#fields-and-values) names them all.
 - A mapping from Zotero's names serves the translation server, and later the import.
+  The mapping loses detail. A Zotero type or creator type without a counterpart becomes
+  one of the 14 types or of the four roles, and a Zotero field without a counterpart is
+  dropped. An answer with a name that the mapping does not know is refused as a whole.
+  [API.md](../API.md#items-of-an-answer) has the cases.
 - A type or a field can be added. From alpha on it is never renamed or removed,
   because clients that were offline may still send it.
 - The server checks a command by itself: the field exists, the value has its
@@ -58,7 +67,8 @@ the cells. An index can always be built again from them.
 - The generated schema tables, the normalization rules and the record of
   departures from Zotero go with the old API.
 - An item can hold a field that its type does not use. An export has to leave it
-  out.
+  out. The server has no list of the fields of each of its types. The mapping to Zotero
+  says which fields the Zotero type has, and an export sends those.
 - 100,000 items make several million rows. Two reviewers estimated two to ten
   million. The [prototype](../ROADMAP.md#gate-prototype) measures size, write
   cost and the time of a first load before this shape is accepted.

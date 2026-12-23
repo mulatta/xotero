@@ -533,7 +533,7 @@ These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
   searches a file, and no command gets the result `file_missing`. Task
   1114 adds them.
 - The `Xotero-Client` header and the `426` answer. The server reads no
-  such header.
+  such header. Task 1117 settles and builds them.
 - The whole permission table of
   [ADR 1005](adr/1005-accounts-and-devices.md#decision). Today `write`
   alone decides whether a command is `denied`, and reach of the library
@@ -543,8 +543,6 @@ These parts of [API-NEXT.md](API-NEXT.md) do not exist yet.
   the server writes a new epoch until task 1119.
 - A settled list of item types and fields. The
   [lists above](#fields-and-values) are a first list.
-- The time of the library in `Date` on an answer other than `200`.
-  API-NEXT.md lets a client take the time from any answer.
 
 ## Lookup, conversion and export
 

@@ -88,7 +88,7 @@ plan and need no server.
 | The worst request, page and search that the limits allow | 128 MiB each | Lower limits |
 | Eight accounts that send and read the worst at once | Total of 1.5 GiB | Lower limits or a larger total |
 | 100 commands in one request on a library of 100,000 items | 95 percent under 200 ms | One row for each item |
-| Database size for 100,000 items | 5 times the values, with indexes | One row for each item |
+| Database size for 100,000 items | 5 times the values, for the cells with their indexes. The outcomes do not count | One row for each item |
 | Faults: loss, repetition and reordering, two tabs, server and client killed at random | No lost edit, equal copies at the end | Back to the model |
 
 The owner confirms limits and devices before the runs. Each figure comes from at least
@@ -146,6 +146,14 @@ Due before alpha:
 Task 1110 settled the row on the time of the model check. Without the model of versions
 the check took 24 minutes in one run, on a machine that ran other builds at the time.
 That is under the 30 minutes of the rule.
+
+Task 1113 ran the rows on the time of a request and on the size again on its code, and
+settled the row on the size of the database. Autovacuum ran in every run, and the
+baseline migration sets the threshold that the task chose. The database with its
+outcomes passed 5 times its values in the runs that only edit. The owner decided on
+2026-12-23 that the limit counts the cells with their indexes and not the outcomes. By
+that count no run passed 4.5 times. [GATE.md](GATE.md#1113-the-code-of-the-server) has
+the figures.
 
 Due later, and open until then:
 
@@ -252,7 +260,7 @@ Exit: the [alpha review](#alpha).
 | Forged files through MD5 collisions | Objects are named by SHA-256, and the bucket checks it | The bucket test of task 1106 | Gate |
 | A restore brings back access or is served without its steps | Sessions, keys and invitations end. The operator repeats later changes | A revoked key, an old invitation and an old session are refused. If the mark of task 1119 is adopted, the server refuses to start without the steps | 1 |
 | Signed addresses and keys in logs | They are not logged | The logs of a test run contain none | 1 and 3 |
-| The translation server sees data or is misused | It gets one checked identifier, a file to convert or the chosen fields, and no credential. Size and time limits. Only the process for lookups reaches the internet | A hostile answer is refused. An identifier that is an address is refused. Conversion and export make no connection | 1 |
+| The translation server sees data or is misused | It gets one checked identifier, a file to convert or the chosen fields, and no credential. Size and time limits. Only the process for lookups reaches the internet, and it reaches neither the host's own addresses nor private ranges | A hostile answer is refused. An identifier that is an address is refused. Conversion and export make no connection | 1 |
 | The import reads hostile data or leaks a key | Rights of the user only, limits of the API, key from a file or standard input | Hostile source data, and no key in the report | Beta |
 | An agent changes data on its own | Reading only at first, a user approves each change | With the tools | After alpha |
 
@@ -356,11 +364,25 @@ Decided on 2026-12-19:
   server keeps the order until the account is deleted, and the user can withdraw it until
   the device has received it.
 
+Decided on 2026-12-23:
+
+- The size limit of the gate counts the table `cells` with its indexes and not the
+  table `outcomes`. The outcomes follow the commands of the last 91 days and not the
+  size of the library, and at a steady rate they stop growing, which
+  [GATE.md](GATE.md#the-table-of-outcomes-over-91-days) measured. The cells alone were at
+  4.11 times their values in the run that only edits. Task 1113 is done with this.
+- File bytes are shared across a deployment, as
+  [ADR 1004](adr/1004-files-in-the-bucket.md#security) states.
+- The process for lookups must not reach private address ranges.
+- The points that tasks 1113 and 1115 left open are accepted as the server has them.
+  [API-NEXT.md](API-NEXT.md), ADR 1002, 1003 and 1006 and [TESTING.md](TESTING.md) state
+  them. Two are left to task 1117: who may look up and convert, and the header
+  `Xotero-Client` with the answer `426`.
+
 Open:
 
 | Decision | Proposed | Needed before |
 | --- | --- | --- |
-| File bytes shared across a deployment | Keep | Phase 1 |
 | A restore revokes every API key | Yes | Phase 1 |
 | No offline use and a full load at each start without "Remember this device" | Yes | Phase 2 |
 

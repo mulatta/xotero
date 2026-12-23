@@ -302,9 +302,10 @@ request passed the limit of the row. Nothing in the server was changed for it.
 
 ### Size
 
-The row of the gate sets the whole database against the values that it holds. In 1107 the
-load went around the server, so the table of outcomes was empty. Here it holds a row for
-every command of the last 91 days. The table below gives both: `cells` alone, as the
+The row of the gate set the size of the database against the values that it holds, and
+did not say whether the table of outcomes counts. In 1107 the load went around the
+server, so the table of outcomes was empty. Here it holds a row for every command of the
+last 91 days. The table below gives both: `cells` alone, as the
 figure of 4.5 times in 1107 counted, and the database, which is `cells`, `outcomes` and
 `library` with their indexes and TOAST tables. The values are the bytes of every value,
 with a text counted as its decoded UTF-8 bytes and any other value as its JSON text.
@@ -339,8 +340,14 @@ values in one of the three runs. With the chosen setting it stayed under 4.8 tim
 
 The runs that only edit passed 5 times with either setting, because of the table of
 outcomes. There `outcomes` is larger than the values, and `cells` alone is at 4.11 times
-them with the setting. The owner decides whether the limit of the row counts the
-outcomes.
+them with the setting.
+
+The owner decided on 2026-12-23 that the limit of the row counts `cells` with its
+indexes and not `outcomes`. The outcomes follow the commands of the last 91 days and not
+the size of the library, and at a steady rate they stop growing, as
+[the section on that table](#the-table-of-outcomes-over-91-days) measures. By that count
+no run passed 4.5 times the values, so the row holds on this code. The
+[roadmap](ROADMAP.md#decisions-the-owner-has-to-make) lists the decision.
 
 Rewritten by `VACUUM FULL`, `cells` and its indexes took 1,237 MB at the end of a run,
 3.27 times the values. With the chosen setting the table itself is 4 percent above that

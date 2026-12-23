@@ -53,11 +53,17 @@ Changed:
   search results is limited too.
 - Login, group and administration routes have small limits on bodies and take the
   same queue for connections.
+- A translation process serves two requests at once. The others wait in turns by
+  account, and their wait ends as the wait of a write does. The number of waiting
+  requests has no limit. A request whose time is up gives its slot back, while the
+  translation server may still work on it.
 
 ## Consequences
 
 - The total is a hard bound only for work that takes a reserve. Responses that wait
   for a slow client are the proxy's, as today.
+- The two translation processes are outside the total and have no memory limit. Task
+  1118 can set one from a measurement.
 - A client that sends many small requests uses more of the server than its bytes
   say. The turns by account bound the harm to others and not the cost.
 - The worst request has to be found again when a command or a limit changes. The

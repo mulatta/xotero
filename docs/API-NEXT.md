@@ -1,6 +1,7 @@
 # xotero API, next version
 
-No code serves this yet. [API.md](API.md) describes the API that exists. The
+This file is the design of the API. [API.md](API.md) describes what is built. It names
+the routes that the server has and gives every key, status and limit of them. The
 [ADRs from 1000 on](adr/1000-own-offline-client.md) hold the reasons. The prototype of
 the [gate](GATE.md) kept the limits below, and task 1118 fixes them on the real server.
 
@@ -82,7 +83,9 @@ syncing, keeps its outbox and asks for an update.
 
 A record has an id that the client creates (UUIDv7) and a kind: `item`,
 `note`, `attachment`, `annotation` or `collection`. A cell is one field of a
-record.
+record. The server takes any UUID in lowercase as the id of a record and does not
+check that it is a UUIDv7, because nothing on the server reads the time of a record
+id.
 
 | Cell | Example |
 | --- | --- |
@@ -95,7 +98,11 @@ record.
 
 The list of creators is one cell, because its order matters. A tag is its name,
 so two devices that add the same tag offline add one tag. Its colour is a cell
-of the library.
+of the library. That cell belongs to a record whose id is the id of the library and
+whose kind is `library`.
+
+The life of a record is its cell `purged`. A creation writes the cell with `false`,
+and a purge writes it with `true`.
 
 A cell is stored with its library, record, field and value, the `number` that
 its last change took, its time, the account that made it and the id of its command. That id is
@@ -127,7 +134,8 @@ Authorization: Bearer <access token>
   "epoch": "5f0c…",
   "outcomes": [
     {"id": "0193…a1", "result": "conflict"},
-    {"id": "0193…a2", "result": "applied", "number": 1013}
+    {"id": "0193…a2", "result": "applied", "number": 1013,
+     "version": "0193…a2"}
   ]
 }
 ```
@@ -146,10 +154,24 @@ Authorization: Bearer <access token>
 | `record.purge` | Deletes a record that has no children | A digest of the names and versions of all cells of the record as the user saw them |
 
 A change of the item type removes nothing. A field that the new type does not
-use stays stored and is not shown. A purge is the only command that destroys
-data. The server computes the same digest and answers `conflict` when it differs.
-A purge of a record that has a child is `conflict` too. A creation or a move whose
-parent is purged or absent is `gone`.
+use stays stored and is not shown.
+
+A creation carries the parent and the first values of its record. A membership is a
+command of its own. A creation whose id exists is `conflict` when the record lives
+and `gone` when it was purged. A creation or a move whose parent is purged or absent
+is `gone`. A parent in another library is absent, because the server reads one
+library.
+
+`item.tag`, `item.collect` and `item.link` change an item only. A command that sets
+a membership to true needs its collection or its other item to live in the library,
+and is `gone` otherwise. A command that removes a membership checks only the item
+that holds the cell. For a link that is the item with the smaller id.
+
+A purge is the only command that destroys data. Its digest is SHA-256 over the name
+and the version of every cell of the record, the cell `purged` among them, in
+ascending order of the names. [API.md](API.md#digest-of-a-purge) gives the bytes. The
+server computes the same digest and answers `conflict` when it differs. A purge of a
+record that has a child is `conflict` too.
 
 A command builds on another when it names it as its base or in its digest, or when the
 other one creates the record that it changes or the parent that it names.
@@ -160,19 +182,31 @@ other one creates the record that it changes or the parent that it names.
    permission in the same transaction.
 2. It takes the commands in order. For a command whose outcome it remembers, it
    answers with that outcome and changes nothing. An id that another account used,
-   or that was used for another cell or value, is `invalid`.
+   or that was used for another cell or value, is `invalid`, and nothing is stored
+   for it.
 3. The id of a command is a UUIDv7, whose time says when the command was made. Another
-   kind of id is `invalid`. A command whose time is more than a day ahead of the server's
-   time is `early`: it is not decided, the answer is not final, and the client sends it
-   again later. Every command of the request that builds on an `early` one is `early`
-   too. Otherwise an equal value could let the later edit pass first, and the earlier
-   one would undo it when it arrives. A command that is at least 90 days old is `expired`. Nothing is stored for
-   either. The server looks for a remembered outcome first, so a command that was decided
-   on its last valid day still gets its answer the day after.
+   kind of id is `invalid`, and nothing is stored for it. A command whose time is more
+   than a day ahead of the server's time is `early`: it is not decided, the answer is
+   not final, and the client sends it again later. Every command of the request that
+   builds on an `early` one is `early` too. Otherwise an equal value could let the
+   later edit pass first, and the earlier one would undo it when it arrives. A command
+   that is at least 90 days old is `expired`. Nothing is stored for either. The server
+   looks for a remembered outcome first, so a command that was decided on its last valid
+   day still gets its answer the day after.
+
+   The server cannot read the versions out of the digest of a purge. So a purge is
+   `early` when an `early` command of the request creates, changes or purges its
+   record. A command that names the record of an `early` creation as its collection, or
+   as the other item of a link, is `early` too.
+   [ADR 1002](adr/1002-commands-and-change-feed.md#verification) says where this is
+   stricter than the model.
 
    The server's time for this is one that it keeps in the database and that never goes
-   back, whatever its clock does. The cleanup of outcomes uses the same time, and the
-   `Date` of an answer shows it.
+   back, whatever its clock does. It keeps this time for each library, in the row that a
+   request of commands locks. With one row for the whole server, every request of
+   commands would wait for every other one. The cleanup of outcomes uses the same time.
+   `Date` shows it on a `200` of the routes for commands, for changes and for the text
+   of a note. On every other answer `Date` is the clock of the server.
 4. It checks limits, permission and rules. A command that fails gets an outcome
    that says so, and the next command is decided as usual.
 5. When the cell has another version than the base, it compares values. If the cell
@@ -185,21 +219,35 @@ other one creates the record that it changes or the parent that it names.
 7. It stores the outcomes with the cells and commits. It answers with the
    outcomes of the commands in the request.
 
-An outcome is final. A request that fails as a whole, for example with `503`,
-decides nothing, and the client sends the same commands again. So do `502`, `504` and
-no answer at all. The server answers `503` and never `500` when it cannot reach its
-database, because the client takes a repeated `500` for a defect in a command.
+An outcome is final. After a request that fails as a whole, for example with `503`, the
+client sends the same commands again. It does the same after `502`, `504` and no
+answer at all. Sending again is safe, because the server stores the outcomes with the
+cells. A request whose connection to the database broke at the commit may have applied,
+and its repeat gets the stored outcomes.
+
+The server answers `503` with `Retry-After` and never `500` when it cannot reach its
+database, because the client takes a repeated `500` for a defect in a command. This
+holds for the whole of a request to a route of a library: the check of the credential,
+the check of the reach of the library and the work of the route. The other routes keep
+`500` for a lost database, because their `503` promises that the request did not
+apply. [API.md](API.md#responses-common-to-every-request) lists the cases.
 
 | Result | Meaning | What the client does |
 | --- | --- | --- |
 | `applied` | The cells have `number` | Shows the value until the feed delivers the cell |
 | `conflict` | The cell holds another version than the base | Keeps the text and shows both versions |
-| `gone` | The record was purged, or a restore removed it | Keeps the text and offers a new record |
+| `gone` | The record, or a parent, a collection or another item that the command names, was purged or is not in the library. A restore can have removed it | Keeps the text and offers a new record |
 | `denied` | The account may not do this | Keeps the text and says so |
 | `invalid` | A value breaks a rule or a limit, or a collection would contain itself | Keeps the text and says which rule |
 | `file_missing` | No such file is stored | Uploads the file again and sends a new command with the same base, while the first command is still valid |
 | `expired` | The command is at least 90 days old, and the server holds no outcome for it | Keeps the text and offers to apply it as a new edit |
 | `early` | The time in the id is more than a day ahead of the server | Keeps the command, tells the user that the clock of the device is wrong, and sends it again |
+
+An `applied` outcome always names `number` and `version`. The version is the id of the
+command when the command wrote the cell, and the version of the cell when the value was
+equal. An `invalid` outcome names its rule in `rule`: `id`, `reused`, `record`,
+`field`, `value`, `base`, `limit`, `kind`, `parent` or `cycle`.
+[API.md](API.md#results) says what each rule covers.
 
 A command is a ticket with a date. It is valid for 90 days from the time in its id, and
 the server keeps its outcome for 91 days from the decision. The extra day is the day by
@@ -252,7 +300,9 @@ know, and shows the text as expired.
 - The client makes the id of a command from its clock, corrected by the difference to
   the server's clock that it saw at its last contact. It shows the age of the oldest edit
   that has no outcome yet, sent or not, and warns the user before one expires. It takes
-  the server's time from the `Date` of any answer. A client that is closed cannot warn.
+  the server's time from the `Date` of a `200` of the routes for commands, for changes
+  and for the text of a note. `Date` on another answer is not that time. A client that
+  is closed cannot warn.
   An expired text goes to the list of refused texts. The commands that build on it are
   sent and decided on their own: they apply if the expired one had been applied, and are
   refused with their texts if not. A command put aside is no longer sent again once it
@@ -286,11 +336,14 @@ new ids.
 | Value of a cell | 64 KiB |
 | List of creators | 512 KiB, 5,000 names |
 | Text of a note | 2 MiB |
+| Name of a tag | 1,024 bytes |
 | All values of one command, the text of a note included | 2 MiB, 200 cells |
 | Names and cells in a request | 20,000 |
 
 Limits on values count decoded bytes. One byte can take six in JSON, so a
-command within its limit always fits a request.
+command within its limit always fits a request. The name of a tag is not empty and has
+no control character. A field comes from a fixed list, so the name of a field needs no
+limit.
 
 The parser reads into the types of the commands and stops at a limit. It builds
 no general JSON tree. The limits on counts matter as much as the
@@ -327,7 +380,10 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   entry is left, `through` is `head`. A page ends at 1,000 entries or 4 MiB. It holds
   at least one whole number, so it can be as large as one encoded command. The
   server reads cells until the page is full and not beyond.
-- The first entry of a record also names the account that created it and the time.
+- Every entry names the account whose command wrote its cells. The entry that holds the
+  cell `purged` also names a time. With the value `false` it is the first entry of the
+  record, and its account and time are those of the creation. With `true` they are
+  those of the purge.
 - A purged record appears as one cell, `purged`. The client drops its other cells, its own
   applied values among them, and shows no waiting edit of the record, which stays in the
   outbox until its answer. An answer that arrives later for another cell of that
@@ -338,9 +394,10 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
 - An applied value of its own stays visible until the copy holds the cell with
   that number or a higher one. The cursor alone does not tell: a page leaves out
   a cell that changed again later.
-- The text of a note above 64 KiB is not in the entry, which says so.
-  `GET /v1/libraries/{library}/notes/{note}/text` returns it with its version and the
-  epoch. The client stores the text only if the copy still holds that version of the cell
+- The text of a note above 64 KiB is not in the entry, which lists the cell under
+  `large`. `GET /v1/libraries/{library}/notes/{note}/text` returns the text of a note
+  of any size with its version, its number and the epoch. The request names no epoch.
+  The client stores the text only if the copy still holds that version of the cell
   in that epoch, and asks again otherwise. The note cannot be edited until its text has
   arrived. When the entry names a command of this client as the version, the client
   stores the text of that command and does not ask for it.
@@ -349,10 +406,10 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
 - A first load reads from `after=0`. The client shows the library when it has
   reached the `head` of the first page.
 
-`GET /v1/libraries` lists the libraries of the account with epoch, `head` and
-permission. The client asks when it starts, when it comes online and at an
-interval. A stream that announces a new `head` can come later, and nothing may
-depend on it.
+`GET /v1/libraries` answers with the epoch of the server once, and with `head` and the
+permission for each library of the account. The client asks when it starts, when it
+comes online and at an interval. A stream that announces a new `head` can come later,
+and nothing may depend on it.
 
 ## A new epoch
 
@@ -361,8 +418,9 @@ A restore is done with the server stopped, and
 steps. The last one writes a new epoch. All sessions end, so a client first logs in
 again.
 
-The server then answers the old epoch with `409 epoch_changed`. A client does
-this:
+The server then answers the old epoch with `409` and the body
+`{"code":"epoch_changed"}`. The answer does not name the new epoch, and the client
+reads it from `GET /v1/libraries`. A client does this:
 
 1. It keeps its outbox as it is. The ids and the bases stay valid, because a
    version is never given twice.
@@ -404,25 +462,42 @@ without a new epoch. It stops syncing and reports it.
 These routes use the translation server, which the deployer may leave out. The client
 never reaches it. They answer `503` when it is missing or busy.
 
-- `POST /v1/lookup` takes one DOI, ISBN, PMID or arXiv id. The server checks its form and
-  passes nothing else on. The translation server then asks outside services, so they
-  learn the identifier and the address of the server. The answer is a list of values that
-  the client turns into commands.
-- `POST /v1/convert` takes a RIS or BibTeX file of at most 1 MiB and answers in the same
-  way. The translation server sees the whole file and cannot reach the internet. Nothing
-  is stored.
+The translation server runs as two processes, one for lookups and one for files. The
+NixOS module has one switch, which starts both. xotero reaches each process through a
+Unix socket and by no other transport. A deployment without systemd passes each process
+its listening socket as file descriptor 3 itself.
+
+- `POST /v1/lookup` takes `{"identifier": "..."}` with one DOI, ISBN, PMID or arXiv id,
+  and the server finds the kind. It accepts a DOI as `10.NNNN/suffix`, an ISBN of 10 or
+  13 characters without hyphens, a PMID of at most 9 digits and an arXiv id such as
+  `YYMM.NNNNN`. It answers `400` with the code `identifier` for any other text.
+  [API.md](API.md#lookup) has the exact forms. An arXiv id from before April 2007 is not
+  accepted, because such an id can read as a host with a path. A DOI with a character
+  that its form does not take is refused too, and the client tells the user to add the
+  item by hand. The server passes the checked text on and nothing else. The translation
+  server then asks outside services, so they learn the identifier and the address of the
+  server.
+- `POST /v1/convert` takes a RIS or BibTeX file of at most 1 MiB. The translation server
+  sees the whole file and cannot reach the internet. Nothing is stored. The server passes
+  the file on as it is, so other formats that the translation server reads work too and
+  are not promised. A file that the translation server cannot read gets `502`. A file
+  with a value above a limit of `item.create` is refused as a whole, with `502` too.
+- A lookup and a conversion answer with `{"items": [...]}`. Each item has `values` for
+  `item.create`, `tags` as names and `notes` as HTML texts for `note.create`.
 - `POST /v1/libraries/{library}/export` takes record ids and a format, RIS or BibTeX. The
   server sends only the fields of records that the account may read, and no credential. It
-  takes at most 500 records and stops at 4 MiB of values.
+  takes at most 500 records and 4 MiB of values, and answers `413` above either. The
+  answer is the text of the file. A record that is no item of the library is left out
+  without a notice. Tags are sent. Notes, files and links are not.
 
 ## Errors of a whole request
 
 | Status | Code | Meaning |
 | --- | --- | --- |
-| 400 | `malformed` | Not a request of this API. The client has a defect |
+| 400 | `malformed` | Not a request of this API: no JSON, a JSON type that a key never takes, an unknown key or an unknown type of command. The client has a defect. An unknown field, a value of the wrong form and a value over its limit fail no request and are `invalid` outcomes |
 | 401 | | The session ended. The outbox stays until the user logs in again |
 | 401 | `delete_copy` | The account page ended the session and ordered its copy deleted. The client deletes everything on the device, unsent edits too |
-| 404 | | No such library, or no access to it |
+| 404 | | No such library, or no access to it. The server answers this before it reads the body and before it compares the epoch |
 | 409 | `epoch_changed` | See above |
 | 426 | | The client is too old. See above |
 | 413 | | The body is too large. The client sends fewer commands |
@@ -438,7 +513,7 @@ not attached yet, until the user dismisses them.
 - How a server notices a restore after which no new epoch was written. See ADR 1008.
 - Renaming a tag on many items. One command may not change many records, so the
   client would send one for each item.
-- Limits for the text of a file, for the results of a search and for the length of a field
-  or tag name. The [prototype](GATE.md#1107-the-server) used 4 MiB, 1,000 and 1,024 bytes.
+- Limits for the text of a file and for the results of a search. The
+  [prototype](GATE.md#1107-the-server) used 4 MiB and 1,000.
 - The size of a browser's copy of a large library. See
   [ADR 1007](adr/1007-web-and-desktop-client.md#to-measure-before-accepting).
