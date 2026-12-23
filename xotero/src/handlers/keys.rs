@@ -4,20 +4,13 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use sha2::{Digest, Sha256};
 
-use super::caller::{caller, holder, presented_access, presented_bearer, refused, sealed};
-use crate::domain::{
-    Access, AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, TokenKind, UserId,
-};
+use super::caller::{self, digest, holder, private, Refused};
+use crate::domain::{AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, UserId};
 use crate::error::database_failure;
 use crate::http::middleware::{buffered_body, row, BodyError};
 use crate::store::{Db, KeyRecord};
 use crate::{store, AppState};
-
-fn digest(value: &str) -> [u8; 32] {
-    Sha256::digest(value.as_bytes()).into()
-}
 
 fn failure() -> Response {
     tracing::error!("key management operation failed");
@@ -29,10 +22,10 @@ async fn denied(
     audit: &AdminAudit,
     action: KeyAction,
     target: Option<ApiKeyId>,
-    status: StatusCode,
+    answer: impl IntoResponse,
 ) -> Response {
     match store::deny_key(db, audit, action, target).await {
-        Ok(()) => status.into_response(),
+        Ok(()) => answer.into_response(),
         Err(error) => database_failure(&error, failure),
     }
 }
@@ -52,16 +45,8 @@ enum Proof {
     OwnKey([u8; 32]),
 }
 
-fn denial_status(denial: store::AdminDenial) -> StatusCode {
-    match denial {
-        store::AdminDenial::Unauthenticated => StatusCode::UNAUTHORIZED,
-        store::AdminDenial::Unauthorized => StatusCode::FORBIDDEN,
-    }
-}
-
 pub(crate) async fn manage(State(state): State<AppState>, request: Request) -> Response {
-    let access = presented_access(request.headers()).is_some();
-    sealed(handle(&state, request).await, access)
+    private(handle(&state, request).await)
 }
 
 async fn handle(state: &AppState, request: Request) -> Response {
@@ -93,33 +78,24 @@ async fn handle(state: &AppState, request: Request) -> Response {
         Ok(audit) => audit,
         Err(error) => return database_failure(&error, failure),
     };
-    let mut target = None;
-    if let Some(raw) = raw_key {
-        target = match ApiKeyId::parse(raw) {
-            Some(key) => Some(key),
-            None => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
-        };
-    }
-    if let Some(raw) = raw_user {
-        audit.subject = match UserId::parse(raw) {
-            Some(user) => Some(user),
-            None => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
-        };
-    }
-    let key = presented_bearer(&parts.headers).filter(|token| !token.starts_with(Access::PREFIX));
+    let target = raw_key.and_then(ApiKeyId::parse);
+    audit.subject = raw_user.and_then(UserId::parse);
     let proof = if current {
-        let other = presented_bearer(&parts.headers).map_or(route.unsigned, |_| route.other);
-        key.map(|token| Proof::OwnKey(digest(token)))
-            .ok_or(refused(other))
-    } else if admin {
-        caller(&parts.headers, route).map(Proof::Admin)
+        caller::key(state, &parts.headers)
+            .await
+            .map(|key| key.map(|token| Proof::OwnKey(digest(token))))
     } else {
-        caller(&parts.headers, route).map(Proof::Manager)
+        let session = caller::session(state, &parts.headers).await;
+        session.map(|token| token.map(if admin { Proof::Admin } else { Proof::Manager }))
     };
     let proof = match proof {
-        Ok(proof) => proof,
-        Err(status) => return denied(db, &audit, action, target, status).await,
+        Ok(Ok(proof)) => proof,
+        Ok(Err(refused)) => return denied(db, &audit, action, target, refused).await,
+        Err(error) => return database_failure(&error, failure),
     };
+    if raw_key.is_some() != target.is_some() || raw_user.is_some() != audit.subject.is_some() {
+        return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await;
+    }
     let guard = match &proof {
         Proof::Admin(caller) => store::admin_key_guard(db, caller, &mut audit, target).await,
         Proof::Manager(proof) => store::key_guard(db, proof, &mut audit, target, None).await,
@@ -127,7 +103,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     };
     let guard = match guard {
         Ok(Ok(guard)) => guard,
-        Ok(Err(reason)) => return denied(db, &audit, action, target, denial_status(reason)).await,
+        Ok(Err(reason)) => return denied(db, &audit, action, target, Refused::from(reason)).await,
         Err(error) => return database_failure(&error, failure),
     };
     match action {
@@ -164,7 +140,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
             let guard = match store::key_guard(db, proof, &mut audit, target, Some(input)).await {
                 Ok(Ok(guard)) => guard,
                 Ok(Err(reason)) => {
-                    return denied(db, &audit, action, target, denial_status(reason)).await
+                    return denied(db, &audit, action, target, Refused::from(reason)).await
                 }
                 Err(error) => return database_failure(&error, failure),
             };

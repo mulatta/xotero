@@ -822,7 +822,7 @@ pub async fn the_routes_of_a_library_answer_a_preflight_that_carries_no_credenti
         .header("Origin", ELSEWHERE)
         .send()
         .await;
-    assert_eq!(unsigned.status, StatusCode::FORBIDDEN, "{unsigned:?}");
+    assert_eq!(unsigned.status, StatusCode::UNAUTHORIZED, "{unsigned:?}");
     any_origin(&unsigned);
 
     let page = password_session(&server, OWNER_USERNAME).await;

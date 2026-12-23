@@ -195,7 +195,7 @@ async fn a_session_lists_issues_and_revokes_its_users_keys() {
         .await;
     assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{revoked:?}");
     assert_eq!(revoked.header("cache-control"), Some("no-store"));
-    assert_eq!(reads(&api, &chosen).await, StatusCode::FORBIDDEN);
+    assert_eq!(reads(&api, &chosen).await, StatusCode::UNAUTHORIZED);
     assert_eq!(reads(&api, &never).await, StatusCode::OK);
     let again = api
         .delete(&revoke_path(&chosen_id))
@@ -536,7 +536,7 @@ async fn the_key_routes_refuse_a_request_without_credentials() {
         StatusCode::UNAUTHORIZED,
         "{unauthenticated:?}"
     );
-    assert_eq!(unauthenticated.header("WWW-Authenticate"), None);
+    assert_eq!(unauthenticated.single("WWW-Authenticate"), Ok("Bearer"));
 }
 
 #[tokio::test]
@@ -644,6 +644,7 @@ async fn a_key_is_issued_for_libraries_its_user_reaches_with_both_flags_named() 
             .send()
             .await;
         assert_eq!(refused.status, StatusCode::FORBIDDEN, "{what}: {refused:?}");
+        assert_eq!(refused.json(), json!({"code": "denied"}), "{what}");
     }
     assert_eq!(server.sql(count), before);
 }

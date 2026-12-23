@@ -221,14 +221,14 @@ async fn a_body_that_is_no_lookup_is_malformed_and_a_lookup_needs_a_credential()
 
     let lookup = json!({ "identifier": DOI });
     let anonymous = api.post("/v1/lookup").json(&lookup).send().await;
-    assert_eq!(anonymous.status, StatusCode::FORBIDDEN, "{anonymous:?}");
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED, "{anonymous:?}");
     let revoked = api
         .post("/v1/lookup")
         .bearer(&rig.keys.revoked.token)
         .json(&lookup)
         .send()
         .await;
-    assert_eq!(revoked.status, StatusCode::FORBIDDEN, "{revoked:?}");
+    assert_eq!(revoked.status, StatusCode::UNAUTHORIZED, "{revoked:?}");
     assert!(lookups.asked().is_empty());
 }
 

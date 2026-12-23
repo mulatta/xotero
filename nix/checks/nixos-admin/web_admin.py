@@ -490,10 +490,10 @@ try:
     ]
     assert request("GET", "/v1/libraries", ordinary)[0] == 200
     assert request("GET", "/keys/current", ordinary)[0] == 404
-    for path, status in (("/v1/libraries", 403), ("/v1/me/keys", 401)):
+    for path in ("/v1/libraries", "/v1/me/keys"):
         assert (
             request("GET", path, extra=[("Zotero-API-Key", managed_key["token"])])[0]
-            == status
+            == 401
         )
     child = mint(key_scope)
     widened = [{**key_scope[0], "write": True}]
@@ -537,21 +537,21 @@ try:
         ("keys.create", "denied"),
         ("keys.revoke", "denied"),
     ]
-    assert request("DELETE", "/v1/me/keys/current", ordinary)[0] == 401
+    assert request("DELETE", "/v1/me/keys/current", ordinary)[0] == 403
     assert (
-        key_api("GET", target_path + "/keys", credential=managed_key["token"])[0] == 401
+        key_api("GET", target_path + "/keys", credential=managed_key["token"])[0] == 403
     )
     assert key_api("GET", "/v1/admin/users/" + OWNER + "/keys")[0] == 403
     own = mint(foreign_scope, session=operator)
     assert key_api("DELETE", "/v1/me/keys/" + str(own["id"]))[0] == 404
     assert key_api("DELETE", "/v1/me/keys/" + str(child["id"]))[0] == 204
     assert key_api("DELETE", "/v1/me/keys/" + str(child["id"]))[0] == 204
-    assert key_api("GET", "/v1/libraries", credential=child["token"])[0] == 403
+    assert key_api("GET", "/v1/libraries", credential=child["token"])[0] == 401
     assert (
         key_api("DELETE", "/v1/me/keys/current", credential=managed_key["token"])[0]
         == 204
     )
-    assert key_api("GET", "/v1/libraries", credential=managed_key["token"])[0] == 403
+    assert key_api("GET", "/v1/libraries", credential=managed_key["token"])[0] == 401
     key_receipts[
         "supported_named_narrowed_issue_metadata_cross_user_readonly_self_revoke"
     ] = True
@@ -691,7 +691,7 @@ try:
         ([], 401),
         (presented(FORGED), 401),
         (keyed(stronger["token"]), 403),
-        (keyed("unknown-key"), 403),
+        (keyed("unknown-key"), 401),
     ):
         prebody("POST", "/v1/me/keys", headers, expected)
     key_receipts["prebody_session_forged_token_key_and_invalid_key_denial"] = True
@@ -1365,7 +1365,7 @@ try:
     )
     assert group_api("DELETE", session=operator)[0] == 403
     assert request("GET", "/v1/groups", group_owner)[0] == 200
-    assert request("GET", "/v1/groups", extra=keyed(stronger["token"]))[0] == 401
+    assert request("GET", "/v1/groups", extra=keyed(stronger["token"]))[0] == 403
     assert (
         group_api("PATCH", payload={"name": "No precondition"}, version=None)[0] == 428
     )
@@ -1824,7 +1824,7 @@ try:
     def admin(method, path, payload=None, session=operator):
         return request(method, path, session, body=payload)
 
-    assert request("GET", "/v1/admin/users", extra=keyed(preserved_key))[0] == 401
+    assert request("GET", "/v1/admin/users", extra=keyed(preserved_key))[0] == 403
     assert admin("GET", "/v1/admin/users", session=ordinary)[0] == 403
     status, body, headers = admin("GET", "/v1/admin/users")
     assert status == 200 and headers["Cache-Control"] == "no-store"
@@ -1956,7 +1956,7 @@ try:
     assert admin("PATCH", keyless_path, {"disabled": False})[0] == 409
     set_password("keyless", database_url)
     assert admin("PATCH", keyless_path, {"disabled": False})[0] == 204
-    assert request("GET", "/v1/libraries", extra=keyed(issued_key))[0] == 403
+    assert request("GET", "/v1/libraries", extra=keyed(issued_key))[0] == 401
     assert sql(
         """select count(*) from api_keys
         where user_id=%s and revoked_at is null""",

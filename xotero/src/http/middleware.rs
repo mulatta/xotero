@@ -8,23 +8,20 @@ use axum::{
     extract::{Request, State},
     http::{
         header::{
-            AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER, UPGRADE,
-            WWW_AUTHENTICATE,
+            CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER, UPGRADE, WWW_AUTHENTICATE,
         },
         HeaderMap, HeaderValue, StatusCode,
     },
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::domain::{Access, AccessToken, LibraryAccess, RequestContext, TokenKind};
+use crate::domain::{LibraryAccess, RequestContext};
 use crate::error::{repeatable_error, Problem};
-use crate::handlers::caller::{presented_access, refused};
+use crate::handlers::caller::{self, Credential, Refused, INVALID_TOKEN};
 use crate::http::headers::singleton;
-use crate::http::log::authenticated;
 use crate::http::routes::{Caller, Needs, Route, CLIENT_HEADER, OLDEST_CLIENT};
 use crate::http::validation::path_library_id;
 use crate::store::Holder;
@@ -33,7 +30,6 @@ use crate::{store, AppState};
 pub(crate) const MAX_BODY: usize = 256 * 1024 * 1024;
 const WORK_PER_BODY_BYTE: usize = 4;
 pub(crate) const WRITE_WORK_BUDGET: usize = WORK_PER_BODY_BYTE * MAX_BODY;
-const INVALID_API_KEY: &str = "invalid API key";
 
 // Admission precedes collection and spawning. The blocking job owns the permit:
 // dropping its requesting future cannot admit another decoder while it runs.
@@ -234,98 +230,6 @@ fn decode_gzip(
     }
 }
 
-enum Presented<'a> {
-    ApiKey(&'a str),
-    Session(&'a str),
-}
-
-fn request_credential(
-    headers: &HeaderMap,
-) -> Result<Option<Presented<'_>>, (StatusCode, &'static str)> {
-    const BEARER: &[u8] = b"bearer";
-
-    let bearer = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.as_bytes().split_at_checked(BEARER.len()))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(BEARER));
-    let Some((_, value)) = bearer else {
-        return Ok(None);
-    };
-    let token = std::str::from_utf8(value)
-        .ok()
-        .and_then(|value| value.strip_prefix(' '))
-        .map(|token| token.trim_start_matches(' '))
-        .filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .ok_or((
-            StatusCode::BAD_REQUEST,
-            "Invalid Authorization header format",
-        ))?;
-    Ok(Some(if token.starts_with(Access::PREFIX) {
-        Presented::Session(token)
-    } else {
-        Presented::ApiKey(token)
-    }))
-}
-
-enum Refusal {
-    ApiKey,
-    AccessToken,
-    Database(&'static str, sqlx::Error),
-}
-
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        match self {
-            Self::ApiKey => (StatusCode::FORBIDDEN, INVALID_API_KEY).into_response(),
-            Self::AccessToken => (
-                StatusCode::UNAUTHORIZED,
-                [(WWW_AUTHENTICATE, r#"Bearer error="invalid_token""#)],
-                "invalid access token",
-            )
-                .into_response(),
-            Self::Database(operation, error) => repeatable_error(operation, error),
-        }
-    }
-}
-
-async fn authenticate_request(
-    state: &AppState,
-    presented: Presented<'_>,
-) -> Result<RequestContext, Refusal> {
-    match presented {
-        Presented::Session(token) => {
-            let db = state.store.on(Holder::credential(token.as_bytes()));
-            let token = AccessToken::parse(token).ok_or(Refusal::AccessToken)?;
-            match db
-                .run(async |conn| store::authenticate_access_token(conn, &token).await)
-                .await
-            {
-                Ok(Some((_, principal))) => Ok(RequestContext {
-                    principal,
-                    api_key_id: None,
-                }),
-                Ok(None) => Err(Refusal::AccessToken),
-                Err(error) => Err(Refusal::Database("session authentication", error)),
-            }
-        }
-        Presented::ApiKey(token) => {
-            let digest = Sha256::digest(token.as_bytes());
-            let db = state.store.on(Holder::credential(token.as_bytes()));
-            match db
-                .run(async |conn| store::authenticate_api_key(conn, digest.as_slice()).await)
-                .await
-            {
-                Ok(Some((api_key_id, principal))) => Ok(RequestContext {
-                    principal,
-                    api_key_id: Some(api_key_id),
-                }),
-                Ok(None) => Err(Refusal::ApiKey),
-                Err(error) => Err(Refusal::Database("API key authentication", error)),
-            }
-        }
-    }
-}
-
 enum LibraryAccessError {
     Missing,
     Database(sqlx::Error),
@@ -358,10 +262,6 @@ async fn library_access(
         .await
         .map_err(LibraryAccessError::Database)?;
     found.into_iter().next().ok_or(LibraryAccessError::Missing)
-}
-
-pub(crate) fn denied() -> Response {
-    Problem::Denied.at(StatusCode::FORBIDDEN)
 }
 
 fn speaks_an_accepted_protocol(headers: &HeaderMap) -> bool {
@@ -400,7 +300,10 @@ pub(crate) async fn copy_order(
     request: Request,
     next: Next,
 ) -> Response {
-    let token = presented_access(request.headers()).and_then(|token| AccessToken::parse(&token));
+    let token = match caller::presented(request.headers()) {
+        Ok(Credential::Session(token)) => Some(token),
+        Ok(Credential::Key(_)) | Err(_) => None,
+    };
     let response = next.run(request).await;
     let Some(token) = token.filter(|_| response.status() == StatusCode::UNAUTHORIZED) else {
         return response;
@@ -417,10 +320,9 @@ pub(crate) async fn copy_order(
             parts
                 .headers
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            parts.headers.insert(
-                WWW_AUTHENTICATE,
-                HeaderValue::from_static(r#"Bearer error="invalid_token""#),
-            );
+            parts
+                .headers
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static(INVALID_TOKEN));
             let body = serde_json::json!(Problem::DeleteCopy).to_string();
             Response::from_parts(parts, Body::from(body))
         }
@@ -451,16 +353,10 @@ pub(crate) async fn gate(
             return next.run(Request::from_parts(parts, body)).await;
         }
         Caller::Open => None,
-        Caller::Either => match request_credential(&parts.headers) {
-            Ok(Some(presented)) => match authenticate_request(&state, presented).await {
-                Ok(context) => {
-                    authenticated(context.principal.user_id);
-                    Some(context)
-                }
-                Err(refusal) => return refusal.into_response(),
-            },
-            Ok(None) => return (refused(route.unsigned), INVALID_API_KEY).into_response(),
-            Err(error) => return error.into_response(),
+        Caller::Either => match caller::live(&state, &parts.headers).await {
+            Ok(Ok((_, context))) => Some(context),
+            Ok(Err(refused)) => return refused.into_response(),
+            Err(error) => return repeatable_error("authenticate", error),
         },
     };
     let session = context
@@ -487,7 +383,7 @@ pub(crate) async fn gate(
             None
         };
         if !permitted(route.needs, &context, access.as_ref()) {
-            return private(denied());
+            return private(Refused::Denied.into_response());
         }
         if let Some(access) = access.filter(|_| route.needs.writes()) {
             match state

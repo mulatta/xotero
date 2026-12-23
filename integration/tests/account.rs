@@ -562,7 +562,7 @@ async fn every_end_of_a_session_answers_401_on_the_account_routes() {
 }
 
 #[tokio::test]
-async fn a_key_is_refused_without_a_lookup() {
+async fn a_live_key_is_refused_and_no_session_or_password_is_read() {
     let Listing { server, key } = listing_server().await;
     let server = server
         .log_statements(ServerConfig::new())
@@ -593,15 +593,15 @@ async fn a_key_is_refused_without_a_lookup() {
         );
         assert_eq!(answer.header("cache-control"), Some("no-store"));
         foreign.assert_answered(&answer, &[]);
-        let lookups: Vec<_> = statements
+        let reads: Vec<_> = statements
             .iter()
             .filter(|statement| {
-                ["api_keys", "sessions", "users"]
+                ["sessions", "password_hash"]
                     .iter()
-                    .any(|table| statement.contains(table))
+                    .any(|name| statement.contains(name))
             })
             .collect();
-        assert!(lookups.is_empty(), "{method} {path}: {lookups:?}");
+        assert!(reads.is_empty(), "{method} {path}: {reads:?}");
     }
     assert_eq!(server.sql(state), before);
     assert_eq!(listed(&list(&api, &session.access).await).len(), 1);

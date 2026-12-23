@@ -267,11 +267,6 @@ mod body_tests {
                 route.needs.in_library(),
                 "{route:?}"
             );
-            assert_eq!(
-                route.caller == Caller::Open,
-                route.unsigned == 0,
-                "{route:?}"
-            );
         }
     }
 
@@ -304,7 +299,7 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn missing_key_returns_forbidden_without_polling_incomplete_body() {
+    async fn a_request_without_a_credential_is_refused_before_its_body_is_polled() {
         let polls = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&polls);
         let body = Body::from_stream(stream::poll_fn(move |_| {
@@ -321,7 +316,7 @@ mod body_tests {
             .expect("authorization waited for incomplete body")
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(polls.load(Ordering::SeqCst), 0);
     }
 
@@ -347,24 +342,24 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn data_api_distinguishes_malformed_bearer_from_other_schemes() {
-        for (path, authorization, expected) in [
-            ("/v1/libraries", "Bearer", StatusCode::BAD_REQUEST),
-            ("/v1/libraries", "Bearer\tkey", StatusCode::BAD_REQUEST),
-            (
-                "/v1/libraries",
-                "bEaReR  key=unknown",
-                StatusCode::BAD_REQUEST,
-            ),
-            ("/v1/libraries", "Basic fixture", StatusCode::FORBIDDEN),
+    async fn a_malformed_credential_is_refused_without_a_database() {
+        for authorization in [
+            "Bearer",
+            "Bearer\tkey",
+            "bEaReR  key=unknown",
+            "Basic fixture",
         ] {
-            let request = Request::get(path)
+            let request = Request::get("/v1/libraries")
                 .header(routes::CLIENT_HEADER, "1")
                 .header("authorization", authorization)
                 .body(Body::empty())
                 .unwrap();
             let response = test_router().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), expected, "{path} {authorization}");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{authorization}"
+            );
         }
     }
 

@@ -7,10 +7,10 @@ use axum::{
 };
 use serde_json::{Map, Value};
 
+use super::caller::Refused;
 use super::sync::malformed;
 use crate::domain::{Digest, LibraryId, RecordId, RequestContext, UploadId};
 use crate::error::{repeatable_error, Problem};
-use crate::http::middleware::denied;
 use crate::http::routes::Route;
 use crate::s3::{DOWNLOAD_URL_SECONDS, UPLOAD_POLICY_SECONDS};
 use crate::store::{self, Asked, Found, Held, Holder, Pending, Texted};
@@ -104,7 +104,7 @@ pub(crate) async fn ask_upload(
     let db = state.store.on(Holder::of(&context));
     match store::ask_upload(db, library, &context, route.needs, &digest, size, expires).await {
         Ok(Asked::Missing) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Asked::Denied) => denied(),
+        Ok(Asked::Denied) => Refused::Denied.into_response(),
         Ok(Asked::Present) => Json(Upload::Present { present: true }).into_response(),
         Ok(Asked::Deleting { seconds }) => later(seconds),
         Ok(Asked::Issued(upload)) => {
@@ -158,7 +158,7 @@ pub(crate) async fn finish_upload(
     let (digest, size) =
         match store::pending_upload(db, library, &context, route.needs, upload).await {
             Ok(Pending::Missing) => return StatusCode::NOT_FOUND.into_response(),
-            Ok(Pending::Denied) => return denied(),
+            Ok(Pending::Denied) => return Refused::Denied.into_response(),
             Ok(Pending::Finished(expires)) => return finished(expires),
             Ok(Pending::Waiting { digest, size }) => (digest, size),
             Err(error) => return repeatable_error("read an upload", error),
@@ -220,7 +220,7 @@ pub(crate) async fn download(
     let (digest, content_type) =
         match store::held_file(db, library, &context, route.needs, attachment).await {
             Ok(Held::Missing) => return StatusCode::NOT_FOUND.into_response(),
-            Ok(Held::Denied) => return denied(),
+            Ok(Held::Denied) => return Refused::Denied.into_response(),
             Ok(Held::Lost) => return Problem::FileMissing.at(StatusCode::NOT_FOUND),
             Ok(Held::File {
                 digest,
@@ -293,7 +293,7 @@ pub(crate) async fn put_text(
     .await
     {
         Ok(Texted::Missing) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Texted::Denied) => denied(),
+        Ok(Texted::Denied) => Refused::Denied.into_response(),
         Ok(Texted::Changed) => Problem::FileChanged.at(StatusCode::CONFLICT),
         Ok(Texted::TooManyWords) => Problem::TooManyWords.at(StatusCode::UNPROCESSABLE_ENTITY),
         Ok(Texted::TooSlow) => Problem::TextTooSlow.at(StatusCode::UNPROCESSABLE_ENTITY),
@@ -335,7 +335,7 @@ pub(crate) async fn search(
     let db = state.store.on(Holder::of(&context));
     match store::search_text(db, library, &context, route.needs, &q, MAX_RESULTS).await {
         Ok(Found::Missing) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Found::Denied) => denied(),
+        Ok(Found::Denied) => Refused::Denied.into_response(),
         Ok(Found::Attachments { ids, more }) => Json(Matches {
             attachments: ids,
             more,

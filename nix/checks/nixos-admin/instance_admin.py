@@ -153,7 +153,7 @@ def start(
         ) as client:
             client.request("GET", "/v1/libraries", headers={"Xotero-Client": "1"})
             response = client.getresponse()
-            assert response.status == 403
+            assert response.status == 401
             response.read()
         process.send_signal(signal.SIGINT)
         assert process.wait(timeout=15) == 0

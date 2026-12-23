@@ -1,12 +1,16 @@
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
-use crate::support::api::{Request, CLIENT};
-use crate::support::scene::Scene;
+use crate::support::api::{Request, Response, CLIENT};
+use crate::support::ids::ApiToken;
+use crate::support::scene::{Scene, CAROL};
 use crate::support::seed::{BOB, GROUP, GROUP_LIBRARY};
+use crate::support::sessions::{log_in, log_out};
 use crate::table::{self, Caller, Needs, Route, ROUTES};
 
+const INVALID_TOKEN: &str = r#"Bearer error="invalid_token""#;
 const UNKNOWN: &str = "0193a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b";
+const MALFORMED_IDS: [&str; 2] = ["no-id", "%FF"];
 const METHODS: [Method; 5] = [
     Method::GET,
     Method::POST,
@@ -44,6 +48,18 @@ fn path(route: &Route) -> String {
     segments.join("/")
 }
 
+fn with_ids(route: &Route, id: &str) -> String {
+    let segments: Vec<&str> = route
+        .path
+        .split('/')
+        .map(|segment| match segment.starts_with('{') {
+            true => id,
+            false => segment,
+        })
+        .collect();
+    segments.join("/")
+}
+
 fn request(scene: &Scene, route: &Route) -> Request {
     scene.api.request(method(route), &path(route))
 }
@@ -57,13 +73,6 @@ fn size(bytes: usize) -> String {
         0 => "0".to_owned(),
         bytes if bytes % table::MIB == 0 => format!("{} MiB", bytes / table::MIB),
         bytes => format!("{} KiB", bytes / table::KIB),
-    }
-}
-
-fn refusal(status: u16) -> String {
-    match status {
-        0 => String::new(),
-        status => format!("`{status}`"),
     }
 }
 
@@ -87,12 +96,10 @@ fn documented(route: &Route) -> String {
         Needs::Owner => "Owner",
     };
     format!(
-        "| `{} {}` | {credential} | {needs} | {} | {} | {} | {} |",
+        "| `{} {}` | {credential} | {needs} | {} | {} |",
         method(route),
         route.path.replace('{', "<").replace('}', ">"),
         size(route.body),
-        refusal(route.unsigned),
-        refusal(route.other),
         if route.client { "Yes" } else { "No" },
     )
 }
@@ -115,41 +122,195 @@ fn the_reference_lists_every_row_as_the_table_has_it() {
     );
 }
 
+fn refused_credential(response: &Response, challenge: &str, what: &str) {
+    assert_eq!(
+        response.status,
+        StatusCode::UNAUTHORIZED,
+        "{what}: {response:?}"
+    );
+    assert_eq!(response.single("WWW-Authenticate"), Ok(challenge), "{what}");
+    assert_eq!(response.single("Cache-Control"), Ok("no-store"), "{what}");
+    assert!(response.body.is_empty(), "{what}: {response:?}");
+}
+
+fn refused_kind(response: &Response, what: &str) {
+    assert_eq!(
+        response.status,
+        StatusCode::FORBIDDEN,
+        "{what}: {response:?}"
+    );
+    assert_eq!(response.json(), json!({"code": "denied"}), "{what}");
+    assert_eq!(response.header("WWW-Authenticate"), None, "{what}");
+    assert_eq!(response.single("Cache-Control"), Ok("no-store"), "{what}");
+}
+
+fn other_kind<'a>(scene: &'a Scene, route: &Route) -> Option<&'a ApiToken> {
+    match (route.caller, route.needs) {
+        (Caller::Session | Caller::Admin, _) | (Caller::Either, Needs::SignedIn) => {
+            Some(&scene.keys.owner.token)
+        }
+        (Caller::OwnKey, _) => Some(&scene.alice),
+        (Caller::Open | Caller::Either, _) => None,
+    }
+}
+
+async fn dead_tokens(scene: &Scene) -> Vec<(&'static str, ApiToken)> {
+    let session_with = |what: &'static str, change: &'static str| async move {
+        let token = log_in(&scene.api, "bob").await.access;
+        scene.server.sql(&format!(
+            "update sessions set {change} where access_hash = sha256('{}'::bytea)",
+            token.as_str()
+        ));
+        (what, token)
+    };
+    let expired_key = scene.key(BOB, "Expired", &[]);
+    scene
+        .server
+        .sql("update api_keys set expires_at = now() - interval '1 second' where name = 'Expired'");
+    let disabled_key = scene.key(CAROL, "Disabled", &[]);
+    scene.server.sql(&format!(
+        "update users set disabled_at = now() where id = '{CAROL}'"
+    ));
+    let ended = log_in(&scene.api, "bob").await;
+    log_out(&scene.api, &ended).await;
+    vec![
+        ("a malformed access token", ApiToken::new("xoa123")),
+        ("a malformed key", ApiToken::new("not-a-key")),
+        (
+            "an unknown access token",
+            ApiToken::new(&format!("xoa{}", "0".repeat(64))),
+        ),
+        ("an unknown key", ApiToken::new("unknowntoken")),
+        session_with(
+            "an expired access token",
+            "access_expires_at = now() - interval '1 second'",
+        )
+        .await,
+        session_with(
+            "an expired session",
+            "expires_at = now() - interval '1 second'",
+        )
+        .await,
+        ("an ended session", ended.access),
+        ("a session of a disabled account", scene.carol.clone()),
+        ("an expired key", expired_key),
+        ("a revoked key", scene.keys.revoked.token.clone()),
+        ("a key of a disabled account", disabled_key),
+    ]
+}
+
 #[tokio::test]
-async fn a_request_without_a_credential_gets_the_answer_of_its_row() {
+async fn a_request_without_a_live_credential_gets_401_wherever_a_row_takes_one() {
     let scene = Scene::new().await;
+    let dead = dead_tokens(&scene).await;
     for route in ROUTES {
-        let response = request(&scene, route).send().await;
-        let status = response.status.as_u16();
+        let anonymous = request(&scene, route).send().await;
         if route.caller == Caller::Open {
-            assert_eq!(route.unsigned, 0, "{route:?}");
-            assert!(![401, 403].contains(&status), "{route:?}: {response:?}");
-        } else {
-            assert!([401, 403].contains(&route.unsigned), "{route:?}");
-            assert_eq!(status, route.unsigned, "{route:?}: {response:?}");
+            let status = anonymous.status.as_u16();
+            assert!(![401, 403].contains(&status), "{route:?}: {anonymous:?}");
+            continue;
+        }
+        refused_credential(&anonymous, "Bearer", &format!("nothing to {route:?}"));
+        for authorization in ["Basic YWxpY2U6cGFzcw==", "Bearer", "Bearer\tkey"] {
+            let malformed = request(&scene, route)
+                .header("Authorization", authorization)
+                .send()
+                .await;
+            refused_credential(
+                &malformed,
+                INVALID_TOKEN,
+                &format!("{authorization:?} to {route:?}"),
+            );
+        }
+        for id in MALFORMED_IDS {
+            let malformed = format!("{}?copy=wrong", with_ids(route, id));
+            let refused = scene.api.request(method(route), &malformed).send().await;
+            refused_credential(&refused, "Bearer", &format!("nothing to {malformed}"));
+        }
+        let twice = request(&scene, route)
+            .bearer(&scene.alice)
+            .bearer(&scene.keys.owner.token)
+            .send()
+            .await;
+        refused_credential(&twice, INVALID_TOKEN, &format!("two to {route:?}"));
+        for (what, token) in &dead {
+            let refused = request(&scene, route).bearer(token).send().await;
+            refused_credential(&refused, INVALID_TOKEN, &format!("{what} to {route:?}"));
         }
     }
 }
 
 #[tokio::test]
-async fn a_credential_of_the_other_kind_gets_the_answer_of_its_row() {
+async fn a_live_credential_of_a_kind_that_the_row_does_not_take_gets_403() {
     let scene = Scene::new().await;
     for route in ROUTES {
-        let credential = match route.caller {
-            Caller::Session | Caller::Admin => &scene.keys.owner.token,
-            Caller::OwnKey => &scene.alice,
-            Caller::Open | Caller::Either => {
-                assert_eq!(route.other, 0, "{route:?}");
-                continue;
+        if let Some(credential) = other_kind(&scene, route) {
+            let refused = request(&scene, route).bearer(credential).send().await;
+            refused_kind(&refused, &format!("{route:?}"));
+            for id in MALFORMED_IDS {
+                let malformed = with_ids(route, id);
+                let sent = scene.api.request(method(route), &malformed);
+                let refused = sent.bearer(credential).send().await;
+                refused_kind(&refused, &malformed);
             }
-        };
-        let response = request(&scene, route).bearer(credential).send().await;
-        assert!([401, 403].contains(&route.other), "{route:?}");
-        assert_eq!(
-            response.status.as_u16(),
-            route.other,
-            "{route:?}: {response:?}"
-        );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_live_session_that_names_a_malformed_id_gets_404_for_a_session_and_400_for_a_group() {
+    let scene = Scene::new().await;
+    for id in MALFORMED_IDS {
+        for (path, status) in [
+            (format!("/v1/me/sessions/{id}"), StatusCode::NOT_FOUND),
+            (
+                format!("/v1/me/sessions/{id}/copy-order"),
+                StatusCode::NOT_FOUND,
+            ),
+            (format!("/v1/groups/{id}"), StatusCode::BAD_REQUEST),
+        ] {
+            let sent = scene.api.delete(&path).header("If-Match", "\"1\"");
+            let answer = sent.bearer(&scene.alice).send().await;
+            assert_eq!(answer.status, status, "{path}: {answer:?}");
+            assert_eq!(answer.single("Cache-Control"), Ok("no-store"), "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_credential_is_audited_on_the_key_group_and_administration_routes() {
+    let scene = Scene::new().await;
+    let unknown = ApiToken::new("unknowntoken");
+    let ended = ApiToken::new(&format!("xoa{}", "0".repeat(64)));
+    let denials = || {
+        scene
+            .server
+            .sql("select count(*) from audit_events where outcome = 'denied'")
+            .parse::<u32>()
+            .expect("a count")
+    };
+    for route in ROUTES {
+        if !["/v1/me/keys", "/v1/groups", "/v1/admin/"]
+            .iter()
+            .any(|family| route.path.starts_with(family))
+        {
+            continue;
+        }
+        for credential in [
+            None,
+            Some(&unknown),
+            Some(&ended),
+            other_kind(&scene, route),
+        ] {
+            let before = denials();
+            let sent = request(&scene, route);
+            let refused = match credential {
+                Some(token) => sent.bearer(token).send().await,
+                None => sent.send().await,
+            };
+            assert!([401, 403].contains(&refused.status.as_u16()), "{route:?}");
+            assert_eq!(denials(), before + 1, "{route:?}: {refused:?}");
+        }
     }
 }
 
@@ -198,6 +359,7 @@ async fn a_request_that_names_no_accepted_protocol_gets_426_where_its_row_asks_f
             (Some("+1"), false),
             (Some("1.0"), false),
             (Some(""), false),
+            (Some("4294967296"), false),
             (Some(lowest.as_str()), true),
             (Some(newer.as_str()), true),
         ] {

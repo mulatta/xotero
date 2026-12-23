@@ -123,8 +123,6 @@ pub struct Route {
     pub caller: Caller,
     pub needs: Needs,
     pub body: usize,
-    pub unsigned: u16,
-    pub other: u16,
     pub client: bool,
     pub origins: Origins,
 }
@@ -149,8 +147,6 @@ const fn open(id: Id, method: Method, path: &'static str, body: usize) -> Route 
         caller: Caller::Open,
         needs: Needs::Nothing,
         body,
-        unsigned: 0,
-        other: 0,
         client: false,
         origins: Origins::Own,
     }
@@ -164,8 +160,6 @@ const fn data(id: Id, method: Method, path: &'static str, needs: Needs, body: us
         caller: Caller::Either,
         needs,
         body,
-        unsigned: 403,
-        other: 0,
         client: true,
         origins: Origins::Any,
     }
@@ -174,8 +168,6 @@ const fn data(id: Id, method: Method, path: &'static str, needs: Needs, body: us
 const fn account(id: Id, method: Method, path: &'static str, body: usize) -> Route {
     Route {
         caller: Caller::Session,
-        unsigned: 401,
-        other: 403,
         ..data(id, method, path, Needs::Nothing, body)
     }
 }
@@ -183,8 +175,6 @@ const fn account(id: Id, method: Method, path: &'static str, body: usize) -> Rou
 const fn own_key(id: Id, method: Method, path: &'static str) -> Route {
     Route {
         caller: Caller::OwnKey,
-        unsigned: 401,
-        other: 401,
         ..data(id, method, path, Needs::Nothing, 0)
     }
 }
@@ -192,8 +182,6 @@ const fn own_key(id: Id, method: Method, path: &'static str) -> Route {
 const fn group(id: Id, method: Method, path: &'static str, needs: Needs, body: usize) -> Route {
     Route {
         caller: Caller::Session,
-        unsigned: 401,
-        other: 401,
         ..data(id, method, path, needs, body)
     }
 }
@@ -201,8 +189,6 @@ const fn group(id: Id, method: Method, path: &'static str, needs: Needs, body: u
 const fn admin(id: Id, method: Method, path: &'static str, body: usize) -> Route {
     Route {
         caller: Caller::Admin,
-        unsigned: 401,
-        other: 401,
         ..data(id, method, path, Needs::Nothing, body)
     }
 }

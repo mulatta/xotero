@@ -1,18 +1,19 @@
 use axum::{
-    extract::{rejection::QueryRejection, Path, Query, Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{
+        rejection::{PathRejection, QueryRejection},
+        Path, Query, Request, State,
+    },
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Extension, Json,
+    Json,
 };
 use serde::Deserialize;
 use serde_json::json;
 
 use super::auth::{busy, failure, presented_device, Verifier};
-use super::caller::refused;
-use crate::domain::{Access, AccessToken, SessionId, TokenKind};
-use crate::http::headers::singleton;
+use super::caller::{private, session, Refused};
+use crate::domain::{AccessToken, SessionId};
 use crate::http::middleware::{buffered_body, row};
-use crate::http::routes::Route;
 use crate::password::Password;
 use crate::store::{self, Holder, PasswordChange, Revocation, Verification, Withdrawal};
 use crate::AppState;
@@ -40,74 +41,26 @@ pub(crate) struct ChangeRequest {
     new_password: String,
 }
 
-fn private(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
 fn message(status: StatusCode, text: &str) -> Response {
     (status, Json(json!({ "error": text }))).into_response()
-}
-
-fn invalid_token() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, r#"Bearer error="invalid_token""#)],
-    )
-        .into_response()
-}
-
-enum Refusal {
-    Missing(StatusCode),
-    Ended,
-    Foreign(StatusCode),
-}
-
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Missing(status) => {
-                (status, [(header::WWW_AUTHENTICATE, "Bearer")]).into_response()
-            }
-            Self::Ended => invalid_token(),
-            Self::Foreign(status) => status.into_response(),
-        }
-    }
-}
-
-fn access_token(headers: &HeaderMap, route: &Route) -> Result<AccessToken, Refusal> {
-    let foreign = Refusal::Foreign(refused(route.other));
-    if headers.contains_key(header::AUTHORIZATION) {
-        let token = singleton(headers, "authorization")
-            .and_then(|value| value.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, token)| token.trim_start_matches(' '))
-            .filter(|token| token.starts_with(Access::PREFIX))
-            .ok_or(foreign)?;
-        return AccessToken::parse(token).ok_or(Refusal::Ended);
-    }
-    if headers.contains_key(header::COOKIE) {
-        return Err(foreign);
-    }
-    Err(Refusal::Missing(refused(route.unsigned)))
 }
 
 fn holder(token: &AccessToken) -> Holder {
     Holder::credential(token.as_str().as_bytes())
 }
 
-pub(crate) async fn sessions(
-    State(state): State<AppState>,
-    Extension(route): Extension<&'static Route>,
-    headers: HeaderMap,
-) -> Response {
-    private(match access_token(&headers, route) {
-        Err(refusal) => refusal.into_response(),
-        Ok(token) => match store::listed_sessions(state.store.on(holder(&token)), &token).await {
+fn named(id: Result<Path<String>, PathRejection>) -> Option<SessionId> {
+    id.ok().and_then(|Path(id)| SessionId::parse(&id))
+}
+
+pub(crate) async fn sessions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    private(match session(&state, &headers).await {
+        Err(error) => failure("authenticate session", &error),
+        Ok(Err(refused)) => refused.into_response(),
+        Ok(Ok(token)) => match store::listed_sessions(state.store.on(holder(&token)), &token).await
+        {
             Ok(Some(sessions)) => Json(sessions).into_response(),
-            Ok(None) => invalid_token(),
+            Ok(None) => Refused::Dead.into_response(),
             Err(error) => failure("list sessions", &error),
         },
     })
@@ -115,22 +68,22 @@ pub(crate) async fn sessions(
 
 pub(crate) async fn revoke(
     State(state): State<AppState>,
-    Extension(route): Extension<&'static Route>,
     headers: HeaderMap,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     ending: Result<Query<Ending>, QueryRejection>,
 ) -> Response {
-    let target = SessionId::parse(&id);
-    private(match (access_token(&headers, route), ending) {
-        (Err(refusal), _) => refusal.into_response(),
-        (Ok(_), Err(_)) => message(StatusCode::BAD_REQUEST, "Invalid query"),
-        (Ok(token), Ok(Query(ending))) => {
+    let target = named(id);
+    private(match (session(&state, &headers).await, ending) {
+        (Err(error), _) => failure("authenticate session", &error),
+        (Ok(Err(refused)), _) => refused.into_response(),
+        (Ok(Ok(_)), Err(_)) => message(StatusCode::BAD_REQUEST, "Invalid query"),
+        (Ok(Ok(token)), Ok(Query(ending))) => {
             let delete_copy = matches!(ending.copy, Some(Copy::Delete));
             let db = state.store.on(holder(&token));
             match store::revoke_own_session(db, &token, target, delete_copy).await {
                 Ok(Revocation::Revoked) => StatusCode::NO_CONTENT.into_response(),
                 Ok(Revocation::Missing) => StatusCode::NOT_FOUND.into_response(),
-                Ok(Revocation::Unauthenticated) => invalid_token(),
+                Ok(Revocation::Unauthenticated) => Refused::Dead.into_response(),
                 Err(error) => failure("revoke session", &error),
             }
         }
@@ -139,14 +92,14 @@ pub(crate) async fn revoke(
 
 pub(crate) async fn withdraw_copy_order(
     State(state): State<AppState>,
-    Extension(route): Extension<&'static Route>,
     headers: HeaderMap,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Response {
-    let target = SessionId::parse(&id);
-    private(match access_token(&headers, route) {
-        Err(refusal) => refusal.into_response(),
-        Ok(token) => {
+    let target = named(id);
+    private(match session(&state, &headers).await {
+        Err(error) => failure("authenticate session", &error),
+        Ok(Err(refused)) => refused.into_response(),
+        Ok(Ok(token)) => {
             let db = state.store.on(holder(&token));
             match store::withdraw_copy_order(db, &token, target).await {
                 Ok(Withdrawal::Withdrawn) => StatusCode::NO_CONTENT.into_response(),
@@ -155,7 +108,7 @@ pub(crate) async fn withdraw_copy_order(
                     "The device already received the order",
                 ),
                 Ok(Withdrawal::Missing) => StatusCode::NOT_FOUND.into_response(),
-                Ok(Withdrawal::Unauthenticated) => invalid_token(),
+                Ok(Withdrawal::Unauthenticated) => Refused::Dead.into_response(),
                 Err(error) => failure("withdraw copy order", &error),
             }
         }
@@ -171,19 +124,12 @@ async fn change(state: &AppState, request: Request) -> Response {
     let Some(route) = row(&parts.extensions) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let token = match access_token(&parts.headers, route) {
-        Ok(token) => token,
-        Err(refusal) => return refusal.into_response(),
+    let token = match session(state, &parts.headers).await {
+        Ok(Ok(token)) => token,
+        Ok(Err(refused)) => return refused.into_response(),
+        Err(error) => return failure("authenticate session", &error),
     };
     let db = state.store.on(holder(&token));
-    match db
-        .run(async |conn| store::authenticate_access_token(conn, &token).await)
-        .await
-    {
-        Ok(Some(_)) => {}
-        Ok(None) => return invalid_token(),
-        Err(error) => return failure("authenticate session", &error),
-    }
     let bytes = match buffered_body(&state.request_bodies, body, &parts.headers, route.body).await {
         Ok(bytes) => bytes,
         Err(refusal) => return refusal.into_response(),
@@ -213,7 +159,7 @@ async fn change(state: &AppState, request: Request) -> Response {
     match outcome {
         Ok(PasswordChange::Changed) => StatusCode::NO_CONTENT.into_response(),
         Ok(PasswordChange::Refused) => message(StatusCode::FORBIDDEN, "Invalid current password"),
-        Ok(PasswordChange::Unauthenticated) => invalid_token(),
+        Ok(PasswordChange::Unauthenticated) => Refused::Dead.into_response(),
         Err(error) => failure("change password", &error),
     }
 }

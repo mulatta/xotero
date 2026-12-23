@@ -202,6 +202,7 @@ async fn a_session_manages_groups_with_its_users_roles() {
             "another user's group, {}: {refused:?}",
             attempt.what()
         );
+        assert_eq!(refused.json(), json!({"code": "denied"}));
         private(&refused, &attempt.what());
     }
 
@@ -358,6 +359,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
             "not an instance admin, {}: {refused:?}",
             attempt.what()
         );
+        assert_eq!(refused.json(), json!({"code": "denied"}));
         private(&refused, &attempt.what());
     }
     assert_eq!(
@@ -452,7 +454,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
 }
 
 #[tokio::test]
-async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
+async fn an_ended_session_answers_401_and_a_key_403_on_every_management_route() {
     let listing = listing_server().await;
     let server = &listing.server;
     let owner = server.owner();
@@ -490,7 +492,7 @@ async fn an_ended_session_or_a_key_answers_401_on_every_management_route() {
         let refused = attempt.by(&api, &listing.key).await;
         assert_eq!(
             refused.status,
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             "API key, {}: {refused:?}",
             attempt.what()
         );

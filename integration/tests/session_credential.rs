@@ -22,7 +22,7 @@ fn invalid_token(response: &Response, what: &str) {
 }
 
 #[tokio::test]
-async fn every_end_of_a_session_answers_401_and_a_wrong_key_403() {
+async fn every_end_of_a_session_and_a_wrong_key_answer_401() {
     let listing = listing_server().await;
     let server = &listing.server;
     let owner = server.owner();
@@ -86,20 +86,8 @@ async fn every_end_of_a_session_answers_401_and_a_wrong_key_403() {
     set_password(server, "alice", "a brand new password").await;
     refused(changed.access.clone(), "new password").await;
 
-    let wrong = api
-        .get(LIBRARIES)
-        .bearer(&ApiToken::new("notakeyatall"))
-        .send()
-        .await;
-    assert_eq!(wrong.status, StatusCode::FORBIDDEN, "{wrong:?}");
-    assert_eq!(wrong.body, b"invalid API key");
-    assert_eq!(wrong.header("WWW-Authenticate"), None);
-    let malformed = api
-        .get(LIBRARIES)
-        .header("Authorization", "Bearer not-a-token")
-        .send()
-        .await;
-    assert_eq!(malformed.status, StatusCode::BAD_REQUEST, "{malformed:?}");
+    refused(ApiToken::new("notakeyatall"), "unknown key").await;
+    refused(ApiToken::new("not-a-token"), "malformed key").await;
 }
 
 fn listed(response: &Response, name: &str) -> Vec<String> {

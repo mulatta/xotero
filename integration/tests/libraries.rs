@@ -216,13 +216,12 @@ async fn a_disabled_account_reaches_nothing() {
         "update users set disabled_at = now() where id = '{BOB}'"
     ));
 
-    let keyed = api.get(LIBRARIES).bearer(&keys.bob_full.token).send().await;
-    assert_eq!(keyed.status, StatusCode::FORBIDDEN, "{keyed:?}");
-    assert_eq!(keyed.body, b"invalid API key", "{keyed:?}");
-    let session = api.get(LIBRARIES).bearer(&bob).send().await;
-    assert_eq!(session.status, StatusCode::UNAUTHORIZED, "{session:?}");
-    assert_eq!(
-        session.single("WWW-Authenticate"),
-        Ok(r#"Bearer error="invalid_token""#)
-    );
+    for credential in [&keys.bob_full.token, &bob] {
+        let refused = api.get(LIBRARIES).bearer(credential).send().await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
+        assert_eq!(
+            refused.single("WWW-Authenticate"),
+            Ok(r#"Bearer error="invalid_token""#)
+        );
+    }
 }

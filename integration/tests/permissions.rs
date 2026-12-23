@@ -545,7 +545,7 @@ pub async fn an_account_outside_a_group_changes_neither_name_nor_rules() {
 pub async fn a_key_changes_neither_name_nor_rules() {
     let scene = Scene::new().await;
     let key = &scene.keys.owner.token;
-    assert_eq!(changes_the_group(&scene, key).await, Refused(401));
+    assert_eq!(changes_the_group(&scene, key).await, Refused(403));
 }
 
 #[tokio::test]
@@ -584,7 +584,7 @@ pub async fn an_account_outside_a_group_manages_nothing_of_it() {
 pub async fn a_key_manages_nothing_of_a_group() {
     let scene = Scene::new().await;
     let key = &scene.keys.owner.token;
-    assert_eq!(manages_the_group(&scene, key, key).await, Refused(401));
+    assert_eq!(manages_the_group(&scene, key, key).await, Refused(403));
     assert_eq!(
         scene.server.sql(&format!(
             "select owner_user_id = '{}' from groups where id = '{GROUP}'",

@@ -21,10 +21,18 @@ async fn api_key_required_off_bootstrap_paths() {
     let api = server.api();
 
     let anonymous = api.get(LIBRARIES).send().await;
-    assert_eq!(anonymous.status, StatusCode::FORBIDDEN, "{anonymous:?}");
-    assert_eq!(anonymous.body, b"invalid API key", "{anonymous:?}");
-    let keyed = api.get(LIBRARIES).bearer(&keys.owner.token).send().await;
-    assert_eq!(keyed.status, StatusCode::OK, "{keyed:?}");
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED, "{anonymous:?}");
+    for scheme in ["Bearer ", "bEaReR  "] {
+        let keyed = api
+            .get(LIBRARIES)
+            .header(
+                "Authorization",
+                &format!("{scheme}{}", keys.owner.token.as_str()),
+            )
+            .send()
+            .await;
+        assert_eq!(keyed.status, StatusCode::OK, "{scheme:?}: {keyed:?}");
+    }
 }
 
 #[tokio::test]
@@ -74,7 +82,7 @@ async fn the_recovery_variables_are_not_read() {
 
     assert_eq!(
         status(&server.api(), &recovery).await,
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
 }
 
@@ -85,11 +93,11 @@ async fn unknown_and_revoked_keys_fail_closed() {
 
     assert_eq!(
         status(&api, &ApiToken::new("unknowntoken")).await,
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         status(&api, &keys.revoked.token).await,
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
 }
 
@@ -104,7 +112,10 @@ async fn revocation_takes_effect_on_the_next_request() {
         keys.owner.id
     ));
 
-    assert_eq!(status(&api, &keys.owner.token).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status(&api, &keys.owner.token).await,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
@@ -114,11 +125,7 @@ async fn a_key_revokes_itself_and_a_session_cannot_use_that_route() {
     let session = password_session(&server, "bob").await;
 
     let by_session = api.delete(CURRENT).bearer(&session.access).send().await;
-    assert_eq!(
-        by_session.status,
-        StatusCode::UNAUTHORIZED,
-        "{by_session:?}"
-    );
+    assert_eq!(by_session.status, StatusCode::FORBIDDEN, "{by_session:?}");
     assert_eq!(status(&api, &keys.bob_full.token).await, StatusCode::OK);
 
     let revoked = api
@@ -130,7 +137,7 @@ async fn a_key_revokes_itself_and_a_session_cannot_use_that_route() {
     assert!(revoked.body.is_empty(), "{revoked:?}");
     assert_eq!(
         status(&api, &keys.bob_full.token).await,
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     assert_eq!(status(&api, &keys.bob_limited.token).await, StatusCode::OK);
 

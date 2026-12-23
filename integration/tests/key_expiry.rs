@@ -141,7 +141,7 @@ async fn expired_key_is_refused_like_a_revoked_key_and_stays_listed() {
 
     let refused = api.get(LIBRARIES).bearer(&expired).send().await;
     let revoked = api.get(LIBRARIES).bearer(&keys.revoked.token).send().await;
-    assert_eq!(revoked.status, StatusCode::FORBIDDEN, "{revoked:?}");
+    assert_eq!(revoked.status, StatusCode::UNAUTHORIZED, "{revoked:?}");
     assert_eq!(
         (refused.status, refused.body),
         (revoked.status, revoked.body)

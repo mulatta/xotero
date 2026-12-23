@@ -103,7 +103,7 @@ async fn a_fresh_instance_has_no_key_and_accepts_no_token() {
             .await;
         assert_eq!(
             listed.status,
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
             "{token:?}: {listed:?}"
         );
     }

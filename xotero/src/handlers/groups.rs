@@ -6,6 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 
+use super::caller::{self, holder, private, Refused};
 use crate::domain::{GroupId, UserId};
 use crate::error::database_failure;
 use crate::http::headers::{header_value, singleton};
@@ -21,13 +22,13 @@ fn management_failure() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
-fn group_denial(denial: store::GroupDenial) -> StatusCode {
+fn group_denial(denial: store::GroupDenial) -> Response {
     match denial {
-        store::GroupDenial::Unauthenticated => StatusCode::UNAUTHORIZED,
-        store::GroupDenial::Unauthorized => StatusCode::FORBIDDEN,
-        store::GroupDenial::Missing => StatusCode::NOT_FOUND,
-        store::GroupDenial::Conflict => StatusCode::CONFLICT,
-        store::GroupDenial::Stale => StatusCode::PRECONDITION_FAILED,
+        store::GroupDenial::Unauthenticated => Refused::Dead.into_response(),
+        store::GroupDenial::Unauthorized => Refused::Denied.into_response(),
+        store::GroupDenial::Missing => StatusCode::NOT_FOUND.into_response(),
+        store::GroupDenial::Conflict => StatusCode::CONFLICT.into_response(),
+        store::GroupDenial::Stale => StatusCode::PRECONDITION_FAILED.into_response(),
     }
 }
 
@@ -35,10 +36,10 @@ async fn deny_management(
     db: Db<'_>,
     audit: &crate::domain::AdminAudit,
     target: GroupTarget,
-    status: StatusCode,
+    answer: impl IntoResponse,
 ) -> Response {
     match store::deny_group(db, audit, target).await {
-        Ok(()) => status.into_response(),
+        Ok(()) => answer.into_response(),
         Err(error) => database_failure(&error, management_failure),
     }
 }
@@ -150,8 +151,7 @@ pub(crate) async fn manage(
     State(state): State<AppState>,
     request: axum::extract::Request,
 ) -> Response {
-    let access = super::caller::presented_access(request.headers()).is_some();
-    super::caller::sealed(manage_request(&state, request).await, access)
+    private(manage_request(&state, request).await)
 }
 
 async fn manage_request(state: &AppState, request: axum::extract::Request) -> Response {
@@ -177,7 +177,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
         (&Method::POST, [_, "owner"]) => GroupAction::TransferOwner,
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
     };
-    let db = state.store.on(super::caller::holder(&parts.headers));
+    let db = state.store.on(holder(&parts.headers));
     let mut audit = match store::admin_audit(db).await {
         Ok(audit) => audit,
         Err(error) => return database_failure(&error, management_failure),
@@ -192,22 +192,21 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
         role: None,
         expected: None,
     };
-    if let Some(raw_id) = route.first() {
-        target.id = GroupId::parse(raw_id);
-        if target.id.is_none() {
-            return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
-        }
-    }
-    if let [_, "members", raw_user] = route {
-        target.member = UserId::parse(raw_user);
-        if target.member.is_none() {
-            return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
-        }
-    }
-    let caller = match super::caller::caller(&parts.headers, row) {
-        Ok(caller) => caller,
-        Err(status) => return deny_management(db, &audit, target, status).await,
+    let raw_id = route.first();
+    let raw_member = match route {
+        [_, "members", member] => Some(member),
+        _ => None,
     };
+    target.id = raw_id.and_then(|id| GroupId::parse(id));
+    target.member = raw_member.and_then(|member| UserId::parse(member));
+    let caller = match caller::session(state, &parts.headers).await {
+        Ok(Ok(caller)) => caller,
+        Ok(Err(refused)) => return deny_management(db, &audit, target, refused).await,
+        Err(error) => return database_failure(&error, management_failure),
+    };
+    if raw_id.is_some() != target.id.is_some() || raw_member.is_some() != target.member.is_some() {
+        return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
+    }
     if action.mutation() && !matches!(action, GroupAction::Create) {
         target.expected = match metadata_version(&parts.headers) {
             Ok(version) => Some(version),
@@ -216,7 +215,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     }
     let guard = match store::group_guard(db, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
-        Ok(Err(denial)) => return group_denial(denial).into_response(),
+        Ok(Err(denial)) => return group_denial(denial),
         Err(error) => return database_failure(&error, management_failure),
     };
     if !action.mutation() {
@@ -290,13 +289,13 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     };
     let guard = match store::group_guard(db, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
-        Ok(Err(denial)) => return group_denial(denial).into_response(),
+        Ok(Err(denial)) => return group_denial(denial),
         Err(error) => return database_failure(&error, management_failure),
     };
     match guard.mutate(&caller, changes).await {
         Ok(Ok(Some(created))) => (StatusCode::CREATED, Json(created)).into_response(),
         Ok(Ok(None)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(denial)) => group_denial(denial).into_response(),
+        Ok(Err(denial)) => group_denial(denial),
         Err(error) => database_failure(&error, management_failure),
     }
 }
