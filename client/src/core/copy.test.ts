@@ -427,6 +427,24 @@ describe("a page", () => {
     ]);
   });
 
+  test("that leaves out a cell which changed again keeps the applied value on the screen", () => {
+    const at = opened();
+    const server = feed();
+    server.write(1, { purged: false, title: "Old" });
+    follow(at, server);
+    at.db.change((tx) =>
+      applied(tx, own(tx, at.home, 1, record(tx, at.home), { title: "Mine" }), 2),
+    );
+    server.write(1, { title: "Mine" }, { command: commandId(1) });
+    server.write(2, { purged: false, title: "Other" });
+    server.write(1, { title: "Later" });
+    take(at, server.page(1, 1));
+    at.db.change((tx) => own(tx, at.home, 2, record(tx, at.home), { date: "2026" }));
+    expect([now(at).cursor, shownTitles(at.db)]).toEqual([3, ["Mine", "Other"]]);
+    take(at, server.page(3));
+    expect(shownTitles(at.db)).toEqual(["Later", "Other"]);
+  });
+
   test("behind its own start stops the library, and an overtaken list does not", () => {
     const at = opened();
     const server = feed();

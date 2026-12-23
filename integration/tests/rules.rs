@@ -4,8 +4,16 @@ use crate::{changes, commands, tickets, traces};
 
 pub enum Side {
     Server(&'static [fn()]),
-    Client,
+    Client(&'static [TestOfTheClient]),
 }
+
+type TestOfTheClient = (&'static str, &'static str, &'static str);
+
+const COPY: &str = include_str!("../../client/src/core/copy.test.ts");
+const LOG: &str = include_str!("../../client/src/core/log.test.ts");
+const READ: &str = include_str!("../../client/src/core/read.test.ts");
+const SYNC: &str = include_str!("../../client/src/core/sync.test.ts");
+const VIEW: &str = include_str!("../../client/src/core/view.test.ts");
 
 pub const RULES: &[(&str, Side)] = &[
     (
@@ -23,7 +31,14 @@ pub const RULES: &[(&str, Side)] = &[
             traces::stale_editor,
         ]),
     ),
-    ("baseIsSeen", Side::Client),
+    (
+        "baseIsSeen",
+        Side::Client(&[(
+            LOG,
+            "an edit that is added",
+            "keeps the base of an editor that stayed open while a page came",
+        )]),
+    ),
     (
         "baseIsId",
         Side::Server(&[traces::same_number_after_restore]),
@@ -129,11 +144,60 @@ pub const RULES: &[(&str, Side)] = &[
         "oneSnapshot",
         Side::Server(&[changes::a_page_is_read_from_one_snapshot]),
     ),
-    ("pageFits", Side::Client),
-    ("keepAfterReply", Side::Client),
-    ("keepUntilDelivered", Side::Client),
-    ("purgeEndsWrites", Side::Client),
-    ("purgeHidesWaiting", Side::Client),
+    (
+        "pageFits",
+        Side::Client(&[(
+            COPY,
+            "a page",
+            "changes nothing when it is of another epoch, or does not begin at the cursor",
+        )]),
+    ),
+    (
+        "keepAfterReply",
+        Side::Client(&[
+            (
+                COPY,
+                "a page",
+                "leaves the other first values of a creation on the screen until they come",
+            ),
+            (
+                COPY,
+                "a copy is shown",
+                "with the applied values that a later page holds back",
+            ),
+        ]),
+    ),
+    (
+        "keepUntilDelivered",
+        Side::Client(&[(
+            COPY,
+            "a page",
+            "that leaves out a cell which changed again keeps the applied value on the screen",
+        )]),
+    ),
+    (
+        "purgeEndsWrites",
+        Side::Client(&[
+            (
+                LOG,
+                "the text of an applied edit",
+                "goes with a purge of its record",
+            ),
+            (
+                VIEW,
+                "a cell shows",
+                "nothing beside the purge of its record",
+            ),
+        ]),
+    ),
+    (
+        "purgeHidesWaiting",
+        Side::Client(&[(
+            VIEW,
+            "a cell shows",
+            "nothing beside the purge of its record",
+        )]),
+    ),
     (
         "epochCheck",
         Side::Server(&[
@@ -141,35 +205,215 @@ pub const RULES: &[(&str, Side)] = &[
             traces::late_request_after_restore,
         ]),
     ),
-    ("pageEpoch", Side::Client),
-    ("answerEpoch", Side::Client),
+    (
+        "pageEpoch",
+        Side::Client(&[(
+            COPY,
+            "a page",
+            "changes nothing when it is of another epoch, or does not begin at the cursor",
+        )]),
+    ),
+    (
+        "answerEpoch",
+        Side::Client(&[
+            (
+                LOG,
+                "an outcome",
+                "of an unknown edit or of another epoch changes nothing",
+            ),
+            (
+                SYNC,
+                "the lane of the commands",
+                "an answer of another epoch changes nothing",
+            ),
+        ]),
+    ),
     (
         "epochIsNew",
         Side::Server(&[commands::two_databases_never_share_an_epoch]),
     ),
-    ("secondCopy", Side::Client),
-    ("goalMoves", Side::Client),
-    ("replaceOwnBase", Side::Client),
-    ("replaceUnsent", Side::Client),
-    ("replaceOwnNeeds", Side::Client),
-    ("fromOldest", Side::Client),
-    ("asideIsOpen", Side::Client),
-    ("asideTakesChain", Side::Client),
-    ("asideWholeChain", Side::Client),
-    ("asideInOrder", Side::Client),
-    ("asideAfterOutbox", Side::Client),
-    ("recordChain", Side::Client),
-    ("baseIsKnown", Side::Client),
-    ("keepsRefused", Side::Client),
-    ("earlyStays", Side::Client),
-    ("feedProves", Side::Client),
-    ("baseProves", Side::Client),
-    ("equalProvesNothing", Side::Client),
-    ("lateAnswerCounts", Side::Client),
-    ("textFitsVersion", Side::Client),
-    ("textFitsEpoch", Side::Client),
-    ("editNeedsText", Side::Client),
-    ("keepsOwnText", Side::Client),
+    (
+        "secondCopy",
+        Side::Client(&[(
+            COPY,
+            "a copy is shown",
+            "after a restore, while the older one takes the edits of the user",
+        )]),
+    ),
+    (
+        "goalMoves",
+        Side::Client(&[(
+            COPY,
+            "a copy is shown",
+            "beside an older one only when it lacks nothing that the older one shows",
+        )]),
+    ),
+    (
+        "replaceOwnBase",
+        Side::Client(&[(
+            LOG,
+            "a conflict that the device knows",
+            "is an edit from another base than the last waiting one, and both texts stay",
+        )]),
+    ),
+    (
+        "replaceUnsent",
+        Side::Client(&[(
+            LOG,
+            "a second edit of a cell",
+            "waits behind one that was sent, and both are sent in their order",
+        )]),
+    ),
+    (
+        "replaceOwnNeeds",
+        Side::Client(&[(
+            LOG,
+            "a second edit of a cell",
+            "inherits the base of the replaced one and not what that one waited for",
+        )]),
+    ),
+    (
+        "fromOldest",
+        Side::Client(&[(
+            LOG,
+            "a batch",
+            "begins with the oldest edit, names the epoch, and is the same until an answer",
+        )]),
+    ),
+    (
+        "asideIsOpen",
+        Side::Client(&[(LOG, "an outcome", "counts for an edit that was put aside")]),
+    ),
+    (
+        "asideTakesChain",
+        Side::Client(&[(
+            LOG,
+            "an edit that builds on another",
+            "goes aside with all that build on it, sent or not, and the others go on",
+        )]),
+    ),
+    (
+        "asideWholeChain",
+        Side::Client(&[(
+            LOG,
+            "an edit that was put aside",
+            "goes out alone, and what builds on it only after its outcome",
+        )]),
+    ),
+    (
+        "asideInOrder",
+        Side::Client(&[(
+            LOG,
+            "an edit that was put aside",
+            "goes out alone, and what builds on it only after its outcome",
+        )]),
+    ),
+    (
+        "asideAfterOutbox",
+        Side::Client(&[(
+            LOG,
+            "an edit that was put aside",
+            "waits for an edit that it builds on and that waits for its time",
+        )]),
+    ),
+    (
+        "recordChain",
+        Side::Client(&[
+            (
+                LOG,
+                "a second edit of a cell",
+                "inherits the base of the replaced one and not what that one waited for",
+            ),
+            (
+                LOG,
+                "an edit that builds on another",
+                "is saved and waits aside when the other one is aside already",
+            ),
+        ]),
+    ),
+    (
+        "baseIsKnown",
+        Side::Client(&[
+            (
+                LOG,
+                "a conflict that the device knows",
+                "is an edit from a text that was replaced",
+            ),
+            (
+                LOG,
+                "a conflict that the device knows",
+                "is an edit from a text that was put aside",
+            ),
+        ]),
+    ),
+    (
+        "keepsRefused",
+        Side::Client(&[(
+            LOG,
+            "the text of an applied edit",
+            "stays while an edit waits, is refused, expired or aside",
+        )]),
+    ),
+    (
+        "earlyStays",
+        Side::Client(&[(LOG, "an outcome", "early keeps the edit until its time")]),
+    ),
+    (
+        "feedProves",
+        Side::Client(&[(COPY, "a page", "proves the edits whose cells it holds")]),
+    ),
+    (
+        "baseProves",
+        Side::Client(&[(
+            LOG,
+            "a proof",
+            "comes from a later edit that wrote, for all that it builds on, without a number",
+        )]),
+    ),
+    (
+        "equalProvesNothing",
+        Side::Client(&[(
+            LOG,
+            "a proof",
+            "does not come from an edit whose value was equal",
+        )]),
+    ),
+    (
+        "lateAnswerCounts",
+        Side::Client(&[(LOG, "an outcome", "counts when it comes after expired")]),
+    ),
+    (
+        "textFitsVersion",
+        Side::Client(&[(
+            COPY,
+            "the text of a large note",
+            "is asked for, and stored for the version that the copy holds",
+        )]),
+    ),
+    (
+        "textFitsEpoch",
+        Side::Client(&[(
+            COPY,
+            "the text of a large note",
+            "is asked for, and stored for the version that the copy holds",
+        )]),
+    ),
+    (
+        "editNeedsText",
+        Side::Client(&[(
+            READ,
+            "a record",
+            "has no base for a text that is on its way",
+        )]),
+    ),
+    (
+        "keepsOwnText",
+        Side::Client(&[(
+            COPY,
+            "the text of a large note",
+            "comes from the own edit that wrote it",
+        )]),
+    ),
 ];
 
 pub enum Replay {
@@ -342,14 +586,24 @@ fn traces_of_the_model() -> BTreeSet<&'static str> {
         .collect()
 }
 
+fn is_there((source, group, test): &TestOfTheClient) -> bool {
+    source
+        .split_once(&format!("\ndescribe(\"{group}\", "))
+        .and_then(|(_, after)| after.split_once("\n});"))
+        .is_some_and(|(tests, _)| tests.contains(&format!("\n  test(\"{test}\", ")))
+}
+
 #[test]
-fn every_rule_of_the_model_has_a_side_and_every_rule_of_the_server_a_test() {
+fn every_rule_of_the_model_has_a_side_and_a_test() {
     let listed: BTreeSet<&str> = RULES.iter().map(|(rule, _)| *rule).collect();
     assert_eq!(listed.len(), RULES.len(), "a rule is listed twice");
     assert_eq!(listed, rules_of_the_model());
     let untested: Vec<&str> = RULES
         .iter()
-        .filter(|(_, side)| matches!(side, Side::Server(tests) if tests.is_empty()))
+        .filter(|(_, side)| match side {
+            Side::Server(tests) => tests.is_empty(),
+            Side::Client(tests) => tests.is_empty(),
+        })
         .map(|(rule, _)| *rule)
         .collect();
     assert_eq!(untested, Vec::<&str>::new());
@@ -358,8 +612,20 @@ fn every_rule_of_the_model_has_a_side_and_every_rule_of_the_server_a_test() {
         .filter(|(_, side)| matches!(side, Side::Server(_)));
     let client = RULES
         .iter()
-        .filter(|(_, side)| matches!(side, Side::Client));
+        .filter(|(_, side)| matches!(side, Side::Client(_)));
     assert_eq!((server.count(), client.count()), (21, 31));
+}
+
+#[test]
+fn every_test_of_the_client_that_a_rule_names_exists() {
+    let mut missing = Vec::new();
+    for (rule, side) in RULES {
+        if let Side::Client(tests) = side {
+            let gone = tests.iter().filter(|test| !is_there(test));
+            missing.extend(gone.map(|(_, group, test)| (*rule, *group, *test)));
+        }
+    }
+    assert_eq!(missing, []);
 }
 
 #[test]

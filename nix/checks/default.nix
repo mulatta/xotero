@@ -314,6 +314,11 @@
       fileset = pkgs.lib.fileset.unions [
         ../../Cargo.lock
         ../../Cargo.toml
+        ../../client/src/core/copy.test.ts
+        ../../client/src/core/log.test.ts
+        ../../client/src/core/read.test.ts
+        ../../client/src/core/sync.test.ts
+        ../../client/src/core/view.test.ts
         ../../docs/API.md
         ../../docs/adr/1005-accounts-and-devices.md
         ../../integration
