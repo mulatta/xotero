@@ -158,6 +158,7 @@ and the tests read that list, and a test compares it with the rows below.
 | `GET /v1/me/sessions` | Session |  | 0 | Yes |
 | `DELETE /v1/me/sessions/<id>` | Session |  | 0 | Yes |
 | `DELETE /v1/me/sessions/<id>/copy-order` | Session |  | 0 | Yes |
+| `GET /v1/me/password` | Session |  | 0 | Yes |
 | `POST /v1/me/password` | Session |  | 16 KiB | Yes |
 | `GET /v1/me/keys` | Session |  | 0 | Yes |
 | `POST /v1/me/keys` | Session |  | 1 MiB | Yes |
@@ -1274,7 +1275,9 @@ xotero hands a code only to a redirect URI that it knows.
   list is empty by default, so no UI receives a session until the deployer
   lists it.
 - Or the redirect URI is exactly `/v1/account` on xotero's own public
-  origin, and that origin uses HTTPS.
+  origin, and that origin uses HTTPS. The login page then does not offer
+  "Remember this device", and xotero ignores `remember=on`, because the
+  account page stores no copy and forgets its session with its tab.
 
 A request to either authorize route that lacks a parameter, repeats one,
 asks for another response type or challenge method, or names a redirect URI
@@ -1329,9 +1332,24 @@ CORS preflight.
 
 `GET /v1/account` serves a page that signs in through the code flow on
 xotero's own origin and then calls the [account routes](#account-routes).
-The page lists and revokes the user's sessions, creates and revokes API
-keys, shows a new key once, and changes the password. It needs an HTTPS
-public URL, because xotero returns a code to its own origin only over HTTPS.
+It needs an HTTPS public URL, because xotero returns a code to its own origin
+only over HTTPS. The user can do the following on the page:
+
+- See each session with the name of its device, its login, its last use, its
+  end and whether the device can hold a copy. The session of the page is
+  marked.
+- End a session. A copy on its device stays.
+- Order the copy on a device deleted, if the session was opened with
+  "Remember this device". The page asks first. The question names the device,
+  its login and its last use, and warns that edits which the device has not
+  sent are lost. The user has to tick a box before the button works.
+- Withdraw the order until the device has received it. After a withdrawal,
+  or after ending a session whose device can hold a copy, the user can give
+  the order until they leave the page or the account logs in again on any
+  device. The next login [deletes the session](#sessions-and-password).
+- Create and revoke API keys, and see the last use of each. A new key is
+  shown once.
+- See when the password was last changed, and change it.
 
 ## Account routes
 
@@ -1345,13 +1363,26 @@ Send the access token as `Authorization: Bearer`.
 | --- | --- |
 | `GET /v1/me/sessions` | `200` with an array of the user's live sessions and of the ended sessions that carry an order to delete the copy. |
 | `DELETE /v1/me/sessions/<id>` | `204` revokes the session, which can be the caller's own. `404` for an unknown or malformed ID and for a session of another user. |
-| `DELETE /v1/me/sessions/<id>?copy=delete` | `204` revokes the session and orders the copy on its device deleted. |
+| `DELETE /v1/me/sessions/<id>?copy=delete` | `204` revokes the session and orders the copy on its device deleted. A session that has already ended takes the order too, as long as xotero still has it. `404` as for the request without the order. |
 | `DELETE /v1/me/sessions/<id>/copy-order` | `204` withdraws the order while it is pending. The session stays ended. `409` with `{"error":"The device already received the order"}` for a delivered order. `404` for a session without an order, for an unknown or malformed ID and for a session of another user. |
+| `GET /v1/me/password` | `200` with `{"changedAt":"<time>"}`, the RFC 3339 UTC time at which the password was last set. |
 | `POST /v1/me/password` | JSON with `currentPassword` and `newPassword`. `204` stores the new password and ends every session of the account, the caller's too. `403` with `{"error":"Invalid current password"}`. `400` with `{"error":"Invalid request body"}` or the password rule that failed. `413` for a body over 16 KiB. |
 
-A session record has `id`, `createdAt` and `expiresAt` as RFC 3339 UTC
-times, `remember`, `method`, which is `password`, and `current`, which is
-true for the session that made the request. An ended session with an order
+A session record has `id`, `device`, `remember`, `method`, which is
+`password`, and `current`, which is true for the session that made the
+request. `createdAt`, `lastUsedAt` and `expiresAt` are RFC 3339 UTC times.
+
+`device` names the browser and the system, such as `Firefox on Linux`, or is
+`null`. xotero derives it from the `User-Agent` of the request that opened the
+session, which is `POST /v1/auth/login` or `POST /v1/auth/token`, and does not
+store the header. Safari on an iPad names itself like Safari on a Mac, and so
+does the record.
+
+`lastUsedAt` is the time of the login or of the last refresh. An access token
+lasts 10 minutes, so the last request of the session came at most 10 minutes
+later.
+
+An ended session with an order
 also has `copyOrder`. It is `pending` until xotero has answered a request
 of that session with the order, and `delivered` from then on. A live
 session has no `copyOrder`.
@@ -1372,9 +1403,12 @@ xotero records the time of the first of these answers, and the order counts
 as delivered from that time, whether or not the answer reached the device.
 Until then the account can withdraw the order. The device of a withdrawn
 order gets the `401` without a code, and the session leaves the list. A
-delivered order cannot be withdrawn. The account page has no control for
-the order or its withdrawal yet, and it shows an ended session with an order
-in the same way as a live one.
+delivered order cannot be withdrawn.
+
+xotero deletes an ended session without an order at the next login of the
+account. Such a session can no longer take an order. A session that ended
+with a password change is one of them, so give the order before you change
+the password.
 
 ### API keys
 
@@ -1421,10 +1455,14 @@ A creation request names the key and the libraries that it reaches.
   future. A past or malformed time returns `400`.
 - An unknown field returns `400`.
 
-A key record has `id`, `name`, `createdAt`, `revokedAt`, `expiresAt` and
-`libraries` in the shape of the request. `revokedAt` and `expiresAt` are RFC
-3339 times or `null`. `token` is 64 hexadecimal characters and appears only
-in the creation response. xotero stores its SHA-256 digest.
+A key record has `id`, `name`, `createdAt`, `revokedAt`, `expiresAt`,
+`lastUsedAt` and `libraries` in the shape of the request. `revokedAt`,
+`expiresAt` and `lastUsedAt` are RFC 3339 times or `null`. `lastUsedAt` is
+`null` until the first request with the key. A request counts also when the
+route takes no key and answers `403`. xotero writes the time when the stored
+one is 10 minutes old, so the last use came at most 10 minutes later. `token`
+is 64 hexadecimal characters and appears only in the creation response. xotero
+stores its SHA-256 digest.
 
 An expired key is [refused](#authentication) like a revoked one. Its record
 stays in the list.

@@ -57,6 +57,8 @@ starts before 1109, except 1111, 1116 and 1120.
 
 1201 is done. [DESIGN.md](DESIGN.md#client) describes the package and where its types come from, and [TESTING.md](TESTING.md#tier-0-source-and-documentation-checks) its two checks.
 
+1203 is done. [API.md](API.md#account-page) says what the page shows, and a check opens it in Chromium and Firefox.
+
 ## Phase 3: client screens
 
 | Task | Work | Needs | Done when |

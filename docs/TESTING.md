@@ -109,8 +109,8 @@ The test files under `integration/tests/` cover these API areas:
 
 - `keys.rs`, `key_expiry.rs`, `login.rs` and `passwords.rs`: the first
   administrator from `xotero init`, password files, key expiry and
-  revocation, a key that revokes itself, and that the key header, the route
-  and the variables of the first generation are gone
+  revocation, the last use of a key, a key that revokes itself, and that the
+  key header, the route and the variables of the first generation are gone
 - `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
   lower of a key's flags and of what its owner may do, and a key whose owner
   left a group and came back
@@ -165,7 +165,11 @@ The test files under `integration/tests/` cover these API areas:
   administration and account routes under a session
 - `delete_copy.rs`: the order to delete the copy on a device, the `401`
   that differs from the `401` of an ended session, the pending and the
-  delivered order in the session list, and the withdrawal of a pending order
+  delivered order in the session list, the withdrawal of a pending order, and
+  an order for a session that has already ended
+- `session_devices.rs`: the name of a device from the request that opens the
+  session, the last use of a session, and the login page of the account page,
+  which offers no "Remember this device"
 - `generation.rs`: the refusal of a database of the first generation
 - `devices.rs`: the device cookie that exempts a browser from the login
   lock, its failure count, and its removal on a password change
@@ -510,6 +514,34 @@ seconds, nor how long an accepted delete can take. Check both in the
 documentation of the server, because the quiet time of the collector rests
 on them.
 
+#### The account page in a browser
+
+`checks.x86_64-linux.account-page` opens the invitation page, the login page
+and the account page of the packaged server in headless Chromium and Firefox.
+It runs in the sandbox without a VM, because the pages need no systemd and no
+NixOS module. It is a check of its own, so the browsers stay out of the
+integration check. [`journey.py`](../nix/checks/account-page/journey.py)
+starts PostgreSQL, xotero and `socat` for TLS, and drives the browsers with
+Playwright. No step reads the bucket, so RustFS does not run.
+
+Each browser does one journey with the keyboard alone. The user accepts an
+invitation, signs in, makes a key, ends a session, gives the order to delete a
+copy, withdraws it, gives it again, changes the password and signs out. The
+journey also loses the answer to a withdrawal, lets a login delete an ended
+session before the order comes, and lets the access token and the session of
+the page end. The other browser plays the device with the copy through the
+API, because the client does not exist yet. The journey also checks that Enter
+and a double click order nothing, that the focus stays on the entry that
+changed, and that no page is wider than a window of 320 pixels. No screen
+reader runs. The journey finds each control by its role and its accessible
+name.
+
+The output holds a screenshot of each state in both widths.
+
+```sh
+nix build -L .#checks.x86_64-linux.account-page
+```
+
 #### NixOS VM checks
 
 A VM check covers behavior that only a deployment shows:
@@ -622,6 +654,7 @@ Production readiness needs more. See the [release plan](ROADMAP.md#releases).
 
 The flake registers these checks on x86_64-linux:
 
+- `checks.x86_64-linux.account-page`
 - `checks.x86_64-linux.backend-only-closure`
 - `checks.x86_64-linux.client`
 - `checks.x86_64-linux.client-dependencies`

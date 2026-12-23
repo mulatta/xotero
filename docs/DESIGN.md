@@ -220,6 +220,22 @@ time of the first `401` that carried the order to that device. It is null
 while the order is pending, and only a pending order can be withdrawn, which
 clears `delete_copy`. The cleanup at login keeps a session with an order.
 
+The account page shows four more facts, and each costs as little as it can:
+
+- `sessions.device` is a name from two fixed lists, browsers and systems, that
+  [`device_name.rs`](../xotero/src/device_name.rs) finds in `User-Agent`. The
+  request that takes the tokens names the device, because its sender holds
+  the copy. A desktop client signs in through another program, the browser of
+  the system.
+- The last use of a session is not stored. `access_expires_at` minus the 10
+  minutes of an access token is the time of the last login or refresh.
+- `users.password_changed_at` is written by a trigger on `password_hash`, so
+  no statement that sets a password can leave it out.
+- `api_keys.last_used_at` is written by a request with the key if the stored
+  time is 10 minutes old. The write skips a locked row, so a request never
+  waits for it.
+  If the write fails, xotero logs a warning and still answers the request.
+
 ## Library content
 
 Commands, the change feed and the text of a note are the first routes of the
