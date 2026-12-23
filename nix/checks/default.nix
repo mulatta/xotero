@@ -2,6 +2,7 @@
   inputs,
   pkgs,
   xotero,
+  xotero-client,
   formatting,
 }:
 
@@ -284,6 +285,10 @@
     doCheck = false;
     installPhase = "touch $out";
   });
+
+  client = xotero-client.overrideAttrs { serverWithTheseTypes = xotero; };
+
+  client-dependencies = import ./client-dependencies { inherit pkgs; };
 
   rust-dependencies = import ./rust-dependencies { inherit inputs pkgs xotero; };
 }

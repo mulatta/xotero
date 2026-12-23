@@ -51,6 +51,16 @@
         treefmt-nix.lib.evalModule pkgs {
           projectRootFile = "flake.nix";
           programs = {
+            biome = {
+              enable = true;
+              formatCommand = "format";
+              includes = [ "client/*" ];
+              excludes = [
+                "client/package-lock.json"
+                "client/src/api/generated.ts"
+              ];
+              settings = { inherit (lib.importJSON ./client/biome.json) formatter; };
+            };
             deadnix.enable = true;
             keep-sorted.enable = true;
             nixfmt.enable = true;
@@ -79,7 +89,7 @@
         { system, pkgs, ... }:
         import ./nix/checks {
           inherit inputs pkgs;
-          inherit (self.packages.${system}) xotero;
+          inherit (self.packages.${system}) xotero xotero-client;
           formatting = treefmtEval.${system}.config.build.check self;
         }
       );

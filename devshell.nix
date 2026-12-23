@@ -8,6 +8,8 @@ pkgs.mkShell {
     pkgs.rustc
     pkgs.rustfmt
     pkgs.clippy
+    pkgs.biome
+    pkgs.nodejs
     pkgs.postgresql_16
     pkgs.quint
     pkgs.sqlx-cli

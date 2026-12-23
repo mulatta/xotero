@@ -1,0 +1,17 @@
+{
+  "name": "xotero-client",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "tsc && vite build",
+    "lint": "biome lint --error-on-warnings",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vite": "7.3.8",
+    "vitest": "5.1.2"
+  }
+}
