@@ -269,12 +269,15 @@ export class NewerSchema extends Error {
 }
 
 export function migrate(driver: Driver): void {
+  const at = Number(driver.prepare("pragma user_version").all([])[0]?.["user_version"]);
+  if (at > VERSION) {
+    throw new NewerSchema(`the database has schema ${at}, and this client knows ${VERSION}`);
+  }
+  if (at === VERSION) {
+    return;
+  }
   driver.exec("begin immediate");
   try {
-    const at = Number(driver.prepare("pragma user_version").all([])[0]?.["user_version"]);
-    if (at > VERSION) {
-      throw new NewerSchema(`the database has schema ${at}, and this client knows ${VERSION}`);
-    }
     for (const step of steps.slice(at)) {
       driver.exec(step);
     }

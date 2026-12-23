@@ -767,6 +767,20 @@ describe("the lane of the changes", () => {
     heard(db, { ...changes(home, page(0, 0, 0)), ...behind });
     expect(Math.abs(homeOf(db).skew - 3 * DAY)).toBeLessThanOrEqual(1000);
   });
+
+  test("the second in which the server answers changes nothing", () => {
+    const { db, home } = open();
+    const of = (by: number) => ({ sent: (T + by) as DeviceMs, received: (T + by) as DeviceMs });
+    heard(db, { ...changes(home, page(0, 0, 0)), ...of(-DAY) });
+    const { skew } = homeOf(db);
+    for (const by of [-DAY, -DAY + 499, -DAY + 999]) {
+      const { notice } = learn(db, { ...changes(home, page(0, 0, 0)), ...of(by) }, fresh, at(0));
+      expect(notice.state).toBe(false);
+      expect(homeOf(db).skew).toBe(skew);
+    }
+    heard(db, { ...changes(home, page(0, 0, 0)), ...of(-DAY + 5000) });
+    expect(homeOf(db).skew).toBe(skew - 5000);
+  });
 });
 
 describe("the lane of the large notes", () => {

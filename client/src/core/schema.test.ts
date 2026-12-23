@@ -689,6 +689,13 @@ describe("a migration", () => {
     });
   });
 
+  test("writes nothing when the schema is there", () => {
+    const driver = testDriver();
+    migrate(driver);
+    driver.exec("pragma query_only = on");
+    expect(() => migrate(driver)).not.toThrow();
+  });
+
   test("refuses a newer schema and changes nothing", () => {
     const driver = testDriver();
     driver.exec(`pragma user_version = ${VERSION + 1}`);

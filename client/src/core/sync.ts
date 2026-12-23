@@ -81,6 +81,7 @@ const LISTS_EVERY = 30_000;
 const LONGEST_PAUSE = 60_000;
 const LONGEST_WAIT = 3_600_000;
 const PAGES_AT_ONCE = 8;
+const DATE_STEP = 1000;
 
 const asides: Partial<Record<number, Aside>> = { 400: "400", 413: "413", 500: "500" };
 
@@ -333,8 +334,8 @@ function keepTime(
   date: string | null,
 ): void {
   const skew = date === null ? null : skewFrom(date, sent, received);
-  const kept = "update library set skew = ?1 where id = ?2 and skew <> ?1";
-  if (skew !== null && tx.run(kept, skew, library) > 0) {
+  const kept = "update library set skew = ?1 where id = ?2 and abs(skew - ?1) > ?3";
+  if (skew !== null && tx.run(kept, skew, library, DATE_STEP) > 0) {
     tx.tell();
   }
 }

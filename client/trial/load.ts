@@ -1,6 +1,7 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -8,7 +9,7 @@ import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 import { build } from "vite";
 import type { Epoch, Libraries, LibraryId, Tokens } from "../src/api/generated.ts";
-import type { Answer, ListQuestion, Question } from "../src/core/read.ts";
+import type { ListQuestion, Question } from "../src/core/read.ts";
 
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as unknown as Epoch;
@@ -175,20 +176,18 @@ function feedOf(items: number) {
   return { head, cells, pages };
 }
 
-interface Loading {
-  open(who: { tokens: Tokens } | { account: string }): Promise<void>;
-  loaded(): Promise<void>;
-  ask<Q extends Question>(question: Q): Promise<Answer<Q>>;
-}
-
-declare global {
-  interface Window {
-    loading: Loading;
-  }
-}
+type Task = { readonly load: Tokens } | { readonly open: string; readonly ask: typeof questions };
 
 const page = `
 import { open } from "/src/host/tab.ts";
+const { load, open: account, ask } = await (await fetch("/task")).json();
+const took = {};
+const timed = async (name, work) => {
+  const from = performance.now();
+  const value = await work();
+  took[name] = performance.now() - from;
+  return value;
+};
 let client;
 const until = (question, enough) => new Promise((done) => {
   const live = client.watch(question);
@@ -202,13 +201,23 @@ const until = (question, enough) => new Promise((done) => {
   const stop = live.subscribe(look);
   look();
 });
-window.loading = {
-  open: async (who) => { client = await open(who, location.origin); },
-  loaded: async () => {
+if (load) {
+  await timed("first load", async () => {
+    client = await open({ tokens: load }, location.origin);
     await until({ ask: "libraries" }, (rows) => rows.length > 0 && rows.every((row) => row.shown));
-  },
-  ask: (question) => until(question, () => true),
-};
+  });
+  took.stored = (await navigator.storage.estimate()).usage ?? 0;
+} else {
+  const { list, ...others } = ask;
+  took.total = (await timed("open and list", async () => {
+    client = await open({ account }, location.origin);
+    return until(list, () => true);
+  })).total;
+  for (const [name, question] of Object.entries(others)) {
+    await timed(name, () => until(question, () => true));
+  }
+}
+await fetch("/done", { method: "POST", body: JSON.stringify(took) });
 `;
 
 async function buildPage(folder: string): Promise<void> {
@@ -245,7 +254,22 @@ const contentTypes: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-async function serve(folder: string, { head, pages }: ReturnType<typeof feedOf>) {
+type Took = Record<string, number>;
+
+interface Desk {
+  task(response: ServerResponse): void;
+  done(took: Took): void;
+}
+
+async function textOf(request: IncomingMessage): Promise<string> {
+  const parts: Buffer[] = [];
+  for await (const part of request) {
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString();
+}
+
+async function serve(folder: string, { head, pages }: ReturnType<typeof feedOf>, desk: Desk) {
   const libraries: Libraries = {
     epoch,
     libraries: [
@@ -260,10 +284,15 @@ async function serve(folder: string, { head, pages }: ReturnType<typeof feedOf>)
       },
     ],
   };
-  const server = createServer(({ url = "/" }, response) => {
-    const { pathname, searchParams } = new URL(url, "http://load");
+  const server = createServer(async (request, response) => {
+    const { pathname, searchParams } = new URL(request.url ?? "/", "http://load");
     const changes = pages.get(Number(searchParams.get("after")));
-    if (pathname === "/v1/libraries") {
+    if (pathname === "/task") {
+      desk.task(response);
+    } else if (pathname === "/done") {
+      desk.done(JSON.parse(await textOf(request)));
+      response.end();
+    } else if (pathname === "/v1/libraries") {
       response.setHeader("Content-Type", "application/json").end(JSON.stringify(libraries));
     } else if (pathname === `/v1/libraries/${home}/changes` && changes !== undefined) {
       response
@@ -314,19 +343,6 @@ function browserMegabytes(): number {
   return (kilobytes.reduce((sum, one) => sum + one, 0) * 1024) / 1e6;
 }
 
-interface Tab {
-  goto(url: string): Promise<unknown>;
-  evaluate<R, A>(work: (given: A) => R, given: A): Promise<Awaited<R>>;
-  waitForFunction(work: () => boolean): Promise<unknown>;
-}
-interface Context {
-  newPage(): Promise<Tab>;
-  close(): Promise<void>;
-}
-interface Launcher {
-  launchPersistentContext(profile: string, options: object): Promise<Context>;
-}
-
 const list: ListQuestion = {
   ask: "list",
   library: home,
@@ -339,6 +355,7 @@ const list: ListQuestion = {
   to: 60,
 };
 const questions: Record<string, Question> = {
+  list,
   "order by year": { ...list, sort: "year" },
   "order by creators": { ...list, sort: "creators" },
   search: { ...list, match: "protein" },
@@ -352,79 +369,90 @@ const limits: Record<string, number> = {
   "stored, MB": 2000,
 };
 
-async function measured(launcher: Launcher, browser: string, origin: string, items: number) {
-  const profile = mkdtempSync(join(tmpdir(), "load-profile-"));
-  const start = async () => {
-    const context = await launcher.launchPersistentContext(profile, {
-      headless: true,
-      args: browser === "chromium" ? ["--no-sandbox"] : [],
-      firefoxUserPrefs: {
-        "dom.storageManager.prompt.testing": true,
-        "dom.storageManager.prompt.testing.allow": true,
-      },
+const settled = 5000;
+const flags = {
+  firefox: (profile: string) => ["-no-remote", "-headless", "-profile", profile],
+  chromium: (profile: string) => [
+    "--headless",
+    "--no-sandbox",
+    "--no-first-run",
+    `--user-data-dir=${profile}`,
+  ],
+};
+type Browser = keyof typeof flags;
+
+const preferences = {
+  "dom.storageManager.prompt.testing": true,
+  "dom.storageManager.prompt.testing.allow": true,
+  "browser.shell.checkDefaultBrowser": false,
+  "datareporting.policy.dataSubmissionEnabled": false,
+};
+
+async function visit(binary: string, options: readonly string[], origin: string, task: Task) {
+  const asked = Promise.withResolvers<ServerResponse>();
+  const done = Promise.withResolvers<Took>();
+  desk.task = asked.resolve;
+  desk.done = done.resolve;
+  const child = spawn(binary, [...options, origin], { stdio: "ignore" });
+  const ended = new Promise<never>((_, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code, signal) => {
+      reject(new Error(`the browser ended with ${code ?? signal}`));
     });
-    const tab = await context.newPage();
-    await tab.goto(origin);
-    await tab.waitForFunction(() => window.loading !== undefined);
-    return { context, tab };
-  };
+  });
   try {
-    const first = await start();
+    const response = await Promise.race([asked.promise, ended]);
+    await new Promise((resolve) => setTimeout(resolve, settled));
     const before = browserMegabytes();
     let peak = before;
     const watching = setInterval(() => {
       peak = Math.max(peak, browserMegabytes());
     }, 1000);
-    const tokens = {
+    response.setHeader("Content-Type", "application/json").end(JSON.stringify(task));
+    try {
+      return { took: await Promise.race([done.promise, ended]), added: peak - before };
+    } finally {
+      clearInterval(watching);
+    }
+  } finally {
+    child.kill();
+    await ended.catch(() => {});
+  }
+}
+
+async function measured(binary: string, browser: Browser, origin: string, items: number) {
+  const profile = mkdtempSync(join(tmpdir(), "load-profile-"));
+  writeFileSync(
+    join(profile, "user.js"),
+    Object.entries(preferences)
+      .map(([name, value]) => `user_pref("${name}", ${value});\n`)
+      .join(""),
+  );
+  const options = flags[browser](profile);
+  try {
+    const load = {
       accessToken: "access",
       accessTokenExpiresIn: 86_400,
       refreshToken: "refresh",
       refreshTokenExpiresIn: 86_400,
       remember: true,
     } as Tokens;
-    const load = await first.tab.evaluate(async (given) => {
-      const from = performance.now();
-      await window.loading.open({ tokens: given });
-      await window.loading.loaded();
-      return performance.now() - from;
-    }, tokens);
-    clearInterval(watching);
-    const stored = await first.tab.evaluate(
-      async () => (await navigator.storage.estimate()).usage ?? 0,
-      null,
-    );
-    await first.context.close();
-
-    const second = await start();
-    const opened = await second.tab.evaluate(
-      async ({ account, question }) => {
-        const from = performance.now();
-        await window.loading.open({ account });
-        const { total } = await window.loading.ask(question);
-        return { took: performance.now() - from, total };
-      },
-      { account: home, question: list },
-    );
-    if (opened.total !== items) {
-      throw new Error(`the list has ${opened.total} of ${items} items`);
+    const first = await visit(binary, options, origin, { load });
+    const second = await visit(binary, options, origin, { open: home, ask: questions });
+    const { "first load": loaded = Number.NaN, stored = Number.NaN } = first.took;
+    const { total, "open and list": opened = Number.NaN, ...others } = second.took;
+    if (total !== items) {
+      throw new Error(`the list has ${total} of ${items} items`);
     }
-    const took: Record<string, number> = {
-      "first load, s": load / 1000,
-      "open and list, ms": opened.took,
-      "memory added, MB": peak - before,
+    return {
+      "first load, s": loaded / 1000,
+      "open and list, ms": opened,
+      "memory added, MB": first.added,
       "stored, MB": stored / 1e6,
-    };
-    for (const [name, question] of Object.entries(questions)) {
-      took[`${name}, ms`] = await second.tab.evaluate(async (asked) => {
-        const from = performance.now();
-        await window.loading.ask(asked);
-        return performance.now() - from;
-      }, question);
-    }
-    await second.context.close();
-    return took;
+      ...Object.fromEntries(Object.entries(others).map(([name, took]) => [`${name}, ms`, took])),
+    } satisfies Took;
   } finally {
-    await rm(profile, { recursive: true, force: true });
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -441,20 +469,20 @@ if (driver === undefined) {
 }
 const browser = given.browser === "chromium" ? "chromium" : "firefox";
 const items = Number(given.items);
-const { default: playwright }: { default: Record<typeof browser, Launcher> } = await import(
-  join(driver, "index.mjs")
-);
+const { default: playwright }: { default: Record<Browser, { executablePath(): string }> } =
+  await import(join(driver, "index.mjs"));
 const folder = mkdtempSync(join(tmpdir(), "load-"));
 await buildPage(folder);
 const feed = feedOf(items);
 console.log(
   `${items} items, ${feed.head} entries, ${feed.cells} cells, ${feed.pages.size - 1} pages`,
 );
-const { server, origin } = await serve(folder, feed);
-const runs: Record<string, number>[] = [];
+const desk: Desk = { task: () => {}, done: () => {} };
+const { server, origin } = await serve(folder, feed, desk);
+const runs: Took[] = [];
 try {
   for (let left = Number(given.runs); left > 0; left -= 1) {
-    const took = await measured(playwright[browser], browser, origin, items);
+    const took = await measured(playwright[browser].executablePath(), browser, origin, items);
     console.log(JSON.stringify(took));
     runs.push(took);
   }

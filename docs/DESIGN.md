@@ -1119,6 +1119,8 @@ seconds after the last answer. The list decides which epoch is new. `learn` ther
 only the answer to the last request for the list, and takes it once.
 
 The time of the server comes from `Date` of the three routes of a library.
+The device stores it again only when it is more than a second away from the stored
+one, because `Date` counts whole seconds and each new value costs a commit.
 A save in a library whose first page has not arrived waits for that page,
 because the id of the edit needs this time. The later saves of the same tab wait
 behind it.
