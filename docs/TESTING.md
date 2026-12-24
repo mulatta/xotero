@@ -787,7 +787,8 @@ file, and the six editors of a device wait for the same disk.
 the browsers, the database and the bucket in `/dev/shm`, which is memory in the sandbox of
 Nix, so that the disk of the builder decides nothing. A killed process loses nothing there
 either, because the kernel keeps what a process wrote, on a disk and in memory alike. A trial
-that is started by hand writes to the folder for temporary files.
+that is started by hand writes to the folder for temporary files. The checks of the trials of the accounts,
+the frame and the reader do the same.
 
 Then the faults stop, and the trial waits until every tab has the last change.
 [`check.ts`](../client/trial/check.ts) compares the databases of the devices, the database
