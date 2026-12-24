@@ -691,7 +691,9 @@ async function trial(
       chosen.push({ device, attachment, sha256: null, word });
       throw failure;
     };
-    const attached = use(tab, "attach", library, attachment, base, word, padding);
+    // A browser syncs its own records of a new file many times, and a busy disk slows each sync.
+    const call = evaluate(tab, "attach", [library, attachment, base, word, padding]);
+    const attached = within(fileSeconds * 1000, "attach", call);
     const { answer, sha256 } = await attached.catch(unheard);
     if (!answer.saved) {
       count(`not attached: ${answer.why}`);

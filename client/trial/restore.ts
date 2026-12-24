@@ -236,8 +236,9 @@ export function restoreScenario(seed: number): Scenario {
       const file = join(home, "backup");
       const place = ["--host", home, "--username", "postgres"];
       const text = holdOn(late.name, front(late), noteText);
-      world.pool.push(await largeNote());
+      const large = await largeNote();
       await caught(text, "a device asks for the text of the large note");
+      world.pool.push(large);
       note("back the database up");
       await run("pg_dump", [...place, "--format=custom", "--file", file, "xotero"]);
       await part(0.3);

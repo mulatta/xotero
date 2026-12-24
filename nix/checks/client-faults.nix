@@ -36,6 +36,8 @@ lib.mapAttrs'
           npx tsc -p trial
           npm run lint
           npx vitest run trial
+          # Other builds slow each sync of the disk under the build directory. /dev/shm is in memory.
+          export TMPDIR=/dev/shm
           pids=()
           ${lib.concatMapStringsSep "\n" (arguments: ''
             node trial/run.ts --out "$out" ${lib.escapeShellArgs arguments} &
