@@ -1,8 +1,9 @@
-import type { CommandId, LibraryId, RecordId, Tokens } from "../src/api/generated.ts";
+import type { CommandId, LibraryId, RecordId, Tokens, Sha256 } from "../src/api/generated.ts";
 import type { Base, Draft, Many, Seen } from "../src/core/command.ts";
 import type { Answer, Cell, Question } from "../src/core/read.ts";
 import type { AccountDir } from "../src/host/disk.ts";
-import { type Client, open } from "../src/host/tab.ts";
+import { type Attached, type Client, open } from "../src/host/tab.ts";
+import { line, pdf } from "../test/pdf.ts";
 import type { Dump } from "./check.ts";
 
 export interface Read {
@@ -44,6 +45,13 @@ function ask<Q extends Question>(question: Q): Promise<Answer<Q>> {
   });
 }
 
+async function digest(file: Blob): Promise<Sha256> {
+  const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  ) as Sha256;
+}
+
 const trial = {
   async open(...how: Parameters<typeof open>): Promise<void> {
     client = await open(...how);
@@ -55,6 +63,9 @@ const trial = {
         cells: [
           ...Object.entries(answer.cells),
           ["trashed", answer.trashed],
+          ...(answer.kind === "attachment"
+            ? [["file", answer.file] as [string, Cell<unknown>]]
+            : []),
           ...[...answer.tags].map(([tag, cell]): [string, Cell<unknown>] => [`tag:${tag}`, cell]),
         ],
         unset: answer.unset,
@@ -72,11 +83,29 @@ const trial = {
   newRecord: (library: LibraryId) => opened().newRecord(library),
   edit: (library: LibraryId, drafts: Many<Draft>, settles: CommandId[]) =>
     opened().edit(library, drafts, settles),
+  async attach(
+    library: LibraryId,
+    attachment: RecordId,
+    base: Base,
+    word: string,
+    padding: number,
+  ): Promise<{ answer: Attached; sha256: Sha256 }> {
+    const file = new File([pdf([line(`The word is ${word}`)], { padding })], `${word}.pdf`, {
+      type: "application/pdf",
+    });
+    const answer = await opened().attach(library, attachment, base, file);
+    return { answer, sha256: await digest(file) };
+  },
+  async file(library: LibraryId, attachment: RecordId, pin: boolean): Promise<string> {
+    const found = await opened().file({ library, attachment }, pin);
+    return found.file === null ? found.why : digest(found.file);
+  },
   state: () => ask({ ask: "state" }),
   login: (tokens: Tokens) => opened().login(tokens),
+  kept: () => ask({ ask: "kept" }),
   async aside(): Promise<number> {
-    const { edits } = await ask({ ask: "kept" });
-    return edits.filter(({ why }) => ["400", "413", "500", "behind"].includes(why)).length;
+    const { edits, files } = await trial.kept();
+    return [...edits, ...files].filter(({ why }) => /^(\d+|behind)$/.test(why)).length;
   },
   lastLeft: () => lastLeft,
   show(now: boolean): void {

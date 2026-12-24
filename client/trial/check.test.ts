@@ -7,6 +7,7 @@ import type {
   LibraryId,
   Outcome,
   RecordId,
+  Sha256,
 } from "../src/api/generated.ts";
 import type { Base, Draft, Seen } from "../src/core/command.ts";
 import { openDb } from "../src/core/db.ts";
@@ -29,6 +30,12 @@ const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as Epoch;
 const item = "01a28dbe-7900-7c1a-9e44-000000000001" as RecordId;
 const note = "01a28dbe-7900-7c1a-9e44-000000000002" as RecordId;
 const other = "01a28dbe-7900-7c1a-9e44-000000000003" as RecordId;
+const paper = "01a28dbe-7900-7c1a-9e44-000000000004" as RecordId;
+const scan = "01a28dbe-7900-7c1a-9e44-000000000005" as RecordId;
+const sha = "a1".repeat(32) as Sha256;
+const kept = "b2".repeat(32) as Sha256;
+const gone = "d4".repeat(32) as Sha256;
+const file = { content_type: "application/pdf", filename: "a.pdf", sha256: sha, size: 3 };
 const ann = "account of ann";
 const bob = "account of bob";
 const id = (name: string) => name as CommandId;
@@ -51,6 +58,13 @@ const drafts: Record<string, Draft> = {
   date: { type: "item.set", item, field: "date", value: "2020", base: on(null) },
   given: { type: "item.set", item, field: "title", value: "Given up", base: on("seed") },
   lost: { type: "item.set", item, field: "place", value: "Lost", base: on(null) },
+  file: { type: "attachment.set_file", attachment: paper, ...file, base: on(null) } as Draft,
+  attach: {
+    type: "attachment.set_file",
+    attachment: scan,
+    ...{ ...file, sha256: gone },
+    base: on(null),
+  } as Draft,
 };
 
 function row(name: string, state: string, more: Partial<EditRow> = {}): EditRow {
@@ -116,6 +130,12 @@ function outcome(command: string, result: string, number?: number, version = com
   };
 }
 
+const text = (command: string, at: RecordId, sha256: Sha256): Logged => ({
+  ...write(command, 0, at, "file", { sha256 }),
+  what: "text",
+  number: null,
+});
+
 const command = (name: string) => ({ ...drafts[name], id: name }) as Command;
 
 function answered(device: string, ...outcomes: Logged[]) {
@@ -140,13 +160,19 @@ const cells: [RecordId, string, unknown, string, number, string][] = [
   [item, "title", "Fourth", "fourth", 3, ann],
   [item, "tag:red", true, "tag", 6, bob],
   [note, "purged", true, "purge", 5, ann],
+  [paper, "purged", false, "seed", 1, ann],
+  [paper, "parent", item, "seed", 1, ann],
+  [paper, "file", file, "file", 7, ann],
 ];
 
 function dump(edits: EditRow[]): Dump {
   return {
+    uploads: [],
+    files: [],
+    bytes: [],
     integrity: "ok",
     term: 1,
-    copies: [{ library: home, epoch, cursor: 6, skew: 0 }],
+    copies: [{ library: home, epoch, cursor: 7, skew: 0 }],
     edits,
     cells: cells.map(([record, name, value, version, number, account]) => ({
       library: home,
@@ -168,6 +194,16 @@ function dump(edits: EditRow[]): Dump {
         title: "Fourth",
         listed: 1,
       },
+      {
+        library: home,
+        record: paper,
+        kind: "attachment",
+        parent: item,
+        trashed: 0,
+        type: null,
+        title: null,
+        listed: 1,
+      },
     ],
     members: [{ library: home, name: "tag:red", record: item }],
   };
@@ -184,6 +220,7 @@ function sound(): End {
     equal: outcome("equal", "applied", 3, "fourth"),
     given: outcome("given", "conflict"),
     date: outcome("date", "gone"),
+    file: outcome("file", "applied", 7),
   };
   const of: Record<string, string[]> = {
     ann: ["second", "third", "fourth", "stale", "write", "purge"],
@@ -191,10 +228,11 @@ function sound(): End {
   };
   return {
     epoch,
-    heads: [{ library: home, head: 6 }],
+    heads: [{ library: home, head: 7 }],
     kinds: [
       { record: item, kind: "item" },
       { record: note, kind: "note" },
+      { record: paper, kind: "attachment" },
     ],
     cells: cells.map(([record, field, value, command, number, account]) => ({
       library: home,
@@ -209,6 +247,8 @@ function sound(): End {
       write("seed", 1, item, "purged", false),
       write("seed", 1, item, "type", "book"),
       write("seed", 1, item, "title", "First"),
+      write("seed", 1, paper, "purged", false),
+      write("seed", 1, paper, "parent", item),
       outcome("seed", "applied", 1),
       write("second", 2, item, "title", "Second", "seed"),
       decided.second,
@@ -228,11 +268,14 @@ function sound(): End {
       decided.equal,
       decided.given,
       decided.date,
+      write("file", 7, paper, "file", file),
+      decided.file,
     ],
     seeded: [id("seed")],
     wire: [
       answered("ann", decided.second),
       answered("ann", decided.second, decided.fourth, decided.write, decided.purge),
+      answered("ann", decided.file),
       answered("bob", decided.tag, decided.late, decided.equal, decided.given),
       { ...answered("bob"), commands: [command("date")], outcomes: null },
     ],
@@ -245,6 +288,12 @@ function sound(): End {
         draft: drafts[name] as Draft,
       })),
     ),
+    chosen: [
+      { device: "ann", attachment: paper, sha256: sha, word: "heron" },
+      { device: "bob", attachment: paper, sha256: "c3".repeat(32) as Sha256, word: "egret" },
+      { device: "bob", attachment: paper, sha256: kept, word: "stork" },
+    ],
+    held: [{ attachment: paper, sha256: sha, words: "heron" }],
     settled: [id("given")],
     devices: [
       {
@@ -257,23 +306,39 @@ function sound(): End {
           row("stale", "refused", { ...title, base: id("seed"), cause: "device" }),
           row("write", "applied"),
           row("purge", "applied", { number: 5 }),
+          row("file", "applied", { record: paper, cell: "file", number: 7 }),
         ]),
       },
       {
         device: "bob",
         libraries: [home],
-        dump: dump([
-          row("late", "refused", { ...title, base: id("seed"), cause: "conflict" }),
-          row("equal", "applied", {
-            ...title,
-            base: id("seed"),
-            number: 3,
-            version: id("fourth"),
-          }),
-          row("tag", "applied", { number: 6 }),
-          row("date", "refused", { cause: "gone" }),
-          row("given", "dismissed", { ...title, base: id("seed"), cause: "conflict" }),
-        ]),
+        dump: {
+          ...dump([
+            row("late", "refused", { ...title, base: id("seed"), cause: "conflict" }),
+            row("equal", "applied", {
+              ...title,
+              base: id("seed"),
+              number: 3,
+              version: id("fourth"),
+            }),
+            row("tag", "applied", { number: 6 }),
+            row("date", "refused", { cause: "gone" }),
+            row("given", "dismissed", { ...title, base: id("seed"), cause: "conflict" }),
+          ]),
+          uploads: [
+            {
+              library: home,
+              attachment: paper,
+              sha256: kept,
+              state: "stopped",
+              cause: "conflict",
+              tries: 0,
+              became: null,
+            },
+          ],
+          files: [kept],
+          bytes: [kept],
+        },
       },
     ],
   };
@@ -289,8 +354,11 @@ function found<T>(value: T | null | undefined): T {
 const editOf = (end: End, name: string) =>
   found(end.devices.flatMap(({ dump }) => dump?.edits ?? []).find((edit) => edit.id === name));
 const annOf = (end: End) => found(end.devices[0]?.dump);
+const bobOf = (end: End) => found(end.devices[1]?.dump);
 const writeOf = (end: End, name: string) =>
   found(end.log.find(({ what, command }) => what === "write" && command === name));
+const lostWriteOf = (end: End, name: string) =>
+  found(end.past?.lost.find(({ what, command }) => what === "write" && command === name));
 const drop = <T>(rows: T[], gone: (row: T) => boolean) => {
   rows.splice(rows.findIndex(gone), 1);
 };
@@ -492,10 +560,10 @@ const broken: [string, string, (end: End) => void][] = [
     "the server wrote a command under two numbers",
     "a command is decided once",
     (end) => {
-      end.log.push(write("tag", 7, item, "tag:red", true));
-      found(end.heads[0]).head = 7;
+      end.log.push(write("tag", 8, item, "tag:red", true));
+      found(end.heads[0]).head = 8;
       for (const { dump } of end.devices) {
-        found(dump?.copies[0]).cursor = 7;
+        found(dump?.copies[0]).cursor = 8;
       }
     },
   ],
@@ -546,9 +614,9 @@ const broken: [string, string, (end: End) => void][] = [
     "a number was skipped",
     "a number belongs to one command",
     (end) => {
-      found(end.heads[0]).head = 7;
+      found(end.heads[0]).head = 8;
       for (const { dump } of end.devices) {
-        found(dump?.copies[0]).cursor = 7;
+        found(dump?.copies[0]).cursor = 8;
       }
     },
   ],
@@ -640,12 +708,73 @@ const broken: [string, string, (end: End) => void][] = [
       annOf(end).members = [];
     },
   ],
+  [
+    "a chosen file has no row and is not on the server",
+    "no file is lost",
+    (end) => {
+      bobOf(end).uploads = [];
+    },
+  ],
+  [
+    "a chosen file was replaced only by the choice of another device",
+    "no file is lost",
+    (end) => {
+      found(end.chosen[1]).device = "ann";
+    },
+  ],
+  [
+    "a file is still on its way",
+    "every file is decided at the end",
+    (end) => {
+      Object.assign(found(bobOf(end).uploads[0]), { state: "waiting", cause: null });
+    },
+  ],
+  [
+    "a kept file lost its bytes on the disk",
+    "a file that is not attached keeps its bytes",
+    (end) => {
+      bobOf(end).bytes = [];
+    },
+  ],
+  [
+    "the disk holds bytes that no row names",
+    "no bytes stay without a row",
+    (end) => {
+      annOf(end).bytes = [sha];
+    },
+  ],
+  [
+    "the bucket gives other bytes",
+    "the server has the bytes of each file",
+    (end) => {
+      found(end.held[0]).sha256 = kept;
+    },
+  ],
+  [
+    "the search does not find the word of a file",
+    "the text of each file is found",
+    (end) => {
+      found(end.held[0]).words = "";
+    },
+  ],
 ];
 
 test.each(broken)("%s", (_, rule, breaks) => {
   const end = sound();
   breaks(end);
   expect([...new Set(check(end).map((fault) => fault.rule))]).toEqual([rule]);
+});
+
+test("a chosen file gave way to a later choice that the trial had no answer to", () => {
+  const end = sound();
+  const { uploads } = bobOf(end);
+  const lost = () => check(end).map(({ rule }) => rule);
+  found(end.chosen[2]).sha256 = null;
+  expect(lost()).toEqual(["no file is lost"]);
+  uploads.unshift({ ...found(uploads[0]), sha256: null, state: "over", cause: null });
+  expect(lost()).toEqual([]);
+  end.chosen.reverse();
+  expect(lost()).toEqual(["no file is lost"]);
 });
 
 test("an edit that reached another record is lost", () => {
@@ -733,6 +862,9 @@ test("the database of a device is read with its ids as text", () => {
     command: "{}",
   };
   expect(dumpOf(driver)).toEqual({
+    uploads: [],
+    files: [],
+    bytes: [],
     integrity: "ok",
     schema: 1,
     term: 4,
@@ -807,14 +939,23 @@ describe("after a restore", () => {
         write("lost", 7, item, "place", "Lost"),
         outcome("lost", "applied", 7),
         outcome("tag", "conflict"),
+        write("attach", 8, scan, "file", { ...file, sha256: gone }),
+        outcome("attach", "applied", 8),
+        text("file", paper, sha),
       ],
     };
+    const attached = { record: scan, cell: "file", epoch: before, number: 8 };
+    annOf(end).edits.push(row("attach", "applied", attached));
+    end.chosen.push({ device: "ann", attachment: scan, sha256: gone, word: "crane" });
+    editOf(end, "file").epoch = before;
+    found(end.held[0]).words = "";
     annOf(end).edits.push(row("lost", "applied", { cell: "place", epoch: before, number: 7 }));
     editOf(end, "second").epoch = before;
     const draft = drafts["lost"] as Draft;
     end.told.push({ device: "ann", library: home, id: id("lost"), fate: "saved", draft });
     end.wire.unshift(
       { ...answered("ann", outcome("lost", "applied", 7)), epoch: before },
+      { ...answered("ann", outcome("attach", "applied", 8)), epoch: before },
       { ...answered("bob", outcome("tag", "conflict")), epoch: before },
     );
     return end;
@@ -828,6 +969,8 @@ describe("after a restore", () => {
       "ended otherwise": 5,
       "sent again": 1,
       "decided again": 1,
+      "files lost with the backup": 1,
+      "texts of files lost with the backup": 1,
     });
   });
 
@@ -879,6 +1022,86 @@ describe("after a restore", () => {
       "a request names an epoch that never was",
       "a request names the epoch",
       (end) => end.wire.push({ ...answered("ann"), epoch: "another epoch" as Epoch }),
+    ],
+    [
+      "a file is gone that the server never attached",
+      "no file is lost",
+      (end) => {
+        const { lost } = found(end.past);
+        drop(lost, ({ what, field }) => what === "write" && field === "file");
+        lost.push(text("attach", scan, gone));
+      },
+    ],
+    [
+      "a file is gone and the server had attached another one",
+      "no file is lost",
+      (end) => {
+        lostWriteOf(end, "attach").value = JSON.stringify({ ...file, sha256: kept });
+      },
+    ],
+    [
+      "a file is gone and the server had attached it to another record",
+      "no file is lost",
+      (end) => {
+        lostWriteOf(end, "attach").record = note;
+      },
+    ],
+    [
+      "a file is gone and its device had no answer from the old server",
+      "no file is lost",
+      (end) => {
+        Object.assign(editOf(end, "attach"), { state: "dismissed", cause: "file_missing" });
+      },
+    ],
+    [
+      "a file is gone that another device had attached",
+      "no file is lost",
+      (end) => {
+        found(end.chosen.at(-1)).device = "bob";
+      },
+    ],
+    [
+      "the text of a file is missing that nobody sent",
+      "the text of each file is found",
+      (end) => drop(found(end.past).lost, ({ what }) => what === "text"),
+    ],
+    [
+      "the text of another file was sent",
+      "the text of each file is found",
+      (end) => {
+        found(found(end.past).lost.find(({ what }) => what === "text")).value = JSON.stringify({
+          sha256: kept,
+        });
+      },
+    ],
+    [
+      "the text was sent for an earlier value of the attachment",
+      "the text of each file is found",
+      (end) => {
+        found(found(end.past).lost.find(({ what }) => what === "text")).command = id("lost");
+      },
+    ],
+    [
+      "the search does not find a text that the backup has",
+      "the text of each file is found",
+      (end) => end.log.push(text("file", paper, sha)),
+    ],
+    [
+      "a file that the new server attached has no text",
+      "the text of each file is found",
+      (end) => {
+        editOf(end, "file").epoch = epoch;
+      },
+    ],
+    [
+      "a device still has the text to send",
+      "the text of each file is found",
+      (end) => {
+        const [row] = bobOf(end).uploads;
+        annOf(end).uploads.push({ ...found(row), sha256: sha, state: "text", cause: null });
+        annOf(end).files.push(sha);
+        annOf(end).bytes.push(sha);
+      },
     ],
   ];
 

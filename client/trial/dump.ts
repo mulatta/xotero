@@ -3,6 +3,6 @@ import { dumpOf } from "./check.ts";
 
 onmessage = async ({ data: account }: MessageEvent<AccountDir>) => {
   const place = await take(account, false);
-  postMessage(place && dumpOf(place.driver));
+  postMessage(place && { ...dumpOf(place.driver), bytes: await place.bytes.names() });
   place?.release();
 };

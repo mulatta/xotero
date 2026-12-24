@@ -55,6 +55,7 @@ export interface Options {
   upstream: string;
   chance: Chance;
   rebase: Rebase | null;
+  note(what: string): void;
 }
 
 export interface Proxy {
@@ -66,31 +67,34 @@ export interface Proxy {
   ill(device: string, ms: number): void;
   slow(device: string, pages: number): void;
   tooOld(device: string, old: boolean): void;
+  hold(device: string, held: boolean): void;
   close(): void;
 }
 
-async function listen(handler: http.RequestListener): Promise<http.Server> {
+export async function listen(handler: http.RequestListener): Promise<http.Server> {
   const server = http.createServer(handler);
   server.listen(0, "127.0.0.1");
   await new Promise((ready) => server.once("listening", ready));
   return server;
 }
 
-const originOf = (server: http.Server) =>
+export const originOf = (server: http.Server) =>
   `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-function close(server: http.Server): void {
+export function closeServer(server: http.Server): void {
   server.close();
   server.closeAllConnections();
 }
 
-export async function openProxy({ devices, upstream, chance, rebase }: Options): Promise<Proxy> {
+export async function openProxy(options: Options): Promise<Proxy> {
+  const { devices, upstream, chance, rebase, note } = options;
   const wire: Exchanged[] = [];
   const counts: Record<string, number> = {};
   const offline = new Map<string, number>();
   const ill = new Map<string, number>();
   const slow = new Map<string, number>();
   const old = new Set<string>();
+  const held = new Set<string>();
   const servers = new Map<string, http.Server>();
   const count = (what: string) => {
     counts[what] = (counts[what] ?? 0) + 1;
@@ -124,6 +128,9 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
         ...(body.length > 0 ? { body: rebased } : {}),
       });
       const answer = Buffer.from(await response.arrayBuffer());
+      if (/\/files\/[^/]+\/text/.test(url) && method === "PUT") {
+        count(`the text of a file got ${response.status}`);
+      }
       if (exchanged !== null && response.status === 200) {
         exchanged.outcomes = (JSON.parse(String(answer)) as Outcomes).outcomes;
       }
@@ -171,7 +178,7 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
     const isIll = (ill.get(device) ?? 0) > Date.now();
     if (method === "OPTIONS" && (isIll || old.has(device))) {
       const allowed = {
-        "Access-Control-Allow-Methods": "GET, POST",
+        "Access-Control-Allow-Methods": "GET, POST, PUT",
         "Access-Control-Allow-Headers": headers["access-control-request-headers"] ?? "",
       };
       return { status: 204, headers: { ...readable, ...allowed }, body: "" };
@@ -195,6 +202,11 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
       }
       return { status: 500, headers: readable, body: "" };
     }
+    const isBatch = method === "POST" && /\/commands$/.test(url);
+    if (isBatch && held.has(device)) {
+      count("commands held back");
+      return { status: 503, headers: { ...readable, "Retry-After": "1" }, body: "" };
+    }
     const slowPages = slow.get(device) ?? 0;
     if (url.includes("/changes?") && slowPages > 0) {
       count("a slow first page");
@@ -209,8 +221,13 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
       const answer = await pass();
       return isPage && answer.status === 200 ? cut(answer) : answer;
     };
-    const commands = method === "POST" ? (JSON.parse(String(body)) as CommandBatch).commands : [];
-    const kind = choose(commands.length);
+    const kind = choose(
+      isBatch
+        ? (JSON.parse(String(body)) as CommandBatch).commands.length
+        : method === "GET"
+          ? 0
+          : 1,
+    );
     if (kind === null) {
       return later();
     }
@@ -257,6 +274,8 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
       chunks.push(chunk);
     }
     const answer = await answerOf(device, request, Buffer.concat(chunks));
+    const what = request.url?.replace(/^\/v1\/(libraries\/[^/]+\/)?/, "");
+    note(`${device} ${request.method} ${what} ${answer?.status ?? "dropped"}`);
     if (answer === null) {
       request.socket.destroy();
       return;
@@ -292,9 +311,16 @@ export async function openProxy({ devices, upstream, chance, rebase }: Options):
         old.delete(device);
       }
     },
+    hold: (device, isHeld) => {
+      if (isHeld) {
+        held.add(device);
+      } else {
+        held.delete(device);
+      }
+    },
     close: () => {
       for (const server of servers.values()) {
-        close(server);
+        closeServer(server);
       }
     },
   };
@@ -365,5 +391,5 @@ export async function openFiles(folder: string): Promise<Files> {
       () => response.writeHead(404).end(),
     );
   });
-  return { origin: originOf(server), close: () => close(server) };
+  return { origin: originOf(server), close: () => closeServer(server) };
 }

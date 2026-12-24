@@ -1,4 +1,5 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -19,12 +20,16 @@ import type {
   CommandId,
   LibraryId,
   Outcomes,
+  Matches,
   RecordId,
+  Sha256,
   Tokens,
 } from "../src/api/generated.ts";
 import type { Draft, Many } from "../src/core/command.ts";
-import { across, check, type End, type Fault, isExpected } from "./check.ts";
 import type { AccountDir } from "../src/host/disk.ts";
+import { makeBucket, openBucket } from "./bucket.ts";
+import { across, check, type End, type Fault, isExpected } from "./check.ts";
+import type { Saved } from "../src/host/tab.ts";
 import type { Trial } from "./page.ts";
 import { type Chance, chances, openFiles, openProxy, type Proxy } from "./proxy.ts";
 
@@ -58,6 +63,7 @@ const { values: given } = parseArgs({
 const browser = given.browser === "firefox" ? "firefox" : "chromium";
 const seconds = Number(given.seconds);
 const quietSeconds = 150;
+const fileSeconds = 300;
 const variants: Record<string, string | null> = {
   none: null,
   "forgets outcomes": "a command is decided once",
@@ -79,6 +85,8 @@ function needed(name: string): string {
 const playwright = (await import(join(needed("PLAYWRIGHT_DRIVER"), "index.mjs")))
   .default as Playwright;
 
+const isDropped =
+  /^Failed to load resource|Cross-Origin Request Blocked: .*CORS request did not succeed/;
 const run = promisify(execFile);
 const password = "correct horse battery";
 const work = mkdtempSync(join(tmpdir(), "trial-"));
@@ -185,8 +193,8 @@ async function patient<T>(work: () => Promise<T>): Promise<T> {
 }
 
 // Trials run beside each other and the server restarts, so its port must not be one that Linux gives to someone else.
-function addressOf(index: number): string {
-  return `127.${1 + index}.${(process.pid >> 8) & 255}.${process.pid & 255}:8080`;
+function addressOf(index: number, port = 8080): string {
+  return `127.${1 + index}.${(process.pid >> 8) & 255}.${process.pid & 255}:${port}`;
 }
 
 const auditSql = `
@@ -218,6 +226,15 @@ begin
 end $$;
 create trigger trial_outcome after insert or update on outcomes
   for each row execute function trial_outcome();
+create function trial_text() returns trigger language plpgsql as $$
+begin
+  insert into trial_log(what, library, record, field, value, command)
+  select 'text', library_id, record_id, field, json_build_object('sha256', new.sha256), command_id
+  from cells where record_id = new.attachment_id and field = 'file';
+  return null;
+end $$;
+create trigger trial_text after insert or update on file_text
+  for each row execute function trial_text();
 `;
 const forgetSql = `
 create function trial_forget() returns trigger language plpgsql as $$ begin return null; end $$;
@@ -239,7 +256,8 @@ select json_build_object(
 
 const devices = ["d1", "d2", "d3"] as const;
 const unremembered = "d4";
-export type DeviceName = (typeof devices)[number] | typeof unremembered;
+const traveller = "d5";
+export type DeviceName = (typeof devices)[number] | typeof unremembered | typeof traveller;
 const userOf = (device: DeviceName) => (device === "d3" ? "bob" : "ann");
 const aheadDevice: DeviceName = "d2";
 const day = 86_400_000;
@@ -260,6 +278,7 @@ function mint(): CommandId {
   return `${time.slice(0, 8)}-${time.slice(8)}-7${crypto.randomUUID().slice(15)}` as CommandId;
 }
 const beacon = itemId(9);
+const papers = [itemId(5), itemId(6)];
 const seeds = (): Command[] => [
   ...[1, 2, 3, 9].map(
     (n): Command => ({
@@ -270,6 +289,15 @@ const seeds = (): Command[] => [
     }),
   ),
   { id: mint(), type: "note.create", note: itemId(4), parent: itemId(1), values: { text: "" } },
+  ...papers.map(
+    (attachment): Command => ({
+      id: mint(),
+      type: "attachment.create",
+      attachment,
+      parent: itemId(1),
+      values: { title: "A paper" },
+    }),
+  ),
 ];
 const cells: [RecordId, string][] = [
   [itemId(1), "title"],
@@ -332,12 +360,6 @@ export interface World {
 }
 
 export interface Scenario {
-  begin(place: {
-    home: string;
-    host: string;
-    start(name: string, command: string, args: string[], env?: object): ChildProcess;
-    service(spawn: () => ChildProcess, ready: () => Promise<unknown>): Service;
-  }): Promise<Record<string, string>>;
   origin(device: DeviceName, proxy: Proxy): Promise<string>;
   play(world: World): Promise<Partial<End>>;
   close(): Promise<void>;
@@ -364,25 +386,33 @@ async function trial(
 
   const address = addressOf(index);
   const upstream = `http://${address}`;
-  const env: Record<string, string | undefined> = {
+  const storage = `http://${addressOf(index, 9000)}`;
+  const keys = { access: "trialaccess", secret: "trialsecret" };
+  const requests: string[] = [];
+  const hear = (what: string) => {
+    requests.push(`${((Date.now() - began) / 1000).toFixed(1)} ${what}`);
+  };
+  const bucket = await openBucket(storage, chances(seed, 9), hear);
+  const env = {
     PATH: process.env["PATH"],
     NO_COLOR: "1",
     XOTERO_BIND: address,
     XOTERO_PUBLIC_URL: upstream,
     XOTERO_DATABASE_URL: `postgres:///xotero?host=${home}&user=postgres`,
-    XOTERO_S3_ENDPOINT: "http://127.0.0.1:9",
+    XOTERO_S3_ENDPOINT: bucket.origin,
     XOTERO_S3_REGION: "us-east-1",
-    XOTERO_S3_BUCKET: "unused",
-    XOTERO_S3_ACCESS_KEY: "unused",
-    XOTERO_S3_SECRET_KEY: "unused",
+    XOTERO_S3_BUCKET: "trial",
+    XOTERO_S3_ACCESS_KEY: keys.access,
+    XOTERO_S3_SECRET_KEY: keys.secret,
+    RUSTFS_CONSOLE_ENABLE: "false",
+    RUSTFS_CORS_ALLOWED_ORIGINS: "*",
+    RUST_LOG: "warn,rustfs=error",
+    HOME: home,
   };
-  const start = (name: string, command: string, args: string[], more = {}) => {
+  const start = (name: string, command: string, args: string[]) => {
     const log = openSync(join(out, `${name}.log`), "a");
-    return spawn(command, args, { env: { ...env, ...more }, stdio: ["ignore", log, log] });
+    return spawn(command, args, { env, stdio: ["ignore", log, log] });
   };
-  const [host = ""] = address.split(":");
-  const service = (...how: ConstructorParameters<typeof Service>) => new Service(...how);
-  Object.assign(env, await scenario?.begin({ home, host, start, service }));
   const sql = async (text: string, database = "xotero") => {
     const args = ["--host", home, "--username=postgres", "--dbname", database, "--no-psqlrc"];
     const options = { maxBuffer: 2 ** 30 };
@@ -396,6 +426,21 @@ async function trial(
         ...["-c", "listen_addresses=", "-c", "fsync=off"],
       ]),
     () => sql("select 1", "postgres"),
+  );
+  mkdirSync(join(home, "objects"));
+  const rustfs = new Service(
+    () =>
+      start("rustfs", "rustfs", [
+        ...["--address", addressOf(index, 9000)],
+        ...["--access-key", keys.access, "--secret-key", keys.secret],
+        join(home, "objects"),
+      ]),
+    async () => {
+      const response = await fetch(`${storage}/health/ready`);
+      if (!response.ok) {
+        throw new Error("the bucket is not ready");
+      }
+    },
   );
   const server = new Service(
     () => start("xotero", "xotero", ["serve"]),
@@ -415,7 +460,7 @@ async function trial(
         "Xotero-Client": "1",
         ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
       },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (!response.ok) {
       throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
@@ -426,7 +471,8 @@ async function trial(
     ask<Tokens>("POST", "/v1/auth/login", { username, password, remember });
 
   await run("initdb", ["--pgdata", join(home, "data"), "--username=postgres", "--auth=trust"]);
-  await postgres.start();
+  await Promise.all([postgres.start(), rustfs.start()]);
+  await patient(() => makeBucket(storage, "trial", keys));
   await sql("create database xotero", "postgres");
   writeFileSync(join(home, "password"), password);
   const xotero = (...args: string[]) => run("xotero", args, { env });
@@ -485,9 +531,10 @@ async function trial(
 
   note("the server is ready");
   const proxy = await openProxy({
-    devices: [...devices, unremembered],
+    devices: [...devices, unremembered, traveller],
     upstream,
     chance: chances(seed, 1),
+    note: hear,
     rebase:
       given.variant === "checks no base"
         ? async (home, commands) => {
@@ -504,9 +551,11 @@ async function trial(
   const originOf = async (name: DeviceName) =>
     scenario === null ? proxy.origin(name) : scenario.origin(name, proxy);
   const told: End["told"] = [];
+  const chosen: End["chosen"] = [];
   const settled: CommandId[] = [];
   const pool: RecordId[] = [];
   const errors: string[] = [];
+  const warnings: string[] = [];
   const found: Fault[] = [];
   let faulty = false;
 
@@ -555,7 +604,10 @@ async function trial(
     tab.on("pageerror", (error) => errors.push(`${name}: ${error}`));
     tab.on("console", (said) => {
       const text = said.text();
-      if (said.type() !== "error" || /^Failed to load resource/.test(text)) {
+      if (said.type() === "warning") {
+        warnings.push(`${((Date.now() - began) / 1000).toFixed(1)} ${name}: ${text}`);
+      }
+      if (said.type() !== "error" || isDropped.test(text)) {
         return;
       }
       if (isExpected(text)) {
@@ -727,6 +779,152 @@ async function trial(
     }
   }
 
+  let words = 0;
+  const newWord = () => `word${seed}x${(words += 1)}`;
+  async function attach(
+    tab: Tab,
+    device: DeviceName,
+    attachment: RecordId,
+    padding: number,
+  ): Promise<{ word: string; sha256: Sha256 } | null> {
+    const read = await use(tab, "read", library, attachment);
+    const cell = read?.cells.find(([name]) => name === "file")?.[1];
+    if (read === null || cell?.text === "on its way") {
+      return null;
+    }
+    const word = newWord();
+    const base = cell?.base ?? read.unset;
+    const unheard = (failure: unknown) => {
+      chosen.push({ device, attachment, sha256: null, word });
+      throw failure;
+    };
+    const attached = use(tab, "attach", library, attachment, base, word, padding);
+    const { answer, sha256 } = await attached.catch(unheard);
+    if (!answer.saved) {
+      count(`not attached: ${answer.why}`);
+      return null;
+    }
+    chosen.push({ device, attachment, sha256, word });
+    return { word, sha256 };
+  }
+  async function newPaper(tab: Tab): Promise<{ attachment: RecordId; answer: Saved }> {
+    const attachment = await use(tab, "newRecord", library);
+    const values = { title: "A paper" };
+    const answer = await edit(tab, [
+      { type: "attachment.create", attachment, parent: itemId(1), values },
+    ]);
+    return { attachment, answer };
+  }
+  const isFound = async (word: string, attachment: RecordId) => {
+    const path = `/v1/libraries/${library}/search?q=${word}`;
+    const { attachments } = await ask<Matches>("GET", path, undefined, own);
+    return attachments.includes(attachment);
+  };
+  const fileOf = async (attachment: RecordId) => {
+    const value = await sql(
+      `select value from cells where record_id = '${attachment}' and field = 'file'`,
+    );
+    return value === "" ? null : (JSON.parse(value).sha256 as Sha256);
+  };
+
+  async function travels(device: Device): Promise<void> {
+    const wrong = (about: string, detail?: unknown) =>
+      found.push({ rule: "a file chosen offline arrives", about, detail });
+    const until = async (what: string, holds: () => Promise<boolean>) => {
+      const ends = Date.now() + fileSeconds * 1000;
+      while (!(await holds().catch(() => false))) {
+        if (Date.now() > ends) {
+          throw new Error(`${what} did not happen in ${fileSeconds} seconds`);
+        }
+        await sleep(200);
+      }
+    };
+    const arrives = async (
+      attachment: RecordId,
+      { word, sha256 }: { word: string; sha256: Sha256 },
+    ) => {
+      await until("the file at the server", async () => (await fileOf(attachment)) === sha256);
+      await until("the word in the search", () => isFound(word, attachment));
+    };
+    const tab = () => device.tabs[0] as Tab;
+    try {
+      const loaded = async () => (await use(tab(), "lists", library)) === "loaded";
+      await until("the library", loaded);
+      const { attachment, answer } = await newPaper(tab());
+      seeded.push(...(answer.saved ? answer.fates.map(({ id }) => id) : []));
+      proxy.offline(traveller, fileSeconds * 1000);
+      const first = await attach(tab(), traveller, attachment, 3_000_000);
+      killBrowser(device);
+      device.context = await launchBrowser(device);
+      await openTab(device, 0);
+      await until("the file in the state", async () => (await use(tab(), "state")).files === 1);
+      if (
+        first === null ||
+        (await use(tab(), "file", library, attachment, false)) !== first.sha256
+      ) {
+        wrong("the device does not show the file that it keeps");
+        return;
+      }
+      proxy.offline(traveller, 0);
+      await arrives(attachment, first);
+      await until(
+        "the file is no more on its way",
+        async () => (await use(tab(), "state")).files === 0,
+      );
+      const opened = async () =>
+        (await use(tab(), "file", library, attachment, true)) === first.sha256;
+      await until("the same bytes from the bucket", opened);
+      proxy.offline(traveller, fileSeconds * 1000);
+      if (!(await opened())) {
+        wrong("a pinned file does not open offline");
+      }
+      proxy.offline(traveller, 0);
+
+      proxy.hold(traveller, true);
+      const second = await attach(tab(), traveller, attachment, 0);
+      if (second === null) {
+        wrong("the second file was not stored");
+        return;
+      }
+      const { sha256 } = second;
+      await until(
+        "the command of the file",
+        async () => (proxy.counts["commands held back"] ?? 0) > 0,
+      );
+      await patient(() =>
+        sql(
+          `with gone as (delete from uploads where sha256 = '${sha256}')
+           insert into blob_retirements(blob_key, not_before)
+           values('${sha256}', now() - interval '1 day')`,
+        ),
+      );
+      await patient(() => xotero("maintenance", "gc", "--once"));
+      const before = bucket.posts.get(sha256);
+      proxy.hold(traveller, false);
+      await arrives(attachment, second);
+      if (bucket.posts.get(sha256) === before) {
+        wrong("the lost file was not sent again", before);
+      }
+      const missing = await patient(() =>
+        sql("select count(*) from trial_log where what = 'outcome' and result = 'file_missing'"),
+      );
+      if (Number(missing) === 0) {
+        wrong("no command met a missing file");
+      }
+      const sent = await patient(() =>
+        sql(`select distinct command from trial_log where record = '${attachment}'`),
+      );
+      seeded.push(...(sent.split("\n") as CommandId[]));
+      count("a file chosen offline arrived after a kill");
+      count("a file went again after file_missing");
+    } catch (failure) {
+      const held = await Promise.all([use(tab(), "state"), use(tab(), "kept")]).catch(String);
+      wrong(String(Object(failure).stack ?? failure), held);
+    } finally {
+      await device.context?.close();
+    }
+  }
+
   async function editor(device: Device, at: number, chance: Chance): Promise<void> {
     const pick = <T>(from: readonly T[]) => from[Math.floor(chance() * from.length)] as T;
     let n = 0;
@@ -776,6 +974,15 @@ async function trial(
     async function round(tab: Tab): Promise<void> {
       if (!(await use(tab, "lists", library))) {
         await sleep(100);
+        return;
+      }
+      if (chance() < 0.1) {
+        const isShared = chance() < 0.6;
+        const attachment = isShared ? pick(papers) : (await newPaper(tab)).attachment;
+        await think();
+        if ((await attach(tab, device.name, attachment, chance() * 200_000)) !== null) {
+          device.told?.();
+        }
         return;
       }
       const what = chance();
@@ -864,6 +1071,7 @@ async function trial(
     return [
       chain(times(4, ["kill the server", restarts(server)])),
       chain(times(3, ["kill PostgreSQL", restarts(postgres)])),
+      chain(times(3, ["kill the bucket", restarts(rustfs)])),
       ...all.map((device, d) => {
         const { name } = device;
         const either = () => (chance() < 0.5 ? 0 : 1);
@@ -898,6 +1106,18 @@ async function trial(
     ];
   }
 
+  async function filesArrive(): Promise<void> {
+    const ends = Date.now() + fileSeconds * 1000;
+    const tabs = all.flatMap((device) => device.tabs.flatMap((tab) => tab ?? []));
+    const left = async () => {
+      const states = await Promise.all(tabs.map((tab) => use(tab, "state")));
+      return states.some(({ files }) => files > 0);
+    };
+    while ((await left()) && Date.now() < ends) {
+      await sleep(500);
+    }
+  }
+
   async function quiet(): Promise<boolean> {
     const ends = Date.now() + quietSeconds * 1000;
     const tabs = all.flatMap((device) => device.tabs.flatMap((tab) => (tab === null ? [] : [tab])));
@@ -913,8 +1133,8 @@ async function trial(
     const notes = [itemId(4), ...pool];
     while (Date.now() < ends) {
       const sent = await soon(async (tab) => {
-        const { waiting } = await use(tab, "state");
-        return waiting + (await use(tab, "aside")) === 0;
+        const { waiting, files } = await use(tab, "state");
+        return waiting + files + (await use(tab, "aside")) === 0;
       });
       if (!sent) {
         return false;
@@ -976,6 +1196,35 @@ async function trial(
     wrong: (rule, about, detail) => found.push({ rule, about, detail }),
   };
 
+  async function stored(): Promise<End["held"]> {
+    const cells = await sql(
+      `select coalesce(json_agg(json_build_object('attachment', record_id, 'value', value)), '[]')
+       from cells where field = 'file'`,
+    );
+    const files = (JSON.parse(cells) as { attachment: RecordId; value: string }[]).map((cell) => ({
+      attachment: cell.attachment,
+      sha256: JSON.parse(cell.value).sha256 as Sha256,
+    }));
+    const ends = Date.now() + quietSeconds * 1000;
+    return Promise.all(
+      files.map(async ({ attachment, sha256 }) => {
+        const word = chosen.find((one) => one.sha256 === sha256)?.word;
+        const isRight = async () => word === undefined || (await isFound(word, attachment));
+        while (!(await isRight()) && Date.now() < ends) {
+          await sleep(500);
+        }
+        const path = `/v1/libraries/${library}/files/${attachment}`;
+        const { url } = await ask<{ url: string }>("GET", path, undefined, own);
+        const bytes = Buffer.from(await (await fetch(url)).arrayBuffer());
+        return {
+          attachment,
+          sha256: createHash("sha256").update(bytes).digest("hex") as Sha256,
+          words: word !== undefined && (await isRight()) ? word : "",
+        };
+      }),
+    );
+  }
+
   try {
     proxy.slow(aheadDevice, 2);
     faulty = true;
@@ -984,22 +1233,35 @@ async function trial(
         [1, 2, 3].map((k) => editor(device, at, chances(seed, 3 + d, at, k))),
       ),
     );
+    const far = open(traveller);
+    const isPlain = scenario === null;
+    if (isPlain) {
+      far.context = await launchBrowser(far);
+      await openTab(far, 0);
+    }
     await Promise.all([withoutBox(), ...all.map(launch)]);
     note("the devices are open");
     proxy.faults = true;
-    const chains = scenario === null ? planned().map((chain) => chain()) : [];
-    const more = await (scenario === null ? sleep(seconds * 1000) : scenario.play(world));
+    bucket.faults = isPlain;
+    const travelling = isPlain ? travels(far) : null;
+    const chains = isPlain ? planned().map((chain) => chain()) : [];
+    const more = await (isPlain ? sleep(seconds * 1000) : scenario.play(world));
     const latest = Date.now() + quietSeconds * 1000;
     while (told.length < seconds && Date.now() < latest) {
       await sleep(500);
     }
     note(`the faults end after ${told.length} edits`);
     faulty = false;
+    await travelling;
     proxy.faults = false;
+    bucket.faults = false;
     await Promise.all([...chains, ...editors]);
     const stopped = Date.now();
+    await filesArrive();
+    ({ accessToken: own } = await login("ann"));
     const equal = await quiet();
     counts["milliseconds until the copies are equal"] = Date.now() - stopped;
+    const held = await stored();
     const ends: End["devices"] = [];
     for (const { name, context, tabs } of all) {
       const reader = await blankTab(context as Context, name);
@@ -1017,6 +1279,8 @@ async function trial(
       seeded,
       wire: proxy.wire,
       told,
+      chosen,
+      held,
       settled,
       devices: ends,
       ...more,
@@ -1039,15 +1303,24 @@ async function trial(
       Object.assign(counts, across(end));
     }
     counts["requests of commands"] = proxy.wire.length;
-    Object.assign(counts, proxy.counts);
+    counts["files chosen"] = chosen.filter(({ sha256 }) => sha256 !== null).length;
+    counts["files attached"] = held.length;
+    if (held.length < 3) {
+      faults.push({ rule: "the trial did its work", about: `${held.length} files` });
+    }
+    Object.assign(counts, proxy.counts, bucket.counts);
     return { seed, faults, counts };
   } finally {
     writeFileSync(join(out, "events.txt"), events.join("\n"));
     writeFileSync(join(out, "errors.txt"), errors.join("\n"));
+    writeFileSync(join(out, "requests.txt"), requests.join("\n"));
+    writeFileSync(join(out, "warnings.txt"), warnings.join("\n"));
     await Promise.all(all.map(({ context }) => context?.close().catch(() => {})));
     proxy.close();
+    bucket.close();
     files.close();
     await server.kill();
+    await rustfs.kill();
     await postgres.kill();
     await scenario?.close();
   }

@@ -16,14 +16,13 @@ lib.mapAttrs'
     lib.nameValuePair "client-${name}" (
       xotero-client.overrideAttrs (old: {
         pname = "xotero-client-${name}";
-        nativeBuildInputs =
-          old.nativeBuildInputs
-          ++ [
-            pkgs.biome
-            pkgs.postgresql
-            xotero
-          ]
-          ++ lib.optional (lib.any (lib.elem restore) runs) rustfs;
+        nativeBuildInputs = old.nativeBuildInputs ++ [
+          rustfs
+          pkgs.biome
+          pkgs.postgresql
+          xotero
+        ];
+
         PLAYWRIGHT_DRIVER = pkgs.playwright-driver;
         PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers.override {
           withWebkit = false;

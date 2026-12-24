@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { mkdirSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -161,7 +160,6 @@ export function restoreScenario(seed: number): Scenario {
     }
     return found;
   };
-  let bucket: { kill(): Promise<void> } | undefined;
 
   async function play(world: World): Promise<{ past: { epoch: Epoch; lost: Logged[] } }> {
     const { all, seconds, sql, use, note, count, wrong, proxy, patient, home, server } = world;
@@ -228,7 +226,7 @@ export function restoreScenario(seed: number): Scenario {
     }
 
     async function largeNote(): Promise<RecordId> {
-      const [id, note, parent] = [world.mint(), world.itemId(5), world.itemId(1)];
+      const [id, note, parent] = [world.mint(), world.itemId(7), world.itemId(1)];
       const text = `A large text ${"of many words ".repeat(6000)}`;
       await change({ id, type: "note.create", note, parent, values: { text } });
       return note;
@@ -427,31 +425,6 @@ export function restoreScenario(seed: number): Scenario {
   }
 
   return {
-    begin: async ({ home, host, start, service }) => {
-      const data = join(home, "bucket");
-      mkdirSync(join(data, "trial"), { recursive: true });
-      const endpoint = `${host}:9000`;
-      const keys = ["--access-key", "rustfsadmin", "--secret-key", "rustfsadmin"];
-      const rustfs = service(
-        () =>
-          start("rustfs", "rustfs", ["--address", endpoint, ...keys, data], {
-            ...{ HOME: home, RUSTFS_CONSOLE_ENABLE: "false" },
-          }),
-        async () => {
-          if (!(await fetch(`http://${endpoint}/health/ready`)).ok) {
-            throw new Error("RustFS is not ready");
-          }
-        },
-      );
-      bucket = rustfs;
-      await rustfs.start();
-      return {
-        XOTERO_S3_ENDPOINT: `http://${endpoint}`,
-        XOTERO_S3_BUCKET: "trial",
-        XOTERO_S3_ACCESS_KEY: "rustfsadmin",
-        XOTERO_S3_SECRET_KEY: "rustfsadmin",
-      };
-    },
     origin: async (device, proxy) => {
       const found = fronts.get(device) ?? (await Front.open(proxy.origin(device)));
       fronts.set(device, found);
@@ -462,7 +435,6 @@ export function restoreScenario(seed: number): Scenario {
       for (const each of fronts.values()) {
         each.close();
       }
-      await bucket?.kill();
     },
   };
 }

@@ -5,6 +5,7 @@ import type {
   LibraryId,
   Outcome,
   RecordId,
+  Sha256,
 } from "../src/api/generated.ts";
 import type { Draft } from "../src/core/command.ts";
 import type { Driver } from "../src/core/db.ts";
@@ -19,7 +20,7 @@ export interface Told {
 }
 
 export interface Logged {
-  what: "write" | "erase" | "outcome";
+  what: "write" | "erase" | "outcome" | "text";
   library: LibraryId;
   record: RecordId | null;
   field: string | null;
@@ -84,7 +85,27 @@ export interface EntryRow {
   listed: number;
 }
 
+export interface UploadRow {
+  library: LibraryId;
+  attachment: RecordId;
+  sha256: Sha256 | null;
+  state: string;
+  cause: string | null;
+  tries: number;
+  became: string | null;
+}
+
+export interface Chosen {
+  device: string;
+  attachment: RecordId;
+  sha256: Sha256 | null;
+  word: string;
+}
+
 export interface Dump {
+  uploads: UploadRow[];
+  files: Sha256[];
+  bytes: Sha256[];
   integrity: string;
   schema?: number;
   term: number;
@@ -110,6 +131,8 @@ export interface End {
   seeded: CommandId[];
   wire: Exchanged[];
   told: Told[];
+  chosen: Chosen[];
+  held: { attachment: RecordId; sha256: Sha256 | null; words: string }[];
   settled: CommandId[];
   devices: { device: string; libraries: LibraryId[]; dump: Dump | null }[];
 }
@@ -132,6 +155,15 @@ export function writesOf(draft: Draft | Command): {
         record: draft.note,
         cells: { purged: false, parent: draft.parent, ...draft.values },
       };
+    case "attachment.create":
+      return {
+        record: draft.attachment,
+        cells: { purged: false, parent: draft.parent, ...draft.values },
+      };
+    case "attachment.set_file": {
+      const { attachment, content_type, filename, sha256, size } = draft;
+      return { record: attachment, cells: { file: { content_type, filename, sha256, size } } };
+    }
     case "item.set":
       return { record: draft.item, cells: { [draft.field]: draft.value } };
     case "item.tag":
@@ -162,6 +194,44 @@ function grouped<K, V>(rows: Iterable<V>, key: (row: V) => K): Map<K, V[]> {
     }
   }
   return groups;
+}
+
+const shaOf = ({ value }: { value: string | null }) => JSON.parse(value ?? "{}").sha256 as Sha256;
+
+const heardOfOld = ({ past, devices }: End, command: CommandId, by?: string) =>
+  devices.some(
+    ({ device, dump }) =>
+      (by ?? device) === device &&
+      dump?.edits.some(
+        ({ id, state, epoch }) => id === command && state === "applied" && epoch === past?.epoch,
+      ),
+  );
+
+function isFileLost(end: End, { device, attachment, sha256 }: Chosen): boolean {
+  const lost = end.past?.lost ?? [];
+  return lost.some(
+    ({ what, field, record, value, command }) =>
+      what === "write" &&
+      field === "file" &&
+      record === attachment &&
+      shaOf({ value }) === sha256 &&
+      heardOfOld(end, command, device),
+  );
+}
+
+function isTextLost(end: End, { record, command, value }: ServerCell): boolean {
+  const sha256 = shaOf({ value });
+  const isStored = (row: Logged) =>
+    row.what === "text" && row.command === command && shaOf(row) === sha256;
+  const isUnsent = end.devices.some(({ dump }) =>
+    dump?.uploads.some((row) => row.attachment === record && row.state === "text"),
+  );
+  return (
+    (end.past?.lost.some(isStored) ?? false) &&
+    !end.log.some(isStored) &&
+    !isUnsent &&
+    heardOfOld(end, command)
+  );
 }
 
 // The pool of SQLite logs a file that another worker still holds, and `take` opens it again.
@@ -360,7 +430,7 @@ export function check(end: End): Fault[] {
           fault("device and server agree on the outcome", edit.id, { edit, outcome });
         }
       } else if (edit.state === "dismissed") {
-        if (!settled.has(edit.id)) {
+        if (!settled.has(edit.id) && edit.cause !== "file_missing") {
           fault("only the user dismisses an edit", edit.id);
         }
       } else if (edit.state !== "replaced" && edit.state !== "refused") {
@@ -536,7 +606,57 @@ export function check(end: End): Fault[] {
     }
   }
 
+  const attaches = written.filter(({ field }) => field === "file");
+
+  function everyFile() {
+    const uploads = new Map(end.devices.map(({ device, dump }) => [device, dump?.uploads ?? []]));
+    for (const [at, { device, attachment, sha256, word }] of end.chosen.entries()) {
+      const isAttached = attaches.some((row) => row.record === attachment && shaOf(row) === sha256);
+      const rows = uploads.get(device)?.filter((row) => row.attachment === attachment) ?? [];
+      const isKept = rows.some((row) => row.sha256 === sha256);
+      const isSame = (one: Chosen) => one.device === device && one.attachment === attachment;
+      const heard = end.chosen.filter((one) => isSame(one) && one.sha256 !== null);
+      const isCancelled = end.chosen
+        .slice(at + 1)
+        .some((later) => isSame(later) && (later.sha256 !== null || rows.length > heard.length));
+      const isLost = isFileLost(end, { device, attachment, sha256, word });
+      if (sha256 !== null && !isAttached && !isKept && !isCancelled && !isLost) {
+        fault("no file is lost", `${device} ${word}`, { attachment, sha256 });
+      }
+    }
+    for (const { device, dump } of end.devices) {
+      const { uploads = [], files = [], bytes = [] } = dump ?? {};
+      for (const row of uploads) {
+        const isDecided =
+          ["over", "stopped", "text"].includes(row.state) ||
+          (row.state === "commanded" && row.became === "refused");
+        if (!isDecided) {
+          fault("every file is decided at the end", device, row);
+        }
+        if (row.sha256 !== null && !(files.includes(row.sha256) && bytes.includes(row.sha256))) {
+          fault("a file that is not attached keeps its bytes", device, row);
+        }
+      }
+      const strays = bytes.filter((sha256) => !files.includes(sha256));
+      if (strays.length > 0) {
+        fault("no bytes stay without a row", device, strays);
+      }
+    }
+    const words = new Map(end.chosen.map(({ sha256, word }) => [sha256, word]));
+    for (const cell of end.cells.filter(({ field }) => field === "file")) {
+      const sha256 = shaOf(cell);
+      const held = end.held.find(({ attachment }) => attachment === cell.record);
+      if (held?.sha256 !== sha256) {
+        fault("the server has the bytes of each file", cell.record, { sha256, held });
+      }
+      if (!held?.words.includes(words.get(sha256) ?? "") && !isTextLost(end, cell)) {
+        fault("the text of each file is found", cell.record, { word: words.get(sha256), held });
+      }
+    }
+  }
+
   theServer();
+  everyFile();
   onceOnly();
   nothingUnseen();
   everyEdit();
@@ -545,13 +665,17 @@ export function check(end: End): Fault[] {
   return faults;
 }
 
-export function across({ epoch, past, wire, log, told, devices }: End): Record<string, number> {
+export function across(end: End): Record<string, number> {
+  const { epoch, past, wire, log, told, devices, chosen, cells } = end;
+  const files = cells.filter(({ field }) => field === "file");
   const counts = {
     applied: 0,
     "lost with the backup": 0,
     "ended otherwise": 0,
     "sent again": 0,
     "decided again": 0,
+    "files lost with the backup": chosen.filter((file) => isFileLost(end, file)).length,
+    "texts of files lost with the backup": files.filter((cell) => isTextLost(end, cell)).length,
   };
   const rows = new Map(
     devices.flatMap(({ dump }) => (dump?.edits ?? []).map((edit) => [edit.id, edit] as const)),
@@ -591,7 +715,19 @@ export function dumpOf(driver: Driver): Dump {
         ),
       ) as R[];
   const shown = "library l join copy c on c.id = l.shown";
+  const files = all<{ sha256: Sha256 }>("select lower(hex(sha256)) as sha256 from file").map(
+    ({ sha256 }) => sha256,
+  );
   return {
+    files,
+    bytes: files,
+    uploads: all(
+      `select l.uid as library, r.uid as attachment, nullif(lower(hex(u.sha256)), '') as sha256, u.state,
+         u.cause, u.tries, d.state as became
+       from upload u join library l on l.id = u.library join record r on r.id = u.attachment
+         left join edit d on d.id = u.edit
+       order by u.id`,
+    ),
     integrity: all<{ integrity_check: string }>("pragma integrity_check")
       .map(({ integrity_check }) => integrity_check)
       .join("; "),
