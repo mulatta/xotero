@@ -203,6 +203,13 @@ hour too, against service workers made by hand. No test in Node has a document, 
 dialogs and the real service worker are left to the
 [trial in a browser](#the-page-and-its-updates-in-a-browser).
 
+**The library.** The tests in `client/src/library` cover what needs no document: the text of a
+field from the first key until it is stored, the selection, the edits of many records, the fields of
+each type, and what is left of a text from somebody else. `search.test.ts` in `client/src/host`
+holds the four answers of a search in files. Lists and dialogs are left to the [trial of the
+library](#the-library-in-a-browser). `styles.test.ts` in `client/trial` fails when the style sheets
+of the library and of the reader use one class for two things.
+
 ### Tier 1. x86_64-linux sandbox and NixOS integration
 
 Both kinds of check use real PostgreSQL and RustFS. Put a test in the sandbox
@@ -822,7 +829,7 @@ the browsers, the database and the bucket in `/dev/shm`, which is memory in the 
 Nix, so that the disk of the builder decides nothing. A killed process loses nothing there
 either, because the kernel keeps what a process wrote, on a disk and in memory alike. A trial
 that is started by hand writes to the folder for temporary files. The checks of the trials of the accounts,
-the frame and the reader do the same.
+the frame, the reader and the library do the same.
 
 Then the faults stop, and the trial waits until every tab has the last change.
 [`check.ts`](../client/trial/check.ts) compares the databases of the devices, the database
@@ -1014,9 +1021,9 @@ node trial/accounts.ts --browser=firefox --kills=20 --only="a sign-out"
 [`frame.ts`](../client/trial/frame.ts) against the same servers. The trial opens the client at
 an address and uses its buttons. [`site.ts`](../client/trial/site.ts) is the static server. It
 sends the headers of `client/headers.json`, and it can switch to another build. The first
-scenario runs the package `xotero-client`. The others need edits, and the page has none yet.
-They run builds in which [`test-screen.tsx`](../client/trial/test-screen.tsx) takes the empty
-place of the content.
+scenario runs the package `xotero-client`. The others need edits at chosen moments. They run
+builds in which [`test-screen.tsx`](../client/trial/test-screen.tsx) takes the place of the
+library.
 
 - **A start offline.** The browser gets `SIGKILL`, and both servers stop. The next start shows
   the library and asks nobody. Then the address of the API changes without a new build, and
@@ -1069,12 +1076,66 @@ node trial/frame.ts --browser=firefox --only="many items" --items=10000 --starts
 
 `--pictures` writes a screenshot of each screen in both themes, 1,440 and 1,024 pixels wide.
 
+#### The library in a browser
+
+`checks.x86_64-linux.client-library-chromium` and `client-library-firefox` run
+[`library.ts`](../client/trial/library.ts) against xotero, PostgreSQL and RustFS, with the package
+`xotero-client`. The trial does what a user does, by the names of the controls.
+
+- **The scope, online and offline.** One device creates, changes, sorts into collections, tags,
+  relates, deletes, restores and deletes permanently, and adds files and a web address. It does the
+  same work once with a connection and once without. Afterwards a second device loads the library,
+  and the trial compares each list and each entry of the two. It reads an entry when no part of it
+  has `aria-busy`. The second device downloads a file, keeps it, opens it without a connection and
+  lets it go.
+- **By keyboard alone.** The keys create items, a creator, collections, a tag, a relation, a web
+  address and a file. They change the type, move a collection, colour a tag, sort and search, also in
+  files. They select a range and rows that are apart. They download a file and keep it offline. They
+  delete, restore and delete permanently. A timer in the page notes each time at which nothing had
+  the focus for 200 ms, and the list of these times has to be empty. Dragging needs a mouse.
+- **Hostile values.** Titles, tags, names and addresses hold HTML, scripts, 5,000 letters without a
+  space, and characters that turn a text round. Nothing runs, no part of the page gets wider than
+  its place, and only `http` and `https` become links.
+- **The text of files.** A search finds a word of a PDF. A search without a result, a refused one, a
+  slow one, one that is too long and one without a connection each say something different. The
+  trial answers `403` and `503` in place of the server.
+- **A library to read, and one without files.** The first has no control and no key that edits, and
+  shows all of 250 creators. The second offers no way to add a file. The trial then takes the right
+  to read files out of the answer of the server, because no session lacks it. The page offers no
+  download and no search in files.
+- **Two people at one field.** The change of the second one is kept, and the field says so. A text
+  that is too long stays in its field with the reason, and the tab objects to being closed.
+- **A long list.** 300 items, of which only those near the window are drawn. The list follows the
+  scroll, the keys and a row that moves. Keys that come at once, or while another place opens, have
+  the effect that they have one by one. The trash holds 5,001 notes, which is one too many for one
+  permanent deletion.
+- **A late deletion.** One device deletes an item permanently without a connection, and the other
+  one restores it first. The item and the bytes of its file stay on both.
+- **Quick hands.** Two clicks at once on each button that removes something, and two types at once,
+  leave no change to decide. The key Delete leaves an entry alone that the search has hidden.
+- **A file in the reader.** A click and a key open a PDF from the entry of its item, and a file of
+  another type offers only the download. The mouse makes a highlight, and keys make an underline
+  and delete it. Each time the reader closes, the focus is on the button that opened it. A second
+  device shows both marks. Its reader is open when the first device puts the file into the trash,
+  and the focus then goes to the list. The first device deletes the item permanently. Afterwards
+  neither device has an entry in the library or in the trash, and none has a change to decide.
+
+The trial looks for controls without a name at several places. Not covered are a screen reader,
+phones, and a file that is dragged from the desktop, for which the trial makes the event itself.
+
+To run it by hand, set the variables of the trials above and add `openssl` to `PATH`:
+
+```sh
+node trial/library.ts --browser=firefox --only="by keyboard" --pictures=/tmp/pictures
+```
+
 #### The PDF reader in a browser
 
 `checks.x86_64-linux.client-reader-chromium` and `client-reader-firefox` run
 [`reader.ts`](../client/trial/reader.ts) against the servers of the trials above, with the pinned
-PDF.js. [`reader-screen.tsx`](../client/trial/reader-screen.tsx) takes the empty place of the content
-and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files.
+PDF.js. [`reader-screen.tsx`](../client/trial/reader-screen.tsx) takes the place of the library
+and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. The
+[trial of the library](#the-library-in-a-browser) opens the reader as a user does.
 
 - **Each kind on each page.** The trial makes every kind of annotation on every page of
   `client/test/papers.ts`, once upright and once turned by 90 degrees. It starts the browser again
@@ -1153,6 +1214,15 @@ load into memory and the first list. The limit of the gate is for 10,000 items:
 
 ```sh
 node trial/load.ts --browser=firefox --runs=10 --items=10000 --without-box
+```
+
+With `--screens` it measures the page instead: the time from opening the account to the first
+rows, from a key in the search to the list, and from a click on a column, a collection or a tag to
+the list. It also scrolls and prints the longest frame. The library is loaded once, and each run
+opens it in a browser that was closed:
+
+```sh
+node trial/load.ts --browser=firefox --runs=5 --screens
 ```
 
 The program does not measure the server, a slow network or edits during the load.
@@ -1323,6 +1393,8 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-faults-variants`
 - `checks.x86_64-linux.client-frame-chromium`
 - `checks.x86_64-linux.client-frame-firefox`
+- `checks.x86_64-linux.client-library-chromium`
+- `checks.x86_64-linux.client-library-firefox`
 - `checks.x86_64-linux.client-reader-chromium`
 - `checks.x86_64-linux.client-reader-firefox`
 - `checks.x86_64-linux.client-restore-chromium`
