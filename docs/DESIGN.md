@@ -1377,11 +1377,20 @@ SQLite deletes its whole directory by default when it cannot open one of its fil
 option `preserveOnInitFailure` turns that off. An I/O error and a full disk look the
 same to the client, so a save that meets either one answers `disk full`.
 
+Some versions of Firefox cannot open the files of a site again when they are killed
+[after 5 quiet minutes](UPSTREAM.md#files-that-firefox-does-not-open-after-a-kill). In these versions the
+owner changes the size of the small file `pulse` beside the database once a minute. It
+does not sync this file to the disk, and it closes the file when it gives the database up.
+
 An owner that cannot write opens the database for reading, answers questions and tries to
 write again every 5 seconds. Until then it announces itself with a random number between two
 terms, so no two owners look the same. While its disk is full, a hidden owner keeps the
 database. Firefox opens no file on a disk without any room. A worker that meets this answers
 saves with `disk full` and tries to open the database again.
+
+Firefox gives the same error when it cannot open its files for another reason. The worker then
+makes a folder and deletes it again, which fails on a full disk. If that works, `open` fails with
+`the browser cannot open its files`, and nothing is called a full disk.
 
 ### Accounts and logins
 

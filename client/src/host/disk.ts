@@ -38,6 +38,7 @@ export interface Place {
 }
 
 interface ExclusiveFile {
+  getSize(): number;
   write(bytes: Uint8Array, options: { at: number }): number;
   truncate(size: number): void;
   flush(): void;
@@ -48,6 +49,7 @@ type FileHandle = FileSystemFileHandle & { createSyncAccessHandle(): Promise<Exc
 
 const FILES = "files";
 const SLOTS = 4;
+const PULSE = 60_000;
 
 let started: Promise<Sqlite3Static> | undefined;
 const sqlite = () => {
@@ -211,6 +213,36 @@ export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => b
   };
 }
 
+const losesFiles = () => Number(/Firefox\/(\d+)/.exec(navigator.userAgent)?.[1] ?? Infinity) < 163;
+
+async function hasRoom(home: FileSystemDirectoryHandle): Promise<boolean> {
+  try {
+    await home.getDirectoryHandle("room", { create: true });
+    await remove(home, "room");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pulse(home: FileSystemDirectoryHandle): Promise<() => void> {
+  const folder = await home.getDirectoryHandle(DATABASE);
+  const handle = (await folder.getFileHandle("pulse", { create: true })) as FileHandle;
+  const file = await onceFree(() => handle.createSyncAccessHandle());
+  const beat = () => {
+    try {
+      file.truncate(1 - file.getSize());
+    } catch (failure) {
+      console.error(failure);
+    }
+  };
+  const beats = setInterval(beat, PULSE);
+  return () => {
+    clearInterval(beats);
+    file.close();
+  };
+}
+
 export async function take(account: null): Promise<Place>;
 export async function take(account: AccountDir, make: boolean): Promise<Place | null>;
 export async function take(account: AccountDir | null, make = false): Promise<Place | null> {
@@ -247,9 +279,16 @@ export async function take(account: AccountDir | null, make = false): Promise<Pl
     const found = await engine.installOpfsSAHPoolVfs(options);
     await found.unpauseVfs();
     return found;
+  }).catch(async (failure) => {
+    if (losesFiles() && named(failure, "UnknownError") && (await hasRoom(home))) {
+      throw new Error("the browser cannot open its files", { cause: failure });
+    }
+    throw failure;
   });
   await pool.reserveMinimumCapacity(SLOTS);
   const driver = driverOf(engine, new pool.OpfsSAHPoolDb("/client"));
+  // If the files keep their sizes for 5 minutes, Firefox 154 to 162 cannot open them after a kill.
+  const stop = losesFiles() ? await pulse(home).catch(console.error) : undefined;
   let isReleased = false;
   return {
     driver,
@@ -258,6 +297,7 @@ export async function take(account: AccountDir | null, make = false): Promise<Pl
     mark: (how) => mark(home, how),
     release: () => {
       isReleased = true;
+      stop?.();
       driver.close();
       pool.pauseVfs();
     },

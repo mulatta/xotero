@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Sha256 } from "../api/generated.ts";
 import { openDb } from "../core/db.ts";
 import { hex } from "../core/ids.ts";
@@ -66,10 +66,11 @@ const bodyOf = (...pieces: Uint8Array<ArrayBuffer>[]): Body => new Blob(pieces).
 class Folder {
   readonly held = new Map<string, Uint8Array<ArrayBuffer>>();
   readonly halfRemoved = new Set<string>();
+  readonly changed: number[] = [];
   locks = 0;
   full = false;
 
-  async getDirectoryHandle() {
+  async getDirectoryHandle(_name?: string): Promise<Folder> {
     return this;
   }
   async removeEntry(name: string) {
@@ -102,8 +103,18 @@ class Folder {
         }
         this.locks += 1;
         return {
+          getSize: () => this.held.get(name)?.length ?? 0,
           truncate: (size: number) => {
-            this.held.set(name, (this.held.get(name) ?? new Uint8Array()).slice(0, size));
+            const before = this.held.get(name) ?? new Uint8Array();
+            if (this.full && size > before.length) {
+              throw new DOMException("no space", "QuotaExceededError");
+            }
+            const after = new Uint8Array(size);
+            after.set(before.slice(0, size));
+            this.held.set(name, after);
+            if (before.length !== size) {
+              this.changed.push(Date.now());
+            }
           },
           write: (piece: Uint8Array, { at }: { at: number }) => {
             if (this.full) {
@@ -125,6 +136,20 @@ class Folder {
     };
   }
 }
+
+const poolInMemory = async () => {
+  const { oo1 } = await (await import("@sqlite.org/sqlite-wasm")).default();
+  return {
+    unpauseVfs: async () => {},
+    reserveMinimumCapacity: async () => {},
+    pauseVfs: () => {},
+    OpfsSAHPoolDb: class extends oo1.DB {
+      constructor() {
+        super(":memory:");
+      }
+    },
+  };
+};
 
 const until = (holds: () => boolean) => vi.waitUntil(holds, { interval: 1 });
 const textOf = async (blob: Blob | null) => blob && (await blob.text());
@@ -304,17 +329,7 @@ describe("the folder of an account", () => {
       if (halfRemoved.has(accounts["alice"]?.["database"]?.["slot"] ?? {})) {
         throw new DOMException("Unknown failure", "UnknownError");
       }
-      const { oo1 } = await (await import("@sqlite.org/sqlite-wasm")).default();
-      return {
-        unpauseVfs: async () => {},
-        reserveMinimumCapacity: async () => {},
-        pauseVfs: () => {},
-        OpfsSAHPoolDb: class extends oo1.DB {
-          constructor() {
-            super(":memory:");
-          }
-        },
-      };
+      return poolInMemory();
     });
     const getDirectory = async () => folder({ xotero: accounts }, cut);
     vi.stubGlobal("navigator", { storage: { getDirectory } });
@@ -373,4 +388,96 @@ describe("the folder of an account", () => {
       expect([...home.held.keys()]).toEqual(["database"]);
     },
   );
+});
+
+describe("a copy that is open", () => {
+  const account = "alice" as AccountDir;
+  const minutes = (count: number) => count * 60_000;
+  const firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0";
+  const openIn = async (userAgent: string, folder = new Folder()) => {
+    const getDirectory = async () => folder;
+    vi.stubGlobal("navigator", { userAgent, storage: { getDirectory } });
+    return { folder, place: await take(account, true) };
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    openPool.mockImplementation(poolInMemory);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  test("never rests for the 5 minutes after which Firefox takes the files for closed", async () => {
+    const { folder, place } = await openIn(firefox);
+    const from = Date.now();
+    await vi.advanceTimersByTimeAsync(minutes(30));
+    const times = [from, ...folder.changed, Date.now()];
+    const rests = times.slice(1).map((time, n) => time - (times[n] ?? 0));
+    expect(Math.max(...rests)).toBeLessThanOrEqual(minutes(2));
+    place?.release();
+    expect(folder.locks).toBe(0);
+    const { length } = folder.changed;
+    await vi.advanceTimersByTimeAsync(minutes(30));
+    expect(folder.changed).toHaveLength(length);
+  });
+
+  test.each([
+    ["Firefox 163", firefox.replaceAll("157", "163")],
+    [
+      "Chromium",
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/149.0.0.0 Safari/537.36",
+    ],
+  ])("changes nothing by itself in %s", async (_, userAgent) => {
+    const { folder, place } = await openIn(userAgent);
+    await vi.advanceTimersByTimeAsync(minutes(30));
+    expect([...folder.held.keys()]).toEqual([]);
+    place?.release();
+  });
+
+  test("goes on when the disk gets full", async () => {
+    const heard = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { folder, place } = await openIn(firefox);
+    folder.full = true;
+    await vi.advanceTimersByTimeAsync(minutes(3));
+    expect(heard).toHaveBeenCalled();
+    folder.full = false;
+    await vi.advanceTimersByTimeAsync(minutes(3));
+    expect(folder.changed).toHaveLength(3);
+    place?.release();
+    heard.mockRestore();
+  });
+
+  test("opens without room for a file more", async () => {
+    const heard = vi.spyOn(console, "error").mockImplementation(() => {});
+    const folder = new Folder();
+    folder.getFileHandle = async () => {
+      throw new DOMException("no space", "QuotaExceededError");
+    };
+    const { place } = await openIn(firefox, folder);
+    expect(place?.driver.prepare("select 1 as one").all([])).toEqual([{ one: 1 }]);
+    expect(heard).toHaveBeenCalledOnce();
+    place?.release();
+    heard.mockRestore();
+  });
+
+  test.each([
+    ["is not full", false],
+    ["is full", true],
+  ])("says that the disk %s when Firefox opens no file", async (_, full) => {
+    openPool.mockRejectedValue(new DOMException("Unknown failure", "UnknownError"));
+    const folder = new Folder();
+    const known = async () => folder;
+    folder.getDirectoryHandle = async (name = "") => {
+      if (full && !["xotero", account].includes(name)) {
+        throw new DOMException("Unknown failure", "UnknownError");
+      }
+      folder.held.set(name, new Uint8Array());
+      return known();
+    };
+    const failure = await openIn(firefox, folder).catch((failure) => failure);
+    expect(failure).toBeInstanceOf(Error);
+    expect(isFull(failure)).toBe(full);
+    expect([...folder.held.keys()]).toEqual(["xotero", account]);
+  });
 });

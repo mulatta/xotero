@@ -13,7 +13,7 @@ reports together.
 | RustFS | A signed POST whose file has no bytes is answered `400 UnexpectedContent`, and nothing is stored. S3 stores an empty object. xotero therefore takes no empty file: a request for an upload with the size 0 is `400`. | The same test pins it at the same revision. A search of the issues of rustfs and of its gateway for the code and for an empty POST found no report. The cause was not traced in the source. To report. |
 | PostgreSQL | The default parser of the text search takes time that grows with the square of a run of words joined by `_`, or by `-` and `.` in turn. `to_tsvector('simple', …)` took 22 seconds for 64 KiB of `a_b_c` in PostgreSQL 16.15. xotero therefore ends the statement that indexes the text of a file after 5 seconds and answers `422`. | [GATE.md](GATE.md#words-joined-by-underscores) has the measurement. Two reports of 2009 concern the same parser: [BUG #4697](https://www.postgresql.org/message-id/49B1965A.30705@enterprisedb.com) for a text with many `@`, and [a patch](https://www.postgresql.org/message-id/200911081700.53726.andres@anarazel.de) for a text with many URLs or addresses. One search of the mailing lists found no report for `_`. The cause was not traced in the source. To report. |
 | Firefox | A browser that is killed while it deletes a file of a page can leave the file half deleted. If the page then opens it, no page of the origin can open a file for writing again, until the user clears the data of the site. | Firefox 157 and ESR 140 do this. The source of 158 and ESR 153 no longer opens such a file under an empty id. The client avoids it, see [below](#half-deleted-files-in-firefox). |
-| Firefox | A browser that is killed after the client was open and quiet for more than 5 minutes opens none of the files of the origin at the next starts. All accounts on the device stay closed until Firefox is killed again or updated. | [Bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609), fixed in Firefox 163. Not avoided, see [below](#half-deleted-files-in-firefox). |
+| Firefox | A browser that is killed after a page held its files open for more than 5 minutes without a change of their size opens none of the files of the origin at the next starts. All accounts on the device stay closed until Firefox is killed again or updated. | [Bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609), fixed in Firefox 163. By the source, 154 to 162 have it. It was reproduced in 157 and 158. The client avoids it, see [below](#files-that-firefox-does-not-open-after-a-kill). |
 
 ## xotero compatibility findings
 
@@ -33,12 +33,31 @@ parenthesis too many and fails. From the next start on, `createSyncAccessHandle`
 Deleting the name repairs the state, as long as nothing opened the file before. The client
 therefore [deletes first](DESIGN.md#signing-out).
 
-The bug has a second way in, which needs no deletion. Firefox marks an origin as clean after
-5 minutes without a change of its size. If it is killed after that while a page has its files open,
-the next start does not repair the rows of these files. In a test with Firefox 157 and a page
-that was open for 9 minutes, three starts in a row opened no file. The bytes were still there. A
-second kill, an update of Firefox or clearing the data of the site ends it. The last one also deletes the
-work that was not sent. The client does not avoid this case.
+### Files that Firefox does not open after a kill
+
+[Bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609) has a second way in, which needs
+no deletion. Firefox has a row in `metadata.sqlite` for each file that a page holds open. After a kill,
+the next start clears these rows if the origin is marked as changed in `storage.sqlite`. Since
+version 154, Firefox takes this mark away when no file of the origin has changed its size for
+5 minutes. It looks every 2 minutes. If Firefox is killed after that, the rows stay, the query with
+the parenthesis fails, and `createSyncAccessHandle` fails for every file of the origin.
+The bytes are still there, and `getFile` reads them. A second kill, an update of Firefox or clearing the
+data of the site ends the state. The last one also deletes the work that was not sent.
+
+The client avoids this. While it holds a database open in Firefox before 163, it changes the size of
+the file `pulse` beside the database between 0 and 1 byte, [once a minute](DESIGN.md#the-disk). A change
+of the size also puts the mark back when Firefox has taken it away. The timers of a worker
+run on in a hidden tab of a released Firefox.
+
+A short gap stays after sleep. On Windows the clock of Firefox goes on while the computer sleeps, so
+Firefox can take the mark away as soon as the computer wakes. The change that is due then puts it
+back. In a test on Linux that stopped Firefox for 7 minutes, the mark was back about a second after
+Firefox went on. A kill within this second still leads to the state. The client also cannot repair
+a copy that is in the state already.
+
+The workaround can go when the client no longer supports Firefox 162 and older. Then remove `pulse`,
+`hasRoom` and `losesFiles` from `client/src/host/disk.ts` and the scenario "a quiet copy that is
+killed" from `client/trial/accounts.ts`.
 
 ### Answers of RustFS to a refused form
 

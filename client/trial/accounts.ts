@@ -800,6 +800,42 @@ async function killedOrder(at: Scenario): Promise<void> {
   }
 }
 
+async function quietAndKilled(at: Scenario): Promise<void> {
+  const user = "quiet";
+  const library = await newUser(user);
+  await at.launch();
+  const first = await at.page();
+  await at.signIn(first, user);
+  await at.loaded(first, library);
+  await at.closeBrowser();
+
+  await at.launch({
+    firefoxUserPrefs: {
+      "dom.quotaManager.originWriteQuiescentThresholdMs": 80_000,
+      "dom.quotaManager.originMetadataFlushCheckIntervalMs": 5_000,
+    },
+  });
+  const { tab: one } = await at.start();
+  await at.loaded(one, library);
+  at.front.cut = /./;
+  const word = at.word();
+  await at.create(one, library, word);
+  await sleep(150_000);
+  at.killBrowser();
+
+  await at.launch();
+  const { tab, begun } = await at.start();
+  at.holds(begun.opened === "live", "a copy that was quiet opens after a kill", begun);
+  await at.untilState(tab, "live", { waiting: 1 });
+  at.front.cut = null;
+  await at.closeBrowser();
+  await at.launch();
+  await at.start();
+  await at.until("the edit at the server", async () => {
+    return (await cellsOf(`value = '"${word}"'`)) === 1;
+  });
+}
+
 async function withoutTheBox(at: Scenario, user = "guest", options = {}): Promise<void> {
   const library = await newUser(user);
   await at.launch(options);
@@ -899,6 +935,7 @@ async function twoAccounts(at: Scenario): Promise<void> {
 }
 
 const scenarios: Record<string, (at: Scenario) => Promise<void>> = {
+  ...(browser === "firefox" ? { "a quiet copy that is killed": quietAndKilled } : {}),
   "a login through the page of the server": login,
   "an ended session": endedSession,
   "an order to delete the copy": order,

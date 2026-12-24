@@ -905,6 +905,12 @@ certificate that the trial makes. Each scenario has accounts and a browser profi
 - **A sign-out and an order that are killed.** The browser gets `SIGKILL` once while the server
   has not answered the logout, and then at random moments. The next start has to find the account whole or
   gone, and a second account on the device untouched.
+- **A quiet copy that is killed.** Only Firefox plays it, for
+  [a bug of Firefox](UPSTREAM.md#files-that-firefox-does-not-open-after-a-kill). The browser is
+  closed once after the login, because the bug does not show in the first run of a new profile. Then
+  the client is open with an edit that was not sent, nothing happens for 150 seconds, and the browser
+  gets `SIGKILL`. The next start has to open the copy, and the edit has to reach the server. Two
+  preferences shorten the 5 minutes of Firefox to 80 seconds.
 - **Without the box.** The storage of the browser stays empty, the tab warns before it closes
   with unsaved work, and a sign-out asks about the work of a second tab. Firefox plays it in a
   private window too, which has no file system for a page.
