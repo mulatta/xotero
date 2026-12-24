@@ -1,4 +1,4 @@
-import type { CommandId, LibraryId, RecordId } from "../src/api/generated.ts";
+import type { CommandId, LibraryId, RecordId, Tokens } from "../src/api/generated.ts";
 import type { Base, Draft, Many, Seen } from "../src/core/command.ts";
 import type { Answer, Cell, Question } from "../src/core/read.ts";
 import type { AccountDir } from "../src/host/disk.ts";
@@ -73,6 +73,7 @@ const trial = {
   edit: (library: LibraryId, drafts: Many<Draft>, settles: CommandId[]) =>
     opened().edit(library, drafts, settles),
   state: () => ask({ ask: "state" }),
+  login: (tokens: Tokens) => opened().login(tokens),
   async aside(): Promise<number> {
     const { edits } = await ask({ ask: "kept" });
     return edits.filter(({ why }) => ["400", "413", "500", "behind"].includes(why)).length;

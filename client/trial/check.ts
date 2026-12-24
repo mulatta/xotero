@@ -86,6 +86,7 @@ export interface EntryRow {
 
 export interface Dump {
   integrity: string;
+  schema?: number;
   term: number;
   copies: { library: LibraryId; epoch: Epoch; cursor: number; skew: number }[];
   edits: EditRow[];
@@ -94,8 +95,14 @@ export interface Dump {
   members: { library: LibraryId; name: string; record: RecordId }[];
 }
 
+export interface Past {
+  epoch: Epoch;
+  lost: Logged[];
+}
+
 export interface End {
   epoch: Epoch;
+  past?: Past;
   heads: { library: LibraryId; head: number }[];
   kinds: { record: RecordId; kind: string }[];
   cells: ServerCell[];
@@ -184,6 +191,23 @@ export function check(end: End): Fault[] {
     ({ command }) => command,
   );
   const wrote = ({ command, version }: Logged) => version === command;
+  const { past } = end;
+  const lostWrites = grouped(
+    (past?.lost ?? []).filter(({ what }) => what === "write"),
+    ({ command }) => command,
+  );
+  const lostOutcomes = grouped(
+    (past?.lost ?? []).filter(({ what }) => what === "outcome"),
+    ({ command }) => command,
+  );
+  const isLost = ({ id, epoch }: Pick<EditRow, "id" | "epoch">) =>
+    past !== undefined && epoch === past.epoch && lostOutcomes.has(id);
+  const outcomesOf = (edit: EditRow) =>
+    (isLost(edit) || (edit.state !== "applied" && !outcomes.has(edit.id))
+      ? lostOutcomes
+      : outcomes
+    ).get(edit.id);
+  const writesBy = (edit: EditRow) => (isLost(edit) ? lostWrites : writes).get(edit.id);
   const cellOf = ({ library, record, field }: Logged | ServerCell) =>
     `${library} ${record} ${field}`;
 
@@ -235,7 +259,9 @@ export function check(end: End): Fault[] {
         fault("a command is decided once", command, group);
       }
     }
-    const answers = end.wire.flatMap(({ outcomes }) => outcomes ?? []);
+    const answers = end.wire.flatMap(({ epoch, outcomes }) =>
+      (outcomes ?? []).filter(({ id }) => epoch !== past?.epoch || !lostOutcomes.has(id)),
+    );
     const final = answers.filter(({ result }) => result !== "early" && result !== "expired");
     for (const [command, group] of grouped(final, ({ id }) => id)) {
       const different = new Set(group.map((outcome) => JSON.stringify(outcome)));
@@ -244,7 +270,7 @@ export function check(end: End): Fault[] {
       }
     }
     for (const { device, epoch } of end.wire) {
-      if (epoch !== end.epoch) {
+      if (epoch !== end.epoch && epoch !== past?.epoch) {
         fault("a request names the epoch", device, epoch);
       }
     }
@@ -315,7 +341,7 @@ export function check(end: End): Fault[] {
 
   function everyEdit() {
     for (const edit of rows.values()) {
-      const [outcome] = outcomes.get(edit.id) ?? [];
+      const [outcome] = outcomesOf(edit) ?? [];
       const local = edit.state === "replaced" || edit.cause === "device";
       if (local && (outcome !== undefined || sent.has(edit.id))) {
         fault("an edit ended on the device is not sent", edit.id, edit.state);
@@ -325,7 +351,7 @@ export function check(end: End): Fault[] {
           outcome?.result === "applied" &&
           outcome.version === edit.version &&
           (edit.number === null || outcome.number === edit.number) &&
-          edit.epoch === end.epoch;
+          (edit.epoch === end.epoch || edit.epoch === past?.epoch);
         if (!right) {
           fault("device and server agree on the outcome", edit.id, { edit, outcome });
         }
@@ -367,11 +393,11 @@ export function check(end: End): Fault[] {
       case "replaced":
         return standsFor(edit);
       case "applied": {
-        const { version } = outcomes.get(edit.id)?.[0] ?? {};
+        const { version } = outcomesOf(edit)?.[0] ?? {};
         return (
-          (writes.get(edit.id) ?? []).every(({ field }) => field !== null && field in cells) &&
+          (writesBy(edit) ?? []).every(({ field }) => field !== null && field in cells) &&
           Object.entries(cells).every(([field, value]) =>
-            same(valueOf(version, record, field), value),
+            same(valueOf(version, record, field, isLost(edit)), value),
           )
         );
       }
@@ -382,8 +408,17 @@ export function check(end: End): Fault[] {
     }
   }
 
-  function valueOf(command: CommandId | null | undefined, record: RecordId, field: string) {
-    const row = writes.get(command as CommandId)?.find((row) => row.field === field);
+  function valueOf(
+    command: CommandId | null | undefined,
+    record: RecordId,
+    field: string,
+    isLost: boolean,
+  ) {
+    const rows = [
+      ...((isLost && lostWrites.get(command as CommandId)) || []),
+      ...(writes.get(command as CommandId) ?? []),
+    ];
+    const row = rows.find((row) => row.field === field);
     if (row !== undefined) {
       return row.record === record ? JSON.parse(row.value ?? "null") : undefined;
     }
@@ -510,6 +545,38 @@ export function check(end: End): Fault[] {
   return faults;
 }
 
+export function across({ epoch, past, wire, log, told, devices }: End): Record<string, number> {
+  const counts = {
+    applied: 0,
+    "lost with the backup": 0,
+    "ended otherwise": 0,
+    "sent again": 0,
+    "decided again": 0,
+  };
+  const rows = new Map(
+    devices.flatMap(({ dump }) => (dump?.edits ?? []).map((edit) => [edit.id, edit] as const)),
+  );
+  const decided = (rows: Logged[] = []) =>
+    new Set(rows.filter(({ what }) => what === "outcome").map(({ command }) => command));
+  const [lost, kept] = [decided(past?.lost), decided(log)];
+  const sentIn = (of: Epoch | undefined) =>
+    new Set(
+      wire
+        .filter(({ epoch }) => epoch === of)
+        .flatMap(({ commands }) => commands.map(({ id }) => id)),
+    );
+  const [before, after] = [sentIn(past?.epoch), sentIn(epoch)];
+  for (const { id } of told) {
+    const row = rows.get(id);
+    const isApplied = row?.state === "applied";
+    const isLost = isApplied && row.epoch === past?.epoch && lost.has(id);
+    counts[isLost ? "lost with the backup" : isApplied ? "applied" : "ended otherwise"] += 1;
+    counts["sent again"] += before.has(id) && after.has(id) ? 1 : 0;
+    counts["decided again"] += lost.has(id) && kept.has(id) ? 1 : 0;
+  }
+  return counts;
+}
+
 export function dumpOf(driver: Driver): Dump {
   const all = <R>(sql: string) =>
     driver
@@ -528,6 +595,7 @@ export function dumpOf(driver: Driver): Dump {
     integrity: all<{ integrity_check: string }>("pragma integrity_check")
       .map(({ integrity_check }) => integrity_check)
       .join("; "),
+    schema: all<{ user_version: number }>("pragma user_version")[0]?.user_version ?? 0,
     term: all<{ term: number }>("select value as term from meta where key = 'term'")[0]?.term ?? 0,
     copies: all(
       `select l.uid as library, e.uid as epoch, c.cursor, l.skew

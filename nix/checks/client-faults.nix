@@ -1,4 +1,5 @@
 {
+  inputs,
   pkgs,
   xotero,
   xotero-client,
@@ -6,18 +7,23 @@
 
 let
   inherit (pkgs) lib;
+  inherit (inputs.rustfs.packages.${pkgs.stdenv.hostPlatform.system}) rustfs;
+  restore = "--scenario=restore";
 in
 lib.mapAttrs'
   (
     name: runs:
-    lib.nameValuePair "client-faults-${name}" (
+    lib.nameValuePair "client-${name}" (
       xotero-client.overrideAttrs (old: {
-        pname = "xotero-client-faults-${name}";
-        nativeBuildInputs = old.nativeBuildInputs ++ [
-          pkgs.biome
-          pkgs.postgresql
-          xotero
-        ];
+        pname = "xotero-client-${name}";
+        nativeBuildInputs =
+          old.nativeBuildInputs
+          ++ [
+            pkgs.biome
+            pkgs.postgresql
+            xotero
+          ]
+          ++ lib.optional (lib.any (lib.elem restore) runs) rustfs;
         PLAYWRIGHT_DRIVER = pkgs.playwright-driver;
         PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers.override {
           withWebkit = false;
@@ -47,22 +53,44 @@ lib.mapAttrs'
     )
   )
   {
-    chromium = [
+    faults-chromium = [
       [
         "--browser=chromium"
         "--seed=1"
         "--seed=2"
       ]
     ];
-    firefox = [
+    faults-firefox = [
       [
         "--browser=firefox"
         "--seed=1"
         "--seed=2"
       ]
     ];
-    variants = [
+    faults-variants = [
       [ "--variant=forgets outcomes" ]
       [ "--variant=checks no base" ]
+    ];
+    restore-chromium = [
+      [
+        restore
+        "--browser=chromium"
+        "--seed=2"
+        "--seed=3"
+      ]
+    ];
+    restore-firefox = [
+      [
+        restore
+        "--browser=firefox"
+        "--seed=2"
+        "--seed=3"
+      ]
+    ];
+    restore-variants = [
+      [
+        restore
+        "--variant=keeps the old epoch"
+      ]
     ];
   }

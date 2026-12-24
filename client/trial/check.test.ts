@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type {
   ChangeNumber,
   Command,
@@ -14,6 +14,7 @@ import { bytes } from "../src/core/ids.ts";
 import { testDriver } from "../test/driver.ts";
 import { copy, edit, epochs, homeId, library, record, recordId, send, step } from "../test/rows.ts";
 import {
+  across,
   check,
   type Dump,
   dumpOf,
@@ -49,6 +50,7 @@ const drafts: Record<string, Draft> = {
   tag: { type: "item.tag", item, tag: "red", present: true, base: on(null) },
   date: { type: "item.set", item, field: "date", value: "2020", base: on(null) },
   given: { type: "item.set", item, field: "title", value: "Given up", base: on("seed") },
+  lost: { type: "item.set", item, field: "place", value: "Lost", base: on(null) },
 };
 
 function row(name: string, state: string, more: Partial<EditRow> = {}): EditRow {
@@ -732,6 +734,7 @@ test("the database of a device is read with its ids as text", () => {
   };
   expect(dumpOf(driver)).toEqual({
     integrity: "ok",
+    schema: 1,
     term: 4,
     copies: [{ library: homeId, epoch: epochs[0], cursor: 3, skew: 250 }],
     edits: [
@@ -790,4 +793,98 @@ test.each([
   ["a lane threw", "TypeError: outcomes is null", false],
 ])("the console when %s", (_, said, expected) => {
   expect(isExpected(said)).toBe(expected);
+});
+
+describe("after a restore", () => {
+  const before = epochs[1];
+
+  function restored(): End {
+    const end = sound();
+    end.past = {
+      epoch: before,
+      lost: [
+        erase("second", "title"),
+        write("lost", 7, item, "place", "Lost"),
+        outcome("lost", "applied", 7),
+        outcome("tag", "conflict"),
+      ],
+    };
+    annOf(end).edits.push(row("lost", "applied", { cell: "place", epoch: before, number: 7 }));
+    editOf(end, "second").epoch = before;
+    const draft = drafts["lost"] as Draft;
+    end.told.push({ device: "ann", library: home, id: id("lost"), fate: "saved", draft });
+    end.wire.unshift(
+      { ...answered("ann", outcome("lost", "applied", 7)), epoch: before },
+      { ...answered("bob", outcome("tag", "conflict")), epoch: before },
+    );
+    return end;
+  }
+
+  test("an edit was kept by the backup, lost with it or decided again", () => {
+    expect(check(restored())).toEqual([]);
+    expect(across(restored())).toEqual({
+      applied: 6,
+      "lost with the backup": 1,
+      "ended otherwise": 5,
+      "sent again": 1,
+      "decided again": 1,
+    });
+  });
+
+  const wrong: [string, string, (end: End) => void][] = [
+    [
+      "an edit is gone that nobody acknowledged",
+      "device and server agree on the outcome",
+      (end) => drop(found(end.past).lost, ({ what }) => what === "outcome"),
+    ],
+    [
+      "a late answer of the old epoch counts in the new one",
+      "device and server agree on the outcome",
+      (end) => {
+        editOf(end, "lost").epoch = epoch;
+      },
+    ],
+    [
+      "an edit has an epoch that nobody knows",
+      "device and server agree on the outcome",
+      (end) => {
+        editOf(end, "lost").epoch = "another epoch" as Epoch;
+      },
+    ],
+    [
+      "a lost edit is not on its device any more",
+      "no edit is lost",
+      (end) => drop(annOf(end).edits, ({ id }) => id === "lost"),
+    ],
+    [
+      "the server had stored another value of a lost edit",
+      "no edit is lost",
+      (end) => {
+        found(found(end.past).lost.find(({ what }) => what === "write")).value = '"Another"';
+      },
+    ],
+    [
+      "an edit that the backup has got two answers",
+      "a command is decided once",
+      (end) => end.wire.push({ ...answered("ann", outcome("second", "conflict")), epoch: before }),
+    ],
+    [
+      "a device keeps the copy of the old epoch",
+      "a copy ends at the head",
+      (end) => {
+        found(annOf(end).copies[0]).epoch = before;
+      },
+    ],
+    [
+      "a request names an epoch that never was",
+      "a request names the epoch",
+      (end) => end.wire.push({ ...answered("ann"), epoch: "another epoch" as Epoch }),
+    ],
+  ];
+
+  test.each(wrong)("%s", (_, rule, breaks) => {
+    const end = restored();
+    breaks(end);
+    expect(check(end).map((fault) => fault.rule)).toContain(rule);
+  });
 });

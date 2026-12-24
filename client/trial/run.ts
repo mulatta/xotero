@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
-import { build } from "vite";
+import { build, type Plugin } from "vite";
 import type {
   Command,
   CommandBatch,
@@ -23,12 +23,12 @@ import type {
   Tokens,
 } from "../src/api/generated.ts";
 import type { Draft, Many } from "../src/core/command.ts";
-import { check, type End, type Fault, isExpected } from "./check.ts";
+import { across, check, type End, type Fault, isExpected } from "./check.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import type { Trial } from "./page.ts";
-import { type Chance, chances, openFiles, openProxy } from "./proxy.ts";
+import { type Chance, chances, openFiles, openProxy, type Proxy } from "./proxy.ts";
 
-interface Tab {
+export interface Tab {
   goto(url: string): Promise<unknown>;
   evaluate<R, A>(work: (given: A) => R, given: A): Promise<Awaited<R>>;
   waitForFunction(work: () => boolean): Promise<unknown>;
@@ -50,6 +50,7 @@ const { values: given } = parseArgs({
     browser: { type: "string", default: "chromium" },
     seed: { type: "string", multiple: true, default: ["1"] },
     variant: { type: "string", default: "none" },
+    scenario: { type: "string", default: "faults" },
     seconds: { type: "string", default: "60" },
     out: { type: "string" },
   },
@@ -61,6 +62,7 @@ const variants: Record<string, string | null> = {
   none: null,
   "forgets outcomes": "a command is decided once",
   "checks no base": "no write replaces an unseen value",
+  "keeps the old epoch": "a copy equals the server",
 };
 const expected = variants[given.variant];
 if (expected === undefined) {
@@ -81,27 +83,31 @@ const run = promisify(execFile);
 const password = "correct horse battery";
 const work = mkdtempSync(join(tmpdir(), "trial-"));
 const pages = join(work, "pages");
-await build({
-  root: import.meta.dirname,
-  configFile: false,
-  logLevel: "warn",
-  build: {
-    outDir: pages,
-    emptyOutDir: true,
-    target: "esnext",
-    modulePreload: false,
-    rollupOptions: {
-      input: join(import.meta.dirname, "page.ts"),
-      output: { entryFileNames: "page.js" },
+async function bundle(outDir: string, plugins: () => Plugin[] = () => []): Promise<void> {
+  await build({
+    root: import.meta.dirname,
+    configFile: false,
+    logLevel: "warn",
+    plugins: plugins(),
+    build: {
+      outDir,
+      emptyOutDir: true,
+      target: "esnext",
+      modulePreload: false,
+      rollupOptions: {
+        input: join(import.meta.dirname, "page.ts"),
+        output: { entryFileNames: "page.js" },
+      },
     },
-  },
-  base: "./",
-  worker: { format: "es" },
-});
-writeFileSync(
-  join(pages, "index.html"),
-  '<!doctype html><title>trial</title><script type="module" src="page.js"></script>',
-);
+    base: "./",
+    worker: { format: "es", plugins },
+  });
+  writeFileSync(
+    join(outDir, "index.html"),
+    '<!doctype html><title>trial</title><script type="module" src="page.js"></script>',
+  );
+}
+await bundle(pages);
 
 function childrenOf(parent: number): number[] {
   return readdirSync("/proc")
@@ -233,12 +239,12 @@ select json_build_object(
 
 const devices = ["d1", "d2", "d3"] as const;
 const unremembered = "d4";
-type DeviceName = (typeof devices)[number] | typeof unremembered;
+export type DeviceName = (typeof devices)[number] | typeof unremembered;
 const userOf = (device: DeviceName) => (device === "d3" ? "bob" : "ann");
 const aheadDevice: DeviceName = "d2";
 const day = 86_400_000;
 
-interface Device {
+export interface Device {
   name: DeviceName;
   profile: string;
   context: Context | null;
@@ -283,15 +289,73 @@ interface Result {
   counts: Record<string, number>;
 }
 
-async function trial(seed: number, index: number): Promise<Result> {
+type Call = <K extends keyof Trial>(
+  tab: Tab,
+  name: K,
+  ...args: Parameters<Trial[K]>
+) => Promise<Awaited<ReturnType<Trial[K]>>>;
+
+export interface World {
+  readonly seed: number;
+  readonly home: string;
+  readonly pages: string;
+  readonly seconds: number;
+  readonly variant: string;
+  readonly library: LibraryId;
+  readonly server: Service;
+  readonly all: readonly Device[];
+  readonly pool: RecordId[];
+  readonly use: Call;
+  within<T>(ms: number, what: string, answer: Promise<T>): Promise<T>;
+  readonly proxy: Proxy;
+  path: string;
+  readonly bundle: typeof bundle;
+  readonly patient: typeof patient;
+  readonly mint: typeof mint;
+  readonly itemId: typeof itemId;
+  sql(text: string, database?: string): Promise<string>;
+  xotero(...args: string[]): Promise<unknown>;
+  send(commands: Command[]): Promise<Outcomes>;
+  enter(): Promise<void>;
+  tokensOf(name: DeviceName): Promise<Tokens>;
+  accountOf(name: DeviceName): AccountDir;
+  launch(device: Device): Promise<void>;
+  browserOf(device: Device): Promise<Context>;
+  blank(device: Device): Promise<Tab>;
+  openTab(device: Device, at: number): Promise<void>;
+  closeTab(device: Device, at: number): Promise<void>;
+  killBrowser(device: Device): void;
+  killOnceTold(device: Device, down: () => Promise<unknown>): Promise<void>;
+  count(what: string, times?: number): void;
+  note(what: string): void;
+  wrong(rule: string, about: string, detail?: unknown): void;
+}
+
+export interface Scenario {
+  begin(place: {
+    home: string;
+    host: string;
+    start(name: string, command: string, args: string[], env?: object): ChildProcess;
+    service(spawn: () => ChildProcess, ready: () => Promise<unknown>): Service;
+  }): Promise<Record<string, string>>;
+  origin(device: DeviceName, proxy: Proxy): Promise<string>;
+  play(world: World): Promise<Partial<End>>;
+  close(): Promise<void>;
+}
+
+async function trial(
+  seed: number,
+  index: number,
+  scenario: Scenario | null = null,
+): Promise<Result> {
   const home = join(work, String(seed));
   const out = join(given.out ?? work, `${browser}-${given.variant.replaceAll(" ", "-")}-${seed}`);
   mkdirSync(home);
   mkdirSync(out, { recursive: true });
   const began = Date.now();
   const counts: Record<string, number> = {};
-  const count = (what: string) => {
-    counts[what] = (counts[what] ?? 0) + 1;
+  const count = (what: string, times = 1) => {
+    counts[what] = (counts[what] ?? 0) + times;
   };
   const events: string[] = [];
   const note = (what: string) => {
@@ -300,7 +364,7 @@ async function trial(seed: number, index: number): Promise<Result> {
 
   const address = addressOf(index);
   const upstream = `http://${address}`;
-  const env = {
+  const env: Record<string, string | undefined> = {
     PATH: process.env["PATH"],
     NO_COLOR: "1",
     XOTERO_BIND: address,
@@ -312,10 +376,13 @@ async function trial(seed: number, index: number): Promise<Result> {
     XOTERO_S3_ACCESS_KEY: "unused",
     XOTERO_S3_SECRET_KEY: "unused",
   };
-  const start = (name: string, command: string, args: string[]) => {
+  const start = (name: string, command: string, args: string[], more = {}) => {
     const log = openSync(join(out, `${name}.log`), "a");
-    return spawn(command, args, { env, stdio: ["ignore", log, log] });
+    return spawn(command, args, { env: { ...env, ...more }, stdio: ["ignore", log, log] });
   };
+  const [host = ""] = address.split(":");
+  const service = (...how: ConstructorParameters<typeof Service>) => new Service(...how);
+  Object.assign(env, await scenario?.begin({ home, host, start, service }));
   const sql = async (text: string, database = "xotero") => {
     const args = ["--host", home, "--username=postgres", "--dbname", database, "--no-psqlrc"];
     const options = { maxBuffer: 2 ** 30 };
@@ -379,7 +446,7 @@ async function trial(seed: number, index: number): Promise<Result> {
   }
   await server.start();
 
-  const { accessToken: own } = await login("ann");
+  let { accessToken: own } = await login("ann");
   const homeOf = async (username: string) =>
     (await sql(
       `select library_id from personal_libraries p join users u on u.id = p.user_id
@@ -404,7 +471,7 @@ async function trial(seed: number, index: number): Promise<Result> {
     },
     body: JSON.stringify({ role: "member" }),
   });
-  const epoch = (await sql("select epoch from instance")) as End["epoch"];
+  let epoch = (await sql("select epoch from instance")) as End["epoch"];
   const seeded: CommandId[] = [];
   async function send(commands: Command[]): Promise<Outcomes> {
     const batch: CommandBatch = { epoch, commands };
@@ -434,6 +501,8 @@ async function trial(seed: number, index: number): Promise<Result> {
         : null,
   });
   const files = await openFiles(pages);
+  const originOf = async (name: DeviceName) =>
+    scenario === null ? proxy.origin(name) : scenario.origin(name, proxy);
   const told: End["told"] = [];
   const settled: CommandId[] = [];
   const pool: RecordId[] = [];
@@ -495,7 +564,7 @@ async function trial(seed: number, index: number): Promise<Result> {
         errors.push(`${name}: ${text}`);
       }
     });
-    await tab.goto(`${files.origin}${name === aheadDevice ? "/ahead/" : "/"}`);
+    await tab.goto(`${files.origin}${name === aheadDevice ? "/ahead/" : "/"}${world.path}`);
     await tab.waitForFunction(() => window.trial !== undefined);
     return tab;
   }
@@ -509,7 +578,7 @@ async function trial(seed: number, index: number): Promise<Result> {
     const who = device.known
       ? { account: accountOf(name) }
       : { tokens: await patient(() => login(userOf(name), name !== unremembered)) };
-    await use(tab, "open", who, proxy.origin(name));
+    await use(tab, "open", who, await originOf(name));
     device.known = name !== unremembered;
     device.tabs[at] = tab;
     await show(device, at);
@@ -879,6 +948,34 @@ async function trial(seed: number, index: number): Promise<Result> {
     return false;
   }
 
+  const world: World = {
+    ...{
+      seed,
+      home,
+      pages,
+      seconds,
+      variant: given.variant,
+      library,
+      server,
+      all,
+      pool,
+      use,
+      within,
+      proxy,
+    },
+    path: "",
+    ...{ sql, xotero, send, accountOf, launch, openTab, closeTab, killBrowser, killOnceTold },
+    ...{ count, note, bundle, patient, mint, itemId },
+    enter: async () => {
+      ({ accessToken: own } = await login("ann"));
+      epoch = (await sql("select epoch from instance")) as End["epoch"];
+    },
+    tokensOf: (name) => login(userOf(name)),
+    browserOf: launchBrowser,
+    blank: ({ context, name }) => blankTab(context as Context, name),
+    wrong: (rule, about, detail) => found.push({ rule, about, detail }),
+  };
+
   try {
     proxy.slow(aheadDevice, 2);
     faulty = true;
@@ -890,8 +987,8 @@ async function trial(seed: number, index: number): Promise<Result> {
     await Promise.all([withoutBox(), ...all.map(launch)]);
     note("the devices are open");
     proxy.faults = true;
-    const chains = planned().map((chain) => chain());
-    await sleep(seconds * 1000);
+    const chains = scenario === null ? planned().map((chain) => chain()) : [];
+    const more = await (scenario === null ? sleep(seconds * 1000) : scenario.play(world));
     const latest = Date.now() + quietSeconds * 1000;
     while (told.length < seconds && Date.now() < latest) {
       await sleep(500);
@@ -922,6 +1019,7 @@ async function trial(seed: number, index: number): Promise<Result> {
       told,
       settled,
       devices: ends,
+      ...more,
     };
     writeFileSync(join(out, "end.json"), JSON.stringify(end));
     const faults = [...check(end), ...found];
@@ -937,6 +1035,9 @@ async function trial(seed: number, index: number): Promise<Result> {
       count(`edits ${edit.state}${edit.cause === null ? "" : ` ${edit.cause}`}`);
     }
     counts["edits told"] = told.length;
+    if (end.past !== undefined) {
+      Object.assign(counts, across(end));
+    }
     counts["requests of commands"] = proxy.wire.length;
     Object.assign(counts, proxy.counts);
     return { seed, faults, counts };
@@ -948,6 +1049,7 @@ async function trial(seed: number, index: number): Promise<Result> {
     files.close();
     await server.kill();
     await postgres.kill();
+    await scenario?.close();
   }
 }
 
@@ -973,13 +1075,17 @@ function rebased(command: Command, present: Record<string, CommandId>): Command 
   return { ...command, base };
 }
 
+const scenario =
+  given.scenario === "restore" ? (await import("./restore.ts")).restoreScenario : null;
 const broken = (seed: number) => (failure: unknown) => ({
   seed,
   faults: [{ rule: "the trial did its work", about: String(Object(failure).stack ?? failure) }],
   counts: {},
 });
 const results: Result[] = await Promise.all(
-  given.seed.map(Number).map((seed, index) => trial(seed, index).catch(broken(seed))),
+  given.seed
+    .map(Number)
+    .map((seed, index) => trial(seed, index, scenario?.(seed) ?? null).catch(broken(seed))),
 );
 childrenOf(process.pid).forEach(killTree);
 await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
