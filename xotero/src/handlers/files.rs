@@ -88,7 +88,9 @@ pub(crate) async fn ask_upload(
         return Problem::FileTooLarge.at(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let expires = Millis(Millis::clock().0 + i64::from(UPLOAD_POLICY_SECONDS) * 1000);
-    let form = state.storage.sign_upload(&digest, size, expires.moment());
+    let form = state
+        .storage
+        .sign_upload(&state.database, &digest, size, expires.moment());
     let db = state.store.on(Holder::of(&context));
     match store::ask_upload(db, library, &context, route.needs, &digest, size, expires).await {
         Ok(Asked::Missing) => StatusCode::NOT_FOUND.into_response(),

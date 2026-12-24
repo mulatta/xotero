@@ -6,8 +6,8 @@ use serde_json::json;
 
 use crate::restored::COMMAND;
 use crate::support::files::{
-    age, ask, attach, attachment, count, digest, due, finish, issue, queue, uploaded, BODY_SECONDS,
-    FORM_SECONDS, MARGIN_SECONDS,
+    age, ask, attach, attachment, count, digest, due, finish, issue, queue, uploaded, Upload,
+    BODY_SECONDS, FORM_SECONDS, MARGIN_SECONDS,
 };
 use crate::support::process::Process;
 use crate::support::relay::{Act, Relay};
@@ -18,6 +18,7 @@ use crate::support::sync::{alone, digest as record_digest, id, purge, Desk};
 
 const M1: &[u8] = b"the bytes that the model calls m1";
 const GC_TIMEOUT: Duration = Duration::from_secs(60);
+const QUEUED: &str = "queued objects that no file and no upload names";
 
 struct Stage {
     server: Server<'static>,
@@ -96,12 +97,35 @@ impl Stage {
         }
     }
 
+    async fn restarted(self) -> Self {
+        let server = self.server.restart(ServerConfig::new()).await;
+        let server = server.expect("the server starts again");
+        Self {
+            desk: self.desk.on(&server),
+            server,
+            relay: self.relay,
+        }
+    }
+
+    async fn swept(&self, late: &Upload) {
+        let finished = finish(&self.desk, &late.id).await;
+        assert_eq!(finished.status, StatusCode::NOT_FOUND, "{finished:?}");
+        assert!(self.collected(0).await.contains(QUEUED));
+        assert_eq!(self.queue(), "queued");
+        assert!(self.stored().await, "a queued key waits");
+        assert!(!self.collected(0).await.contains(QUEUED));
+        due(&self.server, M1);
+        self.collected(0).await;
+        assert!(!self.stored().await);
+        assert_eq!(self.queue(), "");
+    }
+
     fn collect(&self) -> Process {
         self.server.collect(&self.relay)
     }
 
-    async fn collected(&self, code: i32) {
-        ended(self.collect(), code).await;
+    async fn collected(&self, code: i32) -> String {
+        ended(self.collect(), code).await
     }
 
     async fn retry_later(&self) {
@@ -157,12 +181,13 @@ async fn asks_to_wait(stopped: &Stopped<'_>) {
     assert_eq!(stopped.sql("select epoch from instance"), before);
 }
 
-async fn ended(mut collector: Process, code: i32) {
+async fn ended(mut collector: Process, code: i32) -> String {
     let status = collector
         .wait(GC_TIMEOUT)
         .await
         .unwrap_or_else(|| panic!("the collector still runs:\n{}", collector.log()));
     assert_eq!(status.code(), Some(code), "{}", collector.log());
+    collector.log()
 }
 
 #[tokio::test]
@@ -497,6 +522,147 @@ pub async fn one_object_goes_only_when_no_library_names_it() {
         assert_eq!(relay.deletes(&key), usize::from(!left));
         assert_eq!(queue(&shared.server, M1), "");
     }
+}
+
+#[tokio::test]
+pub async fn post_after_deletion() {
+    let stage = Stage::new().await;
+    let u1 = issue(&stage.desk, M1).await;
+    let halted = u1.begin(M1);
+    age(
+        &stage.server,
+        M1,
+        FORM_SECONDS + BODY_SECONDS + MARGIN_SECONDS,
+    );
+    let stage = stage.restarted().await;
+    assert_eq!(count(&stage.server, "uploads", M1), "0");
+    due(&stage.server, M1);
+    stage.collected(0).await;
+    assert_eq!(stage.relay.deletes(&digest(M1)), 1);
+    assert_eq!(stage.queue(), "");
+
+    assert_eq!(halted.end(), StatusCode::CREATED);
+    assert!(stage.stored().await);
+    stage.swept(&u1).await;
+}
+
+#[tokio::test]
+pub async fn post_after_restore() {
+    let stage = Stage::new().await;
+    let dump = stage.server.backup();
+    let u1 = issue(&stage.desk, M1).await;
+    let halted = u1.begin(M1);
+
+    let stage = stage.restored(&dump).await;
+    assert_eq!(stage.queue(), "");
+    assert_eq!(halted.end(), StatusCode::CREATED);
+    assert!(stage.stored().await);
+    stage.swept(&u1).await;
+}
+
+#[tokio::test]
+async fn the_object_of_an_open_upload_is_not_queued() {
+    let stage = Stage::new().await;
+    let a1 = attachment(&stage.desk).await;
+    let u1 = issue(&stage.desk, M1).await;
+    assert_eq!(u1.post(M1).await, StatusCode::CREATED);
+    stage.collected(0).await;
+    assert_eq!(stage.queue(), "");
+    assert_eq!(finish(&stage.desk, &u1.id).await.status, StatusCode::OK);
+    stage.attached(&a1).await;
+    stage.files_name_stored_objects().await;
+}
+
+#[tokio::test]
+async fn an_object_that_came_back_for_a_file_marked_missing_is_not_queued() {
+    let stage = Stage::new().await;
+    stage.registered().await;
+    stage.server.sql("update files set missing = true");
+    stage.collected(0).await;
+    assert_eq!(stage.queue(), "");
+}
+
+#[tokio::test]
+async fn the_objects_of_another_database_are_not_queued() {
+    let stage = Stage::new().await;
+    let u1 = issue(&stage.desk, M1).await;
+    assert_eq!(u1.post(M1).await, StatusCode::CREATED);
+    let other = b"an object that no form names";
+    stage.server.bucket().put(&digest(other), other).await;
+    stage.server.sql("delete from uploads");
+    stage
+        .server
+        .sql("update instance set id = gen_random_uuid()");
+    let stage = stage.restarted().await;
+    stage.collected(0).await;
+    assert_eq!(stage.queue(), "");
+    assert_eq!(queue(&stage.server, other), "");
+}
+
+#[tokio::test]
+async fn a_bucket_without_the_mark_of_this_database_queues_nothing() {
+    let other = json!({"database": id(), "number": 1_000_000, "served_ms": 1}).to_string();
+    for mark in [None, Some(other)] {
+        let stage = Stage::new().await;
+        let dump = stage.server.backup();
+        stage.registered().await;
+        let stopped = stage.server.stop().await;
+        stopped.restore(&dump);
+        let bucket = stopped.bucket();
+        match &mark {
+            None => bucket.delete(crate::bucket_mark::MARK).await,
+            Some(mark) => bucket.put(crate::bucket_mark::MARK, mark.as_bytes()).await,
+        }
+        let run = stopped.run(&["maintenance", "gc", "--once"]).await;
+        assert_eq!(run.status.code(), Some(0), "{}", run.log);
+        assert_eq!(stopped.sql("select count(*) from blob_retirements"), "0");
+    }
+}
+
+#[tokio::test]
+async fn a_late_object_behind_a_full_page_of_the_listing_is_queued() {
+    let stage = Stage::new().await;
+    let u1 = issue(&stage.desk, M1).await;
+    assert_eq!(u1.post(M1).await, StatusCode::CREATED);
+    stage.server.sql("delete from uploads");
+    let mut puts = tokio::task::JoinSet::new();
+    for first in 0..10 {
+        let bucket = stage.server.bucket();
+        puts.spawn(async move {
+            for number in 0..100 {
+                bucket
+                    .put(&format!("{:064x}", first * 100 + number), b"x")
+                    .await;
+            }
+        });
+    }
+    puts.join_all().await;
+    stage.collected(0).await;
+    assert_eq!(stage.queue(), "queued");
+    assert_eq!(
+        stage.server.sql("select count(*) from blob_retirements"),
+        "1"
+    );
+}
+
+#[tokio::test]
+async fn a_collector_that_cannot_look_for_late_objects_fails() {
+    let stage = Stage::new().await;
+    stage.relay.break_method("GET");
+    stage.collected(1).await;
+}
+
+#[tokio::test]
+async fn a_database_that_is_behind_its_bucket_queues_nothing() {
+    let stage = Stage::new().await;
+    let dump = stage.server.backup();
+    stage.registered().await;
+    let stopped = stage.server.stop().await;
+    stopped.restore(&dump);
+    let run = stopped.run(&["maintenance", "gc", "--once"]).await;
+    assert_eq!(run.status.code(), Some(0), "{}", run.log);
+    assert!(run.log.contains("xotero restored"), "{}", run.log);
+    assert_eq!(stopped.sql("select count(*) from blob_retirements"), "0");
 }
 
 #[tokio::test]

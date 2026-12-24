@@ -229,10 +229,14 @@ module attach_test {
     STEPS = { ...NEXT, restores: 1 },
   ).* from "./uploads"
 
+  action land(u: Upload): bool = nondet p = state.posts.filter(x => x.upload == u).oneOf() landPost(p)
+
+  action deleted: bool = nondet r = state.sending.oneOf() answerDeleted(r)
+
   action uploaded(u: Upload): bool =
     authorize(u, "a1", "m1")
       .then(startPost(u))
-      .then(landPost({ upload: u, deadline: state.now + BODY }))
+      .then(land(u))
       .then(finish(u))
 
   run attachLaterTest =
@@ -262,10 +266,35 @@ module attach_test {
       .then(tick)
       .then(tick)
       .then(collect("m1"))
-      .then(nondet r = state.sending.oneOf() answerDeleted(r))
+      .then(deleted)
       .then(restore)
       .expect(state.missing == Set("a1") and filesNameStoredObjects)
       .then(uploaded("u2"))
       .then(attach("a1", "m1"))
       .expect(state.missing == Set() and state.files == Map("a1" -> "m1"))
+
+  run postAfterDeletionTest =
+    init
+      .then(authorize("u1", "a1", "m1"))
+      .then(startPost("u1"))
+      .then(3.reps(_ => tick))
+      .then(cleanupPending("u1"))
+      .then(2.reps(_ => tick))
+      .then(collect("m1"))
+      .then(deleted)
+      .then(land("u1"))
+      .expect(latePostLanded and state.bucket == Set("m1") and state.retirements == Map())
+      .then(sweep("m1"))
+      .expect(state.retirements.keys() == Set("m1") and orphansAreQueued)
+
+  run postAfterRestoreTest =
+    init
+      .then(save)
+      .then(authorize("u1", "a1", "m1"))
+      .then(startPost("u1"))
+      .then(restore)
+      .then(land("u1"))
+      .expect(state.bucket == Set("m1") and state.pending == Map() and state.retirements == Map())
+      .then(sweep("m1"))
+      .expect(state.retirements.keys() == Set("m1") and orphansAreQueued)
 }

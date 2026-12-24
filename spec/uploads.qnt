@@ -33,7 +33,9 @@
 //   file row names.
 // - uploadsKept: no delete removes an object that a pending upload names.
 // - orphansAreQueued: an object that no file row and no pending upload names
-//   has a retirement row.
+//   has a retirement row. It holds where the bucket ends a POST in time.
+// - orphansAreFound: the same, each time that time has passed and after a
+//   restore. It holds where nothing ends a POST.
 // - retryLaterOnlyWhileDeleting: retry later is answered only for a key whose
 //   mark stands.
 //
@@ -56,25 +58,32 @@
 // invariant. It has two uploads, except uploadsNoRecheck, whose
 // counterexample needs three.
 //
-// Not covered: libraries, permissions, preconditions on the file version,
-// MD5 collisions, the PDF delta path, and time that passes between the commit
-// of the mark and the send of the delete.
+// In the next generation a POST can land at any later time, also after a
+// restore. Only the server ends an upload: Finish is refused once the upload
+// is over. An object that lands after that is an orphan without a retirement
+// row. The collector sweeps the bucket and queues it. A sweep is due work, so
+// it runs before time passes again.
+//
+// Not covered: libraries, objects that another database wrote, permissions,
+// preconditions on the file version, MD5 collisions, the PDF delta path, and
+// time that passes between the commit of the mark and the send of the delete.
 //
 // Update this model, and run checks.<system>.quint, before changing how
 // xotero names, registers, cleans up or retires stored objects.
 module steps {
   // The next generation of the protocol, docs/adr/1004 and 1008. The first
-  // field turns it on. Each other one is a rule that a variant drops.
+  // field turns it on, and with it the assumption that nothing ends a POST
+  // before time does. Each other one is a rule that a variant drops.
   type Next = {
     attach: bool,
     finishedCounts: bool,
     looksAtAttach: bool,
     restores: int,
     waitsForDeletes: bool,
-    waitsForForms: bool,
     dropsUploads: bool,
     marksMissing: bool,
     queuesUnnamed: bool,
+    sweeps: bool,
   }
   pure val NOW: Next = {
     attach: false,
@@ -82,12 +91,12 @@ module steps {
     looksAtAttach: true,
     restores: 0,
     waitsForDeletes: true,
-    waitsForForms: true,
     dropsUploads: true,
     marksMissing: true,
     queuesUnnamed: true,
+    sweeps: false,
   }
-  pure val NEXT: Next = { ...NOW, attach: true }
+  pure val NEXT: Next = { ...NOW, attach: true, sweeps: true }
 }
 
 module uploads {
@@ -163,6 +172,7 @@ module uploads {
     | AnswerLost
     | StaleDeletion
     | DeletionDropped
+    | Sweep
     | Finish
     | Present
     | Attachment
@@ -212,9 +222,11 @@ module uploads {
 
   pure def orphan(s: State, k: Md5): bool = and {
     s.bucket.contains(k),
-    not(fileNames(s, k)),
-    not(pendingNames(s, k, Set())),
+    not(s.files.keys().exists(a => s.files.get(a) == k)),
+    not(s.pending.keys().exists(u => s.pending.get(u).md5 == k)),
   }
+
+  pure def unqueued(s: State, k: Md5): bool = orphan(s, k) and not(s.retirements.keys().contains(k))
 
   pure def inState(s: State, k: Md5, st: RetirementState): bool =
     s.retirements.keys().contains(k) and s.retirements.get(k).state == st
@@ -265,6 +277,7 @@ module uploads {
     s.posts.exists(p => p.deadline <= s.now),
     s.deletions.exists(d => d.deadline <= s.now),
     MD5S.exists(k => collectable(s, k)),
+    STEPS.sweeps and MD5S.exists(k => unqueued(s, k)),
     s.pending.keys().exists(u => s.now >= cutoff(s.pending.get(u))),
   }
 
@@ -347,12 +360,14 @@ module uploads {
     answerExists({ ...state, lookups: withoutLookup(state.lookups, u) }, u, r.att, r.md5),
   }
 
+  pure def ends(now: int): int = if (STEPS.attach) MAX_TIME + 1 else now + BODY
+
   action startPost(u: Upload): bool = all {
     state.policies.keys().contains(u),
     state.now < state.policies.get(u).expires,
     not(state.posts.exists(p => p.upload == u)),
     apply(
-      { ...state, posts: state.posts.union(Set({ upload: u, deadline: state.now + BODY })) },
+      { ...state, posts: state.posts.union(Set({ upload: u, deadline: ends(state.now) })) },
       note(PostStarted, state.policies.get(u).md5),
     ),
   }
@@ -425,10 +440,6 @@ module uploads {
   action restore = all {
     state.backup != Set(),
     STEPS.waitsForDeletes implies (state.sending == Set() and state.deletions == Set()),
-    STEPS.waitsForForms implies and {
-      state.posts == Set(),
-      state.policies.keys().forall(u => state.policies.get(u).expires <= state.now),
-    },
     nondet old = state.backup.oneOf()
     val lost = old.files.keys().filter(a => not(state.bucket.contains(old.files.get(a))))
     val named = old.files.keys().exclude(lost).map(a => old.files.get(a))
@@ -534,6 +545,12 @@ module uploads {
     },
   }
 
+  action sweep(k: Md5): bool = all {
+    STEPS.sweeps,
+    unqueued(state, k),
+    apply(retire(state, k), note(Sweep, k)),
+  }
+
   pure def settle(s: State, r: Sending, deleted: bool): State = {
     val k = r.md5
     val own = not(TOKEN) or (inState(s, k, Deleting) and s.retirements.get(k).mark == r.mark)
@@ -595,6 +612,7 @@ module uploads {
       removeFile(a),
       scan(k),
       collect(k),
+      sweep(k),
     },
     all {
       state.posts != Set(),
@@ -613,7 +631,8 @@ module uploads {
   )
   val registrationsKept = not(history.lostRegistration)
   val uploadsKept = not(history.lostUpload)
-  val orphansAreQueued = MD5S.forall(k => orphan(state, k) implies state.retirements.keys().contains(k))
+  val orphansAreQueued = MD5S.forall(k => not(unqueued(state, k)))
+  val orphansAreFound = (event.kind == Tick or event.kind == Restore) implies orphansAreQueued
   val retryLaterOnlyWhileDeleting =
     event.kind == RetryLater implies inState(state, event.md5, Deleting)
 
@@ -660,6 +679,8 @@ module uploads {
   val reuploadIssued = event.kind == Reupload
   val attached = event.kind == Attachment
   val attachedAfterForm = event.kind == Attachment and state.policies.keys().forall(u => state.policies.get(u).expires < state.now)
+  val latePostSwept = event.kind == Sweep
+  val postOutlivedRestore = event.kind == PostLanded and state.restored > 0 and event.late
   val fileMissing = event.kind == FileMissing
   val markedMissing = state.missing != Set()
   val healed = event.kind == Attachment and state.restored > 0
@@ -1026,7 +1047,7 @@ module uploadsRestoreOverDeletes {
   ).*
 }
 
-module uploadsRestoreOverForms {
+module uploadsNoSweep {
   import steps.*
   import uploads(
     EXISTS_BY_HEAD = false,
@@ -1042,7 +1063,7 @@ module uploadsRestoreOverForms {
     RUNS = 1,
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
-    STEPS = { ...NEXT, restores: 1, waitsForForms: false },
+    STEPS = { ...NEXT, sweeps: false },
   ).*
 }
 

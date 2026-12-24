@@ -12,6 +12,7 @@ mod handle;
 mod identity;
 mod invitations;
 mod keys;
+mod late;
 mod libraries;
 mod listing;
 mod restored;
@@ -26,7 +27,7 @@ pub use auth::{
 };
 #[cfg(test)]
 pub use auth::{CopyOrder, ListedSession};
-pub use bucket_mark::{begin_epoch, position, MarkKeeper};
+pub use bucket_mark::{begin_epoch, position, Fault, MarkKeeper};
 pub use caller::AdminDenial;
 pub use files::{
     ask_upload, finish_upload, held_file, pending_upload, put_text, search_text, Asked, Found,
@@ -40,6 +41,7 @@ pub use identity::{
 };
 pub use invitations::{accept_invitation, invitation_open, invite};
 pub use keys::{admin_key_guard, deny_key, key_guard, own_key_guard, KeyRecord};
+pub use late::{queue_late_objects, Looked};
 pub use libraries::{each_library, library_access};
 pub use listing::Listing;
 pub use restored::{

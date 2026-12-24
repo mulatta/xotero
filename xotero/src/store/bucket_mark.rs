@@ -31,7 +31,7 @@ pub struct MarkKeeper {
     state: State,
 }
 
-enum Fault {
+pub enum Fault {
     Database(sqlx::Error),
     Bucket(S3Error),
 }

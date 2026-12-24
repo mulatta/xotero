@@ -470,7 +470,7 @@ async fn every_object_without_a_row_is_queued_and_the_mark_and_foreign_objects_s
     let stopped = server.stop().await;
     let mut orphans: Vec<String> = Vec::new();
     let mut puts = tokio::task::JoinSet::new();
-    for number in 0..300 {
+    for number in 0..1_100 {
         let bytes = format!("orphan {number}").into_bytes();
         orphans.push(digest(&bytes));
         let bucket = stopped.bucket();

@@ -14,7 +14,7 @@ use crate::sync::parse::COMMANDS;
 use crate::sync::schema::{self, Form, CREATOR_ROLES, ITEM_TYPES};
 use crate::translation::client::Format;
 use crate::translation::zotero::{self, Refusal};
-use crate::{limits, store};
+use crate::{limits, s3, store};
 
 const RECORD: &str = "0193a1b2-0000-7000-8000-000000000001";
 const OTHER: &str = "0193a1b2-0000-7000-8000-000000000002";
@@ -684,6 +684,10 @@ fn limits() -> String {
         ("nameBytes", limits::MAX_NAME as i64),
         ("contentTypeBytes", limits::MAX_CONTENT_TYPE as i64),
         ("fileBytes", limits::MAX_FILE as i64),
+        (
+            "uploadMillis",
+            i64::from(s3::UPLOAD_POLICY_SECONDS + s3::UPLOAD_BODY_SECONDS) * 1000,
+        ),
         ("pageEntries", limits::PAGE_ENTRIES as i64),
         ("pageBytes", limits::PAGE_BYTES as i64),
         ("largeTextBytes", limits::LARGE_TEXT as i64),

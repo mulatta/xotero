@@ -393,13 +393,34 @@ async fn run(command: Command) {
         let storage = s3::Storage::new(&config.s3).expect("init object storage");
         let store = store::Store::new(pool);
         let collector = store.on(store::Holder::Collector);
-        match store::collect_retired_blobs(collector, &storage, config.upload_timeout).await {
-            Ok(true) => {}
-            Ok(false) => std::process::exit(1),
-            Err(error) => {
-                tracing::error!(%error, "collect retired blobs");
-                std::process::exit(1);
+        let collected =
+            store::collect_retired_blobs(collector, &storage, config.upload_timeout).await;
+        if let Err(error) = &collected {
+            tracing::error!(%error, "collect retired blobs");
+        }
+        let looked = store::queue_late_objects(collector, &storage).await;
+        match &looked {
+            Ok(store::Looked::Queued(0)) => {}
+            Ok(store::Looked::Queued(objects)) => {
+                tracing::info!(objects, "queued objects that no file and no upload names");
             }
+            Ok(store::Looked::Behind(behind)) => {
+                tracing::warn!(%behind, "did not look for late uploads");
+            }
+            Ok(store::Looked::Unmarked) => {
+                tracing::warn!(
+                    "did not look for late uploads, because the bucket has no mark of this database"
+                );
+            }
+            Err(store::Fault::Database(error)) => {
+                tracing::error!(%error, "look for late uploads in the database");
+            }
+            Err(store::Fault::Bucket(error)) => {
+                tracing::error!(%error, "look for late uploads in the bucket");
+            }
+        }
+        if !matches!(collected, Ok(true)) || looked.is_err() {
+            std::process::exit(1);
         }
         return;
     }
@@ -423,6 +444,13 @@ async fn run(command: Command) {
     }
     let config = Arc::new(Config::from_env());
     let storage = Arc::new(s3::Storage::new(&config.s3).expect("init object storage"));
+    let database = match store::position(&mut startup).await {
+        Ok(position) => position.database.into(),
+        Err(error) => {
+            tracing::error!(%error, "read the id of the database");
+            std::process::exit(1);
+        }
+    };
     let pool = config
         .database_pool
         .connect(&config.database_url)
@@ -448,6 +476,7 @@ async fn run(command: Command) {
             config.translation.timeout,
         )),
         config,
+        database,
         admission: Arc::new(http::admission::Admission::new(
             pool.options().get_acquire_timeout(),
         )),

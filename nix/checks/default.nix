@@ -59,7 +59,7 @@
       --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/DeleteMarkTwoKeys-tlc.log" 2>&1 \
       || { cat "$out/DeleteMarkTwoKeys-tlc.log"; exit 1; }
     instance uploads uploadsAttachRestore
-    quint verify uploads.qnt --main uploadsAttachRestore --invariants $invariants \
+    quint verify uploads.qnt --main uploadsAttachRestore --invariants ''${invariants/orphansAreQueued/orphansAreFound} \
       --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/AttachRestore-tlc.log" 2>&1 \
       || { cat "$out/AttachRestore-tlc.log"; exit 1; }
     # quint exits 1 for a parse error too, so match the failure itself.
@@ -82,10 +82,10 @@
     FinishedIgnored filesNameStoredObjects
     TrustPresent filesNameStoredObjects
     RestoreOverDeletes registrationsKept
-    RestoreOverForms orphansAreQueued
+    NoSweep orphansAreFound
     RestoreKeepsUploads filesNameStoredObjects
     RestoreTrustsFiles filesNameStoredObjects
-    RestoreForgetsObjects orphansAreQueued
+    RestoreForgetsObjects orphansAreFound
     EOF
     cd "$specs"
     witnesses="decidedOnce decidedOnLastDay decidedAhead forgottenAndAsked clockWentBack decisionLost"

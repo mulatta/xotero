@@ -1,3 +1,5 @@
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::time::Duration;
 
 use reqwest::{Method, StatusCode};
@@ -74,7 +76,6 @@ impl Upload {
     }
 
     pub fn body(&self, bytes: &[u8]) -> Vec<u8> {
-        use std::io::Write;
         let mut form = Vec::new();
         for (name, value) in &self.fields {
             write!(form, "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").expect("a field");
@@ -98,6 +99,44 @@ impl Upload {
             .await
             .expect("post to the bucket")
             .status()
+    }
+}
+
+pub struct Halted {
+    socket: TcpStream,
+    rest: Vec<u8>,
+}
+
+impl Upload {
+    pub fn begin(&self, bytes: &[u8]) -> Halted {
+        let url = reqwest::Url::parse(&self.url).expect("the address of the bucket");
+        let mut body = self.body(bytes);
+        let head = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: multipart/form-data; \
+             boundary={BOUNDARY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            url.path(),
+            url.authority(),
+            body.len()
+        );
+        let end = format!("\r\n--{BOUNDARY}--\r\n").len();
+        let rest = body.split_off(body.len() - end - bytes.len() / 2);
+        let mut socket = TcpStream::connect(url.authority()).expect("connect to the bucket");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .expect("a read timeout");
+        socket.write_all(head.as_bytes()).expect("the head");
+        socket.write_all(&body).expect("the first half of the form");
+        Halted { socket, rest }
+    }
+}
+
+impl Halted {
+    pub fn end(mut self) -> StatusCode {
+        self.socket.write_all(&self.rest).expect("the rest");
+        let mut answer = String::new();
+        self.socket.read_to_string(&mut answer).expect("an answer");
+        let status = answer.split_ascii_whitespace().nth(1).expect("a status");
+        status.parse().expect("a known status")
     }
 }
 

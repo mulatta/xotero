@@ -21,6 +21,7 @@ pub const DELETE_MARGIN_SECONDS: u32 =
     BUCKET_LOCK_WAIT_SECONDS + BUCKET_DRIVE_OPERATION_SECONDS + CLOCK_DIFFERENCE_SECONDS;
 const ERROR_DOCUMENT_BYTES: usize = 8192;
 const CHECKSUM: &str = "x-amz-checksum-sha256";
+const DATABASE: &str = "x-amz-meta-xotero-database";
 const BUCKET_MARK: &str = "xotero-mark";
 const BUCKET_MARK_WAIT: Duration = Duration::from_secs(5);
 const READ_STALL: Duration = Duration::from_secs(60);
@@ -28,6 +29,7 @@ const REQUEST_WAIT: Duration = Duration::from_secs(60);
 const REQUEST_URL_SECONDS: u32 = 900;
 const RETRY_AFTER: Duration = Duration::from_secs(1);
 pub const PAGE: usize = 256;
+const LISTED: usize = 1000;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct BucketMark {
@@ -252,13 +254,20 @@ impl Storage {
         self.objects(None, 1).await.is_ok()
     }
 
-    pub fn sign_upload(&self, digest: &Digest, size: u32, expires: OffsetDateTime) -> Form {
+    pub fn sign_upload(
+        &self,
+        database: &str,
+        digest: &Digest,
+        size: u32,
+        expires: OffsetDateTime,
+    ) -> Form {
         let checksum = digest.base64();
         let fields = [
             ("bucket", self.name.as_str()),
             ("key", digest.key()),
             ("success_action_status", "201"),
             (CHECKSUM, &checksum),
+            (DATABASE, database),
         ];
         let now = OffsetDateTime::now_utc();
         Form {
@@ -269,6 +278,18 @@ impl Storage {
 
     pub async fn holds(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
         Ok(self.head(digest, size).await? == Head::Same)
+    }
+
+    pub async fn holds_from(&self, database: &str, digest: &Digest) -> Result<bool, S3Error> {
+        let answer = self.read(Method::HEAD, digest.key(), &[], &[]).await?;
+        match answer.status().as_u16() {
+            200 => Ok(answer
+                .headers()
+                .get(DATABASE)
+                .is_some_and(|named| named.as_bytes() == database.as_bytes())),
+            404 => Ok(false),
+            status => Err(S3Error::status(status, "the head of an object")),
+        }
     }
 
     pub async fn holds_after_a_restore(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
@@ -318,7 +339,7 @@ impl Storage {
     }
 
     pub async fn list(&self, token: Option<String>) -> Result<Listed, S3Error> {
-        let page = self.objects(token.as_deref(), PAGE).await?;
+        let page = self.objects(token.as_deref(), LISTED).await?;
         let next = page.next_continuation_token.filter(|_| page.is_truncated);
         if page.is_truncated && (next.is_none() || next == token) {
             return Err(S3Error("a truncated listing has no new token".into()));
@@ -879,7 +900,7 @@ mod tests {
             ("s3.test", true, "https://s3.test/zotero"),
         ] {
             let storage = storage(endpoint, path_style);
-            let form = storage.sign_upload(&digest, 1, OffsetDateTime::now_utc());
+            let form = storage.sign_upload("d", &digest, 1, OffsetDateTime::now_utc());
             assert_eq!(form.url, address);
             let url = storage.sign_download(digest.key(), "application/pdf");
             let object = format!("{address}/{}?", digest.key());

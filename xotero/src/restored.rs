@@ -167,8 +167,9 @@ fn late_uploads(answers: &Answers, served_ms: Option<i64>, now_ms: i64) -> Resul
         return Ok(());
     };
     let warning = format!(
-        "A server worked with this bucket until {}. An upload that it allowed can still arrive \
-         until {}, and nothing would delete it. Wait until then, unless this bucket is a copy.",
+        "A server worked with this bucket until {}. Wait until {}, unless this bucket is a copy. \
+         Until then a delete of its collector can still remove an object that this command has \
+         seen, and an upload that it allowed can still arrive.",
         utc(until - LATE_MS),
         utc(until)
     );

@@ -24,10 +24,13 @@ pub const RULES: &[(&str, Tests)] = &[
     ),
     ("looksAtAttach", &[traces::present_reserves_nothing]),
     ("waitsForDeletes", &[traces::restore_waits_for_deletes]),
-    ("waitsForForms", &[traces::restore_waits_for_forms]),
     ("dropsUploads", &[traces::restore_drops_uploads]),
     ("marksMissing", &[traces::restore_marks_missing]),
     ("queuesUnnamed", &[traces::restore_queues_unnamed]),
+    (
+        "sweeps",
+        &[traces::post_after_deletion, traces::post_after_restore],
+    ),
 ];
 
 pub const TRACES: &[(&str, Tests)] = &[
@@ -51,6 +54,8 @@ pub const TRACES: &[(&str, Tests)] = &[
         &[traces::present_reserves_nothing],
     ),
     ("restoreMarksMissingTest", &[traces::restore_marks_missing]),
+    ("postAfterDeletionTest", &[traces::post_after_deletion]),
+    ("postAfterRestoreTest", &[traces::post_after_restore]),
 ];
 
 const SPEC: &str = include_str!("../../spec/uploads.qnt");

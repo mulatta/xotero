@@ -22,6 +22,7 @@ use crate::s3;
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) config: Arc<Config>,
+    pub(crate) database: Arc<str>,
     pub(crate) store: crate::store::Store,
     pub(crate) admission: Arc<crate::http::admission::Admission>,
     pub(crate) storage: Arc<s3::Storage>,
@@ -249,6 +250,7 @@ mod body_tests {
                 pool.options().get_acquire_timeout(),
             )),
             config: Arc::new(config),
+            database: "d".into(),
             store: crate::store::Store::new(pool),
             storage: Arc::new(s3::Storage::new(&storage_config).unwrap()),
             translation: Arc::new(crate::translation::client::Translation::new(
