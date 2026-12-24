@@ -9,6 +9,19 @@ export class Killed extends Error {
   override name = "Killed";
 }
 
+function statementsOf(sql: string): string[] {
+  const whole: string[] = [];
+  let begun = "";
+  for (const part of sql.split(/(?<=;)/)) {
+    begun += part;
+    if (sqlite.capi.sqlite3_complete(begun)) {
+      whole.push(begun);
+      begun = "";
+    }
+  }
+  return begun.trim() === "" ? whole : [...whole, begun];
+}
+
 export interface TestDriver extends Driver {
   readonly prepared: ReadonlySet<string>;
   killAfter(statements: number): void;
@@ -45,7 +58,11 @@ function owned(driver: Driver): TestDriver {
       die();
       return owned(driver);
     },
-    exec: (sql) => alive(() => driver.exec(sql)),
+    exec: (sql) => {
+      for (const statement of statementsOf(sql)) {
+        alive(() => driver.exec(statement));
+      }
+    },
     prepare: (sql) => {
       prepared.add(sql);
       const statement = driver.prepare(sql);

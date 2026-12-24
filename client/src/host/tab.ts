@@ -11,6 +11,7 @@ import type {
   Asks,
   At,
   Attached,
+  Build,
   Message,
   Order,
   Refused,
@@ -83,14 +84,14 @@ export async function open(
   origin: string,
 ): Promise<Client> {
   const tab = crypto.randomUUID();
-  const build = { name: import.meta.url, began: performance.timeOrigin };
+  const page = { name: import.meta.url, began: performance.timeOrigin };
   const worker = new Worker(new URL("./owner.ts", import.meta.url), { type: "module" });
   const order = (given: Order) => worker.postMessage(given);
   const ready = Promise.withResolvers<Extract<Word, { is: "ready" }>>();
   const ended = Promise.withResolvers<void>();
   const pending = new Map<string, Pending>();
   const watched = new Set<Watched>();
-  let channel: BroadcastChannel | null = null;
+  let line: { readonly channel: BroadcastChannel; readonly build: Build } | null = null;
   let life: Life | null = null;
   let heard: At = { term: 0, count: 0 };
   let over: Over | null = null;
@@ -113,8 +114,8 @@ export async function open(
     window.removeEventListener("visibilitychange", look);
     window.removeEventListener("online", look);
     window.removeEventListener("offline", look);
-    channel?.close();
-    channel = null;
+    line?.channel.close();
+    line = null;
     order({ do: "close" });
   };
   const finish = (why: Refused) => {
@@ -138,15 +139,15 @@ export async function open(
   };
 
   const request = <D extends Ask["do"]>(what: D, asked: Asks[D]): Promise<Replies[D]> => {
-    if (over !== null || channel === null) {
+    if (over !== null || line === null) {
       return Promise.reject(over ?? new Error("the client is closed"));
     }
-    const line = channel;
+    const { channel, build } = line;
     const id = crypto.randomUUID();
     const ask = { do: what, ...asked } as unknown as Ask;
     const send = () => {
       const message: Message = { is: "asked", id, life, ask, tab, build };
-      line.postMessage(message);
+      channel.postMessage(message);
     };
     const { promise, resolve, reject } = Promise.withResolvers<Replies[D]>();
     pending.set(id, {
@@ -216,7 +217,7 @@ export async function open(
     } catch (failure) {
       one.asking = false;
       one.missed = true;
-      if (channel !== null && over === null) {
+      if (line !== null && over === null) {
         console.error(failure);
       }
       return;
@@ -301,12 +302,12 @@ export async function open(
   window.addEventListener("visibilitychange", look);
   window.addEventListener("online", look);
   window.addEventListener("offline", look);
-  order({ do: "start", start: { who, origin, tab, build }, around: lookAround() });
+  order({ do: "start", start: { who, origin, tab, page }, around: lookAround() });
 
   const found = await ready.promise;
   stored = found.stored;
-  channel = new BroadcastChannel(found.channel);
-  channel.onmessage = hear;
+  line = { channel: new BroadcastChannel(found.channel), build: found.build };
+  line.channel.onmessage = hear;
   const login = (tokens: Tokens, isChecked: boolean) =>
     request("login", { tokens, at: Date.now() as DeviceMs, isChecked });
   const askLibraries = async () => {

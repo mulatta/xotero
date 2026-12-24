@@ -45,6 +45,7 @@ import {
   hex,
   type LocalLibrary,
   type LocalRecord,
+  localLibrary,
   localRecord,
   rankOf,
   type Seq,
@@ -701,6 +702,20 @@ describe("a copy is shown", () => {
       ["applied", 9, false],
       ["waiting", null, true],
     ]);
+  });
+
+  test("after a restore, whatever number the edits of another library have reached", () => {
+    const at = opened();
+    follow(at, feed());
+    at.db.change((tx) => learnLibraries(tx, { epoch: second, libraries: [home(1), team(9)] }));
+    at.db.change((tx) => {
+      const other = known(localLibrary(tx, groupId));
+      applied(tx, own(tx, other, 1, record(tx, other), { title: "Elsewhere" }), 9);
+    });
+    const restored = feed(second);
+    restored.write(1, { purged: false, title: "Here" });
+    take(at, restored.page(0));
+    expect(shownTitles(at.db)).toEqual(["Here"]);
   });
 
   test("with the records that waited to be created before it began", () => {

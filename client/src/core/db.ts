@@ -1,7 +1,7 @@
 import type { Brand } from "../api/brand.ts";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import { type LocalLibrary, type LocalRecord, uuid } from "./ids.ts";
-import { migrate } from "./schema.ts";
+import { migrate, steps } from "./schema.ts";
 
 export type Bind = null | number | string | Uint8Array;
 export type Row = Record<string, Bind>;
@@ -77,9 +77,9 @@ pragma journal_mode = truncate;
 pragma synchronous = full;
 `;
 
-export function openDb(driver: Driver, project: Project): Db {
+export function openDb(driver: Driver, project: Project, to = steps): Db {
   driver.exec(settings);
-  migrate(driver);
+  migrate(driver, to);
 
   const statements = new Map<string, Statement>();
   const prepared = (sql: string): Statement => {

@@ -21,6 +21,7 @@ import {
 } from "../src/core/ids.ts";
 import { add, dismiss, retryAside } from "../src/core/log.ts";
 import { answer } from "../src/core/read.ts";
+import { steps as schemas } from "../src/core/schema.ts";
 import { keepSession } from "../src/core/session.ts";
 import {
   type Call,
@@ -41,6 +42,7 @@ import {
   type WriteRow,
 } from "../src/core/view.ts";
 import { Killed, type TestDriver, testDriver } from "./driver.ts";
+import { next as nextSchema } from "./migrations/next.ts";
 import { groupId, known } from "./rows.ts";
 import {
   alice,
@@ -95,6 +97,7 @@ interface Device {
   readonly unsure: Save[];
   driver: TestDriver;
   db: Db;
+  schema: readonly string[];
   off: number;
   screen: ReadonlyMap<Place, Screen>;
   readonly opened: Map<Place, Screen>;
@@ -308,6 +311,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       unsure: [],
       driver,
       db,
+      schema: schemas,
       off: one([0, 0, 3 * DAY, -3 * DAY]) ?? 0,
       screen: new Map(),
       opened: new Map(),
@@ -330,8 +334,31 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
   const restart = (device: Device) => {
     say(device, "is killed");
     device.driver = device.driver.reopen();
-    device.db = openDb(device.driver, project);
+    device.db = openDb(device.driver, project, device.schema);
     device.memory.clear();
+  };
+
+  const migrate = (device: Device) => {
+    say(device, "is updated and has another schema");
+    met.add("a migration");
+    device.schema = [...schemas, nextSchema];
+    device.memory.clear();
+    for (let isKilled = true; isKilled; ) {
+      device.driver = device.driver.reopen();
+      if (chance(0.7)) {
+        device.driver.killAfter(below(70));
+      }
+      try {
+        device.db = openDb(device.driver, project, device.schema);
+        device.driver.killAfter(Number.POSITIVE_INFINITY);
+        isKilled = false;
+      } catch (failure) {
+        if (!(failure instanceof Killed)) {
+          throw failure;
+        }
+        met.add("a migration that was killed");
+      }
+    }
   };
 
   const risked = <T>(device: Device, work: () => T): T | null => {
@@ -1039,6 +1066,11 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
 
   const update = (device: Device) => {
     const { library, newest, shown } = device.db.look(tablesOf);
+    if (device.schema === schemas && chance(0.3)) {
+      migrate(device);
+      risked(device, () => device.db.change(retryAside));
+      return;
+    }
     restart(device);
     if (newest !== undefined && newest === shown) {
       say(device, "is updated and loads the library again");

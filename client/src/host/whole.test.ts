@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { groupId, homeId } from "../../test/rows.ts";
 import { alice, bob, idAt, type ModelServer, modelServer } from "../../test/server.ts";
 import {
+  account,
+  air,
   disk,
   openTab,
   origin,
@@ -19,6 +21,7 @@ import type { CommandId, LibraryId, RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { Answer, Question } from "../core/read.ts";
 import { DAY } from "../core/time.ts";
+import type { Message } from "./owner.ts";
 
 vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.module);
 
@@ -73,6 +76,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.doUnmock("../core/schema.ts");
+  vi.resetModules();
 });
 
 const tab = async (setup?: Setup) => {
@@ -233,4 +238,126 @@ test("a screen that stays open warns before an edit expires", async () => {
   expect(state()?.oldest).toMatchObject({ daysLeft: 15, soon: false });
   await pass(30_000);
   expect(state()?.oldest).toMatchObject({ daysLeft: 14, soon: true });
+});
+
+describe("an update to another schema", () => {
+  type Schema = typeof import("../core/schema.ts");
+
+  const build = async (name: "older" | "newer", began: number, who: Setup["who"] = { account }) => {
+    vi.doMock("./disk.ts", () => disk.module);
+    if (name === "newer") {
+      vi.doMock("../core/schema.ts", async (original) => {
+        const { next } = await import("../../test/migrations/next.ts");
+        const schema = await original<Schema>();
+        const steps = [...schema.steps, next];
+        const migrate: Schema["migrate"] = (driver) => schema.migrate(driver, steps);
+        return { ...schema, steps, migrate, VERSION: steps.length };
+      });
+    } else {
+      vi.doUnmock("../core/schema.ts");
+    }
+    vi.resetModules();
+    return tab({ who, build: { name, began } });
+  };
+  const schema = () => rowsOf<{ user_version: number }>("pragma user_version")[0]?.user_version;
+  const isSaved = (message: Message) =>
+    message.is === "answered" && Object(message.reply).saved === true;
+
+  test("takes the database from the older tab, and what waited goes out", async () => {
+    const older = await build("older", 1, { tokens: tokens(1) });
+    const { item, cell } = await titled(older, "One");
+    const base = cell()?.base as Base;
+    writeAsBob(item, "From Bob");
+    await older.client.edit(groupId, retitle(item, "Refused", base));
+    await until(() => states().at(-1) === "refused", 90_000);
+    isDown = () => true;
+    const date = { type: "item.set", item, field: "date", value: "2026", base: { version: null } };
+    await older.client.edit(groupId, [date] as unknown as Many<Draft>);
+    expect(schema()).toBe(1);
+    const newer = await build("newer", 2);
+    expect(schema()).toBe(2);
+    expect(older.words).toContainEqual({ is: "old" });
+    expect(await older.client.edit(groupId, retitle(item, "Late", base))).toEqual({
+      saved: false,
+      why: "another build",
+    });
+    expect(states()).toEqual(["applied", "refused", "waiting"]);
+    const kept = watching(newer, { ask: "kept" });
+    await until(() => kept()?.edits.length === 1);
+    expect(kept()?.edits).toMatchObject([{ command: { value: "Refused" }, why: "conflict" }]);
+    isDown = () => false;
+    await until(() => states().at(-1) === "applied", 90_000);
+    expect(server.held(groupId, item, "date")?.value).toBe('"2026"');
+    const record = watching(newer, { ask: "record", library: groupId, record: item });
+    await until(() => Object(record()).cells?.title.value === "From Bob", 90_000);
+  }, 60_000);
+
+  test("answers an edit that the older tab had sent with what became of it", async () => {
+    const older = await build("older", 1, { tokens: tokens(1) });
+    const { item, cell } = await titled(older, "One");
+    const base = cell()?.base as Base;
+    air.drops = isSaved;
+    const stored = older.client.edit(groupId, retitle(item, "Stored", base));
+    await until(() => states().length === 2);
+    air.drops = (message) => message.is === "asked" && message.ask.do === "edit";
+    const { length } = air.heard;
+    const lost = older.client.edit(homeId, create(older.client.newRecord(homeId), "Lost"));
+    const isAsked = (message: Message) => message.is === "asked" && message.ask.do === "edit";
+    await until(() => air.heard.slice(length).some(isAsked));
+    await build("newer", 2);
+    expect(schema()).toBe(2);
+    air.drops = () => false;
+    await pass(2_000);
+    expect(await stored).toMatchObject({ saved: true, fates: [{ fate: "saved" }] });
+    expect(await lost).toEqual({ saved: false, why: "another build" });
+    expect(states()).toHaveLength(2);
+  }, 60_000);
+
+  test("is not undone by a page of the older build that opens later", async () => {
+    const newer = await build("newer", 1, { tokens: tokens(1) });
+    const { item, cell } = await titled(newer, "One");
+    await expect(build("older", 2)).rejects.toMatchObject({ why: "another build" });
+    await pass(6_000);
+    expect(newer.words).not.toContainEqual({ is: "old" });
+    const base = cell()?.base as Base;
+    expect(await newer.client.edit(groupId, retitle(item, "Two", base))).toMatchObject({
+      saved: true,
+    });
+  }, 60_000);
+
+  test("on a full disk changes nothing, and says nothing about an edit of the older tab", async () => {
+    const older = await build("older", 1, { tokens: tokens(1) });
+    const { item, cell } = await titled(older, "One");
+    air.drops = isSaved;
+    let answer: unknown;
+    const stored = older.client
+      .edit(groupId, retitle(item, "Stored", cell()?.base as Base))
+      .then((said) => {
+        answer = said;
+      });
+    await until(() => states().length === 2);
+    disk.full = true;
+    const again = air.heard.findLast(
+      (message) => message.is === "asked" && message.ask.do === "edit",
+    );
+    const channel = new BroadcastChannel(`xotero:${account}`);
+    air.drops = (message) => {
+      if (message.is === "failed" && again !== undefined) {
+        channel.postMessage(again);
+      }
+      return isSaved(message);
+    };
+    await expect(build("newer", 2)).rejects.toThrow("disk full");
+    channel.close();
+    air.drops = () => false;
+    await pass(3_000);
+    expect(schema()).toBe(1);
+    expect(answer).toBeUndefined();
+    disk.full = false;
+    await build("newer", 3);
+    await pass(2_000);
+    await stored;
+    expect(answer).toMatchObject({ saved: true });
+    expect(schema()).toBe(2);
+  }, 60_000);
 });

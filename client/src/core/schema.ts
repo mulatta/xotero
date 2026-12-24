@@ -260,7 +260,7 @@ create table search(
 ) strict, without rowid;
 `;
 
-const steps: readonly string[] = [kept + loaded];
+export const steps: readonly string[] = [kept + loaded];
 
 export const VERSION = steps.length;
 
@@ -268,25 +268,31 @@ export class NewerSchema extends Error {
   override name = "NewerSchema";
 }
 
-export function migrate(driver: Driver): void {
+export function migrate(driver: Driver, to = steps): void {
   const at = Number(driver.prepare("pragma user_version").all([])[0]?.["user_version"]);
-  if (at > VERSION) {
-    throw new NewerSchema(`the database has schema ${at}, and this client knows ${VERSION}`);
+  if (at > to.length) {
+    throw new NewerSchema(`the database has schema ${at}, and this client knows ${to.length}`);
   }
-  if (at === VERSION) {
+  if (at === to.length) {
     return;
   }
-  driver.exec("begin immediate");
+  // SQLite ignores this setting inside a transaction, and a step has to drop a table that others refer to.
+  driver.exec("pragma foreign_keys = off");
   try {
-    for (const step of steps.slice(at)) {
+    driver.exec("begin immediate");
+    for (const step of to.slice(at)) {
       driver.exec(step);
     }
-    driver.exec(`pragma user_version = ${VERSION}`);
+    const [broken] = driver.prepare("pragma foreign_key_check").all([]);
+    if (broken !== undefined) {
+      throw new Error(`a row of ${broken["table"]} refers to nothing in ${broken["parent"]}`);
+    }
+    driver.exec(`pragma user_version = ${to.length}`);
     driver.exec("commit");
-  } catch (failure) {
+  } finally {
     if (driver.transacting()) {
       driver.exec("rollback");
     }
-    throw failure;
+    driver.exec("pragma foreign_keys = on");
   }
 }

@@ -17,7 +17,7 @@ test.each(Array.from({ length: count }, (_, n) => first + n))(
   },
 );
 
-test("the schedules reach every fate of an edit", { timeout }, () => {
+test("the schedules reach every fate of an edit, and a migration", { timeout }, () => {
   const fates = [
     "waiting",
     "waiting: early",
@@ -35,6 +35,8 @@ test("the schedules reach every fate of an edit", { timeout }, () => {
     "replaced",
     "dismissed",
     "dismissed: conflict",
+    "a migration",
+    "a migration that was killed",
   ];
   const missing = () => fates.filter((fate) => !met.has(fate));
   for (let seed = first + count; missing().length > 0 && seed < first + count + 200; seed += 1) {

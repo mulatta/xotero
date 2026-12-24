@@ -235,6 +235,60 @@ describe("a library out of reach", () => {
   });
 });
 
+describe("after a restore", () => {
+  const restoredWorld = () => {
+    const { server, device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    const paper = made();
+    const restore = server.save();
+    other.one(item(paper, "A paper"));
+    other.lose();
+    it.sync();
+    expect(titleOf(it.record(paper)).value).toBe("A paper");
+    return { it, other, paper, restore };
+  };
+
+  test("a record stays on the screen when an edit of it is applied before its page arrives", () => {
+    const { it, other, paper, restore } = restoredWorld();
+    it.one(date(paper, "2026"));
+    restore();
+    it.turn("commands");
+    it.turn("libraries");
+    const late = known(it.asks("changes") ?? undefined);
+    const page = it.serve(late);
+    other.sync();
+    other.sync();
+    it.turn("commands");
+    it.hears(late, page);
+    expect(here(itemOf(it.record(paper)).cells.date).value).toBe("2026");
+    expect(titleOf(it.record(paper)).value).toBe("A paper");
+    it.sync();
+    it.sync();
+    expect(here(itemOf(it.record(paper)).cells.date)).toMatchObject({
+      value: "2026",
+      from: "server",
+    });
+    expect(titleOf(it.record(paper))).toMatchObject({ value: "A paper", from: "server" });
+  });
+
+  test("a record that the backup lacks is away until the device that made it sends it again", () => {
+    const { it, other, paper, restore } = restoredWorld();
+    it.one(date(paper, "2026"));
+    restore();
+    it.turn("commands");
+    it.turn("libraries");
+    it.turn("changes");
+    expect(it.record(paper)).toBeNull();
+    expect(it.ask({ ask: "state" }).waiting).toBe(1);
+    other.sync();
+    other.sync();
+    it.turn("commands");
+    it.sync();
+    expect(here(itemOf(it.record(paper)).cells.date).value).toBe("2026");
+    expect(titleOf(it.record(paper)).value).toBe("A paper");
+  });
+});
+
 describe("the text of a large note that two devices wrote alike", () => {
   const race = () => {
     const { server, device } = world();

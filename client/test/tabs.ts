@@ -2,7 +2,7 @@ import { vi } from "vitest";
 import type { AccessToken, RefreshToken, Tokens } from "../src/api/generated.ts";
 import type { Driver } from "../src/core/db.ts";
 import type { AccountDir, Bytes, Place } from "../src/host/disk.ts";
-import type { Build, Message, Order, Port, Word } from "../src/host/owner.ts";
+import type { Message, Order, Port, Start, Word } from "../src/host/owner.ts";
 import type { Client } from "../src/host/tab.ts";
 import { epoch, home, settings } from "./canned.ts";
 import { type TestDriver, testDriver } from "./driver.ts";
@@ -235,7 +235,7 @@ export interface Setup {
   who?: { account: AccountDir } | { tokens: Tokens };
   visible?: boolean;
   phone?: boolean;
-  build?: Build;
+  build?: Start["page"];
 }
 
 export async function openTab({
@@ -266,12 +266,9 @@ export async function openTab({
       send = (order) => this.postMessage(order);
     }
     postMessage(order: Order) {
-      if (order.do === "start" && build !== undefined) {
-        builds.set(order.start.tab, build);
-      }
       const given =
         order.do === "start" && build !== undefined
-          ? { ...order, start: { ...order.start, build } }
+          ? { ...order, start: { ...order.start, page: build } }
           : order;
       const data = structuredClone(given);
       turn(() => this.#port.onmessage?.({ data } as MessageEvent<Order>));
@@ -320,7 +317,6 @@ export async function openTab({
   };
 }
 
-const builds = new Map<string, Build>();
 const { BroadcastChannel: Channel } = globalThis;
 
 export function reset(): void {
@@ -329,7 +325,6 @@ export function reset(): void {
     now: 1_000_000,
   });
   accounts.clear();
-  builds.clear();
   inMemory = 0;
   Object.assign(disk, { full: false, shut: false, newer: false, locked: 0, erased: [] });
   Object.assign(server, { asked: [], answers: {} });
@@ -351,8 +346,7 @@ export function reset(): void {
   vi.stubGlobal(
     "BroadcastChannel",
     class extends Channel {
-      override postMessage(given: Message) {
-        const message = { ...given, build: builds.get(given.tab) ?? given.build };
+      override postMessage(message: Message) {
         air.heard.push(message);
         if (!air.drops(message)) {
           super.postMessage(message);

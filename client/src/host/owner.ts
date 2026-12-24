@@ -17,7 +17,7 @@ import { bytes, type LocalLibrary, localLibrary } from "../core/ids.ts";
 import { later } from "../core/later.ts";
 import { add, BrokenDraft, dismiss, type Fate, retryAside } from "../core/log.ts";
 import { type Answer, answer, concerns, type Orders, type Question } from "../core/read.ts";
-import { NewerSchema } from "../core/schema.ts";
+import { NewerSchema, VERSION } from "../core/schema.ts";
 import {
   after401,
   keepSession,
@@ -44,10 +44,17 @@ import { choose } from "../core/upload.ts";
 import { project } from "../core/view.ts";
 import { type AccountDir, type Bytes, erase, isFull, type Place, take } from "./disk.ts";
 
-export interface Build {
+export interface Page {
   readonly name: string;
   readonly began: number;
 }
+
+export interface Build extends Page {
+  readonly schema: number;
+}
+
+const isNewer = (one: Build, other: Build) =>
+  one.schema === other.schema ? one.began > other.began : one.schema > other.schema;
 
 export interface At {
   readonly term: number;
@@ -124,7 +131,7 @@ export interface Start {
   readonly who: { readonly account: AccountDir } | { readonly tokens: Tokens };
   readonly origin: string;
   readonly tab: string;
-  readonly build: Build;
+  readonly page: Page;
 }
 
 export type Order =
@@ -133,7 +140,12 @@ export type Order =
   | { readonly do: "close" };
 
 export type Word =
-  | { readonly is: "ready"; readonly channel: string; readonly stored: boolean }
+  | {
+      readonly is: "ready";
+      readonly channel: string;
+      readonly stored: boolean;
+      readonly build: Build;
+    }
   | { readonly is: "failed"; readonly why: string }
   | { readonly is: "old" }
   | { readonly is: "gone" };
@@ -865,7 +877,7 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
   };
 }
 
-function standIn(post: Post): Owner {
+function standIn(post: Post, build: Build): Owner {
   const ended = Promise.withResolvers<"released">();
   const release = () => ended.resolve("released");
   setTimeout(release, BEAT);
@@ -873,7 +885,10 @@ function standIn(post: Post): Owner {
     resumes: false,
     isFull: false,
     ended: ended.promise,
-    hear: ({ id, life, ask }) => {
+    hear: ({ id, life, ask, build: from }) => {
+      if (from.name !== build.name) {
+        return;
+      }
       if (life !== null && (ask.do === "edit" || ask.do === "attach")) {
         post({ is: "answered", id, life, reply: { saved: false, why: "disk full" } });
       } else {
@@ -924,7 +939,8 @@ export function start(port: Port): void {
     looked();
   };
 
-  const begin = async ({ who, origin, tab, build }: Start) => {
+  const begin = async ({ who, origin, tab, page }: Start) => {
+    const build: Build = { ...page, schema: VERSION };
     const account =
       "account" in who ? who.account : await accountOf(origin, who.tokens, closing.signal);
     isStored = "account" in who || who.tokens.remember;
@@ -947,7 +963,7 @@ export function start(port: Port): void {
     };
     const hear = ({ data: message }: MessageEvent<Message>) => {
       if (message.build.name !== build.name) {
-        if (message.build.began > build.began) {
+        if (isNewer(message.build, build)) {
           port.postMessage({ is: "old" });
           close();
         } else if (message.is === "asked") {
@@ -971,7 +987,7 @@ export function start(port: Port): void {
         }
         console.error(failure);
         port.postMessage({ is: "failed", why: text(failure) });
-        owner = standIn(post);
+        owner = standIn(post, build);
         if (isClosed || isAway()) {
           owner.release();
         }
@@ -1018,7 +1034,7 @@ export function start(port: Port): void {
         }
       };
     }
-    port.postMessage({ is: "ready", channel: channel.name, stored: isStored });
+    port.postMessage({ is: "ready", channel: channel.name, stored: isStored, build });
     want = () => {
       if (around.visible && owner === null && !isClosed) {
         post({ is: "wanted" });

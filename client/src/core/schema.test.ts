@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { testDriver } from "../../test/driver.ts";
+import { Killed, type TestDriver, testDriver } from "../../test/driver.ts";
+import { next } from "../../test/migrations/next.ts";
 import {
   commandId,
   copy,
@@ -16,7 +17,7 @@ import {
 } from "../../test/rows.ts";
 import { type Db, openDb, type Tx } from "./db.ts";
 import { bytes, type CopyId, type LocalLibrary, rankOf, type Seq } from "./ids.ts";
-import { migrate, NewerSchema, VERSION } from "./schema.ts";
+import { migrate, NewerSchema, steps, VERSION } from "./schema.ts";
 
 interface Home {
   readonly db: Db;
@@ -706,23 +707,75 @@ describe("a migration", () => {
     ]);
   });
 
-  test("leaves the whole schema or none of it after a kill", () => {
-    const left = [0, 1, 2, 3, 4].map((statements) => {
-      const driver = testDriver();
-      driver.killAfter(statements);
-      try {
-        migrate(driver);
-      } catch {}
-      const after = driver.reopen();
-      const { user_version } = known(after.prepare("pragma user_version").all([])[0]);
-      const { tables } = known(
-        after.prepare("select count(*) as tables from sqlite_schema").all([])[0],
-      );
-      expect(Number(tables) > 0).toBe(user_version === VERSION);
-      return user_version;
+  const everything = (driver: TestDriver) =>
+    JSON.stringify([
+      driver.prepare("pragma user_version").all([]),
+      driver.prepare("select type, name, sql from sqlite_schema order by name").all([]),
+      ["edit", "write", "need", "library", "record"].map((name) => {
+        const { found } = known(
+          driver
+            .prepare("select count(*) as found from sqlite_schema where name = ?")
+            .all([name])[0],
+        );
+        return found === 0 ? null : driver.prepare(`select * from ${name}`).all([]);
+      }),
+    ]);
+
+  const filled = () => {
+    const driver = testDriver();
+    openDb(driver, () => {}).change((tx) => {
+      const home = library(tx);
+      const [first, second] = [edit(tx, home, 1), edit(tx, home, 2, { cell: "date" })];
+      tx.run("insert into need values(?, ?)", second, first);
+      step(tx, first, "refused");
     });
-    expect(left).toContain(0);
-    migrate(testDriver());
+    return driver;
+  };
+
+  test.each([
+    ["the first schema", testDriver, steps],
+    ["the next schema", filled, [...steps, next]],
+    ["two schemas at once", testDriver, [...steps, next]],
+  ])("leaves all of %s or none of it after a kill at any statement", (_, from, to) => {
+    const before = everything(from());
+    const migrated = from();
+    migrate(migrated, to);
+    const after = everything(migrated);
+    const left: string[] = [];
+    for (let isKilled = true; isKilled; ) {
+      const driver = from();
+      driver.killAfter(left.length);
+      isKilled = false;
+      try {
+        migrate(driver, to);
+      } catch (failure) {
+        expect(failure).toBeInstanceOf(Killed);
+        isKilled = true;
+      }
+      const found = everything(driver.reopen());
+      expect([before, after]).toContain(found);
+      left.push(found);
+    }
+    expect(left.length).toBeGreaterThan(20);
+    expect(left[0]).toBe(before);
+    expect(left.at(-1)).toBe(after);
+    expect(before).not.toBe(after);
+  });
+
+  test("makes a table again that others refer to, and the keys hold afterwards", () => {
+    const driver = filled();
+    migrate(driver, [...steps, next]);
+    expect(() => driver.exec("insert into write values(99, 1, 'title', '1')")).toThrow(
+      /FOREIGN KEY/,
+    );
+  });
+
+  test("that leaves a row without the one that it names changes nothing", () => {
+    const driver = filled();
+    const before = everything(driver);
+    const wrong = "drop trigger edit_stays; delete from edit where seq = 1;";
+    expect(() => migrate(driver, [...steps, wrong])).toThrow("refers to nothing");
+    expect(everything(driver)).toBe(before);
   });
 });
 

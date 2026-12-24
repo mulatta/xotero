@@ -297,9 +297,12 @@ export function takePages(
   if (copy === null) {
     return "ignored";
   }
-  const older = tx.one<{ cursor: ChangeNumber }>(
-    `select iif(c.epoch = ?, c.cursor, 0) as cursor from library l join copy c on c.id = l.shown
-     where l.id = ? and l.shown <> ?`,
+  const older = tx.one<{ covers: ChangeNumber }>(
+    `select iif(c.epoch = ?1, c.cursor, coalesce((
+        select max(number) from edit indexed by edit_state
+        where library = l.id and state = 'applied' and epoch = ?1), 0)) as covers
+     from library l join copy c on c.id = l.shown
+     where l.id = ?2 and l.shown <> ?3`,
     copy.rank,
     library,
     copy.id,
@@ -325,7 +328,7 @@ export function takePages(
     goal =
       older === undefined
         ? (goal ?? page.head)
-        : (Math.max(goal ?? 0, page.head, older.cursor) as ChangeNumber);
+        : (Math.max(goal ?? 0, page.head, older.covers) as ChangeNumber);
     tx.run("update copy set cursor = ?, goal = ? where id = ?", cursor, goal, copy.id);
     tx.run("update library set head = ? where id = ?", page.head, library);
     for (const record of store(tx, library, copy, page)) {
