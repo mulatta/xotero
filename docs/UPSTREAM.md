@@ -12,8 +12,33 @@ reports together.
 | RustFS | A signed POST whose bytes differ from its `x-amz-checksum-sha256` field is answered `400 BadDigest` with a text about `Content-Md5`, a field the form does not carry. The upload is refused and the code is right. | The same test pins it at the same revision. To report. Not patched, see [below](#answers-of-rustfs-to-a-refused-form). |
 | RustFS | A signed POST whose file has no bytes is answered `400 UnexpectedContent`, and nothing is stored. S3 stores an empty object. xotero therefore takes no empty file: a request for an upload with the size 0 is `400`. | The same test pins it at the same revision. A search of the issues of rustfs and of its gateway for the code and for an empty POST found no report. The cause was not traced in the source. To report. |
 | PostgreSQL | The default parser of the text search takes time that grows with the square of a run of words joined by `_`, or by `-` and `.` in turn. `to_tsvector('simple', …)` took 22 seconds for 64 KiB of `a_b_c` in PostgreSQL 16.15. xotero therefore ends the statement that indexes the text of a file after 5 seconds and answers `422`. | [GATE.md](GATE.md#words-joined-by-underscores) has the measurement. Two reports of 2009 concern the same parser: [BUG #4697](https://www.postgresql.org/message-id/49B1965A.30705@enterprisedb.com) for a text with many `@`, and [a patch](https://www.postgresql.org/message-id/200911081700.53726.andres@anarazel.de) for a text with many URLs or addresses. One search of the mailing lists found no report for `_`. The cause was not traced in the source. To report. |
+| Firefox | A browser that is killed while it deletes a file of a page can leave the file half deleted. If the page then opens it, no page of the origin can open a file for writing again, until the user clears the data of the site. | Firefox 157 and ESR 140 do this. The source of 158 and ESR 153 no longer opens such a file under an empty id. The client avoids it, see [below](#half-deleted-files-in-firefox). |
+| Firefox | A browser that is killed after the client was open and quiet for more than 5 minutes opens none of the files of the origin at the next starts. All accounts on the device stay closed until Firefox is killed again or updated. | [Bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609), fixed in Firefox 163. Not avoided, see [below](#half-deleted-files-in-firefox). |
 
 ## xotero compatibility findings
+
+### Half-deleted files in Firefox
+
+Firefox keeps the names of the files of an origin in `metadata.sqlite`. It deletes a file in three
+steps that share no transaction: the bytes, the id of the file, and its name. A kill after the
+second step leaves a name without an id. Firefox 157 opens such a file under an empty id. All
+files in this state then share one file on the disk, and SQLite reports `no such table: meta`.
+Each opening also adds a row to the table `Usages` that no later step can remove.
+
+A row that is left there runs into
+[bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609). One query of Firefox has a
+parenthesis too many and fails. From the next start on, `createSyncAccessHandle` fails with
+`UnknownError: Unknown failure` for every file of the origin, also for a new one.
+
+Deleting the name repairs the state, as long as nothing opened the file before. The client
+therefore [deletes first](DESIGN.md#signing-out).
+
+The bug has a second way in, which needs no deletion. Firefox marks an origin as clean after
+5 minutes without a change of its size. If it is killed after that while a page has its files open,
+the next start does not repair the rows of these files. In a test with Firefox 157 and a page
+that was open for 9 minutes, three starts in a row opened no file. The bytes were still there. A
+second kill, an update of Firefox or clearing the data of the site ends it. The last one also deletes the
+work that was not sent. The client does not avoid this case.
 
 ### Answers of RustFS to a refused form
 

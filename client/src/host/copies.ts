@@ -3,6 +3,7 @@ import type { AccountDir } from "./disk.ts";
 
 export const HOME = "xotero";
 export const DATABASE = "database";
+export const ERASING = "erasing";
 
 const marks: readonly Going[] = ["signing out", "deleted by order"];
 
@@ -24,12 +25,14 @@ async function unless<T>(name: string, work: Promise<T>): Promise<T | null> {
 
 export const unlessMissing = <T>(work: Promise<T>) => unless("NotFoundError", work);
 
-async function goingOf(home: FileSystemDirectoryHandle): Promise<Going | null> {
+async function stateOf(home: FileSystemDirectoryHandle) {
   const names = new Set<string>();
   for await (const name of home.keys()) {
     names.add(name);
   }
-  return marks.find((mark) => names.has(mark)) ?? (names.has(DATABASE) ? null : "signing out");
+  const isErasing = names.has(ERASING);
+  const otherwise = names.has(DATABASE) && !isErasing ? null : "signing out";
+  return { going: marks.find((mark) => names.has(mark)) ?? otherwise, isErasing };
 }
 
 export async function homeOf(
@@ -39,10 +42,14 @@ export async function homeOf(
 ) {
   const found = await unlessMissing(accounts.getDirectoryHandle(account));
   if (found !== null) {
-    return { home: found, going: await goingOf(found) };
+    return { home: found, ...(await stateOf(found)) };
   }
   return make
-    ? { home: await accounts.getDirectoryHandle(account, { create: true }), going: null }
+    ? {
+        home: await accounts.getDirectoryHandle(account, { create: true }),
+        going: null,
+        isErasing: false,
+      }
     : null;
 }
 

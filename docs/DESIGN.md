@@ -1416,9 +1416,15 @@ start finishes the deletion. If it is not, the tab was killed before the decisio
 removes the empty file and the account is whole. An account whose database does not open shows
 neither case, so `accounts` goes on listing it.
 
+Before the owner deletes anything it puts a second empty file there, named `erasing`. A start that
+finds this file deletes the database without opening it. Some versions of Firefox leave a file half
+deleted when they are killed, and [opening such a file](UPSTREAM.md#half-deleted-files-in-firefox)
+locks every account out of the browser. For the same reason a file of an attachment that is on the
+disk with other bytes is deleted before it is written again.
+
 A sign-out and an order work on a full disk too. When there is no room for the row, the owner
 deletes without it. A kill in the middle then leaves an account that is whole, or a directory
-without a database.
+without a database. The deletion does not wait for room for the file `erasing` either.
 
 ### An ended session, an order and lost access
 

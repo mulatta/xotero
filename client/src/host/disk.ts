@@ -6,7 +6,7 @@ import type { Driver } from "../core/db.ts";
 import type { StoredBytes } from "../core/file.ts";
 import { hex } from "../core/ids.ts";
 import type { Going } from "../core/session.ts";
-import { DATABASE, HOME, homeOf, mark, unlessMissing } from "./copies.ts";
+import { DATABASE, ERASING, HOME, homeOf, mark, unlessMissing } from "./copies.ts";
 import { driverOf } from "./sqlite.ts";
 
 export type AccountDir = Brand<string, "AccountDir">;
@@ -77,6 +77,9 @@ async function onceFree<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+const remove = (from: FileSystemDirectoryHandle, name: string) =>
+  onceFree(() => unlessMissing(from.removeEntry(name, { recursive: true })));
+
 type Piece = Uint8Array<ArrayBuffer>;
 
 async function pour(body: Body, into: (piece: Piece) => void): Promise<void> {
@@ -139,14 +142,21 @@ export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => b
   };
   const write = async (digest: Sha256, body: Body): Promise<StoredBytes> => {
     const folder = await files();
-    const handle = (await folder.getFileHandle(digest, { create: true })) as FileHandle;
-    const held = async () => digestOf((await handle.getFile()).stream(), goOn);
-    const before = await held();
-    if (before.sha256 === digest) {
+    const held = async (handle: FileSystemFileHandle) =>
+      digestOf((await handle.getFile()).stream(), goOn);
+    const known = await unlessMissing(folder.getFileHandle(digest));
+    const before = known && (await held(known));
+    if (before?.sha256 === digest) {
       await body.cancel();
       return before;
     }
     try {
+      // Firefox 157 breaks every file of the origin when it opens one whose deletion it did not finish.
+      await onceFree(async () => {
+        goOn();
+        await drop(digest);
+      });
+      const handle = (await folder.getFileHandle(digest, { create: true })) as FileHandle;
       const out = await onceFree(() => handle.createSyncAccessHandle());
       try {
         let at = 0;
@@ -159,7 +169,7 @@ export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => b
       } finally {
         out.close();
       }
-      const after = await held();
+      const after = await held(handle);
       if (after.sha256 !== digest) {
         throw new OtherBytes(digest);
       }
@@ -221,7 +231,10 @@ export async function take(account: AccountDir | null, make = false): Promise<Pl
   if (found === null) {
     return null;
   }
-  const { home, going } = found;
+  const { home, going, isErasing } = found;
+  if (isErasing) {
+    await remove(home, DATABASE);
+  }
   const options = {
     name: account,
     directory: `/${HOME}/${account}/${DATABASE}`,
@@ -258,8 +271,7 @@ export async function erase(account: AccountDir): Promise<void> {
   if (accounts === null || home === null) {
     return;
   }
-  const remove = (from: FileSystemDirectoryHandle, name: string) =>
-    onceFree(() => unlessMissing(from.removeEntry(name, { recursive: true })));
+  await home.getFileHandle(ERASING, { create: true }).catch(console.error);
   await remove(home, DATABASE);
   await remove(home, FILES);
   await remove(accounts, account);

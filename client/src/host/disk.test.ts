@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { Sha256 } from "../api/generated.ts";
 import { openDb } from "../core/db.ts";
 import { hex } from "../core/ids.ts";
-import { mark } from "./copies.ts";
+import { copies, mark } from "./copies.ts";
 import {
   type AccountDir,
   type Body,
@@ -14,6 +14,14 @@ import {
   storedBytes,
   take,
 } from "./disk.ts";
+
+const { openPool } = vi.hoisted(() => ({ openPool: vi.fn() }));
+vi.mock("@sqlite.org/sqlite-wasm", async (original) => {
+  const { default: init } = await original<typeof import("@sqlite.org/sqlite-wasm")>();
+  return {
+    default: async () => Object.assign(await init(), { installOpfsSAHPoolVfs: openPool }),
+  };
+});
 
 const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -57,6 +65,7 @@ const bodyOf = (...pieces: Uint8Array<ArrayBuffer>[]): Body => new Blob(pieces).
 
 class Folder {
   readonly held = new Map<string, Uint8Array<ArrayBuffer>>();
+  readonly halfRemoved = new Set<string>();
   locks = 0;
   full = false;
 
@@ -70,6 +79,7 @@ class Folder {
     if (!this.held.delete(name)) {
       throw new DOMException("no such file", "NotFoundError");
     }
+    this.halfRemoved.delete(name);
   }
   async *keys() {
     yield* this.held.keys();
@@ -84,6 +94,9 @@ class Folder {
     return {
       getFile: async () => new Blob([this.held.get(name) ?? new Uint8Array()]),
       createSyncAccessHandle: async () => {
+        if (this.halfRemoved.has(name)) {
+          throw new DOMException("Unknown failure", "UnknownError");
+        }
         if (this.locks > 0) {
           throw new DOMException("locked", "NoModificationAllowedError");
         }
@@ -168,6 +181,14 @@ describe("a file on the disk", () => {
     expect(await textOf(await bytes.get(riverDigest))).toBe("river");
   });
 
+  test("whose deletion a crash cut off is made anew", async () => {
+    const { folder, bytes } = disk();
+    folder.held.set(riverDigest, new Uint8Array());
+    folder.halfRemoved.add(riverDigest);
+    await bytes.put(new Blob([river]));
+    expect(await textOf(await bytes.get(riverDigest))).toBe("river");
+  });
+
   test("that is there is not written twice", async () => {
     const { folder, bytes } = disk();
     await bytes.put(new Blob([river]));
@@ -219,24 +240,38 @@ describe("a file on the disk", () => {
     await expect(bytes.save(coastDigest, slow)).rejects.toThrow("another worker has the files");
     expect(new TextDecoder().decode(folder.held.get(coastDigest))).toBe("coast");
   });
+
+  test("that the next owner has just made is left alone after a release", async () => {
+    const { folder, bytes } = disk(() => true);
+    const made = new Uint8Array();
+    folder.held.set(coastDigest, made);
+    await expect(bytes.save(coastDigest, bodyOf(coast))).rejects.toThrow();
+    expect(folder.held.get(coastDigest)).toBe(made);
+  });
 });
 
 describe("the folder of an account", () => {
   const account = "alice" as AccountDir;
   type Tree = { [name: string]: Tree };
-  const folder = (tree: Tree, cut: () => void): FileSystemDirectoryHandle =>
+  const folder = (tree: Tree, cut: (name: string) => void): FileSystemDirectoryHandle =>
     ({
       getDirectoryHandle: async (name: string) => folder(tree[name] ?? {}, cut),
+      getFileHandle: async (name: string) => {
+        tree[name] = {};
+      },
+      keys: async function* () {
+        yield* Object.keys(tree);
+      },
       removeEntry: async (name: string) => {
-        cut();
+        cut(name);
         delete tree[name];
       },
     }) as unknown as FileSystemDirectoryHandle;
 
   test.each([
-    [0, { alice: { database: {}, files: { river: {} } } }],
-    [1, { alice: { files: { river: {} } } }],
-    [2, { alice: {} }],
+    [0, { alice: { database: {}, files: { river: {} }, erasing: {} } }],
+    [1, { alice: { files: { river: {} }, erasing: {} } }],
+    [2, { alice: { erasing: {} } }],
     [3, {}],
   ])("never has a database without its files, cut off after %d steps", async (steps, left) => {
     const accounts: Tree = { alice: { database: {}, files: { river: {} } }, bob: {} };
@@ -252,6 +287,78 @@ describe("the folder of an account", () => {
     await erase(account).catch(() => {});
     vi.unstubAllGlobals();
     expect(accounts).toEqual({ ...left, bob: {} });
+  });
+
+  test("opens no file of a database whose deletion was cut off", async () => {
+    const accounts: Tree = { alice: { database: { slot: {} }, "deleted by order": {} } };
+    let isKilled = false;
+    const halfRemoved = new Set<Tree | undefined>();
+    const cut = (name: string) => {
+      if (name === "database" && !isKilled) {
+        isKilled = true;
+        halfRemoved.add(accounts["alice"]?.["database"]?.["slot"]);
+        throw new Error("killed");
+      }
+    };
+    openPool.mockImplementation(async () => {
+      if (halfRemoved.has(accounts["alice"]?.["database"]?.["slot"] ?? {})) {
+        throw new DOMException("Unknown failure", "UnknownError");
+      }
+      const { oo1 } = await (await import("@sqlite.org/sqlite-wasm")).default();
+      return {
+        unpauseVfs: async () => {},
+        reserveMinimumCapacity: async () => {},
+        pauseVfs: () => {},
+        OpfsSAHPoolDb: class extends oo1.DB {
+          constructor() {
+            super(":memory:");
+          }
+        },
+      };
+    });
+    const getDirectory = async () => folder({ xotero: accounts }, cut);
+    vi.stubGlobal("navigator", { storage: { getDirectory } });
+    await expect(erase(account)).rejects.toThrow("killed");
+    expect(await copies()).toEqual([{ account, going: "deleted by order" }]);
+    const place = await take(account, false);
+    expect(place?.going).toBe("deleted by order");
+    place?.release();
+    await erase(account);
+    expect(accounts).toEqual({});
+    vi.unstubAllGlobals();
+  });
+
+  test("goes on a disk without room for a note", async () => {
+    const accounts: Tree = { alice: { database: {}, files: {} } };
+    const heard = vi.spyOn(console, "error").mockImplementation(() => {});
+    const full = (tree: Tree): FileSystemDirectoryHandle =>
+      Object.assign(
+        folder(tree, () => {}),
+        {
+          getDirectoryHandle: async (name: string) => full(tree[name] ?? {}),
+          getFileHandle: async () => {
+            throw new DOMException("no space", "QuotaExceededError");
+          },
+        },
+      );
+    const getDirectory = async () => full({ xotero: accounts });
+    vi.stubGlobal("navigator", { storage: { getDirectory } });
+    await erase(account);
+    expect(accounts).toEqual({});
+    expect(heard).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+    heard.mockRestore();
+  });
+
+  test("goes when only its deletion was noted", async () => {
+    const accounts: Tree = { alice: { database: {}, erasing: {} }, bob: { database: {} } };
+    const getDirectory = async () => folder({ xotero: accounts }, () => {});
+    vi.stubGlobal("navigator", { storage: { getDirectory } });
+    expect(await copies()).toEqual([
+      { account, going: "signing out" },
+      { account: "bob", going: null },
+    ]);
+    vi.unstubAllGlobals();
   });
 
   test.each(["signing out", "deleted by order"] as const)(
