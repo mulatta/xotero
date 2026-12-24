@@ -367,4 +367,8 @@
     inherit pkgs;
     trial = faults.client-faults-chromium;
   }
+  // import ./client-frame.nix {
+    inherit pkgs xotero-client;
+    trial = faults.client-faults-chromium;
+  }
 )

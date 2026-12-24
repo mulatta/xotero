@@ -135,7 +135,7 @@ const updated = (step: string): readonly [file: RegExp, from: string, to: string
   ],
   [/api\/generated\.ts$/, "export const protocol = 1;", "export const protocol = 2;"],
 ];
-const update = (step: string) => (): Plugin[] => [
+export const update = (step: string) => (): Plugin[] => [
   {
     name: "the next version of the client",
     transform: (code, id) =>

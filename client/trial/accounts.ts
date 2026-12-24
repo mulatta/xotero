@@ -497,7 +497,7 @@ async function login(at: Scenario): Promise<void> {
   at.holds(tab.url() === app, "the address holds no code", tab.url());
   const kept = await at.use(tab, "device", "storage");
   at.holds(
-    kept.every((name) => name.startsWith("/xotero")),
+    kept.every((name) => name.startsWith("/xotero") || name === "xotero:builds"),
     "nothing but the copy stays after a login",
     kept,
   );

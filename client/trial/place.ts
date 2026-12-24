@@ -119,6 +119,7 @@ export async function bundle(
 
 export interface Server {
   readonly origin: string;
+  readonly bucket: string;
   sql(text: string, database?: string): Promise<string>;
   addUser(name: string, password: string): Promise<void>;
   close(): Promise<void>;
@@ -203,7 +204,9 @@ export async function openServer(place: {
   };
 
   mkdirSync(objects);
-  await run("initdb", ["--pgdata", join(home, "data"), "--username=postgres", "--auth=trust"]);
+  const text = ["--encoding=UTF8", "--locale=C"];
+  const data = ["--pgdata", join(home, "data")];
+  await run("initdb", [...data, ...text, "--username=postgres", "--auth=trust"]);
   await Promise.all([postgres.start(), rustfs.start()]);
   await patient(() => makeBucket(`http://${storage}`, "trial", keys));
   await sql("create database xotero", "postgres");
@@ -213,6 +216,7 @@ export async function openServer(place: {
   await server.start();
   return {
     origin,
+    bucket: bucket.origin,
     sql,
     addUser: async (name, password) => {
       await sql(`
