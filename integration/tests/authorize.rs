@@ -174,6 +174,15 @@ fn login_form(html: &str) -> Vec<(String, String)> {
         .find(|tag| attribute(tag, "name").as_deref() == Some("remember"))
         .expect("remember");
     assert_eq!(attribute(remember, "type").as_deref(), Some("checkbox"));
+    let about = attribute(remember, "aria-describedby").expect("what the box says");
+    let said = html
+        .split_once(&format!("id=\"{about}\">"))
+        .and_then(|(_, rest)| rest.split_once("</p>"))
+        .expect("the text of the box")
+        .0;
+    for part in ["copy", "can read", "does not encrypt"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
     let mut fields = hidden_fields(html);
     fields.sort();
     fields

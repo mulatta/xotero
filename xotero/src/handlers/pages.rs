@@ -164,8 +164,13 @@ fn login_page(
     let choice = if authorization.redirect.may_store_a_copy() {
         let checked = if remember { " checked" } else { "" };
         format!(
-            "<p class=\"choice\"><input id=\"remember\" name=\"remember\" type=\"checkbox\"{checked}>\n\
-             <label for=\"remember\">Remember this device</label></p>\n"
+            "<p class=\"choice\"><input id=\"remember\" name=\"remember\" type=\"checkbox\" \
+             aria-describedby=\"about-remember\"{checked}>\n\
+             <label for=\"remember\">Remember this device</label></p>\n\
+             <p id=\"about-remember\">With this box, the browser keeps a copy of your libraries \
+             and you stay logged in for 30 days. Anyone who can use this browser profile or \
+             this computer account can read the copy. xotero does not encrypt it. Without the \
+             box, nothing is stored on this device.</p>\n"
         )
     } else {
         String::new()
