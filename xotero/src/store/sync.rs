@@ -95,11 +95,16 @@ pub async fn decide_commands(
     let now = Millis::clock().never_before(state.time);
     let home = RecordId::of_library(id);
     let mut seen = Seen::at(Number(state.head));
-    let wanted = wanted(sent, home);
+    let mut wanted = wanted(sent, home);
+    let Some(families) = families(&mut tx, id, &wanted.whole, &wanted.enters).await? else {
+        return Ok(Answer::TooLarge);
+    };
+    wanted.filed.extend(&families);
+    wanted.whole = families;
     if !wanted.filed.is_empty() {
         seen.shelve(shelf(&mut tx, id, user, &wanted, sent.len()).await?);
     }
-    if !read_all(&mut tx, id, &wanted, sent.len(), &mut seen).await? {
+    if !read_all(&mut tx, id, &wanted, &mut seen).await? {
         return Ok(Answer::TooLarge);
     }
     let moment = Moment {
@@ -216,6 +221,43 @@ async fn shelf(
     Ok(shelf)
 }
 
+async fn families(
+    conn: &mut PgConnection,
+    library: LibraryId,
+    heads: &[RecordId],
+    enters: &[(RecordId, RecordId)],
+) -> sqlx::Result<Option<Vec<RecordId>>> {
+    if heads.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let heads: Vec<Uuid> = heads.iter().map(|id| id.uuid()).collect();
+    let entering: Vec<Uuid> = enters.iter().map(|(record, _)| record.uuid()).collect();
+    let parents: Vec<Uuid> = enters.iter().map(|(_, parent)| parent.uuid()).collect();
+    let found: Vec<RecordId> = sqlx::query_scalar(
+        "with recursive family(record_id) as ( \
+             select unnest($2::uuid[]) \
+             union \
+             select below.record_id from family f \
+             cross join lateral ( \
+                 select c.record_id from cells c \
+                 where c.library_id = $1 and c.field = 'parent' \
+                   and c.value = '\"' || f.record_id::text || '\"' \
+                 union all \
+                 select e.record_id from unnest($4::uuid[], $5::uuid[]) as e(record_id, parent) \
+                 where e.parent = f.record_id \
+             ) below \
+         ) select record_id from family limit $3",
+    )
+    .bind(library)
+    .bind(&heads)
+    .bind(MAX_CELLS_READ as i64 + 1)
+    .bind(&entering)
+    .bind(&parents)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok((found.len() <= MAX_CELLS_READ).then_some(found))
+}
+
 async fn file(conn: &mut PgConnection, library: LibraryId, writes: &Writes) -> sqlx::Result<()> {
     if !writes.unfiled.is_empty() {
         let records: Vec<Uuid> = writes.unfiled.iter().map(|id| id.uuid()).collect();
@@ -281,7 +323,6 @@ async fn read_all(
     conn: &mut PgConnection,
     library: LibraryId,
     wanted: &Wanted,
-    commands: usize,
     seen: &mut Seen,
 ) -> sqlx::Result<bool> {
     if !wanted.commands.is_empty() {
@@ -376,12 +417,6 @@ async fn read_all(
     }
     if !wanted.whole.is_empty() {
         let records: Vec<Uuid> = wanted.whole.iter().map(|id| id.uuid()).collect();
-        let parents: Vec<Stored> = wanted
-            .whole
-            .iter()
-            .map(|id| Stored::parent(Some(*id)))
-            .collect();
-        let inside: Vec<&str> = parents.iter().map(Stored::as_str).collect();
         let read = sqlx::query(
             "select record_id, field, kind, command_id, number, \
                     case when field in ('purged', 'parent') then value end as value \
@@ -396,21 +431,9 @@ async fn read_all(
         if read.len() > MAX_CELLS_READ {
             return Ok(false);
         }
-        sqlx::query(
-            "select c.record_id, c.field, c.kind, c.command_id, c.number, c.value \
-             from unnest($2::text[]) as t(parent) \
-             cross join lateral ( \
-                 select record_id, field, kind, command_id, number, value from cells \
-                 where library_id = $1 and field = 'parent' and value = t.parent \
-                 limit $3 \
-             ) c",
-        )
-        .bind(library)
-        .bind(&inside)
-        .bind(commands as i64 + 1)
-        .try_map(|row| hold(seen, &row))
-        .fetch_all(&mut *conn)
-        .await?;
+        for record in &wanted.whole {
+            seen.read_in_full(*record);
+        }
     }
     Ok(true)
 }

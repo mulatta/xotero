@@ -72,11 +72,27 @@ pub const RULES: &[(&str, Side)] = &[
         ]),
     ),
     (
-        "purgeNeedsNoChild",
+        "purgeTakesFamily",
         Side::Server(&[
+            commands::a_purge_takes_the_records_below_under_one_number,
+            commands::a_purge_of_a_record_below_leaves_the_records_above_and_beside_it,
+            traces::family_purge,
+        ]),
+    ),
+    (
+        "digestNamesFamily",
+        Side::Server(&[
+            commands::the_digest_of_a_purge_names_the_cells_of_the_records_below,
             commands::a_purge_and_a_child_refuse_each_other,
             traces::child_then_purge_created,
             traces::child_then_purge_moved,
+        ]),
+    ),
+    (
+        "familyOneFate",
+        Side::Server(&[
+            commands::a_purge_that_is_refused_deletes_no_record_below,
+            traces::change_then_family_purge,
         ]),
     ),
     (
@@ -517,6 +533,26 @@ pub const TRACES: &[(&str, Replay)] = &[
             traces::child_then_purge_moved,
         ]),
     ),
+    (
+        "lateAnswerAfterFamilyPurgeTest",
+        Replay::Server(&[
+            traces::late_answer_after_family_purge_created,
+            traces::late_answer_after_family_purge_moved,
+        ]),
+    ),
+    ("familyPurgeTest", Replay::Server(&[traces::family_purge])),
+    (
+        "changeThenFamilyPurgeTest",
+        Replay::Server(&[traces::change_then_family_purge]),
+    ),
+    (
+        "familyPurgeThenChangeTest",
+        Replay::Server(&[traces::family_purge_then_change]),
+    ),
+    (
+        "childLeftThenFamilyPurgeTest",
+        Replay::Server(&[traces::child_left_then_family_purge]),
+    ),
     ("lastDayTest", Replay::Server(&[traces::last_day])),
     ("aheadTest", Replay::Server(&[traces::ahead])),
     ("earlyChainTest", Replay::Server(&[traces::early_chain])),
@@ -613,7 +649,7 @@ fn every_rule_of_the_model_has_a_side_and_a_test() {
     let client = RULES
         .iter()
         .filter(|(_, side)| matches!(side, Side::Client(_)));
-    assert_eq!((server.count(), client.count()), (21, 31));
+    assert_eq!((server.count(), client.count()), (23, 31));
 }
 
 #[test]

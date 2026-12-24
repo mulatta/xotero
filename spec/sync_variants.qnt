@@ -203,13 +203,33 @@ module syncPurgeShowsWaiting {
   ).* from "./sync"
 }
 
-module syncPurgeWithChild {
+module syncPurgeLeavesChild {
   import rules.* from "./sync"
   import sync(
     EDITS = Map("a" -> 1, "b" -> 1),
     FIELDS = Set("life"),
     USES = { ...PLAIN, records: true, born: true, kid: "new" },
-    RULES = { ...ALL, purgeNeedsNoChild: false },
+    RULES = { ...ALL, purgeTakesFamily: false },
+  ).* from "./sync"
+}
+
+module syncHeadDigest {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, born: true, kid: "new" },
+    RULES = { ...ALL, digestNamesFamily: false },
+  ).* from "./sync"
+}
+
+module syncFamilyTorn {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, born: true, kid: "inside" },
+    RULES = { ...ALL, familyOneFate: false },
   ).* from "./sync"
 }
 

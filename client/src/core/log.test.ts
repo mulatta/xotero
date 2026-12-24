@@ -409,6 +409,16 @@ describe("an edit that builds on another", () => {
   const made: [string, Draft, Draft][] = [
     ["its base", title("A", on(null)), title("Ab", on(id(1)))],
     ["a version that a purge names", title("A", on(null)), purge(["title", id(1)])],
+    [
+      "a version that a purge names of a record below",
+      { type: "note.set_text", note, text: "t", base: on(null) },
+      {
+        type: "record.purge",
+        record: item,
+        seen: versions(["purged", id(9)]),
+        below: [[note, versions(["text", id(1)])]],
+      },
+    ],
     ["the creation of its record", create(item), title("A", on(null))],
     ["the creation of a tagged item", create(item), tag("a", on(null))],
     [

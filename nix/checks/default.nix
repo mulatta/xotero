@@ -115,7 +115,7 @@
     NoTolerance accepted
     EOF
     cd "$specs"
-    for main in sync_test rebuildTestMoves record_test creation_test move_test familyTestCreated familyTestMoved ticket_test note_test equalTestKept; do
+    for main in sync_test rebuildTestMoves record_test creation_test move_test familyTestCreated familyTestMoved whole_test ticket_test note_test equalTestKept; do
       quint test sync_test.qnt --main "$main" --seed=1 --max-samples=100
     done
     while read -r main trace; do
@@ -126,7 +126,7 @@
     equalTestOwnId editOnEqualTest
     rebuildTestStays secondCopyLosesNothingTest
     EOF
-    invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays"
+    invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays wholeFamily"
     # quint reads every module of a file, and Apalache refuses a spec over 20 MB of JSON. So each
     # instance runs alone: "whole" with the witnesses and its own traces, "alone" without both, for TLC.
     whole() {
@@ -164,8 +164,9 @@
     RestoreTwoEdits 2000 lateRequestAfterRestore editWhileRebuilding conflictKnown
     Tickets 2000 expiredKnown forgottenAndAsked clockWentBack
     TicketsRestore 2000 expiredKnown lateRequestAfterRestore clockWentBack
-    Family 2000 childInside purgeRefusedForChild childRefusedForPurge
-    FamilyMoved 2000 childInside purgeRefusedForChild childRefusedForPurge
+    Family 2000 childInside purgeRefusedForChild childRefusedForPurge familyPurged
+    FamilyMoved 2000 childInside purgeRefusedForChild childRefusedForPurge familyPurged
+    FamilyWhole 2000 familyPurged purgeRefusedForChild
     FamilyCreation 2000 childPutAside childInside
     MoveReplaced 2000 editReplaced chainPutAside childInside
     TwoEdits 5000 conflictKnown repeatedRequest writeAwaitsFeed secondEditApplied staleEditor
@@ -204,6 +205,7 @@
     Early
     Family
     FamilyMoved
+    FamilyWhole
     FamilyCreation
     MoveReplaced
     Note
@@ -233,7 +235,9 @@
     NoTombstone feedComplete
     WritesOutlivePurge purgeIsFinal
     PurgeShowsWaiting purgeIsFinal
-    PurgeWithChild noOrphan
+    PurgeLeavesChild noOrphan
+    HeadDigest noLostUpdate
+    FamilyTorn wholeFamily
     ChildOfPurged noOrphan
     MoveIntoPurged noOrphan
     ReplaceOther nothingDropped

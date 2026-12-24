@@ -339,6 +339,16 @@ module syncFamilyMoved {
   ).* from "./sync"
 }
 
+module syncFamilyWhole {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, born: true, kid: "inside" },
+    RULES = ALL,
+  ).* from "./sync"
+}
+
 module syncFamilyCreation {
   import rules.* from "./sync"
   import sync(

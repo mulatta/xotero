@@ -160,7 +160,7 @@ fn the_reference_names_the_limits_of_the_code() {
             count(MAX_NAMES_AND_CELLS)
         ),
         format!(
-            "| Cells of the records that the commands of a request purge | {} |",
+            "| Cells of the records that the commands of a request purge, the records below them included | {} |",
             count(MAX_CELLS_READ)
         ),
         format!(

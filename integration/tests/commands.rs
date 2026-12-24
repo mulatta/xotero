@@ -7,8 +7,8 @@ use crate::support::seed::{BOB_LIBRARY, GROUP, GROUP_LIBRARY};
 use crate::support::server::OWNER_USERNAME;
 use crate::support::sessions::{log_out, password_session};
 use crate::support::sync::{
-    alone, applied, create, digest, id, invalid, moved, number, purge, refused, set, shared, tag,
-    text, trash, with_item, wrote, Desk, Shared,
+    alone, applied, create, digest, digest_of, family, id, invalid, moved, number, purge, refused,
+    set, shared, tag, text, trash, with_item, wrote, Desk, Held, Shared,
 };
 
 const ELSEWHERE: &str = "https://elsewhere.example";
@@ -455,6 +455,390 @@ pub async fn a_purge_needs_the_digest_of_all_cells_and_leaves_a_tombstone() {
             .await,
         refused(&again, "gone")
     );
+}
+
+async fn with_family(desk: &Desk) -> [String; 4] {
+    let (item, _) = with_item(desk, json!({"title": "x"})).await;
+    let (note, paper, mark) = (id(), id(), id());
+    let born = desk
+        .send(&[
+            create(&id(), "note", &note, Some(&item), json!({"text": "t"})),
+            create(&id(), "attachment", &paper, Some(&item), json!({})),
+            create(&id(), "annotation", &mark, Some(&paper), json!({})),
+        ])
+        .await;
+    assert!(born.iter().all(|outcome| outcome["result"] == "applied"));
+    [item, note, paper, mark]
+}
+
+fn left(cells: &crate::support::sync::Cells, records: &[String]) -> Vec<(String, Value)> {
+    cells
+        .iter()
+        .filter(|((record, _), _)| records.contains(record))
+        .map(|((_, field), held)| (field.clone(), held.value.clone()))
+        .collect()
+}
+
+#[tokio::test]
+pub async fn a_purge_takes_the_records_below_under_one_number() {
+    let Shared {
+        server: _server,
+        alice,
+        bob,
+        ..
+    } = shared().await;
+    let records = with_family(&alice).await;
+    let [item, note, paper, mark] = &records;
+    let (other, _) = with_item(&alice, json!({})).await;
+    let seen = alice.cells().await;
+    assert_eq!(family(&seen, item).len(), 4);
+    let made = seen[&(note.clone(), "text".to_owned())].version.clone();
+    let (gone, head) = (id(), alice.head().await);
+    assert_eq!(
+        alice.one(purge(&gone, item, &digest(&seen, item))).await,
+        wrote(&gone, head + 1)
+    );
+
+    let mut entries = bob.pull(head).await;
+    entries.sort_by_key(|entry| entry["kind"].as_str().map(str::to_owned));
+    let tombstone = |record: &str, kind: &str| {
+        let mut entry = json!({"number": head + 1, "command": gone, "record": record,
+            "kind": kind, "cells": {"purged": true}});
+        entry["account"] = entries[0]["account"].clone();
+        entry["time"] = entries[0]["time"].clone();
+        entry
+    };
+    assert_eq!(
+        entries,
+        [
+            tombstone(mark, "annotation"),
+            tombstone(paper, "attachment"),
+            tombstone(item, "item"),
+            tombstone(note, "note"),
+        ]
+    );
+    assert_eq!(
+        left(&bob.cells().await, &records),
+        vec![("purged".to_owned(), json!(true)); 4]
+    );
+    let (late, into) = (id(), id());
+    assert_eq!(
+        bob.one(text(&late, note, "u", Some(&made))).await,
+        refused(&late, "gone")
+    );
+    assert_eq!(
+        bob.one(create(&into, "annotation", &id(), Some(paper), json!({})))
+            .await,
+        refused(&into, "gone")
+    );
+    assert_eq!(
+        bob.cell(&other, "purged").await.unwrap().value,
+        json!(false)
+    );
+}
+
+#[tokio::test]
+pub async fn a_purge_of_a_record_below_leaves_the_records_above_and_beside_it() {
+    let (_server, desk) = alone().await;
+    let records = with_family(&desk).await;
+    let [item, note, paper, mark] = &records;
+    let seen = desk.cells().await;
+    let (gone, head) = (id(), desk.head().await);
+    assert_eq!(
+        desk.one(purge(&gone, paper, &digest(&seen, paper))).await,
+        wrote(&gone, head + 1)
+    );
+    let after = desk.cells().await;
+    assert_eq!(
+        left(&after, &[paper.clone(), mark.clone()]),
+        vec![("purged".to_owned(), json!(true)); 2]
+    );
+    let stay = [item.clone(), note.clone()];
+    assert_eq!(left(&after, &stay), left(&seen, &stay));
+    let last = id();
+    assert_eq!(
+        desk.one(purge(&last, item, &digest(&after, item))).await,
+        wrote(&last, head + 2)
+    );
+}
+
+#[tokio::test]
+pub async fn the_digest_of_a_purge_names_the_cells_of_the_records_below() {
+    let Shared {
+        server: _server,
+        alice,
+        bob,
+        ..
+    } = shared().await;
+    let [item, note, paper, _] = with_family(&alice).await;
+    let seen = alice.cells().await;
+    let alone = id();
+    assert_eq!(
+        alice
+            .one(purge(&alone, &item, &digest_of(&seen, &[&item])))
+            .await,
+        refused(&alone, "conflict")
+    );
+
+    let made = seen[&(note.clone(), "text".to_owned())].version.clone();
+    let (theirs, stale) = (id(), id());
+    assert_eq!(
+        bob.one(text(&theirs, &note, "u", Some(&made))).await["result"],
+        json!("applied")
+    );
+    assert_eq!(
+        alice.one(purge(&stale, &item, &digest(&seen, &item))).await,
+        refused(&stale, "conflict")
+    );
+    assert_eq!(alice.cell(&note, "text").await.unwrap().version, theirs);
+
+    let before = alice.cells().await;
+    let (late, unseen) = (id(), id());
+    assert_eq!(
+        bob.one(create(&id(), "annotation", &late, Some(&paper), json!({})))
+            .await["result"],
+        json!("applied")
+    );
+    assert_eq!(
+        alice
+            .one(purge(&unseen, &item, &digest(&before, &item)))
+            .await,
+        refused(&unseen, "conflict")
+    );
+    assert_eq!(
+        alice.cell(&late, "purged").await.unwrap().value,
+        json!(false)
+    );
+
+    let (gone, head) = (id(), alice.head().await);
+    let whole = digest(&alice.cells().await, &item);
+    assert_eq!(
+        alice.one(purge(&gone, &item, &whole)).await,
+        wrote(&gone, head + 1)
+    );
+    assert_eq!(
+        alice.cell(&late, "purged").await.unwrap().value,
+        json!(true)
+    );
+}
+
+#[tokio::test]
+pub async fn a_purge_that_is_refused_deletes_no_record_below() {
+    let Shared {
+        server: _server,
+        alice,
+        bob,
+        ..
+    } = shared().await;
+    let [item, ..] = with_family(&alice).await;
+    let seen = alice.cells().await;
+    let made = seen[&(item.clone(), "title".to_owned())].version.clone();
+    assert_eq!(
+        bob.one(set(&id(), &item, "title", "his", Some(&made)))
+            .await["result"],
+        json!("applied")
+    );
+    let (before, head) = (bob.cells().await, bob.head().await);
+    let stays = id();
+    assert_eq!(
+        alice.one(purge(&stays, &item, &digest(&seen, &item))).await,
+        refused(&stays, "conflict")
+    );
+    assert_eq!(alice.cells().await, before);
+    assert_eq!(alice.head().await, head);
+}
+
+#[tokio::test]
+async fn a_record_that_moves_into_a_family_goes_with_it_in_the_same_request() {
+    let (_server, desk) = alone().await;
+    let (item, _) = with_item(&desk, json!({})).await;
+    let (paper, mark, born) = (id(), id(), id());
+    desk.send(&[
+        create(&born, "attachment", &paper, None, json!({})),
+        create(&id(), "annotation", &mark, Some(&paper), json!({})),
+    ])
+    .await;
+    let (enters, gone, head) = (id(), id(), desk.head().await);
+    let mut shown = desk.cells().await;
+    let place = shown
+        .get_mut(&(paper.clone(), "parent".to_owned()))
+        .unwrap();
+    (place.value, place.version) = (json!(item), enters.clone());
+    assert_eq!(family(&shown, &item).len(), 3);
+    assert_eq!(
+        desk.send(&[
+            moved(&enters, &paper, Some(&item), Some(&born)),
+            purge(&gone, &item, &digest(&shown, &item)),
+        ])
+        .await,
+        [wrote(&enters, head + 1), wrote(&gone, head + 2)]
+    );
+    assert_eq!(
+        left(&desk.cells().await, &[item, paper, mark]),
+        vec![("purged".to_owned(), json!(true)); 3]
+    );
+}
+
+#[tokio::test]
+async fn a_record_that_moves_below_a_new_record_of_a_family_goes_with_it_in_the_same_request() {
+    let (_server, desk) = alone().await;
+    let (shelf, chest, inner, born) = (id(), id(), id(), id());
+    desk.send(&[
+        create(&id(), "collection", &shelf, None, json!({"name": "s"})),
+        create(&born, "collection", &chest, None, json!({"name": "c"})),
+        create(
+            &id(),
+            "collection",
+            &inner,
+            Some(&chest),
+            json!({"name": "i"}),
+        ),
+    ])
+    .await;
+    let (fresh, made, enters, gone) = (id(), id(), id(), id());
+    let head = desk.head().await;
+    let mut shown = desk.cells().await;
+    let of_shelf: Vec<(String, Held)> = shown
+        .iter()
+        .filter(|((of, _), _)| *of == shelf)
+        .map(|((_, field), held)| (field.clone(), held.clone()))
+        .collect();
+    for (field, mut held) in of_shelf {
+        held.version = made.clone();
+        if field == "parent" {
+            held.value = json!(shelf);
+        }
+        shown.insert((fresh.clone(), field), held);
+    }
+    let place = shown
+        .get_mut(&(chest.clone(), "parent".to_owned()))
+        .unwrap();
+    (place.value, place.version) = (json!(fresh), enters.clone());
+    assert_eq!(family(&shown, &shelf).len(), 4);
+    assert_eq!(
+        desk.send(&[
+            create(
+                &made,
+                "collection",
+                &fresh,
+                Some(&shelf),
+                json!({"name": "f"})
+            ),
+            moved(&enters, &chest, Some(&fresh), Some(&born)),
+            purge(&gone, &shelf, &digest(&shown, &shelf)),
+        ])
+        .await,
+        [
+            wrote(&made, head + 1),
+            wrote(&enters, head + 2),
+            wrote(&gone, head + 3)
+        ]
+    );
+    assert_eq!(
+        left(&desk.cells().await, &[shelf, fresh, chest, inner]),
+        vec![("purged".to_owned(), json!(true)); 4]
+    );
+}
+
+#[tokio::test]
+async fn a_record_that_moves_beside_a_purge_does_not_count_as_purged() {
+    let (_server, desk) = alone().await;
+    let (item, _) = with_item(&desk, json!({})).await;
+    let (other, _) = with_item(&desk, json!({})).await;
+    let (paper, born, note) = (id(), id(), id());
+    desk.send(&[
+        create(&born, "attachment", &paper, Some(&item), json!({})),
+        create(&id(), "note", &note, None, json!({})),
+    ])
+    .await;
+    let marks: Vec<Value> = (0..5_000)
+        .map(|_| create(&id(), "annotation", &id(), Some(&paper), json!({})))
+        .collect();
+    for hundred in marks.chunks(100) {
+        let outcomes = desk.send(hundred).await;
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome["result"] == "applied"));
+    }
+    let seen = desk.cells().await;
+    let moving: std::collections::HashSet<String> = family(&seen, &paper).into_iter().collect();
+    let cells = seen.keys().filter(|(of, _)| moving.contains(of)).count();
+    assert!(cells > 10_000, "{cells}");
+    let (enters, gone, head) = (id(), id(), desk.head().await);
+    assert_eq!(
+        desk.send(&[
+            moved(&enters, &paper, Some(&other), Some(&born)),
+            purge(&gone, &note, &digest(&seen, &note)),
+        ])
+        .await,
+        [wrote(&enters, head + 1), wrote(&gone, head + 2)]
+    );
+}
+
+#[tokio::test]
+async fn a_family_of_5000_notes_goes_in_parts_and_the_rest_after_the_device_died() {
+    let (server, desk) = alone().await;
+    let (item, _) = with_item(&desk, json!({"title": "x"})).await;
+    let notes: Vec<String> = (0..5_000).map(|_| id()).collect();
+    for hundred in notes.chunks(100) {
+        let born: Vec<Value> = hundred
+            .iter()
+            .map(|note| create(&id(), "note", note, Some(&item), json!({"text": "t"})))
+            .collect();
+        let outcomes = desk.send(&born).await;
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome["result"] == "applied"));
+    }
+    let seen = desk.cells().await;
+    assert_eq!(seen.len(), 2 + 5_000 * 3);
+
+    let whole = desk
+        .post(&[purge(&id(), &item, &digest(&seen, &item))])
+        .await;
+    assert_eq!(whole.status, StatusCode::PAYLOAD_TOO_LARGE, "{whole:?}");
+    assert_eq!(desk.cells().await, seen);
+
+    let (first, rest) = notes.split_at(1_736);
+    let mut outbox: Vec<Value> = first
+        .iter()
+        .map(|note| purge(&id(), note, &digest_of(&seen, &[note])))
+        .collect();
+    let mut last = vec![item.as_str()];
+    last.extend(rest.iter().map(String::as_str));
+    outbox.push(purge(&id(), &item, &digest_of(&seen, &last)));
+    let posts: Vec<&[Value]> = outbox.chunks(100).collect();
+    assert_eq!(posts.len(), 18);
+    assert_eq!((posts[17].len() - 1) * 3 + 2 + rest.len() * 3, 9_902);
+
+    for post in &posts[..9] {
+        let outcomes = desk.send(post).await;
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome["result"] == "applied"));
+    }
+    desk.send(posts[9]).await;
+    assert_eq!(
+        desk.cell(&item, "purged").await.unwrap().value,
+        json!(false)
+    );
+    assert_eq!(family(&desk.cells().await, &item).len(), 1 + 4_000);
+
+    let again = desk.fresh(&server).await;
+    for post in &posts[9..] {
+        let outcomes = again.send(post).await;
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome["result"] == "applied"));
+    }
+    let after = again.cells().await;
+    assert_eq!(after.len(), 5_001);
+    assert!(after
+        .iter()
+        .all(|((_, field), held)| field == "purged" && held.value == json!(true)));
+    let gone = &outbox[outbox.len() - 1]["id"];
+    let together = after.values().filter(|held| json!(held.version) == *gone);
+    assert_eq!(together.count(), 1 + rest.len());
 }
 
 #[tokio::test]

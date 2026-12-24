@@ -107,18 +107,55 @@ pub struct Held {
 
 pub type Cells = BTreeMap<(String, String), Held>;
 
-pub fn digest(cells: &Cells, record: &str) -> String {
+pub fn bytes_of(id: &str) -> Vec<u8> {
+    let hex: String = id.chars().filter(|c| *c != '-').collect();
+    let pairs = hex.as_bytes().chunks(2);
+    pairs
+        .map(|pair| std::str::from_utf8(pair).expect("hex"))
+        .map(|pair| u8::from_str_radix(pair, 16).expect("hex"))
+        .collect()
+}
+
+pub fn family(cells: &Cells, record: &str) -> Vec<String> {
+    let mut below: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for ((child, field), held) in cells {
+        if let ("parent", Some(parent)) = (field.as_str(), held.value.as_str()) {
+            below.entry(parent).or_default().push(child);
+        }
+    }
+    let mut family = vec![record];
+    let mut at = 0;
+    while at < family.len() {
+        family.extend(below.get(family[at]).into_iter().flatten());
+        at += 1;
+    }
+    family.into_iter().map(str::to_owned).collect()
+}
+
+pub fn digest_of(cells: &Cells, family: &[&str]) -> String {
+    let mut family = family.to_vec();
+    family[1..].sort_by_key(|record| bytes_of(record));
     let mut hash = Sha256::new();
-    for ((_, field), held) in cells.iter().filter(|((of, _), _)| of == record) {
-        hash.update(field.as_bytes());
-        hash.update([0]);
-        let hex: String = held.version.chars().filter(|c| *c != '-').collect();
-        for pair in hex.as_bytes().chunks(2) {
-            let pair = std::str::from_utf8(pair).expect("hex");
-            hash.update([u8::from_str_radix(pair, 16).expect("hex")]);
+    for (at, record) in family.iter().enumerate() {
+        if at > 0 {
+            hash.update([0]);
+            hash.update(bytes_of(record));
+        }
+        let from = ((*record).to_owned(), String::new());
+        let of_record = cells.range(from..).take_while(|((of, _), _)| of == record);
+        for ((_, field), held) in of_record {
+            hash.update(field.as_bytes());
+            hash.update([0]);
+            hash.update(bytes_of(&held.version));
         }
     }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn digest(cells: &Cells, record: &str) -> String {
+    let family = family(cells, record);
+    let family: Vec<&str> = family.iter().map(String::as_str).collect();
+    digest_of(cells, &family)
 }
 
 #[derive(Clone)]
@@ -227,12 +264,19 @@ impl Desk {
         let (through, head) = (number(&page["through"]), number(&page["head"]));
         assert!(through <= head, "{through} is above the head {head}");
         let mut last = after;
+        let mut records = Vec::new();
         for entry in page["changes"].as_array().expect("changes") {
             let at = number(&entry["number"]);
             assert!(
-                last < at && at <= through,
+                after < at && last <= at && at <= through,
                 "{at} after {last} up to {through}"
             );
+            if last < at {
+                records.clear();
+            }
+            let record = &entry["record"];
+            assert!(!records.contains(&record), "{record} twice at {at}");
+            records.push(record);
             last = at;
         }
         page

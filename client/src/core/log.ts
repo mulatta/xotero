@@ -159,7 +159,8 @@ export function add(
 
 function sawBy(drafted: Drafted): readonly CommandId[] {
   if ("seen" in drafted) {
-    return drafted.seen.map(([, version]) => version);
+    const below = (drafted.below ?? []).flatMap(([, seen]) => seen);
+    return [...drafted.seen, ...below].map(([, version]) => version);
   }
   return "base" in drafted && drafted.base.version !== null ? [drafted.base.version] : [];
 }

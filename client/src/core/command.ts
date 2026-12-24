@@ -38,6 +38,8 @@ export type Base = Brand<{ readonly version: CommandId | null }, "Base">;
 
 export type Seen = Brand<readonly (readonly [cell: string, version: CommandId])[], "Seen">;
 
+export type Below = readonly (readonly [record: RecordId, seen: Seen])[];
+
 type Purge = Extract<Command, { type: "record.purge" }>;
 type Leave<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type OnBase<T> = T extends { base: CommandId | null }
@@ -46,7 +48,12 @@ type OnBase<T> = T extends { base: CommandId | null }
 
 export type Draft =
   | OnBase<Exclude<Command, Purge>>
-  | { readonly type: "record.purge"; readonly record: RecordId; readonly seen: Seen };
+  | {
+      readonly type: "record.purge";
+      readonly record: RecordId;
+      readonly seen: Seen;
+      readonly below?: Below;
+    };
 
 export type Drafted = Draft & { readonly id: CommandId };
 
@@ -213,8 +220,8 @@ function ruleOf(command: Command): CommandRule<CommandType> {
 
 export function commandOf(drafted: Drafted): Command {
   if ("seen" in drafted) {
-    const { id, type, record, seen } = drafted;
-    return { id, type, record, base: digest(seen) };
+    const { id, type, record, seen, below } = drafted;
+    return { id, type, record, base: digest(seen, below) };
   }
   return ("base" in drafted ? { ...drafted, base: drafted.base.version } : drafted) as Command;
 }
@@ -345,11 +352,18 @@ export function broken(draft: Draft): Rule | null {
   return typeof found === "string" ? found : null;
 }
 
-export function digest(seen: Seen): PurgeDigest {
-  const cells = seen.map(([name, version]) => [hex(utf8ToBytes(name)), version] as const);
+export function digest(seen: Seen, below: Below = []): PurgeDigest {
   const hash = sha256.create();
-  for (const [name, version] of cells.sort(([a], [b]) => (a < b ? -1 : 1))) {
-    hash.update(bytes(name)).update(new Uint8Array(1)).update(bytes(version));
+  const feed = (of: Seen) => {
+    const cells = of.map(([name, version]) => [hex(utf8ToBytes(name)), version] as const);
+    for (const [name, version] of cells.sort(([a], [b]) => (a < b ? -1 : 1))) {
+      hash.update(bytes(name)).update(new Uint8Array(1)).update(bytes(version));
+    }
+  };
+  feed(seen);
+  for (const [record, of] of below.toSorted(([a], [b]) => (a < b ? -1 : 1))) {
+    hash.update(new Uint8Array(1)).update(bytes(record));
+    feed(of);
   }
   return hex(hash.digest()) as PurgeDigest;
 }

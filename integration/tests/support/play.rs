@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use super::ids::ApiToken;
 use super::server::Server;
 use super::sync::{
-    clock, create, id_at, moved, number, pin, purge, set, shared, tag, text, Desk, Held,
+    bytes_of, clock, create, id_at, moved, number, pin, purge, set, shared, tag, text, Desk, Held,
 };
 
 pub const A: usize = 0;
@@ -259,41 +259,69 @@ impl Play {
 
     pub fn purge(&mut self, who: usize, record: &str) -> String {
         let client = &self.clients[who];
-        let mut seen: BTreeMap<&str, &str> = client
+        let mut seen: BTreeMap<(&str, &str), (&str, Option<&Value>)> = client
             .copy
             .iter()
-            .filter(|((of, _), _)| of == record)
-            .map(|((_, field), (version, _, _))| (field.as_str(), version.as_str()))
+            .map(|((of, field), (version, value, _))| {
+                (
+                    (of.as_str(), field.as_str()),
+                    (version.as_str(), Some(value)),
+                )
+            })
             .collect();
         for edit in &client.log {
             let (Some(number), Some(version)) = (edit.number, &edit.version) else {
                 continue;
             };
-            for cell in edit.cells.iter().filter(|(of, _)| of == record) {
+            for cell in &edit.cells {
                 if client.copy.get(cell).is_none_or(|(_, _, at)| *at < number) {
-                    seen.insert(&cell.1, version);
+                    let value = edit.command.get(&cell.1);
+                    seen.insert((&cell.0, &cell.1), (version, value));
                 }
             }
         }
         for edit in client.log.iter().filter(|edit| edit.waits()) {
-            for (_, field) in edit.cells.iter().filter(|(of, _)| of == record) {
-                seen.insert(field, &edit.id);
+            for cell in &edit.cells {
+                let value = edit.command.get(&cell.1);
+                seen.insert((&cell.0, &cell.1), (&edit.id, value));
             }
         }
+        let mut family = vec![record];
+        let mut at = 0;
+        while at < family.len() {
+            let inside = json!(family[at]);
+            let below = seen
+                .iter()
+                .filter(|((_, field), (_, value))| *field == "parent" && *value == Some(&inside))
+                .map(|((child, _), _)| *child);
+            family.extend(below.collect::<Vec<&str>>());
+            at += 1;
+        }
+        family[1..].sort_by_key(|below| bytes_of(below));
         let mut hash = Sha256::new();
-        for (field, version) in seen {
-            hash.update(field.as_bytes());
-            hash.update([0]);
-            let hex: String = version.chars().filter(|c| *c != '-').collect();
-            for pair in hex.as_bytes().chunks(2) {
-                let pair = std::str::from_utf8(pair).expect("hex");
-                hash.update([u8::from_str_radix(pair, 16).expect("hex")]);
+        for (at, member) in family.iter().enumerate() {
+            if at > 0 {
+                hash.update([0]);
+                hash.update(bytes_of(member));
+            }
+            for ((_, field), (version, _)) in seen.iter().filter(|((of, _), _)| of == member) {
+                hash.update(field.as_bytes());
+                hash.update([0]);
+                hash.update(bytes_of(version));
             }
         }
         let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let cells: Vec<(String, &str)> = family
+            .iter()
+            .map(|member| ((*member).to_owned(), "purged"))
+            .collect();
         let id = self.fresh();
         let command = purge(&id, record, &digest);
-        self.issue(who, id, command, &[(record, "purged")], None, &[record])
+        let cells: Vec<(&str, &str)> = cells
+            .iter()
+            .map(|(member, field)| (member.as_str(), *field))
+            .collect();
+        self.issue(who, id, command, &cells, None, &[record])
     }
 
     pub fn replace(

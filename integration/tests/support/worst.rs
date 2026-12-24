@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use reqwest::{Method, StatusCode};
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 
@@ -12,7 +13,7 @@ use super::seed::{self, personal_library, GROUP, GROUP_LIBRARY};
 use super::server::{Server, ServerConfig, OWNER_USERNAME};
 use super::services::Services;
 use super::sessions::{password_session, LOGIN, PASSWORD};
-use super::sync::{id, Desk};
+use super::sync::{bytes_of, id, Desk};
 use super::translator::{answer, Asked, Fake, Reply};
 use crate::limits::*;
 use crate::table::Work;
@@ -249,11 +250,9 @@ fn filled(mut commands: Vec<String>, last: Vec<String>) -> Vec<String> {
 fn wide(rig: &Rig) -> Vec<String> {
     const TAGGED: usize = 20_001;
     const PARENTS: usize = 30_000;
-    const CHILDREN: usize = 40_000;
     let depth = MAX_CELLS_READ - 1;
     let lists = MAX_NAMES_AND_CELLS / MAX_CREATORS;
     let parents = MAX_COMMANDS - 2 - lists - MAX_BATCH / MAX_NOTE - 1;
-    let each = MAX_COMMANDS + 1;
     rig.cells(&chain(depth));
     long_tags(rig, TAGGED, MAX_CELLS_READ - 1 - parents);
     rig.cells(&format!(
@@ -262,15 +261,42 @@ fn wide(rig: &Rig) -> Vec<String> {
          from generate_series({PARENTS} + 1, {PARENTS} + {parents}) g",
         record(TAGGED)
     ));
-    rig.cells(&format!(
-        "select g, {RECORD}, 4, 'parent', '\"0193a1b2-0000-7000-8000-' \
-                || lpad(to_hex({PARENTS} + 1 + (g - {CHILDREN}) / {each}), 12, '0') || '\"' \
-         from generate_series({CHILDREN}, {CHILDREN} + {parents} * {each} - 1) g"
-    ));
     let mut commands = vec![moved(depth - 1, depth), purge(TAGGED)];
     commands.extend((1..=parents).map(|n| purge(PARENTS + n)));
     commands.extend(credits(lists));
     commands
+}
+
+fn family(rig: &Rig) -> Vec<String> {
+    const HEAD: usize = 50_000;
+    let below = (MAX_CELLS_READ - 1) / 2;
+    rig.cells(&format!(
+        "select 1, '{head}'::uuid, 0, 'purged', 'false' union all \
+         select g, {RECORD}, 1, cell.field, cell.value \
+         from generate_series({HEAD} + 1, {HEAD} + {below}) g, \
+              (values ('purged', 'false'), ('parent', '\"{head}\"')) as cell(field, value)",
+        head = record(HEAD)
+    ));
+    let version = bytes_of(COMMAND);
+    let mut hash = Sha256::new();
+    let cell = |hash: &mut Sha256, name: &str| {
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        hash.update(&version);
+    };
+    cell(&mut hash, "purged");
+    for n in 1..=below {
+        hash.update([0]);
+        hash.update(bytes_of(&record(HEAD + n)));
+        cell(&mut hash, "parent");
+        cell(&mut hash, "purged");
+    }
+    let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    vec![format!(
+        r#"{{"id":"{}","type":"record.purge","record":"{}","base":"{digest}"}}"#,
+        id(),
+        record(HEAD)
+    )]
 }
 
 fn notes(left: usize, unit: &str) -> Vec<String> {
@@ -788,6 +814,9 @@ pub fn worst(work: Work) -> Vec<Case> {
             }),
             case("notes and every row that a request may read", |rig| {
                 rig.commands(&filled(wide(rig), Vec::new()))
+            }),
+            case("notes and a purge of the most records", |rig| {
+                rig.commands(&filled(family(rig), Vec::new()))
             }),
             case(
                 "a large edit beside every row that a request may read",

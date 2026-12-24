@@ -256,6 +256,26 @@ describe("the digest of a purge", () => {
     ).not.toBe(known);
   });
 
+  test("names the records below, each after its ID, in the order of the IDs", () => {
+    const paper = "01a28dbf-9c2d-7b15-a8f4-3e6d1c9b5a72" as RecordId;
+    const note = "01a28dc0-1f4e-7c3a-9d52-6b8e0a7f4c19" as RecordId;
+    const filed = "01a28dbf-9c2e-7d40-b7a5-4f8e2d0c6b93" as CommandId;
+    const written = "01a28dc0-1f4f-7a81-8e63-2c9d5b7a1f04" as CommandId;
+    const below = [
+      [note, seen(["purged", written], ["parent", written], ["text", written])],
+      [paper, seen(["purged", filed], ["parent", filed])],
+    ] as const;
+    const family = "94db7f048a0c1524e2ade354ff1abc3deca554c9d2f84c379c35ebb3e2ae960a";
+    expect(digest(cells, below)).toBe(family);
+    expect(digest(cells, below.toReversed())).toBe(family);
+    expect(command({ type: "record.purge", record: low, seen: cells, below })).toHaveProperty(
+      "base",
+      family,
+    );
+    expect(digest(cells, below.slice(1))).not.toBe(family);
+    expect(digest(cells, [])).toBe(known);
+  });
+
   test("orders the names by their bytes in UTF-8", () => {
     expect(digest(seen(["tag:\u{1f4d5}", title], ["tag:！", tag]))).toBe(
       "a9833ac7e9ca4d2a8e030a04e9106773f9e3cdf4603f3e8b1c45898ff39f48e8",

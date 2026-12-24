@@ -45,6 +45,10 @@
 // a child, with the cells "kid" and "place". It can be at the top level or in the
 // first record.
 //
+// A purge deletes the first record and the child that is in it, as one command
+// with one number. Its digest names the cells of both. The server deletes both or
+// neither.
+//
 // A restore takes the server back in time and starts a new epoch. A client that
 // meets it keeps its log unchanged, reads the feed from the start into a second
 // copy, and shows the first copy until a page of the second ends at the head that
@@ -79,6 +83,9 @@
 // - purgeIsFinal: a client that knows of a purge shows no other cell of the
 //   record, and no waiting edit of one.
 // - noOrphan: no live child is in a record that is not live.
+// - wholeFamily: the child is purged only with the record that it was in. No
+//   command of the model purges the child alone, so a purged child beside a live
+//   first record is a deletion of which one half was refused.
 //
 // Temporal property converges: once edits stop, every command has an end and
 // every copy equals the server. It assumes that a request which is sent again and
@@ -101,7 +108,8 @@
 // takes one instance at a time, without the witnesses.
 //
 // Not covered: permissions, limits, a command on several cells except a
-// creation and a purge, more than two records, a purge of the child, the trash,
+// creation and a purge, more than two records, a purge of the child alone, a
+// family that does not fit one request, the trash,
 // an id that is used for two commands, files, a client that drops the text of an
 // applied command, and time together with the convergence. uploads.qnt covers the
 // command that attaches a file.
@@ -119,7 +127,9 @@ module rules {
     outcomeVersion: bool,
     wholeDigest: bool,
     tombstone: bool,
-    purgeNeedsNoChild: bool,
+    purgeTakesFamily: bool,
+    digestNamesFamily: bool,
+    familyOneFate: bool,
     parentMustLive: bool,
     numberUnderLock: bool,
     expires: bool,
@@ -193,7 +203,9 @@ module rules {
     outcomeVersion: true,
     wholeDigest: true,
     tombstone: true,
-    purgeNeedsNoChild: true,
+    purgeTakesFamily: true,
+    digestNamesFamily: true,
+    familyOneFate: true,
     parentMustLive: true,
     numberUnderLock: true,
     expires: true,
@@ -351,8 +363,12 @@ module sync {
 
   pure val FIRST: str -> Known = CELLS.mapBy(f =>
     if (f == LIFE) (if (USES.born) { version: 1, text: "live", at: 0 } else NOTHING)
-    else if (f == KID) (if (USES.kid == "born") { version: 1, text: "live", at: 0 } else NOTHING)
-    else if (f == PLACE) (if (USES.kid == "born") { version: 1, text: "top", at: 0 } else NOTHING)
+    else if (f == KID) (if (USES.kid == "born" or USES.kid == "inside") { version: 1, text: "live", at: 0 } else NOTHING)
+    else if (f == PLACE) (
+      if (USES.kid == "born") { version: 1, text: "top", at: 0 }
+      else if (USES.kid == "inside") { version: 1, text: "in", at: 0 }
+      else NOTHING
+    )
     else if (USES.start != "") { version: 1, text: USES.start, at: 0 }
     else NOTHING
   )
@@ -366,6 +382,10 @@ module sync {
 
   pure def versions(cells: str -> Known, r: str): Set[Seen] =
     CELLS.filter(f => home(f) == r).map(f => { cell: f, version: cells.get(f).version })
+
+  pure def named(cells: str -> Known): Set[Seen] =
+    if (RULES.digestNamesFamily and inside(cells)) versions(cells, LIFE).union(versions(cells, KID))
+    else versions(cells, LIFE)
 
   pure def open(x: Command): bool = x.state == "new" or x.state == "sent" or x.state == "aside" or x.state == "held"
 
@@ -422,17 +442,25 @@ module sync {
   pure val REFUSED: Verdict = { applied: false, writes: false, at: 0, version: 0 }
   pure val WRITES: Verdict = { applied: true, writes: true, at: 0, version: 0 }
 
+  // The records that a purge deletes: all that it names, or none.
+  pure def taken(s: Server, c: Command): Set[str] = {
+    val last = FIELDS.filter(f => FIELDS.forall(g => s.cells.get(g).at <= s.cells.get(f).at)).map(f => s.cells.get(f).version)
+    val fits = if (RULES.wholeDigest) c.saw == named(s.cells) else last.contains(c.base)
+    val below = if (RULES.purgeTakesFamily and inside(s.cells)) Set(KID) else Set()
+    if (c.kind != "purge" or not(live(s.cells, LIFE))) Set()
+    else if (fits) below.union(Set(LIFE))
+    else if (RULES.familyOneFate) Set()
+    else below.filter(r => versions(s.cells, r).subseteq(c.saw))
+  }
+
   pure def verdict(s: Server, c: Command): Verdict = {
     val cell = s.cells.get(c.cell)
     val orphan = (c.cell == PLACE or c.cell == KID) and c.text == "in" and RULES.parentMustLive and not(live(s.cells, LIFE))
     if (c.kind == "create")
       if (cell.version == 0 and not(orphan)) WRITES else REFUSED
-    else if (c.kind == "purge") {
-      val last = FIELDS.filter(f => FIELDS.forall(g => s.cells.get(g).at <= s.cells.get(f).at)).map(f => s.cells.get(f).version)
-      val fits = if (RULES.wholeDigest) c.saw == versions(s.cells, LIFE) else last.contains(c.base)
-      val childless = not(RULES.purgeNeedsNoChild and inside(s.cells))
-      if (live(s.cells, LIFE) and fits and childless) WRITES else REFUSED
-    } else {
+    else if (c.kind == "purge")
+      if (taken(s, c).contains(LIFE)) WRITES else REFUSED
+    else {
       val fits = if (RULES.baseIsId) cell.version == c.base else cell.at <= c.baseAt
       if (not(live(s.cells, home(c.cell))) or orphan) REFUSED
       else if (fits or not(RULES.baseCheck)) WRITES
@@ -457,6 +485,7 @@ module sync {
     val s = w.server
     val cell = s.cells.get(c.cell)
     val v = verdict(s, c)
+    val gone = taken(s, c)
     val outcome = {
       id: c.id,
       cell: c.cell,
@@ -480,7 +509,7 @@ module sync {
       decided: s.decided.union(Set(c.id)),
       applied: if (v.applied) s.applied.union(Set(c.id)) else s.applied,
     }
-    if (not(v.writes)) { ...w, server: noted, ghost: ghostly, results: w.results.union(Set(outcome)) }
+    if (not(v.writes) and gone == Set()) { ...w, server: noted, ghost: ghostly, results: w.results.union(Set(outcome)) }
     else {
       ...w,
       server: {
@@ -489,8 +518,8 @@ module sync {
         cells:
           if (c.kind == "purge")
             CELLS.mapBy(f =>
-              if (home(f) != LIFE) s.cells.get(f)
-              else if (f != LIFE) NOTHING
+              if (not(gone.contains(home(f)))) s.cells.get(f)
+              else if (f != home(f)) NOTHING
               else if (RULES.tombstone) { version: c.id, text: "purged", at: at }
               else { ...NOTHING, at: at }
             )
@@ -502,7 +531,7 @@ module sync {
         ...ghostly,
         lost: w.ghost.lost or (
           if (c.kind == "create") false
-          else if (c.kind == "purge") not(versions(s.cells, LIFE).subseteq(c.saw))
+          else if (c.kind == "purge") gone.exists(r => not(versions(s.cells, r).subseteq(c.saw)))
           else and {
             c.text == "" or c.text != cell.text,
             not(c.saw.contains({ cell: c.cell, version: cell.version })) or c.sawText != cell.text,
@@ -580,11 +609,7 @@ module sync {
   }
 
   pure def learnCopy(c: Copy, log: List[Command], r: Reply): Copy = {
-    val kept = r.outcomes.filter(o => and {
-      o.result == "applied",
-      log.select(x => hears(x, o)).length() > 0,
-      o.cell == home(o.cell) or not(RULES.purgeEndsWrites and purged(c.shadow, home(o.cell))),
-    })
+    val kept = r.outcomes.filter(o => o.result == "applied" and log.select(x => hears(x, o)).length() > 0)
     val values = kept.map(o => {
       val x = log.select(y => y.id == o.id).head()
       CELLS.filter(f => writes(x, f)).map(f => {
@@ -594,7 +619,7 @@ module sync {
         at: o.at,
         version: if (RULES.outcomeVersion) o.version else o.id,
       })
-    }).flatten()
+    }).flatten().filter(w => w.cell == home(w.cell) or not(RULES.purgeEndsWrites and purged(c.shadow, home(w.cell))))
     {
       ...c,
       written:
@@ -811,8 +836,7 @@ module sync {
     all {
       USES.records,
       live(looks, LIFE),
-      not(inside(looks)),
-      issue(who, draft(who, log, "purge", LIFE, "purged", latest, versions(looks, LIFE), "", now + d)),
+      issue(who, draft(who, log, "purge", LIFE, "purged", latest, named(looks), "", now + d)),
     }
   }
 
@@ -1263,6 +1287,7 @@ module sync {
     })
   })
   val noOrphan = if (inside(server.cells)) live(server.cells, LIFE) else true
+  val wholeFamily = if (USES.kid == "") true else purged(server.cells, KID) implies not(live(server.cells, LIFE))
   val ownTextStays = CLIENTS.forall(who => USES.large.forall(f => {
     val k = copies.get(who).shadow.get(f)
     owner(k.version) == who implies k.text != MISSING
@@ -1344,6 +1369,7 @@ module sync {
     away.select(x => x.kind == "create" and x.cell == LIFE).length() > 0 and away.select(x => x.kind == "create" and x.cell == KID and x.text == "in").length() > 0
   })
   val childInside = inside(server.cells)
+  val familyPurged = if (USES.kid == "") false else purged(server.cells, KID) and purged(server.cells, LIFE)
   val purgeRefusedForChild = inside(server.cells) and purgeRefused
   val childRefusedForPurge = purged(server.cells, LIFE) and CLIENTS.exists(who => logs.get(who).select(x => and {
     x.state == "refused",

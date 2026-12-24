@@ -367,6 +367,37 @@ describe("a page", () => {
     ]);
   });
 
+  test("that purges a record with the records below it takes all of them at one number", () => {
+    const at = opened();
+    const server = feed();
+    server.write(1, { purged: false, title: "Theirs" });
+    server.write(2, { purged: false, parent: recordId(1), text: "A note" }, { kind: "note" });
+    server.write(3, { purged: false, title: "Other" });
+    follow(at, server);
+    at.db.change((tx) => own(tx, at.home, 5, record(tx, at.home), { purged: true }));
+    const gone = (n: number, kind: string) => ({
+      number: 4,
+      command: commandId(5),
+      account,
+      record: recordId(n),
+      kind,
+      cells: { purged: true },
+      time: born,
+    });
+    const changes = [gone(1, "item"), gone(2, "note")];
+    const page = { epoch: server.epoch, after: 3, through: 4, head: 4, changes };
+    expect(take(at, page as unknown as Page).value).toBe("taken");
+    expect(shownTitles(at.db)).toEqual(["Other"]);
+    const left = stored(at.db, now(at).id).map(({ kind, name, value }) => [kind, name, value]);
+    expect(left.toSorted()).toEqual([
+      ["item", "purged", "false"],
+      ["item", "purged", "true"],
+      ["item", "title", '"Other"'],
+      ["note", "purged", "true"],
+    ]);
+    expect(states(at.db).map(([state, number]) => [state, number])).toEqual([["applied", 4]]);
+  });
+
   test("proves the edits whose cells it holds", () => {
     const at = opened();
     const server = feed();

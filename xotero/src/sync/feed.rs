@@ -16,11 +16,16 @@ pub struct Row<'r> {
 }
 
 struct Entry {
-    number: i64,
-    starts: usize,
+    record: RecordId,
     time: Option<Millis>,
     large: Vec<String>,
     empty: bool,
+}
+
+struct Group {
+    number: i64,
+    starts: usize,
+    before: usize,
 }
 
 fn quoted(text: &str) -> String {
@@ -43,6 +48,7 @@ pub struct Page {
     entries: usize,
     body: String,
     changes: usize,
+    group: Option<Group>,
     open: Option<Entry>,
     full: bool,
 }
@@ -56,19 +62,27 @@ impl Page {
             entries: 0,
             changes: body.len(),
             body,
+            group: None,
             open: None,
             full: false,
         }
     }
 
     pub fn take(&mut self, row: &Row<'_>) -> bool {
-        if self
-            .open
+        let other = self
+            .group
             .as_ref()
-            .is_some_and(|entry| entry.number != row.number)
+            .is_some_and(|group| group.number != row.number);
+        if other
+            || self
+                .open
+                .as_ref()
+                .is_some_and(|entry| entry.record != row.record)
         {
             self.close();
-            self.full |= self.entries == PAGE_ENTRIES;
+        }
+        if other {
+            self.end();
         }
         if self.full {
             return false;
@@ -97,7 +111,11 @@ impl Page {
     }
 
     fn begin(&mut self, row: &Row<'_>) -> Entry {
-        let starts = self.body.len();
+        self.group.get_or_insert(Group {
+            number: row.number,
+            starts: self.body.len(),
+            before: self.entries,
+        });
         if self.entries > 0 {
             self.body.push(',');
         }
@@ -111,8 +129,7 @@ impl Page {
             row.account
         );
         Entry {
-            number: row.number,
-            starts,
+            record: row.record,
             time: None,
             large: Vec::new(),
             empty: true,
@@ -131,17 +148,27 @@ impl Page {
             let _ = write!(self.body, r#","large":[{}]"#, entry.large.join(","));
         }
         self.body.push('}');
-        if self.entries > 0 && self.body.len() - 1 - self.changes > PAGE_BYTES {
-            self.body.truncate(entry.starts);
+        self.entries += 1;
+    }
+
+    fn end(&mut self) {
+        let Some(group) = self.group.take() else {
+            return;
+        };
+        let over = self.body.len() - 1 - self.changes > PAGE_BYTES || self.entries > PAGE_ENTRIES;
+        if group.before > 0 && over {
+            self.body.truncate(group.starts);
+            self.entries = group.before;
             self.full = true;
             return;
         }
-        self.entries += 1;
-        self.through = entry.number;
+        self.through = group.number;
+        self.full |= self.entries >= PAGE_ENTRIES;
     }
 
     pub fn body(mut self) -> String {
         self.close();
+        self.end();
         let through = if self.full { self.through } else { self.head };
         let _ = write!(self.body, r#"],"through":{through}}}"#);
         self.body
@@ -160,9 +187,17 @@ mod tests {
     const ACCOUNT: &str = "00000000-0000-4000-8000-0000000000a1";
 
     fn row<'r>(number: i64, field: &'r str, value: Option<&'r str>) -> Row<'r> {
+        of(number, RECORD, field, value)
+    }
+
+    fn below(n: usize) -> String {
+        format!("0193a1b2-0000-7000-8000-0000000b{n:04x}")
+    }
+
+    fn of<'r>(number: i64, record: &str, field: &'r str, value: Option<&'r str>) -> Row<'r> {
         Row {
             number,
-            record: RecordId::parse(RECORD).unwrap(),
+            record: RecordId::parse(record).unwrap(),
             home: Home::Record(Kind::Note),
             command: CommandId::parse(COMMAND).unwrap(),
             account: UserId::parse(ACCOUNT).unwrap(),
@@ -214,6 +249,69 @@ mod tests {
             empty,
             json!({"epoch": EPOCH, "after": 9, "through": 9, "head": 9, "changes": []})
         );
+    }
+
+    #[test]
+    fn the_records_of_one_number_are_an_entry_each() {
+        let (first, second) = (below(1), below(2));
+        let (body, _) = page(
+            3,
+            4,
+            vec![
+                of(4, RECORD, "purged", Some("true")),
+                of(4, &first, "purged", Some("true")),
+                of(4, &second, "purged", Some("true")),
+            ],
+        );
+        let gone = |record: &str| {
+            json!({"number": 4, "command": COMMAND, "record": record, "kind": "note",
+                "account": ACCOUNT, "time": "2027-01-15T08:00:00.123Z",
+                "cells": {"purged": true}})
+        };
+        assert_eq!(
+            body,
+            json!({
+                "epoch": EPOCH, "after": 3, "through": 4, "head": 4,
+                "changes": [gone(RECORD), gone(&first), gone(&second)]
+            })
+        );
+    }
+
+    #[test]
+    fn a_page_never_ends_among_the_records_of_one_number() {
+        let records: Vec<String> = (0..1_200).map(below).collect();
+        let family = |number: i64, size: usize| -> Vec<Row> {
+            records[..size]
+                .iter()
+                .map(|record| of(number, record, "purged", Some("true")))
+                .collect()
+        };
+        let mut rows: Vec<Row> = (1..=999).map(|n| row(n, "a", Some("1"))).collect();
+        rows.extend(family(1_000, 2));
+        rows.push(row(1_001, "a", Some("1")));
+        let (body, taken) = page(0, 5_000, rows);
+        assert_eq!(body["changes"].as_array().unwrap().len(), 999);
+        assert_eq!(body["through"], json!(999));
+        assert_eq!(taken, 1_001);
+        let mut rows = family(1, 1_200);
+        rows.push(row(2, "a", Some("1")));
+        let (body, taken) = page(0, 5_000, rows);
+        assert_eq!(body["changes"].as_array().unwrap().len(), 1_200);
+        assert_eq!(body["through"], json!(1));
+        assert_eq!(taken, 1_200);
+        let big = format!("\"{}\"", "a".repeat(3 * 1024 * 1024));
+        let (first, second) = (below(1), below(2));
+        let (body, _) = page(
+            0,
+            9,
+            vec![
+                row(1, "a", Some("1")),
+                of(2, &first, "a", Some(&big)),
+                of(2, &second, "a", Some(&big)),
+            ],
+        );
+        assert_eq!(body["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(body["through"], json!(1));
     }
 
     #[test]

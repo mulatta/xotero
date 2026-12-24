@@ -2,12 +2,15 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::files::{
-    ask, attach, attachment, count, digest, file, issue, queue, set_file, uploaded,
+    ask, attach, attachment, count, digest, due, file, issue, queue, set_file, uploaded,
     QUEUE_WAIT_SECONDS,
 };
 use crate::support::seed::{personal_library, GROUP};
 use crate::support::server::Server;
-use crate::support::sync::{alone, digest as record_digest, id, purge, shared, Desk};
+use crate::support::sync::{
+    alone, create, digest as record_digest, id, purge, refused, set, shared, text, trash, Cells,
+    Desk,
+};
 
 const BYTES: &[u8] = b"the bytes of one file";
 const OTHER: &[u8] = b"the bytes of another.";
@@ -239,6 +242,103 @@ async fn another_file_and_a_purge_queue_the_key_of_the_row_for_the_wait() {
     assert!(collected.status.success(), "{}", collected.log);
     assert!(server.bucket().contains(&digest(BYTES)).await);
     assert!(server.bucket().contains(&digest(OTHER)).await);
+}
+
+type Change = fn(&Cells, &str, &str) -> Value;
+
+fn version(cells: &Cells, record: &str, field: &str) -> String {
+    cells[&(record.to_owned(), field.to_owned())]
+        .version
+        .clone()
+}
+
+fn another_title(cells: &Cells, item: &str, _: &str) -> Value {
+    let base = version(cells, item, "title");
+    set(&id(), item, "title", "Streams", Some(&base))
+}
+
+fn out_of_the_trash(cells: &Cells, item: &str, _: &str) -> Value {
+    trash(&id(), item, false, Some(&version(cells, item, "trashed")))
+}
+
+fn another_text(cells: &Cells, _: &str, note: &str) -> Value {
+    text(&id(), note, "another", Some(&version(cells, note, "text")))
+}
+
+#[tokio::test]
+async fn a_late_deletion_takes_an_item_with_its_note_its_file_and_the_bytes_or_nothing() {
+    let shared = shared().await;
+    let (server, alice, bob) = (&shared.server, &shared.alice, &shared.bob);
+    let changes: [(&str, Change); 3] = [
+        ("title", another_title),
+        ("trash", out_of_the_trash),
+        ("note", another_text),
+    ];
+    for (name, change) in changes {
+        for deletion_first in [false, true] {
+            let bytes = format!("the bytes of the file, {name}, {deletion_first}").into_bytes();
+            uploaded(alice, &bytes).await;
+            let (item, note, paper) = (id(), id(), id());
+            let made = alice
+                .send(&[
+                    create(&id(), "item", &item, None, json!({"title": "Rivers"})),
+                    create(&id(), "note", &note, Some(&item), json!({"text": "a note"})),
+                    create(&id(), "attachment", &paper, Some(&item), json!({})),
+                    set_file(&id(), &paper, &bytes, None),
+                    trash(&id(), &item, true, None),
+                ])
+                .await;
+            assert!(made.iter().all(|outcome| outcome["result"] == "applied"));
+            let records = [item.clone(), note.clone(), paper.clone()];
+            let of_family = |cells: &Cells| -> Vec<(String, String, Value)> {
+                cells
+                    .iter()
+                    .filter(|((record, _), _)| records.contains(record))
+                    .map(|((record, field), held)| {
+                        (record.clone(), field.clone(), held.value.clone())
+                    })
+                    .collect()
+            };
+            let seen = alice.cells().await;
+            let deletion = purge(&id(), &item, &record_digest(&seen, &item));
+            let other = change(&bob.cells().await, &item, &note);
+
+            if deletion_first {
+                assert_eq!(alice.one(deletion).await["result"], json!("applied"));
+                let late = bob.one(other.clone()).await;
+                assert_eq!(late, refused(other["id"].as_str().unwrap(), "gone"));
+                let both = (alice.cells().await, bob.cells().await);
+                assert_eq!(both.0, both.1);
+                let mut gone = records.to_vec();
+                gone.sort();
+                let purged = |record: String| (record, "purged".to_owned(), json!(true));
+                let gone: Vec<_> = gone.into_iter().map(purged).collect();
+                assert_eq!(of_family(&both.0), gone, "{name}");
+                assert_eq!(count(server, "files", &bytes), "0", "{name}");
+                assert_eq!(queue(server, &bytes), "queued", "{name}");
+                due(server, &bytes);
+                let collected = server.run(["maintenance", "gc", "--once"]).await;
+                assert!(collected.status.success(), "{}", collected.log);
+                assert!(!server.bucket().contains(&digest(&bytes)).await, "{name}");
+            } else {
+                assert_eq!(bob.one(other).await["result"], json!("applied"));
+                let before = of_family(&bob.cells().await);
+                assert_eq!(before.len(), of_family(&seen).len());
+                let late = alice.one(deletion.clone()).await;
+                assert_eq!(late, refused(deletion["id"].as_str().unwrap(), "conflict"));
+                let both = (alice.cells().await, bob.cells().await);
+                assert_eq!(both.0, both.1);
+                assert_eq!(of_family(&both.0), before, "{name}");
+                assert_eq!(count(server, "files", &bytes), "1", "{name}");
+                assert_eq!(queue(server, &bytes), "", "{name}");
+                let collected = server.run(["maintenance", "gc", "--once"]).await;
+                assert!(collected.status.success(), "{}", collected.log);
+                assert!(server.bucket().contains(&digest(&bytes)).await, "{name}");
+                let signed = bob.get(&format!("files/{paper}")).await;
+                assert_eq!(signed.status, StatusCode::OK, "{name} {signed:?}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

@@ -490,6 +490,9 @@ module family_test {
   action deliver(who: str): bool =
     send(who).then(receiveAny(who, false, true)).then(hearAny(who, false))
 
+  action pullAll(who: str): bool =
+    readFeed(who).then(takeAnyPage(who, false))
+
   action enter(who: str): bool =
     if (CHILD == "new") createKid(who, "in", 0) else edit(who, "place", FIRST.get("place"), "in", 0)
 
@@ -509,10 +512,109 @@ module family_test {
       .then(deliver("b"))
       .then(deliver("a"))
       .expect(childInside and stateOf("a", 11) == "refused" and purgeRefusedForChild and noOrphan)
+
+  // The answer to the command that put the child into the record comes after the purge
+  // of both. It adds no value of the child.
+  run lateAnswerAfterFamilyPurgeTest =
+    init
+      .then(enter("a"))
+      .then(send("a"))
+      .then(receiveAny("a", false, true))
+      .then(pullAll("b"))
+      .then(purge("b", 0))
+      .then(deliver("b"))
+      .then(pullAll("a"))
+      .then(hearAny("a", false))
+      .expect(and {
+        familyPurged,
+        stateOf("a", 11) == "applied",
+        copies.get("a").written == Set(),
+        view(copies.get("a"), logs.get("a"), PLACE) == NOTHING,
+        purgeIsFinal,
+        ownWritesStay,
+      })
 }
 
 module familyTestCreated {
   import family_test(CHILD = "new").*
+}
+
+module whole_test {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 2),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, born: true, kid: "inside" },
+    RULES = ALL,
+  ).* from "./sync"
+
+  def stateOf(who: str, id: int): str = logs.get(who).select(x => x.id == id).head().state
+
+  action deliver(who: str): bool =
+    send(who).then(receiveAny(who, false, true)).then(hearAny(who, false))
+
+  action pullAll(who: str): bool =
+    readFeed(who).then(takeAnyPage(who, false))
+
+  // A purge deletes the record and the child in it under one number. Another client
+  // learns of both from one page and shows nothing of either.
+  run familyPurgeTest =
+    init
+      .then(purge("a", 0))
+      .then(deliver("a"))
+      .expect(and {
+        familyPurged,
+        server.cells.get(LIFE) == { version: 11, text: "purged", at: 1 },
+        server.cells.get(KID) == { version: 11, text: "purged", at: 1 },
+        noOrphan,
+      })
+      .then(pullAll("b"))
+      .expect(and {
+        purged(copies.get("b").shadow, LIFE),
+        purged(copies.get("b").shadow, KID),
+        view(copies.get("b"), logs.get("b"), PLACE) == NOTHING,
+        purgeIsFinal,
+      })
+
+  // A purge of a family and an edit of its first record by another device, in both
+  // orders. The record stays with its child, or both are gone.
+  run changeThenFamilyPurgeTest =
+    init
+      .then(purge("a", 0))
+      .then(edit("b", "f", NOTHING, "", 0))
+      .then(deliver("b"))
+      .then(deliver("a"))
+      .expect(and {
+        stateOf("a", 11) == "refused",
+        live(server.cells, LIFE),
+        childInside,
+        server.cells.get("f").version == 21,
+        wholeFamily,
+      })
+
+  run familyPurgeThenChangeTest =
+    init
+      .then(purge("a", 0))
+      .then(edit("b", "f", NOTHING, "", 0))
+      .then(deliver("a"))
+      .then(deliver("b"))
+      .expect(familyPurged and stateOf("b", 21) == "refused" and logs.get("b").head().text == "" and wholeFamily)
+
+  // The child leaves the record before the purge arrives. The purge named the child
+  // where its user saw it, so it is refused and deletes neither.
+  run childLeftThenFamilyPurgeTest =
+    init
+      .then(purge("a", 0))
+      .then(edit("b", PLACE, FIRST.get(PLACE), "top", 0))
+      .then(deliver("b"))
+      .then(deliver("a"))
+      .expect(and {
+        stateOf("a", 11) == "refused",
+        live(server.cells, LIFE),
+        server.cells.get(PLACE) == { version: 21, text: "top", at: 1 },
+        noLostUpdate,
+        wholeFamily,
+      })
 }
 
 module familyTestMoved {

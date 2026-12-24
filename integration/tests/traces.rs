@@ -492,6 +492,121 @@ pub async fn child_then_purge_moved() {
     family(true, true).await;
 }
 
+async fn late_answer_after_family_purge(moved: bool) {
+    let (mut play, item) = with_item().await;
+    let top = if moved {
+        Some(play.born("note", None, json!({})).await)
+    } else {
+        None
+    };
+    let (note, enters) = match &top {
+        Some((note, made)) => (note.clone(), play.enter(A, note, &item, Some(made))),
+        None => play.create(A, "note", Some(&item)),
+    };
+    play.send(A);
+    let entered = play.receive(A, false, true).await;
+    assert_eq!(entered[0]["result"], json!("applied"));
+    play.pull(B).await;
+    let gone = play.purge(B, &item);
+    let after = play.head().await + 1;
+    assert_eq!(play.deliver(B).await, [wrote(&gone, after)]);
+    play.pull(A).await;
+    play.hear(A);
+    assert_eq!(play.state(A, &enters), State::Applied);
+    assert_eq!(play.copy(A, &note, "parent"), None);
+    for record in [&item, &note] {
+        let held = (gone.clone(), json!(true));
+        assert_eq!(play.copy(A, record, "purged"), Some(held));
+    }
+}
+
+#[tokio::test]
+pub async fn late_answer_after_family_purge_created() {
+    late_answer_after_family_purge(false).await;
+}
+
+#[tokio::test]
+pub async fn late_answer_after_family_purge_moved() {
+    late_answer_after_family_purge(true).await;
+}
+
+async fn with_note_inside() -> (Play, String, String, String) {
+    let mut play = Play::new().await;
+    let (item, _) = play.born("item", None, json!({})).await;
+    let (note, made) = play.born("note", Some(&item), json!({})).await;
+    (play, item, note, made)
+}
+
+#[tokio::test]
+pub async fn family_purge() {
+    let (mut play, item, note, _) = with_note_inside().await;
+    let gone = play.purge(A, &item);
+    assert_eq!(play.deliver(A).await, [wrote(&gone, 3)]);
+    for record in [&item, &note] {
+        let held = play.held(record, "purged").await.unwrap();
+        assert_eq!(
+            (held.value, held.version, held.number),
+            (json!(true), gone.clone(), 3)
+        );
+    }
+    assert_eq!(play.held(&note, "parent").await, None);
+    let page = play.pull(B).await;
+    assert_eq!(page["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(page["through"], json!(3));
+    for record in [&item, &note] {
+        let held = (gone.clone(), json!(true));
+        assert_eq!(play.copy(B, record, "purged"), Some(held));
+    }
+    assert_eq!(play.copy(B, &note, "parent"), None);
+}
+
+#[tokio::test]
+pub async fn change_then_family_purge() {
+    let (mut play, item, note, _) = with_note_inside().await;
+    let gone = play.purge(A, &item);
+    let b1 = play.edit(B, &item, F, None, "b1");
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 3)]);
+    assert_eq!(play.deliver(A).await, [refused(&gone, "conflict")]);
+    assert_eq!(play.state(A, &gone), State::Refused);
+    for record in [&item, &note] {
+        let lives = play.held(record, "purged").await.unwrap().value;
+        assert_eq!(lives, json!(false));
+    }
+    assert_eq!(play.held(&note, "parent").await.unwrap().value, json!(item));
+    assert_eq!(version(&play, &item, F).await, Some(b1));
+    assert_eq!(play.head().await, 3);
+}
+
+#[tokio::test]
+pub async fn family_purge_then_change() {
+    let (mut play, item, note, _) = with_note_inside().await;
+    let gone = play.purge(A, &item);
+    let b1 = play.edit(B, &item, F, None, "b1");
+    assert_eq!(play.deliver(A).await, [wrote(&gone, 3)]);
+    assert_eq!(play.deliver(B).await, [refused(&b1, "gone")]);
+    assert_eq!(play.state(B, &b1), State::Refused);
+    for record in [&item, &note] {
+        let held = play.held(record, "purged").await.unwrap();
+        assert_eq!((held.value, held.version), (json!(true), gone.clone()));
+    }
+    assert_eq!(version(&play, &item, F).await, None);
+}
+
+#[tokio::test]
+pub async fn child_left_then_family_purge() {
+    let (mut play, item, note, made) = with_note_inside().await;
+    let gone = play.purge(A, &item);
+    let b1 = play.move_to(B, &note, None, Some(&made));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 3)]);
+    assert_eq!(play.deliver(A).await, [refused(&gone, "conflict")]);
+    for record in [&item, &note] {
+        let lives = play.held(record, "purged").await.unwrap().value;
+        assert_eq!(lives, json!(false));
+    }
+    let place = play.held(&note, "parent").await.unwrap();
+    assert_eq!((place.value, place.version), (Value::Null, b1));
+}
+
 #[tokio::test]
 pub async fn last_day() {
     let (mut play, item, start) = with_start().await;

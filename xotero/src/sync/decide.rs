@@ -45,6 +45,7 @@ pub struct Wanted {
     pub cells: Vec<WantedCell>,
     pub above: Vec<RecordId>,
     pub whole: Vec<RecordId>,
+    pub enters: Vec<(RecordId, RecordId)>,
     pub filed: Vec<RecordId>,
     pub digests: Vec<Digest>,
 }
@@ -71,6 +72,7 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                 wanted.life(creation.record);
                 if let Some(parent) = creation.parent {
                     wanted.life(parent);
+                    wanted.enters.push((creation.record, parent));
                 }
             }
             Ok(Body::Write(write)) => {
@@ -96,30 +98,16 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                     Some(Needs::Parent(parent)) => {
                         wanted.life(parent);
                         wanted.above.push(parent);
+                        wanted.enters.push((record, parent));
                     }
                     Some(Needs::Collection(other) | Needs::Item(other)) => wanted.life(other),
                     None => {}
                 }
             }
-            Ok(Body::Purge { record, .. }) => {
-                wanted.whole.push(*record);
-                wanted.filed.push(*record);
-            }
+            Ok(Body::Purge { record, .. }) => wanted.whole.push(*record),
         }
     }
     wanted
-}
-
-pub fn digest<'a>(cells: impl Iterator<Item = (&'a str, CommandId)>) -> [u8; 32] {
-    let mut cells: Vec<_> = cells.collect();
-    cells.sort();
-    let mut hash = Sha256::new();
-    for (name, version) in cells {
-        hash.update(name.as_bytes());
-        hash.update([0]);
-        hash.update(version.uuid().bytes());
-    }
-    hash.finalize().into()
 }
 
 pub struct Put {
@@ -182,6 +170,7 @@ pub struct Seen {
     cells: HashMap<(RecordId, Field), Cell>,
     outcomes: HashMap<CommandId, Remembered>,
     written: HashSet<(RecordId, Field)>,
+    whole: HashSet<RecordId>,
     erased: Vec<RecordId>,
     fresh: Vec<CommandId>,
     shelf: Shelf,
@@ -198,6 +187,7 @@ impl Seen {
             cells: HashMap::new(),
             outcomes: HashMap::new(),
             written: HashSet::new(),
+            whole: HashSet::new(),
             erased: Vec::new(),
             fresh: Vec::new(),
             shelf: Shelf::default(),
@@ -223,6 +213,10 @@ impl Seen {
                 }
             }
         }
+    }
+
+    pub fn read_in_full(&mut self, record: RecordId) {
+        self.whole.insert(record);
     }
 
     pub fn remember(&mut self, id: CommandId, known: Remembered) {
@@ -329,6 +323,7 @@ impl Seen {
         let number = self.next();
         let home = Home::Record(creation.kind);
         let record = creation.record;
+        self.whole.insert(record);
         self.put(record, Field::listed(PURGED), home, Stored::flag(false), id);
         if creation.kind.parent().is_some() {
             let parent = Stored::parent(creation.parent);
@@ -433,39 +428,83 @@ impl Seen {
         Ok(())
     }
 
+    fn family(&self, record: RecordId) -> Vec<RecordId> {
+        let mut below: HashMap<RecordId, Vec<RecordId>> = HashMap::new();
+        for ((child, field), cell) in &self.cells {
+            let parent = cell.value.as_ref().and_then(Stored::as_parent);
+            if let (PARENT, Some(parent)) = (field.as_str(), parent) {
+                below.entry(parent).or_default().push(*child);
+            }
+        }
+        let mut found = HashSet::from([record]);
+        let mut family = vec![record];
+        let mut at = 0;
+        while at < family.len() {
+            for child in below.get(&family[at]).into_iter().flatten() {
+                if found.insert(*child) {
+                    family.push(*child);
+                }
+            }
+            at += 1;
+        }
+        family[1..].sort_by_key(|below| below.uuid().bytes());
+        family
+    }
+
+    fn digest(&self, family: &[RecordId]) -> [u8; 32] {
+        let mut cells: HashMap<RecordId, Vec<(&str, CommandId)>> =
+            family.iter().map(|record| (*record, Vec::new())).collect();
+        for ((record, field), cell) in &self.cells {
+            if let Some(held) = cells.get_mut(record) {
+                held.push((field.as_str(), cell.version));
+            }
+        }
+        let mut hash = Sha256::new();
+        for (at, record) in family.iter().enumerate() {
+            if at > 0 {
+                hash.update([0]);
+                hash.update(record.uuid().bytes());
+            }
+            let mut held = cells.remove(record).unwrap_or_default();
+            held.sort();
+            for (name, version) in held {
+                hash.update(name.as_bytes());
+                hash.update([0]);
+                hash.update(version.uuid().bytes());
+            }
+        }
+        hash.finalize().into()
+    }
+
     fn purge(&mut self, id: CommandId, record: RecordId, sent: &[u8; 32]) -> Final {
-        let Life::Live(kind) = self.life(record) else {
+        if !matches!(self.life(record), Life::Live(_)) {
             return Final::Gone;
-        };
-        let inside = Stored::parent(Some(record));
-        let has_child = self.cells.iter().any(|((_, field), cell)| {
-            field.as_str() == PARENT && cell.value.as_ref() == Some(&inside)
-        });
-        let held = digest(
-            self.cells
-                .iter()
-                .filter(|((of, _), _)| *of == record)
-                .map(|((_, field), cell)| (field.as_str(), cell.version)),
-        );
-        if has_child || held != *sent {
+        }
+        let family = self.family(record);
+        let read = family.iter().all(|member| self.whole.contains(member));
+        if !read || self.digest(&family) != *sent {
             return Final::Conflict;
         }
         let number = self.next();
-        self.cells.retain(|(of, _), _| *of != record);
-        self.written.retain(|(of, _)| *of != record);
-        self.erased.push(record);
-        self.filed.remove(&record);
-        if let Some(old) = self.shelf.own.remove(&record) {
-            self.unfiled.push(record);
-            self.retired.push(old.digest);
+        let homes: Vec<(RecordId, Home)> = family
+            .iter()
+            .filter_map(|member| {
+                let life = self.cells.get(&(*member, Field::listed(PURGED)))?;
+                Some((*member, life.home))
+            })
+            .collect();
+        let gone: HashSet<RecordId> = family.into_iter().collect();
+        self.cells.retain(|(of, _), _| !gone.contains(of));
+        self.written.retain(|(of, _)| !gone.contains(of));
+        for (member, home) in homes {
+            self.erased.push(member);
+            self.filed.remove(&member);
+            if let Some(old) = self.shelf.own.remove(&member) {
+                self.unfiled.push(member);
+                self.retired.push(old.digest);
+            }
+            self.put(member, Field::listed(PURGED), home, Stored::flag(true), id);
         }
-        self.put(
-            record,
-            Field::listed(PURGED),
-            Home::Record(kind),
-            Stored::flag(true),
-            id,
-        );
         Final::Applied {
             number,
             version: id,
@@ -478,10 +517,11 @@ struct Chain {
     early: HashSet<CommandId>,
     unborn: HashSet<RecordId>,
     touched: HashSet<RecordId>,
+    enters: Vec<(RecordId, RecordId)>,
 }
 
 impl Chain {
-    fn leans(&self, body: &Body) -> bool {
+    fn leans(&self, body: &Body, seen: &Seen) -> bool {
         match body {
             Body::Create(creation) => creation
                 .parent
@@ -498,26 +538,44 @@ impl Chain {
                 };
                 on_early || in_unborn || names_unborn
             }
-            Body::Purge { record, .. } => self.touched.contains(record),
+            Body::Purge { record, .. } => {
+                if self.touched.is_empty() {
+                    return false;
+                }
+                let mut family: HashSet<RecordId> = seen.family(*record).into_iter().collect();
+                let mut grew = true;
+                while grew {
+                    grew = false;
+                    for (entering, parent) in &self.enters {
+                        grew |= family.contains(parent) && family.insert(*entering);
+                    }
+                }
+                self.touched.iter().any(|record| family.contains(record))
+            }
         }
     }
 
-    fn note(&mut self, id: CommandId, body: &Result<Body, Rule>) {
+    fn note(&mut self, id: CommandId, body: &Result<Body, Rule>, seen: &Seen) {
         self.early.insert(id);
         match body {
             Ok(Body::Create(creation)) => {
                 self.unborn.insert(creation.record);
                 self.touched.insert(creation.record);
+                if let Some(parent) = creation.parent {
+                    self.enters.push((creation.record, parent));
+                }
             }
             Ok(Body::Write(Write {
                 target: Target::Record { id, .. },
+                needs,
                 ..
             })) => {
                 self.touched.insert(*id);
+                if let Some(Needs::Parent(parent)) = needs {
+                    self.enters.push((*id, *parent));
+                }
             }
-            Ok(Body::Purge { record, .. }) => {
-                self.touched.insert(*record);
-            }
+            Ok(Body::Purge { record, .. }) => self.touched.extend(seen.family(*record)),
             Ok(Body::Write(_)) | Err(_) => {}
         }
     }
@@ -549,8 +607,13 @@ pub fn decide(seen: &mut Seen, sent: &[Sent], moment: &Moment) -> Vec<Decision> 
             decisions.push(Decision::Unread(Rule::Id));
             continue;
         };
-        if made > now + AHEAD || command.body.as_ref().is_ok_and(|body| chain.leans(body)) {
-            chain.note(id, &command.body);
+        if made > now + AHEAD
+            || command
+                .body
+                .as_ref()
+                .is_ok_and(|body| chain.leans(body, seen))
+        {
+            chain.note(id, &command.body, seen);
             decisions.push(Decision::Early);
             continue;
         }
@@ -655,18 +718,43 @@ mod tests {
                 .map(|cell| cell.version.to_string())
         }
 
-        fn digest(&self, record: &str) -> String {
-            let record = RecordId::parse(record).unwrap();
-            digest(
-                self.seen
+        fn digest(&self, family: &[&str]) -> String {
+            let mut family: Vec<RecordId> = family
+                .iter()
+                .map(|record| RecordId::parse(record).unwrap())
+                .collect();
+            family[1..].sort_by_key(|record| record.uuid().bytes());
+            let mut hash = Sha256::new();
+            for (at, record) in family.iter().enumerate() {
+                if at > 0 {
+                    hash.update([0]);
+                    hash.update(record.uuid().bytes());
+                }
+                let mut cells: Vec<(&str, CommandId)> = self
+                    .seen
                     .cells
                     .iter()
-                    .filter(|((of, _), _)| *of == record)
-                    .map(|((_, field), cell)| (field.as_str(), cell.version)),
+                    .filter(|((of, _), _)| of == record)
+                    .map(|((_, field), cell)| (field.as_str(), cell.version))
+                    .collect();
+                cells.sort();
+                for (name, version) in cells {
+                    hash.update(name.as_bytes());
+                    hash.update([0]);
+                    hash.update(version.uuid().bytes());
+                }
+            }
+            hash.finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        }
+
+        fn lives(&self, record: &str) -> bool {
+            matches!(
+                self.seen.life(RecordId::parse(record).unwrap()),
+                Life::Live(_)
             )
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
         }
     }
 
@@ -862,7 +950,7 @@ mod tests {
         assert_eq!(library.send(&commands), [Decision::Early; 5]);
         assert_eq!(library.seen.head, Number(1));
         library.now = T + 2 * DAY;
-        let digest = library.digest(&item);
+        let digest = library.digest(&[&item]);
         let decided = library.send(&commands[..4]);
         assert_eq!(
             decided,
@@ -873,7 +961,7 @@ mod tests {
                 applied(5, &child)
             ]
         );
-        assert_ne!(library.digest(&item), digest);
+        assert_ne!(library.digest(&[&item]), digest);
     }
 
     #[test]
@@ -935,7 +1023,7 @@ mod tests {
         let (mut library, item, _) = with_item();
         let again = create(&v7(T, 2), "item", &item, None, json!({"title": "x"}));
         assert_eq!(library.one(again), Decision::Final(Final::Conflict));
-        let digest = library.digest(&item);
+        let digest = library.digest(&[&item]);
         let gone = v7(T, 3);
         assert_eq!(library.one(purge(&gone, &item, &digest)), applied(2, &gone));
         let after = create(&v7(T, 4), "item", &item, None, json!({}));
@@ -945,7 +1033,7 @@ mod tests {
     #[test]
     fn a_purge_needs_the_digest_of_all_cells_and_leaves_the_tombstone() {
         let (mut library, item, made) = with_item();
-        let seen = library.digest(&item);
+        let seen = library.digest(&[&item]);
         let theirs = v7(T, 2);
         library.one(json!({"id": theirs, "type": "item.tag", "item": item, "tag": "a", "present": true, "base": null}));
         assert_eq!(
@@ -953,7 +1041,7 @@ mod tests {
             Decision::Final(Final::Conflict)
         );
         let (gone, late) = (v7(T, 4), v7(T, 5));
-        let digest = library.digest(&item);
+        let digest = library.digest(&[&item]);
         assert_eq!(library.one(purge(&gone, &item, &digest)), applied(3, &gone));
         assert_eq!(library.version(&item, "purged"), Some(gone));
         assert_eq!(library.version(&item, "title"), None);
@@ -967,7 +1055,7 @@ mod tests {
     fn a_child_and_a_purge_refuse_each_other() {
         let (mut library, item, _) = with_item();
         let note = record(2);
-        let digest = library.digest(&item);
+        let digest = library.digest(&[&item]);
         let born = create(&v7(T, 2), "note", &note, Some(&item), json!({"text": "t"}));
         assert!(matches!(
             library.one(born),
@@ -992,6 +1080,265 @@ mod tests {
         assert_eq!(library.one(late), Decision::Final(Final::Gone));
         let lost = create(&v7(T, 8), "note", &record(4), Some(&record(9)), json!({}));
         assert_eq!(library.one(lost), Decision::Final(Final::Gone));
+    }
+
+    fn text(id: &str, note: &str, text: &str, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "note.set_text", "note": note, "text": text, "base": base})
+    }
+
+    fn with_family() -> (Library, [String; 4]) {
+        let (mut library, item, _) = with_item();
+        let (note, paper, mark) = (record(2), record(3), record(4));
+        library.send(&[
+            create(&v7(T, 2), "note", &note, Some(&item), json!({"text": "t"})),
+            create(&v7(T, 3), "attachment", &paper, Some(&item), json!({})),
+            create(&v7(T, 4), "annotation", &mark, Some(&paper), json!({})),
+        ]);
+        assert_eq!(library.seen.head, Number(4));
+        (library, [item, note, paper, mark])
+    }
+
+    #[test]
+    fn a_purge_takes_the_records_below_under_one_number() {
+        let (mut library, family) = with_family();
+        let [item, note, paper, mark] = &family;
+        let digest = library.digest(&[item, note, paper, mark]);
+        let gone = v7(T, 5);
+        assert_eq!(library.one(purge(&gone, item, &digest)), applied(5, &gone));
+        assert_eq!(library.seen.head, Number(5));
+        for record in &family {
+            assert_eq!(library.version(record, "purged"), Some(gone.clone()));
+            assert!(!library.lives(record), "{record}");
+        }
+        assert_eq!(library.version(item, "title"), None);
+        assert_eq!(library.version(note, "text"), None);
+        assert_eq!(library.version(mark, "parent"), None);
+        assert_eq!(
+            library.one(text(&v7(T, 6), note, "u", Some(&v7(T, 2)))),
+            Decision::Final(Final::Gone)
+        );
+        let numbers: HashSet<Number> = library
+            .seen
+            .into_writes()
+            .puts
+            .iter()
+            .map(|put| put.number)
+            .collect();
+        assert_eq!(numbers, HashSet::from([Number(5)]));
+    }
+
+    #[test]
+    fn a_purge_of_a_record_below_leaves_the_records_above_and_beside_it() {
+        let (mut library, [item, note, paper, mark]) = with_family();
+        let digest = library.digest(&[&paper, &mark]);
+        let gone = v7(T, 5);
+        assert_eq!(
+            library.one(purge(&gone, &paper, &digest)),
+            applied(5, &gone)
+        );
+        assert!(!library.lives(&paper) && !library.lives(&mark));
+        assert!(library.lives(&item) && library.lives(&note));
+        assert_eq!(library.version(&note, "text"), Some(v7(T, 2)));
+        let rest = library.digest(&[&item, &note]);
+        let last = v7(T, 6);
+        assert_eq!(library.one(purge(&last, &item, &rest)), applied(6, &last));
+    }
+
+    #[test]
+    fn the_digest_of_a_purge_names_the_cells_of_the_records_below() {
+        let (mut library, [item, note, paper, mark]) = with_family();
+        let seen = library.digest(&[&item, &note, &paper, &mark]);
+        let alone = library.digest(&[&item]);
+        assert_eq!(
+            library.one(purge(&v7(T, 5), &item, &alone)),
+            Decision::Final(Final::Conflict)
+        );
+        let theirs = v7(T, 6);
+        assert_eq!(
+            library.one(text(&theirs, &note, "u", Some(&v7(T, 2)))),
+            applied(5, &theirs)
+        );
+        assert_eq!(
+            library.one(purge(&v7(T, 7), &item, &seen)),
+            Decision::Final(Final::Conflict)
+        );
+        assert_eq!(library.version(&note, "text"), Some(theirs));
+        let late = record(5);
+        let born = create(&v7(T, 8), "annotation", &late, Some(&paper), json!({}));
+        assert!(matches!(
+            library.one(born),
+            Decision::Final(Final::Applied { .. })
+        ));
+        let without = library.digest(&[&item, &note, &paper, &mark]);
+        assert_eq!(
+            library.one(purge(&v7(T, 9), &item, &without)),
+            Decision::Final(Final::Conflict)
+        );
+        let away = v7(T, 10);
+        assert_eq!(
+            library.one(moved(&away, &note, None, Some(&v7(T, 2)))),
+            applied(7, &away)
+        );
+        let with_the_note = library.digest(&[&item, &note, &paper, &mark, &late]);
+        assert_eq!(
+            library.one(purge(&v7(T, 11), &item, &with_the_note)),
+            Decision::Final(Final::Conflict)
+        );
+        let whole = library.digest(&[&item, &paper, &mark, &late]);
+        let gone = v7(T, 12);
+        assert_eq!(library.one(purge(&gone, &item, &whole)), applied(8, &gone));
+        assert!(library.lives(&note));
+        assert!(!library.lives(&late));
+    }
+
+    #[test]
+    fn a_purge_that_is_refused_deletes_no_record_below() {
+        let (mut library, [item, note, paper, mark]) = with_family();
+        let seen = library.digest(&[&item, &note, &paper, &mark]);
+        let theirs = v7(T, 5);
+        assert_eq!(
+            library.one(set(&theirs, &item, "y", Some(&v7(T, 1)))),
+            applied(5, &theirs)
+        );
+        assert_eq!(
+            library.one(purge(&v7(T, 6), &item, &seen)),
+            Decision::Final(Final::Conflict)
+        );
+        assert_eq!(library.seen.head, Number(5));
+        for record in [&item, &note, &paper, &mark] {
+            assert!(library.lives(record), "{record}");
+        }
+        assert_eq!(library.version(&note, "text"), Some(v7(T, 2)));
+        assert_eq!(library.version(&mark, "parent"), Some(v7(T, 4)));
+        let writes = library.seen.into_writes();
+        assert!(writes.erased.is_empty());
+        assert!(writes
+            .puts
+            .iter()
+            .all(|put| put.value != Stored::flag(true)));
+    }
+
+    #[test]
+    fn a_purge_is_refused_when_a_record_below_was_not_read_in_full() {
+        let (mut library, item, made) = with_item();
+        let stray = RecordId::parse(&record(7)).unwrap();
+        let home = Home::Record(Kind::Note);
+        let cell = |value: Stored| Cell {
+            home,
+            version: CommandId::parse(&made).unwrap(),
+            number: Number(1),
+            value: Some(value),
+        };
+        library
+            .seen
+            .hold(stray, Field::listed(PURGED), cell(Stored::flag(false)));
+        let inside = Stored::parent(Some(RecordId::parse(&item).unwrap()));
+        library
+            .seen
+            .hold(stray, Field::listed(PARENT), cell(inside));
+        let digest = library.digest(&[&item, &record(7)]);
+        assert_eq!(
+            library.one(purge(&v7(T, 2), &item, &digest)),
+            Decision::Final(Final::Conflict)
+        );
+        library.seen.read_in_full(stray);
+        let gone = v7(T, 3);
+        assert_eq!(library.one(purge(&gone, &item, &digest)), applied(2, &gone));
+    }
+
+    #[test]
+    fn the_digest_of_a_family_is_the_one_that_the_api_documents() {
+        let mut library = Library::new();
+        let item = record(1);
+        let note = "01a28dc0-1f4e-7c3a-9d52-6b8e0a7f4c19";
+        let paper = "01a28dbf-9c2d-7b15-a8f4-3e6d1c9b5a72";
+        let decided = library.send(&[
+            create(
+                "01a28dbe-7901-7b6e-a3d2-4c8e1f5a9b70",
+                "item",
+                &item,
+                None,
+                json!({"type": "book"}),
+            ),
+            set("01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35", &item, "x", None),
+            json!({"id": "01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92", "type": "item.tag", "item": item,
+                "tag": "to read", "present": true, "base": null}),
+            create(
+                "01a28dbf-9c2e-7d40-b7a5-4f8e2d0c6b93",
+                "attachment",
+                paper,
+                Some(&item),
+                json!({}),
+            ),
+            create(
+                "01a28dc0-1f4f-7a81-8e63-2c9d5b7a1f04",
+                "note",
+                note,
+                Some(&item),
+                json!({"text": "t"}),
+            ),
+        ]);
+        assert!(decided
+            .iter()
+            .all(|decision| matches!(decision, Decision::Final(Final::Applied { .. }))));
+        let alone = "54e51999ee2ed2e4b58e7e025595771f402bc166946d38b8e56df84521621457";
+        let family = "94db7f048a0c1524e2ade354ff1abc3deca554c9d2f84c379c35ebb3e2ae960a";
+        assert_eq!(library.digest(&[&item]), alone);
+        assert_eq!(library.digest(&[&item, note, paper]), family);
+        assert_eq!(
+            library.one(purge(&v7(T, 1), &item, alone)),
+            Decision::Final(Final::Conflict)
+        );
+        let gone = v7(T, 2);
+        assert_eq!(library.one(purge(&gone, &item, family)), applied(6, &gone));
+    }
+
+    #[test]
+    fn a_purge_is_early_when_an_early_command_touches_a_record_below() {
+        let (mut library, [item, note, paper, mark]) = with_family();
+        let digest = library.digest(&[&item, &note, &paper, &mark]);
+        let ahead = T + 2 * DAY;
+        let gone = purge(&v7(T, 6), &item, &digest);
+        let edit = text(&v7(ahead, 5), &note, "u", Some(&v7(T, 2)));
+        assert_eq!(library.send(&[edit, gone.clone()]), [Decision::Early; 2]);
+        let born = create(
+            &v7(ahead, 7),
+            "annotation",
+            &record(5),
+            Some(&paper),
+            json!({}),
+        );
+        assert_eq!(library.send(&[born, gone.clone()]), [Decision::Early; 2]);
+        let stray = record(6);
+        library.one(create(&v7(T, 8), "note", &stray, None, json!({})));
+        let enters = moved(&v7(ahead, 9), &stray, Some(&item), Some(&v7(T, 8)));
+        assert_eq!(library.send(&[enters, gone.clone()]), [Decision::Early; 2]);
+        let part = purge(&v7(ahead, 10), &paper, &library.digest(&[&paper, &mark]));
+        assert_eq!(
+            library.send(&[part.clone(), gone.clone()]),
+            [Decision::Early; 2]
+        );
+        let leaf = purge(&v7(T, 11), &mark, &library.digest(&[&mark]));
+        assert_eq!(library.send(&[part, leaf]), [Decision::Early; 2]);
+        assert_eq!(library.seen.head, Number(5));
+        assert_eq!(library.one(gone), applied(6, &v7(T, 6)));
+    }
+
+    #[test]
+    fn a_purge_retires_the_files_of_the_attachments_below() {
+        let (mut library, [item, note, paper, mark]) = with_family();
+        ready(&mut library, 'a', 1, 3);
+        let filed = v7(T, 5);
+        assert_eq!(
+            library.one(file(&filed, &paper, 'a', 3, None)),
+            applied(5, &filed)
+        );
+        let digest = library.digest(&[&item, &note, &paper, &mark]);
+        let gone = v7(T, 6);
+        assert_eq!(library.one(purge(&gone, &item, &digest)), applied(6, &gone));
+        assert_eq!(library.seen.retired, [sha('a')]);
+        assert_eq!(library.seen.unfiled, [RecordId::parse(&paper).unwrap()]);
+        assert!(library.seen.filed.is_empty());
     }
 
     #[test]
@@ -1230,7 +1577,7 @@ mod tests {
             applied(4, &two)
         );
         assert_eq!(library.seen.retired, [sha('a')]);
-        let digest = library.digest(&first);
+        let digest = library.digest(&[&first]);
         assert_eq!(
             library.one(purge(&gone, &first, &digest)),
             applied(5, &gone)
