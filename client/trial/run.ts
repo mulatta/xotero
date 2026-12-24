@@ -1,19 +1,12 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
-import { build, type Plugin } from "vite";
+import type { Plugin } from "vite";
 import type {
   Command,
   CommandBatch,
@@ -29,6 +22,7 @@ import type { Draft, Many } from "../src/core/command.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import { makeBucket, openBucket } from "./bucket.ts";
 import { across, check, type End, type Fault, isExpected } from "./check.ts";
+import { addressOf, bundle as bundleOf, childrenOf, killTree, patient, Service } from "./place.ts";
 import type { Saved } from "../src/host/tab.ts";
 import type { Trial } from "./page.ts";
 import { type Chance, chances, openFiles, openProxy, type Proxy } from "./proxy.ts";
@@ -91,111 +85,8 @@ const run = promisify(execFile);
 const password = "correct horse battery";
 const work = mkdtempSync(join(tmpdir(), "trial-"));
 const pages = join(work, "pages");
-async function bundle(outDir: string, plugins: () => Plugin[] = () => []): Promise<void> {
-  await build({
-    root: import.meta.dirname,
-    configFile: false,
-    logLevel: "warn",
-    plugins: plugins(),
-    build: {
-      outDir,
-      emptyOutDir: true,
-      target: "esnext",
-      modulePreload: false,
-      rollupOptions: {
-        input: join(import.meta.dirname, "page.ts"),
-        output: { entryFileNames: "page.js" },
-      },
-    },
-    base: "./",
-    worker: { format: "es", plugins },
-  });
-  writeFileSync(
-    join(outDir, "index.html"),
-    '<!doctype html><title>trial</title><script type="module" src="page.js"></script>',
-  );
-}
+const bundle = (outDir: string, plugins?: () => Plugin[]) => bundleOf("page.ts", outDir, plugins);
 await bundle(pages);
-
-function childrenOf(parent: number): number[] {
-  return readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name))
-    .filter((pid) => {
-      try {
-        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-        return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]) === parent;
-      } catch {
-        return false;
-      }
-    })
-    .map(Number);
-}
-
-function killTree(pid: number): void {
-  const children = childrenOf(pid);
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch {}
-  children.forEach(killTree);
-}
-
-process.once("exit", () => childrenOf(process.pid).forEach(killTree));
-
-// A service that ends by itself starts again, as under systemd. The server ends when it loses PostgreSQL.
-class Service {
-  #child: ChildProcess | null = null;
-  readonly #spawn: () => ChildProcess;
-  readonly #ready: () => Promise<unknown>;
-
-  constructor(spawn: () => ChildProcess, ready: () => Promise<unknown>) {
-    this.#spawn = spawn;
-    this.#ready = ready;
-  }
-
-  #run(): void {
-    const child = this.#spawn();
-    this.#child = child;
-    child.once("exit", async () => {
-      await sleep(100);
-      if (this.#child === child) {
-        this.#run();
-      }
-    });
-  }
-
-  async start(): Promise<void> {
-    this.#run();
-    await patient(this.#ready);
-  }
-
-  async kill(): Promise<void> {
-    const child = this.#child;
-    this.#child = null;
-    if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-      const gone = new Promise((done) => child.once("exit", done));
-      killTree(child.pid);
-      await gone;
-    }
-  }
-}
-
-async function patient<T>(work: () => Promise<T>): Promise<T> {
-  for (let tries = 0; ; tries += 1) {
-    try {
-      return await work();
-    } catch (failure) {
-      if (tries === 300) {
-        throw failure;
-      }
-      await sleep(100);
-    }
-  }
-}
-
-// Trials run beside each other and the server restarts, so its port must not be one that Linux gives to someone else.
-function addressOf(index: number, port = 8080): string {
-  return `127.${1 + index}.${(process.pid >> 8) & 255}.${process.pid & 255}:${port}`;
-}
 
 const auditSql = `
 create table trial_log(

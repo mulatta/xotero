@@ -23,7 +23,7 @@ Object.defineProperty(document, "visibilityState", {
 });
 Object.defineProperty(document, "hidden", { get: () => !visible });
 
-function opened(): Client {
+export function opened(): Client {
   if (client === undefined) {
     throw new Error("the client is not open");
   }

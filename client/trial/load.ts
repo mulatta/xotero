@@ -176,11 +176,13 @@ function feedOf(items: number) {
   return { head, cells, pages };
 }
 
-type Task = { readonly load: Tokens } | { readonly open: string; readonly ask: typeof questions };
+type Task =
+  | { readonly load: Tokens; readonly list?: ListQuestion }
+  | { readonly open: string; readonly ask: typeof questions };
 
 const page = `
 import { open } from "/src/host/tab.ts";
-const { load, open: account, ask } = await (await fetch("/task")).json();
+const { load, list: first, open: account, ask } = await (await fetch("/task")).json();
 const took = {};
 const timed = async (name, work) => {
   const from = performance.now();
@@ -206,6 +208,9 @@ if (load) {
     client = await open({ tokens: load }, location.origin);
     await until({ ask: "libraries" }, (rows) => rows.length > 0 && rows.every((row) => row.shown));
   });
+  if (first) {
+    took.total = (await timed("list", () => until(first, ({ total }) => total > 0))).total;
+  }
   took.stored = (await navigator.storage.estimate()).usage ?? 0;
 } else {
   const { list, ...others } = ask;
@@ -367,6 +372,7 @@ const limits: Record<string, number> = {
   "open and list, ms": 1000,
   "memory added, MB": 1000,
   "stored, MB": 2000,
+  "start without the box, s": 30,
 };
 
 const settled = 5000;
@@ -420,6 +426,15 @@ async function visit(binary: string, options: readonly string[], origin: string,
   }
 }
 
+const tokens = (remember: boolean) =>
+  ({
+    accessToken: "access",
+    accessTokenExpiresIn: 86_400,
+    refreshToken: "refresh",
+    refreshTokenExpiresIn: 86_400,
+    remember,
+  }) as Tokens;
+
 async function measured(binary: string, browser: Browser, origin: string, items: number) {
   const profile = mkdtempSync(join(tmpdir(), "load-profile-"));
   writeFileSync(
@@ -430,14 +445,19 @@ async function measured(binary: string, browser: Browser, origin: string, items:
   );
   const options = flags[browser](profile);
   try {
-    const load = {
-      accessToken: "access",
-      accessTokenExpiresIn: 86_400,
-      refreshToken: "refresh",
-      refreshTokenExpiresIn: 86_400,
-      remember: true,
-    } as Tokens;
-    const first = await visit(binary, options, origin, { load });
+    if (given["without-box"]) {
+      const { took, added } = await visit(binary, options, origin, { load: tokens(false), list });
+      const { "first load": loaded = Number.NaN, list: listed = Number.NaN, total, stored } = took;
+      if (total !== items || stored !== 0) {
+        throw new Error(`the list has ${total} of ${items} items, and ${stored} bytes are stored`);
+      }
+      return {
+        "start without the box, s": (loaded + listed) / 1000,
+        "of it the list, ms": listed,
+        "memory added, MB": added,
+      } satisfies Took;
+    }
+    const first = await visit(binary, options, origin, { load: tokens(true) });
     const second = await visit(binary, options, origin, { open: home, ask: questions });
     const { "first load": loaded = Number.NaN, stored = Number.NaN } = first.took;
     const { total, "open and list": opened = Number.NaN, ...others } = second.took;
@@ -461,6 +481,7 @@ const { values: given } = parseArgs({
     browser: { type: "string", default: "firefox" },
     runs: { type: "string", default: "10" },
     items: { type: "string", default: "100000" },
+    "without-box": { type: "boolean", default: false },
   },
 });
 const driver = process.env["PLAYWRIGHT_DRIVER"];

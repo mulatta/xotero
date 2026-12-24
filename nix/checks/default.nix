@@ -352,12 +352,19 @@
   nixos-translation = import ./nixos-translation { inherit inputs pkgs; };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-  import ./client-faults.nix {
-    inherit
-      inputs
-      pkgs
-      xotero
-      xotero-client
-      ;
+  let
+    faults = import ./client-faults.nix {
+      inherit
+        inputs
+        pkgs
+        xotero
+        xotero-client
+        ;
+    };
+  in
+  faults
+  // import ./client-accounts.nix {
+    inherit pkgs;
+    trial = faults.client-faults-chromium;
   }
 )
