@@ -623,17 +623,29 @@ while something names it.
 | Time | Value |
 | --- | --- |
 | A form can start a POST | 300 seconds |
-| The body of a POST may take | 3,300 seconds more |
+| `finish` answers after the form has expired | 3,300 seconds |
 | Margin for clocks | 60 seconds |
 | A finished upload is kept | 7 days |
-| A queued key waits | 3,660 seconds: form, body and margin |
+| A queued key waits | 3,660 seconds: the three above |
 | A download URL | 300 seconds |
 | A signed delete, and the quiet time of its mark | 10 seconds, 50 seconds |
 
-All of them use the clock of the database. Task 1207 measures the first
-three with the client and sets them anew. `storage_policy.max_issued_presign_ttl`
+All of them use the clock of the database. `storage_policy.max_issued_presign_ttl`
 can lengthen the wait of a queued key and stays 0, because a download URL
 lives 300 seconds.
+
+The bucket does not end a POST that keeps sending.
+[UPSTREAM.md](UPSTREAM.md#how-long-rustfs-lets-a-post-run) has the rules of
+RustFS. The bound is therefore the one of `finish`: 3,600 seconds after the
+request for the form, the server attaches nothing that the form uploads. The
+wait of a queued key is this bound and the margin. An object that arrives
+later is found by [the collector](#objects-that-arrive-late).
+
+The bound also says how slow a line may be. A file of the largest size,
+4 GiB less one byte, needs 1.2 MB a second, which is 9.5 Mbit/s. A file of
+100 MiB needs 29 KB a second, and one of 20 MiB 5.8 KB. Below 5 KB a second
+Chromium reports so little progress that the client takes the post for dead.
+[GATE.md](GATE.md#1207-how-long-an-upload-can-live) has the runs.
 
 ### Life of an upload
 
@@ -645,7 +657,8 @@ lives 300 seconds.
    queued row of the key and inserts the upload row with the expiry of the
    form. The bucket is not asked.
 2. The client posts to the bucket. The form fixes the key, the exact size
-   and `x-amz-checksum-sha256`.
+   and `x-amz-checksum-sha256`. It also fixes `x-amz-meta-xotero-database`,
+   the id of the database, and the bucket stores it with the object.
 3. `POST …/uploads/<upload>/finish` reads the row of this account and
    library. With no transaction open it sends one `HEAD` and compares the
    size and the SHA-256. Then one statement sets `finished` and moves
@@ -714,9 +727,8 @@ transaction holds an upload row while it waits for a key.
 Every object is deleted through `blob_retirements`. A key is queued when a
 file row that named it is removed, also while another row still names it,
 and when the cleanup removes an upload row. A queued key waits 3,660
-seconds. A POST that is still on its way then lands before the deletion and
-not after it, and storage is freed about an hour after the last reference
-goes.
+seconds. An upload whose form was signed before the key was queued is over by
+then, and storage is freed about an hour after the last reference goes.
 
 The collector takes a queued key whose wait has passed. In one transaction
 it locks the key and checks again whether a file row that is not marked
@@ -733,6 +745,31 @@ removes the row, a refusal queues the key again for 60 seconds later, and
 no answer or any other answer leaves the mark. A marked key is taken again
 once its quiet time has passed, and the new mark's quiet time is never
 earlier than the old one. Several runs can overlap.
+
+### Objects that arrive late
+
+A POST can end after its upload is over, after the collector has deleted the
+key, or after a restore. The object then lies in the bucket and no row names
+it. After the deletes, each run of the collector therefore lists the bucket.
+It takes the keys that no file row, no upload row and no queue row names. A
+file row that is marked missing counts as a name here, so the collector leaves
+an object alone that an operator copied back. For each key that is left, the
+collector sends a `HEAD`. If the object carries the id of this database, the
+collector queues the key, and it goes like any other queued key.
+
+An object with another id or without one stays. A new database beside an old
+bucket therefore deletes nothing that it did not write. Each run asks for the
+head of such an object again. If the mark in the bucket is
+[ahead of the database](#the-mark-in-the-bucket), the collector does not look
+and warns, because the objects that the database does not know may be the files
+of its own later days. It does the same when the bucket has no mark or the mark of
+another database. A server that starts then leaves its own mark, and the collector looks
+again. Without `xotero restored` after such a restore, the files that are newer than the
+backup go an hour later.
+
+The insert into the queue takes no lock on the key. If a request names the key
+at the same time, the collector finds the name under the lock before it
+deletes.
 
 ### The mark in the bucket
 
@@ -787,8 +824,11 @@ shares. If it does not get both, it exits with status 1 and changes nothing.
 Then it works in this order:
 
 1. It reads the mark and asks its questions about late uploads and passwords.
-   An upload can arrive until 3,720 seconds after `served_ms`: the wait of a
-   queued key and the 60 seconds between two marks. If the bucket refused the
+   The time that it names is 3,720 seconds after `served_ms`: the wait of a
+   queued key and the 60 seconds between two marks. Every delete that a
+   collector sent while the server ran has ended by then, and so have the
+   uploads that a client can still finish. An object that arrives even later is
+   found by [the collector](#objects-that-arrive-late). If the bucket refused the
    last marks of the server, `served_ms` is older, and the time that the command
    names is too early by as much. The question does not cover a delete of a
    collector that ran after the server had stopped, so the
@@ -813,8 +853,9 @@ Then it works in this order:
    database records. The database does not know when its backup was made.
 8. It writes a new epoch and the number of step 2 in one statement.
 
-Steps 4 and 5 read 256 files or keys at a time and send at most 16 requests at
-once, so the memory of the command does not grow with the bucket.
+Step 4 reads 256 files at a time and sends at most 16 requests at once. Step 5
+reads 1,000 keys at a time. The memory of the command therefore does not grow
+with the bucket.
 
 A command that was killed can be run again and ends in the same state. Each
 step computes its result from what the database and the bucket hold, and
@@ -895,10 +936,10 @@ it does all of this:
 
 | xotero does | The bucket must |
 | --- | --- |
-| Signs a POST policy with `key`, `content-length-range` with one value for both ends, `x-amz-checksum-sha256` and `success_action_status` | Refuse a form whose key, size or checksum field differs from the policy, and a form without the checksum field |
+| Signs a POST policy with `key`, `content-length-range` with one value for both ends, `x-amz-checksum-sha256`, `x-amz-meta-xotero-database` and `success_action_status` | Refuse a form whose key, size or checksum field differs from the policy, and a form without the checksum field. Store the field `x-amz-meta-xotero-database` with the object and return it on `HEAD` |
 | Lets a page on another origin post the bytes and read a file | Answer the CORS preflight `OPTIONS` of a `POST`, and allow the origin of the page in every answer to a `POST` and a `GET`. The browser client watches the progress of a post, so the browser always asks first |
 | Lets the client post the bytes | Compute the SHA-256 of the bytes, refuse bytes that differ from the field, and store nothing when it refuses |
-| Lets a post begin until the policy expires | Refuse a post that begins later, and finish one that began in time |
+| Lets a post begin until the policy expires | Refuse a post that begins later, and finish one that began in time. It need not end a slow post |
 | Signs the URL of each of its own requests | Accept a signature of version 4 in the query, also for a listing and a `PUT` |
 | Sends `HEAD` with `x-amz-checksum-mode: ENABLED` | Answer with `Content-Length` and `x-amz-checksum-sha256` of the stored object |
 | Signs a `GET` URL with `response-content-disposition`, `response-content-type` and `response-cache-control` | Send these three headers as signed, and serve ranges |
@@ -1223,6 +1264,7 @@ otherwise `409` leads to a new form.
 | `{"present": true}` | It makes the edit without an upload |
 | `403 denied` or `413 file_too_large` | It stops the upload. The file is in `kept` |
 | `404` to a new upload | It asks for the list of the libraries |
+| A post that still runs 3,600 seconds after its start | It ends the post. `kept` names the file with `too slow` at once, and the file goes again after an hour, because the line may be another one by then |
 | Any other `4xx`, also from the bucket | It begins again with a new form, at once and then after 1, 2, 4 and up to 60 minutes. From the third time on, `kept` names the file with the status |
 | `5xx`, also from the bucket, no answer, or a post without progress for 5 minutes | The next file has its turn, after the wait of the lane. After a `5xx` from the bucket, the file needs a new form. None of these counts as a failure of the file |
 | `file_missing` for the edit | It uploads the bytes again and makes a new edit with the same base, as long as the first edit of this file would still be decided. That is 90 days. Then it stops the upload |

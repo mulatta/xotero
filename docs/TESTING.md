@@ -555,7 +555,8 @@ type `Next` has one field for each rule that
 [ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) add.
 `upload_rules.rs` holds a table with every one. A rule of the server names
 the tests that are there to fail when the server drops the rule. The table has
-17 rules, and the last five are rules of a restore.
+17 rules. The four from `waitsForDeletes` to `queuesUnnamed` are rules of a
+restore.
 
 | Rule | What the server does | Test |
 | --- | --- | --- |
@@ -572,10 +573,18 @@ the tests that are there to fail when the server drops the rule. The table has
 | `finishedCounts` | A finished upload is a reference | `a_finished_upload_keeps_its_object_from_the_collector` |
 | `looksAtAttach` | The command looks for the file itself and trusts no `present` | `present_reserves_nothing` |
 | `waitsForDeletes` | `xotero restored` asks to wait until a delete that was sent while the old server ran has ended | `restore_waits_for_deletes` |
-| `waitsForForms` | `xotero restored` asks to wait until a form of the old server and its upload have ended | `restore_waits_for_forms` |
 | `dropsUploads` | `xotero restored` deletes the upload rows of the backup | `restore_drops_uploads` |
 | `marksMissing` | `xotero restored` compares each file with the bucket and marks the lost ones | `restore_marks_missing` |
 | `queuesUnnamed` | `xotero restored` queues each object that no file names | `restore_queues_unnamed` |
+| `sweeps` | The collector finds an object that arrived after its upload was over and queues it | `post_after_deletion`, `post_after_restore` |
+
+In the model of the second generation nothing ends a POST, as in the real
+bucket. An object that no row names may therefore lie in the bucket for a
+while. `orphansAreFound` says that a sweep has queued it before time passes
+again. The variant `uploadsNoSweep` breaks it. `xotero restored` also asks to
+wait for the uploads of the old server, and `restore_waits_for_forms` tests the
+question. That is no rule of the model, because the sweep finds what arrives
+later.
 
 A test in `upload_rules.rs` reads the constants of type `bool`, the constant
 `RETIREMENT_WAIT` and the fields of `Next` from the spec. It fails when the
@@ -629,7 +638,11 @@ Three traces differ from the model where the real collector is stricter.
 The model has one account and one library. `files.rs` and
 `upload_traces.rs` cover what it leaves out: an upload of another account
 or library, one object under two libraries that goes only when the last row
-is gone, and a file row marked missing, which is no reference.
+is gone, and a file row marked missing, which is no reference. They also cover
+the objects that the collector has to leave alone when it looks for late ones:
+the object of an open upload, one that came back for a file marked missing,
+one of another database, and every object while the database is behind its
+bucket or the bucket has no mark of this database.
 
 ##### Testing another bucket
 
@@ -675,7 +688,7 @@ generation signed and xotero no longer does.
 | `bucket_contract::post_started_…`, `connection_closed_mid_body_…`, `same_policy_…` | It refuses a POST that begins after the policy expired, finishes one that began in time, leaves no object after a broken POST, and takes a second POST under one form |
 | `uploads::` | `HEAD` returns the size and the SHA-256 that `finish` compares |
 | `files::a_download_is_signed_…` | A signed `GET` returns the bytes with the three response headers |
-| `upload_traces::` | A signed `DELETE` deletes, the listing of multipart uploads works, and a delete of a key that is gone counts as deleted |
+| `upload_traces::` | A signed `DELETE` deletes, the listing of multipart uploads works, a delete of a key that is gone counts as deleted, and `HEAD` returns the field `x-amz-meta-xotero-database` of the form |
 
 The tests do not show that a signed `DELETE` is refused after its 10
 seconds, nor how long an accepted delete can take. Check both in the
@@ -940,6 +953,28 @@ node trial/load.ts --browser=firefox --runs=10 --items=10000 --without-box
 
 The program does not measure the server, a slow network or edits during the load.
 
+#### An upload on a slow line
+
+[`client/trial/slow-upload.ts`](../client/trial/slow-upload.ts) sends one PDF from a browser
+through a line with a set speed. It starts PostgreSQL, RustFS and the server, and holds back
+the bytes between the browser and RustFS. It is no check, because a run takes minutes to an
+hour. It needs the environment of the trial of a restore, as described above:
+
+```sh
+node trial/slow-upload.ts --browser=firefox --case=arrives --mib=16 --kibs=64
+```
+
+| `--case` | What happens | What the program expects |
+| --- | --- | --- |
+| `arrives` | The file fits the time | One post, and the file is attached |
+| `stalls` | The line stands still after half of the file | A second post attaches the file |
+| `too-slow` | The file does not fit the time | One post, and `kept` says `too slow` |
+
+`--mib` is the size of the file, and `--kibs` is the speed of the line in KiB a second.
+`--minutes` replaces the 60 minutes of the bound in the client, for a short run of `too-slow`.
+The program prints how long everything took, how often the browser reported progress, the
+longest silence between two reports, and the bytes that the line has passed on.
+
 #### NixOS VM checks
 
 A VM check covers behavior that only a deployment shows:
@@ -1017,7 +1052,7 @@ run.
 Require a counterexample to the intended property in a faulty model.
 A tool error does not count, so match the reported violation and not
 only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
-ten such faulty variants, one for each rule of the design, and the check
+17 such faulty variants, one for each rule of the design, and the check
 requires the named violation from each.
 
 ### Release verification

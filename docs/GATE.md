@@ -109,7 +109,9 @@ found four gaps in the plan, which the documents now close:
   device at once.
 - A late answer for a purged record brings no value back.
 - A restore into the same bucket waits until the last signed form has expired and its
-  upload has ended. Otherwise an object could stay in the bucket for ever.
+  upload has ended. Otherwise an object could stay in the bucket for ever. Task 1207 found
+  that nothing ends such an upload, so the collector now
+  [looks for the object](DESIGN.md#objects-that-arrive-late).
 
 The check of the models takes 24 minutes on the workstation, and 25 minutes after task
 1120 extended them.
@@ -1080,6 +1082,77 @@ requests took 46.5 MiB, 46.3 to 46.6, before and take 45.5 MiB, 45.4 to 45.7, no
 
 Not measured: a bucket other than the pinned RustFS, a bucket behind HTTPS, and the time of a
 request to the bucket.
+
+## 1207: how long an upload can live
+
+Nothing in the bucket ends a POST that keeps sending, so the server bounds the upload
+itself. [DESIGN.md](DESIGN.md#times) has the bound and what follows from it. The runs below
+used the pinned RustFS on the shared workstation.
+
+### What ends a POST in RustFS
+
+A program sent the body of a signed form in small pieces over one connection.
+
+| Pieces | Runs | What happened |
+| --- | --- | --- |
+| 1 KB, then nothing, with the limit on silence set to 5 seconds | 3 | `400 RequestTimeout` after 5.0 seconds, nothing stored |
+| 1 byte every 2 seconds, with the same limit | 3 | The same after 5.0 seconds, although bytes arrived |
+| 5 KB every 4 seconds, with the same limit | 3 | `201` after 320 seconds, when the file was complete |
+| 70 KB every 50 seconds, with the default limit | 1 | `201` after 3,804 seconds, 3,504 after the form had expired |
+
+[UPSTREAM.md](UPSTREAM.md#how-long-rustfs-lets-a-post-run) names the rules in the source.
+
+### Slow lines in the browser
+
+[`slow-upload.ts`](TESTING.md#an-upload-on-a-slow-line) sent a PDF through a line with a set
+speed. The rows with three runs differed by less than half a second.
+
+| File and line | Runs in each browser | Chromium | Firefox |
+| --- | --- | --- | --- |
+| 16 MiB at 64 KiB a second | 3 | Attached after 257 seconds | Attached after 257 seconds |
+| 8 MiB at 256 KiB a second, and the line stands still after half | 3 | A second post after 76 seconds, attached after 109 | A second post after 316 seconds, attached after 349 |
+| 16 MiB at 64 KiB a second, with the bound set to 2 minutes | 3 | `too slow` after 120 seconds | `too slow` after 121 seconds |
+| 64 MiB in Chromium and 128 MiB in Firefox at 16 KiB a second | 1 | `too slow` after 3,600 seconds | `too slow` after 3,601 seconds |
+| 64 MiB at 4 KiB a second | 1 | `409` after three posts that the client took for dead | `too slow` after 3,600 seconds |
+
+- The post began at most 0.4 seconds after the user chose the file, so 300 seconds are long
+  enough for a form.
+- In Chromium RustFS ended the post that stood still after 60 seconds. In Firefox the client
+  ended it itself after 5 minutes.
+- A browser reports progress when it hands bytes to the system, and not when they arrive.
+  At 64 KiB a second Chromium was silent for up to 24 seconds and Firefox for up to 16. That is
+  1.5 MiB in Chromium. Below about 5 KiB a second its silence is longer than the 5 minutes after
+  which the client gives a post up, so such a line sends only files of a few megabytes.
+
+### The largest file
+
+A file of 4 GiB less one byte needs 1.19 MB a second to arrive in 3,600 seconds. `curl` sent
+one to RustFS at 1.2 MB a second: `201` after 3,581 seconds, in one run. Without a limit two posts took
+19 and 31 seconds. A third got `503` after 41 seconds, because the disk of the workstation
+did not finish a write in the time that RustFS allows. The client sends such a file again.
+
+### The look for late objects
+
+The look runs after the deletes in each run of `xotero maintenance gc --once`. The time is
+that of the whole command, with nothing to delete, in five runs each.
+
+| Bucket | Seconds, median and range |
+| --- | --- |
+| 10,000 objects, each named by a file | 0.41 (0.39 to 0.42) |
+| 100,000 objects, each named by a file | 12.7 (11.5 to 13.3) |
+| 10,000 named objects and 10,000 without the id of a database | 6.5 (5.6 to 8.4) |
+
+The listing in RustFS sets the time. For each page it takes about 0.1 seconds with 100,000
+objects and 0.02 to 0.04 seconds with 10,000, so the time grows with the square of the number of objects.
+With pages of 256 keys the look at 100,000 objects took 36.4 seconds, 35.5 to 39.1 in five runs. The collector therefore asks for
+1,000 keys, the most that S3 allows. A million objects were not measured. By this growth they
+would take about 20 minutes in each run. The last row has one `HEAD` for each object without an id.
+
+### The model
+
+The [upload model](../spec/uploads.qnt) now lets a POST end at any later time, also after a
+restore. TLC searched the instance with a restore in full, with 5.2 million states, and found no
+violation. Without the look for late objects it finds an object that nothing deletes.
 
 ## 1204: the text of a PDF on the device
 

@@ -821,7 +821,10 @@ The client posts `multipart/form-data` to `url` with every entry of
 `fields` as a field and the bytes as the last field, named `file`. The
 example leaves some fields out. The bucket answers `201` and refuses bytes
 of another size or another SHA-256. A post can start until `expires`, 300
-seconds after the request, and a post that started in time can end later.
+seconds after the request. The upload has to be [finished](#finishing-an-upload)
+3,600 seconds after the request at the latest, so a line that needs longer for
+the file cannot upload it. For the largest file that is a line below 1.2 MB a
+second. A client ends such a post itself, because the bucket does not.
 
 ### Finishing an upload
 

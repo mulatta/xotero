@@ -225,6 +225,8 @@ backup. Wait for any running collector to exit. The NixOS module runs the
 collector from `xotero-gc.timer`, hourly by default.
 `systemctl stop xotero-gc.timer xotero-gc.service` pauses the schedule and ends
 a running collector. A blob that collector claimed is deleted by the next run.
+Each run also lists the whole bucket and queues the uploads of this database
+that arrived too late to be used.
 Start the timer again after the backup. Set
 `services.xotero.blobCollection.schedule` to change the schedule, or set
 `services.xotero.blobCollection.enable` to false and run
@@ -271,13 +273,13 @@ gives the reasons.
 
 | The command asks | When | Answer in advance |
 | --- | --- | --- |
-| Whether to go on although an upload can still arrive | A server worked with this bucket in the last 62 minutes. Wait until the time that the command prints. Go on at once only if the bucket is a copy that no server has used | `--accept-late-uploads` |
+| Whether to go on although a delete or an upload of the old server can still reach the bucket | A server worked with this bucket in the last 62 minutes. Wait until the time that the command prints. Go on at once only if the bucket is a copy that no server has used | `--accept-late-uploads` |
 | Whether everyone has to set a new password | Always. Answer yes if someone changed a password after the backup because another person knew it | `--passwords keep` or `--passwords reset` |
 | Whether to go on without the missing files | The bucket lacks a file that the database names, or holds other bytes under its key. The command lists each file. If you have the objects, copy them into the bucket and run the command again | `--accept-missing-files` |
 
 You can run the command again at any time while the server is stopped. If it
 was interrupted or ended with an error, run it again before you start the
-server. After its questions about uploads and passwords, the command writes to
+server. After its questions about the old server and about passwords, the command writes to
 the bucket that a restore has begun. From then on the server refuses to start
 until the command has ended, and exits with status 78. A command that stopped
 earlier has changed nothing, and the server can still start. With a new bucket

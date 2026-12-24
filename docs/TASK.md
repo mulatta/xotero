@@ -63,6 +63,8 @@ starts before 1109, except 1111, 1116 and 1120.
 
 1204 is done. [DESIGN.md](DESIGN.md#files) says how a file reaches the server and when its bytes leave the device. The [trial with faults](TESTING.md#the-client-against-faults-in-a-browser) proves both sentences of the row in Chromium and Firefox.
 
+1207 is done. [DESIGN.md](DESIGN.md#times) says which bound the server enforces and what follows from it, and [GATE.md](GATE.md#1207-how-long-an-upload-can-live) has the runs. A post to the bucket has no end of its own, so the collector [looks for objects that arrive late](DESIGN.md#objects-that-arrive-late), also after a restore.
+
 ## Phase 3: client screens
 
 | Task | Work | Needs | Done when |

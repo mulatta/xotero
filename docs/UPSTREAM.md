@@ -105,3 +105,25 @@ xotero does not patch them, for three reasons.
 The tests of the bucket contract whose names end in `is_answered_as_…` pin both
 answers. They fail when a new pin answers differently. Then change the tests to
 the new answers and remove the rows above.
+
+### How long RustFS lets a POST run
+
+The pinned RustFS ends a form POST for these reasons only:
+
+- No byte of the body came for 300 seconds. The variable
+  `RUSTFS_HTTP_REQUEST_BODY_READ_TIMEOUT` sets this time.
+  With a time of 5 seconds a POST that sent a byte every half second ended too, so a
+  few bytes do not count as progress there. The cause was not traced in the source.
+- [Less than 64 KiB came in 60 seconds](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/rustfs/src/app/object/request_body.rs#L41-L42)
+  of waiting. No setting changes this.
+- A POST without `Content-Length` took
+  [2 hours](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/rustfs/src/app/object/post_body.rs#L64).
+  RustFS stages such a body first and takes two of them at a time. Browsers
+  send `Content-Length`.
+
+A POST with `Content-Length` has no limit on its whole time. The
+[comment on the settings of the gateway](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/rustfs/src/server/gateway_stack.rs#L620-L626)
+says so. By the second rule a POST of 4 GiB could take 45 days. This is no
+defect, and S3 promises no limit either.
+[GATE.md](GATE.md#1207-how-long-an-upload-can-live) has the runs that show it, and
+[DESIGN.md](DESIGN.md#times) says how xotero bounds an upload itself.
