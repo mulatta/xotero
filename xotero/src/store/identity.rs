@@ -1,5 +1,5 @@
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 use crate::domain::{ApiKeyId, LibraryId, NewAccount, Principal, UserId};
 use crate::password::PasswordHash;
@@ -132,7 +132,7 @@ async fn live_key<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     token_hash: &[u8],
 ) -> sqlx::Result<Option<PgRow>> {
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "select k.id as api_key_id, u.id as user_id, u.username, u.display_name, pl.library_id, \
                 k.last_used_at > clock_timestamp() - $2 * interval '1 second' as noted \
          from api_keys k \
@@ -141,7 +141,7 @@ async fn live_key<'e>(
          join library l on l.id = pl.library_id and l.kind = pl.library_kind \
          where k.token_hash = $1 and {LIVE_KEY} \
            and u.disabled_at is null and l.kind = 'personal'",
-    ))
+    )))
     .bind(token_hash)
     .bind(KEY_USE_SECONDS)
     .fetch_optional(executor)

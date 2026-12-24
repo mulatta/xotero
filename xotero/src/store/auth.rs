@@ -1,7 +1,7 @@
 use std::future::Future;
 
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 use super::{Db, Listing, Tx};
 
@@ -579,9 +579,9 @@ pub async fn authenticate_access_token<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     token: &AccessToken,
 ) -> sqlx::Result<Option<(SessionId, Principal)>> {
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "{LIVE_SESSION} and s.access_hash = $1 and s.access_expires_at > clock_timestamp()"
-    ))
+    )))
     .bind(token.digest().as_slice())
     .fetch_optional(executor)
     .await?
@@ -633,7 +633,7 @@ pub async fn listed_sessions(db: Db<'_>, token: &AccessToken) -> sqlx::Result<Op
     };
     let mut sessions = Listing::new();
 
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "select id, device, remember, method, \
                 to_char(created_at at time zone 'UTC', {RFC3339_UTC}) as created_at, \
                 to_char((access_expires_at - $2 * interval '1 second') at time zone 'UTC', \
@@ -644,7 +644,7 @@ pub async fn listed_sessions(db: Db<'_>, token: &AccessToken) -> sqlx::Result<Op
          from sessions where user_id = $1 \
            and (delete_copy or (revoked_at is null and expires_at > clock_timestamp())) \
          order by sessions.created_at, id"
-    ))
+    )))
     .bind(principal.user_id)
     .bind(ACCESS_SECONDS)
     .try_map(|row: PgRow| {
@@ -822,10 +822,10 @@ pub async fn password_changed_at(db: Db<'_>, token: &AccessToken) -> sqlx::Resul
     let Some((_, principal)) = authenticate_access_token(&mut *conn, token).await? else {
         return Ok(None);
     };
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(AssertSqlSafe(format!(
         "select to_char(password_changed_at at time zone 'UTC', {RFC3339_UTC}) \
          from users where id = $1"
-    ))
+    )))
     .bind(principal.user_id)
     .fetch_one(&mut *conn)
     .await

@@ -1,4 +1,4 @@
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 use super::retirements::due;
 use crate::domain::{Digest, LibraryId, RecordId};
@@ -7,10 +7,10 @@ use crate::s3::PAGE;
 pub async fn forget_uploads(conn: &mut PgConnection) -> sqlx::Result<()> {
     let mut tx = conn.begin().await?;
     sqlx::query("delete from uploads").execute(&mut *tx).await?;
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "update blob_retirements set not_before = {}, mark = null, quiet_until = null",
         due()
-    ))
+    )))
     .execute(&mut *tx)
     .await?;
     tx.commit().await
@@ -104,11 +104,11 @@ pub async fn queue_unnamed(conn: &mut PgConnection, keys: &[Digest]) -> sqlx::Re
     .bind(&keys)
     .fetch_all(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "insert into blob_retirements (blob_key, not_before) \
          select key, {} from unnest($1::text[]) as key on conflict (blob_key) do nothing",
         due()
-    ))
+    )))
     .bind(&unnamed)
     .execute(&mut *tx)
     .await?;
@@ -159,17 +159,19 @@ pub async fn roles(conn: &mut PgConnection) -> sqlx::Result<Roles> {
     .fetch_one(&mut *conn)
     .await?;
     let named = |condition: &str| {
-        format!("select username from users u where {condition} order by lower(username)")
+        AssertSqlSafe(format!(
+            "select username from users u where {condition} order by lower(username)"
+        ))
     };
-    let accounts = sqlx::query_scalar(&named("true"))
+    let accounts = sqlx::query_scalar(named("true"))
         .fetch_all(&mut *conn)
         .await?;
-    let administrators = sqlx::query_scalar(&named(
+    let administrators = sqlx::query_scalar(named(
         "exists (select 1 from instance_admins a where a.user_id = u.id)",
     ))
     .fetch_all(&mut *conn)
     .await?;
-    let disabled = sqlx::query_scalar(&named("disabled_at is not null"))
+    let disabled = sqlx::query_scalar(named("disabled_at is not null"))
         .fetch_all(&mut *conn)
         .await?;
     let rows = sqlx::query(

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use sqlx::{PgConnection, Row};
+use sqlx::{AssertSqlSafe, PgConnection, Row};
 
 use super::Db;
 
@@ -98,18 +98,21 @@ impl Retirement {
 }
 
 async fn clock(conn: &mut PgConnection) -> sqlx::Result<Micros> {
-    sqlx::query_scalar(&format!("select {}", micros("clock_timestamp()")))
-        .fetch_one(conn)
-        .await
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "select {}",
+        micros("clock_timestamp()")
+    )))
+    .fetch_one(conn)
+    .await
 }
 
 async fn load(conn: &mut PgConnection, key: &str) -> sqlx::Result<Option<Retirement>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "select {} as not_before, mark, {} as quiet \
          from blob_retirements where blob_key = $1 for update",
         micros("not_before"),
         micros("quiet_until"),
-    ))
+    )))
     .bind(key)
     .fetch_optional(conn)
     .await?;
@@ -142,14 +145,14 @@ async fn store(
         Some(Retirement::Queued { not_before }) => (Some(not_before), None, None),
         Some(Retirement::Marked { token, quiet }) => (None, Some(token), Some(quiet)),
     };
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "insert into blob_retirements (blob_key, not_before, mark, quiet_until) \
          values ($1, {}, $3, {}) \
          on conflict (blob_key) do update set not_before = excluded.not_before, \
              mark = excluded.mark, quiet_until = excluded.quiet_until",
         timestamp("$2"),
         timestamp("$4"),
-    ))
+    )))
     .bind(key)
     .bind(not_before)
     .bind(mark)
@@ -170,7 +173,7 @@ pub(super) fn due() -> String {
 
 pub(super) async fn retire(conn: &mut PgConnection, key: &str) -> sqlx::Result<()> {
     let current = load(conn, key).await?;
-    let due: Micros = sqlx::query_scalar(&format!("select {}", micros(&due())))
+    let due: Micros = sqlx::query_scalar(AssertSqlSafe(format!("select {}", micros(&due()))))
         .fetch_one(&mut *conn)
         .await?;
     let next = current.map_or(Retirement::Queued { not_before: due }, |current| {
@@ -217,10 +220,10 @@ async fn mark(db: Db<'_>, storage: &Storage, key: &str) -> sqlx::Result<Marking>
             return Ok(Marking::Unsigned);
         }
     };
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "select nextval('blob_retirement_marks') as token, {} as signed_at",
         micros("clock_timestamp()"),
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await?;
     let token: i64 = row.get("token");
@@ -264,7 +267,7 @@ pub async fn collect_retired_blobs(
     let mut after: Option<(Micros, String)> = None;
     let mut complete = true;
     loop {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "select {} as due, blob_key from blob_retirements \
              where coalesce(not_before, quiet_until) <= {} \
                and ($2::bigint is null or (coalesce(not_before, quiet_until), blob_key) > ({}, $3)) \
@@ -272,7 +275,7 @@ pub async fn collect_retired_blobs(
             micros("coalesce(not_before, quiet_until)"),
             timestamp("$1"),
             timestamp("$2"),
-        ))
+        )))
         .bind(cutoff)
         .bind(after.as_ref().map(|(due, _)| *due))
         .bind(after.as_ref().map(|(_, key)| key.as_str()))
@@ -325,9 +328,9 @@ const PAST_CUTOFF: &str = "expires_at <= clock_timestamp() \
 pub async fn queue_abandoned_uploads(db: Db<'_>) -> sqlx::Result<()> {
     let open = f64::from(UPLOAD_BODY_SECONDS + UPLOAD_SETTLE_MARGIN_SECONDS);
     loop {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "select id, sha256 from uploads where {PAST_CUTOFF} order by expires_at, id limit $2"
-        ))
+        )))
         .bind(open)
         .bind(PAGE)
         .fetch_all(&mut *db.acquire().await?)
@@ -342,9 +345,9 @@ pub async fn queue_abandoned_uploads(db: Db<'_>) -> sqlx::Result<()> {
         let locked: Vec<&str> = keys.iter().map(String::as_str).collect();
         let mut tx = db.begin().await?;
         lock_blob_keys(&mut tx, &locked).await?;
-        let mut gone: Vec<String> = sqlx::query_scalar(&format!(
+        let mut gone: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
             "delete from uploads where id = any($2) and {PAST_CUTOFF} returning sha256"
-        ))
+        )))
         .bind(open)
         .bind(&ids)
         .fetch_all(&mut *tx)

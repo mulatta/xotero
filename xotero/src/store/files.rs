@@ -1,4 +1,4 @@
-use sqlx::{PgConnection, Row};
+use sqlx::{AssertSqlSafe, PgConnection, Row};
 
 use super::retirements::{reclaim, retire, Reclaim};
 use super::Db;
@@ -139,12 +139,12 @@ pub async fn pending_upload(
     upload: UploadId,
 ) -> sqlx::Result<Pending> {
     let mut conn = db.acquire().await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "select sha256, size, finished, {MILLIS} as expires, \
                 clock_timestamp() < expires_at as kept, \
                 clock_timestamp() < expires_at + $4 * interval '1 second' as open \
          from uploads where id = $1 and account_id = $2 and library_id = $3"
-    ))
+    )))
     .bind(upload)
     .bind(context.principal.user_id)
     .bind(library)
@@ -180,14 +180,14 @@ pub async fn pending_upload(
 
 pub async fn finish_upload(db: Db<'_>, upload: UploadId) -> sqlx::Result<Option<Millis>> {
     let mut conn = db.acquire().await?;
-    let finished: Option<i64> = sqlx::query_scalar(&format!(
+    let finished: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
         "update uploads set finished = true, \
                 expires_at = greatest(expires_at + $2 * interval '1 second', \
                                       clock_timestamp() + $3 * interval '1 second') \
          where id = $1 and not finished \
            and clock_timestamp() < expires_at + $4 * interval '1 second' \
          returning {MILLIS}"
-    ))
+    )))
     .bind(upload)
     .bind(f64::from(
         UPLOAD_BODY_SECONDS + UPLOAD_SETTLE_MARGIN_SECONDS,
@@ -199,10 +199,10 @@ pub async fn finish_upload(db: Db<'_>, upload: UploadId) -> sqlx::Result<Option<
     if finished.is_some() {
         return Ok(finished.map(Millis));
     }
-    let again: Option<i64> = sqlx::query_scalar(&format!(
+    let again: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
         "select {MILLIS} from uploads \
          where id = $1 and finished and clock_timestamp() < expires_at"
-    ))
+    )))
     .bind(upload)
     .fetch_optional(&mut *conn)
     .await?;

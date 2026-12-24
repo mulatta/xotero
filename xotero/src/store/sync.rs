@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, Row};
+use sqlx::{AssertSqlSafe, PgConnection, Row};
 
 use super::Db;
 use crate::domain::{Digest, Epoch, LibraryId, RecordId, RequestContext, UserId, Uuid};
@@ -52,10 +52,10 @@ async fn library(
     context: &RequestContext,
     lock: &str,
 ) -> sqlx::Result<Option<Library>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "select l.head, l.time_ms, i.epoch from library l cross join instance i \
          where l.id = $1{lock}"
-    ))
+    )))
     .bind(library)
     .fetch_optional(&mut *conn)
     .await?;

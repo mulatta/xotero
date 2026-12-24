@@ -1,11 +1,11 @@
-use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgTransactionManager;
-use sqlx::{PgConnection, PgPool, Postgres, TransactionManager};
+use sqlx::{PgConnection, PgPool, Postgres};
+use sqlx_core::transaction::TransactionManager;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -83,7 +83,7 @@ impl Store {
 
     pub(super) async fn begin_turn(&self, turn: WriterTurn) -> sqlx::Result<Tx> {
         let conn = self.on(Holder::Account(turn.key())).acquire().await?;
-        Tx::begin(conn, None, Some(turn)).await
+        Tx::begin(conn, Some(turn)).await
     }
 }
 
@@ -112,17 +112,17 @@ impl<'s> Db<'s> {
             .wait((), self.holder, deadline)
             .await
             .ok_or(sqlx::Error::PoolTimedOut)?;
-        let conn = tokio::time::timeout_at(deadline, self.store.pool.acquire())
+        // The future of sqlx 0.9 takes 8 KiB, which each waiting request would hold.
+        let conn = tokio::time::timeout_at(deadline, Box::pin(self.store.pool.acquire()))
             .await
             .map_err(|_| sqlx::Error::PoolTimedOut)??;
         Ok(Conn {
             live: Some((conn, turn, memory::held())),
-            opening: false,
         })
     }
 
     pub async fn begin(self) -> sqlx::Result<Tx> {
-        Tx::begin(self.acquire().await?, None, None).await
+        Tx::begin(self.acquire().await?, None).await
     }
 
     pub async fn run<T>(
@@ -135,7 +135,6 @@ impl<'s> Db<'s> {
 
 pub struct Conn {
     live: Option<(PoolConnection<Postgres>, Checkout, Option<Held>)>,
-    opening: bool,
 }
 
 impl Drop for Conn {
@@ -143,14 +142,8 @@ impl Drop for Conn {
         let Some((mut conn, turn, held)) = self.live.take() else {
             return;
         };
-        let opening = self.opening;
         tokio::spawn(async move {
-            // sqlx 0.8.6 does not roll back a BEGIN whose answer nobody awaited.
-            if opening {
-                let _ = conn.close().await;
-            } else {
-                conn.return_to_pool().await;
-            }
+            conn.return_to_pool().await;
             drop((turn, held));
         });
     }
@@ -200,14 +193,8 @@ pub struct Tx {
 }
 
 impl Tx {
-    async fn begin(
-        mut conn: Conn,
-        statement: Option<Cow<'static, str>>,
-        turn: Option<WriterTurn>,
-    ) -> sqlx::Result<Self> {
-        conn.opening = true;
-        PgTransactionManager::begin(&mut conn, statement).await?;
-        conn.opening = false;
+    async fn begin(mut conn: Conn, turn: Option<WriterTurn>) -> sqlx::Result<Self> {
+        PgTransactionManager::begin(&mut conn, None).await?;
         Ok(Self {
             open: Some((conn, turn)),
         })

@@ -1,5 +1,5 @@
 use sqlx::postgres::PgRow;
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 use super::Db;
 use crate::s3::{BucketMark, S3Error, Storage};
@@ -93,9 +93,9 @@ impl MarkKeeper {
             self.state = State::Due;
         }
         if let State::Left { quiet } = &self.state {
-            let row = sqlx::query(&format!(
+            let row = sqlx::query(AssertSqlSafe(format!(
                 "select {MARK}, pg_current_snapshot()::text as snapshot from instance"
-            ))
+            )))
             .fetch_one(&mut *db.acquire().await?)
             .await?;
             if row.try_get::<String, _>("snapshot")? == *quiet {
@@ -106,12 +106,12 @@ impl MarkKeeper {
         self.state = State::Due;
         let mut tx = db.begin().await?;
         sqlx::query(DURABLE).execute(&mut *tx).await?;
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "update instance set bucket_mark = bucket_mark + 1 \
              returning {MARK}, \
                        pg_current_snapshot()::text as snapshot, \
                        pg_current_xact_id()::text::bigint as own"
-        ))
+        )))
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -150,7 +150,7 @@ pub struct Position {
 }
 
 pub async fn position(conn: &mut PgConnection) -> sqlx::Result<Position> {
-    let row = sqlx::query(&format!("select {MARK} from instance"))
+    let row = sqlx::query(AssertSqlSafe(format!("select {MARK} from instance")))
         .fetch_one(conn)
         .await?;
     Ok(Position {

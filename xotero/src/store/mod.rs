@@ -1,5 +1,5 @@
 use sqlx::migrate::{Migrate, MigrateError, Migrator};
-use sqlx::{Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 mod admin;
 mod audit;
@@ -60,18 +60,20 @@ const COLLECTOR_LOCK: &str = "(1481593923, 2)";
 
 pub(crate) async fn lock_as_collector(url: &str) -> sqlx::Result<Option<PgConnection>> {
     let mut connection = PgConnection::connect(url).await?;
-    let acquired = sqlx::query_scalar::<_, bool>(&format!(
+    let acquired = sqlx::query_scalar::<_, bool>(AssertSqlSafe(format!(
         "select pg_try_advisory_lock_shared{COLLECTOR_LOCK}"
-    ))
+    )))
     .fetch_one(&mut connection)
     .await?;
     Ok(acquired.then_some(connection))
 }
 
 pub(crate) async fn lock_out_collectors(connection: &mut PgConnection) -> sqlx::Result<bool> {
-    sqlx::query_scalar(&format!("select pg_try_advisory_lock{COLLECTOR_LOCK}"))
-        .fetch_one(connection)
-        .await
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "select pg_try_advisory_lock{COLLECTOR_LOCK}"
+    )))
+    .fetch_one(connection)
+    .await
 }
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -103,7 +105,7 @@ pub(crate) async fn database_schema(
 
     if has_ledger {
         let baseline = MIGRATOR.iter().map(|migration| migration.version).min();
-        let applied = tx.list_applied_migrations().await?;
+        let applied = tx.list_applied_migrations(&MIGRATOR.table_name).await?;
         if applied.iter().any(|entry| Some(entry.version) < baseline) {
             return Err(
                 "this database belongs to the first generation of xotero, which this version \
@@ -111,7 +113,7 @@ pub(crate) async fn database_schema(
                     .into(),
             );
         }
-        if let Some(version) = tx.dirty_version().await? {
+        if let Some(version) = tx.dirty_version(&MIGRATOR.table_name).await? {
             return Err(format!("incomplete migration: {}", MigrateError::Dirty(version)).into());
         }
         if !applied.is_empty() {

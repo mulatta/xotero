@@ -108,7 +108,11 @@ impl DatabasePool {
             .after_connect(move |connection, _| {
                 let deadlines = deadlines.clone();
                 Box::pin(async move {
-                    sqlx::Executor::execute(connection, sqlx::raw_sql(&deadlines)).await?;
+                    sqlx::Executor::execute(
+                        connection,
+                        sqlx::raw_sql(sqlx::AssertSqlSafe(deadlines)),
+                    )
+                    .await?;
                     Ok(())
                 })
             })
