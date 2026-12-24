@@ -1,16 +1,13 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
 use reqwest::{StatusCode, Url};
-use s3::creds::{Credentials, Rfc3339OffsetDateTime};
-use s3::post_policy::{PostPolicyField as Field, PostPolicyValue as Value, PresignedPost};
-use s3::serde_types::HeadObjectResult;
 use tokio::time::sleep;
 
-use crate::support::s3::Bucket;
-use crate::support::services::{bucket_name, s3_access_key, s3_region, s3_secret_key, Services};
+use crate::support::s3::{Bucket, Form};
+use crate::support::services::{bucket_name, Services};
 
 const BODY: &[u8] = b"attachment body A";
 const BODY_MD5: &str = "WySG+9NP2m8W7QA98A0YZw==";
@@ -25,8 +22,8 @@ const BOUNDARY: &str = "bucket-contract";
 
 struct Upload {
     bucket: Bucket,
-    sdk: Box<s3::Bucket>,
-    post: PresignedPost,
+    post: Form,
+    expires: SystemTime,
 }
 
 impl Upload {
@@ -47,42 +44,27 @@ impl Upload {
     }
 
     async fn with_digest(case: &str, ttl: u64, field: &str, digest: &str) -> Self {
-        let size = u32::try_from(BODY.len()).unwrap();
-        Self::sized(case, ttl, field, digest, size).await
+        Self::sized(case, ttl, field, digest, BODY.len()).await
     }
 
-    async fn sized(case: &str, ttl: u64, field: &str, digest: &str, size: u32) -> Self {
+    async fn sized(case: &str, ttl: u64, field: &str, digest: &str, size: usize) -> Self {
         let endpoint = Services::shared().await.s3_endpoint();
         let name = bucket_name(&format!("bucket-contract-{case}"));
         let bucket = Bucket::new(endpoint, &name);
         bucket.create().await;
-        let region = s3::Region::Custom {
-            region: s3_region(),
-            endpoint: endpoint.into(),
-        };
-        let creds = Credentials::new(
-            Some(&s3_access_key()),
-            Some(&s3_secret_key()),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        let sdk = s3::Bucket::new(&name, region, creds)
-            .unwrap()
-            .with_path_style();
-        let expiry = Rfc3339OffsetDateTime(s3::utils::now_utc() + Duration::from_secs(ttl));
-        let policy = s3::PostPolicy::new(expiry)
-            .condition(Field::Key, Value::Exact(KEY.into()))
-            .unwrap()
-            .condition(Field::Custom(field.into()), Value::Exact(digest.into()))
-            .unwrap()
-            .condition(Field::ContentLengthRange, Value::Range(size, size))
-            .unwrap()
-            .condition(Field::SuccessActionStatus, Value::Exact("201".into()))
-            .unwrap();
-        let post = sdk.presign_post(policy).await.unwrap();
-        Self { bucket, sdk, post }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let expires = UNIX_EPOCH + Duration::from_secs(now.as_secs() + ttl);
+        let fields = [
+            ("key", KEY),
+            (field, digest),
+            ("success_action_status", "201"),
+        ];
+        let post = bucket.sign_form(&fields, size, expires);
+        Self {
+            bucket,
+            post,
+            expires,
+        }
     }
 
     fn form(&self, body: &[u8]) -> Vec<u8> {
@@ -135,18 +117,17 @@ impl Upload {
     }
 
     async fn wait_for_expiry(&self) {
-        let expiry: SystemTime = self.post.expiration.0.into();
-        let remaining = expiry
+        let remaining = self
+            .expires
             .duration_since(SystemTime::now())
             .expect("policy still valid before the wait");
         sleep(remaining).await;
-        assert!(SystemTime::now() >= expiry);
+        assert!(SystemTime::now() >= self.expires);
     }
 
-    async fn head(&self) -> HeadObjectResult {
-        let (head, status) = self.sdk.head_object(KEY).await.unwrap();
-        assert_eq!(status, 200);
-        head
+    async fn head(&self, name: &str) -> String {
+        let head = self.bucket.head(KEY).await;
+        head[name].to_str().unwrap().to_owned()
     }
 
     async fn assert_stored(&self) {
@@ -163,10 +144,9 @@ async fn matching_body_is_stored_with_its_size_and_md5_etag() {
     assert_eq!(upload.send(BODY).await, StatusCode::CREATED);
     upload.assert_stored().await;
 
-    let head = upload.head().await;
-    assert_eq!(head.content_length, Some(BODY.len() as i64));
+    assert_eq!(upload.head("content-length").await, BODY.len().to_string());
     assert_eq!(
-        head.e_tag.unwrap().trim_matches('"'),
+        upload.head("etag").await.trim_matches('"'),
         format!("{:x}", Md5::digest(BODY))
     );
 }
@@ -247,12 +227,12 @@ async fn same_policy_stores_matching_body_again() {
     let upload = Upload::new("repeat", 300).await;
     assert_eq!(upload.send(BODY).await, StatusCode::CREATED);
     upload.assert_stored().await;
-    let first = upload.head().await.last_modified.unwrap();
+    let first = upload.head("last-modified").await;
 
     sleep(Duration::from_secs(1)).await;
     assert_eq!(upload.send(BODY).await, StatusCode::CREATED);
     upload.assert_stored().await;
-    assert_ne!(upload.head().await.last_modified.unwrap(), first);
+    assert_ne!(upload.head("last-modified").await, first);
 }
 
 #[tokio::test]

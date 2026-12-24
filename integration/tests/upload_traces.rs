@@ -138,7 +138,7 @@ impl Stage {
         assert_ne!(count(&self.server, "files", M1), "0");
         assert_eq!(
             self.server.bucket().sha256(&digest(M1)).await,
-            Some(crate::support::files::base64(M1))
+            Some(crate::support::files::checksum(M1))
         );
     }
 }
@@ -163,6 +163,23 @@ async fn ended(mut collector: Process, code: i32) {
         .await
         .unwrap_or_else(|| panic!("the collector still runs:\n{}", collector.log()));
     assert_eq!(status.code(), Some(code), "{}", collector.log());
+}
+
+#[tokio::test]
+async fn a_delete_ends_the_unfinished_uploads_of_its_key() {
+    let stage = Stage::new().await;
+    stage.retired().await;
+    let (bucket, key) = (stage.server.bucket(), digest(M1));
+    let mut uploads = Vec::new();
+    for _ in 0..2 {
+        uploads.push(bucket.begin_upload(&key).await);
+    }
+    stage.collected(0).await;
+    assert!(!stage.stored().await);
+    for upload in uploads {
+        let part = bucket.put_part(&key, &upload, M1).await;
+        assert_eq!(part.status(), StatusCode::NOT_FOUND);
+    }
 }
 
 #[tokio::test]

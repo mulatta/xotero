@@ -1,11 +1,12 @@
+mod sign;
+
 use std::time::Duration;
 
-use s3::creds::Credentials;
-use s3::{Bucket, Region};
-
-pub use s3::error::S3Error;
+use reqwest::{Client, Method, Response, Url};
+use time::OffsetDateTime;
 
 use crate::domain::Digest;
+use sign::Signer;
 
 pub const UPLOAD_POLICY_SECONDS: u32 = 300;
 pub const UPLOAD_BODY_SECONDS: u32 = 3300;
@@ -23,6 +24,9 @@ const CHECKSUM: &str = "x-amz-checksum-sha256";
 const BUCKET_MARK: &str = "xotero-mark";
 const BUCKET_MARK_WAIT: Duration = Duration::from_secs(5);
 const READ_STALL: Duration = Duration::from_secs(60);
+const REQUEST_WAIT: Duration = Duration::from_secs(60);
+const REQUEST_URL_SECONDS: u32 = 900;
+const RETRY_AFTER: Duration = Duration::from_secs(1);
 pub const PAGE: usize = 256;
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -36,6 +40,38 @@ pub struct Listed {
     pub keys: Vec<Digest>,
     pub foreign: Vec<String>,
     pub next: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Objects {
+    is_truncated: bool,
+    next_continuation_token: Option<String>,
+    #[serde(default)]
+    contents: Vec<Object>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Object {
+    key: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Uploads {
+    is_truncated: bool,
+    next_key_marker: Option<String>,
+    next_upload_id_marker: Option<String>,
+    #[serde(default, rename = "Upload")]
+    uploads: Vec<Upload>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Upload {
+    key: String,
+    upload_id: String,
 }
 
 #[derive(PartialEq)]
@@ -78,36 +114,68 @@ pub struct Config {
     pub path_style: bool,
 }
 
+#[derive(Debug)]
+pub struct S3Error(String);
+
+impl S3Error {
+    fn status(status: u16, asked: &str) -> Self {
+        Self(format!("{asked} was answered {status}"))
+    }
+}
+
+impl std::fmt::Display for S3Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for S3Error {}
+
+impl From<reqwest::Error> for S3Error {
+    fn from(error: reqwest::Error) -> Self {
+        let error = error.without_url();
+        let mut text = error.to_string();
+        let mut cause = std::error::Error::source(&error);
+        while let Some(error) = cause {
+            text = format!("{text}: {error}");
+            cause = error.source();
+        }
+        Self(text)
+    }
+}
+
 pub struct Storage {
-    bucket: Box<Bucket>,
-    heads: Box<Bucket>,
-    signed: reqwest::Client,
+    signer: Signer,
+    name: String,
+    address: Url,
+    requests: Client,
+    signed: Client,
 }
 
 impl Storage {
     pub fn new(cfg: &Config) -> Result<Self, S3Error> {
-        let region = Region::Custom {
-            region: cfg.region.clone(),
-            endpoint: cfg.endpoint.clone(),
-        };
-        let creds = Credentials::new(
-            Some(&cfg.access_key),
-            Some(&cfg.secret_key),
-            None,
-            None,
-            None,
-        )?;
-        let mut bucket = Bucket::new(&cfg.bucket, region, creds)?;
+        let (scheme, host) = cfg
+            .endpoint
+            .split_once("://")
+            .unwrap_or(("https", &cfg.endpoint));
+        let (host, bucket) = (host.trim_end_matches('/'), &cfg.bucket);
         // RustFS/MinIO need path-style addressing; R2 accepts it too.
-        if cfg.path_style {
-            bucket = bucket.with_path_style();
-        }
-        let mut heads = bucket.clone();
-        heads.add_header("x-amz-checksum-mode", "ENABLED");
+        let address = if cfg.path_style {
+            format!("{scheme}://{host}/{bucket}/")
+        } else {
+            format!("{scheme}://{bucket}.{host}/")
+        };
         Ok(Storage {
-            bucket,
-            heads,
-            signed: reqwest::Client::builder()
+            signer: Signer {
+                region: cfg.region.clone(),
+                access_key: cfg.access_key.clone(),
+                secret_key: cfg.secret_key.clone(),
+            },
+            name: bucket.clone(),
+            address: Url::parse(&address)
+                .map_err(|error| S3Error(format!("{address}: {error}")))?,
+            requests: Client::builder().referer(false).build()?,
+            signed: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
@@ -115,37 +183,88 @@ impl Storage {
         })
     }
 
-    pub(crate) async fn bucket_accessible(&self) -> bool {
-        self.bucket
-            .list_page(String::new(), None, None, None, Some(1))
-            .await
-            .is_ok_and(|(_, status)| status == 200)
+    fn sign(
+        &self,
+        seconds: u32,
+        method: &Method,
+        key: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Url {
+        let mut url = self.address.clone();
+        url.set_path(&format!("{}{key}", url.path()));
+        let now = OffsetDateTime::now_utc();
+        self.signer.url(now, seconds, method, url, query, headers)
     }
 
-    pub async fn sign_upload(
+    async fn send(
         &self,
-        digest: &Digest,
-        size: u32,
-        expires: time::OffsetDateTime,
-    ) -> Result<Form, S3Error> {
-        use s3::creds::Rfc3339OffsetDateTime;
-        use s3::post_policy::{PostPolicyField as Field, PostPolicyValue as Value};
+        method: Method,
+        key: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<Response, S3Error> {
+        let url = self.sign(REQUEST_URL_SECONDS, &method, key, query, headers);
+        let mut request = self.requests.request(method, url).body(body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        Ok(request.timeout(REQUEST_WAIT).send().await?)
+    }
 
-        let policy = s3::PostPolicy::new(Rfc3339OffsetDateTime(expires))
-            .condition(Field::Key, Value::Exact(digest.key().into()))?
-            .condition(
-                Field::Custom(CHECKSUM.into()),
-                Value::Exact(digest.base64().into()),
-            )?
-            .condition(Field::ContentLengthRange, Value::Range(size, size))?
-            .condition(Field::SuccessActionStatus, Value::Exact("201".into()))?;
-        let post = self.bucket.presign_post(policy).await?;
-        let mut fields: Vec<_> = post.fields.into_iter().collect();
-        fields.sort();
-        Ok(Form {
-            url: post.url,
-            fields,
-        })
+    async fn read(
+        &self,
+        method: Method,
+        key: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Result<Response, S3Error> {
+        let first = self.send(method.clone(), key, query, headers, Vec::new());
+        if let Ok(response) = first.await {
+            return Ok(response);
+        }
+        tokio::time::sleep(RETRY_AFTER).await;
+        self.send(method, key, query, headers, Vec::new()).await
+    }
+
+    async fn page<T: serde::de::DeserializeOwned>(
+        &self,
+        query: &[(&str, &str)],
+    ) -> Result<T, S3Error> {
+        let answer = self.read(Method::GET, "", query, &[]).await?;
+        let status = answer.status().as_u16();
+        if status != 200 {
+            return Err(S3Error::status(status, "a listing"));
+        }
+        quick_xml::de::from_str(&answer.text().await?)
+            .map_err(|error| S3Error(format!("a listing that cannot be read: {error}")))
+    }
+
+    async fn objects(&self, token: Option<&str>, most: usize) -> Result<Objects, S3Error> {
+        let most = most.to_string();
+        let mut query = vec![("list-type", "2"), ("max-keys", most.as_str())];
+        query.extend(token.map(|token| ("continuation-token", token)));
+        self.page(&query).await
+    }
+
+    pub(crate) async fn bucket_accessible(&self) -> bool {
+        self.objects(None, 1).await.is_ok()
+    }
+
+    pub fn sign_upload(&self, digest: &Digest, size: u32, expires: OffsetDateTime) -> Form {
+        let checksum = digest.base64();
+        let fields = [
+            ("bucket", self.name.as_str()),
+            ("key", digest.key()),
+            ("success_action_status", "201"),
+            (CHECKSUM, &checksum),
+        ];
+        let now = OffsetDateTime::now_utc();
+        Form {
+            url: self.address.as_str().trim_end_matches('/').to_owned(),
+            fields: self.signer.form(now, expires, size, &fields),
+        }
     }
 
     pub async fn holds(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
@@ -161,13 +280,15 @@ impl Storage {
     }
 
     async fn head(&self, digest: &Digest, size: u64) -> Result<Head, S3Error> {
-        use s3::command::Command;
-        use s3::request::{tokio_backend::ReqwestRequest, Request};
-
-        let request = ReqwestRequest::new(&self.heads, digest.key(), Command::HeadObject).await?;
-        let (headers, status) = request.response_header().await?;
-        let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-        match status {
+        let ask = [("x-amz-checksum-mode", "ENABLED")];
+        let answer = self.read(Method::HEAD, digest.key(), &[], &ask).await?;
+        let header = |name| {
+            answer
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        match answer.status().as_u16() {
             200 if header("content-length") != Some(size.to_string().as_str()) => {
                 Ok(Head::Different)
             }
@@ -176,50 +297,31 @@ impl Storage {
                 _ => Head::Unstated,
             }),
             404 => Ok(Head::Different),
-            status => Err(S3Error::HttpFailWithBody(
-                status,
-                "head of an object failed".into(),
-            )),
+            status => Err(S3Error::status(status, "the head of an object")),
         }
     }
 
     async fn reads_as(&self, digest: &Digest) -> Result<bool, S3Error> {
         use sha2::Digest as _;
 
-        let url = self
-            .bucket
-            .presign_get(digest.key(), DOWNLOAD_URL_SECONDS, None)
-            .await?;
+        let url = self.sign(DOWNLOAD_URL_SECONDS, &Method::GET, digest.key(), &[], &[]);
         let mut response = within(READ_STALL, self.signed.get(url).send()).await?;
         let status = response.status().as_u16();
         if status != 200 {
-            return Err(S3Error::HttpFailWithBody(
-                status,
-                "read of an object failed".into(),
-            ));
+            return Err(S3Error::status(status, "the read of an object"));
         }
         let mut hash = sha2::Sha256::new();
         while let Some(chunk) = within(READ_STALL, response.chunk()).await? {
             hash.update(&chunk);
         }
-        let read: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        Ok(read == digest.key())
+        Ok(sign::hex(&hash.finalize()) == digest.key())
     }
 
     pub async fn list(&self, token: Option<String>) -> Result<Listed, S3Error> {
-        let (page, status) = self
-            .bucket
-            .list_page(String::new(), None, token.clone(), None, Some(PAGE))
-            .await?;
-        if status != 200 {
-            return Err(S3Error::HttpFailWithBody(status, "listing failed".into()));
-        }
+        let page = self.objects(token.as_deref(), PAGE).await?;
         let next = page.next_continuation_token.filter(|_| page.is_truncated);
         if page.is_truncated && (next.is_none() || next == token) {
-            return Err(S3Error::HttpFailWithBody(
-                status,
-                "truncated listing has no new token".into(),
-            ));
+            return Err(S3Error("a truncated listing has no new token".into()));
         }
         let mut listed = Listed {
             keys: Vec::new(),
@@ -237,46 +339,40 @@ impl Storage {
     }
 
     pub async fn read_mark(&self) -> Result<Option<BucketMark>, S3Error> {
-        let answer = within(BUCKET_MARK_WAIT, self.bucket.get_object(BUCKET_MARK)).await?;
-        match (answer.status_code(), error_code(answer.as_slice())) {
-            (200, _) => Ok(serde_json::from_slice(answer.as_slice()).ok()),
+        let read = async {
+            let answer = self.read(Method::GET, BUCKET_MARK, &[], &[]).await?;
+            Ok::<_, S3Error>((answer.status().as_u16(), answer.bytes().await?))
+        };
+        let (status, body) = within(BUCKET_MARK_WAIT, read).await?;
+        match (status, error_code(&body)) {
+            (200, _) => Ok(serde_json::from_slice(&body).ok()),
             (404, Some(code)) if code == "NoSuchKey" => Ok(None),
-            (status, _) => Err(S3Error::HttpFailWithBody(
-                status,
-                "read of the mark failed".into(),
-            )),
+            (status, _) => Err(S3Error::status(status, "the read of the mark")),
         }
     }
 
     pub async fn write_mark(&self, mark: BucketMark) -> Result<(), S3Error> {
         let body = serde_json::to_vec(&mark).expect("a mark is JSON");
-        let answer = within(BUCKET_MARK_WAIT, async {
-            self.bucket.put_object(BUCKET_MARK, &body).await
-        })
-        .await?;
-        match answer.status_code() {
+        let write = self.send(Method::PUT, BUCKET_MARK, &[], &[], body);
+        match within(BUCKET_MARK_WAIT, write).await?.status().as_u16() {
             200..=299 => Ok(()),
-            status => Err(S3Error::HttpFailWithBody(
-                status,
-                "write of the mark failed".into(),
-            )),
+            status => Err(S3Error::status(status, "the write of the mark")),
         }
     }
 
-    pub async fn sign_download(&self, key: &str, content_type: &str) -> Result<String, S3Error> {
+    pub fn sign_download(&self, key: &str, content_type: &str) -> String {
         let query = [
             ("response-content-disposition", "attachment"),
             ("response-content-type", content_type),
             ("response-cache-control", "no-store"),
-        ]
-        .map(|(name, value)| (name.to_owned(), value.to_owned()));
-        self.bucket
-            .presign_get(key, DOWNLOAD_URL_SECONDS, Some(query.into()))
-            .await
+        ];
+        self.sign(DOWNLOAD_URL_SECONDS, &Method::GET, key, &query, &[])
+            .into()
     }
 
-    pub async fn sign_delete(&self, key: &str) -> Result<String, S3Error> {
-        self.bucket.presign_delete(key, DELETE_URL_SECONDS).await
+    pub fn sign_delete(&self, key: &str) -> String {
+        self.sign(DELETE_URL_SECONDS, &Method::DELETE, key, &[], &[])
+            .into()
     }
 
     pub async fn send_delete(&self, key: &str, url: &str, timeout: Duration) -> DeleteAnswer {
@@ -305,43 +401,37 @@ impl Storage {
     }
 
     async fn abort_uploads(&self, key: &str) -> Result<(), S3Error> {
-        // Page API retains HTTP status; the SDK aggregate listing discards it.
         // Prefix is discovery only: full returned key equality grants abort.
-        let mut key_marker = None;
-        let mut upload_marker = None;
+        let mut after: Option<(String, Option<String>)> = None;
         let mut seen = std::collections::HashSet::new();
         loop {
-            if !seen.insert((key_marker.clone(), upload_marker.clone())) {
-                return Err(S3Error::InvalidMultipartUploadsPagination(
-                    "pagination cursor repeated",
-                ));
+            if !seen.insert(after.clone()) {
+                return Err(S3Error("a listing of uploads repeats itself".into()));
             }
-            let (page, status) = self
-                .bucket
-                .list_multiparts_uploads_page(Some(key), None, key_marker, upload_marker, Some(32))
-                .await?;
-            if !(200..300).contains(&status) {
-                return Err(S3Error::HttpFailWithBody(
-                    status,
-                    "multipart listing failed".into(),
-                ));
+            let mut query = vec![("uploads", ""), ("prefix", key), ("max-uploads", "32")];
+            if let Some((key, upload)) = &after {
+                query.push(("key-marker", key));
+                query.extend(upload.iter().map(|id| ("upload-id-marker", id.as_str())));
             }
-            for upload in page.uploads {
-                if upload.key == key {
-                    self.bucket.abort_upload(key, &upload.id).await?;
+            let page: Uploads = self.page(&query).await?;
+            for upload in page.uploads.iter().filter(|upload| upload.key == key) {
+                let query = [("uploadId", upload.upload_id.as_str())];
+                let answer = self.send(Method::DELETE, key, &query, &[], Vec::new());
+                let status = answer.await?.status().as_u16();
+                if !(200..300).contains(&status) {
+                    return Err(S3Error::status(status, "the abort of an upload"));
                 }
             }
             if !page.is_truncated {
-                break;
+                return Ok(());
             }
-            key_marker = Some(page.next_marker.ok_or(
-                S3Error::InvalidMultipartUploadsPagination(
-                    "truncated response has no next key marker",
-                ),
-            )?);
-            upload_marker = page.next_upload_id_marker;
+            let Some(next) = page.next_key_marker else {
+                return Err(S3Error(
+                    "a truncated listing of uploads names no key".into(),
+                ));
+            };
+            after = Some((next, page.next_upload_id_marker));
         }
-        Ok(())
     }
 }
 
@@ -351,7 +441,7 @@ async fn within<T, E: Into<S3Error>>(
 ) -> Result<T, S3Error> {
     match tokio::time::timeout(limit, work).await {
         Ok(done) => done.map_err(Into::into),
-        Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
+        Err(_) => Err(S3Error("the bucket did not answer in time".into())),
     }
 }
 
@@ -525,12 +615,25 @@ fn error_code(document: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
-    use axum::http::{Method, StatusCode, Uri};
+    use axum::http::{HeaderMap, Method, StatusCode, Uri};
+    use axum::response::Redirect;
     use axum::routing::any;
     use axum::Router;
 
     use std::sync::Arc;
     use std::time::Duration;
+
+    fn storage(endpoint: &str, path_style: bool) -> Storage {
+        Storage::new(&Config {
+            endpoint: endpoint.into(),
+            region: "us-east-1".into(),
+            bucket: "zotero".into(),
+            access_key: "test".into(),
+            secret_key: "test".into(),
+            path_style,
+        })
+        .unwrap()
+    }
 
     #[test]
     fn delete_answers_are_definite_only_for_known_bucket_replies() {
@@ -592,17 +695,9 @@ mod tests {
         }));
         let mut servers = tokio::task::JoinSet::new();
         servers.spawn(async move { axum::serve(listener, provider).await });
-        let storage = Storage::new(&Config {
-            endpoint,
-            region: "us-east-1".into(),
-            bucket: "zotero".into(),
-            access_key: "test".into(),
-            secret_key: "test".into(),
-            path_style: true,
-        })
-        .unwrap();
+        let storage = storage(&endpoint, true);
 
-        let url = storage.sign_delete("candidate").await.unwrap();
+        let url = storage.sign_delete("candidate");
         assert!(url.contains("X-Amz-Expires=10&"), "{url}");
         let answer = storage
             .send_delete("candidate", &url, Duration::from_secs(10))
@@ -613,11 +708,15 @@ mod tests {
         assert_eq!(events.len(), 3, "{events:?}");
         assert!(events[0].starts_with("GET /zotero/"), "{events:?}");
         assert!(events[0].contains("prefix=candidate"), "{events:?}");
-        assert_eq!(events[1], "DELETE /zotero/candidate?uploadId=owned");
-        assert!(
-            events[2].starts_with("DELETE /zotero/candidate?X-Amz-Algorithm="),
-            "{events:?}"
-        );
+        assert!(events[0].contains("X-Amz-Expires=900&"), "{events:?}");
+        for deleted in &events[1..] {
+            assert!(
+                deleted.starts_with("DELETE /zotero/candidate?"),
+                "{events:?}"
+            );
+        }
+        assert!(events[1].contains("&uploadId=owned&"), "{events:?}");
+        assert!(events[2].ends_with(url.split_once('?').unwrap().1));
         servers.abort_all();
         while let Some(result) = servers.join_next().await {
             assert!(result.unwrap_err().is_cancelled());
@@ -660,17 +759,9 @@ mod tests {
             }));
             let mut servers = tokio::task::JoinSet::new();
             servers.spawn(async move { axum::serve(listener, provider).await });
-            let storage = Storage::new(&Config {
-                endpoint,
-                region: "us-east-1".into(),
-                bucket: "zotero".into(),
-                access_key: "test".into(),
-                secret_key: "test".into(),
-                path_style: true,
-            })
-            .unwrap();
+            let storage = storage(&endpoint, true);
 
-            let url = storage.sign_delete("candidate").await.unwrap();
+            let url = storage.sign_delete("candidate");
             let answer = storage
                 .send_delete("candidate", &url, Duration::from_secs(10))
                 .await;
@@ -711,5 +802,132 @@ mod tests {
                 assert!(result.unwrap_err().is_cancelled());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_delete_is_not_sent_when_the_abort_of_an_upload_is_refused() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let storage = storage(&format!("http://{}", listener.local_addr().unwrap()), true);
+        let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let provider = Router::new().fallback(any(move |method: Method, uri: Uri| async move {
+            let abort = uri.query().unwrap().contains("uploadId=owned");
+            heard.send((method.clone(), abort)).unwrap();
+            match (method, abort) {
+                (Method::GET, _) => (
+                    StatusCode::OK,
+                    "<ListMultipartUploadsResult><IsTruncated>false</IsTruncated>\
+                     <Upload><Key>candidate</Key><UploadId>owned</UploadId></Upload>\
+                     </ListMultipartUploadsResult>",
+                ),
+                (_, true) => (StatusCode::FORBIDDEN, ""),
+                (_, false) => (StatusCode::NO_CONTENT, ""),
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, provider).await });
+
+        let url = storage.sign_delete("candidate");
+        let answer = storage
+            .send_delete("candidate", &url, Duration::from_secs(10))
+            .await;
+
+        assert_eq!(answer, DeleteAnswer::Unknown);
+        assert_eq!(hears.recv().await, Some((Method::GET, false)));
+        assert_eq!(hears.recv().await, Some((Method::DELETE, true)));
+        assert!(hears.is_empty());
+        server.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bucket_that_never_answers_is_given_up_after_a_minute_for_each_try() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let storage = storage(&format!("http://{}", listener.local_addr().unwrap()), true);
+        let started = tokio::time::Instant::now();
+        let listed = tokio::time::timeout(Duration::from_secs(600), storage.list(None)).await;
+        assert!(listed.expect("the listing ends").is_err());
+        assert_eq!(started.elapsed().as_secs(), 60 + 1 + 60);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_tells_its_target_no_signature() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let storage = storage(&format!("http://{}", listener.local_addr().unwrap()), true);
+        let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let target = any(move |uri: Uri, headers: HeaderMap| async move {
+            heard.send(format!("{uri} {headers:?}")).unwrap();
+        });
+        let provider = Router::new()
+            .route("/elsewhere", target)
+            .fallback(any(|| async { Redirect::temporary("/elsewhere") }));
+        let server = tokio::spawn(async move { axum::serve(listener, provider).await });
+        let mark = BucketMark {
+            database: "d".into(),
+            number: 1,
+            served_ms: None,
+        };
+        storage.write_mark(mark).await.unwrap();
+        let target_heard = hears.recv().await.unwrap();
+        assert!(!target_heard.contains("X-Amz-"), "{target_heard}");
+        server.abort();
+    }
+
+    #[test]
+    fn a_bucket_is_addressed_by_its_path_or_by_its_host() {
+        let digest = Digest::parse(&"0a".repeat(32)).unwrap();
+        for (endpoint, path_style, address) in [
+            ("http://s3.test:9000/", true, "http://s3.test:9000/zotero"),
+            ("https://s3.test", false, "https://zotero.s3.test"),
+            ("s3.test", true, "https://s3.test/zotero"),
+        ] {
+            let storage = storage(endpoint, path_style);
+            let form = storage.sign_upload(&digest, 1, OffsetDateTime::now_utc());
+            assert_eq!(form.url, address);
+            let url = storage.sign_download(digest.key(), "application/pdf");
+            let object = format!("{address}/{}?", digest.key());
+            assert!(url.starts_with(&object), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_asks_once_more_and_its_error_names_no_signature() {
+        for (hung_up, found) in [(1, true), (2, false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let storage = storage(&format!("http://{}", listener.local_addr().unwrap()), true);
+            let provider = Router::new().fallback(any(|| async {
+                "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+            }));
+            let server = tokio::spawn(async move {
+                for _ in 0..hung_up {
+                    drop(listener.accept().await.unwrap());
+                }
+                axum::serve(listener, provider).await
+            });
+            match storage.list(None).await {
+                Ok(_) => assert!(found),
+                Err(error) => {
+                    assert!(!found, "{error}");
+                    assert!(!error.to_string().contains("X-Amz"), "{error}");
+                }
+            }
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bucket_behind_https_is_asked_over_tls() {
+        const HANDSHAKE: u8 = 22;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("https://{}", listener.local_addr().unwrap());
+        let asked = tokio::spawn(async move {
+            storage(&endpoint, true).bucket_accessible().await;
+        });
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("a connection")
+            .unwrap();
+        socket.readable().await.unwrap();
+        let mut first = [0];
+        assert_eq!(socket.try_read(&mut first).unwrap(), 1);
+        assert_eq!(first, [HANDSHAKE]);
+        asked.abort();
     }
 }

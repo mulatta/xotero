@@ -1,15 +1,24 @@
+use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
 use md5::Md5;
+use reqwest::header::HeaderMap;
 use reqwest::{Method, StatusCode};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use super::files::{base64, checksum};
 use super::services::{s3_access_key, s3_region, s3_secret_key};
 
 pub struct Bucket {
     endpoint: String,
     name: String,
+}
+
+pub struct Form {
+    pub url: String,
+    pub fields: HashMap<String, String>,
 }
 
 impl Bucket {
@@ -49,7 +58,7 @@ impl Bucket {
     }
 
     pub async fn put_with_checksum(&self, key: &str, body: &[u8]) {
-        let checksum = super::files::base64(body);
+        let checksum = checksum(body);
         let headers = [("x-amz-checksum-sha256", checksum.as_str())];
         let response = self
             .send_with(Method::PUT, Some(key), &[], &headers, body.to_vec())
@@ -57,8 +66,7 @@ impl Bucket {
         assert!(response.status().is_success(), "PutObject {key:?}");
     }
 
-    pub async fn put_in_parts(&self, key: &str, body: &[u8]) {
-        let checksum = super::files::base64(body);
+    pub async fn begin_upload(&self, key: &str) -> String {
         let algorithm = [("x-amz-checksum-algorithm", "SHA256")];
         let begun = self
             .send_with(
@@ -71,27 +79,35 @@ impl Bucket {
             .await;
         assert!(begun.status().is_success(), "CreateMultipartUpload {key:?}");
         let begun = begun.text().await.expect("CreateMultipartUpload body");
-        let upload = begun
+        begun
             .split_once("<UploadId>")
             .and_then(|(_, rest)| rest.split_once("</UploadId>"))
-            .map(|(upload, _)| upload)
-            .expect("an upload id");
-        let part = self
-            .send_with(
-                Method::PUT,
-                Some(key),
-                &[("partNumber", "1"), ("uploadId", upload)],
-                &[("x-amz-checksum-sha256", &checksum)],
-                body.to_vec(),
-            )
-            .await;
+            .map(|(upload, _)| upload.to_owned())
+            .expect("an upload id")
+    }
+
+    pub async fn put_part(&self, key: &str, upload: &str, body: &[u8]) -> reqwest::Response {
+        self.send_with(
+            Method::PUT,
+            Some(key),
+            &[("partNumber", "1"), ("uploadId", upload)],
+            &[("x-amz-checksum-sha256", &checksum(body))],
+            body.to_vec(),
+        )
+        .await
+    }
+
+    pub async fn put_in_parts(&self, key: &str, body: &[u8]) {
+        let checksum = checksum(body);
+        let upload = self.begin_upload(key).await;
+        let part = self.put_part(key, &upload, body).await;
         assert!(part.status().is_success(), "UploadPart {key:?}");
         let etag = part.headers()["etag"].to_str().expect("an ASCII ETag");
         let parts = format!(
             "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{etag}</ETag>\
              <ChecksumSHA256>{checksum}</ChecksumSHA256></Part></CompleteMultipartUpload>"
         );
-        let query = [("uploadId", upload)];
+        let query = [("uploadId", upload.as_str())];
         let ended = self
             .send(Method::POST, Some(key), &query, parts.into_bytes())
             .await;
@@ -154,7 +170,7 @@ impl Bucket {
         Some(hex(&digest.finalize()))
     }
 
-    pub async fn sha256(&self, key: &str) -> Option<String> {
+    pub async fn head(&self, key: &str) -> HeaderMap {
         let response = self
             .send_with(
                 Method::HEAD,
@@ -165,8 +181,52 @@ impl Bucket {
             )
             .await;
         assert_eq!(response.status(), StatusCode::OK, "HeadObject {key:?}");
-        let digest = response.headers().get("x-amz-checksum-sha256")?;
+        response.headers().clone()
+    }
+
+    pub async fn sha256(&self, key: &str) -> Option<String> {
+        let head = self.head(key).await;
+        let digest = head.get("x-amz-checksum-sha256")?;
         Some(digest.to_str().expect("checksum is ASCII").to_owned())
+    }
+
+    pub fn sign_form(&self, fields: &[(&str, &str)], size: usize, expires: SystemTime) -> Form {
+        let (date, time) = amz_time(SystemTime::now());
+        let (_, ends) = amz_time(expires);
+        let scope = scope(&date);
+        let credential = format!("{}/{scope}", s3_access_key());
+        let mut fields: HashMap<String, String> = [
+            ("bucket", self.name.as_str()),
+            ("x-amz-algorithm", "AWS4-HMAC-SHA256"),
+            ("x-amz-credential", &credential),
+            ("x-amz-date", &time),
+        ]
+        .iter()
+        .chain(fields)
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+        let mut conditions: Vec<_> = fields
+            .iter()
+            .map(|(name, value)| json!({ name: value }))
+            .collect();
+        conditions.push(json!(["content-length-range", size, size]));
+        let expiration = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &ends[..4],
+            &ends[4..6],
+            &ends[6..8],
+            &ends[9..11],
+            &ends[11..13],
+            &ends[13..15]
+        );
+        let policy = json!({ "expiration": expiration, "conditions": conditions });
+        let policy = base64(policy.to_string().as_bytes());
+        fields.insert("x-amz-signature".into(), sign(&scope, &policy));
+        fields.insert("policy".into(), policy);
+        Form {
+            url: format!("{}/{}", self.endpoint, self.name),
+            fields,
+        }
     }
 
     async fn send(
@@ -199,7 +259,6 @@ impl Bucket {
         query.sort();
         let query = query.join("&");
         let (date, time) = amz_time(SystemTime::now());
-        let (region, access_key, secret_key) = (s3_region(), s3_access_key(), s3_secret_key());
         let payload = hex(&Sha256::digest(&body));
         let mut signed = vec![
             ("host", host),
@@ -218,17 +277,12 @@ impl Bucket {
             .map(|(name, value)| format!("{name}:{value}\n"))
             .collect();
         let canonical = format!("{method}\n{path}\n{query}\n{lines}\n{names}\n{payload}");
-        let scope = format!("{date}/{region}/s3/aws4_request");
+        let (scope, access_key) = (scope(&date), s3_access_key());
         let string_to_sign = format!(
             "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
             hex(&Sha256::digest(canonical.as_bytes()))
         );
-        let key = [date.as_str(), region.as_str(), "s3", "aws4_request"]
-            .iter()
-            .fold(format!("AWS4{secret_key}").into_bytes(), |key, part| {
-                hmac(&key, part.as_bytes())
-            });
-        let signature = hex(&hmac(&key, string_to_sign.as_bytes()));
+        let signature = sign(&scope, &string_to_sign);
         let url = match query.as_str() {
             "" => format!("{}{path}", self.endpoint),
             query => format!("{}{path}?{query}", self.endpoint),
@@ -267,6 +321,18 @@ fn uri_encode(key: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+fn scope(date: &str) -> String {
+    format!("{date}/{}/s3/aws4_request", s3_region())
+}
+
+fn sign(scope: &str, text: &str) -> String {
+    let secret = format!("AWS4{}", s3_secret_key()).into_bytes();
+    let key = scope
+        .split('/')
+        .fold(secret, |key, part| hmac(&key, part.as_bytes()));
+    hex(&hmac(&key, text.as_bytes()))
 }
 
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {

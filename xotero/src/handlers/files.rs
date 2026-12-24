@@ -88,17 +88,7 @@ pub(crate) async fn ask_upload(
         return Problem::FileTooLarge.at(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let expires = Millis(Millis::clock().0 + i64::from(UPLOAD_POLICY_SECONDS) * 1000);
-    let form = match state
-        .storage
-        .sign_upload(&digest, size, expires.moment())
-        .await
-    {
-        Ok(form) => form,
-        Err(error) => {
-            tracing::error!(%error, "sign an upload");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
+    let form = state.storage.sign_upload(&digest, size, expires.moment());
     let db = state.store.on(Holder::of(&context));
     match store::ask_upload(db, library, &context, route.needs, &digest, size, expires).await {
         Ok(Asked::Missing) => StatusCode::NOT_FOUND.into_response(),
@@ -232,20 +222,14 @@ pub(crate) async fn download(
         .copied()
         .unwrap_or("application/octet-stream");
     let expires = Millis(Millis::clock().0 + i64::from(DOWNLOAD_URL_SECONDS) * 1000);
-    match state.storage.sign_download(&digest, served).await {
-        Ok(url) => (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(Download {
-                url,
-                expires: instant(expires),
-            }),
-        )
-            .into_response(),
-        Err(error) => {
-            tracing::error!(%error, "sign a download");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(Download {
+            url: state.storage.sign_download(&digest, served),
+            expires: instant(expires),
+        }),
+    )
+        .into_response()
 }
 
 #[derive(serde::Deserialize)]

@@ -22,10 +22,6 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../../../Cargo.lock;
 
-  postPatch = ''
-    patch -d "$cargoDepsCopy/rust-s3-0.38.0" -p1 < ${../../patches/rust-s3-multipart-query-space.patch}
-  '';
-
   buildAndTestSubdir = "xotero";
 
   preCheck = ''

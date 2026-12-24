@@ -75,6 +75,19 @@ async fn an_upload_is_not_finished_before_its_bytes_are_in_the_bucket() {
 }
 
 #[tokio::test]
+async fn a_form_takes_only_the_size_that_the_request_named() {
+    let (server, desk) = alone().await;
+    let answer = desk
+        .request(Method::POST, "uploads")
+        .json(&json!({"sha256": digest(BYTES), "size": BYTES.len() + 1}))
+        .send()
+        .await;
+    let refused = Upload::of(&answer.json()).post(BYTES).await;
+    assert!(refused.is_client_error(), "{refused}");
+    assert!(!server.bucket().contains(&digest(BYTES)).await);
+}
+
+#[tokio::test]
 async fn an_upload_of_another_account_or_library_is_refused_at_finish() {
     let shared = shared().await;
     shared

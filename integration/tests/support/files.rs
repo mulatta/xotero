@@ -21,12 +21,15 @@ pub fn digest(bytes: &[u8]) -> String {
     sha256_hex(bytes)
 }
 
-pub fn base64(bytes: &[u8]) -> String {
+pub fn checksum(bytes: &[u8]) -> String {
     use sha2::Digest;
+    base64(&sha2::Sha256::digest(bytes))
+}
+
+pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let hash = sha2::Sha256::digest(bytes);
     let mut encoded = String::new();
-    for chunk in hash.chunks(3) {
+    for chunk in bytes.chunks(3) {
         let bits = chunk.iter().enumerate().fold(0u32, |bits, (index, byte)| {
             bits | u32::from(*byte) << (16 - 8 * index)
         });

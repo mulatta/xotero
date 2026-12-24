@@ -195,7 +195,6 @@ async fn referenced(conn: &mut PgConnection, key: &str) -> sqlx::Result<bool> {
 enum Marking {
     Skipped,
     Released,
-    Unsigned,
     Marked(Sending),
 }
 
@@ -213,13 +212,7 @@ async fn mark(db: Db<'_>, storage: &Storage, key: &str) -> sqlx::Result<Marking>
         tx.commit().await?;
         return Ok(Marking::Released);
     }
-    let url = match storage.sign_delete(key).await {
-        Ok(url) => url,
-        Err(error) => {
-            tracing::warn!(%error, "sign retired object delete");
-            return Ok(Marking::Unsigned);
-        }
-    };
+    let url = storage.sign_delete(key);
     let row = sqlx::query(AssertSqlSafe(format!(
         "select nextval('blob_retirement_marks') as token, {} as signed_at",
         micros("clock_timestamp()"),
@@ -289,10 +282,6 @@ pub async fn collect_retired_blobs(
             after = Some((row.get("due"), key.clone()));
             let send = match mark(db, storage, &key).await? {
                 Marking::Skipped | Marking::Released => continue,
-                Marking::Unsigned => {
-                    complete = false;
-                    continue;
-                }
                 Marking::Marked(send) => send,
             };
             let answer = storage.send_delete(&key, &send.url, timeout).await;

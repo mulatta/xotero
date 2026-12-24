@@ -4,7 +4,5 @@ yanked = "allow"
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 exceptions = [
-  { crate = "attohttpc", allow = ["MPL-2.0"] },
-  { crate = "tiny-keccak", allow = ["CC0-1.0"] },
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]

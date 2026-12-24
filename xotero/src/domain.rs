@@ -153,8 +153,6 @@ impl Digest {
     }
 
     pub fn base64(&self) -> String {
-        const ALPHABET: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let nibble = |digit: u8| match digit {
             b'0'..=b'9' => digit - b'0',
             _ => digit - b'a' + 10,
@@ -165,21 +163,26 @@ impl Digest {
             .chunks(2)
             .map(|pair| nibble(pair[0]) << 4 | nibble(pair[1]))
             .collect();
-        let mut encoded = String::with_capacity(44);
-        for chunk in bytes.chunks(3) {
-            let bits = chunk.iter().enumerate().fold(0u32, |bits, (index, byte)| {
-                bits | u32::from(*byte) << (16 - 8 * index)
-            });
-            for index in 0..4 {
-                encoded.push(if index <= chunk.len() {
-                    char::from(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize])
-                } else {
-                    '='
-                });
-            }
-        }
-        encoded
+        base64(&bytes)
     }
+}
+
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let bits = chunk.iter().enumerate().fold(0u32, |bits, (index, byte)| {
+            bits | u32::from(*byte) << (16 - 8 * index)
+        });
+        for index in 0..4 {
+            encoded.push(if index <= chunk.len() {
+                char::from(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    encoded
 }
 
 impl RecordId {
