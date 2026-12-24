@@ -147,6 +147,9 @@ checks these points:
 - The copy holds what the server has up to its cursor.
 - The screens and the lists show what they should.
 - The device knows the time of the server after each answer.
+- Each file that the user chose is attached, is on the disk, or gave way to a later choice.
+
+The model has a bucket too. It loses posts and objects, refuses some, and forgets uploads.
 
 In the end all devices have to equal the server. `npm test` plays 24 schedules, and then
 more until every fate of an edit was reached. `VITE_SEEDS` sets the number and `VITE_SEED`
@@ -156,13 +159,23 @@ the first one:
 VITE_SEED=1000 VITE_SEEDS=500 npx vitest run test/schedule
 ```
 
+**The text of a PDF.** `pdf.test.ts` runs PDF.js in Node on files that `client/test/pdf.ts`
+writes. Among them are a page that is broken, pages that unpack to 160 MiB in four ways, a page
+of a million dictionaries, a file of 140 MiB, a password, a form that draws itself, a script,
+and an address to open. `text.test.ts` replaces the worker. It holds the limits of time and
+size, and the greeting that PDF.js sends from its worker by itself.
+
 **Tabs.** The tests of `client/src/host` open several tabs in one process.
 `client/test/tabs.ts` replaces the worker, the disk and the server, and can drop a message
 between tabs. `client/test/canned.ts` takes the place of the core. The locks and the channel are
 those of Node. `whole.test.ts` runs the host with the real core against the model server.
 The tests cover the handover, a lost answer, a missed announcement, the
 refresh of a session, a login, a full disk, two builds at once and two builds with different
-schemas. They do not cover the origin private file system. The tests of a sign-out use a core that has one, and
+schemas. `file.test.ts` attaches
+and opens files there, with a bucket in memory from `client/test/bucket.ts`. Its channel
+passes the name of a `File` instead of the file, because Node cannot send one to several
+tabs. `disk.test.ts` writes files to a folder in memory. No test in Node covers the origin
+private file system. The tests of a sign-out use a core that has one, and
 [the real core does not](DESIGN.md#what-the-client-does-not-do-yet).
 
 ### Tier 1. x86_64-linux sandbox and NixOS integration
@@ -696,7 +709,7 @@ nix build -L .#checks.x86_64-linux.account-page
 #### The client against faults in a browser
 
 `checks.x86_64-linux.client-faults-chromium` and `client-faults-firefox` run the client in a
-real browser against the packaged server and PostgreSQL, in the sandbox without a VM.
+real browser against the packaged server, PostgreSQL and RustFS, in the sandbox without a VM.
 [`run.ts`](../client/trial/run.ts) starts them and drives the browsers with Playwright. Each
 check plays the seeds 1 and 2. A seed fixes the choices of the harness. The times at which a
 browser or the server answers stay free, so two runs of one seed differ.
@@ -704,13 +717,15 @@ browser or the server answers stay free, so two runs of one seed differ.
 Two accounts share a group. The first has two devices and the second has one, and each device
 has two tabs with three editors each. The clock of one device is three days ahead. The
 editors change titles, dates, tags, the trash and notes, some of them above 64 KiB. They create
-and purge items and notes. Meanwhile these things happen:
+and purge items and notes. They also choose PDF files, each with a word of its own, for new
+attachments and for two that all devices share. Meanwhile these things happen:
 
 - A proxy in front of each device loses, repeats and delays requests and answers, answers
   `413`, `500` and `503`, and cuts pages short. Some of the `500` come after the server
   applied the request.
-- The server and PostgreSQL are killed and started again.
-- Each browser is killed right after it reported an edit as saved.
+- A proxy in front of the bucket drops posts and their answers, and refuses some.
+- The server, PostgreSQL and RustFS are killed and started again.
+- Each browser is killed right after it reported an edit or a file as saved.
 - Tabs close, open and take turns in front.
 - A device goes offline, one meets a server that answers `500` until an edit goes aside,
   and each gets `426` once.
@@ -719,7 +734,9 @@ The proxy still answers the preflight of a device whose server is ill or that is
 Otherwise a server that restarts could keep the edit from going aside. After a `426` the
 trial counts only a request that left the worker after the client said that it is too old.
 The pool of SQLite logs each file that another worker still holds. The trial expects this
-message and no other error of the console.
+message, the line that a browser writes for a connection that was cut, and no other error of
+the console. A file has 300 seconds to arrive after the faults, because its third failure in a
+row costs a pause of 2 minutes.
 
 Then the faults stop, and the trial waits until every tab has the last change.
 [`check.ts`](../client/trial/check.ts) compares the databases of the devices, the database
@@ -731,9 +748,19 @@ of the server and the requests that passed the proxy:
 - No write replaced a value that its user had not seen.
 - The cells, `entry` and `member` of each device equal the server, and SQLite finds its
   file sound.
+- Every file that was reported as saved was attached, gave way to a later choice on its
+  device, or is still there with its bytes. The device has no other bytes on its disk. A later
+  choice whose answer never came counts too, if the device has a row for it in `upload`.
+- The server gives the right bytes for each attached file, and its search finds the word.
 
 A fourth device signs in without "Remember this device". The trial checks that an edit there
 counts as saved only once the server has it, and that the storage of the browser stays empty.
+
+A fifth device chooses a file offline. Its browser is killed and started again, and the device
+goes online. The trial waits until the file is attached and its word is found. It then compares
+the bytes that the device downloads, and opens the file offline. For a second file the trial holds back the
+command, deletes the upload in the database, and lets `xotero maintenance gc` delete the
+object. The command meets `file_missing`, and the client has to send the file again.
 
 `client-faults-variants` proves that the trial can fail. It breaks the server in two ways, in
 Chromium. One server forgets the outcomes, and the trial has to find a command that was decided
@@ -748,11 +775,12 @@ Node](#the-client-without-a-browser) hold these rules.
 
 These cases are not covered:
 
-- files, a sign-out and an order to delete a copy, which
+- a sign-out and an order to delete a copy, which
   [the client does not have yet](DESIGN.md#what-the-client-does-not-do-yet)
+- a full disk, and a PDF that ends the browser
+- collections, links, moves and annotations
 - a restore of the server, a new epoch and another schema, which the
   [next trial](#the-client-across-a-restore-and-an-update) plays
-- collections, links, moves, attachments and annotations
 - the table `search`
 - a power cut. The trial kills processes, and PostgreSQL runs with `fsync=off`
 - Safari and phones
@@ -767,7 +795,10 @@ To play another seed by hand, enter the dev shell in the root of the repository 
 driver=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#playwright-driver)
 browsers=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#playwright-driver.browsers)
 xotero=$(nix build --no-link --print-out-paths .#xotero)
-export PLAYWRIGHT_DRIVER=$driver PLAYWRIGHT_BROWSERS_PATH=$browsers PATH=$xotero/bin:$PATH
+rustfs=$(nix build --impure --no-link --print-out-paths --expr \
+  "(builtins.getFlake \"git+file://$PWD\").inputs.rustfs.packages.x86_64-linux.rustfs")
+export PLAYWRIGHT_DRIVER=$driver PLAYWRIGHT_BROWSERS_PATH=$browsers
+export PATH=$xotero/bin:$rustfs/bin:$PATH
 cd client
 npm ci
 node trial/run.ts --browser=firefox --seed=7 --out=/tmp/trial
@@ -775,8 +806,8 @@ node trial/run.ts --browser=firefox --seed=7 --out=/tmp/trial
 
 `--seed` can be given several times, and the seeds then run at once. `--seconds` sets how
 long the faults last, and `--variant` takes `forgets outcomes` or `checks no base`. The
-folder of `--out` gets the events, the errors of the pages, the logs of the servers and the
-end state in `end.json`.
+folder of `--out` gets the events, the requests, the errors and warnings of the pages, the
+logs of the servers and the end state in `end.json`.
 
 #### The client across a restore and an update
 
@@ -812,12 +843,20 @@ server acknowledged it after the backup. Such an edit has to be `applied` in the
 and has to be in the lost part of the log. At the end the copies equal the server. The program prints how many
 edits were applied, were lost with the backup and were sent in both epochs.
 
+The editors attach files too, and `check.ts` decides for each file in the same way. A file is
+lost with the backup only if the lost part of the log has the write of this file to this
+attachment, and the device that chose the file has its edit as `applied` in the old epoch. The
+log also has a row for each text of a file that the server stored. The search may miss the word
+of an attached file only if the text is in the lost part of the log and not in the kept part,
+the edit of the file is `applied` in the old epoch, and no device still has the text to send. The
+program prints both numbers. RustFS keeps its objects during the restore, and its proxy makes no faults.
+
 `client-restore-variants` proves that the trial can fail. It puts the old epoch back after
 `xotero restored`, and the trial has to find copies that differ from the server.
 
 These cases are not covered:
 
-- files across a restore, which wait for task 1204
+- a bucket that was restored too, or that lost objects
 - the delivery of an update by a service worker, which is task 1301
 - two restores in a row, which only the schedules in Node play
 

@@ -269,7 +269,8 @@ one from the list of the libraries, and it asks for the list every 30 seconds. T
 
 A server that kept its old epoch after the restore was found in both runs that played it.
 
-Not covered: files, two restores in a row, and phones.
+Not covered: files, which the [trial](TESTING.md#the-client-across-a-restore-and-an-update) has
+attached since then, two restores in a row, and phones.
 
 ## 1106: SHA-256 in the bucket
 
@@ -1079,3 +1080,46 @@ requests took 46.5 MiB, 46.3 to 46.6, before and take 45.5 MiB, 45.4 to 45.7, no
 
 Not measured: a bucket other than the pinned RustFS, a bucket behind HTTPS, and the time of a
 request to the bucket.
+
+## 1204: the text of a PDF on the device
+
+The client reads the text of a PDF with PDF.js 6.5.438 in a worker of its own. A program
+that is not in the repository wrote each file to the origin private file system, called
+`textOf` of `client/src/host/text.ts`, and took the memory of all processes of the browser ten
+times a second. The memory in the table is the highest of these values less the one before the
+call. Each figure is the median of five runs with their range. The rows from "One page that
+unpacks to 1 GB of text" on had two runs, and the figure is the higher one. The browsers were
+those of Playwright 1.64 on the workstation, both at the same time, and it did other work too.
+
+| File | Chromium, seconds | Chromium, MB | Firefox, seconds | Firefox, MB |
+| --- | --- | --- | --- | --- |
+| 300 pages, 1.4 MB | 0.60 (0.57 to 0.86) | 82 (80 to 83) | 0.96 (0.93 to 0.97) | 154 (151 to 155) |
+| 3,000 pages, 14 MB | 0.73 (0.71 to 0.84) | 121 (117 to 122) | 1.33 (1.22 to 1.61) | 201 (196 to 201) |
+| 300 pages in a file of 200 MB | 0.60 (0.54 to 1.21) | 51 (26 to 78) | 1.04 (0.97 to 1.15) | 133 (127 to 138) |
+| One page that unpacks to 50 MB | 0.86 (0.77 to 0.96) | 104 (95 to 120) | 1.17 (1.06 to 1.37) | 160 (152 to 161) |
+| One page that unpacks to 1 GB of text | 0.92 (0.79 to 0.92) | 132 (99 to 132) | 1.19 (1.11 to 1.19) | 174 (172 to 174) |
+| One page that unpacks to 1 GB of spaces | 1.07 (1.06 to 1.07) | 120 (120 to 120) | 1.05 (0.98 to 1.05) | 175 (157 to 175) |
+| 300 pages and a comment of 200 MB behind the last | 120 (120 to 120) | 140 (52 to 140) | 120 (120 to 120) | 146 (66 to 146) |
+| One page of 40 streams, each of 50 MB of text | 0.59 (0.40 to 0.59) | 104 (80 to 104) | 0.37 (0.34 to 0.37) | 171 (103 to 171) |
+| One page that unpacks with Flate and then `RunLengthDecode` to 3.8 GB | 0.65 (0.61 to 0.65) | 78 (72 to 78) | 0.56 (0.55 to 0.56) | 111 (111 to 111) |
+| A form of 1 GB of spaces | 1.23 (1.04 to 1.23) | 133 (132 to 133) | 0.95 (0.92 to 0.95) | 168 (167 to 168) |
+| One page of 15 million dictionaries | 0.45 (0.42 to 0.45) | 114 (107 to 114) | 0.49 (0.47 to 0.49) | 159 (151 to 159) |
+| One page with a string of 60 million letters | 5.77 (5.69 to 5.77) | 1,260 (1,259 to 1,260) | 18.16 (18.15 to 18.16) | 1,535 (1,470 to 1,535) |
+| A font that maps 16 million codes to letters | 9.02 (8.82 to 9.02) | 851 (850 to 851) | 11.24 (9.36 to 11.24) | 1,184 (1,156 to 1,184) |
+
+- The size of the file does not matter, because PDF.js asks only for the pieces that it
+  needs. The limit of 1 MiB ends the text of the 3,000 pages.
+- The thread that called `textOf` never stood still for more than 23 milliseconds. In the
+  client that is the worker with the database and the sync.
+- Without a limit for a page, and with the text of a page taken as a whole, the page of 1 GB ran
+  for the full two minutes and added 5.4 GB in Chromium and 5.0 GB in Firefox. The file itself
+  has 2.9 MB.
+- PDF.js looks for the end of the last page behind the comment until the two minutes are
+  over. The text of the pages before is kept.
+
+The limit of 128 MiB for a page counts the arrays that PDF.js unpacks into and its
+dictionaries. It does not count strings, lists and the letters of a font. That is why the last
+two rows are above it. Both files have at most 0.1 MB. They end by themselves, but they show
+that a hostile PDF can still take gigabytes. The worst file that was found has one page with an array of 20
+million arrays. It has 0.1 MB and added 2.3 GB in Chromium and 2.0 GB in Firefox for about 7 seconds, in two
+runs each. Nothing rules out a worse one. No phone ran this.

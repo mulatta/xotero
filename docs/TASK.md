@@ -55,9 +55,11 @@ starts before 1109, except 1111, 1116 and 1120.
 | 1206 | New epoch, client too old, migration of the local schema | 1119, 1202 | The outbox survives each, with a real client across a restore. Every saved edit has one of the fates of task 1202, or was acknowledged after the backup and is lost with it as ADR 1002 states. This holds also when an answer of the old epoch or the text of a large note arrives late. The copies are equal afterwards |
 | 1207 | Lifetime of the signed form and longest upload time | 1204 | Measured, and the wait of the collector follows from them. The server enforces the bound, for a restore and for the collector. A longest time that was only observed is not a bound |
 
-1201 and 1206 are done. [DESIGN.md](DESIGN.md#client) describes the package and where its types come from, and [TESTING.md](TESTING.md#tier-0-source-and-documentation-checks) its two checks. [GATE.md](GATE.md#1206-a-restore-and-an-update) has the runs of 1206. They held no files, because 1204 was not merged.
+1201 and 1206 are done. [DESIGN.md](DESIGN.md#client) describes the package and where its types come from, and [TESTING.md](TESTING.md#tier-0-source-and-documentation-checks) its two checks. [GATE.md](GATE.md#1206-a-restore-and-an-update) has the runs of 1206. They held no files. The trial has attached files since 1204 was merged.
 
 1203 is done. [API.md](API.md#account-page) says what the page shows, and a check opens it in Chromium and Firefox.
+
+1204 is done. [DESIGN.md](DESIGN.md#files) says how a file reaches the server and when its bytes leave the device. The [trial with faults](TESTING.md#the-client-against-faults-in-a-browser) proves both sentences of the row in Chromium and Firefox.
 
 ## Phase 3: client screens
 

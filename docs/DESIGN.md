@@ -896,6 +896,7 @@ it does all of this:
 | xotero does | The bucket must |
 | --- | --- |
 | Signs a POST policy with `key`, `content-length-range` with one value for both ends, `x-amz-checksum-sha256` and `success_action_status` | Refuse a form whose key, size or checksum field differs from the policy, and a form without the checksum field |
+| Lets a page on another origin post the bytes and read a file | Answer the CORS preflight `OPTIONS` of a `POST`, and allow the origin of the page in every answer to a `POST` and a `GET`. The browser client watches the progress of a post, so the browser always asks first |
 | Lets the client post the bytes | Compute the SHA-256 of the bytes, refuse bytes that differ from the field, and store nothing when it refuses |
 | Lets a post begin until the policy expires | Refuse a post that begins later, and finish one that began in time |
 | Signs the URL of each of its own requests | Accept a signature of version 4 in the query, also for a listing and a `PUT` |
@@ -908,6 +909,7 @@ A bucket that stores an object under a form whose checksum it did not check
 breaks the first promise of [ADR 1004](adr/1004-files-in-the-bucket.md):
 then `finish` still refuses the upload, because the `HEAD` returns no
 matching checksum, but a wrong object lies under the key of another file.
+RustFS allows an origin only after `RUSTFS_CORS_ALLOWED_ORIGINS` names it.
 The pinned RustFS refuses an empty file in a form, which is why a file has
 at least one byte. [TESTING.md](TESTING.md#testing-another-bucket) says how
 an operator runs the bucket tests against another server.
@@ -1010,10 +1012,13 @@ these functions in a browser.
 | `core/time.ts` | Ids in the time of the server |
 | `core/log.ts` | The edits |
 | `core/copy.ts`, `core/view.ts` | The copies of the libraries, and the lists that derive from them |
+| `core/upload.ts` | The files that the user chose, from the choice to the text on the server |
+| `core/file.ts` | Which bytes the device keeps, and for whom |
 | `core/read.ts` | The questions of the screens |
 | `core/sync.ts`, `core/session.ts` | The next request, what an answer changes, and the tokens |
 | `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
+| `host/text.ts`, `host/pdf.ts` | The text of a PDF. `pdf.ts` is a worker of its own with PDF.js |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have.
 
@@ -1134,9 +1139,13 @@ something that the answer depends on has changed.
   of a large note that has not arrived has no base, so the compiler refuses to edit it.
 - `kept` holds the edits that wait for a decision of the user, each beside the present
   value of its cell. The cell of the record names them too.
-- `state` has the number of waiting edits and the days that the oldest edit without an
-  outcome has left. `soon` is true when these are 14 or fewer. The owner looks at this age
-  with each heartbeat, so a screen that stays open gets the warning too.
+- `record` of an attachment has `device`: whether the bytes are `here`, whether they are
+  `pinned`, and the file that is `waiting` for the server. The cell `file` is what the
+  server has.
+- `state` has the number of waiting edits, the number of `files` on their way, and the days
+  that the oldest edit without an outcome has left. `soon` is true when these are 14 or fewer.
+  The owner looks at this age with each heartbeat, so a screen that stays open gets the warning
+  too.
 - A hidden library answers with nothing. Its edits stay in `kept` or in the number of
   waiting ones.
 - A list reads the ids of its records once, in order, and then the rows of its window.
@@ -1151,8 +1160,8 @@ something that the answer depends on has changed.
 In `core/sync.ts`, `next` chooses the next request of a lane, and `learn` stores what the
 answer changes. `next` records that an edit was sent before the request leaves. A lane has
 one request at a time. Each open library has four lanes: for the outbox, for edits put
-aside, for changes and for the texts of large notes. The list of the libraries and the
-uploads have one lane each.
+aside, for changes and for the texts of large notes. The list of the libraries, the
+uploads and the texts of the files have one lane each.
 
 | Answer | What the lane does |
 | --- | --- |
@@ -1187,6 +1196,100 @@ library wait behind it. Saves in other libraries do not.
 The device compares `Date` with the middle of the request, which it measures on a clock that
 nobody corrects. A request to the API ends after 5 minutes. A refresh and the first list of a
 login end after 30 seconds, because everything else waits for them.
+
+### Files
+
+`attach` in `host/tab.ts` takes the file that the user chose, and answers `saved` once the
+bytes and one row in `upload` are on the disk. The row begins with a random id from the tab.
+A tab that repeats the call after a restart of the owner gets the same answer, also when the
+upload is long over. The row stays for this reason, without its names and its digest.
+
+| State | Meaning | Leaves it when |
+| --- | --- | --- |
+| `waiting` | The client has no form for the bytes | The server signs a form, or has the bytes already |
+| `posting` | The server knows the upload | `finish` answers `200` |
+| `commanded` | An edit `attachment.set_file` carries the file | The edit is decided |
+| `text` | The file is attached, and its text is not yet on the server. Only a PDF gets here | The server took the text, or it cannot take it |
+| `stopped` | The server will not take the file. The bytes stay for the user | The user dismisses it |
+| `over` | Nothing is left to do | Never |
+
+The device keeps the signed form in memory and never compares its age with a clock. After a
+restart it calls `finish` first. The bucket may have the bytes already, and
+otherwise `409` leads to a new form.
+
+| Answer | What the queue does |
+| --- | --- |
+| `{"present": true}` | It makes the edit without an upload |
+| `403 denied` or `413 file_too_large` | It stops the upload. The file is in `kept` |
+| `404` to a new upload | It asks for the list of the libraries |
+| Any other `4xx`, also from the bucket | It begins again with a new form, at once and then after 1, 2, 4 and up to 60 minutes. From the third time on, `kept` names the file with the status |
+| `5xx`, also from the bucket, no answer, or a post without progress for 5 minutes | The next file has its turn, after the wait of the lane. After a `5xx` from the bucket, the file needs a new form. None of these counts as a failure of the file |
+| `file_missing` for the edit | It uploads the bytes again and makes a new edit with the same base, as long as the first edit of this file would still be decided. That is 90 days. Then it stops the upload |
+| `conflict`, `gone` or `denied` for the edit | The file is in `kept` with this reason |
+
+A second choice for the same attachment ends the first one while no edit carries it. After
+that the two are edits of one cell like any others. An edit of the file goes through the same
+outbox as the rest, but `kept` and `state` count it as a file and not as an edit.
+
+A page of changes or a later edit can prove that a file is attached, as for every edit. The
+bytes stay until one of these proofs is there.
+
+`file` in `host/tab.ts` opens a file. It takes either an attachment or an upload from `kept`,
+and gives a `File` or the reason why there is none: `no file`, `denied`, `missing`, `damaged`,
+`not reached` or `disk full`. For an attachment it gives the file that waits for the server
+before the attached one. Bytes that are not on the device are downloaded, compared with their
+digest and kept. The `File` has no content type. The type in the cell comes from another
+user, and a screen has to choose from a list of its own what it shows.
+
+The table `file` names the bytes on the disk. They stay while an upload or a row of `file_use`
+needs them. `file_use` has one row for each attachment that was opened, and the second
+argument of `file` pins it. Without room on the disk, the client deletes files that were
+opened and not pinned, the one opened longest ago first, and tries once more. It never deletes
+the bytes of an upload for this. The owner deletes bytes that no row names at its start and
+after a write that failed, and not while a file is being written. It makes no room either while
+another file is written or downloaded, because that file may need the same bytes.
+
+A `File` that a screen holds can no longer be read once the client has deleted its bytes. That
+happens to an upload from `kept` when it is over, and to an opened file that gave way to another
+one. The screen then has to call `file` again.
+
+**The text of a PDF.** The lane of the texts runs beside the uploads, one PDF at a time. Each
+PDF gets a new worker with PDF.js, which ends after the last page, after 1 MiB of text or
+after 2 minutes. The server gets the text that was read until then.
+
+A few megabytes of a PDF can unpack to gigabytes. The worker therefore counts the bytes of
+every `Uint8Array` that PDF.js makes for a page, whatever filter, form or font they are for. At
+128 MiB the text of this page ends, and PDF.js goes on with the next page. One stream may unpack
+to about 32 MiB, because PDF.js doubles its array each time that it is full. The worker takes
+`DecompressionStream` away from PDF.js, because the browser would unpack a stream as a whole and
+outside of this count. A `Map` counts as 256 bytes, because PDF.js makes one for each
+dictionary. The count leaves out all other objects that PDF.js builds from the unpacked bytes.
+[GATE.md](GATE.md#1204-the-text-of-a-pdf-on-the-device) has the memory that a hostile
+page still takes.
+
+PDF.js gets pieces of 1 MiB from the disk. It runs no script of a PDF, and the client gives it
+no address to fetch. The client uses the legacy build of PDF.js, because the other one does not
+run in Node 24, where the tests run. The maps of PDF.js for Chinese, Japanese and Korean characters are files
+of the client.
+
+When the account loses the library, a text that is not on the server is given up, and the
+bytes of its file go.
+
+A PDF without text ends its upload, and so does `400`, `403`, `404`, `409`, `413` or `422` for
+the text. When the tab or the browser ends during the reading, the next owner reads the PDF
+again after the same waits as above. After eight times it gives the text up, because the PDF
+itself may be the cause. The user is not told about a text that is missing on the server.
+
+**Files after a restore.** A file that no edit has attached yet goes on. The restored server
+does not know its upload and answers `404` or `file_missing`, and the device uploads the file
+again. An attachment that the backup lacks makes the edit `gone`, and the file is in `kept`.
+If the server attached the file after the backup and the device knows it, the file is lost with
+the backup like [any other edit](#the-lanes-of-the-sync). The device does not send it again.
+
+The backup can also hold the file and lack its text, because the text comes after the edit. The
+device does not send this text again: it deleted the bytes, and its row in `upload` no longer
+names the file. The PDF opens, but the search does not find its words until a user attaches the
+same file again. The user is not told.
 
 ### One owner among the tabs
 
@@ -1224,7 +1327,8 @@ edit that is repeated after the database was deleted does not reach the next one
 
 `client/src/host/disk.ts` keeps the database and the files of an account in one
 directory of the origin private file system. It writes the bytes of a file to the disk
-and reads them back before a row may name them.
+and reads them back before a row may name them. A file has its SHA-256 as its name. When
+a file with this name is there and a crash cut it off, the client writes it again.
 
 SQLite deletes its whole directory by default when it cannot open one of its files. The
 option `preserveOnInitFailure` turns that off. An I/O error and a full disk look the
@@ -1243,9 +1347,9 @@ stays so until the owner has answered a later question.
 
 ### What the client does not do yet
 
-- **Files.** `attach` stores the bytes and then fails, and the lane of the uploads sends
-  nothing. `core/upload.ts` has the types only. This is task 1204. No trial has restored a
-  server under a client that holds files.
+- **Files.** The client reads the text of a PDF and of no other type. A pinned file is not
+  downloaded again when another device replaces it. A file is downloaded as a whole before it
+  opens. Reading by range is task 1305.
 - **Sign-out and the order to delete a copy.** `losses` and `leave` in `core/session.ts`
   throw. A device that gets `401` with `delete_copy` keeps its copy. This is task 1205.
 
