@@ -969,7 +969,7 @@ async function twoAccounts(at: Scenario): Promise<void> {
   await at.loaded(guest);
   await at.notice(guest, "This device is not remembered");
   at.way.cut = /\/commands$/;
-  await at.fill(guest, "guest", 1);
+  await at.fill(guest, "visitor", 1);
   const before = await at.build(guest);
   at.site.folder = folders.second;
   await at.askForUpdate(one);
@@ -984,7 +984,7 @@ async function twoAccounts(at: Scenario): Promise<void> {
     waiting,
   );
   at.way.cut = null;
-  await at.arrive("guest", 1);
+  await at.arrive("visitor", 1);
   await at.until("the end of the work", async () => (await at.use(guest, "state")).saved);
   await sleep(2_000);
   at.holds((await at.build(guest)) === before, "a tab that stores nothing keeps its session");
