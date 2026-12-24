@@ -210,6 +210,24 @@ holds the four answers of a search in files. Lists and dialogs are left to the [
 library](#the-library-in-a-browser). `styles.test.ts` in `client/trial` fails when the style sheets
 of the library and of the reader use one class for two things.
 
+**Notes.** The tests in `client/src/note` need no document either, because the client reads the
+text of a note itself. `tree.test.ts` has a test for each rule of the parser, the attacks of
+`client/test/hostile.ts`, and 400 texts from a generator with a seed. Each tree has to hold only
+allowed elements, attributes and addresses, and to pass unchanged a second time. For each of 18
+pieces of markup a test bounds the time for 300,000 repeats at 5 seconds, and one more bounds
+200,000 levels of nesting. One of the pieces is a comment that ends with `--!>`, before a single
+`-->` at the far end. `doc.test.ts` writes 300 documents of the editor from a seed and reads each
+back. It also makes 15,000 texts from three seeds, and each text that the editor takes without a
+question has to keep every letter, image and form through an edit. `saving.test.ts` holds the base
+of each save, a save that fails, keys during a save, a refused save that the next one leaves
+alone, and a newer version. `diff.test.ts` covers the marks of two texts. `images.test.ts` covers
+the first bytes of a picture, the largest size and the right to files. `kept.test.ts` in
+`client/src/frame` has the line of each kind of kept edit, the other entries that a line names, and
+what a restore sends when the user takes it again, and the file of a change. `list.test.tsx` in
+`client/src/reader` counts one entry of the reader for each kept change, and holds when the reader
+shows the button that leads to the place. The editor itself is left to the [trial of the
+notes](#notes-in-a-browser).
+
 ### Tier 1. x86_64-linux sandbox and NixOS integration
 
 Both kinds of check use real PostgreSQL and RustFS. Put a test in the sandbox
@@ -829,7 +847,7 @@ the browsers, the database and the bucket in `/dev/shm`, which is memory in the 
 Nix, so that the disk of the builder decides nothing. A killed process loses nothing there
 either, because the kernel keeps what a process wrote, on a disk and in memory alike. A trial
 that is started by hand writes to the folder for temporary files. The checks of the trials of the accounts,
-the frame, the reader and the library do the same.
+the frame, the reader, the library and the notes do the same.
 
 Then the faults stop, and the trial waits until every tab has the last change.
 [`check.ts`](../client/trial/check.ts) compares the databases of the devices, the database
@@ -1081,6 +1099,9 @@ node trial/frame.ts --browser=firefox --only="many items" --items=10000 --starts
 `checks.x86_64-linux.client-library-chromium` and `client-library-firefox` run
 [`library.ts`](../client/trial/library.ts) against xotero, PostgreSQL and RustFS, with the package
 `xotero-client`. The trial does what a user does, by the names of the controls.
+[`devices.ts`](../client/trial/devices.ts) has what this trial shares with the
+[trial of the notes](#notes-in-a-browser): the server, the devices with their browsers and
+proxies, the login, and a program that writes through the API.
 
 - **The scope, online and offline.** One device creates, changes, sorts into collections, tags,
   relates, deletes, restores and deletes permanently, and adds files and a web address. It does the
@@ -1100,9 +1121,9 @@ node trial/frame.ts --browser=firefox --only="many items" --items=10000 --starts
   slow one, one that is too long and one without a connection each say something different. The
   trial answers `403` and `503` in place of the server.
 - **A library to read, and one without files.** The first has no control and no key that edits, and
-  shows all of 250 creators. The second offers no way to add a file. The trial then takes the right
-  to read files out of the answer of the server, because no session lacks it. The page offers no
-  download and no search in files.
+  shows all of 250 creators. A note in it is shown without the editor. The second offers no way to
+  add a file. The trial then takes the right to read files out of the answer of the server, because
+  no session lacks it. The page offers no download and no search in files.
 - **Two people at one field.** The change of the second one is kept, and the field says so. A text
   that is too long stays in its field with the reason, and the tab objects to being closed.
 - **A long list.** 300 items, of which only those near the window are drawn. The list follows the
@@ -1189,6 +1210,87 @@ documentation does not promise, all in `client/src/host/paper.ts`, `glyphs.ts` a
 
 The rest is documented: the options of `getDocument`, `PDFDataRangeTransport`, `onPassword`, and
 the methods of a file and a page.
+
+#### Notes in a browser
+
+`checks.x86_64-linux.client-notes-chromium` and `client-notes-firefox` run
+[`notes.ts`](../client/trial/notes.ts) in the same way, with three devices for each scenario.
+
+- **Hostile notes.** A program stores 124 notes with known attacks and one note of 2 MiB of
+  nesting. The page shows each note, and opens each in the editor where the editor asks first. After
+  each step the trial looks at the page: no element, attribute or address outside the lists, no
+  position other than the normal one, nothing drawn outside the note, `contain: content` on its
+  area, the names of the page as they were, and no script that ran. No request leaves for an address other than the API and the bucket.
+  The stored texts are unchanged at the end.
+- **Hostile text that is pasted.** The same attacks and 10 MB of nesting go into the editor as
+  pasted HTML, with the same look at the page.
+- **Writing by keyboard alone.** The keys make a heading, each mark, lists, a quote, a line break
+  and a link, and take a change back and bring it again. A pause in the typing saves while the
+  cursor stays in the note. A tab that is hidden, a text that loses the focus to the bar and a
+  note that is left are saved at once. For the hidden tab and the lost focus the trial holds the
+  timers of the page back, so that only the event can save. A second device shows the same note.
+- **Pasted text.** HTML in the style of a word processor, of an editor that writes styles and of a
+  web page, and plain text. A text above 2 MiB stays in the tab with the reason. The note is made
+  while a collection is open, and the list then shows all items, because no collection holds a
+  note.
+- **Images.** A device without a connection gets a dropped and a chosen file, and an image inside
+  pasted HTML. In Chromium it also gets a pasted file. Firefox does not let a script make a paste
+  that carries a file, so there the dropped file alone covers the code that both share. Each is
+  shown from the device. A second device shows them after the
+  sync, and the first one after a kill, without a connection. A file that is no picture and an
+  address of another site add nothing.
+- **A newer version.** The second device changes the open note. Without a cursor the first device
+  follows. With one it keeps its text and offers the newer one. A text above 2 MiB, which cannot
+  be saved, stays in the editor when the user asks for the newer version. A save on the older
+  base waits for a decision, and the next save of the same editor waits beside it. The focus is
+  still on the page after the button for the newer version went away.
+- **A note that goes away.** A program moves a note to the trash while a device types in it. The
+  editor closes under the cursor, and the keys up to that moment reach the server.
+- **Conflicts.** One device edits a note, a title, a tag, a collection and a relation without a
+  connection, adds a file and restores an item from the trash. The other device changes the note and
+  the title, deletes the item of the rest, and restores the same item and puts it back. The place
+  then has a line for each, marks the words of both texts of the note, and the trial uses one
+  version, keeps the other, copies a text, gives the rest up and saves the file. The restore that
+  the user takes again gives the note below its item a new version at the server. After each
+  decision the focus is still on the page, the question before a deletion has it on "Cancel", and
+  "Cancel" gives it back. A relation is a change of the item with the lower id, so the trial gives
+  that id to the item that is deleted. The removal of a relation to a deleted item with the higher
+  id is not refused.
+- **No text is lost.** Three devices write into two notes and two titles for 45 steps from a seed.
+  They go offline and online and are killed, also right after a key. Each device appends a word
+  of its own and waits until the note says that it is saved, or until the list shows the new
+  title or the device counts one more change to decide. At the end each such word has to be in the
+  text of the server, or in the version of its device under the changes to decide. The trial
+  reads the notes through the API and the titles from the database of the server.
+- **A kill while typing.** A device types for 1.5 to 9.5 seconds and is killed, ten times. After
+  the start only the end of the typing may be missing, and at most what was typed in the last 7.5
+  seconds.
+- **A large note.** The longest note that the server takes opens after a start, takes keys at its
+  end and its start, and is saved.
+- **A note without the right to files.** A member of a group that lets no member add files gets
+  no button for an image. A dropped file is refused with the reason, and an image inside pasted
+  HTML is left out.
+- **The changes of an annotation.** Two devices read one PDF with two marks. The first writes a
+  comment to each without a connection. The second changes one comment and deletes the other mark
+  for good. The reader of the first device then lists two changes, and the sidebar counts two. The
+  place names the first by the words under its mark and by the file, and says of the second that
+  its annotation is no longer on the device. The trial goes from the reader to the place twice,
+  with the button "Decide these changes". The first time it clicks, and the focus is on the change
+  of the file. It takes its version with a double click. The second time it uses keys only. A
+  comment that is too long is in its field then, so the reader asks and stays open. After a shorter
+  comment the keys lead to the place, which has the focus, and give the second change up. The
+  reader then lists nothing and has no button, nothing is left to decide, and the second device
+  shows the comment.
+
+The trial makes the events of a paste and of a drop itself. It does not use the clipboard of the
+system, a real word processor, an input method for Korean, Japanese or Chinese, or a screen
+reader. A lost library, a refused new annotation and the colour and place of an annotation are
+covered by `kept.test.ts` and `list.test.tsx` only.
+`--seed` and `--runs` change the random steps and the number of measurements.
+
+```sh
+node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
+```
 
 #### The first load of a large library
 
@@ -1395,6 +1497,8 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-frame-firefox`
 - `checks.x86_64-linux.client-library-chromium`
 - `checks.x86_64-linux.client-library-firefox`
+- `checks.x86_64-linux.client-notes-chromium`
+- `checks.x86_64-linux.client-notes-firefox`
 - `checks.x86_64-linux.client-reader-chromium`
 - `checks.x86_64-linux.client-reader-firefox`
 - `checks.x86_64-linux.client-restore-chromium`

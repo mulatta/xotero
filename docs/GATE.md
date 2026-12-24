@@ -1393,3 +1393,56 @@ page draws a new mark before the store gives the whole list again. That takes 0.
 Other work ran on the machine, with a load average between 8 and 23 on 48 cores. A finger was emulated.
 The pages have text and no pictures, so a file of scans needs more memory. Safari, a phone and the laptop
 are open.
+
+## 1304: notes
+
+The trial of the notes measured the page on the workstation. The times are in milliseconds, as
+median and range.
+
+| | Chromium 156 | Firefox 157 |
+| --- | --- | --- |
+| A hostile note is shown, 125 notes, each once | 57, 50 to 403 | 100, 93 to 2,175 |
+| 10 MB of nesting are pasted, once | 845 | 906 |
+| The longest note opens after a start, 5 runs | 459, 119 to 564 | 808, 547 to 896 |
+| The same note opens again, 5 runs | 450, 423 to 506 | 544, 519 to 794 |
+| A key at the end of that note, about 80 keys in 5 runs | 24, 20 to 53 | 42, 34 to 54 |
+| A key at the start of that note, about 90 keys in 5 runs | 24, 19 to 46 | 29, 21 to 43 |
+| Typing that a kill takes, 10 kills | 1,582, 0 to 4,350 | 1,568, 0 to 4,578 |
+
+The longest note has 2,034,716 bytes in 3,720 paragraphs, close to the 2 MiB that the server takes.
+An opening runs from the click on the row to the last line in the editor. The trial looks every
+50 ms, so the time is that coarse. A key runs from the event to the end of the next frame. The
+slowest hostile note is 2 MiB of nesting. It is cut at 20,000 elements, and with 50,000 Firefox
+needed 11 seconds for it.
+
+Reading the longest note takes 4 ms, 3 to 11, and making the document of the editor 19 ms, 17 to
+31, in Node with nine runs each. The rest of an opening is the way from the worker, the elements
+that the editor makes and the layout of the browser. The trial does not tell these apart. Reading
+the 2 MiB of nesting takes 121 ms, 113 to 131.
+
+A kill takes the keys since the last save. The page saves 1 second after the last key and 5 seconds
+after the first unsaved key at the latest, so the bound is 5 seconds and the time of one save. The
+trial types about 90 characters in a second, which gave a median of 116 lost characters and at most
+403. A person who types 10 characters in a second loses about 50 at most. A shorter wait would
+write the whole text more often, up to 2 MiB for each save.
+
+Chromium ran with a load average between 22 and 39 on 48 cores, Firefox with one of 16. A second
+run in Firefox with a load average between 40 and 60 opened the longest note in 711 ms, 584 to
+4,136, showed the slowest hostile note after 3.7 seconds and lost up to 5.7 seconds of typing in a
+kill. The times of a key did not change. The row of the hostile notes is from a later run, after
+three notes joined the list, with a load average of 80 for Chromium and 31 for Firefox at its end.
+
+The editor makes the script of the first screen larger, and all stored files grow from 4.81 MB to
+5.09 MB:
+
+| | Bytes before | Bytes after | With gzip before | With gzip after |
+| --- | --- | --- | --- | --- |
+| The script of the page | 322,608 | 590,541 | 103,309 | 190,382 |
+| The style sheet | 16,739 | 21,797 | 3,901 | 4,903 |
+
+The editor is part of the script of the page, so the sign-in loads it too. The trial of the page
+counted 196,178 bytes with gzip up to the sign-in, and 107,696 before. A part that loads with the
+first note would take this back. It is not built.
+
+Not measured: the laptop, a person who types, an input method, a note with many images and the
+memory of the tab.
