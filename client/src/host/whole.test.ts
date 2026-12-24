@@ -64,6 +64,7 @@ const states = () =>
   rowsOf<{ state: string }>("select state from edit order by seq").map(({ state }) => state);
 
 async function titled(one: Tab, title: string) {
+  await until(() => rowsOf("select id from library").length > 0);
   const item = one.client.newRecord(groupId);
   await one.client.edit(groupId, create(item, title));
   await until(() => states().every((state) => state === "applied"), 30_000);
