@@ -207,6 +207,7 @@ interface Result {
   faults: Fault[];
   counts: Record<string, number>;
 }
+const heard = new Map<number, string[][]>();
 
 type Call = <K extends keyof Trial>(
   tab: Tab,
@@ -283,6 +284,7 @@ async function trial(
   const hear = (what: string) => {
     requests.push(`${((Date.now() - began) / 1000).toFixed(1)} ${what}`);
   };
+  heard.set(seed, [events, requests]);
   const bucket = await openBucket(storage, chances(seed, 9), hear);
   const env = {
     PATH: process.env["PATH"],
@@ -789,10 +791,22 @@ async function trial(
            values('${sha256}', now() - interval '1 day')`,
         ),
       );
-      await patient(() => xotero("maintenance", "gc", "--once"));
+      const collect = () => xotero("maintenance", "gc", "--once");
+      await patient(collect);
       const before = bucket.posts.get(sha256);
       proxy.hold(traveller, false);
-      await arrives(attachment, second);
+      let arrived = false;
+      // A deployment runs the collector from a timer, and a run that was cut refuses its key until the next one.
+      const timer = async () => {
+        while (!arrived) {
+          await collect().catch(() => {});
+          await sleep(1000);
+        }
+      };
+      const file = arrives(attachment, second).finally(() => {
+        arrived = true;
+      });
+      await Promise.all([timer(), file]);
       if (bucket.posts.get(sha256) === before) {
         wrong("the lost file was not sent again", before);
       }
@@ -1143,9 +1157,9 @@ async function trial(
     }
     note(`the faults end after ${told.length} edits`);
     faulty = false;
-    await travelling;
     proxy.faults = false;
     bucket.faults = false;
+    await travelling;
     await Promise.all([...chains, ...editors]);
     const stopped = Date.now();
     await filesArrive();
@@ -1268,6 +1282,7 @@ for (const { seed, faults, counts } of results) {
       faults.filter((fault) => fault.rule === rule).slice(0, 2),
     );
     console.log(JSON.stringify(samples, null, 1).slice(0, 20_000));
+    console.log((heard.get(seed) ?? []).flat().join("\n"));
   }
 }
 process.exit(failed ? 1 : 0);
