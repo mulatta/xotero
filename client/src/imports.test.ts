@@ -11,7 +11,6 @@ const allowed: Record<string, readonly string[]> = {
   "api/brand": [],
   "api/generated": [],
   "api/call": ["api/generated"],
-  "core/later": [],
   "core/ids": [],
   "core/schema": [],
   "core/db": ["core/ids", "core/schema"],
@@ -21,12 +20,20 @@ const allowed: Record<string, readonly string[]> = {
   "core/view": ["core/command", "core/ids", "core/time"],
   "core/copy": ["core/command", "core/ids", "core/log", "core/view"],
   "core/read": ["api/generated", "core/file", "core/ids", "core/time", "core/upload", "core/view"],
-  "core/session": ["core/ids"],
+  "core/session": ["core/ids", "core/upload"],
   "core/file": ["core/ids"],
   "core/upload": ["api/generated", "core/file", "core/ids", "core/log", "core/time"],
   "core/sync": ["core/copy", "core/ids", "core/log", "core/session", "core/time", "core/upload"],
   "host/sqlite": [],
-  "host/disk": ["core/ids", "host/sqlite", "@noble/hashes", "@sqlite.org/sqlite-wasm"],
+  "host/copies": [],
+  "host/parting": [],
+  "host/disk": [
+    "core/ids",
+    "host/copies",
+    "host/sqlite",
+    "@noble/hashes",
+    "@sqlite.org/sqlite-wasm",
+  ],
   "host/owner": [
     "api/call",
     "api/generated",
@@ -43,13 +50,15 @@ const allowed: Record<string, readonly string[]> = {
     "core/upload",
     "core/view",
     "host/disk",
+    "host/parting",
     "host/text",
   ],
   "host/text": ["api/generated"],
   "host/pdf": ["pdfjs-dist"],
   "host/tab": ["core/ids", "core/time"],
+  "host/accounts": ["api/call", "host/copies", "host/tab"],
 };
-const screens = ["api/generated", "host/tab"];
+const screens = ["api/generated", "host/accounts", "host/tab"];
 
 interface Import {
   readonly from: string;
@@ -97,7 +106,7 @@ function wrong(module: string, source: string): string[] {
   return importsOf(module, source)
     .filter(({ from, code }) => {
       if (code) {
-        return !(allowed[module] ?? screens).includes(from) && from !== "core/later";
+        return !(allowed[module] ?? screens).includes(from);
       }
       const types = below[layer(module) ?? ""] ?? ["api", "core", "host"];
       return !from.startsWith("@") && !types.includes(layer(from) ?? "");
@@ -132,4 +141,10 @@ test("a wrong import is found", () => {
   expect(found).toEqual([1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0]);
   expect(wrong("main", 'import { add } from "./core/log.ts";')).toHaveLength(1);
   expect(wrong("api/call", 'import type { Db } from "../core/db.ts";')).toHaveLength(1);
+});
+
+test("no module of the client sends a password", () => {
+  const isLogin = (source: string) => /\bcall\([^;]*"login"/.test(source);
+  expect(isLogin('await call(server, "login", { body });')).toBe(true);
+  expect(modules.filter(([, source]) => isLogin(source))).toEqual([]);
 });

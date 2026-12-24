@@ -86,6 +86,7 @@ const tabId = (of: Tab) => {
 describe("a save", () => {
   test("is reported once it is in the database, and then it is sent", async () => {
     const one = await tab();
+    await until(() => rowsOf("select id from library").length > 0);
     const saved = await one.client.edit(home, title("A title"));
     expect(saved).toMatchObject({ saved: true, fates: [{ fate: "saved" }] });
     expect(values()).toEqual(["A title"]);
@@ -808,10 +809,10 @@ describe("an order to delete", () => {
       await until(() => shown.get() !== undefined);
       await one.client.edit(home, title("A title"));
       await until(() => disk.erased.length === 1);
-      await until(() => shown.get()?.["session"] === "none");
+      await until(() => shown.get()?.["session"] === "deleted");
       expect(await two.client.edit(home, title("Late"))).toEqual({
         saved: false,
-        why: "signing out",
+        why: "deleted by order",
       });
       await pass(6_000);
       expect(disk.accounts.size).toBe(0);
@@ -860,7 +861,7 @@ describe("a sign-out", () => {
     const two = await tab({ who: { account } });
     const answer = Promise.withResolvers<Response>();
     server.answers["logout"] = () => answer.promise;
-    const leaving = one.client.signOut({ edits: [], files: [] });
+    const leaving = one.client.signOut({ edits: [], files: [], others: {} });
     await settled();
     expect(await one.client.edit(home, title("Late"))).toEqual({
       saved: false,

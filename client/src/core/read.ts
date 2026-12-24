@@ -160,7 +160,7 @@ export interface StateAnswer {
   readonly online: boolean;
   readonly tooOld: boolean;
   readonly diskFull: boolean;
-  readonly session: Session["state"];
+  readonly session: Session["state"] | "deleted";
   readonly clockWrong: boolean;
   readonly waiting: number;
   readonly undecided: number;

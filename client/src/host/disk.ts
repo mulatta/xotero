@@ -5,6 +5,8 @@ import type { Sha256 } from "../api/generated.ts";
 import type { Driver } from "../core/db.ts";
 import type { StoredBytes } from "../core/file.ts";
 import { hex } from "../core/ids.ts";
+import type { Going } from "../core/session.ts";
+import { DATABASE, HOME, homeOf, mark, unlessMissing } from "./copies.ts";
 import { driverOf } from "./sqlite.ts";
 
 export type AccountDir = Brand<string, "AccountDir">;
@@ -30,6 +32,8 @@ export class OtherBytes extends Error {
 export interface Place {
   readonly driver: Driver;
   readonly bytes: Bytes;
+  readonly going: Going | null;
+  mark(going: Going | null): Promise<void>;
   release(): void;
 }
 
@@ -42,8 +46,6 @@ interface ExclusiveFile {
 
 type FileHandle = FileSystemFileHandle & { createSyncAccessHandle(): Promise<ExclusiveFile> };
 
-const HOME = "xotero";
-const DATABASE = "database";
 const FILES = "files";
 const SLOTS = 4;
 
@@ -60,17 +62,6 @@ export function isFull(failure: unknown): boolean {
   const code = Number(Object(failure).resultCode) & 0xff;
   const names = ["QuotaExceededError", "UnknownError"];
   return names.some((name) => named(failure, name)) || code === 10 || code === 13;
-}
-
-async function unlessMissing<T>(work: Promise<T>): Promise<T | null> {
-  try {
-    return await work;
-  } catch (failure) {
-    if (named(failure, "NotFoundError")) {
-      return null;
-    }
-    throw failure;
-  }
 }
 
 async function onceFree<T>(work: () => Promise<T>): Promise<T> {
@@ -216,14 +207,21 @@ export async function take(account: AccountDir | null, make = false): Promise<Pl
   const engine = await sqlite();
   if (account === null) {
     const driver = driverOf(engine, new engine.oo1.DB(":memory:"));
-    return { driver, bytes: memoryBytes(), release: () => driver.close() };
+    return {
+      driver,
+      bytes: memoryBytes(),
+      going: null,
+      mark: async () => {},
+      release: () => driver.close(),
+    };
   }
   const root = await navigator.storage.getDirectory();
   const accounts = await root.getDirectoryHandle(HOME, { create: true });
-  const home = await unlessMissing(accounts.getDirectoryHandle(account, { create: make }));
-  if (home === null) {
+  const found = await homeOf(accounts, account, make);
+  if (found === null) {
     return null;
   }
+  const { home, going } = found;
   const options = {
     name: account,
     directory: `/${HOME}/${account}/${DATABASE}`,
@@ -243,6 +241,8 @@ export async function take(account: AccountDir | null, make = false): Promise<Pl
   return {
     driver,
     bytes: storedBytes(home, () => isReleased),
+    going,
+    mark: (how) => mark(home, how),
     release: () => {
       isReleased = true;
       driver.close();
@@ -260,6 +260,7 @@ export async function erase(account: AccountDir): Promise<void> {
   }
   const remove = (from: FileSystemDirectoryHandle, name: string) =>
     onceFree(() => unlessMissing(from.removeEntry(name, { recursive: true })));
+  await remove(home, DATABASE);
   await remove(home, FILES);
   await remove(accounts, account);
 }

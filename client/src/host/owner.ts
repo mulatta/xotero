@@ -36,12 +36,20 @@ import { type Answer, answer, concerns, type Orders, type Question } from "../co
 import { NewerSchema, VERSION } from "../core/schema.ts";
 import {
   after401,
+  earlier,
+  type Going,
+  going,
+  hasMore,
   keepSession,
   type Losses,
   leave,
   losses,
+  noOrder,
   type Session,
   session,
+  takePlace,
+  unasked,
+  unheard,
 } from "../core/session.ts";
 import {
   type Call,
@@ -67,6 +75,7 @@ import {
   type Place,
   take,
 } from "./disk.ts";
+import { lockOf, nothing, type Others, type Parting, parting } from "./parting.ts";
 import { textOf } from "./text.ts";
 
 export interface Page {
@@ -89,7 +98,7 @@ export interface At {
 export type Unsaved =
   | {
       readonly saved: false;
-      readonly why: "disk full" | "signing out" | "another copy" | "another build";
+      readonly why: "disk full" | Refused;
     }
   | { readonly saved: false; readonly why: "broken"; readonly id: CommandId; readonly rule: Rule };
 
@@ -126,7 +135,7 @@ export interface Asks {
   unpin: { library: LibraryId; attachment: RecordId };
   dismiss: { kept: Losses };
   losses: Record<never, never>;
-  leave: { accepted: Losses };
+  leave: { accepted: Parting };
   login: { tokens: Tokens; at: DeviceMs; isChecked: boolean };
 }
 
@@ -137,14 +146,14 @@ export interface Replies {
   file: Opened;
   unpin: null;
   dismiss: null;
-  losses: Losses;
-  leave: Losses;
+  losses: Parting;
+  leave: Parting;
   login: "done" | "another account" | "disk full";
 }
 
 export type Ask = { [D in keyof Asks]: { do: D } & Asks[D] }[keyof Asks];
 
-export type Refused = "another copy" | "another build" | "signing out";
+export type Refused = "another copy" | "another build" | Going;
 
 export type Message = { readonly tab: string; readonly build: Build } & (
   | { readonly is: "asked"; readonly id: string; readonly life: Life | null; readonly ask: Ask }
@@ -158,7 +167,7 @@ export type Message = { readonly tab: string; readonly build: Build } & (
   | { readonly is: "failed"; readonly id: string; readonly why: string }
   | { readonly is: "owner"; readonly at: At }
   | { readonly is: "wanted" }
-  | { readonly is: "gone"; readonly life: Life; readonly everywhere: boolean }
+  | { readonly is: "gone"; readonly life: Life; readonly why: Going }
 );
 
 type Body = Message extends infer M
@@ -195,7 +204,7 @@ export type Word =
     }
   | { readonly is: "failed"; readonly why: string }
   | { readonly is: "old" }
-  | { readonly is: "gone" };
+  | { readonly is: "gone"; readonly why: Going };
 
 export interface Port {
   onmessage: ((event: MessageEvent<Order>) => unknown) | null;
@@ -209,6 +218,7 @@ const LISTS = 4;
 const SLICE = 100;
 const RETRY = 60_000;
 const LOGOUT = 5_000;
+const ORDER = 3_600_000;
 const ANSWER = 300_000;
 const SOON = 30_000;
 const PARTING = 5_000;
@@ -223,6 +233,8 @@ const moment = (): Moment => ({
   chance: Math.random(),
   random: crypto.getRandomValues(new Uint8Array(10)),
 });
+
+const waitAfter = (misses: number) => Math.min(1_000 * 2 ** misses, RETRY) * (1 + Math.random());
 
 const soon = (stop: AbortSignal) => AbortSignal.any([stop, AbortSignal.timeout(SOON)]);
 
@@ -375,16 +387,18 @@ interface Setting {
   readonly isStored: boolean;
   readonly post: Post;
   around(): Around;
+  readonly others: { ask(): Promise<Others>; leave(accepted: Others): void };
 }
 
 export interface Owner {
-  readonly resumes: boolean;
+  readonly hasLogin: boolean;
   readonly isFull: boolean;
-  readonly ended: Promise<"released" | "erased">;
+  readonly ended: Promise<"released" | Going>;
   hear(message: Extract<Message, { is: "asked" }>): void;
   look(): void;
   release(): void;
-  drop(): void;
+  losses(): Losses;
+  leave(accepted: Losses): void;
 }
 
 interface Track {
@@ -395,13 +409,14 @@ interface Track {
   timer?: ReturnType<typeof setTimeout>;
 }
 
-function own(place: Place, { origin, build, account, isStored, post, around }: Setting): Owner {
+function own(place: Place, setting: Setting): Owner {
+  const { origin, build, account, isStored, post, around, others } = setting;
   const db = openDb(place.driver, project);
   const stop = new AbortController();
   const quit = new AbortController();
-  const ended = Promise.withResolvers<"released" | "erased">();
+  const ended = Promise.withResolvers<"released" | Going>();
   const isDone = () => stop.signal.aborted;
-  let leaving = false;
+  let leaving: Going | null = null;
   let released = false;
 
   const known = (look: Look, key: string) =>
@@ -612,7 +627,7 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
       return;
     }
     const held = live();
-    if (held === null || held.refresh === refreshing) {
+    if (held === null || held.refresh === refreshing || db.look(unheard).length > 0) {
       return;
     }
     let due: Lane[] = [];
@@ -676,7 +691,7 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     if (signal === "refresh") {
       refresh();
     } else if (signal === "erase") {
-      expel();
+      void expel().catch(complain);
     } else if (signal === "too old") {
       stopTooOld();
     } else if (signal === "ask libraries") {
@@ -719,14 +734,14 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
         if (result.ok) {
           keep(sessionOf(result.answer, Date.now()));
         } else if (refusal?.status === 401 && after401(refusal.problem, none) === "erase") {
-          expel();
+          await expel();
         } else if (refusal?.status === 401 || refusal?.status === 409) {
-          keep({ state: "ended" });
+          keep({ state: "ended", refresh: token });
         } else if (refusal?.status === 426) {
           stopTooOld();
         } else {
           result = null;
-          await pause(Math.min(1_000 * 2 ** misses, RETRY) * (1 + Math.random()));
+          await pause(waitAfter(misses));
         }
       } catch (failure) {
         complain(failure);
@@ -775,7 +790,7 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     stop.abort();
     hurry();
     const part = () => {
-      if (!leaving) {
+      if (leaving === null) {
         end();
         ended.resolve("released");
       }
@@ -792,20 +807,29 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     stop.abort();
     quit.abort();
     clearInterval(beats);
+    clearTimeout(askingAgain);
     place.release();
   };
-  const depart = async (everywhere: boolean) => {
-    if (leaving || released) {
+  const depart = async (how: Going) => {
+    if (leaving !== null || released) {
       return;
     }
-    leaving = true;
+    leaving = how;
     tell(null);
     stop.abort();
     quit.abort();
-    const held = live();
-    if (held !== null) {
-      const body = { refreshToken: held.refresh };
-      await call({ origin, token: null }, "logout", { body }, AbortSignal.timeout(LOGOUT));
+    if (how === "signing out") {
+      const held = live();
+      const open = [
+        ...(held === null ? [] : [held.refresh]),
+        ...db.look(unheard).map(({ refresh }) => refresh),
+      ];
+      const signal = AbortSignal.timeout(LOGOUT);
+      await Promise.all(
+        open.map((refreshToken) =>
+          call({ origin, token: null }, "logout", { body: { refreshToken } }, signal),
+        ),
+      );
     }
     end();
     try {
@@ -817,12 +841,109 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
       ended.resolve("released");
       return;
     }
-    post({ is: "gone", life: db.life, everywhere });
-    ended.resolve("erased");
+    post({ is: "gone", life: db.life, why: how });
+    ended.resolve(how);
   };
-  const expel = () => {
-    db.change((tx) => leave(tx, "all"));
-    void depart(false);
+  const leaves = (accepted: Losses | "all"): Losses | null => {
+    try {
+      const { value } = db.change((tx) => leave(tx, accepted));
+      return value === "leaving" ? null : value;
+    } catch (failure) {
+      if (!noteFull(failure)) {
+        throw failure;
+      }
+      return accepted === "all" ? null : db.look((look) => unasked(look, accepted));
+    }
+  };
+  const mark = (how: Going | null) => place.mark(how).catch(complain);
+  const expel = async () => {
+    await mark("deleted by order");
+    if (leaving === null && !released) {
+      leaves("all");
+      void depart("deleted by order");
+    }
+  };
+  const signOut = async ({ others: theirs, ...mine }: Parting): Promise<Parting | undefined> => {
+    const left = await others.ask();
+    if (isDone()) {
+      return undefined;
+    }
+    const held = db.look(losses);
+    const isNew = Object.entries(left).some(([tab, its]) => hasMore(its, theirs[tab] ?? nothing));
+    if (isNew || hasMore(held, mine)) {
+      return { ...held, others: left };
+    }
+    await mark("signing out");
+    if (isDone()) {
+      return undefined;
+    }
+    const now = leaves(mine);
+    if (now !== null) {
+      await mark(null);
+      return { ...now, others: left };
+    }
+    others.leave(theirs);
+    void depart("signing out");
+    return undefined;
+  };
+
+  let askingAgain: ReturnType<typeof setTimeout> | undefined;
+  let hearing: Promise<void> | null = null;
+  let silent = 0;
+  const hearOrder = (): Promise<void> => {
+    hearing ??= askForOrders()
+      .catch((failure) => {
+        complain(failure);
+        return false;
+      })
+      .then((isAnswered) => {
+        hearing = null;
+        if (!isDone()) {
+          silent = isAnswered ? 0 : silent + 1;
+          clearTimeout(askingAgain);
+          askingAgain = setTimeout(hearOrder, isAnswered ? ORDER : waitAfter(silent));
+        }
+      });
+    return hearing;
+  };
+  const askForOrders = async (): Promise<boolean> => {
+    if (tooOld) {
+      return true;
+    }
+    const held = db.look(session);
+    const answers = await Promise.all([
+      held.state !== "ended" || askForOrder(held.refresh, false),
+      ...db.look(earlier).map(({ refresh }) => askForOrder(refresh, true)),
+    ]);
+    return answers.every((isAnswered) => isAnswered);
+  };
+  const askForOrder = async (refreshToken: RefreshToken, isEarlier: boolean): Promise<boolean> => {
+    const [server, request] = [{ origin, token: null }, { body: { refreshToken } }];
+    const signal = soon(quit.signal);
+    const logout = isEarlier ? await call(server, "logout", request, signal) : null;
+    const result =
+      logout === null || logout.ok ? await call(server, "refresh", request, signal) : logout;
+    if (isDone()) {
+      return true;
+    }
+    const refusal = !result.ok && result.failure.kind === "refused" ? result.failure : null;
+    if (refusal?.status === 426) {
+      stopTooOld();
+      return true;
+    }
+    if (refusal?.status === 401 || refusal?.status === 409) {
+      if (after401(refusal.problem, none) === "erase") {
+        await expel();
+      } else if (isEarlier) {
+        kept(db.change((tx) => noOrder(tx, refreshToken)));
+      }
+      return true;
+    }
+    if (result.ok && !isEarlier) {
+      keep(sessionOf(result.answer, Date.now()));
+      return true;
+    }
+    return false;
   };
 
   const answered = async (id: string, ask: Ask): Promise<Replies[Ask["do"]] | undefined> => {
@@ -859,20 +980,17 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
           }),
         );
         return null;
-      case "losses":
-        return db.look(losses);
-      case "leave": {
-        const { value } = db.change((tx) => leave(tx, ask.accepted));
-        if (value !== "leaving") {
-          return value;
-        }
-        void depart(true);
-        return undefined;
+      case "losses": {
+        const theirs = await others.ask();
+        return isDone() ? undefined : { ...db.look(losses), others: theirs };
       }
+      case "leave":
+        return signOut(ask.accepted);
       case "login":
         return loggedIn(ask);
     }
   };
+  let hasLogin = false;
   const loggedIn = async ({ tokens, at, isChecked }: Extract<Ask, { do: "login" }>) => {
     const whose = isChecked
       ? account
@@ -888,19 +1006,29 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     if (whose !== account) {
       return "another account";
     }
+    await hearing;
+    if (isDone()) {
+      return undefined;
+    }
     const held = live();
     const given = sessionOf(tokens, at);
     try {
       if (held === null || held.until < given.until) {
-        keep(given);
+        kept(db.change((tx) => takePlace(tx, given)));
       }
-      return "done";
     } catch (failure) {
       if (noteFull(failure)) {
+        hasLogin = true;
         return "disk full";
       }
       throw failure;
     }
+    await hearOrder();
+    if (isDone()) {
+      return undefined;
+    }
+    hasLogin = true;
+    return "done";
   };
   const edited = (ask: Extract<Ask, { do: "edit" }>): Committed<Fate[]> | Unsaved => {
     try {
@@ -934,8 +1062,8 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     try {
       return await writing(async () => {
         const stored = await withRoom(file.size, () => place.bytes.put(file));
-        if (leaving) {
-          return { saved: false, why: "signing out" };
+        if (leaving !== null) {
+          return { saved: false, why: leaving };
         }
         if (released) {
           return undefined;
@@ -1093,10 +1221,10 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
         : ask.do === "attach" && isChosen(look, id),
     );
   const hear = async ({ id, life, ask, build: from }: Extract<Message, { is: "asked" }>) => {
-    if (released && !leaving) {
+    if (released && leaving === null) {
       return;
     }
-    if (from.name !== build.name && (leaving || !isKnown(id, ask))) {
+    if (from.name !== build.name && (leaving !== null || !isKnown(id, ask))) {
       post({ is: "refused", id, why: "another build" });
       return;
     }
@@ -1104,9 +1232,9 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
       post({ is: "refused", id, why: "another copy" });
       return;
     }
-    if (leaving) {
-      if (ask.do !== "leave" && life !== null) {
-        post({ is: "refused", id, why: "signing out" });
+    if (leaving !== null) {
+      if (ask.do !== "leave" && (life !== null || ask.do === "ask")) {
+        post({ is: "refused", id, why: leaving });
       }
       return;
     }
@@ -1128,15 +1256,21 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     }
   };
 
-  const resumes =
-    db.look((look) => look.one("select 1 from meta where key = 'erase'")) !== undefined;
-  if (resumes) {
-    void depart(false);
+  const isEmpty = db.look(session).state === "none";
+  const orderLeft = db.look(going) ?? (isEmpty ? place.going : null);
+  if (orderLeft !== null) {
+    void depart(orderLeft);
   } else {
+    if (place.going !== null) {
+      void mark(null);
+    }
     wake();
+    void hearOrder();
   }
   return {
-    resumes,
+    get hasLogin() {
+      return hasLogin;
+    },
     get isFull() {
       return diskFull;
     },
@@ -1154,11 +1288,17 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
         heed("ask libraries");
         hurry();
         wake();
+        void hearOrder();
       }
       tellState();
     },
     release,
-    drop: () => void depart(false),
+    losses: () => (isDone() ? nothing : db.look(losses)),
+    leave: (accepted) => {
+      if (!isDone() && leaves(accepted) === null) {
+        void depart("signing out");
+      }
+    },
   };
 }
 
@@ -1167,7 +1307,7 @@ function standIn(post: Post, build: Build): Owner {
   const release = () => ended.resolve("released");
   setTimeout(release, BEAT);
   return {
-    resumes: false,
+    hasLogin: false,
     isFull: false,
     ended: ended.promise,
     hear: ({ id, life, ask, build: from }) => {
@@ -1184,7 +1324,8 @@ function standIn(post: Post, build: Build): Owner {
     },
     look: () => {},
     release,
-    drop: release,
+    losses: () => nothing,
+    leave: () => {},
   };
 }
 
@@ -1231,15 +1372,13 @@ export function start(port: Port): void {
     const account =
       "account" in who ? who.account : await accountOf(origin, who.tokens, closing.signal);
     isStored = "account" in who || who.tokens.remember;
-    const shared = new BroadcastChannel(`xotero:${account}`);
-    const channel = isStored ? shared : new BroadcastChannel(`xotero:${account}:${tab}`);
-    const post: Post = (body) => {
-      const message = { ...body, tab, build } as Message;
-      channel.postMessage(message);
-      if (channel !== shared && message.is === "gone" && message.everywhere) {
-        shared.postMessage(message);
-      }
-    };
+    const channel = new BroadcastChannel(isStored ? `xotero:${account}` : lockOf(account, tab));
+    const post: Post = (body) => channel.postMessage({ ...body, tab, build } as Message);
+    const guest = () => (isStored ? null : owner);
+    const parted = parting(account, tab, {
+      losses: () => guest()?.losses() ?? null,
+      leave: (accepted) => guest()?.leave(accepted),
+    });
     const setting = {
       origin,
       build,
@@ -1247,8 +1386,16 @@ export function start(port: Port): void {
       isStored,
       post,
       around: () => around,
+      others: parted,
     };
+    let makes = "tokens" in who;
+    let joining: string | null = null;
     const hear = ({ data: message }: MessageEvent<Message>) => {
+      if (message.is === "asked" && message.tab === tab && message.ask.do === "login") {
+        joining = message.id;
+      } else if (message.is === "answered" && message.id === joining) {
+        makes = false;
+      }
       if (message.build.name !== build.name) {
         if (isNewer(message.build, build)) {
           port.postMessage({ is: "old" });
@@ -1286,7 +1433,7 @@ export function start(port: Port): void {
       const place = isStored ? await take(account, makes) : await take(null);
       if (place === null) {
         isClosed = true;
-        port.postMessage({ is: "gone" });
+        port.postMessage({ is: "gone", why: "signing out" });
         return;
       }
       try {
@@ -1300,27 +1447,19 @@ export function start(port: Port): void {
         }
         throw failure;
       }
-      makes &&= owner.resumes;
       if (isClosed || isAway()) {
         owner.release();
       }
       const how = await owner.ended;
+      makes &&= how !== "released" && !owner.hasLogin;
       owner = null;
-      if (how === "erased" && !makes) {
+      if (how !== "released" && !makes) {
         isClosed = true;
-        port.postMessage({ is: "gone" });
+        port.postMessage({ is: "gone", why: how });
       }
     };
-    let makes = "tokens" in who;
 
     channel.onmessage = hear;
-    if (!isStored) {
-      shared.onmessage = ({ data: message }: MessageEvent<Message>) => {
-        if (message.is === "gone" && message.everywhere) {
-          owner?.drop();
-        }
-      };
-    }
     port.postMessage({ is: "ready", channel: channel.name, stored: isStored, build });
     want = () => {
       if (around.visible && owner === null && !isClosed) {
@@ -1339,14 +1478,13 @@ export function start(port: Port): void {
       queued = queue;
       try {
         const { signal } = queue;
-        if (!isStored) {
-          await hold();
-          break;
-        }
-        await navigator.locks.request(`xotero:${account}`, { signal }, async () => {
+        await navigator.locks.request(channel.name, { signal }, async () => {
           queued = null;
           await hold();
         });
+        if (!isStored) {
+          break;
+        }
       } catch (failure) {
         if (!queue.signal.aborted) {
           console.error(failure);
@@ -1356,7 +1494,7 @@ export function start(port: Port): void {
       }
     }
     channel.close();
-    shared.close();
+    parted.close();
     port.close();
   };
 

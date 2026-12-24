@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import type { AccessToken, RefreshToken, Tokens } from "../src/api/generated.ts";
 import type { Driver } from "../src/core/db.ts";
+import type { Going } from "../src/core/session.ts";
 import type { AccountDir, Bytes, Place } from "../src/host/disk.ts";
 import type { Message, Order, Port, Start, Word } from "../src/host/owner.ts";
 import type { Client } from "../src/host/tab.ts";
@@ -41,7 +42,14 @@ export async function until(holds: () => boolean, ms = 10_000): Promise<void> {
   }
 }
 
-const accounts = new Map<AccountDir, { driver: TestDriver; held: boolean; bytes: Bytes }>();
+interface Kept {
+  driver: TestDriver;
+  held: boolean;
+  bytes: Bytes;
+  going: Going | null;
+}
+
+const accounts = new Map<AccountDir, Kept>();
 let inMemory = 0;
 
 const { take, OtherBytes } =
@@ -75,10 +83,13 @@ async function room(): Promise<Bytes> {
 export const disk = {
   accounts,
   erased: [] as AccountDir[],
+  erasing: Promise.resolve(),
+  marking: Promise.resolve(),
   full: false,
   fits: Number.POSITIVE_INFINITY,
   dropped: [] as string[],
   shut: false,
+  stuck: false,
   newer: false,
   locked: 0,
   get inMemory() {
@@ -98,7 +109,13 @@ export const disk = {
       if (name === null) {
         inMemory += 1;
         const driver = testDriver();
-        return { driver, bytes: await room(), release: () => driver.close() };
+        return {
+          driver,
+          bytes: await room(),
+          going: null,
+          mark: async () => {},
+          release: () => driver.close(),
+        };
       }
       const known = accounts.get(name);
       if (known?.held) {
@@ -108,11 +125,22 @@ export const disk = {
         return null;
       }
       const bytes = known?.bytes ?? (await room());
-      const kept = { driver: known?.driver.reopen() ?? testDriver(), held: true, bytes };
+      const going = known?.going ?? null;
+      const kept: Kept = {
+        driver: known?.driver.reopen() ?? testDriver(),
+        held: true,
+        bytes,
+        going,
+      };
       accounts.set(name, kept);
       return {
         driver: filling(kept.driver),
         bytes,
+        going,
+        mark: async (how) => {
+          await disk.marking;
+          kept.going = how;
+        },
         release: () => {
           kept.held = false;
         },
@@ -122,6 +150,7 @@ export const disk = {
       if (accounts.get(name)?.held) {
         throw new Error("an owner holds the database");
       }
+      await disk.erasing;
       accounts.delete(name);
       disk.erased.push(name);
     },
@@ -132,11 +161,19 @@ function filling(driver: Driver): Driver {
   if (disk.newer) {
     driver.exec("pragma user_version = 99");
   }
+  const changed = () => driver.prepare("select total_changes() as n").all([])[0]?.["n"];
+  let before = changed();
   return {
     ...driver,
     transacting: () => driver.transacting(),
     exec: (sql) => {
-      if (disk.full && sql === "commit") {
+      if (sql.startsWith("begin")) {
+        if (disk.stuck) {
+          throw new Error("disk full");
+        }
+        before = changed();
+      }
+      if (disk.full && sql === "commit" && changed() !== before) {
         throw new Error("disk full");
       }
       driver.exec(sql);
@@ -233,6 +270,7 @@ export interface Tab {
   readonly client: Client;
   readonly words: Word[];
   readonly document: EventTarget;
+  readonly window: EventTarget;
   show(visible: boolean): void;
   connect(online: boolean): void;
   send(order: Order): void;
@@ -326,6 +364,7 @@ export async function openTab({
     client,
     words,
     document: page.document,
+    window: page.window,
     send,
     show: (now) => {
       page.document.visibilityState = now ? "visible" : "hidden";
@@ -355,9 +394,12 @@ export function reset(): void {
     fits: Number.POSITIVE_INFINITY,
     dropped: [],
     shut: false,
+    stuck: false,
     newer: false,
     locked: 0,
     erased: [],
+    erasing: Promise.resolve(),
+    marking: Promise.resolve(),
   });
   Object.assign(server, { asked: [], answers: {} });
   Object.assign(air, { drops: () => false, heard: [] });

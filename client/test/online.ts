@@ -1,23 +1,57 @@
 import { vi } from "vitest";
-import type { LibraryId, Sha256, SignedForm, UserId } from "../src/api/generated.ts";
+import type { LibraryId, Sha256, SignedForm, Tokens, UserId } from "../src/api/generated.ts";
 import { openBucket, type Post } from "./bucket.ts";
-import { groupId, homeId } from "./rows.ts";
+import { groupId, homeId, known } from "./rows.ts";
 import { alice, bob, type ModelServer, modelServer } from "./server.ts";
 import { origin, refusal, tokens } from "./tabs.ts";
 
 export const bobsHome = "0d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b99" as LibraryId;
 
-const accounts = new Map<string, UserId>([
-  [`Bearer ${tokens(1).accessToken}`, alice],
-  [`Bearer ${tokens(2).accessToken}`, bob],
-]);
+export interface SessionOf {
+  readonly account: UserId;
+  current: Tokens;
+  readonly spent: Set<string>;
+  state: "live" | "ended" | "ordered";
+}
 
 export const online = {
+  sessions: [] as SessionOf[],
   server: modelServer(0) as ModelServer,
   blobs: new Map<Sha256, Blob>(),
   isDown: (_: string): boolean => false,
+  isOld: false,
   asked: [] as string[],
+  login: (account: UserId, remember = true): Tokens => {
+    const current = tokens(online.sessions.length + 1, remember);
+    online.sessions.push({ account, current, spent: new Set(), state: "live" });
+    return current;
+  },
+  session: (n: number) => known(online.sessions[n - 1]),
 };
+
+const order = () => refusal(401, "delete_copy");
+
+function signs(route: string, { refreshToken }: { refreshToken: string }): Response {
+  const session = online.sessions.find(
+    ({ current, spent }) => current.refreshToken === refreshToken || spent.has(refreshToken),
+  );
+  if (route === "logout") {
+    if (session?.state === "live") {
+      session.state = "ended";
+    }
+    return new Response(null, { status: 204 });
+  }
+  if (session?.state !== "live") {
+    return session?.state === "ordered" ? order() : refusal(401);
+  }
+  if (session.spent.has(refreshToken)) {
+    return refusal(409);
+  }
+  session.spent.add(refreshToken);
+  const n = 1000 * (online.sessions.indexOf(session) + 1) + session.spent.size;
+  session.current = tokens(n, session.current.remember);
+  return Response.json(session.current);
+}
 
 function routeOf(method: string, path: string) {
   const [, , , library, of, id, more] = path.split("/");
@@ -68,7 +102,10 @@ export function connect(): void {
   server.admit(bobsHome, bob, true);
   server.admit(groupId, alice, true);
   server.admit(groupId, bob, true);
-  Object.assign(online, { server, blobs: new Map(), isDown: () => false, asked: [] });
+  Object.assign(online, { server, blobs: new Map(), isDown: () => false, asked: [], sessions: [] });
+  online.isOld = false;
+  online.login(alice);
+  online.login(bob);
   openBucket((post) => {
     server.clock = Date.now();
     void take(post);
@@ -81,13 +118,23 @@ export function connect(): void {
       if (online.isDown(pathname)) {
         throw new TypeError("no network");
       }
+      if (online.isOld) {
+        return refusal(426);
+      }
       if (host === "bucket.example") {
         return new Response(online.blobs.get(pathname.split("/").at(-1) as Sha256) ?? null);
       }
-      const account = accounts.get(new Headers(headers).get("Authorization") ?? "");
-      if (account === undefined) {
-        return refusal(401);
+      if (pathname.startsWith("/v1/auth/")) {
+        return signs(pathname.slice("/v1/auth/".length), JSON.parse(String(body)));
       }
+      const credential = new Headers(headers).get("Authorization");
+      const session = online.sessions.find(
+        ({ current }) => `Bearer ${current.accessToken}` === credential,
+      );
+      if (session?.state !== "live") {
+        return session?.state === "ordered" ? order() : refusal(401);
+      }
+      const { account } = session;
       server.clock = Date.now();
       const { route, params } = routeOf(method, pathname);
       const query = Object.fromEntries(searchParams);

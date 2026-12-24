@@ -1,8 +1,8 @@
 import type { CommandId, LibraryId, RecordId, Tokens } from "../api/generated.ts";
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
-import type { Answer, LibraryRow, Question } from "../core/read.ts";
-import type { Losses } from "../core/session.ts";
+import type { Answer, LibraryRow, Question, StateAnswer } from "../core/read.ts";
+import type { Going, Losses } from "../core/session.ts";
 import { type DeviceMs, mint, type Skew, serverTime } from "../core/time.ts";
 import type { AccountDir } from "./disk.ts";
 import type {
@@ -21,6 +21,7 @@ import type {
   Which,
   Word,
 } from "./owner.ts";
+import type { Parting } from "./parting.ts";
 
 export type { Attached, Opened, Saved, Which } from "./owner.ts";
 
@@ -38,8 +39,8 @@ export interface Client {
   unpin(library: LibraryId, attachment: RecordId): Promise<void>;
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Losses): Promise<void>;
-  losses(): Promise<Losses>;
-  signOut(accepted: Losses): Promise<"done" | Losses>;
+  losses(): Promise<Parting>;
+  signOut(accepted: Parting): Promise<"done" | Parting>;
   close(): void;
 }
 
@@ -71,6 +72,22 @@ interface Pending {
   settle(reply: Replies[Ask["do"]]): void;
   fail(failure: Error): void;
 }
+
+const nothingLeft: StateAnswer = {
+  stored: true,
+  persistent: false,
+  online: true,
+  tooOld: false,
+  diskFull: false,
+  session: "none",
+  clockWrong: false,
+  waiting: 0,
+  undecided: 0,
+  files: 0,
+  saved: true,
+  oldest: null,
+  halted: [],
+};
 
 const lookAround = (): Around => ({
   visible: document.visibilityState === "visible",
@@ -118,6 +135,7 @@ export async function open(
     window.removeEventListener("visibilitychange", look);
     window.removeEventListener("online", look);
     window.removeEventListener("offline", look);
+    window.removeEventListener("beforeunload", warn);
     line?.channel.close();
     line = null;
     order({ do: "close" });
@@ -125,21 +143,23 @@ export async function open(
   const finish = (why: Refused) => {
     if (over === null) {
       over = new Over(why);
-      const last = why === "another build" ? { tooOld: true } : { session: "none" };
       for (const one of watched) {
-        if (one.question.ask === "state" && one.answer !== undefined) {
-          show(one, { ...one.answer, ...last } as Answer<Question>);
-        }
+        showEnd(one, over);
       }
     }
     ended.resolve();
-    if (why === "signing out") {
+    if (why === "signing out" || why === "deleted by order") {
       failAll(over, "leave");
     } else if (why === "another build") {
       failAll(over, "edit", "attach");
     } else {
       close(over);
     }
+  };
+
+  const end = (why: Going) => {
+    finish(why);
+    close(over ?? undefined);
   };
 
   const request = <D extends Ask["do"]>(what: D, asked: Asks[D]): Promise<Replies[D]> => {
@@ -183,6 +203,18 @@ export async function open(
       each();
     }
   };
+  const showEnd = (one: Watched, { why }: Over) => {
+    if (one.question.ask !== "state") {
+      return;
+    }
+    const known = one.answer as StateAnswer | undefined;
+    if (why !== "another build") {
+      const session = why === "deleted by order" ? "deleted" : "none";
+      show(one, { ...(known ?? { ...nothingLeft, stored }), session });
+    } else if (known !== undefined) {
+      show(one, { ...known, tooOld: true });
+    }
+  };
   const statesShown = () => [...watched].filter(({ question }) => question.ask === "state");
   const counted = <T>(saving: Promise<T>): Promise<T> => {
     const settled = () => {
@@ -221,7 +253,9 @@ export async function open(
     } catch (failure) {
       one.asking = false;
       one.missed = true;
-      if (line !== null && over === null) {
+      if (over !== null) {
+        showEnd(one, over);
+      } else if (line !== null) {
         console.error(failure);
       }
       return;
@@ -236,16 +270,30 @@ export async function open(
       void refresh(one, after);
     }
   };
-  const look = async () => {
-    const { phone, visible } = lookAround();
-    if (phone && !visible && saves.size > 0) {
+  const settled = async () => {
+    if (saves.size > 0) {
       const late = new Promise((resolve) => setTimeout(resolve, PATIENCE));
       await Promise.race([Promise.allSettled(saves), late]);
+    }
+  };
+  const look = async () => {
+    const { phone, visible } = lookAround();
+    if (phone && !visible) {
+      await settled();
     }
     const around = lookAround();
     order({ do: "look", around });
     if (around.visible) {
       refreshAll(null);
+    }
+  };
+
+  const warn = (event: Event) => {
+    const isWaiting = statesShown().some(
+      ({ answer }) => (answer as StateAnswer | undefined)?.saved === false,
+    );
+    if (saves.size > 0 || isWaiting) {
+      event.preventDefault();
     }
   };
 
@@ -263,8 +311,7 @@ export async function open(
       }
     } else if (message.is === "gone") {
       if (message.life === life) {
-        finish("signing out");
-        close(over ?? undefined);
+        end(message.why);
       }
     } else if (message.is !== "asked" && message.is !== "wanted") {
       const asked = pending.get(message.id);
@@ -299,13 +346,13 @@ export async function open(
     } else if (word.is === "old") {
       finish("another build");
     } else {
-      finish("signing out");
-      close(over ?? undefined);
+      end(word.why);
     }
   };
   window.addEventListener("visibilitychange", look);
   window.addEventListener("online", look);
   window.addEventListener("offline", look);
+  window.addEventListener("beforeunload", warn);
   order({ do: "start", start: { who, origin, tab, page }, around: lookAround() });
 
   const found = await ready.promise;
@@ -358,6 +405,9 @@ export async function open(
       },
     };
   };
+  if (!stored) {
+    watch({ ask: "state" }).subscribe(() => {});
+  }
   const lastEdits = new Map<LibraryId, Promise<unknown>>();
   const libraries = watch({ ask: "libraries" });
   libraries.subscribe(() => {
@@ -429,14 +479,19 @@ export async function open(
     dismiss: async (kept) => {
       await request("dismiss", { kept });
     },
-    losses: () => request("losses", {}),
-    signOut: (accepted) =>
-      request("leave", { accepted }).catch((failure) => {
+    losses: async () => {
+      await settled();
+      return request("losses", {});
+    },
+    signOut: async (accepted) => {
+      await settled();
+      return request("leave", { accepted }).catch((failure) => {
         if (failure instanceof Over && failure.why !== "another build") {
           return "done";
         }
         throw failure;
-      }),
+      });
+    },
     close: () => close(),
   };
 }

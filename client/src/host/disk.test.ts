@@ -3,7 +3,17 @@ import { describe, expect, test, vi } from "vitest";
 import type { Sha256 } from "../api/generated.ts";
 import { openDb } from "../core/db.ts";
 import { hex } from "../core/ids.ts";
-import { type Body, type Bytes, isFull, OtherBytes, storedBytes, take } from "./disk.ts";
+import { mark } from "./copies.ts";
+import {
+  type AccountDir,
+  type Body,
+  type Bytes,
+  erase,
+  isFull,
+  OtherBytes,
+  storedBytes,
+  take,
+} from "./disk.ts";
 
 const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -209,4 +219,51 @@ describe("a file on the disk", () => {
     await expect(bytes.save(coastDigest, slow)).rejects.toThrow("another worker has the files");
     expect(new TextDecoder().decode(folder.held.get(coastDigest))).toBe("coast");
   });
+});
+
+describe("the folder of an account", () => {
+  const account = "alice" as AccountDir;
+  type Tree = { [name: string]: Tree };
+  const folder = (tree: Tree, cut: () => void): FileSystemDirectoryHandle =>
+    ({
+      getDirectoryHandle: async (name: string) => folder(tree[name] ?? {}, cut),
+      removeEntry: async (name: string) => {
+        cut();
+        delete tree[name];
+      },
+    }) as unknown as FileSystemDirectoryHandle;
+
+  test.each([
+    [0, { alice: { database: {}, files: { river: {} } } }],
+    [1, { alice: { files: { river: {} } } }],
+    [2, { alice: {} }],
+    [3, {}],
+  ])("never has a database without its files, cut off after %d steps", async (steps, left) => {
+    const accounts: Tree = { alice: { database: {}, files: { river: {} } }, bob: {} };
+    let done = 0;
+    const cut = () => {
+      if (done === steps) {
+        throw new Error("killed");
+      }
+      done += 1;
+    };
+    const getDirectory = async () => folder({ xotero: accounts }, cut);
+    vi.stubGlobal("navigator", { storage: { getDirectory } });
+    await erase(account).catch(() => {});
+    vi.unstubAllGlobals();
+    expect(accounts).toEqual({ ...left, bob: {} });
+  });
+
+  test.each(["signing out", "deleted by order"] as const)(
+    "gets the mark %s and loses it again",
+    async (going) => {
+      const home = new Folder();
+      const handle = home as unknown as FileSystemDirectoryHandle;
+      home.held.set("database", new Uint8Array());
+      await mark(handle, going);
+      expect([...home.held.keys()]).toEqual(["database", going]);
+      await mark(handle, null);
+      expect([...home.held.keys()]).toEqual(["database"]);
+    },
+  );
 });

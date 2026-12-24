@@ -48,6 +48,7 @@ const live: Session = {
   refresh: `xor${"0".repeat(64)}` as RefreshToken,
   until: (T + DAY) as DeviceMs,
 };
+const ended: Session = { state: "ended", refresh: live.refresh };
 
 const at = (steady: number, chance = 0, device = T + steady): Moment => ({
   device: device as DeviceMs,
@@ -369,7 +370,7 @@ describe("a lost right", () => {
   const order: Problem = { code: "delete_copy" };
   const cases = [
     ["a session that is not live", live, refused(401), "refresh"],
-    ["an ended session", { state: "ended" }, refused(401), "login"],
+    ["an ended session", ended, refused(401), "login"],
     ["an order to delete", live, refused(401, { problem: order }), "erase"],
     ["a missing right", live, refused(403, { problem: { code: "denied" } }), "ask libraries"],
   ] as const;
@@ -462,7 +463,7 @@ describe("a lost right", () => {
     }
   });
 
-  test.each([{ state: "ended" }, { state: "none" }] as const)(
+  test.each([ended, { state: "none" }] as const)(
     "nothing is asked without a live session",
     (session) => {
       const { db } = open(session);
