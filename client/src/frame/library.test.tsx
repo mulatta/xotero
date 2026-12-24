@@ -176,7 +176,7 @@ const row = (more: Partial<LibraryRow>) =>
 function shown(state: Partial<StateAnswer>, rows: readonly LibraryRow[], update = "none"): string {
   const place = {
     at: "open",
-    client: { ended: () => null } as unknown as Client,
+    client: { ended: () => null, watch: () => live() } as unknown as Client,
     state: live(stateWith(state)),
     libraries: live(rows),
   } as const;
@@ -217,6 +217,12 @@ describe("the libraries at the side", () => {
     ]);
   });
 
+  test("begin with the library of the user, and it opens", () => {
+    const html = shown({}, [row({ library: group, kind: "group", shown: false }), row({})]);
+    expect(buttons(html).slice(0, 2)).toEqual(["My library", "Group 7d9c11"]);
+    expect(html).toContain("<h1>My library</h1>");
+  });
+
   test("say how much waits for a decision", () => {
     expect(buttons(shown({ undecided: 3 }, [row({})]))).toContain("Changes to decide 3");
     expect(buttons(shown({}, [row({})])).join()).not.toContain("decide");
@@ -228,8 +234,9 @@ describe("the libraries at the side", () => {
 });
 
 test("the content says what became of the library", () => {
-  expect(shown({}, [row({})])).toContain("Your items will appear here");
+  expect(shown({}, [row({})])).toContain("All items");
   expect(shown({}, [row({ shown: false })])).toContain("when the library is loaded");
+  expect(shown({}, [row({ shown: false })])).not.toContain("All items");
   expect(shown({}, [row({ state: "halted" })])).toContain("Ask the operator of the server");
 });
 

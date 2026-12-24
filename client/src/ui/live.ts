@@ -5,8 +5,8 @@ import type { Client, Live } from "../host/tab.ts";
 export const useLive = <T>({ subscribe, get }: Live<T>) =>
   useSyncExternalStore(subscribe, get, get);
 
-export function useWatch<Q extends Question>(client: Client, question: Q): Answer<Q> | undefined {
+export function useAnswer<Q extends Question>(client: Client, question: Q): Answer<Q> | undefined {
   const key = JSON.stringify(question);
-  const live = useMemo(() => client.watch(JSON.parse(key) as Q), [client, key]);
+  const live = useMemo(() => client.watch<Q>(JSON.parse(key)), [client, key]);
   return useLive(live);
 }

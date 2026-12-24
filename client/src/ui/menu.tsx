@@ -1,0 +1,156 @@
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { Button } from "./button.tsx";
+
+export interface Choice {
+  readonly label: string;
+  readonly run: () => unknown;
+  readonly mark?: ReactNode;
+  readonly isDanger?: boolean;
+}
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+const MARGIN = 8;
+
+export const isMenuKey = ({ key, shiftKey }: KeyboardEvent): boolean =>
+  key === "ContextMenu" || (key === "F10" && shiftKey);
+
+export const belowOf = (element: Element): Point => {
+  const { left, bottom } = element.getBoundingClientRect();
+  return { x: left + 24, y: bottom };
+};
+
+export function Menu({
+  label,
+  choices,
+  at,
+  onClose,
+}: {
+  label: string;
+  choices: readonly Choice[];
+  at: Point;
+  onClose: () => void;
+}) {
+  const menu = useRef<HTMLDivElement>(null);
+  const opener = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const shown = menu.current;
+    if (shown === null) {
+      return;
+    }
+    opener.current = document.activeElement;
+    shown.showPopover();
+    const { width, height } = shown.getBoundingClientRect();
+    shown.style.left = `${Math.max(MARGIN, Math.min(at.x, innerWidth - width - MARGIN))}px`;
+    shown.style.top = `${Math.max(MARGIN, Math.min(at.y, innerHeight - height - MARGIN))}px`;
+    shown.querySelector("button")?.focus();
+  }, [at]);
+  useEffect(() => {
+    const leave = ({ target }: Event) => {
+      const isInside = [menu.current, opener.current].some((one) => one?.contains(target as Node));
+      if (!isInside) {
+        onClose();
+      }
+    };
+    document.addEventListener("pointerdown", leave, true);
+    window.addEventListener("resize", onClose);
+    return () => {
+      document.removeEventListener("pointerdown", leave, true);
+      window.removeEventListener("resize", onClose);
+    };
+  }, [onClose]);
+  const close = (run?: () => unknown) => {
+    if (opener.current instanceof HTMLElement) {
+      opener.current.focus();
+    }
+    onClose();
+    run?.();
+  };
+  const press = (event: KeyboardEvent) => {
+    const all = [...(menu.current?.querySelectorAll("button") ?? [])];
+    const now = all.indexOf(document.activeElement as HTMLButtonElement);
+    const next: Record<string, number> = {
+      ArrowDown: (now + 1) % all.length,
+      ArrowUp: (now + all.length - 1) % all.length,
+      Home: 0,
+      End: all.length - 1,
+    };
+    const wanted = next[event.key];
+    if (wanted !== undefined) {
+      event.preventDefault();
+      all[wanted]?.focus();
+    } else if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      close();
+    }
+    event.stopPropagation();
+  };
+  return (
+    <div
+      ref={menu}
+      popover="manual"
+      role="menu"
+      tabIndex={-1}
+      aria-label={label}
+      className="menu"
+      onKeyDown={press}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      {choices.map(({ label, run, mark, isDanger }) => (
+        <button
+          key={label}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          className={isDanger ? "menu-item menu-danger" : "menu-item"}
+          onClick={() => close(run)}
+        >
+          {mark}
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function MenuButton({
+  label,
+  name,
+  choices,
+  variant = "default",
+}: {
+  label: string;
+  name: string;
+  choices: readonly Choice[];
+  variant?: "default" | "outline" | "ghost";
+}) {
+  const [at, setAt] = useState<Point | null>(null);
+  return (
+    <>
+      <Button
+        variant={variant}
+        aria-label={name}
+        aria-haspopup="menu"
+        aria-expanded={at !== null}
+        className="button-menu"
+        onClick={({ currentTarget }) => {
+          const { left, bottom } = currentTarget.getBoundingClientRect();
+          setAt(at === null ? { x: left, y: bottom + 4 } : null);
+        }}
+      >
+        {label}
+      </Button>
+      {at !== null && <Menu label={name} choices={choices} at={at} onClose={() => setAt(null)} />}
+    </>
+  );
+}

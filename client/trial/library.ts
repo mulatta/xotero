@@ -1,0 +1,2262 @@
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { text } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs, promisify } from "node:util";
+import { call, type Server } from "../src/api/call.ts";
+import type {
+  Command,
+  CommandId,
+  Commands,
+  Epoch,
+  LibraryId,
+  RecordId,
+} from "../src/api/generated.ts";
+import { line, pdf } from "../test/pdf.ts";
+import { addressOf, childrenOf, killTree, openServer } from "./place.ts";
+import { closeServer } from "./proxy.ts";
+import { buildClient, Site } from "./site.ts";
+
+interface Named {
+  readonly name?: string | RegExp;
+  readonly exact?: boolean;
+}
+interface Upload {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly buffer: Buffer;
+}
+interface Locator {
+  click(options?: { button?: "right"; modifiers?: string[] }): Promise<void>;
+  dblclick(): Promise<void>;
+  hover(): Promise<void>;
+  focus(): Promise<void>;
+  fill(value: string): Promise<void>;
+  press(key: string): Promise<void>;
+  check(): Promise<void>;
+  selectOption(value: string): Promise<unknown>;
+  setInputFiles(files: readonly Upload[]): Promise<void>;
+  dragTo(target: Locator): Promise<void>;
+  waitFor(options?: {
+    state?: "visible" | "hidden" | "attached" | "detached";
+    timeout?: number;
+  }): Promise<void>;
+  count(): Promise<number>;
+  innerText(): Promise<string>;
+  inputValue(): Promise<string>;
+  getAttribute(name: string): Promise<string | null>;
+  allInnerTexts(): Promise<string[]>;
+  evaluate<R, A = undefined>(work: (element: HTMLElement, given: A) => R, given?: A): Promise<R>;
+  first(): Locator;
+  nth(n: number): Locator;
+  filter(options: { hasText: string | RegExp }): Locator;
+  locator(selector: string): Locator;
+  getByRole(role: string, options?: Named): Locator;
+  getByLabel(text: string | RegExp, options?: Named): Locator;
+  getByText(text: string | RegExp, options?: Named): Locator;
+}
+interface Download {
+  suggestedFilename(): string;
+  path(): Promise<string>;
+}
+interface Chooser {
+  setFiles(files: readonly Upload[]): Promise<void>;
+}
+interface Tab extends Pick<Locator, "getByRole" | "getByLabel" | "getByText" | "locator"> {
+  goto(url: string): Promise<unknown>;
+  reload(): Promise<unknown>;
+  evaluate<R, A = undefined>(work: (given: A) => R, given?: A): Promise<Awaited<R>>;
+  waitForURL(url: RegExp): Promise<void>;
+  waitForEvent(event: "download"): Promise<Download>;
+  waitForEvent(event: "popup"): Promise<Tab>;
+  url(): string;
+  screenshot(options: { path: string }): Promise<unknown>;
+  setViewportSize(size: { width: number; height: number }): Promise<void>;
+  emulateMedia(options: { colorScheme: "light" | "dark" }): Promise<void>;
+  on(event: "filechooser", heard: (chooser: Chooser) => void): void;
+  on(event: "pageerror", heard: (error: Error) => void): void;
+  on(event: "console", heard: (said: { type(): string; text(): string }) => void): void;
+  readonly keyboard: { press(key: string): Promise<void>; type(text: string): Promise<void> };
+  readonly mouse: {
+    move(x: number, y: number, options?: { steps: number }): Promise<void>;
+    down(): Promise<void>;
+    up(): Promise<void>;
+  };
+  close(): Promise<void>;
+}
+interface Context {
+  newPage(): Promise<Tab>;
+  addInitScript(script: () => void): Promise<void>;
+  close(): Promise<void>;
+}
+interface Launcher {
+  launchPersistentContext(profile: string, options: object): Promise<Context>;
+}
+
+declare global {
+  interface Window {
+    bytes?: string;
+    isOffline?: boolean;
+    lost?: string[];
+    ran?: string[];
+    seen?: Set<string>;
+  }
+}
+
+const { values: given } = parseArgs({
+  options: {
+    browser: { type: "string", default: "chromium" },
+    only: { type: "string", default: "" },
+    client: { type: "string" },
+    pictures: { type: "string" },
+    out: { type: "string" },
+  },
+});
+const browser = given.browser === "firefox" ? "firefox" : "chromium";
+const driver = process.env["PLAYWRIGHT_DRIVER"];
+if (driver === undefined) {
+  throw new Error("PLAYWRIGHT_DRIVER is not set");
+}
+const { default: playwright }: { default: Record<typeof browser, Launcher> } = await import(
+  join(driver, "index.mjs")
+);
+
+const work = mkdtempSync(join(tmpdir(), "library-"));
+const out = given.out ?? join(work, "out");
+mkdirSync(out, { recursive: true });
+const patience = 30_000;
+const password = "correct horse battery";
+const expected =
+  /^Failed to load resource|favicon\.ico|Cross-Origin Request Blocked: .*CORS request did not succeed|ERR_CONNECTION|NetworkError|service worker|ServiceWorker/i;
+
+const faults: { scenario: string; about: string; detail?: unknown }[] = [];
+
+const names = [
+  "the scope, online",
+  "the scope, offline",
+  "by keyboard alone",
+  "hostile values",
+  "the text of files",
+  "a library to read",
+  "a library without files",
+  "two people at one field",
+  "a long list",
+  "a late deletion",
+  "quick hands",
+  "a file in the reader",
+  "pictures",
+] as const;
+type Name = (typeof names)[number];
+const DEVICES = 2;
+const site = (n: number, device: number) => addressOf(10 + n * DEVICES + device, 8443);
+const every = names.flatMap((_, n) => Array.from({ length: DEVICES }, (_, at) => site(n, at)));
+
+const [key, cert] = [join(work, "key.pem"), join(work, "cert.pem")];
+await promisify(execFile)("openssl", [
+  ...["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"],
+  ...["-subj", "/CN=trial", "-days", "2"],
+  ...["-addext", `subjectAltName=${every.map((one) => `IP:${one.split(":")[0]}`).join(",")}`],
+  ...["-keyout", key, "-out", cert],
+]);
+const tls = { key: readFileSync(key), cert: readFileSync(cert) };
+const packaged = given.client ?? join(work, "packaged");
+if (given.client === undefined) {
+  await buildClient(packaged);
+}
+const home = join(work, "server");
+mkdirSync(home);
+const server = await openServer({
+  home,
+  logs: out,
+  uiOrigins: every.map((one) => `https://${one}`).join(","),
+});
+
+class Way {
+  readonly origin: string;
+  #server: http.Server | null = null;
+  refuses: { readonly what: RegExp; readonly status: number; readonly code?: string } | null = null;
+  edits: { readonly what: RegExp; readonly edit: (answer: string) => string } | null = null;
+
+  constructor(address: string) {
+    this.origin = `http://${address}`;
+  }
+
+  async start(): Promise<void> {
+    const way = http.createServer((request, response) => {
+      const { method, url = "/", headers } = request;
+      const { refuses } = this;
+      if (method !== "OPTIONS" && refuses?.what.test(url)) {
+        response.writeHead(refuses.status, {
+          "Access-Control-Allow-Origin": "*",
+          "Content-Type": "application/json",
+        });
+        response.end(refuses.code === undefined ? "" : JSON.stringify({ code: refuses.code }));
+        return;
+      }
+      const edits = method === "GET" && this.edits?.what.test(url) ? this.edits : null;
+      const sent = edits === null ? headers : { ...headers, "accept-encoding": "identity" };
+      const passed = http.request(server.origin + url, { method, headers: sent }, (answer) => {
+        const { "content-length": length, ...others } = answer.headers;
+        response.writeHead(answer.statusCode ?? 502, edits === null ? answer.headers : others);
+        if (edits === null) {
+          answer.pipe(response);
+        } else {
+          void text(answer).then((whole) => response.end(edits.edit(whole)));
+        }
+      });
+      passed.once("error", () => request.socket.destroy());
+      request.pipe(passed);
+    });
+    const { hostname, port } = new URL(this.origin);
+    way.listen(Number(port), hostname);
+    await new Promise((ready) => way.once("listening", ready));
+    this.#server = way;
+  }
+
+  stop(): void {
+    if (this.#server !== null) {
+      closeServer(this.#server);
+      this.#server = null;
+    }
+  }
+}
+
+async function until(what: string, holds: () => Promise<boolean>, ms = patience): Promise<void> {
+  const ends = Date.now() + ms;
+  while (!(await holds())) {
+    if (Date.now() > ends) {
+      throw new Error(`${what} did not happen in ${ms / 1000} seconds`);
+    }
+    await sleep(50);
+  }
+}
+
+class Device {
+  readonly way: Way;
+  readonly #site: Site;
+  readonly #profile: string;
+  readonly #trial: Trial;
+  #context: Context | null = null;
+  #tab: Tab | null = null;
+
+  constructor(trial: Trial, n: number, device: number) {
+    this.#trial = trial;
+    this.#profile = join(work, `profile-${n}-${device}`);
+    this.way = new Way(addressOf(100 + n * DEVICES + device));
+    const addresses = { api: this.way.origin, bucket: server.bucket };
+    this.#site = new Site(site(n, device), packaged, addresses, tls);
+  }
+
+  async open(user: string): Promise<Tab> {
+    await Promise.all([this.#site.start(), this.way.start()]);
+    this.#context = await playwright[browser].launchPersistentContext(this.#profile, {
+      headless: true,
+      ignoreHTTPSErrors: true,
+      acceptDownloads: true,
+      viewport: { width: 1280, height: 800 },
+      args: browser === "chromium" ? ["--no-sandbox", "--ignore-certificate-errors"] : [],
+    });
+    // Chromium calls itself offline in the sandbox of Nix, which has the loopback only.
+    await this.#context.addInitScript(() => {
+      Object.defineProperty(navigator, "onLine", { get: () => window.isOffline !== true });
+    });
+    const tab = await this.#context.newPage();
+    this.#tab = tab;
+    const heard = (text: string) => {
+      this.#trial.holds(expected.test(text), "a page has no error", text);
+    };
+    tab.on("pageerror", (error) => heard(String(error.stack ?? error)));
+    tab.on("console", (said) => said.type() === "error" && heard(said.text()));
+    await tab.goto(this.#site.origin);
+    await tab.getByRole("button", { name: "Sign in" }).click();
+    await tab.waitForURL(/\/v1\/auth\/authorize\?/);
+    await tab.getByLabel("Username").fill(user);
+    await tab.getByLabel("Password").fill(password);
+    await tab.getByLabel("Remember this device").check();
+    await tab.getByRole("button", { name: "Log in" }).click();
+    await gridOf(tab).waitFor({ timeout: patience });
+    return tab;
+  }
+
+  async connect(tab: Tab, isOnline: boolean): Promise<void> {
+    if (isOnline) {
+      await this.way.start();
+    } else {
+      this.way.stop();
+    }
+    await tab.evaluate((isOnline) => {
+      window.isOffline = !isOnline;
+      window.dispatchEvent(new Event(isOnline ? "online" : "offline"));
+    }, isOnline);
+  }
+
+  async photograph(name: string): Promise<void> {
+    await this.#tab?.screenshot({ path: join(out, `${name.replaceAll(/\W+/g, "-")}.png`) });
+  }
+
+  async close(): Promise<void> {
+    await this.#context?.close().catch(() => {});
+    this.way.stop();
+    this.#site.stop();
+  }
+}
+
+class Trial {
+  readonly name: Name;
+  readonly user: string;
+  readonly devices: readonly Device[];
+
+  constructor(name: Name) {
+    const n = names.indexOf(name);
+    this.name = name;
+    this.user = `user${n}`;
+    this.devices = Array.from({ length: DEVICES }, (_, at) => new Device(this, n, at));
+  }
+
+  device(n: number): Device {
+    return this.devices[n] as Device;
+  }
+
+  holds(isRight: boolean, about: string, detail?: unknown): void {
+    if (!isRight) {
+      faults.push({ scenario: this.name, about, detail });
+    }
+  }
+
+  equal(found: unknown, wanted: unknown, about: string): void {
+    const isRight = JSON.stringify(found) === JSON.stringify(wanted);
+    this.holds(isRight, about, { found, wanted });
+  }
+
+  async focused(tab: Tab, about: string): Promise<void> {
+    await sleep(50);
+    const lost = await tab.evaluate(
+      () => document.activeElement === null || document.activeElement === document.body,
+    );
+    this.holds(!lost, "the focus is somewhere", about);
+  }
+
+  async named(tab: Tab, about: string): Promise<void> {
+    const nameless = await tab.evaluate(() =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          "button, input, select, textarea, a[href], [role=tree], [role=treeitem], [role=grid], [role=menu], dialog, .pane",
+        ),
+      ]
+        .filter((element) => {
+          const labels = (element.getAttribute("aria-labelledby") ?? "")
+            .split(" ")
+            .map((id) => document.getElementById(id)?.textContent ?? "");
+          const own = "labels" in element ? [...((element as HTMLInputElement).labels ?? [])] : [];
+          const texts = [
+            element.getAttribute("aria-label") ?? "",
+            ...labels,
+            ...own.map(({ textContent }) => textContent ?? ""),
+            element.matches("button, a") ? (element.textContent ?? "") : "",
+          ];
+          return texts.join("").trim() === "" && element.closest("[hidden]") === null;
+        })
+        .map(({ outerHTML }) => outerHTML.slice(0, 200)),
+    );
+    this.equal(nameless, [], `each control has a name: ${about}`);
+  }
+
+  async picture(tab: Tab, name: string): Promise<void> {
+    if (given.pictures === undefined) {
+      return;
+    }
+    mkdirSync(given.pictures, { recursive: true });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await tab.emulateMedia({ colorScheme });
+      for (const [width, height] of [
+        [1440, 900],
+        [1024, 768],
+      ] as const) {
+        await tab.setViewportSize({ width, height });
+        await sleep(150);
+        const file = `${name}-${colorScheme}-${width}-${browser}.png`;
+        await tab.screenshot({ path: join(given.pictures, file) });
+      }
+    }
+    await tab.setViewportSize({ width: 1280, height: 800 });
+  }
+}
+
+const gridOf = (tab: Tab) => tab.getByRole("grid");
+const paneOf = (tab: Tab) => tab.getByRole("complementary", { name: "The selected entry" });
+const linesOf = (tab: Tab) => tab.locator("tr[data-record]");
+const lineOf = (tab: Tab, title: string) => linesOf(tab).filter({ hasText: title }).first();
+const treeOf = (tab: Tab) => tab.getByRole("tree", { name: "Collections" });
+const shelfOf = (tab: Tab, name: string) =>
+  treeOf(tab).getByRole("treeitem", { name, exact: true });
+const quiet = (tab: Tab) =>
+  tab
+    .getByText(/^(Nothing waits for the server|Offline)/)
+    .first()
+    .waitFor();
+const push = async (tab: Tab, button: Locator) => {
+  await quiet(tab);
+  await button.click();
+};
+const press = (tab: Tab, name: string | RegExp) =>
+  push(tab, tab.getByRole("button", { name, exact: true }));
+const choose = (tab: Tab, name: string) => tab.getByRole("menuitem", { name, exact: true }).click();
+const titlesOf = (tab: Tab) => tab.locator("tr[data-record] .line-title bdi").allInnerTexts();
+
+const calm = (tab: Tab) => tab.locator('[role=grid][aria-busy="false"]').waitFor();
+
+async function shows(tab: Tab, ...titles: string[]): Promise<void> {
+  let found: string[] = [];
+  await until(`the list ${JSON.stringify(titles)}`, async () => {
+    await calm(tab);
+    found = await titlesOf(tab);
+    return JSON.stringify(found) === JSON.stringify(titles);
+  }).catch((failure) => {
+    throw new Error(`${failure.message}, but ${JSON.stringify(found)}`, { cause: failure });
+  });
+}
+
+async function synced(tab: Tab): Promise<void> {
+  await tab.getByText("Nothing waits for the server").waitFor({ timeout: 60_000 });
+}
+
+async function select(tab: Tab, title: string): Promise<void> {
+  await lineOf(tab, title).click();
+  await paneOf(tab).locator(".pane-body").waitFor();
+  await until(`the entry ${title} beside the list`, async () => {
+    const label = paneOf(tab).getByLabel("Title", { exact: true });
+    return (await label.count()) > 0 && (await label.first().inputValue()) === title;
+  });
+}
+
+async function write(tab: Tab, label: string, value: string): Promise<void> {
+  const field = paneOf(tab).getByLabel(label, { exact: true }).first();
+  await field.fill(value);
+  await field.press("Tab");
+}
+
+async function create(tab: Tab, type: string, title: string): Promise<void> {
+  await press(tab, "New item or file");
+  await choose(tab, type);
+  const field = paneOf(tab).getByLabel("Title", { exact: true });
+  await until("a new item with the focus in its title", () =>
+    field.evaluate((element) => element === document.activeElement).catch(() => false),
+  );
+  await tab.keyboard.type(title);
+  await tab.keyboard.press("Tab");
+  await lineOf(tab, title).waitFor();
+}
+
+const selectedOf = (tab: Tab) =>
+  tab.locator('tr[aria-selected="true"] .line-title bdi').allInnerTexts();
+const searchOf = (tab: Tab) => tab.getByLabel("Search the title, creators, tags and numbers");
+const undecided = (tab: Tab) => tab.getByRole("button", { name: /^Changes to decide/ }).count();
+
+const paper = (name: string, words: string): Upload => ({
+  name,
+  mimeType: "application/pdf",
+  buffer: Buffer.from(pdf([line(words)])),
+});
+
+async function programOf(user: string): Promise<Server> {
+  const body = { username: user, password, remember: false };
+  const login = await call({ origin: server.origin, token: null }, "login", { body });
+  if (!login.ok) {
+    throw new Error(`the login of a program: ${JSON.stringify(login.failure)}`);
+  }
+  return { origin: server.origin, token: login.answer.accessToken };
+}
+
+const newId = <Id extends RecordId | CommandId>(): Id => {
+  const time = Date.now().toString(16).padStart(12, "0");
+  const rest = crypto.randomUUID().slice(14).replace(/^./, "7");
+  return `${time.slice(0, 8)}-${time.slice(8)}-${rest}` as Id;
+};
+
+type Sent = { [T in keyof Commands]: { type: T } & Commands[T] }[keyof Commands];
+
+interface Program {
+  readonly library: LibraryId;
+  send(...commands: Sent[]): Promise<void>;
+}
+
+async function program(user: string, kind: "personal" | "group" = "personal"): Promise<Program> {
+  const to = await programOf(user);
+  const listed = await call(to, "libraries", {});
+  const found = listed.ok ? listed.answer.libraries.find((one) => one.kind === kind) : undefined;
+  if (!listed.ok || found === undefined) {
+    throw new Error(`the account ${user} has no ${kind} library`);
+  }
+  const { epoch }: { epoch: Epoch } = listed.answer;
+  return {
+    library: found.id,
+    send: async (...commands) => {
+      for (let from = 0; from < commands.length; from += 100) {
+        const some = commands
+          .slice(from, from + 100)
+          .map((command) => ({ ...command, id: newId<CommandId>() }) as Command);
+        const params = { library: found.id };
+        const sent = await call(to, "commands", { params, body: { epoch, commands: some } });
+        if (!sent.ok || sent.answer.outcomes.some(({ result }) => result !== "applied")) {
+          throw new Error(`the program changed nothing: ${JSON.stringify(sent).slice(0, 500)}`);
+        }
+      }
+    },
+  };
+}
+
+const words = {
+  subject: ["Adaptive", "Early", "Urban", "Coastal", "Robust", "Microbial", "Neural", "Spatial"],
+  thing: ["signal networks", "river deltas", "protein models", "memory theory", "soil patterns"],
+  place: ["in cold climates", "under pressure", "across two cohorts", "from sparse data"],
+  family: ["Lindqvist", "Okafor", "Marchetti", "Tanaka", "Haugen", "Bianchi", "Novák", "Reyes"],
+  given: ["Ada", "Jonas", "Mei", "Tomás", "Ingrid", "Samuel"],
+  journal: ["Journal of Examples", "Annals of Made-up Science", "Letters on Samples"],
+};
+
+function library(count: number): Sent[] {
+  let state = 7;
+  const next = (below: number) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 8) % below;
+  };
+  const pick = <T>(from: readonly T[]) => from[next(from.length)] as T;
+  const shelves = ["Methods", "Rivers and coasts", "To read", "Thesis"].map((name) => ({
+    name,
+    id: newId<RecordId>(),
+  }));
+  const inner = newId<RecordId>();
+  const tags = ["to read", "method", "field work", "review", "한국어", "statistics"];
+  const colours = ["#d92d20", "#2563eb", "#16a34a"] as const;
+  const sent: Sent[] = [
+    ...shelves.map(
+      ({ name, id }): Sent => ({
+        type: "collection.create",
+        collection: id,
+        parent: null,
+        values: { name },
+      }),
+    ),
+    {
+      type: "collection.create",
+      collection: inner,
+      parent: shelves[0]?.id ?? null,
+      values: { name: "Sampling" },
+    },
+    ...colours.map(
+      (color, at): Sent => ({ type: "tag.color", tag: tags[at] as string, color, base: null }),
+    ),
+  ];
+  for (let n = 0; n < count; n += 1) {
+    const item = newId<RecordId>();
+    const type = pick(["article", "article", "article", "book", "thesis", "report"] as const);
+    const creators = Array.from({ length: 1 + next(4) }, () => ({
+      role: "author" as const,
+      family: pick(words.family),
+      given: pick(words.given),
+    }));
+    sent.push({
+      type: "item.create",
+      item,
+      values: {
+        type,
+        creators,
+        title: `${pick(words.subject)} ${pick(words.thing)} ${pick(words.place)}`,
+        date: String(1985 + next(40)),
+        ...(type === "article" && {
+          publication: pick(words.journal),
+          volume: String(1 + next(60)),
+          issue: String(1 + next(6)),
+          pages: `${100 + next(50)}-${160 + next(50)}`,
+          DOI: `10.5555/example.${1000 + n}`,
+        }),
+        url: `https://example.org/${n}`,
+        abstract: "A made-up abstract that says what was measured and what limits the result.",
+      },
+    });
+    for (const tag of new Set([pick(tags), pick(tags)])) {
+      sent.push({ type: "item.tag", item, tag, present: true, base: null });
+    }
+    if (next(4) > 0) {
+      const collection = pick(shelves).id;
+      sent.push({ type: "item.collect", item, collection, present: true, base: null });
+    }
+    if (next(3) === 0) {
+      sent.push({
+        type: "attachment.create",
+        attachment: newId<RecordId>(),
+        parent: item,
+        values: { title: "The page of the publisher", url: `https://example.org/${n}` },
+      });
+    }
+  }
+  return sent;
+}
+
+async function pictures(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  await send(...library(60));
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await at.picture(tab, "1-library");
+  const first = (await titlesOf(tab))[3] ?? "";
+  await select(tab, first);
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("A paper of a long name for its file.pdf", "The word is river")]);
+  await paneOf(tab)
+    .getByRole("button", { name: /^Download/ })
+    .waitFor();
+  await at.picture(tab, "2-item");
+  await tab.getByLabel("Add a tag").focus();
+  await at.picture(tab, "3-end-of-an-item");
+  await press(tab, "Add to collection");
+  await at.picture(tab, "4-choose-a-collection");
+  await tab.keyboard.press("Escape");
+  await write(tab, "Institution", "The institute of rivers");
+  await paneOf(tab).getByLabel("Type").selectOption("patent");
+  await tab.getByRole("dialog").waitFor();
+  await at.picture(tab, "5-change-of-the-type");
+  await press(tab, "Cancel");
+  await press(tab, "Move to the trash");
+  await press(tab, "Trash");
+  await lineOf(tab, first).click();
+  await at.picture(tab, "6-trash");
+  await press(tab, "Delete permanently");
+  await tab.getByRole("dialog").getByText("2 files or links").waitFor();
+  await at.picture(tab, "7-permanent-deletion");
+  await press(tab, "Cancel");
+  await press(tab, "All items");
+  await press(tab, "New item or file");
+  if (given.pictures !== undefined) {
+    await tab.screenshot({ path: join(given.pictures, `8-menu-${browser}.png`) });
+  }
+}
+
+async function wholeOf(tab: Tab): Promise<unknown> {
+  const found: Record<string, unknown> = {};
+  const { compare } = new Intl.Collator("en");
+  await press(tab, "All items");
+  for (const twist of await tab.locator('[role=treeitem][aria-expanded="false"]').allInnerTexts()) {
+    await shelfOf(tab, twist.split("\n")[0] ?? "").press("ArrowRight");
+  }
+  const shelves = await treeOf(tab).getByRole("treeitem").allInnerTexts();
+  const names = shelves.map((name) => name.split("\n")[0] ?? "");
+  found["collections"] = names;
+  found["tags"] = await tab.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>(".tag-button")].map((tag) => [
+      tag.textContent,
+      tag.querySelector<HTMLElement>(".tag-colour")?.style.backgroundColor,
+    ]),
+  );
+  for (const place of ["All items", "Unfiled", "Trash", ...names]) {
+    await (names.includes(place) ? shelfOf(tab, place).click() : press(tab, place));
+    await calm(tab);
+    const total = async () =>
+      Number.parseInt(await tab.locator(".status span").first().innerText());
+    await until(
+      `the list of ${place}`,
+      async () => (await linesOf(tab).count()) === (await total()),
+    );
+    await sleep(100);
+    const rows = await linesOf(tab).allInnerTexts();
+    found[place] = rows.toSorted(compare);
+    if (names.includes(place)) {
+      continue;
+    }
+    const entries: unknown[] = [];
+    for (let n = 0; n < rows.length; n += 1) {
+      const record = await linesOf(tab).nth(n).getAttribute("data-record");
+      await linesOf(tab).nth(n).click();
+      await sleep(100);
+      await tab.locator('.pane-body:not(:has([aria-busy="true"])) .added').waitFor();
+      const seen = await tab.evaluate(() => {
+        const texts: string[] = [];
+        for (const part of document.querySelectorAll<HTMLElement>(
+          ".pane input:not([type=file]), .pane textarea, .pane select, .pane bdi, .pane .added, .pane .field-text",
+        )) {
+          texts.push("value" in part ? String(part.value) : (part.textContent ?? ""));
+        }
+        return texts;
+      });
+      entries.push([record, seen]);
+    }
+    found[`${place}, each`] = entries;
+  }
+  return found;
+}
+
+const drop = (tab: Tab, selector: string, name: string) =>
+  tab.locator(selector).evaluate((element, name) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["dropped"], name, { type: "text/plain" }));
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data });
+      element.dispatchEvent(event);
+    }
+  }, name);
+
+async function works(at: Trial, tab: Tab): Promise<void> {
+  const pane = paneOf(tab);
+  const dialog = tab.getByRole("dialog");
+  const closed = async (about: string) => {
+    await dialog.waitFor({ state: "hidden" });
+    await at.focused(tab, about);
+  };
+  const focusIs = (role: string) =>
+    until(`the focus on a ${role}`, () =>
+      tab.evaluate((role) => document.activeElement?.getAttribute("role") === role, role),
+    );
+  await create(tab, "Article", "Beta rivers");
+  await write(tab, "Issue", "4");
+  await write(tab, "Date", "May 2019");
+  await write(tab, "PMID", "123");
+  await create(tab, "Thesis", "Alpha deltas");
+  await write(tab, "Date", "2021");
+  await press(tab, "Add a creator");
+  await tab.getByLabel("Family name of creator 1").fill("Okafor");
+  await tab.getByLabel("Given name of creator 1").fill("Ada");
+  await press(tab, "Add a creator");
+  await tab.getByLabel("Family name of creator 2").fill("Tanaka");
+  await tab.getByLabel("Role of creator 2").selectOption("editor");
+  await press(tab, "Actions for creator 2");
+  await choose(tab, "Move up");
+  await at.focused(tab, "after a creator moved");
+  await gridOf(tab).focus();
+  await lineOf(tab, "Alpha deltas").filter({ hasText: "Okafor" }).waitFor();
+  at.equal(await tab.getByLabel("Family name of creator 1").inputValue(), "Tanaka", "the order");
+  await shows(tab, "Alpha deltas", "Beta rivers");
+
+  await select(tab, "Beta rivers");
+  await write(tab, "PMID", "1234");
+  await pane.getByLabel("Type").selectOption("book");
+  await tab.getByRole("dialog", { name: "Change the type to Book?" }).waitFor();
+  at.equal(
+    await dialog.locator("li").allInnerTexts(),
+    ["Issue: 4", "PMID: 1234"],
+    "a change of the type names what it hides",
+  );
+  await at.named(tab, "a change of the type");
+  await press(tab, "Cancel");
+  await closed("after a question");
+  at.equal(await pane.getByLabel("Type").inputValue(), "article", "the type stays");
+  await pane.getByLabel("Type").selectOption("book");
+  await press(tab, "Change the type");
+  await closed("after a change of the type");
+  await until("the fields of a book", async () => (await pane.getByLabel("Issue").count()) === 0);
+  at.equal(await pane.getByLabel("ISBN").count(), 1, "a book has an ISBN");
+
+  await press(tab, "New collection");
+  await dialog.getByLabel("Name").fill("Water");
+  await tab.keyboard.press("Enter");
+  await closed("after a new collection");
+  await shelfOf(tab, "Water").waitFor();
+  await shelfOf(tab, "Water").click({ button: "right" });
+  await choose(tab, "New collection inside");
+  await dialog.getByLabel("Name").fill("Ice");
+  await press(tab, "Create");
+  await closed("after a collection inside another");
+  await shelfOf(tab, "Ice").focus();
+  await tab.keyboard.press("F2");
+  await dialog.getByLabel("Name").fill("Snow");
+  await press(tab, "Save");
+  await closed("after a new name");
+  await shelfOf(tab, "Snow").waitFor();
+  await press(tab, "New collection");
+  await dialog.getByLabel("Name").fill("Air");
+  await press(tab, "Create");
+  await shelfOf(tab, "Air").waitFor();
+  await shelfOf(tab, "Air").dragTo(shelfOf(tab, "Water"));
+  await until("a collection that was dragged", async () => {
+    return (await shelfOf(tab, "Air").getAttribute("aria-level")) === "2";
+  });
+  await shelfOf(tab, "Water").dragTo(shelfOf(tab, "Snow"));
+  await sleep(300);
+  at.equal(
+    await Promise.all(
+      ["Water", "Snow"].map((name) => shelfOf(tab, name).getAttribute("aria-level")),
+    ),
+    ["1", "2"],
+    "a collection does not go into one that it holds",
+  );
+  await shelfOf(tab, "Air").click({ button: "right" });
+  await choose(tab, "Move to");
+  await tab.getByRole("option", { name: "Not inside another collection" }).click();
+  await press(tab, "Move");
+  await closed("after a move");
+  await until("a collection at the top", async () => {
+    return (await shelfOf(tab, "Air").getAttribute("aria-level")) === "1";
+  });
+  await shelfOf(tab, "Air").focus();
+  await tab.keyboard.press("Delete");
+  await until("a deleted collection", async () => (await shelfOf(tab, "Air").count()) === 0);
+  await focusIs("treeitem");
+
+  await press(tab, "All items");
+  await shows(tab, "Alpha deltas", "Beta rivers");
+  await lineOf(tab, "Alpha deltas").click();
+  await press(tab, "Add to collection");
+  await tab.getByRole("option", { name: "Water", exact: true }).click();
+  await press(tab, "Add");
+  await closed("after an item went into a collection");
+  await tab.getByText("1 item added to Water").waitFor();
+  await lineOf(tab, "Beta rivers").dragTo(shelfOf(tab, "Water"));
+  await lineOf(tab, "Beta rivers").dragTo(shelfOf(tab, "Snow"));
+  await tab.getByText("1 item added to Snow").waitFor();
+  await lineOf(tab, "Alpha deltas").click();
+  await lineOf(tab, "Beta rivers").click({ modifiers: ["Shift"] });
+  await tab.getByText("2 selected").waitFor();
+  await lineOf(tab, "Beta rivers").dragTo(shelfOf(tab, "Snow"));
+  await shelfOf(tab, "Snow").click();
+  await shows(tab, "Alpha deltas", "Beta rivers");
+  await shelfOf(tab, "Water").click();
+  await shows(tab, "Alpha deltas", "Beta rivers");
+  await press(tab, "Unfiled");
+  await shows(tab);
+  await shelfOf(tab, "Water").click();
+  await lineOf(tab, "Beta rivers").click({ button: "right" });
+  await at.named(tab, "a menu");
+  await choose(tab, "Remove from this collection");
+  await shows(tab, "Alpha deltas");
+  await focusIs("grid");
+  await press(tab, "All items");
+
+  await select(tab, "Beta rivers");
+  for (const tag of ["to read", "하천"]) {
+    await pane.getByLabel("Add a tag").fill(tag);
+    await pane.getByLabel("Add a tag").press("Enter");
+    const chip = pane.getByRole("button", { name: `Remove the tag ${tag}` });
+    await push(tab, chip);
+    await chip.waitFor({ state: "hidden" });
+    await pane.getByLabel("Add a tag").fill(tag);
+    await pane.getByLabel("Add a tag").press("Enter");
+    await tab.getByRole("button", { name: `${tag}, 1 item` }).waitFor();
+  }
+  await tab.getByRole("button", { name: "to read, 1 item" }).focus();
+  await tab.getByRole("button", { name: "to read, 1 item" }).click({ button: "right" });
+  await choose(tab, "Blue");
+  await until("the colour of a tag", () =>
+    tab
+      .getByRole("button", { name: "to read, 1 item" })
+      .locator(".tag-colour")
+      .evaluate((swatch) => swatch.style.backgroundColor === "rgb(37, 99, 235)"),
+  );
+  await tab.getByRole("button", { name: "to read, 1 item" }).click();
+  await shows(tab, "Beta rivers");
+  await press(tab, "Clear the tags");
+  await shows(tab, "Alpha deltas", "Beta rivers");
+  await select(tab, "Beta rivers");
+  await press(tab, "Remove the tag 하천");
+  await until("a tag that is gone", async () => {
+    return (await tab.getByRole("button", { name: /^하천, / }).count()) === 0;
+  });
+  const focusOn = (text: string) =>
+    until(`the focus on ${text}`, () =>
+      tab.evaluate((text) => {
+        const { ariaLabel, textContent } = document.activeElement ?? {};
+        return (ariaLabel ?? textContent) === text;
+      }, text),
+    );
+  await focusOn("Add a tag");
+
+  await press(tab, "Relate an item");
+  await dialog.getByLabel("Find an item").first().fill("alpha");
+  await tab.getByRole("option", { name: "Alpha deltas" }).waitFor();
+  await press(tab, "Add");
+  await closed("after a relation");
+  await push(tab, pane.getByRole("button", { name: "Show Alpha deltas" }));
+  await pane.getByRole("button", { name: "Remove the relation to Beta rivers" }).waitFor();
+  await select(tab, "Alpha deltas");
+  await push(tab, pane.getByRole("button", { name: "Remove the relation to Beta rivers" }));
+  await until("a relation that is gone", async () => {
+    return (await pane.getByRole("button", { name: /^Remove the relation/ }).count()) === 0;
+  });
+  await focusOn("Related items");
+  await select(tab, "Beta rivers");
+  await press(tab, "Relate an item");
+  await dialog.getByLabel("Find an item").first().fill("alpha");
+  await tab.getByRole("option", { name: "Alpha deltas" }).waitFor();
+  await press(tab, "Add");
+  await closed("after a second relation");
+
+  await press(tab, "Add a web address");
+  await dialog.getByLabel("Address").fill("javascript:alert(1)");
+  await press(tab, "Add");
+  await dialog.getByText("Type an address that begins with http").waitFor();
+  await dialog.getByLabel("Address").fill("https://example.org/rivers");
+  await dialog.getByLabel("Title").fill("The page of the rivers");
+  await press(tab, "Add");
+  await closed("after a web address");
+  await pane.getByRole("button", { name: "Show The page of the rivers" }).waitFor();
+  const link = pane.getByRole("link", { name: "Open https://example.org/rivers in a new tab" });
+  at.equal(
+    [await link.getAttribute("target"), await link.getAttribute("rel")],
+    ["_blank", "noopener noreferrer"],
+    "a web address opens in a new tab without an opener",
+  );
+  await pane
+    .locator("input[type=file]")
+    .setInputFiles([paper("Rivers.pdf", "The word is estuary")]);
+  await pane.getByRole("button", { name: "Show Rivers.pdf" }).waitFor();
+  await drop(tab, ".drop", "Alone.txt");
+  await tab.getByText("1 file added").waitFor();
+  await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers");
+  await pane.getByText("7 B").waitFor();
+  await press(tab, "Add to collection");
+  await tab.getByRole("option", { name: "Water", exact: true }).click();
+  await press(tab, "Add");
+  await closed("after a file that no collection takes");
+  await tab.getByText("A file or a note without an item cannot be in a collection.").waitFor();
+  await select(tab, "Alpha deltas");
+  await drop(tab, '.pane section:has-text("Files, links and notes")', "Onto.txt");
+  await pane.getByRole("button", { name: "Show Onto.txt" }).waitFor();
+
+  await create(tab, "Book", "Gamma to delete");
+  await pane.locator("input[type=file]").setInputFiles([paper("Gone.pdf", "Nothing")]);
+  await pane.getByRole("button", { name: "Show Gone.pdf" }).waitFor();
+  await press(tab, "Relate an item");
+  await dialog.getByLabel("Find an item").first().fill("al");
+  const offered = () => dialog.getByRole("option").allInnerTexts();
+  await until("the entries with these letters", async () => {
+    const all = (await offered()).join();
+    return all.includes("Alpha") && !all.includes("Beta");
+  });
+  at.equal((await offered()).length, 1, "a file is not offered as a related item");
+  await press(tab, "Cancel");
+  await closed("after a relation that did not happen");
+  await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers", "Gamma to delete");
+  await lineOf(tab, "Gamma to delete").click();
+  await tab.keyboard.press("Delete");
+  await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers");
+  await focusIs("grid");
+  await tab.locator('tr[aria-selected="true"]').filter({ hasText: "Beta rivers" }).waitFor();
+  await press(tab, "Trash");
+  await shows(tab, "Air", "Gamma to delete");
+  await lineOf(tab, "Gamma to delete").click();
+  await press(tab, "Restore");
+  await shows(tab, "Air");
+  await focusIs("grid");
+  await press(tab, "All items");
+  await lineOf(tab, "Gamma to delete").click();
+  await tab.evaluate(() => {
+    const one = (selector: string, text: string) =>
+      [...document.querySelectorAll<HTMLElement>(selector)].find((element) =>
+        element.textContent?.includes(text),
+      );
+    one(".toolbar button", "Move to the trash")?.click();
+    one("tr[data-record]", "Alone.txt")?.click();
+  });
+  await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers");
+  await tab.getByText("1 entry moved to the trash").waitFor();
+  at.equal(
+    await tab.locator('tr[aria-selected="true"] .line-title').allInnerTexts(),
+    ["Alone.txt"],
+    "a deletion leaves a newer selection alone",
+  );
+  await tab.evaluate(() => {
+    const seen = new Set<string>();
+    window.seen = seen;
+    const grid = document.querySelector("[role=grid]");
+    const look = () => {
+      if (grid?.ariaBusy === "false" && grid.ariaLabel?.endsWith("Trash")) {
+        const titles = [...grid.querySelectorAll(".line-title bdi")].map((one) => one.textContent);
+        seen.add(titles.join(", "));
+      }
+    };
+    new MutationObserver(look).observe(document.body, {
+      ...{ subtree: true, childList: true, attributes: true },
+    });
+  });
+  await press(tab, "Trash");
+  await shows(tab, "Air", "Gamma to delete");
+  at.equal(
+    await tab.evaluate(() => [...(window.seen ?? [])]),
+    ["Air, Gamma to delete"],
+    "a place never shows the rows of another",
+  );
+  await lineOf(tab, "Gamma to delete").click();
+  const editable = tab.locator(
+    ".pane input:not([type=file]), .pane textarea, .pane select, .pane .icon-button",
+  );
+  await pane.getByText("This entry is in the trash. Restore it to change it.").waitFor();
+  at.equal(await editable.count(), 0, "an item in the trash has no field");
+  await press(tab, "Show Gone.pdf");
+  await tab.locator("#pane-back").waitFor();
+  await tab.locator(".pane .file-name").waitFor();
+  at.equal(await editable.count(), 0, "a file of an item in the trash has no field");
+  await drop(tab, ".drop", "Lost.txt");
+  await sleep(300);
+  await shows(tab, "Air", "Gamma to delete");
+  await lineOf(tab, "Gamma to delete").click();
+  await tab.keyboard.press("Delete");
+  await tab.getByRole("dialog", { name: "Delete “Gamma to delete” permanently?" }).waitFor();
+  await dialog.getByText("1 file or link").waitFor();
+  await at.named(tab, "a permanent deletion");
+  await press(tab, "Cancel");
+  await closed("after a deletion that did not happen");
+  await shows(tab, "Air", "Gamma to delete");
+  await press(tab, "Delete permanently");
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await shows(tab, "Air");
+  await focusIs("grid");
+  await press(tab, "All items");
+
+  const search = searchOf(tab);
+  await search.fill("okafor DELTA");
+  await shows(tab, "Alpha deltas");
+  await search.fill("alon");
+  await shows(tab, "Alone.txt");
+  await search.fill("nothing like this");
+  await tab.getByText("Nothing matches the words and tags.").waitFor();
+  await search.fill("");
+  await press(tab, "Year");
+  await shows(tab, "Alone.txt", "Beta rivers", "Alpha deltas");
+  await press(tab, "Year");
+  await shows(tab, "Alpha deltas", "Beta rivers", "Alone.txt");
+  await press(tab, "Added");
+  await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers");
+  await press(tab, "Title");
+  await search.fill("okafor");
+  await shows(tab, "Alpha deltas");
+  await press(tab, "New item or file");
+  await choose(tab, "Web address");
+  await dialog.getByLabel("Address").fill("https://example.org/loose");
+  await dialog.getByLabel("Title").fill("A loose page");
+  await press(tab, "Add");
+  await closed("after a web address without an item");
+  await shows(tab, "A loose page", "Alone.txt", "Alpha deltas", "Beta rivers");
+  at.equal(await selectedOf(tab), ["A loose page"], "a new entry is selected");
+  await at.named(tab, "the library");
+}
+
+async function downloaded(tab: Tab, name: string): Promise<{ name: string; text: string }> {
+  const [file] = await Promise.all([tab.waitForEvent("download"), press(tab, name)]);
+  return { name: file.suggestedFilename(), text: readFileSync(await file.path(), "latin1") };
+}
+
+const scope = (isOnline: boolean) => async (at: Trial) => {
+  const [one, other] = at.devices as [Device, Device];
+  const tab = await one.open(at.user);
+  await synced(tab);
+  if (!isOnline) {
+    await one.connect(tab, false);
+    await tab.getByText("You are offline").waitFor();
+  }
+  await works(at, tab);
+  if (!isOnline) {
+    await select(tab, "Beta rivers");
+    await paneOf(tab).getByText("On its way to the server").first().waitFor();
+    await tab.locator(".waits").first().waitFor();
+    await tab.getByLabel("Add a tag").focus();
+    await at.picture(tab, "waiting");
+    const height = () =>
+      paneOf(tab)
+        .getByRole("region", { name: "Tags" })
+        .evaluate(({ offsetHeight }) => offsetHeight);
+    const before = await height();
+    const early = await downloaded(tab, "Download Rivers.pdf");
+    at.holds(early.text.includes("estuary"), "a file that waits opens offline", early.name);
+    await one.connect(tab, true);
+    await synced(tab);
+    await tab.locator(".part > .waits").first().waitFor({ state: "hidden" });
+    at.equal(await height(), before, "a change that waits moves nothing");
+  }
+  await synced(tab);
+  if (isOnline) {
+    at.equal(await undecided(tab), 0, "the server refuses no change");
+  }
+  const second = await other.open(at.user);
+  await synced(second);
+  await until("the last change on the other device", async () => {
+    return (await second.getByRole("button", { name: "to read, 1 item" }).count()) > 0;
+  });
+  const [mine, theirs] = [await wholeOf(tab), await wholeOf(second)];
+  at.equal(theirs, mine, "two devices are equal");
+  at.holds(JSON.stringify(mine).includes("Tanaka"), "the comparison reads the entries", mine);
+
+  await press(second, "All items");
+  await select(second, "Beta rivers");
+  const files = paneOf(second);
+  await files.getByText("Only at the server").waitFor();
+  const { name, text } = await downloaded(second, "Download Rivers.pdf");
+  at.equal(name, "Rivers.pdf", "a download has its name");
+  at.holds(text.startsWith("%PDF") && text.includes("estuary"), "a download has its bytes");
+  await files.getByText("On this device", { exact: true }).waitFor();
+  await press(second, "Keep offline: Rivers.pdf");
+  await files.getByText("On this device, kept for offline use").waitFor();
+  await other.connect(second, false);
+  await second.getByText("You are offline").waitFor();
+  const offline = await downloaded(second, "Download Rivers.pdf");
+  at.holds(offline.text === text, "a kept file opens offline");
+  await press(second, "Do not keep: Rivers.pdf");
+  await files.getByText("On this device", { exact: true }).waitFor();
+  await press(second, "All items");
+  await lineOf(second, "Alone.txt").click();
+  await files.getByText("Only at the server").waitFor();
+  await press(second, "Download Alone.txt");
+  await files.getByText("The file is not on this device, and the server did not send it").waitFor();
+};
+
+const watchFocus = (tab: Tab) =>
+  tab.evaluate(() => {
+    const lost: string[] = [];
+    window.lost = lost;
+    let last = "";
+    let ticks = 0;
+    setInterval(() => {
+      const { activeElement } = document;
+      if (activeElement === null || activeElement === document.body) {
+        ticks += 1;
+        if (ticks === 10) {
+          lost.push(last);
+        }
+      } else {
+        ticks = 0;
+        last = activeElement.outerHTML.slice(0, 120);
+      }
+    }, 20);
+  });
+
+const focusIsAt = (tab: Tab, name: string) =>
+  tab.evaluate((name) => {
+    const element = document.activeElement as HTMLElement | null;
+    const label = element?.getAttribute("aria-label");
+    const own = element !== null && "labels" in element ? (element as HTMLInputElement).labels : [];
+    const text = label ?? own?.[0]?.textContent ?? element?.textContent ?? "";
+    return text.replace(/[▴▾]$/, "").trim() === name;
+  }, name);
+
+async function tabUntil(tab: Tab, name: string, key = "Tab"): Promise<void> {
+  const passed: string[] = [];
+  for (let pressed = 0; !(await focusIsAt(tab, name)); pressed += 1) {
+    if (pressed === 80) {
+      throw new Error(`the key ${key} does not lead to ${name}, but to ${passed.join(", ")}`);
+    }
+    await tab.keyboard.press(key);
+    passed.push(await tab.evaluate(() => document.activeElement?.textContent?.slice(0, 20) ?? ""));
+  }
+}
+
+async function byKeyboard(at: Trial): Promise<void> {
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const { keyboard } = tab;
+  const isAt = (name: string) => focusIsAt(tab, name);
+  const tabTo = (name: string, key = "Tab") => tabUntil(tab, name, key);
+  const pick = async (name: string) => {
+    await tab.getByRole("menuitem", { name, exact: true }).waitFor();
+    await tabTo(name, "ArrowDown");
+    await keyboard.press("Enter");
+  };
+  const typeInto = async (name: string, text: string, key = "Tab") => {
+    await tabTo(name);
+    await keyboard.type(text);
+    await keyboard.press(key);
+  };
+  const isAtList = () => until("the focus on the list", () => isAt("Items in All items"));
+  tab.on("filechooser", (chooser) => {
+    void chooser.setFiles([paper("Paper.pdf", "The word is estuary")]);
+  });
+  await tabTo("New item or file");
+  await watchFocus(tab);
+  for (const title of ["One", "Two", "Three"]) {
+    await tabTo("New item or file", "Shift+Tab");
+    await keyboard.press("Enter");
+    await pick("Book");
+    await until("the focus in the title", () => isAt("Title"));
+    await typeInto("Title", title);
+    await typeInto("Date", title === "Two" ? "1999" : "2001");
+    await keyboard.press("Escape");
+    await isAtList();
+  }
+  await shows(tab, "One", "Three", "Two");
+  await tabTo("New collection", "Shift+Tab");
+  await keyboard.press("Enter");
+  await typeInto("Name", "Shelf", "Enter");
+  await shelfOf(tab, "Shelf").waitFor();
+  await tabTo("All items", "Shift+Tab");
+  await keyboard.press("Enter");
+  await shows(tab, "One", "Three", "Two");
+  await tabTo("Items in All items");
+  await keyboard.press("Home");
+  await keyboard.press("Shift+ArrowDown");
+  await tab.getByText("2 selected").waitFor();
+  await keyboard.press("Shift+F10");
+  await pick("Add to collection");
+  await keyboard.type("she");
+  await keyboard.press("Enter");
+  await tab.getByText("2 items added to Shelf").waitFor();
+  await tabTo("Shelf", "Shift+Tab");
+  await keyboard.press("Enter");
+  await shows(tab, "One", "Three");
+  await keyboard.press("F2");
+  await tab.getByRole("dialog").waitFor();
+  await keyboard.press("Control+a");
+  await keyboard.type("Rack");
+  await keyboard.press("Enter");
+  await shelfOf(tab, "Rack").waitFor();
+  await tabTo("Items in Rack");
+  await keyboard.press("End");
+  await keyboard.press("Shift+F10");
+  await pick("Remove from this collection");
+  await shows(tab, "One");
+  await tabTo("All items", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tabTo("Items in All items");
+  await keyboard.press("Home");
+  await tab.locator('tr[aria-selected="true"]').filter({ hasText: "One" }).waitFor();
+  await until("the entry of the row", async () => {
+    return (await paneOf(tab).getByLabel("Title").first().inputValue()) === "One";
+  });
+  await keyboard.press("Enter");
+  await until("the focus beside the list", async () => !(await isAt("Items in All items")));
+  await typeInto("Add a tag", "ice", "Enter");
+  await tab.getByRole("button", { name: "ice, 1 item" }).waitFor();
+  await tabTo("Remove the tag ice", "Shift+Tab");
+  await keyboard.press("Enter");
+  await until("a tag that is gone", async () => {
+    return (await tab.getByRole("button", { name: "ice, 1 item" }).count()) === 0;
+  });
+  await typeInto("Add a tag", "snow", "Enter");
+  await tab.getByRole("button", { name: "snow, 1 item" }).waitFor();
+  await keyboard.press("Escape");
+  await isAtList();
+  await tabTo("snow, 1 item", "Shift+Tab");
+  await keyboard.press("Shift+F10");
+  await pick("Green");
+  await tab.getByText("The colour of snow is changed").waitFor();
+  await keyboard.press("Space");
+  await shows(tab, "One");
+  await keyboard.press("Space");
+  await shows(tab, "One", "Three", "Two");
+  await tabTo("Year");
+  await keyboard.press("Enter");
+  await shows(tab, "Two", "One", "Three");
+  await tabTo("Search the title, creators, tags and numbers", "Shift+Tab");
+  await keyboard.type("t");
+  await shows(tab, "Two", "Three");
+  await keyboard.press("Enter");
+  await isAtList();
+  await keyboard.press("Control+a");
+  await tab.getByText("2 selected").waitFor();
+  await keyboard.press("Delete");
+  await tab.getByText("Nothing matches the words and tags.").waitFor();
+  await isAtList();
+  await tabTo("Trash", "Shift+Tab");
+  await keyboard.press("Enter");
+  await shows(tab, "Two", "Three");
+  await tabTo("Items in Trash");
+  await keyboard.press("Control+a");
+  await keyboard.press("Delete");
+  await tab.getByRole("dialog", { name: "Delete 2 entries permanently?" }).waitFor();
+  await keyboard.press("Escape");
+  await until("the list again", () => isAt("Items in Trash"));
+  await keyboard.press("Delete");
+  await tab.getByRole("dialog", { name: "Delete 2 entries permanently?" }).waitFor();
+  await tabTo("Delete permanently");
+  await keyboard.press("Enter");
+  await tab.getByText("Nothing matches the words and tags.").waitFor();
+  await until("the list after the deletion", () => isAt("Items in Trash"));
+  await tabTo("All items", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tabTo("New item or file");
+  await keyboard.press("Enter");
+  await pick("Book");
+  await until("the focus in the title", () => isAt("Title"));
+  await typeInto("Title", "Four");
+  await tabTo("Type", "Shift+Tab");
+  await keyboard.press("ArrowDown");
+  await until("another type", async () => {
+    return (await paneOf(tab).getByLabel("Type").inputValue()) === "chapter";
+  });
+  await tabTo("Add a creator");
+  await keyboard.press("Enter");
+  await until("the focus in the name", () => isAt("Family name of creator 1"));
+  await keyboard.type("Kim");
+  await tabTo("Actions for creator 1");
+  await keyboard.press("Enter");
+  await pick("Use one name");
+  await tabTo("Relate an item");
+  await keyboard.press("Enter");
+  await keyboard.type("one");
+  await tab.getByRole("option", { name: "One" }).waitFor();
+  await keyboard.press("Enter");
+  await until("the focus after a relation", () => isAt("Relate an item"));
+  await tab.getByRole("button", { name: "Remove the relation to One" }).waitFor();
+  await tabTo("Add a web address", "Shift+Tab");
+  await keyboard.press("Enter");
+  await typeInto("Address", "no address");
+  await tabTo("Add");
+  await keyboard.press("Enter");
+  await tab.getByText("Type an address that begins with http").waitFor();
+  await until("the focus after a refusal", () => isAt("Add"));
+  await tabTo("Address", "Shift+Tab");
+  await keyboard.press("Control+a");
+  await keyboard.type("https://example.org/");
+  await keyboard.press("Enter");
+  await tab.getByRole("button", { name: "Show example.org" }).waitFor();
+  await until("the focus after a web address", () => isAt("Add a web address"));
+  await tabTo("Add files", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tab.getByRole("button", { name: "Keep offline: Paper.pdf" }).waitFor();
+  await tabTo("Download Paper.pdf", "Shift+Tab");
+  await Promise.all([tab.waitForEvent("download"), keyboard.press("Enter")]);
+  await until("the focus after a download", () => isAt("Download Paper.pdf"));
+  await tabTo("Keep offline: Paper.pdf");
+  await keyboard.press("Enter");
+  await paneOf(tab).getByText("kept for offline use").waitFor();
+  await until("the focus on the same button", () => isAt("Do not keep: Paper.pdf"));
+  await tabTo("Move example.org to the trash", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tab.getByRole("button", { name: "Show example.org" }).waitFor({ state: "hidden" });
+  await typeInto("Add a tag", "ice", "Enter");
+  await tab.getByRole("button", { name: "ice, 1 item" }).waitFor();
+  await tabTo("Show One");
+  await keyboard.press("Enter");
+  await until("the related item", async () => {
+    return (await paneOf(tab).getByLabel("Title").first().inputValue()) === "One";
+  });
+  await tabTo("Remove from the collection Rack");
+  await keyboard.press("Enter");
+  await tab
+    .getByRole("button", { name: "Remove from the collection Rack" })
+    .waitFor({ state: "hidden" });
+  await until("the focus after a collection is left", () => isAt("The selected entry"));
+  await tabTo("Remove the relation to Four");
+  await keyboard.press("Enter");
+  await tab
+    .getByRole("button", { name: "Remove the relation to Four" })
+    .waitFor({ state: "hidden" });
+  await keyboard.press("Escape");
+  await isAtList();
+  await tabTo("snow, 1 item", "Shift+Tab");
+  await tabTo("ice, 1 item", "ArrowDown");
+  await keyboard.press("Enter");
+  await shows(tab, "Four");
+  await tabTo("Clear the tags", "Shift+Tab");
+  await keyboard.press("Enter");
+  await shows(tab, "Four", "One");
+  await at.focused(tab, "after the tags are cleared");
+  await tabTo("New collection", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tab.getByLabel("Name", { exact: true }).fill("x".repeat(70_000));
+  await tabTo("Create");
+  await keyboard.press("Enter");
+  await tab.getByText("This is too long. The server does not take it.").waitFor();
+  await until("the focus after a name that is too long", () => isAt("Create"));
+  await tabTo("Name", "Shift+Tab");
+  await keyboard.press("Control+a");
+  await keyboard.type("Attic");
+  await keyboard.press("Enter");
+  await shelfOf(tab, "Attic").waitFor();
+  await until("the focus after a new collection", () => isAt("New collection"));
+  await tabTo("Rack");
+  await tabTo("Attic", "ArrowUp");
+  await keyboard.press("Shift+F10");
+  await pick("Move to");
+  await keyboard.type("rack");
+  await keyboard.press("Enter");
+  await until("a collection inside another", async () => {
+    return (await shelfOf(tab, "Attic").getAttribute("aria-level")) === "2";
+  });
+  await tab.getByRole("dialog").waitFor({ state: "hidden" });
+  await tabTo("All items", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tabTo("New item or file");
+  await keyboard.press("Enter");
+  await pick("Book");
+  await until("the focus in the title", () => isAt("Title"));
+  await typeInto("Title", "Five");
+  await keyboard.press("Escape");
+  await isAtList();
+  await tabTo("Title");
+  await keyboard.press("Enter");
+  await shows(tab, "Five", "Four", "One");
+  await tabTo("Items in All items", "Shift+Tab");
+  await keyboard.press("Home");
+  await keyboard.press("Control+ArrowDown");
+  await keyboard.press("Control+ArrowDown");
+  await keyboard.press("Control+Space");
+  await tab.getByText("2 selected").waitFor();
+  at.equal(await selectedOf(tab), ["Five", "One"], "the keys select two rows that are apart");
+  await keyboard.press("Control+ArrowUp");
+  await keyboard.press("Space");
+  await until("one row again", async () => (await selectedOf(tab)).join() === "Four");
+  await keyboard.press("Delete");
+  await shows(tab, "Five", "One");
+  await isAtList();
+  await tabTo("Trash", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tab.locator("tr[data-record]").filter({ hasText: "Four" }).waitFor();
+  await tabTo("Items in Trash");
+  await keyboard.press("End");
+  await until("a row of the trash", async () => (await selectedOf(tab)).length === 1);
+  await tabTo("Restore", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tab.getByText("1 entry restored").waitFor();
+  await tabTo("All items", "Shift+Tab");
+  await keyboard.press("Enter");
+  await tabTo("Search the title, creators, tags and numbers");
+  await keyboard.type("estuary");
+  await tabTo("Search in files");
+  await keyboard.press("Enter");
+  await tab.getByRole("heading", { name: /with “estuary” in a file$/ }).waitFor();
+  await until("the focus after the search", () => isAt("Search in files"));
+  await tabTo("Back to the list", "Shift+Tab");
+  await keyboard.press("Enter");
+  await isAtList();
+  const lost = await tab.evaluate(() => window.lost ?? []);
+  at.equal(lost, [], "the focus was never lost");
+  at.equal(await undecided(tab), 0, "no change is refused");
+  await synced(tab);
+}
+
+const hostile = {
+  title: `<img src=x onerror="(window.ran ??= []).push('title')"><script>window.ran=['script']</script>`,
+  long: "W".repeat(5_000),
+  turned: "invoice\u202Efdp.exe",
+  tag: `"><svg onload="(window.ran ??= []).push('tag')">${"t".repeat(300)}`,
+  script: "javascript:(window.ran ??= []).push('address')",
+  data: "data:text/html,<script>1</script>",
+  file: `..\\../<b onmouseover="window.ran=['file']">\u202Efdp.exe`,
+};
+
+async function hostileValues(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [item, long, shelf, note] = Array.from({ length: 4 }, () => newId<RecordId>()) as [
+    RecordId,
+    RecordId,
+    RecordId,
+    RecordId,
+  ];
+  const attach = (parent: RecordId | null, title: string, url: string): Sent => ({
+    type: "attachment.create",
+    attachment: newId<RecordId>(),
+    parent,
+    values: { title, url },
+  });
+  const creators = [{ role: "author" as const, name: hostile.long }];
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: hostile.title } },
+    {
+      type: "item.create",
+      item,
+      values: { type: "article", title: hostile.title, url: hostile.script, creators },
+    },
+    { type: "item.create", item: long, values: { type: "book", title: hostile.long, creators } },
+    { type: "item.create", item: newId(), values: { title: hostile.turned, url: hostile.data } },
+    { type: "item.tag", item, tag: hostile.tag, present: true, base: null },
+    { type: "item.tag", item: long, tag: hostile.long.slice(0, 1_024), present: true, base: null },
+    { type: "item.collect", item, collection: shelf, present: true, base: null },
+    { type: "item.link", item, other: long, present: true, base: null },
+    attach(item, hostile.title, hostile.script),
+    attach(item, hostile.long, hostile.data),
+    attach(null, "A page", hostile.script),
+    { type: "note.create", note, parent: item, values: { text: hostile.title } },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const check = async (about: string) => {
+    const seen = await tab.evaluate(() => ({
+      ran: window.ran ?? [],
+      wide: [
+        ...document.querySelectorAll<HTMLElement>(
+          "html, body, .frame, .sidebar, .pane, .library, .grid, .toolbar, .dialog, .menu",
+        ),
+      ]
+        .filter(({ scrollWidth, clientWidth }) => scrollWidth > clientWidth + 1)
+        .map(({ className }) => className),
+      tall: [...document.querySelectorAll<HTMLElement>("tr[data-record]")].filter(
+        ({ offsetHeight }) => offsetHeight !== 28,
+      ).length,
+      links: [...document.querySelectorAll<HTMLAnchorElement>(".library a")]
+        .map(({ protocol, rel, target }) => `${protocol} ${rel} ${target}`)
+        .filter((link) => link !== "https: noopener noreferrer _blank"),
+      made: document.querySelectorAll(".frame img, .frame script, .frame svg, .frame b").length,
+    }));
+    at.equal(seen, { ran: [], wide: [], tall: 0, links: [], made: 0 }, `hostile values: ${about}`);
+  };
+  await until("the hostile items", async () => (await linesOf(tab).count()) === 4);
+  await check("the list");
+  for (let n = 0; n < 4; n += 1) {
+    await linesOf(tab).nth(n).click();
+    await sleep(200);
+    await check(`the entry ${n}`);
+    await at.named(tab, `the entry ${n}`);
+  }
+  await linesOf(tab).filter({ hasText: "<img" }).click();
+  await paneOf(tab).locator(".child").first().waitFor();
+  await at.picture(tab, "hostile");
+  const file = { name: hostile.file, mimeType: "text/html", buffer: Buffer.from("<script>") };
+  await paneOf(tab).locator("input[type=file]").setInputFiles([file]);
+  const own = paneOf(tab).locator(".child-file").filter({ hasText: "Download" });
+  await own.waitFor();
+  await tab.evaluate(() => {
+    const make = URL.createObjectURL;
+    URL.createObjectURL = (bytes: Blob) => {
+      window.bytes = bytes.type;
+      return make(bytes);
+    };
+  });
+  const [download] = await Promise.all([
+    tab.waitForEvent("download"),
+    own.getByRole("button", { name: /^Download/ }).click(),
+  ]);
+  at.equal(
+    await tab.evaluate(() => window.bytes),
+    "application/octet-stream",
+    "a file has a type that no page runs",
+  );
+  const name = download.suggestedFilename();
+  at.holds(!/[\\/\u202e]/.test(name) && name.endsWith("fdp.exe"), "a file name is plain", name);
+  at.holds(tab.url().startsWith("https://"), "a file is not opened as a page", tab.url());
+  await check("a file");
+  await treeOf(tab).getByRole("treeitem").first().click({ button: "right" });
+  await choose(tab, "Move to");
+  await check("a dialog");
+  await tab.keyboard.press("Escape");
+  await press(tab, "All items");
+  await until("all items again", async () => (await linesOf(tab).count()) === 4);
+  await linesOf(tab).nth(3).click();
+  await press(tab, "Move to the trash");
+  await press(tab, "Trash");
+  await until("the trash", async () => (await linesOf(tab).count()) === 1);
+  await linesOf(tab).first().click();
+  await press(tab, "Delete permanently");
+  await tab.getByRole("dialog", { name: /W{20}/ }).waitFor();
+  await check("a question");
+}
+
+async function textOfFiles(at: Trial): Promise<void> {
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await synced(tab);
+  await create(tab, "Article", "A paper about water");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Paper.pdf", "The word is estuary")]);
+  await drop(tab, ".drop", "Other.txt");
+  await synced(tab);
+  const { library } = await program(at.user);
+  const to = await programOf(at.user);
+  await until("the text of the file at the server", async () => {
+    const found = await call(to, "search", { params: { library }, query: { q: "estuary" } });
+    return found.ok && found.answer.attachments.length === 1;
+  });
+  const search = searchOf(tab);
+  const inFiles = async (words: string) => {
+    await search.fill(words);
+    await press(tab, "Search in files");
+  };
+  await search.fill("estuary");
+  await tab.getByText("Nothing matches the words and tags.").waitFor();
+  await inFiles("ESTUARY");
+  await tab.getByRole("heading", { name: "1 entry with “ESTUARY” in a file" }).waitFor();
+  await shows(tab, "A paper about water");
+  await at.picture(tab, "in-files");
+  await press(tab, "Back to the list");
+  await inFiles("desert");
+  await tab.getByRole("heading", { name: "0 entries with “desert” in a file" }).waitFor();
+  at.equal(await tab.locator(".refusal").count(), 0, "an empty answer is no refusal");
+  device.way.edits = {
+    what: /\/search\?/,
+    edit: (answer) => JSON.stringify({ ...JSON.parse(answer), more: true }),
+  };
+  await inFiles("estuary");
+  await tab.getByText("More files match than the server names. Add a word.").waitFor();
+  device.way.edits = null;
+  await press(tab, "New collection");
+  await tab.getByRole("dialog").getByLabel("Name").fill("Shelf");
+  await press(tab, "Create");
+  await tab.getByRole("heading", { name: "Shelf" }).waitFor();
+  await inFiles("estuary");
+  await tab.getByRole("heading", { name: "1 entry with “estuary” in a file" }).waitFor();
+  await create(tab, "Book", "Begun beside a search");
+  await tab.getByRole("heading", { name: "Shelf" }).waitFor();
+  await shows(tab, "Begun beside a search");
+  await press(tab, "All items");
+  device.way.refuses = { what: /\/search\?/, status: 503 };
+  await inFiles("estuary");
+  await tab.getByText(/^The search took too long/).waitFor();
+  await tab
+    .getByRole("alert")
+    .getByText(/^The search took too long/)
+    .waitFor();
+  device.way.refuses = { what: /\/search\?/, status: 403, code: "denied" };
+  await inFiles("estuary now");
+  await tab.getByText(/^You may not read the files of this library/).waitFor();
+  device.way.refuses = null;
+  await inFiles(`${"long ".repeat(60)}`);
+  await tab.getByText(/^The server takes 256 bytes at most/).waitFor();
+  await device.connect(tab, false);
+  await tab.getByText("You are offline").waitFor();
+  await inFiles("estuary");
+  await tab.getByText(/^Searching in files needs a connection\. This device has none/).waitFor();
+  await at.picture(tab, "in-files-offline");
+  await search.fill("water");
+  await shows(tab, "A paper about water");
+}
+
+async function group(
+  owner: string,
+  member: string,
+  rules: { libraryEditing: string; fileEditing: string },
+): Promise<void> {
+  const { origin, token } = await programOf(owner);
+  const ask = (method: string, path: string, body: object, more = {}) =>
+    fetch(origin + path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "Xotero-Client": "1",
+        ...more,
+      },
+      body: JSON.stringify(body),
+    });
+  const made = await ask("POST", "/v1/groups", { name: "A group", ...rules });
+  const { groupID } = (await made.json()) as { groupID: string };
+  const id = await server.sql(`select id from users where username = '${member}'`);
+  const path = `/v1/groups/${groupID}/members/${id}`;
+  const added = await ask("PUT", path, { role: "member" }, { "If-Match": '"1"' });
+  if (!added.ok) {
+    throw new Error(`the member was not added: ${added.status} ${await added.text()}`);
+  }
+}
+
+async function toRead(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner, password);
+  await group(owner, at.user, { libraryEditing: "admins", fileEditing: "admins" });
+  const { send } = await program(owner, "group");
+  const [item, other, shelf] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  const creators = Array.from({ length: 250 }, (_, n) => ({
+    role: "author" as const,
+    name: `Person ${n + 1}`,
+  }));
+  const values = { type: "book" as const, title: "A shared book", date: "2020", creators };
+  await send(
+    { type: "item.create", item, values },
+    { type: "item.create", item: other, values: { type: "book", title: "Second" } },
+    { type: "item.tag", item, tag: "shared", present: true, base: null },
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "item.collect", item, collection: shelf, present: true, base: null },
+    { type: "item.link", item, other, present: true, base: null },
+    {
+      type: "attachment.create",
+      attachment: newId(),
+      parent: item,
+      values: { title: "A page", url: "https://example.org/" },
+    },
+  );
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await tab.getByRole("button", { name: /^Group .* Read only$/ }).click();
+  await lineOf(tab, "A shared book").click();
+  await paneOf(tab).getByText("2020").waitFor();
+  await paneOf(tab)
+    .getByText(/^Added on .* by member /)
+    .waitFor();
+  await paneOf(tab).getByRole("button", { name: "Show Second" }).waitFor();
+  await paneOf(tab).getByText("Shelf", { exact: true }).waitFor();
+  const controls = () =>
+    tab.evaluate(() =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          ".library button, .library input, .library select, .library textarea, .side button",
+        ),
+      ]
+        .map((one) => one.getAttribute("aria-label") ?? one.textContent)
+        .sort(),
+    );
+  const around = [
+    ...["Added", "All items", "Creator", "Search the title, creators, tags and numbers"],
+    ...["Title▴", "Trash", "Unfiled", "Year", "shared, 1 item"],
+  ];
+  at.equal(
+    await controls(),
+    [...around, "Show A page", "Show Second", "Show all 250 creators"].sort(),
+    "a library to read offers no way to edit",
+  );
+  await press(tab, "Show all 250 creators");
+  await paneOf(tab).getByText("Person 250", { exact: true }).waitFor();
+  await at.focused(tab, "after all creators are shown");
+  await press(tab, "Show A page");
+  await tab.locator("#pane-back").waitFor();
+  await paneOf(tab).getByText("https://example.org/", { exact: true }).waitFor();
+  at.equal(
+    await controls(),
+    [...around, "‹ Back to A shared book"].sort(),
+    "a link in a library to read has no field",
+  );
+  const drags = tab.locator('.library [draggable="true"], .side [draggable="true"]');
+  at.equal(await drags.count(), 0, "nothing can be dragged in a library to read");
+  await lineOf(tab, "A shared book").click();
+  await tab.keyboard.press("Delete");
+  await tab.getByRole("button", { name: "shared, 1 item" }).focus();
+  await tab.keyboard.press("Shift+F10");
+  await sleep(200);
+  at.equal(await tab.getByRole("menu").count(), 0, "no key colours a tag in a library to read");
+  await shelfOf(tab, "Shelf").focus();
+  await tab.keyboard.press("Delete");
+  await tab.keyboard.press("F2");
+  await tab.keyboard.press("Shift+F10");
+  await shelfOf(tab, "Shelf").click({ button: "right" });
+  await sleep(500);
+  const opened = (await tab.getByRole("dialog").count()) + (await tab.getByRole("menu").count());
+  at.equal(opened, 0, "no key edits a library to read");
+  await shows(tab, "A shared book", "Second");
+  at.equal(await tab.locator(".status").innerText(), "2 entries", "no key tries to edit");
+  await at.picture(tab, "read-only");
+  await synced(tab);
+}
+
+async function withoutFiles(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner, password);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "none" });
+  const tab = await at.device(0).open(at.user);
+  await tab.getByRole("button", { name: /^Group / }).click();
+  await press(tab, "New item or file");
+  at.equal(await tab.getByRole("menuitem", { name: "File" }).count(), 0, "no file from the menu");
+  await tab.keyboard.press("Escape");
+  await create(tab, "Book", "A book");
+  await press(tab, "Add a web address");
+  await press(tab, "Cancel");
+  at.equal(await tab.getByRole("button", { name: "Add files" }).count(), 0, "no file by a button");
+  await drop(tab, ".drop", "Dropped.txt");
+  await sleep(500);
+  await create(tab, "Book", "Added after the drop");
+  await shows(tab, "A book", "Added after the drop");
+  await synced(tab);
+
+  await press(tab, "My library");
+  await create(tab, "Book", "A book with a file");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Paper.pdf", "The word is estuary")]);
+  await synced(tab);
+  await paneOf(tab).getByRole("button", { name: "Download Paper.pdf" }).waitFor();
+  await searchOf(tab).fill("book");
+  await tab.getByRole("button", { name: "Search in files" }).waitFor();
+  at.device(0).way.edits = {
+    what: /\/v1\/libraries$/,
+    edit: (answer) => answer.replaceAll('"files":true', '"files":false'),
+  };
+  await at.device(0).connect(tab, false);
+  await tab.getByText("You are offline").waitFor();
+  await at.device(0).connect(tab, true);
+  await tab
+    .getByRole("button", { name: "Download Paper.pdf" })
+    .waitFor({ state: "hidden", timeout: 60_000 });
+  await searchOf(tab).fill("book");
+  await shows(tab, "A book with a file");
+  at.equal(
+    await tab.getByRole("button", { name: "Search in files" }).count(),
+    0,
+    "no search in files without the right to read them",
+  );
+}
+
+async function twoAtOnce(at: Trial): Promise<void> {
+  const [one, other] = at.devices as [Device, Device];
+  const first = await one.open(at.user);
+  await create(first, "Book", "The first title");
+  await synced(first);
+  const second = await other.open(at.user);
+  await select(second, "The first title");
+  await other.connect(second, false);
+  await write(second, "Title", "Written offline");
+  await write(second, "Date", "2002");
+  await write(first, "Title", "Written online");
+  await until("the title at the server", async () => {
+    return (
+      (await server.sql(`select count(*) from cells where value = '"Written online"'`)) === "1"
+    );
+  });
+  await other.connect(second, true);
+  await lineOf(second, "Written online").waitFor();
+  const pane = paneOf(second);
+  await pane.getByText("A change of yours was not taken").waitFor();
+  at.equal(await pane.getByLabel("Date").inputValue(), "2002", "another field is not touched");
+  await at.picture(second, "not-taken");
+  await press(second, "Decide");
+  await second.getByRole("heading", { name: "Changes to decide" }).waitFor();
+  await until("the date on the first device", async () => {
+    return (await paneOf(first).getByLabel("Date").inputValue()) === "2002";
+  });
+
+  const title = paneOf(first).getByLabel("Title", { exact: true });
+  await title.fill("x".repeat(70_000));
+  await title.press("Tab");
+  await paneOf(first).getByText("This is too long. The server does not take it.").waitFor();
+  at.equal(await title.getAttribute("aria-invalid"), "true", "a field says that it is wrong");
+  await at.picture(first, "too-long");
+  await synced(first);
+  const isKept = await first.evaluate(
+    () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+  );
+  at.holds(isKept, "a tab with a text that is not stored objects to being closed");
+  await create(first, "Book", "Another");
+  await lineOf(first, "Written online").click();
+  await until("the text that was not stored", async () => {
+    return (await title.inputValue()).length === 70_000;
+  });
+  await title.fill("하");
+  await title.evaluate((field) =>
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }),
+    ),
+  );
+  at.equal(await title.inputValue(), "하", "a key of an input method does not end the text");
+  await first.keyboard.press("Escape");
+  at.equal(await title.inputValue(), "Written online", "Escape brings the stored value back");
+}
+
+const books = (...titles: string[]): Sent[] =>
+  titles.map((title) => ({ type: "item.create", item: newId(), values: { type: "book", title } }));
+
+async function longList(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const titles = Array.from({ length: 300 }, (_, n) => `T${String(n).padStart(3, "0")}`);
+  const notes = Array.from({ length: 5_001 }, () => newId<RecordId>());
+  await send(
+    { type: "collection.create", collection: newId(), parent: null, values: { name: "Shelf" } },
+    ...books(...titles),
+    ...notes.map((note): Sent => ({ type: "note.create", note, parent: null, values: {} })),
+    ...notes.map((record): Sent => ({ type: "record.trash", record, trashed: true, base: null })),
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await lineOf(tab, "T000").waitFor();
+  const seen = () =>
+    tab.evaluate(() => {
+      const grid = document.querySelector<HTMLElement>("[role=grid]");
+      const { left = 0, top = 0, bottom = 0 } = grid?.getBoundingClientRect() ?? {};
+      const middle = document.elementFromPoint(left + 40, (top + bottom) / 2);
+      const active = document.getElementById(grid?.getAttribute("aria-activedescendant") ?? "");
+      const place = active?.getBoundingClientRect();
+      return {
+        middle: middle?.closest("tr[data-record]")?.querySelector("bdi")?.textContent ?? null,
+        drawn: document.querySelectorAll("tr[data-record]").length,
+        active: active?.querySelector("bdi")?.textContent ?? null,
+        isVisible: place !== undefined && place.top >= top && place.bottom <= bottom + 1,
+      };
+    });
+  const isActive = (title: string) => async () => {
+    const { active, isVisible } = await seen();
+    return active === title && isVisible;
+  };
+  at.holds((await seen()).drawn <= 100, "only the rows near the window are drawn", await seen());
+  await gridOf(tab).evaluate((grid) => {
+    grid.scrollTop = 200 * 28;
+  });
+  await until("a row after a long way", async () => /^T2/.test((await seen()).middle ?? ""));
+  await gridOf(tab).focus();
+  await tab.keyboard.press("End");
+  await until("the last row in sight", isActive("T299"));
+  await tab.keyboard.press("Home");
+  await until("the first row in sight", isActive("T000"));
+  await tab.keyboard.press("ArrowDown");
+  await until("the second row", isActive("T001"));
+  await send(...books("A new first row"));
+  await lineOf(tab, "A new first row").waitFor();
+  await until("the same row at another place", isActive("T001"));
+  await tab.keyboard.press("ArrowDown");
+  await until("the row after it", isActive("T002"));
+
+  const keys = (...all: [key: string, shiftKey: boolean][]) =>
+    tab.evaluate((all) => {
+      const grid = document.querySelector<HTMLElement>("[role=grid]");
+      grid?.focus();
+      for (const [key, shiftKey] of all) {
+        const event = { key, shiftKey, bubbles: true, cancelable: true };
+        grid?.dispatchEvent(new KeyboardEvent("keydown", event));
+      }
+    }, all);
+  await keys(["End", false], ["ArrowUp", true]);
+  await tab.getByText("2 selected").waitFor();
+  await until("the two last rows", async () => {
+    return JSON.stringify(await selectedOf(tab)) === '["T298","T299"]';
+  });
+  await tab.evaluate(async () => {
+    const seen = new Set<string>();
+    window.seen = seen;
+    const grid = document.querySelector("[role=grid]");
+    const look = () => {
+      if (grid?.ariaLabel?.endsWith("All items")) {
+        seen.add(document.querySelector(".drop .empty")?.textContent ?? "no word");
+        seen.add(grid.ariaRowCount === "1" ? "no rows" : "rows");
+      }
+    };
+    new MutationObserver(look).observe(document.body, {
+      ...{ subtree: true, childList: true, attributes: true },
+    });
+    const one = (selector: string, text: string) =>
+      [...document.querySelectorAll<HTMLElement>(selector)].find((element) =>
+        element.textContent?.includes(text),
+      );
+    one("[role=treeitem]", "Shelf")?.click();
+    for (let turn = 0; turn < 20; turn += 1) {
+      await Promise.resolve();
+    }
+    one(".side button", "All items")?.click();
+  });
+  await calm(tab);
+  const words = () => tab.evaluate(() => [...(window.seen ?? [])].sort());
+  at.equal(await words(), ["no word", "rows"], "a place that was left does not come back");
+  await shelfOf(tab, "Shelf").click();
+  await tab.getByText(/^This collection is empty/).waitFor();
+  await tab.getByRole("button", { name: "All items", exact: true }).evaluate((place) => {
+    place.click();
+    const grid = document.querySelector<HTMLElement>("[role=grid]");
+    for (const [key, shiftKey] of [
+      ["Home", false],
+      ["ArrowDown", true],
+    ] as const) {
+      const event = { key, shiftKey, bubbles: true, cancelable: true };
+      grid?.dispatchEvent(new KeyboardEvent("keydown", event));
+    }
+  });
+  await until("the two first rows of another place", async () => {
+    return JSON.stringify(await selectedOf(tab)) === '["A new first row","T000"]';
+  });
+  at.holds(!(await words()).join().includes("empty"), "no list is called empty too early");
+
+  await press(tab, "Trash");
+  await tab.getByText("5,001 entries").waitFor();
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Control+a");
+  await tab.getByText("5,001 selected").waitFor();
+  await tab.keyboard.press("Delete");
+  await tab.getByText("Delete at most 5,000 entries at once.").waitFor();
+  at.equal(await tab.getByRole("dialog").count(), 0, "a deletion of too many asks nothing");
+}
+
+async function lateDeletion(at: Trial): Promise<void> {
+  const [one, other] = at.devices as [Device, Device];
+  const tab = await one.open(at.user);
+  await synced(tab);
+  await create(tab, "Article", "Rivers");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Rivers.pdf", "The word is estuary")]);
+  await paneOf(tab).getByRole("button", { name: "Show Rivers.pdf" }).waitFor();
+  await lineOf(tab, "Rivers").click();
+  await press(tab, "Move to the trash");
+  await create(tab, "Book", "Lakes");
+  await lineOf(tab, "Lakes").click();
+  await press(tab, "Move to the trash");
+  await tab.getByText("1 entry moved to the trash").waitFor();
+  await synced(tab);
+  const second = await other.open(at.user);
+  await synced(second);
+  const restore = async (title: string) => {
+    await press(second, "Trash");
+    await lineOf(second, title).click();
+    await press(second, "Restore");
+    await lineOf(second, title).waitFor({ state: "hidden" });
+    await synced(second);
+  };
+  await press(tab, "Trash");
+  await lineOf(tab, "Lakes").click();
+  await restore("Lakes");
+  await shows(tab, "Rivers");
+  await press(tab, "Delete permanently");
+  await tab.getByRole("dialog").getByText("This is no longer in the trash.").waitFor();
+  await press(tab, "Cancel");
+
+  await one.connect(tab, false);
+  await tab.getByText("You are offline").waitFor();
+  await lineOf(tab, "Rivers").click();
+  await press(tab, "Delete permanently");
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByText("1 file or link").waitFor();
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await shows(tab);
+  await restore("Rivers");
+  await one.connect(tab, true);
+  await until("a deletion that is refused", async () => (await undecided(tab)) > 0);
+  await press(tab, "All items");
+  await create(tab, "Book", "Added later");
+  await press(second, "All items");
+  await lineOf(second, "Added later").waitFor();
+  for (const [device, name] of [
+    [tab, "the device that deleted"],
+    [second, "the device that restored"],
+  ] as const) {
+    await shows(device, "Added later", "Lakes", "Rivers");
+    await select(device, "Rivers");
+    const { text } = await downloaded(device, "Download Rivers.pdf");
+    at.holds(text.includes("estuary"), "a restored item keeps its file", name);
+  }
+}
+
+async function quickHands(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [item, shelf] = [newId<RecordId>(), newId<RecordId>()];
+  const other = newId<RecordId>();
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "item.create", item, values: { type: "book", title: "Alpha to keep" } },
+    { type: "item.create", item: other, values: { type: "book", title: "Beta wanted" } },
+    {
+      type: "item.create",
+      item: newId(),
+      values: {
+        ...{ type: "book", title: "Gamma wanted" },
+        creators: Array.from({ length: 40 }, (_, n) => ({ role: "author", name: `Person ${n}` })),
+      },
+    },
+    { type: "item.tag", item, tag: "old", present: true, base: null },
+    { type: "item.collect", item, collection: shelf, present: true, base: null },
+    { type: "item.link", item, other, present: true, base: null },
+    {
+      type: "attachment.create",
+      attachment: newId(),
+      parent: item,
+      values: { title: "A page", url: "https://example.org/" },
+    },
+    ...books("Zeta to go"),
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await lineOf(tab, "Zeta to go").click();
+  await tab.getByRole("button", { name: "Move to the trash", exact: true }).evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  await shows(tab, "Alpha to keep", "Beta wanted", "Gamma wanted");
+  await select(tab, "Alpha to keep");
+  const pane = paneOf(tab);
+  await pane.getByLabel("Add a tag").focus();
+  await tab.keyboard.type("new");
+  await tab.keyboard.press("Enter");
+  await tab.keyboard.press("Tab");
+  await pane.getByRole("button", { name: "Remove the tag new" }).waitFor();
+  for (const name of [
+    "Remove the tag old",
+    "Remove from the collection Shelf",
+    "Remove the relation to Beta wanted",
+    "Move A page to the trash",
+  ]) {
+    const button = pane.getByRole("button", { name });
+    await button.evaluate((button) => {
+      button.click();
+      button.click();
+    });
+    await button.waitFor({ state: "hidden" });
+  }
+  await pane.getByLabel("Type").evaluate((select) => {
+    for (const value of ["thesis", "report"]) {
+      (select as HTMLSelectElement).value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+  await until("the newest type", async () => {
+    return (await pane.getByLabel("Type").inputValue()) === "report";
+  });
+  await synced(tab);
+  await sleep(1_000);
+  at.equal(await undecided(tab), 0, "two quick clicks are no conflict");
+
+  await searchOf(tab).fill("wanted");
+  await shows(tab, "Beta wanted", "Gamma wanted");
+  await searchOf(tab).press("Enter");
+  await tab.keyboard.press("Delete");
+  await sleep(500);
+  await shows(tab, "Beta wanted", "Gamma wanted");
+  await pane.getByText("Select an entry to see it here.").waitFor();
+  await searchOf(tab).fill("");
+  await tab.getByRole("button", { name: "new, 1 item" }).click();
+  await shows(tab, "Alpha to keep");
+  await select(tab, "Alpha to keep");
+  await press(tab, "Remove the tag new");
+  await shows(tab);
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Delete");
+  await sleep(500);
+  await press(tab, "Clear the tags");
+  await shows(tab, "Alpha to keep", "Beta wanted", "Gamma wanted");
+  await select(tab, "Gamma wanted");
+  await pane.getByRole("button", { name: "Show all 40 creators" }).press("Enter");
+  await until("the focus in the first new name", () =>
+    pane
+      .getByLabel("Name of creator 31")
+      .evaluate((name) => name === document.activeElement)
+      .catch(() => false),
+  );
+}
+
+const marksOf = (tab: Tab) => tab.locator(".reader-list li[data-row]");
+
+async function read(tab: Tab, marks: number): Promise<void> {
+  await tab.getByRole("dialog", { name: "Rivers.pdf" }).waitFor();
+  await tab.locator('.page[data-page="0"][data-drawn] p.only-read').waitFor({ state: "attached" });
+  await until(`${marks} marks in the list`, async () => (await marksOf(tab).count()) === marks);
+}
+
+async function inReader(at: Trial): Promise<void> {
+  const [one, other] = at.devices as [Device, Device];
+  const tab = await one.open(at.user);
+  await synced(tab);
+  const { keyboard, mouse } = tab;
+  const pane = paneOf(tab);
+  const isBack = (device: Tab, how: string) =>
+    until(`the focus on the button that opened the file, ${how}`, () =>
+      focusIsAt(device, "Open Rivers.pdf"),
+    );
+  await create(tab, "Article", "Rivers");
+  for (const file of [
+    paper("Rivers.pdf", "The word is estuary"),
+    { name: "Notes.txt", mimeType: "text/plain", buffer: Buffer.from("Plain words") },
+  ]) {
+    await pane.locator("input[type=file]").setInputFiles([file]);
+    await pane.getByRole("button", { name: `Download ${file.name}` }).waitFor();
+  }
+  const opens = await pane.getByRole("button", { name: /^Open / }).allInnerTexts();
+  at.equal(opens.length, 1, "only a PDF opens in the reader");
+  const plain = await downloaded(tab, "Download Notes.txt");
+  at.equal(plain, { name: "Notes.txt", text: "Plain words" }, "another file is downloaded");
+  await pane.getByRole("button", { name: "Keep offline: Rivers.pdf" }).waitFor();
+
+  await pane.getByRole("button", { name: "Open Rivers.pdf" }).click();
+  await watchFocus(tab);
+  await read(tab, 0);
+  await tab
+    .getByRole("toolbar", { name: "Tools" })
+    .getByRole("button", { name: "Highlight", exact: true })
+    .click();
+  const [left, top, width] = await tab.locator('.page[data-page="0"]').evaluate((page) => {
+    const { left, top, width } = page.getBoundingClientRect();
+    return [left, top, width] as const;
+  });
+  const point = width / 612;
+  await mouse.move(left + 73 * point, top + 68 * point);
+  await mouse.down();
+  await mouse.move(left + 150 * point, top + 68 * point, { steps: 6 });
+  await mouse.up();
+  await read(tab, 1);
+  await at.picture(tab, "9-reader");
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await isBack(tab, "after a click");
+
+  await keyboard.press("Enter");
+  await read(tab, 1);
+  await keyboard.press("c");
+  await keyboard.press("Control+Shift+ArrowRight");
+  await keyboard.press("u");
+  await read(tab, 2);
+  await keyboard.press("Delete");
+  await tab.getByText("Deleted, 1").waitFor();
+  await tabUntil(tab, "Close the file", "Shift+Tab");
+  await keyboard.press("Enter");
+  await isBack(tab, "after a key");
+  at.equal(await tab.evaluate(() => window.lost ?? []), [], "the focus was never lost");
+  at.equal(await tab.getByRole("dialog").count(), 0, "the reader is closed");
+  await synced(tab);
+
+  const second = await other.open(at.user);
+  await synced(second);
+  await select(second, "Rivers");
+  await paneOf(second).getByRole("button", { name: "Open Rivers.pdf" }).click();
+  await read(second, 2);
+  await second.getByRole("button", { name: "Close the file" }).click();
+  await isBack(second, "on the other device");
+  await second.keyboard.press("Enter");
+  await read(second, 2);
+  await press(tab, "Move Rivers.pdf to the trash");
+  const gone = { state: "detached", timeout: 2 * patience } as const;
+  await second.locator('[aria-label="Open Rivers.pdf"]').waitFor(gone);
+  await second.getByRole("button", { name: "Close the file" }).click();
+  await until("the focus on the list when the file went away", () =>
+    focusIsAt(second, "Items in All items"),
+  );
+  await press(second, "Trash");
+  await shows(second, "Rivers.pdf", "The");
+
+  await lineOf(tab, "Rivers").click();
+  await press(tab, "Move to the trash");
+  await press(tab, "Trash");
+  await shows(tab, "Rivers", "Rivers.pdf", "The");
+  await lineOf(tab, "Rivers").click();
+  await press(tab, "Delete permanently");
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByText("2 files or links").waitFor();
+  await dialog.getByText("2 annotations").waitFor();
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await shows(tab);
+  await synced(tab);
+  await lineOf(second, "Rivers").waitFor(gone);
+  await shows(second);
+  await press(second, "All items");
+  await shows(second);
+  await synced(second);
+  for (const device of [tab, second]) {
+    at.equal(await undecided(device), 0, "the server refuses no deletion");
+    await press(device, "Trash");
+    await shows(device);
+  }
+}
+
+const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
+  "the scope, online": scope(true),
+  "the scope, offline": scope(false),
+  "by keyboard alone": byKeyboard,
+  "hostile values": hostileValues,
+  "the text of files": textOfFiles,
+  "a library to read": toRead,
+  "a library without files": withoutFiles,
+  "two people at one field": twoAtOnce,
+  "a long list": longList,
+  "a late deletion": lateDeletion,
+  "quick hands": quickHands,
+  "a file in the reader": inReader,
+  pictures,
+};
+const waiting = names.filter(
+  (name) => name.includes(given.only) && (name !== "pictures" || given.pictures !== undefined),
+);
+const passed: string[] = [];
+
+async function play(): Promise<void> {
+  for (let name = waiting.shift(); name !== undefined; name = waiting.shift()) {
+    const at = new Trial(name);
+    const from = Date.now();
+    try {
+      await server.addUser(at.user, password);
+      await scenarios[name](at);
+    } catch (failure) {
+      at.holds(false, "the trial did its work", String(Object(failure).stack ?? failure));
+      for (const [n, device] of at.devices.entries()) {
+        await device.photograph(`${name} ${n}`).catch(() => {});
+      }
+    } finally {
+      await Promise.all(at.devices.map((device) => device.close()));
+    }
+    const isRight = !faults.some(({ scenario }) => scenario === name);
+    const took = Math.round((Date.now() - from) / 1000);
+    passed.push(`${isRight ? "right" : "WRONG"} ${name}, ${took} s`);
+  }
+}
+
+try {
+  await Promise.all([play(), play(), play()]);
+} finally {
+  await server.close();
+  childrenOf(process.pid).forEach(killTree);
+  await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}
+const said = `${browser}\n${passed.join("\n")}`;
+if (given.out !== undefined) {
+  writeFileSync(join(out, "result.txt"), said);
+}
+console.log(said);
+if (faults.length > 0) {
+  console.log(JSON.stringify(faults, null, 1).slice(0, 20_000));
+}
+process.exit(faults.length === 0 ? 0 : 1);

@@ -79,7 +79,8 @@ button {
   cursor: pointer;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
 }
@@ -154,6 +155,7 @@ button {
   background: var(--background);
   color: var(--foreground);
   box-shadow: 0 1.5rem 3rem rgb(0 0 0 / 25%);
+  overflow-wrap: anywhere;
 }
 
 .dialog::backdrop {

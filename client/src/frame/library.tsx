@@ -1,9 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import type { LibraryId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read.ts";
-import type { Live } from "../host/tab.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
+import { useLive } from "../ui/live.ts";
 import { Content } from "./content.tsx";
 import { type Action, noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame, Place } from "./place.ts";
@@ -12,9 +12,6 @@ import { texts } from "./texts.ts";
 import type { Updates } from "./update.ts";
 
 const TIME_TO_PERSIST = 10_000;
-
-export const useLive = <T,>({ subscribe, get }: Live<T>) =>
-  useSyncExternalStore(subscribe, get, get);
 
 const nameOf = ({ kind, library }: LibraryRow) =>
   kind === "personal" ? texts.sidebar.personal : texts.sidebar.group(library.slice(-6));
@@ -50,13 +47,14 @@ export function Library({
   updates: Updates;
 }) {
   const state = useLive(liveState);
-  const rows = (useLive(liveLibraries) ?? []).filter(
-    ({ state }) => state === "open" || state === "halted",
-  );
+  const rows = (useLive(liveLibraries) ?? [])
+    .filter(({ state }) => state === "open" || state === "halted")
+    .sort((a, b) => Number(b.kind === "personal") - Number(a.kind === "personal"));
   const update = useLive(updates.stage) ?? "none";
   const hadTimeToPersist = useTime(TIME_TO_PERSIST);
   const [picked, setPicked] = useState<LibraryId | "decide" | null>(null);
   const [hidden, setHidden] = useState<readonly string[]>([]);
+  const [side, setSide] = useState<Element | null>(null);
   const [isLeaving, setIsLeaving] = useState(false);
   const [signingIn, setSigningIn] = useState<"asking" | "not reached" | null>(null);
   const isTooOld = state?.tooOld === true && client.ended() === null;
@@ -111,6 +109,7 @@ export function Library({
                     <span>{nameOf(each)}</span>
                     {about !== null && <span className="about">{about}</span>}
                   </button>
+                  {!isDeciding && each === row && <div ref={setSide} />}
                 </li>
               );
             })}
@@ -191,7 +190,7 @@ export function Library({
         ) : row === undefined ? (
           <p className="empty">{content.loading}</p>
         ) : (
-          <Content client={client} row={row} />
+          <Content client={client} row={row} side={side} onDecide={() => setPicked("decide")} />
         )}
       </main>
       {isLeaving && (

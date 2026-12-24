@@ -1,0 +1,517 @@
+import { type DragEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { itemTypes, limits, type RecordId } from "../api/generated.ts";
+import type { LibraryRow, Scope } from "../core/read.ts";
+import { texts } from "../frame/texts.ts";
+import type { Client, Found } from "../host/tab.ts";
+import { Button } from "../ui/button.tsx";
+import { useAnswer } from "../ui/live.ts";
+import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
+import { ask } from "./ask.ts";
+import { type Desk, DeskProvider } from "./desk.ts";
+import { LinkDialog, PickCollection, PurgeDialog } from "./dialogs.tsx";
+import { addFiles, type Changed, collect, createItem, createLink, trash } from "./edits.ts";
+import { Pane } from "./pane.tsx";
+import { List, type Order, orderOf, type Sort, useOrder } from "./list.tsx";
+import { plain } from "./plain.ts";
+import { found as foundAt, nothing, only, type Selection } from "./selection.ts";
+import { Side } from "./side.tsx";
+import { Texts } from "./typing.ts";
+
+const MESSAGE = 8_000;
+const PURGED = 5_000;
+const texting = new WeakMap<Client, Texts>();
+
+function textsOf(client: Client): Texts {
+  const known = texting.get(client) ?? new Texts();
+  texting.set(client, known);
+  return known;
+}
+
+interface Look {
+  readonly scope: Scope;
+  readonly tags: readonly string[];
+  readonly match: string;
+  readonly sort: Sort;
+  readonly down: boolean;
+}
+
+interface InFiles {
+  readonly words: string;
+  readonly found: Found | null;
+}
+
+const first: Look = { scope: "all", tags: [], match: "", sort: "title", down: false };
+const encoder = new TextEncoder();
+
+function useMessage(): readonly [string | null, (text: string | null) => void] {
+  const [message, setMessage] = useState<string | null>(null);
+  useEffect(() => {
+    if (message === null) {
+      return;
+    }
+    const timer = setTimeout(() => setMessage(null), MESSAGE);
+    return () => clearTimeout(timer);
+  }, [message]);
+  return [message, setMessage];
+}
+
+export function LibraryView({
+  client,
+  row,
+  side,
+  onDecide,
+}: {
+  client: Client;
+  row: LibraryRow;
+  side: Element | null;
+  onDecide: () => void;
+}) {
+  const { library, write, files, writeFiles } = row;
+  const at = { client, library };
+  const [look, setLook] = useState(first);
+  const [typedWords, setTypedWords] = useState("");
+  const [inFiles, setInFiles] = useState<InFiles | null>(null);
+  const [selection, setSelection] = useState<Selection>(nothing);
+  const latest = useRef(selection);
+  latest.current = selection;
+  const [dialog, setDialog] = useState<ReactNode>(null);
+  const [menu, setMenu] = useState<{ at: Point; label: string; choices: readonly Choice[] } | null>(
+    null,
+  );
+  const [message, say] = useMessage();
+  const [isDropping, setIsDropping] = useState(false);
+  const grid = useRef<HTMLTableElement>(null);
+  const pane = useRef<HTMLElement>(null);
+  const chooser = useRef<HTMLInputElement>(null);
+  const heading = useId();
+  const collections = useAnswer(client, { ask: "collections", library }) ?? [];
+  const typed = textsOf(client);
+
+  const found = inFiles?.found?.attachments ?? null;
+  const wanted: Order = orderOf(library, found === null ? look.scope : { records: found }, {
+    tags: found === null ? look.tags : [],
+    match: found === null ? look.match : "",
+    sort: look.sort,
+    down: look.down,
+  });
+  const asked = useOrder(client, wanted);
+  const order = asked?.order ?? wanted;
+  const total =
+    useAnswer(client, { ask: "list", ...order, from: 0, to: 0 })?.total ?? asked?.total ?? null;
+  const isBusy = JSON.stringify(order) !== JSON.stringify(wanted) || total === null;
+
+  useEffect(() => {
+    const stay = (event: Event) => {
+      if (typed.isOpen) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("beforeunload", stay);
+    return () => window.removeEventListener("beforeunload", stay);
+  }, [typed]);
+
+  const toList = () => {
+    setTimeout(() => grid.current?.focus({ preventScroll: true }));
+  };
+  const change = (next: Partial<Look>) => {
+    setLook({ ...look, ...next });
+    setInFiles(null);
+  };
+  const go = (scope: Scope) => {
+    setSelection(nothing);
+    change({ scope });
+  };
+  const show = (record: RecordId) => setSelection(only({ record, index: -1 }));
+  const desk: Desk = useMemo(
+    () => ({
+      client,
+      row,
+      typed,
+      dialog: setDialog,
+      close: () => setDialog(null),
+      menu: (at, label, choices) => setMenu({ at, label, choices }),
+      say,
+      show,
+      toList,
+      decide: onDecide,
+    }),
+    [client, row, typed, say, onDecide],
+  );
+
+  const inTrash = found === null && look.scope === "trash";
+  const place =
+    typeof look.scope === "object" && "collection" in look.scope ? look.scope.collection : null;
+  const shelf = found === null ? place : null;
+  const shelfName = collections.find(({ record }) => record === shelf)?.name;
+  const { side: sides, act, search, list } = texts;
+  const name =
+    found !== null && inFiles !== null
+      ? search.found(total ?? 0, inFiles.words)
+      : look.scope === "unfiled"
+        ? sides.unfiled
+        : look.scope === "trash"
+          ? sides.trash
+          : shelf === null
+            ? sides.all
+            : plain(shelfName ?? "") || list.untitled;
+
+  const tell = ({ count, why }: Changed, done: (n: number) => string) =>
+    say([count > 0 ? done(count) : null, why].filter((part) => part !== null).join(". ") || null);
+  const afterRemoval = async ({ active, records }: Selection): Promise<RecordId | null> => {
+    if (active === null) {
+      return null;
+    }
+    const from = Math.max(0, active.index);
+    const part = (from: number, to: number) =>
+      ask(client, { ask: "ids", ...order, from: Math.max(0, from), to });
+    const stays = (record: RecordId) => !records.has(record);
+    const next = (await part(from, from + records.size + 1)).find(stays);
+    return next ?? (await part(from - records.size - 1, from)).findLast(stays) ?? null;
+  };
+  const removing = async (
+    gone: Selection,
+    work: (records: readonly RecordId[]) => Promise<Changed>,
+    done: (n: number) => string,
+  ) => {
+    const next = await afterRemoval(gone);
+    const changed = await work([...gone.records]);
+    if (latest.current.records === gone.records) {
+      if (changed.why === null) {
+        setSelection(next === null ? nothing : only({ record: next, index: -1 }));
+      }
+      toList();
+    }
+    tell(changed, done);
+  };
+  const setTrashed = (gone: Selection, trashed: boolean) =>
+    removing(
+      gone,
+      (records) => trash(at, records, trashed),
+      trashed ? act.done.trash : act.done.restore,
+    );
+  const askToPurge = (gone: Selection) =>
+    gone.records.size > PURGED
+      ? say(act.tooMany(PURGED))
+      : setDialog(
+          <PurgeDialog
+            records={[...gone.records]}
+            onPurge={(work) => removing(gone, work, act.done.purge)}
+          />,
+        );
+  const collectInto = async (records: readonly RecordId[], collection: RecordId, title: string) =>
+    tell(await collect(at, records, collection, true), (n) => act.done.collect(n, title));
+  const askForCollection = ({ records }: Selection) =>
+    setDialog(
+      <PickCollection
+        title={act.collect}
+        confirm={texts.ask.add}
+        rows={collections}
+        onPick={(collection, title) =>
+          collection === null ? undefined : collectInto([...records], collection, title)
+        }
+      />,
+    );
+  const isSome = selection.records.size > 0;
+  const choicesOf = (selection: Selection): Choice[] =>
+    !write
+      ? []
+      : inTrash
+        ? [
+            { label: act.restore, run: () => setTrashed(selection, false) },
+            { label: act.purge, run: () => askToPurge(selection), isDanger: true },
+          ]
+        : [
+            ...(collections.length > 0
+              ? [{ label: act.collect, run: () => askForCollection(selection) }]
+              : []),
+            ...(shelf === null
+              ? []
+              : [
+                  {
+                    label: act.uncollect,
+                    run: () =>
+                      removing(
+                        selection,
+                        (records) => collect(at, records, shelf, false),
+                        act.done.uncollect,
+                      ),
+                  },
+                ]),
+            { label: act.trash, run: () => setTrashed(selection, true) },
+          ];
+
+  const choices = choicesOf(selection);
+
+  const showNew = (record: RecordId, isItem: boolean) => {
+    setTypedWords("");
+    setLook((now) => {
+      const isHere = now.scope !== "trash" && (isItem || typeof now.scope === "string");
+      return { ...now, scope: isHere ? now.scope : "all", match: "", tags: [] };
+    });
+    setInFiles(null);
+    show(record);
+  };
+  const add = async (files: readonly File[]) => {
+    if (files.length === 0) {
+      return;
+    }
+    const added = await addFiles(at, null, files);
+    if (added.last !== null) {
+      showNew(added.last, false);
+    }
+    tell(added, act.done.files);
+  };
+  const newChoices: Choice[] = [
+    ...itemTypes.map((type) => ({
+      label: texts.types[type],
+      run: async () => {
+        const { item, why } = await createItem(at, type, place);
+        if (why !== null) {
+          say(why);
+          return;
+        }
+        showNew(item, true);
+        toTitle.current = item;
+      },
+    })),
+    ...(writeFiles ? [{ label: act.file, run: () => chooser.current?.click() }] : []),
+    {
+      label: act.link,
+      run: () =>
+        setDialog(
+          <LinkDialog
+            onAdd={async (link) => {
+              const { attachment, why } = await createLink(at, null, link);
+              if (why === null) {
+                showNew(attachment, false);
+              }
+              return why;
+            }}
+          />,
+        ),
+    },
+  ];
+  const toTitle = useRef<RecordId | null>(null);
+  const enterPane = () =>
+    pane.current
+      ?.querySelector<HTMLElement>("textarea, input:not([type=file]), select, button, a[href]")
+      ?.focus();
+
+  const isSearching = inFiles !== null && inFiles.found === null;
+  const searchFiles = async () => {
+    const words = typedWords.trim();
+    if (isSearching) {
+      return;
+    }
+    const isLong = encoder.encode(words).length > limits.searchBytes;
+    if (words === "" || isLong) {
+      say(isLong ? search.long : null);
+      return;
+    }
+    say(null);
+    setInFiles({ words, found: null });
+    const answer = await client.search(library, words);
+    setInFiles((now) =>
+      now?.words === words && now.found === null ? { words, found: answer } : now,
+    );
+    if (answer.attachments !== null) {
+      setSelection(nothing);
+    }
+  };
+  const state = useAnswer(client, { ask: "state" });
+  const whyNoFiles = (): string | null => {
+    if (inFiles?.found?.attachments !== null) {
+      return null;
+    }
+    const { why } = inFiles.found;
+    if (why === "not reached" && state?.online === false) {
+      return search.offline;
+    }
+    return why in search ? search[why as "slow"] : search.stopped;
+  };
+  const refusal = inFiles === null ? null : whyNoFiles();
+  const isNarrowed = look.match.trim() !== "" || look.tags.length > 0;
+  const { empty } = list;
+  const nothingHere =
+    found !== null || isNarrowed
+      ? empty.narrowed
+      : shelf !== null
+        ? empty.collection
+        : empty[look.scope as "all" | "unfiled" | "trash"];
+
+  const isFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+  const canDrop = (event: DragEvent) => write && writeFiles && !inTrash && isFiles(event);
+  return (
+    <DeskProvider value={desk}>
+      {side !== null &&
+        createPortal(
+          <Side
+            collections={collections}
+            scope={found === null ? look.scope : null}
+            tags={look.tags}
+            onScope={go}
+            onTags={(tags) => change({ tags })}
+            onCollect={collectInto}
+          />,
+          side,
+        )}
+      <div className="library">
+        <section className="library-list" aria-labelledby={heading}>
+          <div className="toolbar">
+            <h2 id={heading} className={found === null ? undefined : "whole"}>
+              <bdi>{name}</bdi>
+            </h2>
+            {found !== null && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setInFiles(null);
+                  toList();
+                }}
+              >
+                {search.close}
+              </Button>
+            )}
+            {write && !inTrash && (
+              <MenuButton label={act.create} name={act.createLabel} choices={newChoices} />
+            )}
+            <search>
+              <form
+                className="search"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void searchFiles();
+                }}
+              >
+                <input
+                  type="search"
+                  aria-label={search.label}
+                  placeholder={search.hint}
+                  value={typedWords}
+                  onChange={({ target }) => {
+                    setTypedWords(target.value);
+                    change({ match: target.value });
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) {
+                      return;
+                    }
+                    if (event.key === "ArrowDown" || event.key === "Enter") {
+                      event.preventDefault();
+                      grid.current?.focus();
+                    }
+                  }}
+                />
+                {typedWords.trim() !== "" && files && (
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    title={search.filesHint}
+                    aria-disabled={isSearching}
+                  >
+                    {search.files}
+                  </Button>
+                )}
+              </form>
+            </search>
+            {choices.length > 0 && (
+              <div className="toolbar-actions" role="toolbar" aria-label={act.actions}>
+                {choices.map(({ label, run, isDanger }) => (
+                  <Button
+                    key={label}
+                    variant={isDanger ? "destructive" : "outline"}
+                    disabled={!isSome}
+                    onClick={run}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+          {refusal !== null && (
+            <p className="refusal" role="alert">
+              {refusal}
+            </p>
+          )}
+          {found !== null && inFiles?.found?.attachments !== null && inFiles?.found?.more && (
+            <p className="refusal" role="status">
+              {search.more}
+            </p>
+          )}
+          <section
+            aria-label={list.label(name)}
+            className={isDropping ? "drop drop-now" : "drop"}
+            onDragOver={(event) => {
+              if (canDrop(event)) {
+                event.preventDefault();
+                setIsDropping(true);
+              }
+            }}
+            onDragLeave={() => setIsDropping(false)}
+            onDrop={(event) => {
+              setIsDropping(false);
+              if (canDrop(event)) {
+                event.preventDefault();
+                void add([...event.dataTransfer.files]);
+              }
+            }}
+          >
+            <List
+              client={client}
+              order={order}
+              begin={asked?.rows ?? []}
+              total={total ?? 0}
+              isBusy={isBusy}
+              name={name}
+              selection={selection}
+              grid={grid}
+              isDraggable={write && !inTrash}
+              onSelect={setSelection}
+              onFound={(row) => setSelection((now) => foundAt(now, row))}
+              onSort={(sort) =>
+                setLook({
+                  ...look,
+                  sort,
+                  down: sort === look.sort ? !look.down : sort === "added",
+                })
+              }
+              onOpen={enterPane}
+              onDelete={(chosen) => choicesOf(chosen).at(-1)?.run()}
+              onMenu={(at, chosen) => {
+                const choices = choicesOf(chosen);
+                if (choices.length > 0 && chosen.records.size > 0) {
+                  desk.menu(at, act.actions, choices);
+                }
+              }}
+            />
+            {total === 0 && !isBusy && <p className="empty">{nothingHere}</p>}
+          </section>
+          <footer className="status">
+            <span>{total !== null && list.count(total)}</span>
+            {selection.records.size > 1 && <span>{list.selected(selection.records.size)}</span>}
+            <span role="status">{isSearching ? search.asking : message}</span>
+          </footer>
+        </section>
+        <Pane pane={pane} selection={selection} collections={collections} toTitle={toTitle} />
+        {write && writeFiles && (
+          <input
+            ref={chooser}
+            type="file"
+            multiple
+            hidden
+            aria-label={act.file}
+            onChange={({ target }) => {
+              const files = [...(target.files ?? [])];
+              target.value = "";
+              void add(files);
+            }}
+          />
+        )}
+      </div>
+      {dialog}
+      {menu !== null && <Menu {...menu} onClose={() => setMenu(null)} />}
+    </DeskProvider>
+  );
+}

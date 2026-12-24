@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
+import { useLive } from "../ui/live.ts";
 import { Choose, NotSetUp, Shut, SignIn, Starting } from "./entry.tsx";
-import { Library, useLive } from "./library.tsx";
+import { Library } from "./library.tsx";
 import type { Frame, Place } from "./place.ts";
 import { texts } from "./texts.ts";
 import type { Updates } from "./update.ts";

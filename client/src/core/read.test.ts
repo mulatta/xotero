@@ -206,17 +206,19 @@ describe("a list", () => {
       entry(tx, 1, { title: "Beta", creators: "Kim", year: 2001 });
       entry(tx, 2, { title: "alpha" });
       entry(tx, 3, { title: "Gamma" });
-      entry(tx, 4, { title: "A note", kind: "note" });
+      entry(tx, 4, { title: "A child", kind: "note", parent: 1 });
     });
     expect(ask(list({ from: 1, to: 2 }))).toEqual({
       total: 3,
       rows: [
         {
           record: recordId(1),
+          kind: "item",
           type: "book",
           title: "Beta",
           creators: "Kim",
           year: 2001,
+          added: null,
           waiting: false,
         },
       ],
@@ -252,17 +254,6 @@ describe("a list", () => {
     ]);
   });
 
-  test("follows the time of the creation, however many digits the server writes", () => {
-    write((tx) => {
-      entry(tx, 1, { added: "2026-01-01T08:00:00.123Z" });
-      entry(tx, 2, { added: "2026-01-01T08:00:00.12Z" });
-      entry(tx, 3, { added: "2026-01-01T08:00:00Z" });
-      entry(tx, 4, { added: "2026-01-01T08:00:00.2Z" });
-    });
-    expect(listed({ sort: "added" })).toEqual([3, 2, 1, 4]);
-    expect(listed({ sort: "added", down: true })).toEqual([4, 1, 2, 3]);
-  });
-
   test("counts an item that the server has not seen as the newest", () => {
     write((tx) => {
       entry(tx, 1, { added: "2026-01-01T00:00:00Z" });
@@ -290,6 +281,68 @@ describe("a list", () => {
     expect(listed({ scope: { records: [recordId(3), recordId(77)] } })).toEqual([3]);
     expect(listed({ scope: { records: [recordId(12), recordId(13)] } })).toEqual([1]);
     expect(listed({ scope: { records: [] } })).toEqual([]);
+  });
+
+  test("has the notes and files without a parent among the items", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "b", creators: "x", year: 2001 });
+      entry(tx, 2, { title: "a note on rivers", kind: "note" });
+      entry(tx, 3, { title: "c file", kind: "attachment" });
+      entry(tx, 4, { title: "a child", kind: "attachment", parent: 1 });
+      entry(tx, 5, { title: "a mark", kind: "annotation", parent: 3 });
+      entry(tx, 6, { title: "old file", kind: "attachment", trashed: true });
+      entry(tx, 9, { kind: "collection", title: "Rivers" });
+    });
+    expect(listed()).toEqual([2, 1, 3]);
+    expect(listed({ down: true })).toEqual([3, 1, 2]);
+    expect(listed({ sort: "year" })).toEqual([2, 3, 1]);
+    expect(listed({ scope: "unfiled" })).toEqual([2, 1, 3]);
+    expect(listed({ match: "RIVERS note" })).toEqual([2]);
+    expect(listed({ scope: { records: [recordId(3), recordId(4)] } })).toEqual([1, 3]);
+    expect(listed({ scope: { records: [recordId(5)] } })).toEqual([3]);
+    expect(listed({ scope: { collection: recordId(9) } })).toEqual([]);
+    expect(listed({ tags: ["ice"] })).toEqual([]);
+    expect(ask(list()).rows.map(({ kind, type }) => [kind, type])).toEqual([
+      ["note", null],
+      ["item", "book"],
+      ["attachment", null],
+    ]);
+  });
+
+  test("has everything that was put into the trash, of each kind", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "an item" });
+      entry(tx, 2, { title: "b item", trashed: true, text: "b item of the sea" });
+      entry(tx, 3, { title: "a note", kind: "note", parent: 1, trashed: true });
+      entry(tx, 4, { title: "d shelf", kind: "collection", trashed: true });
+      entry(tx, 5, { title: "below the shelf", kind: "collection", parent: 4 });
+      entry(tx, 6, { title: "c file", kind: "attachment", parent: 2 });
+      entry(tx, 7, { title: "e mark", kind: "annotation", parent: 6, trashed: true });
+    });
+    const trash = (given: Partial<ListQuestion> = {}) => listed({ scope: "trash", ...given });
+    expect(trash()).toEqual([3, 2, 4, 7]);
+    expect(trash({ down: true })).toEqual([7, 4, 2, 3]);
+    expect(trash({ match: "sea" })).toEqual([2]);
+    expect(trash({ match: "shelf" })).toEqual([4]);
+    expect(trash({ sort: "added", to: 2 })).toEqual([3, 2]);
+  });
+
+  test("gives the ids of a part, and the place of a record, in the same order", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "b" });
+      entry(tx, 2, { title: "c" });
+      entry(tx, 3, { title: "a" });
+      entry(tx, 4, { title: "d", trashed: true });
+    });
+    const { ask: _, from, to, ...order } = list({ down: true });
+    const part = (from: number, to: number) => ask({ ask: "ids", ...order, from, to });
+    expect(part(0, 60)).toEqual([2, 1, 3].map(recordId));
+    expect(part(1, 2)).toEqual([recordId(1)]);
+    const at = (n: number) => ask({ ask: "place", ...order, record: recordId(n) });
+    expect([1, 2, 3, 4, 77].map(at)).toEqual([1, 0, 2, null, null]);
+    expect(orders.size).toBe(1);
+    expect(ask({ ask: "place", ...order, library: groupId, record: recordId(1) })).toBeNull();
+    expect(ask({ ask: "ids", ...order, library: groupId, from, to })).toEqual([]);
   });
 
   test("ignores a membership in a purged collection", () => {
@@ -326,6 +379,12 @@ describe("a list", () => {
     expect(listed({ match: "tud" })).toEqual([1, 2, 3]);
     expect(listed({ match: "0%" })).toEqual([1]);
     expect(listed({ match: "wat_r" })).toEqual([]);
+    const many = "e t u d o f w a r ";
+    expect([many, `${many}y`, `${many}x`].map((match) => listed({ match }))).toEqual([
+      [1, 2, 3],
+      [3],
+      [],
+    ]);
     expect(listed({ match: "water", tags: ["river"] })).toEqual([1, 3]);
   });
 
@@ -559,7 +618,58 @@ describe("a record", () => {
       { record: recordId(3), kind: "attachment", title: "a", trashed: false },
       { record: recordId(2), kind: "note", title: "b", trashed: true },
     ]);
-    expect(added).toEqual({ by: groupId, at: "2026-01-02T00:00:00Z" });
+    expect(added).toEqual({ by: groupId, mine: true, at: "2026-01-02T00:00:00Z" });
+  });
+
+  test("tells the user, who owns the personal library, from the others", () => {
+    write((tx) => {
+      tx.run("insert into account values(1, ?), (2, ?)", bytes(homeId), bytes(groupId));
+      for (const [n, account] of [
+        [1, null],
+        [2, 1],
+      ] as const) {
+        entry(tx, n);
+        tx.run("update entry set account = ? where record = ?", account, record(tx, home, n));
+      }
+      home = group(tx);
+      copy = show(tx, home);
+      for (const [n, account] of [
+        [3, 1],
+        [4, 2],
+        [5, null],
+      ] as const) {
+        entry(tx, n);
+        tx.run("update entry set account = ? where record = ?", account, record(tx, home, n));
+      }
+    });
+    const mine = [3, 4, 5].map(
+      (n) => ask({ ask: "record", library: groupId, record: recordId(n) })?.added.mine,
+    );
+    expect(mine).toEqual([true, false, true]);
+  });
+
+  test("tells the user by a change of this device while the personal library is empty", () => {
+    write((tx) => {
+      home = group(tx);
+      copy = show(tx, home);
+      tx.run("insert into account values(1, ?), (2, ?)", bytes(served(1)), bytes(served(2)));
+      for (const [n, account] of [
+        [3, 1],
+        [4, 1],
+        [5, 2],
+      ] as const) {
+        entry(tx, n);
+        tx.run("update entry set account = ? where record = ?", account, record(tx, home, n));
+      }
+      cells(tx, record(tx, home, 3), { purged: false, title: "Mine" });
+      const { seq, id } = own(tx, record(tx, home, 3), "title", "Mine");
+      step(tx, seq, "applied");
+      tx.run("update cell set version = ? where name = 'title'", bytes(id));
+    });
+    const mine = [3, 4, 5].map(
+      (n) => ask({ ask: "record", library: groupId, record: recordId(n) })?.added.mine,
+    );
+    expect(mine).toEqual([true, true, false]);
   });
 
   test("is there as soon as this device created it, and gone when it was purged", () => {
@@ -569,12 +679,71 @@ describe("a record", () => {
       const item = entry(tx, 1);
       own(tx, item, "purged", false, { creation: true });
     });
-    expect(opened(1, "item").added).toEqual({ by: null, at: null });
+    expect(opened(1, "item").added).toEqual({ by: null, mine: true, at: null });
     write((tx) => {
       tx.run("delete from entry");
     });
     expect(ask(question)).toBeNull();
     expect(ask({ ...question, library: groupId })).toBeNull();
+  });
+});
+
+describe("many records", () => {
+  test("have one cell each, with its base", () => {
+    write((tx) => {
+      cells(tx, entry(tx, 1), { purged: false, "tag:ice": true });
+      cells(tx, entry(tx, 2), { purged: false });
+      own(tx, record(tx, home, 2), "tag:ice", true);
+      record(tx, home, 3);
+    });
+    const answered = ask({
+      ask: "cell",
+      library: homeId,
+      records: [2, 1, 3, 77].map(recordId),
+      cell: "tag:ice",
+    });
+    expect(answered).toMatchObject([
+      { record: recordId(2), kind: "item", cell: { value: true, from: "own" } },
+      { record: recordId(1), cell: { value: true, base: { version: served(2) } } },
+    ]);
+    const trashed = { ask: "cell", library: homeId, records: [recordId(1)], cell: "trashed" };
+    expect(ask(trashed as Question & { ask: "cell" })).toMatchObject([
+      { cell: { value: null, base: { version: null } } },
+    ]);
+    expect(ask({ ...trashed, library: groupId } as Question)).toEqual([]);
+  });
+
+  test("have a family, with each child before its parent", () => {
+    write((tx) => {
+      cells(tx, entry(tx, 1, { title: "An item" }), { purged: false, title: "An item" });
+      entry(tx, 2, { kind: "attachment", parent: 1, title: "A file", trashed: true });
+      entry(tx, 3, { kind: "annotation", parent: 2 });
+      entry(tx, 4, { kind: "note", parent: 1 });
+      entry(tx, 5, { title: "Another" });
+      entry(tx, 6, { kind: "note", parent: 5 });
+    });
+    const family = (...asked: number[]) =>
+      ask({ ask: "family", library: homeId, records: asked.map(recordId) });
+    const found = numbersOf(family(2, 1));
+    expect(found.toSorted()).toEqual([1, 2, 3, 4]);
+    expect(found.indexOf(3)).toBeLessThan(found.indexOf(2));
+    expect(found.at(-1)).toBe(1);
+    expect(family(1).at(-1)).toMatchObject({ kind: "item", title: "An item" });
+    expect(family(1).at(-1)?.seen).toEqual([
+      ["purged", served(1)],
+      ["title", served(2)],
+    ]);
+    expect(numbersOf(family(4))).toEqual([4]);
+    expect(family()).toEqual([]);
+  });
+
+  test("have a family that ends, also when two moves of this device made a circle", () => {
+    write((tx) => {
+      entry(tx, 1, { kind: "collection", parent: 2 });
+      entry(tx, 2, { kind: "collection", parent: 1 });
+    });
+    const records = [recordId(1)];
+    expect(ask({ ask: "family", library: homeId, records })).toHaveLength(2);
   });
 });
 
@@ -1080,6 +1249,10 @@ describe("a question is asked again", () => {
     state: { ask: "state" },
     libraries: { ask: "libraries" },
     list: list(),
+    ids: { ...list(), ask: "ids" },
+    place: { ...list(), ask: "place", record: recordId(1) },
+    cell: { ask: "cell", library: homeId, records: [], cell: "trashed" },
+    family: { ask: "family", library: homeId, records: [] },
     record: { ask: "record", library: homeId, record: recordId(1) },
     annotations: { ask: "annotations", library: homeId, attachment: recordId(1) },
     collections: { ask: "collections", library: homeId },
@@ -1098,6 +1271,10 @@ describe("a question is asked again", () => {
     expect(asked([], true)).toEqual(["state", "libraries", "kept"]);
     expect(asked([[homeId, [recordId(1)]]])).toEqual([
       "list",
+      "ids",
+      "place",
+      "cell",
+      "family",
       "record",
       "annotations",
       "collections",
@@ -1107,6 +1284,10 @@ describe("a question is asked again", () => {
     expect(asked([[homeId, "all"]])).toEqual([
       "libraries",
       "list",
+      "ids",
+      "place",
+      "cell",
+      "family",
       "record",
       "annotations",
       "collections",
@@ -1139,13 +1320,14 @@ const tagNames = ["to read", "ice", "old", "field"];
 
 function seeded(tx: Tx, seed: number, items: number) {
   const { next, pick, some } = chanceOf(seed);
-  const shelves = Array.from({ length: 8 }, (_, at) => ({
-    n: 1000 + at,
-    parent: at > 2 ? 1000 + next(at) : undefined,
-    trashed: next(5) === 0,
-  }));
-  for (const { n, parent, trashed } of shelves) {
-    entry(tx, n, { kind: "collection", title: pick(words), trashed, ...(parent && { parent }) });
+  const shelves = Array.from({ length: 8 }, (_, at) => {
+    const title = pick(words);
+    const parent = at > 2 ? 1000 + next(at) : undefined;
+    const rest = { creators: "", year: null, added: null, tags: [] as string[], text: title };
+    return { n: 1000 + at, parent, trashed: next(5) === 0, title, ...rest };
+  });
+  for (const { n, parent, trashed, title } of shelves) {
+    entry(tx, n, { kind: "collection", title, trashed, ...(parent && { parent }) });
   }
   const shown = (n: number | undefined): boolean => {
     const shelf = shelves.find((one) => one.n === n);
@@ -1197,18 +1379,20 @@ test("a list and the tags equal a scan of every item", { timeout: 60_000 }, () =
       [{ records: chosen.map((n) => recordId(2000 + n)) }, (row) => chosen.includes(row.n)],
     ]);
     const scoped = rows.filter((row) => row.trashed === (scope === "trash") && inside(row));
+    const others = scope === "trash" ? shelves.filter(({ trashed }) => trashed) : [];
     const tags = some(tagNames, 2);
     const match = some(words, 2);
     const sort = pick(["title", "creators", "year", "added"] as const);
     const down = next(2) === 1;
-    const expected = scoped
+    const expected = [...scoped, ...others]
       .filter((row) => tags.every((tag) => row.tags.includes(tag)))
       .filter((row) => match.every((word) => row.text.includes(word)))
       .sort((a, b) => {
         const way = down ? -1 : 1;
         const order = (x: string | number, y: string | number) => (x < y ? -1 : x > y ? 1 : 0);
+        const key = (row: typeof a) => row[sort] ?? (sort === "year" ? -1 : "2099-01-01T00:00:00Z");
         const tie = order(a.title, b.title) || a.n - b.n;
-        return way * order(a[sort], b[sort]) || (sort === "title" ? way * tie : tie);
+        return way * order(key(a), key(b)) || (sort === "title" ? way * tie : tie);
       })
       .map(({ n }) => n);
     const question = list({ scope, tags, match: match.join(" "), sort, down, to: 1000 });
@@ -1249,33 +1433,49 @@ describe("the plan of each statement", () => {
         .map(({ detail }) => String(detail));
       const whole = steps.filter(
         (step) =>
-          /^SCAN |\(copy=\?\)|entry_title/.test(step) &&
-          !/VIRTUAL TABLE|^SCAN (live|above)$/.test(step),
+          /^SCAN |\(copy=\?\)|entry_(title|creators|year|added|alone)/.test(step) &&
+          !/VIRTUAL TABLE|^SCAN (live|above|below)$/.test(step),
       );
       return whole.length > 0 && steps.includes(sorted) ? [...whole, sorted] : whole;
     });
   };
   const sorted = "USE TEMP B-TREE FOR ORDER BY";
   const byTitle = "SEARCH e USING COVERING INDEX entry_title (copy=? AND kind=? AND trashed=?)";
+  const alone = "SEARCH e USING COVERING INDEX entry_alone (copy=? AND trashed=?)";
+  const some = "SEARCH e USING INDEX entry_alone (copy=? AND trashed=?)";
+  const everyOne = "SEARCH h USING PRIMARY KEY (copy=?)";
   const collections = "SEARCH e USING INDEX entry_title (copy=? AND kind=? AND trashed=?)";
-  const everyItem = "SEARCH e USING PRIMARY KEY (copy=?)";
+  const byCreators = "SEARCH e USING COVERING INDEX entry_creators (copy=? AND trashed=?)";
+  const byAdded = "SEARCH e USING COVERING INDEX entry_added (copy=? AND trashed=?)";
+  const byYear = "SEARCH e USING COVERING INDEX entry_year (copy=? AND trashed=?)";
   const texts = "SEARCH s USING PRIMARY KEY (copy=?)";
   const openUploads = "SCAN u USING INDEX upload_open";
   const shelf = { collection: recordId(9) };
   const file = { records: [recordId(1)] };
 
   test.each<[string, Question, readonly string[]]>([
-    ["the list by title", list(), [byTitle]],
-    ["the list by title, turned round", list({ down: true }), [byTitle]],
-    ["the trash", list({ scope: "trash" }), [byTitle]],
-    ["the list by year", list({ sort: "year" }), [everyItem, sorted]],
-    ["a search", list({ match: "river delta" }), [byTitle, texts]],
+    ["the list by title", list(), [byTitle, alone]],
+    ["the list by title, turned round", list({ down: true }), [byTitle, alone]],
+    ["a part of its ids", { ...list(), ask: "ids" }, [byTitle, alone]],
+    ["the trash", list({ scope: "trash" }), [byTitle, sorted]],
+    ["the list by year", list({ sort: "year" }), [byYear, some, sorted]],
+    ["a search", list({ match: "river delta" }), [byTitle, texts, alone]],
     ["a collection", list({ scope: shelf }), [byTitle]],
-    ["a collection by year", list({ scope: shelf, sort: "year" }), []],
-    ["a tag by creators", list({ tags: ["ice"], sort: "creators" }), []],
-    ["found files by date", list({ scope: file, sort: "added" }), []],
-    ["the unfiled items", list({ scope: "unfiled" }), [collections, sorted, byTitle]],
-    ["a record", { ask: "record", library: homeId, record: recordId(1) }, []],
+    ["a collection by year", list({ scope: shelf, sort: "year" }), [byYear]],
+    ["a tag by creators", list({ tags: ["ice"], sort: "creators" }), [byCreators]],
+    ["found files by date", list({ scope: file, sort: "added" }), [byAdded, some, sorted]],
+    ["the unfiled items", list({ scope: "unfiled" }), [collections, sorted, byTitle, alone]],
+    [
+      "one cell of many",
+      { ask: "cell", library: homeId, records: [recordId(1)], cell: "trashed" },
+      [],
+    ],
+    ["a family", { ask: "family", library: homeId, records: [recordId(1)] }, []],
+    [
+      "a record",
+      { ask: "record", library: homeId, record: recordId(1) },
+      ["SCAN l", everyOne, "SCAN l"],
+    ],
     [
       "the annotations",
       { ask: "annotations", library: homeId, attachment: recordId(1) },

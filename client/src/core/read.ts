@@ -13,7 +13,7 @@ import {
   type Timestamp,
   type UserId,
 } from "../api/generated.ts";
-import type { Base, Seen } from "./command.ts";
+import type { Base, CellName, Seen } from "./command.ts";
 import type { Bind, Look, Notice } from "./db.ts";
 import { isHere } from "./file.ts";
 import {
@@ -38,22 +38,41 @@ export type Scope =
   | { readonly collection: RecordId }
   | { readonly records: readonly RecordId[] };
 
-export interface ListQuestion {
-  readonly ask: "list";
+interface Order {
   readonly library: LibraryId;
   readonly scope: Scope;
   readonly tags: readonly string[];
   readonly match: string;
   readonly sort: "title" | "creators" | "year" | "added";
   readonly down: boolean;
+}
+
+interface Part extends Order {
   readonly from: number;
   readonly to: number;
+}
+
+export interface ListQuestion extends Part {
+  readonly ask: "list";
 }
 
 export type Question =
   | { readonly ask: "state" }
   | { readonly ask: "libraries" }
   | ListQuestion
+  | (Part & { readonly ask: "ids" })
+  | (Order & { readonly ask: "place"; readonly record: RecordId })
+  | {
+      readonly ask: "cell";
+      readonly library: LibraryId;
+      readonly records: readonly RecordId[];
+      readonly cell: CellName;
+    }
+  | {
+      readonly ask: "family";
+      readonly library: LibraryId;
+      readonly records: readonly RecordId[];
+    }
   | { readonly ask: "record"; readonly library: LibraryId; readonly record: RecordId }
   | { readonly ask: "annotations"; readonly library: LibraryId; readonly attachment: RecordId }
   | { readonly ask: "collections"; readonly library: LibraryId }
@@ -72,11 +91,26 @@ export type Cell<V> =
 
 export interface ItemRow {
   readonly record: RecordId;
+  readonly kind: Kind;
   readonly type: ItemType | null;
   readonly title: string;
   readonly creators: string;
   readonly year: number | null;
+  readonly added: Timestamp | null;
   readonly waiting: boolean;
+}
+
+export interface CellOfRecord {
+  readonly record: RecordId;
+  readonly kind: Kind;
+  readonly cell: Cell<unknown>;
+}
+
+export interface FamilyRow {
+  readonly record: RecordId;
+  readonly kind: Kind;
+  readonly title: string;
+  readonly seen: Seen;
 }
 
 export interface ChildRow {
@@ -106,7 +140,11 @@ type RecordOf<K extends Kind> = {
   readonly unset: Base;
   readonly children: readonly ChildRow[];
   readonly seen: Seen;
-  readonly added: { readonly by: UserId | null; readonly at: Timestamp | null };
+  readonly added: {
+    readonly by: UserId | null;
+    readonly mine: boolean;
+    readonly at: Timestamp | null;
+  };
 };
 
 export type RecordAnswer = { [K in Kind]: RecordOf<K> }[Kind];
@@ -188,6 +226,10 @@ interface Answers {
   readonly state: StateAnswer;
   readonly libraries: readonly LibraryRow[];
   readonly list: { readonly total: number; readonly rows: readonly ItemRow[] };
+  readonly ids: readonly RecordId[];
+  readonly place: number | null;
+  readonly cell: readonly CellOfRecord[];
+  readonly family: readonly FamilyRow[];
   readonly record: RecordAnswer | null;
   readonly annotations: readonly AnnotationRow[];
   readonly collections: readonly CollectionRow[];
@@ -209,6 +251,7 @@ export interface Around {
 export type Orders = Map<string, Int32Array>;
 
 const warnDays = 14;
+const WORDS = 8;
 
 type Id = Uint8Array;
 
@@ -229,18 +272,22 @@ function shownCopy(look: Look, library: LibraryId): ShownCopy | undefined {
 
 type Filter = readonly [sql: string, ...bind: Bind[]];
 
+const chosen = {
+  items: "e.copy = ? and e.listed = 1 and e.kind = 'item' and e.trashed = 0",
+  alone:
+    "e.copy = ? and e.listed = 1 and e.kind in ('note', 'attachment') and e.trashed = 0 and e.parent is null",
+  trash: `e.copy = ? and e.listed = 1 and e.trashed = 1
+    and e.kind in ('item', 'note', 'attachment', 'annotation', 'collection')`,
+};
+type Among = keyof typeof chosen;
+
 function filters(
   look: Look,
   at: ShownCopy,
-  { scope, tags, match }: Pick<ListQuestion, "scope" | "tags" | "match">,
+  among: Among,
+  { scope, tags, match }: Pick<Order, "scope" | "tags" | "match">,
 ): Filter[] {
-  const found: Filter[] = [
-    [
-      "e.copy = ? and e.listed = 1 and e.kind = 'item' and e.trashed = ?",
-      at.copy,
-      scope === "trash" ? 1 : 0,
-    ],
-  ];
+  const found: Filter[] = [[chosen[among], at.copy]];
   const members = new Set(tags.map((tag) => `tag:${tag}`));
   if (scope === "unfiled") {
     const names = collections(look, at).map(({ record }) => `collection:${record}`);
@@ -283,11 +330,21 @@ function filters(
     ]);
   }
   const words = fold(match).split(/\s+/).filter(Boolean);
-  if (words.length > 0) {
+  if (words.length > 0 && among === "items") {
+    const first = words.slice(0, WORDS);
     found.push([
-      `e.record in (select s.record from search s where s.copy = ? and not exists(
+      `e.record in (select s.record from search s where s.copy = ?
+         ${first.map(() => "and instr(s.text, ?) > 0").join(" ")} and not exists(
          select 1 from json_each(?) n where instr(s.text, n.value) = 0))`,
       at.copy,
+      ...first,
+      JSON.stringify(words.slice(WORDS)),
+    ]);
+  } else if (words.length > 0) {
+    found.push([
+      `not exists(select 1 from json_each(?) n where instr(coalesce(
+         (select s.text from search s where s.copy = e.copy and s.record = e.record),
+         e.title_key), n.value) = 0)`,
       JSON.stringify(words),
     ]);
   }
@@ -297,33 +354,62 @@ function filters(
 const all = (found: readonly Filter[]) => found.map(([sql]) => sql).join(" and ");
 const bound = (found: readonly Filter[]) => found.flatMap(([, ...bind]) => bind);
 
-const orderBy: Record<ListQuestion["sort"], (way: "asc" | "desc") => string> = {
-  title: (way) => `e.title_key ${way}, e.record ${way}`,
-  creators: (way) => `e.creators_key ${way}, e.title_key, e.record`,
-  year: (way) => `e.year ${way}, e.title_key, e.record`,
-  added: (way) =>
-    `rtrim(e.added, 'Z') ${way} nulls ${way === "asc" ? "last" : "first"}, e.title_key, e.record`,
+const keys: Record<Order["sort"], string> = {
+  title: "e.title_key",
+  creators: "e.creators_key",
+  year: "e.year",
+  added: "e.added",
 };
 
-function list(look: Look, at: ShownCopy, question: ListQuestion, orders: Orders): Answers["list"] {
-  const { from, to, ...rest } = question;
-  const key = JSON.stringify([at.copy, rest]);
-  const known = orders.get(key);
-  const found = known === undefined ? filters(look, at, question) : [];
-  const order =
-    known ??
-    look.numbers(
-      `select e.record from entry e
-       ${question.sort === "title" ? "indexed by entry_title" : "not indexed"}
-       where ${all(found)} order by ${orderBy[question.sort](question.down ? "desc" : "asc")}`,
-      ...bound(found),
-    );
-  orders.delete(key);
-  orders.set(key, order);
+function orderBy({ sort, down }: Order): string {
+  const way = down ? "desc" : "asc";
+  const nulls = sort === "added" ? (down ? "nulls first" : "nulls last") : "";
+  return sort === "title" ? `2 ${way}, 1 ${way}` : `2 ${way} ${nulls}, 3, 1`;
+}
 
-  const window = order.slice(from, to);
+function compute(look: Look, at: ShownCopy, question: Order): Int32Array {
+  const { scope, sort, tags } = question;
+  const isShelf = typeof scope === "object" && "collection" in scope;
+  const parts: Among[] =
+    scope === "trash" ? ["trash"] : isShelf || tags.length > 0 ? ["items"] : ["items", "alone"];
+  const index = { items: `entry_${sort}`, alone: "entry_alone", trash: "entry_title" };
+  const found = parts.map((among) => ({ among, where: filters(look, at, among, question) }));
+  return look.numbers(
+    `${found
+      .map(
+        ({
+          among,
+          where,
+        }) => `select e.record, ${keys[sort]}${sort === "title" ? "" : ", e.title_key"}
+         from entry e indexed by ${index[among]} where ${all(where)}`,
+      )
+      .join(" union all ")} order by ${orderBy(question)}`,
+    ...found.flatMap(({ where }) => bound(where)),
+  );
+}
+
+interface Ordered {
+  readonly records: Int32Array;
+  readonly isKnown: boolean;
+  forget(): void;
+}
+
+function ordered(look: Look, at: ShownCopy, question: Order, orders: Orders): Ordered {
+  const { scope, tags, match, sort, down } = question;
+  const key = JSON.stringify([at.copy, scope, tags, match, sort, down]);
+  const known = orders.get(key);
+  const records = known ?? compute(look, at, question);
+  orders.delete(key);
+  orders.set(key, records);
+  return { records, isKnown: known !== undefined, forget: () => orders.delete(key) };
+}
+
+function list(look: Look, at: ShownCopy, question: ListQuestion, orders: Orders): Answers["list"] {
+  const { records, isKnown, forget } = ordered(look, at, question, orders);
+  const window = records.slice(question.from, question.to);
   const rows = look.all<Omit<ItemRow, "record" | "waiting"> & { uid: Id; waiting: number }>(
-    `select r.uid, e.type, coalesce(e.title, '') as title, coalesce(e.creators, '') as creators, e.year,
+    `select r.uid, e.kind, e.type, coalesce(e.title, '') as title,
+       coalesce(e.creators, '') as creators, e.year, e.added,
        exists(select 1 from write w cross join edit d on d.seq = w.edit
          where w.record = e.record and d.state = 'waiting') as waiting
      from json_each(?) n cross join entry e on e.copy = ? and e.record = n.value
@@ -331,18 +417,105 @@ function list(look: Look, at: ShownCopy, question: ListQuestion, orders: Orders)
     JSON.stringify([...window]),
     at.copy,
   );
-  if (known !== undefined && rows.length < window.length) {
-    orders.delete(key);
+  if (isKnown && rows.length < window.length) {
+    forget();
     return list(look, at, question, orders);
   }
   return {
-    total: order.length,
+    total: records.length,
     rows: rows.map(({ uid, waiting, ...row }) => ({
       record: uuid(uid),
       ...row,
       waiting: waiting === 1,
     })),
   };
+}
+
+function dashed(digits: string, from: number): RecordId {
+  const cuts = [0, 8, 12, 16, 20, 32].map((cut) => from + cut);
+  return cuts
+    .slice(1)
+    .map((cut, at) => digits.slice(cuts[at], cut))
+    .join("-") as RecordId;
+}
+
+function ids(look: Look, records: Int32Array): RecordId[] {
+  const { digits } = look.one<{ digits: string | null }>(
+    `select group_concat(lower(hex(r.uid)), '') as digits
+     from json_each(?) n cross join record r on r.id = n.value`,
+    JSON.stringify([...records]),
+  ) ?? { digits: null };
+  return Array.from({ length: records.length }, (_, at) => dashed(digits ?? "", at * 32));
+}
+
+function place(look: Look, at: ShownCopy, id: RecordId, records: Int32Array): number | null {
+  const row = look.one<{ id: LocalRecord }>(
+    "select id from record where library = ? and uid = ?",
+    at.library,
+    bytes(id),
+  );
+  const index = row === undefined ? -1 : records.indexOf(row.id);
+  return index === -1 ? null : index;
+}
+
+interface Named {
+  readonly uid: Id;
+  readonly local: LocalRecord;
+}
+
+function cellOfMany(
+  look: Look,
+  at: ShownCopy,
+  records: readonly RecordId[],
+  name: CellName,
+): CellOfRecord[] {
+  return look
+    .all<Named & { kind: Kind }>(
+      `select r.uid, r.id as local, e.kind from json_each(?) n
+         cross join record r on r.library = ? and r.uid = unhex(n.value, '-')
+         cross join entry e on e.copy = ? and e.record = r.id order by n.key`,
+      JSON.stringify(records),
+      at.library,
+      at.copy,
+    )
+    .map(({ uid, local, kind }) => ({
+      record: uuid(uid),
+      kind,
+      cell: cellsOf(look, at, local).cell(name),
+    }));
+}
+
+function family(look: Look, at: ShownCopy, records: readonly RecordId[]): FamilyRow[] {
+  const rows = look.all<Named & { parent: LocalRecord | null; kind: Kind; title: string }>(
+    `with recursive below(record) as (
+       select r.id from json_each(?) n
+         cross join record r on r.library = ? and r.uid = unhex(n.value, '-')
+       union select e.record from below
+         cross join entry e indexed by entry_parent on e.copy = ? and e.parent = below.record)
+     select r.uid, r.id as local, e.parent, e.kind, coalesce(e.title, '') as title
+     from below cross join entry e on e.copy = ? and e.record = below.record
+       cross join record r on r.id = e.record`,
+    JSON.stringify(records),
+    at.library,
+    at.copy,
+    at.copy,
+  );
+  const children = Map.groupBy(rows, ({ parent }) => parent);
+  const left = new Set(rows);
+  const deepestFirst: typeof rows = [];
+  const visit = (row: (typeof rows)[number]) => {
+    if (left.delete(row)) {
+      children.get(row.local)?.forEach(visit);
+      deepestFirst.push(row);
+    }
+  };
+  rows.forEach(visit);
+  return deepestFirst.map(({ uid, local, kind, title }) => ({
+    record: uuid(uid),
+    kind,
+    title,
+    seen: cellsOf(look, at, local).seen,
+  }));
 }
 
 interface CellsOf {
@@ -439,14 +612,26 @@ function onDevice(
   };
 }
 
+const guessedAccount = `coalesce(
+  (select h.account from library l cross join entry h on h.copy = l.shown
+    where l.kind = 'personal' and h.account is not null limit 1),
+  (select c.account from library l
+    cross join edit d indexed by edit_state on d.library = l.id and d.state = 'applied'
+    cross join cell c on c.copy = l.shown and c.record = d.record and c.version = d.id limit 1))`;
+const ownAccount = `iif(exists(select 1 from meta where key = 'account'),
+  (select a.id from meta m cross join account a on a.uid = m.value where m.key = 'account'),
+  ${guessedAccount})`;
+
 function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
   const row = look.one<{
     local: LocalRecord;
     kind: string;
     account: Id | null;
+    mine: number;
     added: Timestamp | null;
   }>(
-    `select r.id as local, e.kind, a.uid as account, e.added
+    `select r.id as local, e.kind, a.uid as account, e.added,
+       e.account is null or e.account is ${ownAccount} as mine
      from record r cross join entry e on e.copy = ? and e.record = r.id
        left join account a on a.id = e.account
      where r.library = ? and r.uid = ?`,
@@ -519,18 +704,13 @@ function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
         trashed: trashed === 1,
       })),
     seen,
-    added: { by: row.account && uuid<UserId>(row.account), at: row.added },
+    added: {
+      by: row.account && uuid<UserId>(row.account),
+      mine: row.mine === 1,
+      at: row.added,
+    },
   } as RecordAnswer;
 }
-
-const guessedAccount = `coalesce(
-  (select h.account from library l cross join entry h on h.copy = l.shown
-    where l.kind = 'personal' and h.account is not null limit 1),
-  (select c.account from library l cross join edit d on d.library = l.id and d.state = 'applied'
-    cross join cell c on c.copy = l.shown and c.record = d.record and c.version = d.id limit 1))`;
-const ownAccount = `iif(exists(select 1 from meta where key = 'account'),
-  (select a.id from meta m cross join account a on a.uid = m.value where m.key = 'account'),
-  ${guessedAccount})`;
 
 function annotations(look: Look, at: ShownCopy, attachment: RecordId): AnnotationRow[] {
   const rows = look.all<{
@@ -604,11 +784,14 @@ function collections(look: Look, at: ShownCopy): CollectionRow[] {
 }
 
 function tags(look: Look, at: ShownCopy, scope: Scope): TagRow[] {
-  const found = filters(look, at, { scope, tags: [], match: "" });
+  const isAll = scope === "all";
+  const among = isAll || scope === "trash" ? "trash" : "items";
+  const found = filters(look, at, among, { scope, tags: [], match: "" });
   const rows = look.all<{ tag: string; items: number }>(
     `select substr(m.name, 5) as tag, count(*) as items from member m
      where m.copy = ? and m.name >= 'tag:' and m.name < 'tag;'
-       and m.record in (select e.record from entry e indexed by entry_title where ${all(found)})
+       and m.record ${isAll ? "not" : ""} in (
+         select e.record from entry e indexed by entry_title where ${all(found)})
      group by m.name`,
     at.copy,
     ...bound(found),
@@ -771,6 +954,18 @@ function answered(look: Look, question: Question, orders: Orders, around: Around
   switch (question.ask) {
     case "list":
       return at === undefined ? { total: 0, rows: [] } : list(look, at, question, orders);
+    case "ids":
+      return at === undefined
+        ? []
+        : ids(look, ordered(look, at, question, orders).records.slice(question.from, question.to));
+    case "place":
+      return at === undefined
+        ? null
+        : place(look, at, question.record, ordered(look, at, question, orders).records);
+    case "cell":
+      return at === undefined ? [] : cellOfMany(look, at, question.records, question.cell);
+    case "family":
+      return at === undefined ? [] : family(look, at, question.records);
     case "record":
       return at === undefined ? null : record(look, at, question.record);
     case "annotations":

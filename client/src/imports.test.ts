@@ -78,7 +78,7 @@ const screens = [
   "react",
   "react-dom",
 ];
-const isScreen = (module: string) => /^(frame|reader|ui)\//.test(module);
+const isScreen = (module: string) => /^(frame|library|reader|ui)\//.test(module);
 
 interface Import {
   readonly from: string;
@@ -141,6 +141,41 @@ const modules = Object.entries(sources).map(
   ([path, source]) => [path.slice(2).replace(/\.tsx?$/, ""), source] as const,
 );
 
+function cyclesOf(graph: ReadonlyMap<string, readonly string[]>): string[] {
+  const reached = (start: string) => {
+    const before = new Map<string, string>();
+    const queue = [start];
+    for (const module of queue) {
+      for (const next of graph.get(module) ?? []) {
+        if (!before.has(next)) {
+          before.set(next, module);
+          queue.push(next);
+        }
+      }
+    }
+    return before;
+  };
+  const named = new Set<string>();
+  const cycles: string[] = [];
+  for (const start of [...graph.keys()].sort()) {
+    const before = reached(start);
+    if (named.has(start) || !before.has(start)) {
+      continue;
+    }
+    const path = [start];
+    for (let at = before.get(start); at !== undefined && at !== start; at = before.get(at)) {
+      path.unshift(at);
+    }
+    for (const module of before.keys()) {
+      if (reached(module).has(start)) {
+        named.add(module);
+      }
+    }
+    cycles.push([start, ...path].join(" -> "));
+  }
+  return cycles;
+}
+
 test.each(modules)("%s imports what its row allows", (module, source) => {
   expect(layer(module) === "screen" || module in allowed).toBe(true);
   expect(wrong(module, source)).toEqual([]);
@@ -168,6 +203,26 @@ test("a wrong import is found", () => {
   expect(wrong("host/tab", 'import { texts } from "../frame/texts.ts";')).toHaveLength(1);
   expect(wrong("sw/sw", 'import type { Client } from "../host/tab.ts";')).toHaveLength(1);
   expect(wrong("api/call", 'import type { Db } from "../core/db.ts";')).toHaveLength(1);
+});
+
+test("no module is in a cycle of imports", () => {
+  const graph = (rows: readonly (readonly [string, string])[]) =>
+    new Map(
+      rows.map(([module, source]) => [
+        module,
+        importsOf(module, source).flatMap(({ from, code }) => (code ? [from] : [])),
+      ]),
+    );
+  const made = graph([
+    ["core/a", 'import { b } from "./b.ts";\nimport type { F } from "./f.ts";'],
+    ["core/b", 'import { c } from "./c.ts";\nimport { d } from "./d.ts";'],
+    ["core/c", 'import { a } from "./a.ts";\nimport { sha256 } from "@noble/hashes/sha2.js";'],
+    ["core/d", 'const d = await import("./d.ts");'],
+    ["core/e", 'import { a } from "./a.ts";\nimport { b } from "./b.ts";'],
+    ["core/f", 'import { type A, a } from "./a.ts";'],
+  ]);
+  expect(cyclesOf(made)).toEqual(["core/a -> core/b -> core/c -> core/a", "core/d -> core/d"]);
+  expect(cyclesOf(graph(modules))).toEqual([]);
 });
 
 test("no module of the client sends a password", () => {
