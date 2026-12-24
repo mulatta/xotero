@@ -11,7 +11,7 @@ import {
 import type { Base, Drafted, Many, Seen } from "../src/core/command.ts";
 import { begin, sweep } from "../src/core/copy.ts";
 import { type Db, type Look, openDb } from "../src/core/db.ts";
-import { type StoredBytes, takeUnneeded } from "../src/core/file.ts";
+import { findUnneeded, forget, type StoredBytes } from "../src/core/file.ts";
 import {
   type CopyId,
   type EpochRank,
@@ -1156,10 +1156,11 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
   };
 
   const cleanDisk = (device: Device) => {
-    const gone = risked(device, () => device.db.change((tx) => takeUnneeded(tx)))?.value ?? [];
+    const gone = risked(device, () => device.db.change((tx) => findUnneeded(tx)))?.value ?? [];
     for (const sha256 of gone) {
       device.disk.delete(sha256);
     }
+    risked(device, () => device.db.change((tx) => forget(tx, gone)));
   };
 
   const dismissFile = (device: Device) => {

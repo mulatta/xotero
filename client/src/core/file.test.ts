@@ -4,12 +4,12 @@ import { copy, group, library, record } from "../../test/rows.ts";
 import type { Sha256 } from "../api/generated.ts";
 import { type Db, openDb } from "./db.ts";
 import {
+  findUnneeded,
   forget,
   isHere,
   oldestOpened,
   type StoredBytes,
   store,
-  takeUnneeded,
   unpin,
   use,
 } from "./file.ts";
@@ -50,18 +50,20 @@ const choose = (n: number, state = "waiting") =>
       state === "stopped" ? "denied" : null,
     );
   });
-const unneeded = () => db.change((tx) => takeUnneeded(tx)).value;
+const unneeded = () => db.change((tx) => findUnneeded(tx)).value;
 const has = (n: number) => db.look((look) => ({ is: isHere(look, digest(n)) })).is;
 const oldest = (size: number) => db.look((look) => ({ is: oldestOpened(look, size) })).is;
 
 describe("bytes that nothing needs", () => {
-  test("are named once, and the needed ones never", () => {
+  test("are named until they are forgotten, and the needed ones never", () => {
     db.change((tx) => store(tx, { sha256: digest(1), size: 10 } as StoredBytes));
     open(2);
     open(3, { pinned: true });
     choose(4);
     choose(5, "stopped");
     expect(unneeded()).toEqual([digest(1)]);
+    expect([1, 2, 3, 4, 5].map(has)).toEqual([true, true, true, true, true]);
+    db.change((tx) => forget(tx, findUnneeded(tx)));
     expect(unneeded()).toEqual([]);
     expect([1, 2, 3, 4, 5].map(has)).toEqual([false, true, true, true, true]);
   });

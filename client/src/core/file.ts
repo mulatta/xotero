@@ -52,17 +52,19 @@ export function unpin(tx: Tx, library: LocalLibrary, attachment: LocalRecord): v
   tx.touch(attachment);
 }
 
-export function takeUnneeded(tx: Tx): Sha256[] {
+export function findUnneeded(tx: Tx): Sha256[] {
   tx.run(
     `delete from file_use where exists(
        select 1 from library l cross join cell c on c.copy = l.shown
        where l.id = file_use.library and c.record = file_use.attachment
          and c.name = 'purged' and c.value = 'true')`,
   );
-  const unneeded = `not ${uploading} and sha256 not in (select sha256 from file_use)`;
-  const found = tx.all<Digest>(`select sha256 from file where ${unneeded}`);
-  tx.run(`delete from file where ${unneeded}`);
-  return digests(found);
+  return digests(
+    tx.all<Digest>(
+      `select sha256 from file
+       where not ${uploading} and sha256 not in (select sha256 from file_use)`,
+    ),
+  );
 }
 
 export function oldestOpened(look: Look, size: number): Sha256[] {

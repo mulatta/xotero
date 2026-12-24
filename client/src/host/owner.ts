@@ -16,11 +16,11 @@ import type { Base, Drafted, Many } from "../core/command.ts";
 import { sweep } from "../core/copy.ts";
 import { type Committed, type Life, type Look, type Notice, openDb } from "../core/db.ts";
 import {
+  findUnneeded,
   forget,
   isHere,
   oldestOpened,
   type StoredBytes,
-  takeUnneeded,
   unpin,
   use,
 } from "../core/file.ts";
@@ -567,14 +567,18 @@ function own(place: Place, setting: Setting): Owner {
     if (isDone()) {
       return;
     }
-    const taken = db.change((tx) => takeUnneeded(tx)).value;
+    const unneeded = db.change((tx) => findUnneeded(tx)).value;
     const strays = db.look((look) => names.filter((name) => !isHere(look, name)));
-    for (const sha256 of new Set([...taken, ...strays])) {
+    for (const sha256 of new Set([...unneeded, ...strays])) {
       if (isDone()) {
         return;
       }
       await place.bytes.drop(sha256);
     }
+    if (isDone()) {
+      return;
+    }
+    db.change((tx) => forget(tx, unneeded));
     hasStrays = false;
   };
   const writing = async <T>(work: () => Promise<T>): Promise<T> => {
