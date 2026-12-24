@@ -81,6 +81,8 @@ starts before 1109, except 1111, 1116 and 1120.
 | 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate, and every [condition of the acceptance](ROADMAP.md#conditions-of-the-acceptance) that is due before alpha is closed |
 | 1403 | Compare S3 clients, SQLx 0.9 | 1110 | Decided from measurements |
 
+1403 is done. [GATE.md](GATE.md#1403-the-s3-client-and-sqlx-09) has the measurements and both decisions.
+
 ## Beta
 
 | Task | Work | Needs |

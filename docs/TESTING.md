@@ -288,7 +288,8 @@ The test files under `integration/tests/` cover these API areas:
   policy in the schema
 - `bucket_contract.rs`: what the pinned RustFS does with a signed form that
   names a SHA-256, the code and text of its answer to a refused form, and
-  its refusal of an empty file
+  its refusal of an empty file. The tests sign these forms with their own code
+  and not with the code of the server
 - `harness.rs`: the health probes, a database owner without superuser who
   creates the extension `btree_gin`, a role that may not create it, the
   extension that a superuser created before the baseline, and a saturated

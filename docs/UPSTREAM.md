@@ -8,12 +8,10 @@ reports together.
 
 | Component | Defect and impact | Evidence and status |
 | --- | --- | --- |
-| rust-s3 | Multipart listing uses form-style `+` for spaces in request query values. Signed RustFS listings can fail for these inputs. | [PR #488](https://github.com/durch/rust-s3/pull/488) is open and reports a RustFS failure. The [reviewed default branch](https://github.com/durch/rust-s3/tree/e4200619) still uses this encoding. xotero did not rerun the report during this source review. |
 | RustFS | A signed POST whose form fails a policy condition is answered `403 InvalidAccessKeyId`, the answer for an unknown access key. The upload is refused, but the answer does not say which input to correct. | The [bucket test](../integration/tests/bucket_contract.rs) pins it at [8bca554](https://github.com/rustfs/rustfs/tree/8bca554a3ffd842911ba0db1299803d9a63908fc) for a missing and a changed `x-amz-checksum-sha256` field. To report. Not patched, see [below](#answers-of-rustfs-to-a-refused-form). |
 | RustFS | A signed POST whose bytes differ from its `x-amz-checksum-sha256` field is answered `400 BadDigest` with a text about `Content-Md5`, a field the form does not carry. The upload is refused and the code is right. | The same test pins it at the same revision. To report. Not patched, see [below](#answers-of-rustfs-to-a-refused-form). |
 | RustFS | A signed POST whose file has no bytes is answered `400 UnexpectedContent`, and nothing is stored. S3 stores an empty object. xotero therefore takes no empty file: a request for an upload with the size 0 is `400`. | The same test pins it at the same revision. A search of the issues of rustfs and of its gateway for the code and for an empty POST found no report. The cause was not traced in the source. To report. |
 | PostgreSQL | The default parser of the text search takes time that grows with the square of a run of words joined by `_`, or by `-` and `.` in turn. `to_tsvector('simple', …)` took 22 seconds for 64 KiB of `a_b_c` in PostgreSQL 16.15. xotero therefore ends the statement that indexes the text of a file after 5 seconds and answers `422`. | [GATE.md](GATE.md#words-joined-by-underscores) has the measurement. Two reports of 2009 concern the same parser: [BUG #4697](https://www.postgresql.org/message-id/49B1965A.30705@enterprisedb.com) for a text with many `@`, and [a patch](https://www.postgresql.org/message-id/200911081700.53726.andres@anarazel.de) for a text with many URLs or addresses. One search of the mailing lists found no report for `_`. The cause was not traced in the source. To report. |
-| sqlx | A future that is dropped while `BEGIN` waits for its answer leaves the transaction open, and the pool hands the connection to the next request. That request got `500`, because PostgreSQL refuses `SET TRANSACTION` after a query. xotero closes such a connection. | A [test](../integration/tests/memory.rs) holds the `BEGIN` back and fails with sqlx 0.8.6 without the fix in xotero. [PR #4394](https://github.com/launchbadge/sqlx/pull/4394) fixes it in 0.9.1, by the source. Drop the workaround in `store/handle.rs` with that update. |
 
 ## xotero compatibility findings
 
@@ -82,20 +80,3 @@ xotero does not patch them, for three reasons.
 The tests of the bucket contract whose names end in `is_answered_as_…` pin both
 answers. They fail when a new pin answers differently. Then change the tests to
 the new answers and remove the rows above.
-
-### Multipart list query encoding
-
-The [pinned rust-s3 0.38.0 request builder](https://github.com/durch/rust-s3/blob/v0.38.0/s3/src/request/request_trait.rs)
-can emit `+` for spaces in multipart listing query parameters. xotero's
-[Nix patch](../nix/patches/rust-s3-multipart-query-space.patch) emits `%20` for
-spaces and preserves `%2B` for literal plus signs. Direct Cargo builds do not
-apply that patch.
-
-The [0.39.0 source](https://github.com/durch/rust-s3/tree/60a616cf) normalizes
-the canonical query for signing but does not change the multipart request URL.
-The [reviewed default branch](https://github.com/durch/rust-s3/tree/e4200619)
-also retains the URL behavior. [PR #488](https://github.com/durch/rust-s3/pull/488)
-is open and is not a released fix. These are source findings; this review did
-not replay the requests against RustFS. Retire the patch only after a released
-fix passes the same signed multipart listing against real RustFS in both Nix
-and direct Cargo builds.

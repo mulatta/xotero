@@ -303,7 +303,7 @@ accepted.
 | Upload policy lifetime and body time | Kept as task 1207 |
 | Rewriting the upload and isolation checks | Replaced by tasks 1114 and 1117 |
 | RustFS answers a refused form with a wrong error | Kept as task 1116 |
-| The rust-s3 patch for signed listings | Kept in task 1110 until a released version passes |
+| The rust-s3 patch for signed listings | Dropped in task 1403 with the crate |
 | Item validation after the dataserver, its open details | Dropped. ADR 1003 |
 | Alpha readiness of the data API, Web Library and operations | Replaced by the alpha criteria above |
 | Federated login, linking, accounts without a password, other providers | Kept for beta, task 1501 |
@@ -322,7 +322,7 @@ accepted.
 | Quint Connect | Replaced by replaying model traces, task 1113 |
 | Waiting for a translation slot | Kept in task 1115 |
 | Recovery across schema versions, key rotation, key audit | Kept for beta, tasks 1503 and 1506 |
-| Comparing S3 clients, SQLx 0.9 | Kept as task 1403 |
+| Comparing S3 clients, SQLx 0.9 | Done in task 1403 |
 | A storage trait | Dropped. There is one implementation |
 | WebAssembly for shared logic, gRPC | Decided in ADR 1001 |
 | Evaluating a Zotero MCP adapter | Dropped. It speaks the old API |

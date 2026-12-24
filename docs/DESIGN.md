@@ -46,6 +46,7 @@ has signed in from the login lock.
 | `xotero/src/http/`    | the table of routes, middleware, the write queue, headers, path checks |
 | `xotero/src/handlers/` | one module per API family                               |
 | `xotero/src/store/`   | store facade and one module per persistence domain       |
+| `xotero/src/s3.rs`    | the requests to the bucket and their signatures          |
 | `xotero/src/sync/`    | commands, their decision and the page of changes         |
 | `xotero/src/translation/` | the checked identifier, the mapping from Zotero's names and the client of the translation processes |
 | `xotero/src/contract.rs` | the generator of the client's types and the tests that tie them to the parser |
@@ -869,6 +870,24 @@ write-ahead log.
 [GATE.md](GATE.md#the-index-on-the-library-and-the-words) holds the
 figures.
 
+### Requests to the bucket
+
+`xotero/src/s3/sign.rs` signs everything with AWS signature version 4, and
+`xotero/src/s3.rs` sends the requests with reqwest. Two things carry a signature:
+
+- A URL, for a method, a key, a query and the headers that the request has to
+  send. The server uses such URLs itself for its `HEAD`, its listings, the mark
+  and the abort of a multipart upload. A client gets one for a download, and the
+  collector sends one for a delete.
+- The policy of an upload form.
+
+A URL that the server uses at once is valid for 15 minutes, so that the clock of
+the bucket may be wrong by as much. A URL with its signature works for anyone who
+reads it, so an error of the bucket is logged without its URL, and a redirect of
+the bucket is followed without a `Referer`.
+[GATE.md](GATE.md#1403-the-s3-client-and-sqlx-09) compares this with the crates
+that could do it.
+
 ### What xotero asks of a bucket
 
 Only the pinned RustFS is tested. Another S3 server can hold the files if
@@ -879,6 +898,7 @@ it does all of this:
 | Signs a POST policy with `key`, `content-length-range` with one value for both ends, `x-amz-checksum-sha256` and `success_action_status` | Refuse a form whose key, size or checksum field differs from the policy, and a form without the checksum field |
 | Lets the client post the bytes | Compute the SHA-256 of the bytes, refuse bytes that differ from the field, and store nothing when it refuses |
 | Lets a post begin until the policy expires | Refuse a post that begins later, and finish one that began in time |
+| Signs the URL of each of its own requests | Accept a signature of version 4 in the query, also for a listing and a `PUT` |
 | Sends `HEAD` with `x-amz-checksum-mode: ENABLED` | Answer with `Content-Length` and `x-amz-checksum-sha256` of the stored object |
 | Signs a `GET` URL with `response-content-disposition`, `response-content-type` and `response-cache-control` | Send these three headers as signed, and serve ranges |
 | Signs a `DELETE` URL for 10 seconds | Refuse it after that, finish an accepted delete within 35 seconds, and answer `NoSuchKey` or success for a key that is gone |
@@ -1301,7 +1321,7 @@ NixOS module option.
 | Read or write of the mark in the bucket | 5 s, then a warning and another try | Fixed |
 | `/health/ready` runs `SELECT 1` and a one-key bucket listing, answered with 503 | 2 s for both | Fixed |
 | Password hashing and verification at once | One for each available CPU, waited for 2 s, then 503 with `Retry-After: 2` | Fixed |
-| Each object storage HTTP request | 60 s rust-s3 default. A retry-safe command retries once after 1 s, about 121 s in all | Fixed |
+| Each object storage HTTP request | 60 s. A `HEAD`, a read or a listing that got no answer goes out once more after 1 s, about 121 s in all | Fixed |
 | A connection whose socket accepts no response bytes, then closed with a warning | 300 s | `XOTERO_SEND_STALL_TIMEOUT_SECONDS` (`sendStallTimeoutSeconds`) |
 | A connection that has not taken its whole response while a request waits for [memory](#memory), then closed with a warning | A third of the acquire timeout | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | gzip request body decoders | 4 slots, waited for without a deadline | Fixed |
@@ -1343,9 +1363,10 @@ on the startup connection, or in `init`,
 pool defaults, not the server pool settings.
 
 A request can be cancelled while its transaction opens, before PostgreSQL has
-answered `BEGIN`. xotero closes that connection and does not put it back into
-the pool, because the [driver](UPSTREAM.md#upstream-bugs) would leave the
-transaction open for the next request.
+answered `BEGIN`. sqlx then sends a `ROLLBACK` before the connection does
+anything else, so the next request does not land in the open transaction. The
+connection keeps its place in the pool until PostgreSQL answers, and this wait
+has no deadline. The same holds for a `COMMIT`.
 
 ## Memory
 

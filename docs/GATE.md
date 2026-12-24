@@ -4,7 +4,8 @@ This file records what the tasks of the [gate](ROADMAP.md#gate-prototype) measur
 prototypes ran on generated data and are not in the repository. A figure with a range comes
 from three runs unless the text says otherwise. Task 1113 ran two rows again on the code of
 the server, and [its section](#1113-the-code-of-the-server) holds those results. Task 1118
-measured the [memory](#1118-the-memory-of-the-server) again on that code.
+measured the [memory](#1118-the-memory-of-the-server) again on that code, and task 1403
+compared [two of its crates](#1403-the-s3-client-and-sqlx-09).
 
 Two kinds of device were used. The workstation is a Linux machine with many cores, and its
 browsers ran without a window. The laptop has an Apple Silicon processor and 16 GB of memory.
@@ -988,3 +989,93 @@ its answers come from the internet.
 - Clients on another machine. A client that read slowly was measured alone and with twelve
   connections of one account.
 - Another allocator, and a system other than Linux with glibc.
+
+## 1403: the S3 client and SQLx 0.9
+
+Task 1403 decided two crates apart from each other. The server now signs its own requests to
+the bucket and uses no S3 crate, and it uses sqlx 0.9.1. Each figure is the median of the runs
+with their range. "Before" is the server as it was, with rust-s3 0.38.0 and sqlx 0.8.6. The
+packaged binaries ran on the shared workstation. Other work loaded it, so a time of a request
+counts only when the load was at most 24 on 48 processors before and after its run. Sizes of memory and
+the processor time of a build were taken under any load.
+
+### The S3 client
+
+The server sends or signs these operations: the policy of a form, a `GET` URL with three response
+headers, a `DELETE` URL, `HEAD` with the stored checksum, `GET` and `PUT` of the mark,
+`ListObjectsV2`, `ListMultipartUploads` and `AbortMultipartUpload`.
+
+| | rust-s3 0.38.0 with the patch | rust-s3 0.39.1 without it | rusty-s3 0.12.0 | Own signer |
+| --- | --- | --- | --- | --- |
+| Integration tests against the pinned RustFS | All pass | All pass | All pass | All pass |
+| What it lacks | `%20` for a space in one listing | The same | The policy of a form and the listing of uploads | Nothing that the server uses |
+| Exceptions for licenses | MPL-2.0 and CC0-1.0 | The same | BSD-2-Clause | None |
+| Crates in the lock file | 310 | 310 | 283 | 275 |
+| Crates in the binary on Linux | 208 | 208 | 196 | 191 |
+| Lines of ours without tests, `s3.rs` and `s3/sign.rs` | 523 | 523 | 736 | 771 |
+| Size of the binary | 15.40 MB | 15.40 MB | 14.31 MB | 13.98 MB |
+| Processor time of a release build from nothing, 5 runs | 547 s, 499 to 588 | 526 s, 484 to 566 | 513 s, 463 to 563 | 473 s, 445 to 574 |
+| Resident memory of the idle server, 7 runs | 11.8 MiB, 11.5 to 12.0 | 11.7 MiB, 11.7 to 11.8 | 11.5 MiB, 11.4 to 11.8 | 11.2 MiB, 11.1 to 11.4 |
+
+The own signer won because the crates give little that the server still needs. Both ways without
+rust-s3 need the same code for sending, for the listings and for the form. rusty-s3 then replaces 35 lines, the
+signature of a URL, and brings 8 crates. rust-s3 brings 35 crates, and one of them asks for the
+license MPL-2.0. A newer release of it changes nothing here: the server lists uploads by keys
+of hexadecimal digits, so the space that the patch encodes no longer occurs.
+
+[`s3/sign.rs`](../xotero/src/s3/sign.rs) has 158 lines without its tests. The tests hold the two
+signatures that AWS publishes, for a [URL](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-query-string-auth.html)
+and for a [form](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-post-example.html). The
+tests of the [bucket contract](TESTING.md#testing-another-bucket) sign with separate code. Reading ruled
+out two other crates, because neither signs a form: object_store 0.14.3, and the SDK of AWS, where the
+[request for it](https://github.com/awslabs/aws-sdk-rust/issues/863) is open. The build took 44 to 48
+seconds on the clock for every column, so the crates hardly change how long a person waits.
+
+### SQLx 0.9
+
+0.9.1 was released on 2026-11-18. Three things changed for the server.
+
+- A `BEGIN` that a cancelled request leaves behind is rolled back by sqlx
+  ([PR #4394](https://github.com/launchbadge/sqlx/pull/4394)), so the server no longer closes such a
+  connection. The [test](../integration/tests/memory.rs) that holds a `BEGIN` back fails with 0.8.6
+  without that workaround and passes with 0.9.1.
+- The future of `pool.acquire()` grew from 960 to 8,128 bytes in a release build, because sqlx
+  [no longer puts](https://github.com/launchbadge/sqlx/pull/3525) the part that opens a connection
+  on the heap. Every request held it while it waited. A thousand waiting requests took the server to
+  60.2 to 60.6 MiB in three runs, above its share of 48, where 0.8.6 took 46.4. The server
+  now puts that future on the heap itself, and only while it asks the pool for a connection.
+- A query takes only a constant text or one that the code marks with `AssertSqlSafe`. The server
+  marks 25 texts that it builds from its own constants.
+
+The trait that begins and ends a transaction without a borrow is no longer part of `sqlx`. The server takes it
+from `sqlx-core`, which does not promise a stable interface, so `Cargo.toml` pins both crates to
+one exact version. The lock file loses 27 crates and the binary grows by 0.65 MB. The idle server takes 12.4 MiB,
+12.2 to 12.6 in 7 runs, where it took 11.8 before. Together with the own signer the
+lock file has 248 crates, 62 fewer than before, the binary 14.54 MB, and the idle server takes 11.7 MiB, 11.5 to 11.9.
+
+### Both together
+
+The [tool of task 1113](#time-of-a-request-and-of-a-page) measured the servers right after each
+other on one database, in a turning order. PostgreSQL did not wait for the disk. The search ran on a thousand texts of
+6,000 words. A figure is in milliseconds.
+
+| Figure | Runs for each side | Before | sqlx 0.9.1 alone | Both |
+| --- | --- | --- | --- | --- |
+| 95th percentile of a request of 100 commands, one client | 16, 15 and 17 in two sessions | 6.8, 5.8 to 12.3 | 7.1, 4.9 to 9.1 | 7.3, 6.0 to 8.7 |
+| The same with four clients on one library | 7, 7 and 6 | 25.8, 23.3 to 27.4 | 24.8, 23.6 to 27.9 | 25.4, 24.3 to 28.6 |
+| 95th percentile of a page of changes, all pages of the library | 7, 6 and 7 | 9.0, 7.5 to 9.7 | 8.9, 8.3 to 9.8 | 9.0, 8.0 to 11.6 |
+| 95th percentile of a search for a word that every text has | 8 | 1.8, 1.6 to 2.5 | 1.8, 1.6 to 2.0 | 1.7, 1.6 to 2.1 |
+| 95th percentile of a search for a word that one text has | 8 | 0.7, 0.6 to 1.3 | 0.7, 0.6 to 1.0 | 0.7, 0.6 to 0.9 |
+
+The figures are equal within their ranges. PostgreSQL bounds the requests for commands, and the
+processor time of the server bounds the page. With one client the pairs put both changes 4 percent above the
+server before. The server with the own signer alone, which changes nothing on the way of a
+command, was 4 percent above it too in six runs. So these runs cannot tell such a difference from chance, and a cost of
+sqlx 0.9.1 below 0.3 ms for a request would not show.
+
+The worst requests of [task 1118](#the-worst-request-of-each-kind) take the same memory in five
+pairs. The largest is 59.5 MiB on both sides, and no median moved by more than 0.2 MiB. A thousand waiting
+requests took 46.5 MiB, 46.3 to 46.6, before and take 45.5 MiB, 45.4 to 45.7, now.
+
+Not measured: a bucket other than the pinned RustFS, a bucket behind HTTPS, and the time of a
+request to the bucket.
