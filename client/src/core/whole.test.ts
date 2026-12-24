@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { testDriver } from "../../test/driver.ts";
-import { groupId, known } from "../../test/rows.ts";
+import { groupId, homeId, known } from "../../test/rows.ts";
 import { alice, bob, idAt, modelServer } from "../../test/server.ts";
 import {
   type AccessToken,
@@ -509,5 +509,40 @@ describe("a creation whose answer was lost", () => {
     it.turn("commands");
     expect(it.whys()).toEqual(["item.create conflict"]);
     expect(titleOf(it.record(paper)).value).toBe("First");
+  });
+});
+
+describe("the account of the user", () => {
+  test("a new device knows its user's annotations in a group before the user wrote anything on it", () => {
+    const { server, device } = world();
+    server.open(homeId, "personal");
+    server.admit(homeId, bob, true);
+    const [owner, first] = [device(alice), device(bob)];
+    const [file, hers, his] = [made(), made(), made()];
+    const mark = (annotation: RecordId): Draft => ({
+      type: "annotation.create",
+      annotation,
+      parent: file,
+      values: { type: "highlight", page: "1" },
+    });
+    owner.save([
+      { type: "attachment.create", attachment: file, parent: null, values: { title: "A file" } },
+      mark(hers),
+    ]);
+    owner.sync();
+    first.sync();
+    first.one(mark(his));
+    first.sync();
+
+    const second = device(bob);
+    expect(server.library(homeId).head).toBe(0);
+    expect(second.ask({ ask: "state" }).waiting).toBe(0);
+    const rows = second.ask({ ask: "annotations", library: groupId, attachment: file });
+    expect(new Map(rows.map(({ record, by, mine }) => [record, { by, mine }]))).toEqual(
+      new Map([
+        [hers, { by: alice, mine: false }],
+        [his, { by: bob, mine: true }],
+      ]),
+    );
   });
 });

@@ -13,8 +13,17 @@ import {
 } from "../../test/rows.ts";
 import { type TestDriver, testDriver } from "../../test/driver.ts";
 import { alice, bob } from "../../test/server.ts";
-import type { ChangeNumber, CommandId, Kind, LibraryId, RecordId } from "../api/generated.ts";
+import type {
+  ChangeNumber,
+  CommandId,
+  GroupId,
+  Kind,
+  LibraryId,
+  RecordId,
+  UserId,
+} from "../api/generated.ts";
 import type { Json } from "./command.ts";
+import { learnLibraries } from "./copy.ts";
 import { type Db, type Notice, openDb, type Tx } from "./db.ts";
 import {
   bytes,
@@ -23,6 +32,7 @@ import {
   type LocalRecord,
   rankOf,
   type Seq,
+  uuid,
 } from "./ids.ts";
 import {
   type Around,
@@ -923,6 +933,37 @@ describe("the annotations of a file", () => {
     return local;
   };
   const annotations = () => ask({ ask: "annotations", library: homeId, attachment: recordId(1) });
+  const listNames = (tx: Tx, account: UserId) =>
+    learnLibraries(tx, {
+      epoch: epochs[0],
+      account,
+      libraries: tx
+        .all<{ uid: Uint8Array; kind: "personal" | "group"; team: Uint8Array | null }>(
+          "select uid, kind, team from library",
+        )
+        .map(({ uid, kind, team }) => ({
+          id: uuid<LibraryId>(uid),
+          kind,
+          group: team && uuid<GroupId>(team),
+          head: 9 as ChangeNumber,
+          write: true,
+          files: true,
+          write_files: true,
+        })),
+    });
+  const shelfOf = (tx: Tx, by: string) => {
+    tx.run(
+      "insert into library(uid, kind, can_write, can_read_files, can_write_files) values(zeroblob(16), 'personal', 1, 1, 1)",
+    );
+    const personal = known(
+      tx.one<{ id: LocalLibrary }>("select id from library where kind = 'personal'"),
+    ).id;
+    tx.run(
+      `insert into entry(copy, record, kind, trashed, listed, account) values(?, 99, 'item', 0, 1, ?)`,
+      show(tx, personal),
+      accountOf(tx, by),
+    );
+  };
 
   test("come together, also the ones in the trash, and none of another file", () => {
     write((tx) => {
@@ -972,6 +1013,36 @@ describe("the annotations of a file", () => {
     ]);
   });
 
+  test("tell which are the user's own, by the account that the list of the libraries names", () => {
+    write((tx) => {
+      entry(tx, 1, { kind: "attachment" });
+      mark(tx, 2, other);
+      mark(tx, 3, me);
+      mark(tx, 4, null);
+      tx.run("update library set kind = 'group', team = zeroblob(16)");
+    });
+    const mine = () => annotations().map((row) => row.mine);
+    expect(mine()).toEqual([false, false, true]);
+    write((tx) => listNames(tx, me));
+    expect(mine()).toEqual([false, true, true]);
+  });
+
+  test("take the account that the list names and not the guess", () => {
+    write((tx) => {
+      entry(tx, 1, { kind: "attachment" });
+      mark(tx, 2, other);
+      mark(tx, 3, me);
+      tx.run("update library set kind = 'group', team = zeroblob(16)");
+      shelfOf(tx, other);
+    });
+    const mine = () => annotations().map((row) => row.mine);
+    expect(mine()).toEqual([true, false]);
+    write((tx) => listNames(tx, "6e0d2b7a-4c95-4f13-8a67-3d1f9b5c7e20" as UserId));
+    expect(mine()).toEqual([false, false]);
+    write((tx) => listNames(tx, me));
+    expect(mine()).toEqual([false, true]);
+  });
+
   test("tell which are the user's own, by a record of the personal library", () => {
     write((tx) => {
       entry(tx, 1, { kind: "attachment" });
@@ -982,20 +1053,7 @@ describe("the annotations of a file", () => {
     const mine = () => annotations().map((row) => row.mine);
     write((tx) => tx.run("update library set kind = 'group', team = zeroblob(16)"));
     expect(mine()).toEqual([false, false, true]);
-    write((tx) => {
-      tx.run(
-        "insert into library(uid, kind, can_write, can_read_files, can_write_files) values(zeroblob(16), 'personal', 1, 1, 1)",
-      );
-      const personal = known(
-        tx.one<{ id: LocalLibrary }>("select id from library where kind = 'personal'"),
-      ).id;
-      const shelf = show(tx, personal);
-      tx.run(
-        `insert into entry(copy, record, kind, trashed, listed, account) values(?, 99, 'item', 0, 1, ?)`,
-        shelf,
-        accountOf(tx, me),
-      );
-    });
+    write((tx) => shelfOf(tx, me));
     expect(mine()).toEqual([false, true, true]);
   });
 

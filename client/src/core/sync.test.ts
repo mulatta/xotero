@@ -190,6 +190,7 @@ const list = (head: number, epoch: Epoch = epochs[0]): ReplyTo<"libraries"> => (
   kind: "answer",
   answer: {
     epoch,
+    account,
     libraries: [
       {
         id: homeId,

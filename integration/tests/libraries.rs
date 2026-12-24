@@ -48,6 +48,12 @@ async fn listed(api: &Api, credential: &ApiToken) -> Vec<Value> {
         .clone()
 }
 
+async fn account(api: &Api, credential: &ApiToken) -> Value {
+    let response = api.get(LIBRARIES).bearer(credential).send().await;
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    response.json()["account"].clone()
+}
+
 fn group_settings(server: &Server<'_>, library_editing: &str, file_editing: &str) {
     server.sql(&format!(
         "update groups set library_editing = '{library_editing}', \
@@ -87,6 +93,31 @@ async fn a_session_lists_its_own_library_and_its_groups_with_what_it_may_do() {
             ]),
             "member, {library_editing} {file_editing}"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_list_names_the_account_of_the_credential() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let alice = password_session(&server, OWNER_USERNAME).await.access;
+    let bob = password_session(&server, "bob").await.access;
+    let owner = server.sql(&format!(
+        "select user_id from group_memberships where group_id = '{GROUP}' and role = 'owner'"
+    ));
+
+    assert_eq!(owner, server.owner());
+    assert!(listed(&api, &bob)
+        .await
+        .contains(&group(false, true, false)));
+    for (credential, user) in [
+        (&alice, server.owner()),
+        (&keys.owner.token, server.owner()),
+        (&bob, BOB),
+        (&keys.bob_full.token, BOB),
+        (&keys.bob_limited.token, BOB),
+    ] {
+        assert_eq!(account(&api, credential).await, json!(user));
     }
 }
 

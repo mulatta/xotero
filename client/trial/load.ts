@@ -8,11 +8,12 @@ import { extname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 import { build } from "vite";
-import type { Epoch, Libraries, LibraryId, Tokens } from "../src/api/generated.ts";
+import type { Epoch, Libraries, LibraryId, Tokens, UserId } from "../src/api/generated.ts";
 import type { ListQuestion, Question } from "../src/core/read.ts";
 
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as unknown as Epoch;
+const account = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03" as UserId;
 
 const english =
   "adaptive signal network river protein model early coastal memory theory urban field measure quantum soil pattern growth climate language system analysis of the and in from with under between clinical trial cohort sequencing microbial neural inference robust estimation".split(
@@ -142,7 +143,6 @@ function feedOf(items: number) {
   const add = ({ record, kind }: Made, values: Record<string, unknown>, time?: string) => {
     const number = entries.length + 1;
     const command = `01a28dbf-63a8-74d9-8f1b-${number.toString(16).padStart(12, "0")}`;
-    const account = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03";
     entries.push(JSON.stringify({ number, command, account, record, kind, time, cells: values }));
     cells += Object.values(values).filter((value) => value !== undefined).length;
   };
@@ -277,6 +277,7 @@ async function textOf(request: IncomingMessage): Promise<string> {
 async function serve(folder: string, { head, pages }: ReturnType<typeof feedOf>, desk: Desk) {
   const libraries: Libraries = {
     epoch,
+    account,
     libraries: [
       {
         id: home,

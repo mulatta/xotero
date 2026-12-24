@@ -594,6 +594,7 @@ export function modelServer(clock: number): ModelServer {
       answered(
         {
           epoch: server.epoch,
+          account,
           libraries: [...libraries.values()].flatMap(({ id, kind, head }) => {
             const right = members.get(id)?.get(account);
             return right === undefined

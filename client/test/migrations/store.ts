@@ -70,6 +70,7 @@ const unlinked: Record<`link:${string}`, boolean> = { [`link:${gone}`]: false };
 
 const listed = (epoch = epochs[0], without: readonly LibraryId[] = []): Libraries => ({
   epoch,
+  account: alice,
   libraries: [homeId, groupId, hiddenId, haltedId, lostId]
     .filter((id) => !without.includes(id))
     .map((id) => ({

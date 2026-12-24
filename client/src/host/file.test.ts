@@ -582,7 +582,7 @@ describe("opening a file", () => {
         return new Response(readable);
       }
       return isLost && path.endsWith("/libraries")
-        ? Response.json({ epoch: online.server.epoch, libraries: [] })
+        ? Response.json({ epoch: online.server.epoch, account: alice, libraries: [] })
         : undefined;
     });
     const told = later(one, attachment);

@@ -15,6 +15,7 @@ use crate::AppState;
 #[derive(serde::Serialize, ts_rs::TS)]
 pub(crate) struct Libraries {
     epoch: crate::domain::Epoch,
+    account: crate::domain::UserId,
     libraries: Vec<Library>,
 }
 
@@ -43,13 +44,13 @@ pub(crate) async fn list(
     Extension(context): Extension<RequestContext>,
 ) -> Response {
     let mut listing = Listing::new();
+    let account = context.principal.user_id;
     let read = state
         .store
         .on(Holder::of(&context))
         .run(async |conn| {
             let epoch = store::epoch(&mut *conn).await?;
-            let user = context.principal.user_id;
-            store::each_library(conn, user, context.api_key_id, None, |access| {
+            store::each_library(conn, account, context.api_key_id, None, |access| {
                 listing.add(&Library {
                     id: access.library_id,
                     kind: match access.group_id {
@@ -69,7 +70,10 @@ pub(crate) async fn list(
         .await;
     match (read, listing.into_text()) {
         (Ok(epoch), Some(mut text)) => {
-            text.insert_str(0, &format!(r#"{{"epoch":"{epoch}","libraries":"#));
+            text.insert_str(
+                0,
+                &format!(r#"{{"epoch":"{epoch}","account":"{account}","libraries":"#),
+            );
             text.push('}');
             ([(CONTENT_TYPE, "application/json")], text).into_response()
         }

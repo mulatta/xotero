@@ -208,7 +208,7 @@ export type Cursor = { epoch: Epoch, after: ChangeNumber, };
 export type NoteText = { epoch: Epoch, version: CommandId, number: ChangeNumber, text: string, };
 export type LibraryKind = "personal" | "group";
 export type Library = { id: LibraryId, kind: LibraryKind, group: GroupId | null, head: ChangeNumber, write: boolean, files: boolean, write_files: boolean, };
-export type Libraries = { epoch: Epoch, libraries: Array<Library>, };
+export type Libraries = { epoch: Epoch, account: UserId, libraries: Array<Library>, };
 
 export type UploadRequest = { sha256: Sha256, size: number, };
 export type SignedForm = { url: string, fields: Record<string, string>, };

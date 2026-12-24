@@ -635,6 +635,7 @@ with subtest("first administrator is registered separately before serving"):
         "where u.username='alice'"
     )
     alice_libraries = {
+        "account": psql("select id from users where username='alice'"),
         "libraries": [
             {
                 "id": alice_library,

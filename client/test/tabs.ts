@@ -5,7 +5,7 @@ import type { Going } from "../src/core/session.ts";
 import type { AccountDir, Bytes, Place } from "../src/host/disk.ts";
 import type { Message, Order, Port, Start, Word } from "../src/host/owner.ts";
 import type { Client } from "../src/host/tab.ts";
-import { epoch, home, settings } from "./canned.ts";
+import { epoch, home, settings, user } from "./canned.ts";
 import { type TestDriver, testDriver } from "./driver.ts";
 
 export const account = home as string as AccountDir;
@@ -220,6 +220,7 @@ const plain: Record<string, Respond> = {
   libraries: () =>
     json({
       epoch,
+      account: user,
       libraries: [
         {
           id: home,

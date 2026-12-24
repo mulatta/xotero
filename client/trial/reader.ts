@@ -1535,6 +1535,18 @@ async function aGroup(at: Scenario): Promise<void> {
   );
   await other.picture("a-mark-of-somebody-else");
 
+  const fresh = await inGroup(member);
+  await fresh.open(attachment);
+  await rowOf(fresh, mine).getByText("From the member").waitFor({ timeout: patience });
+  at.holds(
+    (await rowOf(fresh, mine)
+      .getByText(/^Account [0-9a-f]{6}$/)
+      .count()) === 0,
+    "a new device knows the marks of its user",
+  );
+  await comment(fresh, mine, "From a new device");
+  await rowOf(owner, mine).getByText("From a new device").waitFor({ timeout: patience });
+
   await groups("PATCH", `/${groupID}`, { libraryEditing: "admins" });
   await other.tab
     .getByText("You may read this library and not change it")

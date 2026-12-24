@@ -523,12 +523,14 @@ function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
   } as RecordAnswer;
 }
 
-// No answer of the server names the account of the user. What only the user can have written tells it.
-const ownAccount = `coalesce(
+const guessedAccount = `coalesce(
   (select h.account from library l cross join entry h on h.copy = l.shown
     where l.kind = 'personal' and h.account is not null limit 1),
   (select c.account from library l cross join edit d on d.library = l.id and d.state = 'applied'
     cross join cell c on c.copy = l.shown and c.record = d.record and c.version = d.id limit 1))`;
+const ownAccount = `iif(exists(select 1 from meta where key = 'account'),
+  (select a.id from meta m cross join account a on a.uid = m.value where m.key = 'account'),
+  ${guessedAccount})`;
 
 function annotations(look: Look, at: ShownCopy, attachment: RecordId): AnnotationRow[] {
   const rows = look.all<{

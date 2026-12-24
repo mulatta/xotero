@@ -137,11 +137,15 @@ export function begin(tx: Tx, library: LocalLibrary, rank: EpochRank): void {
   }
 }
 
-export function learnLibraries(tx: Tx, { epoch, libraries }: Libraries): void {
+export function learnLibraries(tx: Tx, { epoch, account, libraries }: Libraries): void {
   const rank = rankOf(tx, epoch);
   if (tx.one("select 1 from epoch where rank > ?", rank) !== undefined) {
     return;
   }
+  tx.run(
+    "insert into meta(key, value) values('account', ?) on conflict do update set value = excluded.value",
+    bytes(account),
+  );
   for (const { id, kind, group, head, write, files, write_files } of libraries) {
     const before = tx.one<{ state: string }>("select state from library where uid = ?", bytes(id));
     tx.run(
