@@ -67,7 +67,7 @@ export function AboutAll({ cells }: { cells: Iterable<Cell<unknown>> }) {
       {kept > 0 && (
         <p className="kept">
           {item.kept(kept)}{" "}
-          <button type="button" className="text-button" onClick={decide}>
+          <button type="button" className="text-button" onClick={() => decide()}>
             {item.decide}
           </button>
         </p>

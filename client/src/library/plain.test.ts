@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { StoredFile } from "../api/generated.ts";
 import type { Base } from "../core/command.ts";
 import { whereOf } from "./file.tsx";
-import { addressOf, dayOf, plain, sizeOf, textOfHtml } from "./plain.ts";
+import { addressOf, dayOf, plain, sizeOf } from "./plain.ts";
 
 test("a text from somebody else is one short line that turns nothing round", () => {
   expect(plain("invoice‮fdp.exe")).toBe("invoicefdp.exe");
@@ -26,11 +26,6 @@ test("only http and https are web addresses", () => {
   ]) {
     expect(addressOf(text), text).toBeNull();
   }
-});
-
-test("a note is shown as its text", () => {
-  expect(textOfHtml("<p>One</p><p>Two &lt;b&gt; &amp;lt;</p>")).toBe("One\nTwo <b> &lt;");
-  expect(textOfHtml('<img src=x onerror="a">text<script')).toBe("text");
 });
 
 test("a day and a size are short", () => {

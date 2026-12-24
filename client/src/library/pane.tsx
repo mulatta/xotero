@@ -11,12 +11,13 @@ import { useChain } from "./chain.ts";
 import { Creators } from "./creators.tsx";
 import { useDesk } from "./desk.ts";
 import { LinkDialog, PickItem, TypeDialog } from "./dialogs.tsx";
-import { addFiles, createLink, store, trash } from "./edits.ts";
+import { addFiles, createLink, createNote, store, trash } from "./edits.ts";
 import { About, AboutAll, Field } from "./field.tsx";
 import { FilePart, FileRow } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
 import { orderOf } from "./list.tsx";
-import { dayOf, plain, textOfHtml } from "./plain.ts";
+import { NotePart } from "./note.tsx";
+import { dayOf, plain } from "./plain.ts";
 import type { Selection } from "./selection.ts";
 import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";
 import { Tags } from "./tags.tsx";
@@ -82,7 +83,10 @@ function Record({
   useEffect(() => {
     if (answer && toTitle.current === answer.record) {
       toTitle.current = null;
-      document.getElementById("pane")?.querySelector("textarea")?.focus();
+      document
+        .getElementById("pane")
+        ?.querySelector<HTMLElement>("textarea, .note-editor [role=textbox]")
+        ?.focus();
     }
   }, [answer, toTitle]);
   useEffect(() => {
@@ -120,12 +124,16 @@ function Record({
           collections={collections}
           isReadOnly={isReadOnly}
           onInner={setInner}
+          onNew={(made) => {
+            toTitle.current = made;
+            setInner(made);
+          }}
         />
       )}
       {last.kind === "attachment" && (
         <FilePart key={last.record} answer={last} isReadOnly={isReadOnly} />
       )}
-      {last.kind === "note" && <NotePart key={last.record} answer={last} />}
+      {last.kind === "note" && <NotePart key={last.record} answer={last} isReadOnly={isReadOnly} />}
       {last.kind === "collection" && (
         <Field
           key={last.record}
@@ -161,28 +169,18 @@ function Added({ answer: { added } }: { answer: RecordAnswer }) {
   );
 }
 
-function NotePart({ answer: { cells } }: { answer: Shown<"note"> }) {
-  return (
-    <>
-      <h3>{texts.list.kinds.note}</h3>
-      <div className="note" dir="auto">
-        {textOfHtml(textOf(cells.text))}
-      </div>
-      <About cell={cells.text} />
-    </>
-  );
-}
-
 function ItemPart({
   answer,
   collections,
   isReadOnly,
   onInner,
+  onNew,
 }: {
   answer: Shown<"item">;
   collections: readonly CollectionRow[];
   isReadOnly: boolean;
   onInner: (record: RecordId) => void;
+  onNew: (record: RecordId) => void;
 }) {
   const { client, row } = useDesk();
   const at = { client, library: row.library };
@@ -221,7 +219,7 @@ function ItemPart({
         }
       />
       <div className="fields">{others.map(field)}</div>
-      <Children answer={answer} isReadOnly={isReadOnly} onInner={onInner} />
+      <Children answer={answer} isReadOnly={isReadOnly} onInner={onInner} onNew={onNew} />
       <Tags answer={answer} isReadOnly={isReadOnly} />
       <InCollections answer={answer} collections={collections} isReadOnly={isReadOnly} />
       <Links answer={answer} isReadOnly={isReadOnly} />
@@ -290,10 +288,12 @@ function Children({
   answer: { record: item, children },
   isReadOnly,
   onInner,
+  onNew,
 }: {
   answer: Shown<"item">;
   isReadOnly: boolean;
   onInner: (record: RecordId) => void;
+  onNew: (record: RecordId) => void;
 }) {
   const { client, row, dialog, say } = useDesk();
   const at = { client, library: row.library };
@@ -379,6 +379,19 @@ function Children({
             }
           >
             {below.addLink}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={async () => {
+              const { note, why } = await createNote(at, item);
+              if (why === null) {
+                onNew(note);
+              } else {
+                say(why);
+              }
+            }}
+          >
+            {texts.note.add}
           </Button>
         </div>
       )}

@@ -1,0 +1,240 @@
+import type { Creator, ItemType, RecordId } from "../api/generated.ts";
+import type { Draft, Many } from "../core/command.ts";
+import type { KeptEdit } from "../core/read.ts";
+import { plain } from "../library/plain.ts";
+import { clean, plainOf } from "../note/tree.ts";
+import { texts as ofReader } from "../reader/texts.ts";
+import { texts } from "./texts.ts";
+
+export type Names = (record: RecordId) => string | undefined;
+
+export interface Line {
+  readonly what: string;
+  readonly mine: string;
+  readonly now: string | null;
+  readonly note: { readonly mine: string; readonly now: string | null } | null;
+}
+
+const TITLE = 80;
+
+export const fileOf = ({ command, entry }: KeptEdit): RecordId | null =>
+  command.type === "annotation.create"
+    ? command.parent
+    : entry?.kind === "annotation"
+      ? entry.parent
+      : null;
+
+export function namedIn(edit: KeptEdit): RecordId[] {
+  const { command } = edit;
+  const file = fileOf(edit);
+  switch (command.type) {
+    case "item.collect":
+      return [command.collection];
+    case "item.link":
+      return [command.item, command.other];
+    case "record.move":
+      return command.parent === null ? [] : [command.parent];
+    default:
+      return file === null ? [] : [file];
+  }
+}
+
+const creatorOf = ({ name, family, given }: Creator) =>
+  name ?? [family, given].filter(Boolean).join(", ");
+
+function shownOf(field: string, value: unknown): string {
+  const { decide, types } = texts;
+  if (value === null || value === undefined || value === "") {
+    return decide.empty;
+  }
+  if (field === "creators" && Array.isArray(value)) {
+    return (value as Creator[]).map(creatorOf).join("; ") || decide.empty;
+  }
+  if (field === "type" && typeof value === "string" && Object.hasOwn(types, value)) {
+    return types[value as ItemType];
+  }
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+const firstLine = (html: string) => plain(plainOf(clean(html).nodes).split("\n")[0] ?? "", TITLE);
+
+export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line {
+  const { decide, fields } = texts;
+  const { what, values } = decide;
+  const titled = (title: string | undefined) =>
+    title === undefined
+      ? decide.unknownEntry
+      : plain(title, TITLE) === ""
+        ? decide.untitled
+        : decide.entry(plain(title, TITLE));
+  const other = (record: RecordId) => titled(names(record));
+  const quoted = (words: string) => (plain(words, TITLE) === "" ? null : titled(words));
+  const named =
+    entry?.kind === "annotation"
+      ? decide.annotation(
+          quoted(entry.title),
+          entry.parent === null ? titled(undefined) : other(entry.parent),
+        )
+      : entry === null && command.type.startsWith("annotation.")
+        ? decide.unknownAnnotation
+        : titled(entry?.title);
+  const present = server?.text === "here" ? server.value : undefined;
+  const flag = (isSet: unknown, yes: string, no: string) =>
+    present === undefined ? null : isSet === true ? yes : no;
+  const label = (field: string) =>
+    (fields as Record<string, string>)[field] ??
+    (decide.fields as Record<string, string>)[field] ??
+    field;
+  const plainLine = (about: string, mine: string, now: string | null): Line => ({
+    what: about.charAt(0).toUpperCase() + about.slice(1),
+    mine,
+    now,
+    note: null,
+  });
+  const field = (name: string, value: unknown) =>
+    plainLine(
+      what.field(label(name), named),
+      shownOf(name, value),
+      present === undefined ? null : shownOf(name, present),
+    );
+  const colour = (value: unknown) =>
+    typeof value === "string" ? (ofReader.colours[value.toLowerCase()] ?? value) : decide.empty;
+  switch (command.type) {
+    case "item.set":
+    case "attachment.set":
+    case "collection.set":
+      return field(command.field, command.value);
+    case "annotation.set": {
+      const about = what.field(label(command.field), named);
+      if (command.field === "position" || command.field === "order") {
+        return plainLine(about, values.place, present === undefined ? null : values.placeNow);
+      }
+      return command.field === "color"
+        ? plainLine(about, colour(command.value), present === undefined ? null : colour(present))
+        : field(command.field, command.value);
+    }
+    case "note.set_text": {
+      const now = typeof present === "string" ? present : present === null ? "" : null;
+      return { what: what.text(named), mine: command.text, now, note: { mine: command.text, now } };
+    }
+    case "item.tag":
+      return plainLine(
+        what.tag(plain(command.tag, TITLE), named),
+        command.present ? values.added : values.removed,
+        flag(present, values.there, values.notThere),
+      );
+    case "item.collect":
+      return plainLine(
+        what.collect(named, other(command.collection)),
+        command.present ? values.added : values.removed,
+        flag(present, values.there, values.notThere),
+      );
+    case "item.link": {
+      const [low, high] =
+        command.item < command.other
+          ? [command.item, command.other]
+          : [command.other, command.item];
+      return plainLine(
+        what.link(entry === null ? other(low) : named, other(high)),
+        command.present ? values.added : values.removed,
+        flag(present, values.there, values.notThere),
+      );
+    }
+    case "record.trash":
+      return plainLine(
+        what.trash(named),
+        command.trashed ? values.trashed : values.notTrashed,
+        flag(present, values.trashed, values.notTrashed),
+      );
+    case "record.move": {
+      const below = (parent: unknown) =>
+        typeof parent === "string" ? values.below(other(parent as RecordId)) : values.top;
+      return plainLine(
+        what.move(named),
+        below(command.parent),
+        present === undefined ? null : below(present),
+      );
+    }
+    case "record.purge":
+      return plainLine(what.purge(named), values.deleted, null);
+    case "tag.color":
+      return plainLine(
+        what.color(plain(command.tag, TITLE)),
+        command.color ?? values.noColor,
+        present === undefined ? null : typeof present === "string" ? present : values.noColor,
+      );
+    case "attachment.set_file":
+      return plainLine(what.file(named), command.filename, null);
+    case "item.create":
+    case "note.create":
+    case "attachment.create":
+    case "annotation.create":
+    case "collection.create": {
+      const kind = command.type.split(".")[0] as keyof typeof decide.kinds;
+      const given = command.values as Record<string, unknown>;
+      const text =
+        typeof given["text"] === "string" && kind === "note" ? firstLine(given["text"]) : undefined;
+      const isMark = command.type === "annotation.create";
+      const title = [
+        given["title"],
+        given["name"],
+        isMark ? given["text"] : text,
+        given["comment"],
+        given["url"],
+      ].find((value): value is string => typeof value === "string" && value !== "");
+      const all = Object.entries(given)
+        .filter(([name]) => !isMark || name === "text" || name === "comment")
+        .map(
+          ([name, value]) =>
+            `${label(name)}: ${name === "text" && kind === "note" ? (text ?? "") : shownOf(name, value)}`,
+        )
+        .join("\n");
+      return plainLine(
+        isMark
+          ? what.createIn(decide.kinds[kind], quoted(title ?? ""), other(command.parent))
+          : what.create(decide.kinds[kind], titled(title ?? "")),
+        all || decide.empty,
+        null,
+      );
+    }
+  }
+}
+
+export function whyOf(why: KeptEdit["why"]): string {
+  const { decide } = texts;
+  if (why.startsWith("invalid:")) {
+    return why === "invalid:limit" ? decide.why.limit : decide.why.invalid;
+  }
+  return (decide.why as Record<string, string>)[why] ?? decide.why.invalid;
+}
+
+const AGAIN: readonly KeptEdit["why"][] = ["conflict", "device", "expired"];
+
+export function again({ command, server, why }: KeptEdit, mayWrite: boolean): Draft | null {
+  if (!mayWrite || !AGAIN.includes(why) || server?.text !== "here" || !("base" in command)) {
+    return null;
+  }
+  const isWhole = command.type === "record.purge" || command.type.endsWith(".create");
+  if (isWhole || command.type === "attachment.set_file") {
+    return null;
+  }
+  const { id: _, ...rest } = command;
+  return { ...rest, base: server.base } as Draft;
+}
+
+export async function retaken(
+  draft: Draft,
+  below: (record: RecordId) => Promise<readonly Draft[]>,
+): Promise<Many<Draft>> {
+  const isRestore = draft.type === "record.trash" && !draft.trashed;
+  const [first, ...rest] = [...(isRestore ? await below(draft.record) : []), draft];
+  return [first ?? draft, ...rest];
+}
+
+export function whenOf(ms: number): string {
+  const day = new Date(ms);
+  const two = (part: number) => String(part).padStart(2, "0");
+  return Number.isNaN(day.getTime())
+    ? ""
+    : `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())} ${two(day.getHours())}:${two(day.getMinutes())}`;
+}

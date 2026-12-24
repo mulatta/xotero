@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useId, useRef, useState } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { Base } from "../core/command.ts";
 import type { AnnotationRow, KeptEdit } from "../core/read.ts";
@@ -30,6 +30,7 @@ interface ListProps {
   readonly canChange: (mark: Mark) => boolean;
   readonly changes: Changes;
   readonly onChoose: (mark: Mark) => void;
+  readonly onDecide?: (() => void) | undefined;
 }
 
 const REST = 1_000;
@@ -57,9 +58,14 @@ export function List({
   canChange,
   changes,
   onChoose,
+  onDecide,
 }: ListProps) {
   const { list } = texts;
   const { changes: refused, creations, gone } = refusedOf(kept, library, attachment);
+  const waiting =
+    gone.length +
+    creations.reduce((sum, { later }) => sum + 1 + later.length, 0) +
+    marks.reduce((sum, { record }) => sum + (refused.get(record)?.length ?? 0), 0);
   const alive = marks.filter(({ isDeleted }) => !isDeleted);
   const deleted = marks.filter(({ isDeleted }) => isDeleted);
   const listed = new Set(alive.map(({ record }) => record));
@@ -84,19 +90,32 @@ export function List({
       <h2>
         {list.title} <span className="about">{alive.length}</span>
       </h2>
+      {onDecide !== undefined && waiting > 0 && (
+        <p className="mark-waiting">
+          {list.waiting(waiting)}{" "}
+          <Button variant="outline" onClick={onDecide}>
+            {list.decide}
+          </Button>
+        </p>
+      )}
       {homeless.map(([record, { text, why }]) => (
         <div key={record} className="mark-refused">
           <p role="alert">{why}</p>
           <blockquote>{text}</blockquote>
         </div>
       ))}
-      {creations.map(({ id, texts }) => (
-        <div key={id} className="mark-refused">
-          <p>{list.refusedNew}</p>
-          {texts.map((text, at) => (
-            <blockquote key={at}>{text}</blockquote>
+      {creations.map(({ id, texts, later }) => (
+        <Fragment key={id}>
+          <div className="mark-refused">
+            <p>{list.refusedNew}</p>
+            {texts.map((text, at) => (
+              <blockquote key={at}>{text}</blockquote>
+            ))}
+          </div>
+          {later.map((edit) => (
+            <Refused key={edit.id} edit={edit} say={list.refused} />
           ))}
-        </div>
+        </Fragment>
       ))}
       {gone.map((edit) => (
         <Refused key={edit.id} edit={edit} say={list.gone} />

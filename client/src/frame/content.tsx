@@ -1,3 +1,4 @@
+import type { RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read.ts";
 import type { Client } from "../host/tab.ts";
 import { LibraryView } from "../library/view.tsx";
@@ -7,7 +8,7 @@ export interface ContentProps {
   readonly client: Client;
   readonly row: LibraryRow;
   readonly side: Element | null;
-  readonly onDecide: () => void;
+  readonly onDecide: (file?: RecordId) => void;
 }
 
 export function Content({ client, row, side, onDecide }: ContentProps) {

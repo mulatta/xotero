@@ -10,7 +10,15 @@ import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
 import { ask } from "./ask.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
 import { LinkDialog, PickCollection, PurgeDialog } from "./dialogs.tsx";
-import { addFiles, type Changed, collect, createItem, createLink, trash } from "./edits.ts";
+import {
+  addFiles,
+  type Changed,
+  collect,
+  createItem,
+  createLink,
+  createNote,
+  trash,
+} from "./edits.ts";
 import { Pane } from "./pane.tsx";
 import { List, type Order, orderOf, type Sort, useOrder } from "./list.tsx";
 import { plain } from "./plain.ts";
@@ -65,7 +73,7 @@ export function LibraryView({
   client: Client;
   row: LibraryRow;
   side: Element | null;
-  onDecide: () => void;
+  onDecide: (file?: RecordId) => void;
 }) {
   const { library, write, files, writeFiles } = row;
   const at = { client, library };
@@ -275,6 +283,18 @@ export function LibraryView({
         toTitle.current = item;
       },
     })),
+    {
+      label: texts.note.create,
+      run: async () => {
+        const { note, why } = await createNote(at, null);
+        if (why !== null) {
+          say(why);
+          return;
+        }
+        showNew(note, false);
+        toTitle.current = note;
+      },
+    },
     ...(writeFiles ? [{ label: act.file, run: () => chooser.current?.click() }] : []),
     {
       label: act.link,

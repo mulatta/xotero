@@ -37,9 +37,10 @@ export interface ReaderProps {
   readonly library: LibraryId;
   readonly attachment: RecordId;
   readonly onClose: () => void;
+  readonly onDecide?: (() => void) | undefined;
 }
 
-export function Reader({ client, library, attachment, onClose }: ReaderProps) {
+export function Reader({ client, library, attachment, onClose, onDecide }: ReaderProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const record = useAnswer(client, { ask: "record", library, record: attachment });
   const { opening, again, wanted } = useOpening({ client, library, attachment, record });
@@ -73,6 +74,7 @@ export function Reader({ client, library, attachment, onClose }: ReaderProps) {
           isReplaced={wanted !== null && wanted.sha256 !== opening.file.sha256}
           onReopen={() => again()}
           onClose={onClose}
+          onDecide={onDecide}
         />
       ) : (
         <>
@@ -187,6 +189,7 @@ function Open({
   isReplaced,
   onReopen,
   onClose,
+  onDecide,
 }: {
   client: Client;
   library: LibraryId;
@@ -198,6 +201,7 @@ function Open({
   isReplaced: boolean;
   onReopen: () => void;
   onClose: () => void;
+  onDecide: (() => void) | undefined;
 }) {
   const [zoom, setZoom] = useState<Zoom>("width");
   const [turn, setTurn] = useState<Turn>(0);
@@ -546,6 +550,7 @@ function Open({
             canChange={canChange}
             changes={changes}
             onChoose={showMark}
+            onDecide={onDecide && (() => void leave(onDecide))}
           />
         )}
       </div>

@@ -68,6 +68,21 @@ const allowed: Record<string, readonly string[]> = {
   "host/accounts": ["api/call", "host/copies", "host/tab"],
   "sw/sw": [],
   "sw/words": [],
+  "note/tree": [],
+  "note/diff": [],
+  "note/doc": ["prosemirror-model"],
+  "note/saving": [],
+  "note/images": [],
+  "note/show": ["react"],
+  "note/editor": [
+    "react",
+    "prosemirror-commands",
+    "prosemirror-history",
+    "prosemirror-keymap",
+    "prosemirror-schema-list",
+    "prosemirror-state",
+    "prosemirror-view",
+  ],
 };
 const screens = [
   "api/generated",
@@ -78,7 +93,7 @@ const screens = [
   "react",
   "react-dom",
 ];
-const isScreen = (module: string) => /^(frame|library|reader|ui)\//.test(module);
+const isScreen = (module: string) => /^(frame|library|note|reader|ui)\//.test(module);
 
 interface Import {
   readonly from: string;

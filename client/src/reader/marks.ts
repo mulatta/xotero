@@ -137,20 +137,13 @@ export function refusedOf(edits: readonly KeptEdit[], library: LibraryId, attach
     edits.filter(({ command }) => command.type !== "annotation.create"),
     ({ record }) => record as RecordId,
   );
-  const commentsOn = (record: RecordId) =>
-    (changes.get(record) ?? []).flatMap(({ command }) =>
-      command.type === "annotation.set" && command.field === "comment" ? [command.value] : [],
-    );
   const creations = edits.flatMap(({ id, command }) =>
     command.type === "annotation.create" && command.parent === attachment
       ? [
           {
             id,
-            texts: [
-              command.values.text,
-              command.values.comment,
-              ...commentsOn(command.annotation),
-            ].filter((text) => text),
+            texts: [command.values.text, command.values.comment].filter((text) => text),
+            later: changes.get(command.annotation) ?? [],
           },
         ]
       : [],

@@ -42,6 +42,7 @@ const shown = ({
   edits?: readonly KeptEdit[];
   chosen?: RecordId;
   unsaved?: ReadonlyMap<RecordId, { text: string; why: string }>;
+  onDecide?: () => void;
 }) => {
   const html = renderToStaticMarkup(
     <List
@@ -131,6 +132,22 @@ describe("the list names what the server did not take", () => {
     expect(text.join()).not.toContain("another file");
   });
 
+  test("each change once, so that the list has as many as wait for a decision", () => {
+    const create = { type: "annotation.create", annotation: "new", parent: paper, values: {} };
+    const edits = [
+      kept(create, { why: "denied" }),
+      kept(set("new", "Written later"), { why: "behind" }),
+      kept(set("new", "And once more"), { why: "behind" }),
+      kept(set("a", "Under a mark"), { server: cell("Theirs") as KeptEdit["server"] }),
+      kept(set("gone", "Of a mark that is gone")),
+    ];
+    const text = shown({ rows: [row("a", { type: "note" })], edits });
+    const told = text.filter((line) =>
+      /^(The server did not take|An annotation of this)/.test(line),
+    );
+    expect(told).toHaveLength(edits.length);
+  });
+
   test("a change of an annotation that is gone for good", () => {
     const text = shown({
       edits: [
@@ -144,6 +161,38 @@ describe("the list names what the server did not take", () => {
     );
     expect(text).toContain("A long thought");
     expect(text.join()).not.toMatch(/another library|No annotation/);
+  });
+});
+
+describe("the way to the place where the user decides", () => {
+  const edits = [
+    kept({ type: "annotation.create", annotation: "new", parent: paper, values: {} }),
+    kept({ type: "annotation.set", annotation: "new", field: "comment", value: "Later" }),
+    kept(
+      { type: "annotation.set", annotation: "a", field: "comment", value: "Mine" },
+      { server: cell("Theirs") as KeptEdit["server"] },
+    ),
+    kept({ type: "annotation.set", annotation: "gone", field: "comment", value: "Late" }),
+    kept({ type: "annotation.create", annotation: "far", parent: other, values: {} }),
+  ];
+  const rows = [row("a", { type: "note" })];
+  const way = { onDecide: () => {} };
+
+  test("is a button beside the number of changes that the list names", () => {
+    const text = shown({ rows, edits, ...way });
+    expect(text).toContain("4 changes wait for your decision.");
+    expect(text).toContain("Decide these changes");
+    expect(shown({ rows, edits: edits.slice(2, 3), ...way })).toContain(
+      "1 change waits for your decision.",
+    );
+  });
+
+  test("is not there when nothing waits", () => {
+    expect(shown({ rows, edits: edits.slice(4), ...way }).join()).not.toMatch(/Decide|wait/);
+  });
+
+  test("is not there when the reader has no such place behind it", () => {
+    expect(shown({ rows, edits }).join()).not.toMatch(/Decide|wait for/);
   });
 });
 
