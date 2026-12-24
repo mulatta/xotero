@@ -290,7 +290,12 @@ async function post(
   }
   body.append("file", file);
   const { signal, moved, end } = untilStill(stop);
+  let isTooSlow = false;
   const request = new XMLHttpRequest();
+  const last = setTimeout(() => {
+    isTooSlow = true;
+    request.abort();
+  }, limits.uploadMillis);
   const status = await new Promise<number>((resolve) => {
     request.upload.onprogress = moved;
     request.onloadend = () => resolve(request.status);
@@ -302,8 +307,9 @@ async function post(
     request.send(body);
   });
   end();
+  clearTimeout(last);
   if (status === 0) {
-    return { kind: "unanswered" };
+    return { kind: isTooSlow ? "too slow" : "unanswered" };
   }
   return status < 300
     ? { kind: "posted" }

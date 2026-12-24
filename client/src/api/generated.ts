@@ -34,6 +34,7 @@ export const limits = {
   nameBytes: 1024,
   contentTypeBytes: 255,
   fileBytes: 4294967295,
+  uploadMillis: 3600000,
   pageEntries: 1000,
   pageBytes: 4194304,
   largeTextBytes: 65536,

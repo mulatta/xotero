@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { bucket, openBucket, type Post } from "../../test/bucket.ts";
 import { testDriver } from "../../test/driver.ts";
-import type { AccessToken, Sha256 } from "../api/generated.ts";
+import { type AccessToken, limits, type Sha256 } from "../api/generated.ts";
 import { type Committed, openDb } from "../core/db.ts";
 import type { Fate } from "../core/log.ts";
 import type { Call, Step } from "../core/sync.ts";
@@ -52,6 +52,8 @@ test("a step that waits sends nothing", () => {
   fetched.mockRestore();
 });
 
+const MINUTE = 60_000;
+
 describe("a file on its way to the bucket", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -89,21 +91,33 @@ describe("a file on its way to the bucket", () => {
     expect(bucket.posts).toEqual([]);
   });
 
-  test("is given up when it stands still, and never while it moves", async () => {
+  test("is given up when it stands still", async () => {
     openBucket();
     const { sent, post } = await sending();
     vi.useFakeTimers();
     post.move();
-    for (let hours = 0; hours < 20; hours += 1) {
-      for (let quarter = 0; quarter < 15; quarter += 1) {
-        await vi.advanceTimersByTimeAsync(4 * 60_000);
-        expect(post.aborted).toBe(false);
-        post.move();
-      }
+    for (let minutes = 0; minutes < 40; minutes += 4) {
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(post.aborted).toBe(false);
+      post.move();
     }
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(post.aborted).toBe(true);
     expect(await sent).toMatchObject({ reply: { kind: "unanswered" } });
+  });
+
+  test("is too slow when it still moves after the time that the server gives it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    openBucket();
+    const { sent, post } = await sending();
+    for (let left = limits.uploadMillis; left > MINUTE; left -= MINUTE) {
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(post.aborted).toBe(false);
+      post.move();
+    }
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(post.aborted).toBe(true);
+    expect(await sent).toMatchObject({ reply: { kind: "too slow" } });
   });
 
   test("ends with its owner", async () => {

@@ -49,6 +49,7 @@ import { project } from "./view.ts";
 
 const T = 1_800_000_000_000;
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 86_400_000;
 const PDF = "application/pdf";
 const account = "2f6b1d8c-5a3e-4907-b1c4-8d0e7a9f3b61" as UserId;
@@ -443,6 +444,22 @@ describe("a failure on the way of a file", () => {
       expect(it.outbox()).toHaveLength(1);
     },
   );
+
+  test("a line that is too slow is named at once, and the file goes again after an hour", () => {
+    const it = toPost();
+    it.choose(2);
+    it.hear({ kind: "too slow" });
+    expect(it.why()).toEqual(["too slow"]);
+    expect(it.next()).toMatchObject({ request: { body: { sha256: digest(2) } } });
+    it.hears(present);
+    expect(it.next()).toEqual({ wait: HOUR });
+    it.pass(HOUR);
+    expect(it.route()).toBe("askUpload");
+    it.hears(signed(1), posted);
+    expect(it.why()).toEqual(["too slow"]);
+    it.hear(finished);
+    expect(it.why()).toEqual([]);
+  });
 
   test("a bucket that is ill gives the next file its turn", () => {
     const it = toPost();

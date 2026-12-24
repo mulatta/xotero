@@ -64,7 +64,7 @@ export type UploadExchange =
   | {
       readonly to: "bucket";
       readonly call: Post;
-      readonly reply: Failure | { readonly kind: "posted" | "no bytes" };
+      readonly reply: Failure | { readonly kind: "posted" | "no bytes" | "too slow" };
     }
   | {
       readonly to: "readText";
@@ -414,6 +414,10 @@ export function learnUpload(
       }
       if (reply.kind === "refused") {
         move(tx, row, "state = 'waiting', ticket = null");
+      }
+      if (reply.kind === "too slow") {
+        move(tx, row, "state = 'waiting', ticket = null, due = ?, cause = 'too slow'", now + HOUR);
+        return goesOn;
       }
       return reply.kind === "no bytes"
         ? stop(tx, row, "no bytes")
