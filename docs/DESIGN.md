@@ -744,7 +744,9 @@ while the row carries the token of that send. `deleted` or `no such key`
 removes the row, a refusal queues the key again for 60 seconds later, and
 no answer or any other answer leaves the mark. A marked key is taken again
 once its quiet time has passed, and the new mark's quiet time is never
-earlier than the old one. Several runs can overlap.
+earlier than the old one. Several runs can overlap. A mark that got no
+answer keeps the uploads of its key refused until a later run clears it.
+With the default timer that run is up to an hour away.
 
 ### Objects that arrive late
 

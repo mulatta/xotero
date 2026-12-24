@@ -777,7 +777,13 @@ A fifth device chooses a file offline. Its browser is killed and started again, 
 goes online. The trial waits until the file is attached and its word is found. It then compares
 the bytes that the device downloads, and opens the file offline. For a second file the trial holds back the
 command, deletes the upload in the database, and lets `xotero maintenance gc` delete the
-object. The command meets `file_missing`, and the client has to send the file again.
+object. The command meets `file_missing`, and the client has to send the file again. Until
+the file arrives, the trial runs the collector once a second, as the timer of a deployment
+runs it once an hour. A run that got no answer from the bucket leaves a mark on the key, and
+the server refuses the upload with `503` until [a later run](DESIGN.md#the-collector) clears
+the mark. The faults of the proxies end at their time, also when this device is not done. A
+file that fails a fourth time waits 4 minutes, and faults that go on would use up the 300
+seconds.
 
 `client-faults-variants` proves that the trial can fail. It breaks the server in two ways, in
 Chromium. One server forgets the outcomes, and the trial has to find a command that was decided
