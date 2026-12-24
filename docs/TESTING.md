@@ -181,6 +181,15 @@ private file system.
 ends a session, orders a copy deleted, takes the access to a group away and signs out, each
 time with an edit that was not sent and a file that is not attached. `accounts.test.ts` covers the
 login through the page of the server and the list of the accounts, with a page and a disk made by hand.
+`builds.test.ts` holds the order of the builds that a device met.
+
+**The page.** `library.test.tsx` in `client/src/frame` makes each notice from the `state` that
+causes it, and renders the page to text. `place.test.ts` starts the page on devices with no
+account, one and two, after a login, and with an account that does not open. `entry.test.tsx`
+renders the screens before the libraries. `update.test.ts` plays the look for an update, by the
+hour too, against service workers made by hand. No test in Node has a document, so the focus, the
+dialogs and the real service worker are left to the
+[trial in a browser](#the-page-and-its-updates-in-a-browser).
 
 ### Tier 1. x86_64-linux sandbox and NixOS integration
 
@@ -711,7 +720,7 @@ copy, withdraws it, gives it again, changes the password and signs out. The
 journey also loses the answer to a withdrawal, lets a login delete an ended
 session before the order comes, and lets the access token and the session of
 the page end. The other browser plays the device with the copy through the
-API, because the client does not exist yet. The journey also checks that Enter
+API and does not open the client. The journey also checks that Enter
 and a double click order nothing, that the focus stays on the entry that
 changed, and that no page is wider than a window of 320 pixels. No screen
 reader runs. The journey finds each control by its role and its accessible
@@ -880,7 +889,8 @@ program prints both numbers. RustFS keeps its objects during the restore, and it
 These cases are not covered:
 
 - a bucket that was restored too, or that lost objects
-- the delivery of an update by a service worker, which is task 1301
+- the delivery of an update by a service worker, which the
+  [trial of the page](#the-page-and-its-updates-in-a-browser) plays
 - two restores in a row, which only the schedules in Node play
 
 The checks play the seeds 2 and 3. To play another one, enter the environment of a check in the root
@@ -936,6 +946,67 @@ node trial/accounts.ts --browser=firefox --kills=20 --only="a sign-out"
 ```
 
 `--only` takes a part of the name of a scenario.
+
+#### The page and its updates in a browser
+
+`checks.x86_64-linux.client-frame-chromium` and `client-frame-firefox` run
+[`frame.ts`](../client/trial/frame.ts) against the same servers. The trial opens the client at
+an address and uses its buttons. [`site.ts`](../client/trial/site.ts) is the static server. It
+sends the headers of `client/headers.json`, and it can switch to another build. The first
+scenario runs the package `xotero-client`. The others need edits, and the page has none yet.
+They run builds in which [`test-screen.tsx`](../client/trial/test-screen.tsx) takes the empty
+place of the content.
+
+- **A start offline.** The browser gets `SIGKILL`, and both servers stop. The next start shows
+  the library and asks nobody. Then the address of the API changes without a new build, and
+  answers for `/config.json` without a policy or without JSON change nothing.
+- **Scripts in a note.** Five notes hold an inline script, an event handler, a `javascript:`
+  address, a script from the origin of the bucket and a frame. The screen puts them into the
+  page as HTML. Without the policy all five run. With the policy but without trusted types none
+  runs. With the policy as it is the browser refuses all five texts, also offline.
+- **What the headers forbid.** A page tries a frame, a plugin, a form, another base address,
+  `eval`, an inline style, a worker from a `blob:` address, and an image, a sound and a request to
+  a foreign origin. The browser names the directive that refuses each. A foreign page can neither
+  frame the client nor hold its window. The browser runs no script that comes as plain text, and
+  no request names the page that sent it.
+- **An update that is killed.** Two tabs fill the outbox. The next build has the schema of
+  `client/test/migrations/next.ts`. The browser gets `SIGKILL` during the migration, up to three
+  times. Then it starts offline, and later every edit arrives once.
+- **An update waits for its tabs.** It waits for a save without an answer, for the user while a
+  tab is visible, and for a tab that objects. That tab cannot write once the newer one has the
+  database, and it still loads its own files. The files of older builds are gone.
+- **An update of the worker alone, an update on a full disk.** The first brings the build that the
+  page has, and the page finds the next one. The second runs in Chromium only, because the trial
+  can set the space of a site there. The outbox survives it.
+- **A first install that is cut, a first install that finds another build.** A file is missing
+  while the service worker installs. The page installs it later and starts offline, or offers the
+  new build after a `426`.
+- **An older page.** Files of two builds are not an update. A page of the older build that opens
+  later does not take the database.
+- **A build that does not start.** The next one replaces it without a click.
+- **A client that is too old.** The server answers `426`, and the client finds the update.
+- **Without the box, the end of a session and of a copy, two accounts.** The notices, a login
+  while the server is away, the dialogs of a sign-out, partly by keyboard, and the choice of an
+  account. The storage stays empty without the box.
+- **What the screens say.** A site without `/config.json`, a window that cannot store a copy, a
+  change that the server refused, and a database that does not open. The last page still takes an
+  update.
+- **A file.** The text of a Korean PDF without its font reaches the server under the policy.
+- **A start offline with many items.** It prints the time to the first list.
+
+The trial names each control by its role and its name. It sets `navigator.onLine` itself,
+because Chromium calls itself offline in the sandbox of Nix. It fails when a page logs an error
+that the scenario does not expect. Not covered are Safari, phones, a full disk during an update
+in Firefox, a kill in the moment in which a new worker takes over, and a screen reader.
+
+To run it by hand, set the variables of the trials above and add `openssl` to `PATH`:
+
+```sh
+node trial/frame.ts --browser=firefox --only="an older page" --pictures=/tmp/pictures
+node trial/frame.ts --browser=firefox --only="many items" --items=10000 --starts=10
+```
+
+`--pictures` writes a screenshot of each screen in both themes, 1,440 and 1,024 pixels wide.
 
 #### The first load of a large library
 
@@ -1112,6 +1183,8 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-faults-chromium`
 - `checks.x86_64-linux.client-faults-firefox`
 - `checks.x86_64-linux.client-faults-variants`
+- `checks.x86_64-linux.client-frame-chromium`
+- `checks.x86_64-linux.client-frame-firefox`
 - `checks.x86_64-linux.client-restore-chromium`
 - `checks.x86_64-linux.client-restore-firefox`
 - `checks.x86_64-linux.client-restore-variants`

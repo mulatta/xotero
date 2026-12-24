@@ -961,10 +961,10 @@ an operator runs the bucket tests against another server.
 
 `client/` holds a TypeScript package that Vite builds into static files. The
 flake output `xotero-client` contains them. The package has the types of the API, a
-local database, and the sync that fills the database and sends the edits of the user.
-It has no screens. The built page does not start the sync, and only tests and trials
-call `open` in `client/src/host/tab.ts` and the login in `client/src/host/accounts.ts`. The
-last part of this chapter says [what else is missing](#what-the-client-does-not-do-yet).
+local database, the sync that fills the database and sends the edits of the user, and the
+[page](#the-page) around them. A user signs in there and sees the libraries and the state of
+the sync. The items have no screen yet. The last part of this chapter says
+[what else is missing](#what-the-client-does-not-do-yet).
 
 ### Types from the server
 
@@ -1062,6 +1062,11 @@ these functions in a browser.
 | `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
 | `host/text.ts`, `host/pdf.ts` | The text of a PDF. `pdf.ts` is a worker of its own with PDF.js |
+| `host/builds.ts` | The order in which the device met the builds of the client |
+| `host/trusted.ts` | The addresses from which a worker may start |
+| `frame/` | The page: where it is, its notices, its texts and its updates |
+| `ui/` | The button, the dialog and the notice, in the style of shadcn/ui |
+| `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have.
 
@@ -1356,9 +1361,11 @@ seconds, and stores it, because the old refresh token is used up. The next owner
 outbox again.
 
 When tabs of two builds are open, the tab with the newer schema wins. If both have the same
-schema, the tab whose page began later wins. The other tab gives the database up, and its
-`state` says that it is too old. So a page of an older build that opens after a migration does not
-stop the tab that can open the database.
+schema, the build that the device met later wins. `localStorage` holds the time at which the
+device met each of the last 20 builds. The other tab gives the database up, its
+`state` says that it is too old, and `ended` says `another build`. So a page of an older build
+that opens later does not stop the tab with the newer one. A tab without a stored copy shares no
+database and writes no list.
 
 A save of the older tab that has no answer yet goes to the new owner. This owner looks for the
 ids of its edits and answers `saved` when it has them and `another build` when it does not. An
@@ -1495,6 +1502,110 @@ without a database. The deletion does not wait for room for the file `erasing` e
   texts and files that the server did not take stay in `kept` until the user dismisses them. If the
   library is listed again before that, they go out.
 
+### The page
+
+`frame/place.ts` holds where the page is: starting, not set up, at the sign-in, at the choice of
+an account, shut with a reason, or open. A start takes the first case that fits:
+
+1. A login that comes back from the server opens its account.
+2. The account that this tab had before a reload opens. The state of the browser's history holds
+   it.
+3. The only account of the device opens.
+4. The user chooses among several accounts, or signs in.
+
+Before the page leaves for the login page it asks the server for `/health/live`. Without an
+answer it stays and says so. `navigator.onLine` does not tell, because Chromium calls a device
+offline that reaches only a server of its own.
+
+A window without a file system, such as a private window of Firefox, cannot store a copy. The
+sign-in says so, and the client opens such a login as one without "Remember this device".
+
+`frame/notices.ts` turns `state` and the state of the update into a list of notices, the worst
+first. It is a function without side effects. `frame/texts.ts` holds the texts of the page. A
+second language would be a second object of the same type. One text is in `index.html`, because
+the page shows it before a script runs.
+
+The page shows the number of changes that wait for a decision, and not the changes.
+
+React draws the page. The components are plain functions over CSS with variables for the light
+and the dark theme, which follows the system. The dialog is the `<dialog>` of the browser, which
+keeps the focus inside and closes with Escape. The linter checks the names and roles for screen
+readers.
+
+### What the static server sends
+
+The operator puts two things beside the build:
+
+- **The address of the API.** `/config.json` is `{"api": "https://xotero.example"}`. The client
+  reads it at each start, so one build serves every deployment.
+- **The headers.** `client/headers.json` lists them, with `{api}` and `{bucket}` where the two
+  origins belong. `everywhere` holds the headers of every answer, and `below` those of the paths
+  under a prefix. The package has the same list as `passthru.headers`.
+
+The server has to send the files as they were built, `index.html` for `/`, and `404` for a file
+that it does not have. An answer with `index.html` in place of a missing file would look like a
+file of the client.
+
+The content security policy admits scripts from the origin of the client only, and no inline
+script, no event handler in HTML and no `eval`. SQLite needs `wasm-unsafe-eval`. The client
+connects to its own origin, the API and the bucket. It has no frames, no plugins and no form.
+
+Chromium and Firefox both take trusted types, so the policy asks for them. The browser then
+refuses any text as HTML. The one policy, in `host/trusted.ts`, lets a worker start from an
+address of the client. A screen that has to show the HTML of a note adds a policy with a name of
+its own, in `headers.json` and in the code.
+
+### Starting offline and updating
+
+`sw/sw.ts` is the service worker. The build writes the name of the build and the SHA-256 of each
+file into `sw.js`. The client registers it once a stored copy is open. Without "Remember this
+device" it stores nothing.
+
+The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers
+for no other address, so the browser sends the requests to the API and the bucket itself. The
+stored files are about 4.7 MB, and 1.2 MB of them are the character maps of PDF.js. Without the
+maps the text of some Chinese, Japanese and Korean files would be missing offline.
+
+At each start the worker answers from the disk and asks for `/config.json` afterwards. It sets
+the policy of this answer on everything that it serves. So a new address of the API reaches the
+device at the second start, without a new build. An answer without a policy or without JSON
+changes nothing, and a client that never got a policy does not store itself.
+
+An update goes through these steps:
+
+1. The browser looks for a new `sw.js` at each start. The page asks for it once an hour, when it
+   comes online, and after a `426`. If the first install of the worker failed, the same look
+   starts it again.
+2. The new worker fetches every file and compares its SHA-256. If one does not fit, the update
+   ends, and the browser tries again later. So a server that has half of a new build is no
+   update.
+3. The page says that an update is ready. The user takes it, or it is taken when no tab is
+   visible.
+4. Every tab loads again, each one when nothing in it objects. A tab objects through
+   `beforeunload`, as it does before it closes. `host/tab.ts` objects while a save has no
+   answer.
+5. The first tab of the new build takes the database and
+   [migrates](#a-change-of-the-local-schema) it.
+
+The first worker of a device takes over without a question. If it brings another build than that
+of the page, the page shows the notice of step 3 and loads again when the user takes it. A new
+worker can also bring the build that the page already has. Then the update ends, and the page
+does not load again.
+
+The files of the build before stay on the device until the next update, so a tab that objects
+for long can still load its own. The names under `/assets/` hold a hash, so no page gets a file
+of another build under a name that it knows. A tab without a stored copy does not load again by
+itself, because it would lose its session. It shows the notice.
+
+The worker deletes the files of older builds first and then notes its build as the current one.
+A full disk refuses this note, and the update goes on without it. The update after that may then
+delete the files of the build before.
+
+A build whose page does not start cannot ask the user. The next worker therefore asks the open
+pages whether one of them is there. If none answers for 10 seconds, it takes over and loads them
+again. A tab without a stored copy that hangs for so long, with no other tab open, loses its
+session this way.
+
 ### What the client does not do yet
 
 - **Files.** The client reads the text of a PDF and of no other type. A pinned file is not
@@ -1503,8 +1614,10 @@ without a database. The deletion does not wait for room for the file `erasing` e
 - **A file that is being stored.** `losses` does not name a file that another tab is still storing, or
   one that its own tab has not stored after 5 seconds. The sign-out drops it, and `attach` answers
   `signing out`.
-- **The name of an account.** No answer of the server holds it. `accounts` gives the id of the
-  personal library, and a screen cannot name the accounts of a device.
+- **The names of accounts and groups.** No answer of the server that the client reads holds
+  them. The page shows the last six digits of the id of the library.
+- **The text of a change that a sign-out would lose.** The question gives the number of changes and
+  files, because `losses` gives ids and `core/read.ts` has no question for a waiting edit.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the
   place of the client in the tab. The browser warns first, and what waited in the tab is lost.
 

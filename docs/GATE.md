@@ -1215,3 +1215,31 @@ from a program on the same machine that had made them before. So the time is tha
 client, which reads the pages and inserts them, and holds no time of the server or of a network.
 [TESTING.md](TESTING.md#the-first-load-of-a-large-library) has the command. The run on the laptop
 is open.
+
+## 1301: the size of the client and a start offline
+
+This is a result of the client itself. The sizes are those of the files of the package:
+
+| Needed for | Files | Bytes | With gzip |
+| --- | --- | --- | --- |
+| The sign-in | 4 | 264,163 | 84,006 |
+| The first list, on top | 2 | 1,236,153 | 518,613 |
+| The text of a PDF, on top | 1 | 1,794,573 | 557,879 |
+| Character maps for Chinese, Japanese and Korean | 168 | 1,165,667 | 978,947 |
+
+The service worker stores all of them, 4.7 MB with two files of SQLite that nothing uses.
+
+For the time, a browser with a stored copy of 10,000 items was killed and started again without
+a network, 40 times in Chromium and 100 times in Firefox, on the workstation. The items had a
+type and a title. The time runs from the navigation to the first page of the list.
+
+| Milliseconds, median and range | Chromium 156 | Firefox 157 |
+| --- | --- | --- |
+| Until the page came from the service worker | 12, 10 to 71 | 89, 63 to 1,404 |
+| Until the account was open | 261, 232 to 706 | 564, 432 to 9,058 |
+| Until the first list | 274, 242 to 779 | 577, 442 to 9,067 |
+
+The list itself takes about 13 ms. The rest is the start of the page, of the worker and of
+SQLite. Other work ran on the machine, with a load average between 23 and 47 on 48 cores, and
+the slow starts came in groups. One start in Firefox took 9.1 seconds and is not explained. The
+other 99 stayed under 3.4 seconds. The runs on the laptop are open.

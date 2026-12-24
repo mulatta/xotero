@@ -77,6 +77,9 @@ starts before 1109, except 1111, 1116 and 1120.
 | 1306 | Groups, roles and editing rules | 1303 | The permission table holds in the browser |
 | 1307 | Lookup, reference files, export | 1115, 1303 | Works, and a missing service or connection is shown |
 
+1301 is done. [DESIGN.md](DESIGN.md#the-page) describes the page, the policy and the updates. A
+[trial](TESTING.md#the-page-and-its-updates-in-a-browser) plays each sentence of the row in Chromium and Firefox.
+
 1303, 1304 and 1305 can run side by side.
 
 ## Phase 4: alpha candidate
