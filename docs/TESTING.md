@@ -851,12 +851,31 @@ attachments and for two that all devices share. Meanwhile these things happen:
   and each gets `426` once.
 
 The proxy still answers the preflight of a device whose server is ill or that is too old.
-Otherwise a server that restarts could keep the edit from going aside. After a `426` the
-trial counts only a request that left the worker after the client said that it is too old.
-The pool of SQLite logs each file that another worker still holds. The trial expects this
-message, the line that a browser writes for a connection that was cut, and no other error of
-the console. A file has 300 seconds to arrive after the faults, because its third failure in a
-row costs a pause of 2 minutes.
+Otherwise a server that restarts could keep the edit from going aside.
+
+The ill server answers each post with `500`. It applies half of the posts that carry no
+commands. Of the posts of commands it applies at most two, and only posts of one command. Each
+command that it applies can start the count of the lane again once, when the device reads the
+change, so the edit goes aside after four counts at most. A count has the
+[waits of the lane](DESIGN.md#the-lanes-of-the-sync), 6 seconds together. `run.ts` takes them
+from the constants of [`sync.ts`](../client/src/core/sync.ts). From the first post of commands
+that the ill server answers, it waits for 24 seconds and a margin of 60. The margin is for the
+round trips, for an edit that an editor dismisses before the trial sees it, and for a slow
+machine. The first post itself has 150 seconds, because the device may still load its copy when
+the server falls ill. The trial counts the milliseconds until the first post, and from there
+until it saw the edit.
+
+The ill server covers a `500` behind which the server applied one command. The device reads
+that change before the third `500` or after it. The ill server does not cover an applied post
+of several commands, or more than two applied posts. The proxy in front of each device covers
+an applied post of several commands with its own `500` after the request, but there the next
+request gets an answer.
+
+After a `426` the trial counts only a request that left the worker after the client said that it
+is too old. The pool of SQLite logs each file that another worker still holds. The trial expects
+this message, the line that a browser writes for a connection that was cut, and no other error
+of the console. A file has 300 seconds to arrive after the faults, because its third failure in
+a row costs a pause of 2 minutes.
 
 A call of the page that has no answer after 30 seconds is an error of the page. A chosen file
 has 300 seconds, because its time depends on the disk. Firefox syncs about 20 times for one
