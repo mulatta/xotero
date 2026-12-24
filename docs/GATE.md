@@ -275,6 +275,55 @@ A server that kept its old epoch after the restore was found in both runs that p
 Not covered: files, which the [trial](TESTING.md#the-client-across-a-restore-and-an-update) has
 attached since then, two restores in a row, and phones.
 
+### A chosen file on a busy disk
+
+The check `client-restore-firefox` failed in four builds with `attach took more than 30000 ms`
+while other builds wrote to the disk of the workstation. Every other rule held. `attach`
+answers once the bytes and a row are on the disk, and the time went to the syncs of the disk.
+No step waited for a lock.
+
+One device chose one file of 100 KB at a time, with nothing else at work, in Firefox 157 and
+Chromium 156. The profile of the browser was in memory, and a preloaded library made each
+`fsync` of the browser wait first. Each figure is the median of ten files with its range.
+
+| Each `fsync` waits | A file in Firefox | A file in Chromium | An edit in Firefox |
+| --- | --- | --- | --- |
+| 0 ms | 27 ms, 23 to 30 | 21 ms, 14 to 34 | 12 ms, 10 to 18 |
+| 25 ms | 531 ms, 528 to 534 | Not run | Not run |
+| 100 ms | 2,036 ms, 2,029 to 2,555 | 522 ms, 519 to 623 | 732 ms, 417 to 1,017 |
+
+A file costs about 20 syncs in Firefox and 5 in Chromium. The process of Firefox that owns the
+files called `fsync` 15 times for each file, in five groups for `metadata.sqlite`, its journal and
+their folder. These are the records that Firefox keeps of the files of an origin. Making the file
+took one group, opening it for writing two and closing it two. The bytes took one more sync and
+the commit of the row about four, by their times. Chromium called `fsync` 5 times, each on the
+file. On the disk of the workstation, with no other writer, a file took 138 ms, 108 to 368, in
+Firefox.
+
+The trial multiplies this time, because the six editors of a device and its sync wait for the
+same thread of the browser. These are the files of one run of seeds 2 and 3 in Firefox. Here
+every process of the trial waited at each `fsync`.
+
+| Each `fsync` waits | Files | Median of each seed | Longest |
+| --- | --- | --- | --- |
+| 0 ms, in memory | 390 | 25 and 27 ms | 1.2 s |
+| 100 ms, in memory | 89 | 11.9 and 12.7 s | 27.9 s |
+| 150 ms, in memory | 93 | 14.9 and 20.6 s | 38.8 s |
+| 200 ms, in memory | 76 | 25.3 and 31.0 s | 60.1 s |
+| The disk while other builds wrote, two runs | 318 | 2.5 to 4.0 s | 20.0 s |
+
+A start of the client waits for the same syncs, because the tab that takes the database opens
+its files first. In the runs above, with 30 such starts in each, the files were open after
+50 ms without a wait, 34 to 82. With 100 ms for each `fsync` the median was 3.4 seconds and the
+longest start, the first one of a device, 11.1 seconds. With 200 ms these were 6.8 and 22.2
+seconds. The trial gives a start 30 seconds, and with 200 ms some starts took longer.
+
+The processor did not limit a file. A run that got four cores for all its processes was no
+slower. Linux reported that some task waited for the processor 1 to 2 percent of the time, and
+for the disk 12 to 48 percent.
+
+Not measured: a file above 200 KB, a disk that turns, Windows and macOS, a phone, and Safari.
+
 ## 1106: SHA-256 in the bucket
 
 The pinned RustFS checks SHA-256 in a signed form.

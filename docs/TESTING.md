@@ -780,6 +780,15 @@ message, the line that a browser writes for a connection that was cut, and no ot
 the console. A file has 300 seconds to arrive after the faults, because its third failure in a
 row costs a pause of 2 minutes.
 
+A call of the page that has no answer after 30 seconds is an error of the page. A chosen file
+has 300 seconds, because its time depends on the disk. Firefox syncs about 20 times for one
+file, and the six editors of a device wait for the same disk.
+[GATE.md](GATE.md#a-chosen-file-on-a-busy-disk) has the times. The checks keep the profiles of
+the browsers, the database and the bucket in `/dev/shm`, which is memory in the sandbox of
+Nix, so that the disk of the builder decides nothing. A killed process loses nothing there
+either, because the kernel keeps what a process wrote, on a disk and in memory alike. A trial
+that is started by hand writes to the folder for temporary files.
+
 Then the faults stop, and the trial waits until every tab has the last change.
 [`check.ts`](../client/trial/check.ts) compares the databases of the devices, the database
 of the server and the requests that passed the proxy:
@@ -830,7 +839,8 @@ These cases are not covered:
 - a restore of the server, a new epoch and another schema, which the
   [next trial](#the-client-across-a-restore-and-an-update) plays
 - the table `search`
-- a power cut. The trial kills processes, and PostgreSQL runs with `fsync=off`
+- a power cut. The trial kills processes, PostgreSQL runs with `fsync=off`, and the checks
+  keep every file in memory
 - Safari and phones
 
 ```sh
