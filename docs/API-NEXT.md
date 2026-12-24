@@ -445,8 +445,10 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
 - A first load reads from `after=0`. The client shows the library when it has
   reached the `head` of the first page.
 
-`GET /v1/libraries` answers with the epoch of the server once, and with `head` and the
-permission for each library of the account. The client asks when it starts, when it
+`GET /v1/libraries` answers with the epoch of the server and the account of the credential
+once, and with `head` and the permission for each library of the account. `account` is the
+same id that an entry of the changes names, so a client compares the two to tell what its
+user wrote. The client asks when it starts, when it
 comes online and 30 seconds after the last answer, because nothing else tells it of a
 change that another device made. A stream that announces a new `head` can come later,
 and nothing may depend on it. The client does not learn an answer to a request that it

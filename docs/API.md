@@ -77,14 +77,15 @@ repeats the request.
 
 | Request | Response |
 | --- | --- |
-| `GET /v1/libraries` | `200` with the epoch and the libraries that the credential reaches. |
+| `GET /v1/libraries` | `200` with the epoch, the account of the credential and the libraries that the credential reaches. |
 
 A client calls `GET /v1/libraries` to check that a credential works, and to
-learn the epoch and how far each library has got.
+learn the epoch, its account and how far each library has got.
 
 ```json
 {
   "epoch": "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17",
+  "account": "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83",
   "libraries": [
     {
       "id": "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02",
@@ -112,6 +113,12 @@ learn the epoch and how far each library has got.
 number of the last change in the library, and 0 in a library that no
 command has changed. A client compares it with the `through` of its last
 [page of changes](#changes) to see whether the library has changed.
+
+`account` is the ID of the account that the credential belongs to. A session
+and an API key of one account get the same ID, and a member of a group gets
+their own and not that of the owner. An entry of the [changes](#changes)
+names the account whose command wrote its cells in a field of the same name.
+A client compares the two to tell what its user wrote.
 
 The list holds the user's personal library and the library of each group
 that the user is a member of, in the order of the library IDs. `kind` is

@@ -1229,10 +1229,11 @@ again when something that the answer depends on has changed.
   `pinned`, and the file that is `waiting` for the server. The cell `file` is what the
   server has.
 - `annotations` holds every annotation of one attachment, those in the trash too. `mine` says
-  whether the user made it. No answer of the server names the account of the user, so the device
-  takes the account from a record of the personal library or from an edit of its own that the
-  server has. A new device whose user has written nothing yet does not know it, and then shows
-  every annotation of a group as somebody else's.
+  whether the user made it. [`GET /v1/libraries`](API.md#libraries-of-a-credential) names the
+  account of the user, and `learnLibraries` in `core/copy.ts` keeps it in the table `meta`. A new
+  device therefore knows it before it shows a library. A copy that was stored before the server
+  named the account has none until its next list. Until then the device takes the account from a
+  record of the personal library or from an edit of its own that the server has.
 - `state` has the number of waiting edits, the number of `files` on their way, and the days
   that the oldest edit without an outcome has left. `soon` is true when these are 14 or fewer.
   The owner looks at this age with each heartbeat, so a screen that stays open gets the warning

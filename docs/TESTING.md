@@ -233,6 +233,7 @@ The test files under `integration/tests/` cover these API areas:
   revocation, the last use of a key, a key that revokes itself, and that the
   key header, the route and the variables of the first generation are gone
 - `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
+  account that it names for each of them and for a member of a group, the
   lower of a key's flags and of what its owner may do, and a key whose owner
   left a group and came back
 - `routes.rs` and `permissions.rs`: every row of the
@@ -1089,8 +1090,9 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files.
 - **Two devices.** They mark at once, then both without a connection. One deletes a mark while the
   other comments on it, and both comment on one mark. In the end they show the same, and the second
   comment is in the list as refused. So is a comment on a mark that is deleted for good.
-- **A group.** The reader offers no change of a mark of somebody else. Who may only read the library
-  gets no tools, and neither a key nor a selection makes a mark.
+- **A group.** The reader offers no change of a mark of somebody else. A second device of the member,
+  which has written nothing, shows the mark of the member as their own and changes it. Who may only
+  read the library gets no tools, and neither a key nor a selection makes a mark.
 - **A kill.** The browser gets `SIGKILL` after marks without a connection. The marks are there after
   the start and reach the server.
 - **A large file.** The reader takes less than 1.2 MB of a file of 40 MB for the first page. The bucket is
