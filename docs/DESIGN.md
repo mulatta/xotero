@@ -1534,7 +1534,8 @@ readers.
 
 ### What the static server sends
 
-The operator puts two things beside the build:
+The NixOS module configures nginx with everything in this section. With another web server the
+operator puts two things beside the build:
 
 - **The address of the API.** `/config.json` is `{"api": "https://xotero.example"}`. The client
   reads it at each start, so one build serves every deployment.
@@ -1544,7 +1545,18 @@ The operator puts two things beside the build:
 
 The server has to send the files as they were built, `index.html` for `/`, and `404` for a file
 that it does not have. An answer with `index.html` in place of a missing file would look like a
-file of the client.
+file of the client. A `404` or an error carries no header of `below`, also under `/assets/`.
+Otherwise a browser would keep it for a year. nginx sends the headers of the file with a `416`, so
+the module turns ranges off and nginx sends the whole file. The answers to `/`, `/sw.js` and
+`/config.json` need an `ETag` or a time that changes with each build. In the Nix store all files
+have the same time, so the nginx of nixpkgs takes the `ETag` from the store path.
+
+The module takes the three origins from `publicUrl`, `client.origin` and the settings of the bucket.
+The API and the client need two host names. The policy cannot name an IPv6 address, and a browser
+lets a page on HTTPS reach plain HTTP only on a loopback address. nginx has to listen on the port
+that an origin names. It does not start when the operator repeats a directive of the module in the
+same block, and then every site of the machine is down. An evaluation fails for a setting that
+breaks one of these rules.
 
 The content security policy admits scripts from the origin of the client only, and no inline
 script, no event handler in HTML and no `eval`. SQLite needs `wasm-unsafe-eval`. The client
@@ -1815,7 +1827,7 @@ reserve. Four rules see to that:
   its read buffer up to 408 KiB for a large body, and an idle connection keeps it.
 
 The total does not cover the head of a request. The server reads several hundred
-KiB of it, so the [proxy](../README.md#deployment) has to limit it.
+KiB of it, so the [proxy](../README.md#use-another-proxy) has to limit it.
 The unit sets `LimitNOFILE` to 1,024, because the first part of the total holds
 about a thousand connections. The server reads a body without a deadline while the request
-holds its reserve, so the [proxy](../README.md#deployment) has to send whole bodies.
+holds its reserve, so the [proxy](../README.md#use-another-proxy) has to send whole bodies.

@@ -1079,6 +1079,20 @@ The server VMs check:
     without a manual service start
   - readiness returns `204` with local PostgreSQL and a provisioned RustFS
     bucket; this check does not cover TLS or login
+- `checks.x86_64-linux.nixos-client`
+  - the module alone installs the server and the client on two host names, with
+    HTTPS and a certificate authority of the test
+  - every file of the client arrives with its bytes, its type and the headers of
+    `client/headers.json`, also when the request asks for a range outside the
+    file. A path without a file is a `404` that no browser keeps
+  - neither host name serves anything of the other, and the login page refuses a
+    redirect to an origin that is not the client's
+  - nginx passes a body of 16 MiB, refuses a larger one, and holds an unfinished
+    request back from xotero
+  - Chromium and Firefox sign in, read an answer of the bucket, and start again
+    while nginx is stopped. Then the machine switches to another build of the
+    client. The open page keeps its files and takes the build when the user asks
+  - the page has no screen for files yet, so no browser uploads one here
 - `checks.x86_64-linux.nixos-translation`
   - xotero converts a RIS file and exports the item as RIS and as BibTeX
     through the real translation processes, which the module starts from
@@ -1193,6 +1207,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.integration`
 - `checks.x86_64-linux.nixos-admin`
 - `checks.x86_64-linux.nixos-backend-boot`
+- `checks.x86_64-linux.nixos-client`
 - `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-translation`

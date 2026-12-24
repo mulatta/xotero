@@ -80,6 +80,9 @@ starts before 1109, except 1111, 1116 and 1120.
 1301 is done. [DESIGN.md](DESIGN.md#the-page) describes the page, the policy and the updates. A
 [trial](TESTING.md#the-page-and-its-updates-in-a-browser) plays each sentence of the row in Chromium and Firefox.
 
+1302 is done. The [README](../README.md#install-on-nixos) says how to install both, and a
+[VM check](TESTING.md#nixos-vm-checks) does it with Chromium and Firefox.
+
 1303, 1304 and 1305 can run side by side.
 
 ## Phase 4: alpha candidate

@@ -43,84 +43,187 @@ The [API contract](docs/API.md) describes current behavior.
 | --- | --- |
 | `packages.<system>.xotero` | Server binary |
 | `packages.<system>.xotero-client` | Static files of the client |
-| `nixosModules.xotero` | systemd service, local PostgreSQL, and credentials |
+| `nixosModules.xotero` | systemd service, local PostgreSQL, credentials, and nginx for the client and the API |
 | `packages.<system>.translation-server` | Zotero's translation server at pinned revisions. The server reaches it through two processes, one for lookups and one for files |
 | `overlays.default` | Adds `pkgs.xotero`, `pkgs.xotero-client` and `pkgs.translation-server` |
 
 ## Deployment
 
-Bind the server to a
-loopback address behind a reverse proxy that ends TLS, and expose it only
-over HTTPS. The proxy forwards every path to xotero and adds no identity.
-xotero authenticates each request itself, from the access token or API key
-in its header. The login page hands a session only to an HTTPS origin, and
+The NixOS module installs the server, PostgreSQL and the client. nginx serves
+the client and the API on two host names. You bring these things:
+
+- **Two host names** that point to the machine, one for the API and one for the
+  client. Nothing else may run on the host name of the client, because a script
+  there can read the whole library of its user.
+- **A bucket** on an S3-compatible server, for xotero alone.
+  [Prepare the bucket](#prepare-the-bucket) says what it has to do.
+- **Three secrets** in files: the access key and the secret key of the bucket,
+  and a password of 12 to 128 characters for the first administrator. Store them
+  with sops-nix, clan vars, or another secret manager.
+
+### Install on NixOS
+
+1. Add the flake as an input, and pass `inputs` to your modules with
+   `specialArgs = { inherit inputs; };`.
+
+   ```nix
+   inputs.xotero.url = "github:mulatta/xotero";
+   ```
+
+2. Add this module to the machine, with your names and paths.
+
+   ```nix
+   {
+     config,
+     inputs,
+     pkgs,
+     ...
+   }:
+   {
+     imports = [ inputs.xotero.nixosModules.xotero ];
+     nixpkgs.overlays = [ inputs.xotero.overlays.default ];
+
+     services.xotero = {
+       enable = true;
+       publicUrl = "https://xotero.example.test"; # the API
+
+       client = {
+         enable = true;
+         origin = "https://library.example.test";
+       };
+
+       s3 = {
+         endpoint = "https://s3.example.test";
+         region = "us-east-1";
+         bucket = "xotero";
+         accessKeyFile = config.sops.secrets."xotero/s3-access".path;
+         secretKeyFile = config.sops.secrets."xotero/s3-secret".path;
+       };
+     };
+
+     services.nginx.virtualHosts = {
+       "xotero.example.test" = {
+         enableACME = true;
+         forceSSL = true;
+       };
+       "library.example.test" = {
+         enableACME = true;
+         forceSSL = true;
+       };
+     };
+     security.acme = {
+       acceptTerms = true;
+       defaults.email = "admin@example.test";
+     };
+     networking.firewall.allowedTCPPorts = [
+       80
+       443
+     ];
+
+     environment.systemPackages = [ pkgs.xotero ]; # for xotero init and xotero user
+   }
+   ```
+
+   The module creates the two virtual hosts, and you add the certificates to
+   them. For a certificate of your own, set `sslCertificate` and
+   `sslCertificateKey` in place of `enableACME`.
+
+   The virtual hosts listen on the ports 80 and 443. If `client.origin` or
+   `publicUrl` names another port, add it to
+   `services.nginx.virtualHosts.<name>.listen` with `ssl = true`, and open it in
+   the firewall. That option replaces both default ports, and `enableACME` needs
+   port 80, so list it there too.
+
+   The module sets the body limit and the buffering for the API. If you already
+   have a location `/` on that virtual host, the evaluation names the lines that
+   you have to remove from it.
+3. Switch to the configuration. The switch reports that `xotero.service` failed,
+   because the service ends with status 78 until the next step is done.
+4. [Register the first administrator](#register-the-first-administrator).
+5. Open `https://library.example.test` and sign in.
+
+`client.origin`, `publicUrl` and the settings of the bucket are the only place
+for the three origins. The module writes them into the settings of the client,
+into its content security policy and into the list of origins that may receive a
+session. An evaluation fails for an origin that no browser could use, and for a
+port on which nginx does not listen.
+
+An update of the flake input brings the new client too. An open page keeps
+running and offers the update.
+
+Without `client.enable` the module configures no nginx.
+[Use another proxy](#use-another-proxy) says what the proxy has to do then.
+
+### Prepare the bucket
+
+The browser sends files to the bucket and reads them from there, with requests
+that the server signs. The server connects to the bucket too. It checks each
+upload, deletes files that are no longer used, and keeps an object of its own
+there.
+
+- `s3.endpoint` must be an address that both the server and the browsers of your
+  users reach, with HTTPS. An address such as `http://127.0.0.1:9000` works only
+  for a browser on the same machine.
+- The keys must allow the server to list the bucket, to read, write and delete
+  objects, and to list and abort multipart uploads.
+- The server accepts a certificate of the bucket only from a public certificate
+  authority.
+- The bucket must answer the CORS requests of the client. Allow the origin of
+  the client, the methods `GET` and `POST`, and every request header. RustFS
+  takes the origin from `RUSTFS_CORS_ALLOWED_ORIGINS`.
+
+Only the pinned RustFS is tested. Cloudflare R2 does not work, because it takes
+[no upload with a form](https://developers.cloudflare.com/r2/api/s3/presigned-urls/).
+For another server, run the [bucket tests](docs/TESTING.md#testing-another-bucket).
+They do not cover CORS, so ask the bucket for it as a browser does:
+
+```sh
+curl -sS -o /dev/null -D - -X OPTIONS https://s3.example.test/xotero \
+  -H 'Origin: https://library.example.test' \
+  -H 'Access-Control-Request-Method: POST'
+```
+
+The answer must have the header `access-control-allow-origin` with the origin of
+the client or `*`.
+
+### Use another proxy
+
+Skip this section if the module configures nginx through `client.enable`.
+
+Bind the server to a loopback address behind a reverse proxy that ends TLS, and
+expose it only over HTTPS. The proxy forwards every path to xotero and adds no
+identity. xotero authenticates each request itself, from the access token or API
+key in its header. The login page hands a session only to an HTTPS origin, and
 the account page at `/v1/account` needs an HTTPS `publicUrl`.
 
 xotero's listener has no header read timeout or idle timeout, and it reads most
-request bodies without a deadline, so the proxy must cut slow clients. xotero
-itself closes a connection that accepts no response bytes for
+request bodies without a deadline. So the proxy has to do this:
+
+- Close a connection whose request header does not finish, whose request body
+  stops arriving, or that sits idle between requests.
+- Read the whole request body before it sends the request to xotero. Otherwise
+  about twenty clients that begin a login and never finish it take all the
+  memory of the default configuration, and every other request gets `503`.
+- Accept request bodies up to 16 MiB, and limit the size of the headers.
+
+Nginx does the first two by default. It needs `client_max_body_size 16m`, and
+`proxy_request_buffering` has to stay on.
+
+xotero itself closes a connection that accepts no response bytes for
 `sendStallTimeoutSeconds`, 300 by default, which matters behind a proxy that
 does not buffer responses. While other requests wait for
 [memory](docs/DESIGN.md#memory), xotero closes a connection that has not taken
-its whole response within 10 seconds. The proxy must
-close a connection whose request header does not finish, whose request body
-stops arriving, or that sits idle between requests. It must also read the whole
-request body before it sends the request to xotero. Nginx does this by
-default. The NixOS nginx module keeps these defaults, except that
-`recommendedOptimisation` sets `keepalive_timeout 65s`:
+its whole response within 10 seconds.
 
-- `client_header_timeout 60s` bounds the whole request header.
-- `client_body_timeout 60s` bounds each wait between two reads of the body. A
-  client that sends a byte every few seconds holds the nginx connection, but
-  xotero receives nothing until the body is complete.
-- `keepalive_timeout 75s` closes an idle client connection.
-- `proxy_request_buffering on` holds the request at nginx until its body is
-  complete.
-
-Keep `proxy_request_buffering` on for every location that forwards to xotero.
-Without it, about twenty clients that begin a login and never finish it take
-all the memory of the default configuration, and every other request gets
-`503`.
-Nginx 1.30 keeps up to 32 idle connections per worker to each `upstream` block
-by default and closes each after the block's `keepalive_timeout`, 60 s by
-default. A `proxy_pass` to a literal address opens a new connection for each
-request. The NixOS nginx module sets `client_max_body_size 10m`, and xotero
-accepts request bodies up to 16 MiB. Nginx takes at most 32 KiB of request
-headers by default. With another proxy, set its header, body, and idle
-timeouts, limit the size of the headers and make it buffer request bodies.
-
-The service reads these secrets from files. Store them with sops-nix, clan
-vars, or another secret manager.
-
-- The S3 access key and secret key, in `services.xotero.s3.accessKeyFile`
-  and `secretKeyFile`.
-- The first administrator's password, 12 to 128 characters, in a file that
-  `xotero init` reads once.
-
-```nix
-imports = [ inputs.xotero.nixosModules.xotero ];
-nixpkgs.overlays = [ inputs.xotero.overlays.default ];
-
-services.xotero = {
-  enable = true;
-  bind = "127.0.0.1:8189";
-  publicUrl = "https://xotero.example.test";   # no trailing slash
-
-  s3 = {
-    endpoint = "https://<account>.r2.cloudflarestorage.com";
-    bucket = "zotero";
-    accessKeyFile = config.sops.secrets."xotero/s3-access".path;
-    secretKeyFile = config.sops.secrets."xotero/s3-secret".path;
-  };
-};
-```
+To serve the client with another web server, list its origin in
+`services.xotero.uiOrigins` and follow
+[What the static server sends](docs/DESIGN.md#what-the-static-server-sends).
 
 ### Register the first administrator
 
-Prepare an empty database owned by the service user and an empty bucket
-dedicated to xotero. Databases of the first generation and from earlier
-development versions are unsupported. xotero rejects them before changing
-the database or bucket.
+The database of the service user and the bucket must be empty. Databases of
+the first generation and from earlier development versions are unsupported.
+xotero rejects them before changing the database or bucket.
 
 The database needs the PostgreSQL extension `btree_gin`, which ships with
 PostgreSQL. Some distributions put it in a separate contrib package. `init`
