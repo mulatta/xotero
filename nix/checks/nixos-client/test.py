@@ -8,7 +8,9 @@ machine.succeed(
     "xotero init --username alice --display-name Alice --password-file /run/admin-password",
     "systemctl start xotero.service",
 )
-machine.wait_until_succeeds("curl -fsS https://api.example.test/health/ready")
+machine.wait_until_succeeds(
+    'curl -fsS --cacert "$TEST_CA" https://api.example.test/health/ready'
+)
 
 with subtest("the bucket answers the question of a browser before an upload"):
     machine.succeed(

@@ -9,6 +9,7 @@ let
     pkgs = testPkgs;
   };
 
+  # Each builder makes other keys at this path, so no derivation may hold their bytes. The machine reads them by path.
   certificates =
     testPkgs.runCommand "xotero-test-certificates" { nativeBuildInputs = [ testPkgs.minica ]; }
       ''
@@ -42,7 +43,6 @@ testPkgs.testers.runNixOSTest {
       "library.example.test"
       "other.example.test"
     ];
-    security.pki.certificateFiles = [ "${certificates}/minica.pem" ];
 
     services.xotero = {
       enable = true;

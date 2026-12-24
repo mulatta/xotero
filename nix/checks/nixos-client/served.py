@@ -25,7 +25,7 @@ MIB = 1024 * 1024
 
 files = pathlib.Path(os.environ["CLIENT_FILES"])
 headers = json.loads(pathlib.Path(os.environ["CLIENT_HEADERS"]).read_text())
-trusted = ssl.create_default_context()
+trusted = ssl.create_default_context(cafile=os.environ["TEST_CA"])
 
 
 class Answer(typing.NamedTuple):
